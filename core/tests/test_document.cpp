@@ -1520,6 +1520,115 @@ TEST_CASE("revolve accepts an explicit axis vector under an invented wrapper") {
     CHECK_FALSE(chudware::doc::validate_document(canon).empty());
 }
 
+// Every spelling below names the line z = 5 along X. Revolving a 2 mm tall, 20 mm long
+// rectangle that starts 1 mm above it gives a tube of radii 1 and 3.
+TEST_CASE("revolve, circular_pattern and surf_revolve turn about a sketch line or an axis feature") {
+    auto rect = [&](json extra) {
+        json entities = json::array({line("e1", 0, 6, 20, 6), line("e2", 20, 6, 20, 8),
+                                     line("e3", 20, 8, 0, 8), line("e4", 0, 8, 0, 6)});
+        for (const json& e : extra) entities.push_back(e);
+        return json{{"id", "f1"}, {"type", "sketch"}, {"plane", "front"},
+                    {"entities", entities}, {"constraints", json::array()}};
+    };
+    json center = line("e9", 0, 5, 20, 5);
+    center["construction"] = true;
+    const json axis_sketch = json::array({json{
+        {"id", "f2"}, {"type", "sketch"}, {"plane", "front"},
+        {"entities", json::array({line("e1", 3, 5, 9, 5)})}, {"constraints", json::array()}}});
+    // The axis where a plane through `origin` crosses plane.front.
+    auto axis_datum = [](json origin, json normal) {
+        return json::array({
+            json{{"id", "p2"}, {"type", "plane"}, {"method", "point_normal"},
+                 {"origin", origin}, {"normal", normal}},
+            json{{"id", "f2"}, {"type", "axis"}, {"method", "plane_intersect"},
+                 {"a", "plane.front"}, {"b", "p2"}}});
+    };
+    const double tube = M_PI * (9 - 1) * 20;
+    auto compile = [&](json extra, const json& others, const json& axis, const char* type = "revolve") {
+        json features = json::array({rect(extra)});
+        for (const json& other : others) features.push_back(other);
+        features.push_back(json{{"id", "f3"}, {"type", type}, {"profile", "f1"},
+                                {"angle", 360.0}, {"axis", axis}});
+        return compile_document(json{{"features", features}}, json::object());
+    };
+    const json named = {{"kind", "sketch_entity"}, {"sketch", "f1"}, {"entity", "e9"}};
+    for (const char* type : {"revolve", "surf_revolve"}) {
+        CAPTURE(type);
+        for (const CompileResult& r : {
+                 compile(json::array({center}), json(), named, type),
+                 compile(json::array({center}), json(), "f1", type),       // its one construction line
+                 compile(json::array(), axis_sketch, "f2", type),          // its one line
+                 compile(json::array(), axis_sketch,
+                         json{{"kind", "sketch_entity"}, {"sketch", "f2"}, {"entity", "e1"}}, type),
+                 compile(json::array(), axis_datum({0, 0, 5}, {0, 0, 1}), "f2", type)}) {
+            for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.error);
+            REQUIRE(r.body_count == 1);
+            if (std::string(type) == "revolve") CHECK(r.volume == doctest::Approx(tube));
+        }
+    }
+
+    // A refusal says which lines there are and how to name one.
+    CompileResult r = compile(json::array(), json(), "f1");
+    CHECK_FALSE(r.ok);
+    CHECK(r.statuses.back().error.find("has 4 lines") != std::string::npos);
+    CHECK(r.statuses.back().error.find(R"("sketch":"f1","entity":"e1")") != std::string::npos);
+    r = compile(json::array(), json(), json{{"kind", "sketch_entity"}, {"sketch", "f1"}, {"entity", "e7"}});
+    CHECK(r.statuses.back().error.find("'e7' is not a line of sketch f1") != std::string::npos);
+    r = compile(json::array(), json(), "f8");
+    CHECK(r.statuses.back().error.find(R"({"axis":[1,0,0],"point":[0,0,63]})") != std::string::npos);
+
+    // A straight edge of the body; a curved one is refused.
+    const json box = json::array({json{{"id", "f2"}, {"type", "box"}, {"length", 20}, {"width", 4},
+                                       {"height", 2}, {"at", {10, 0, 4}}, {"mode", "new"}}});
+    json edge = {{"of", "edge"}, {"parallel", "x"}, {"side", "top"}};
+    CompileResult about_edge = compile(json::array(), box, edge);
+    for (const auto& s : about_edge.statuses) CHECK_MESSAGE(s.ok, s.error);
+    const json rod = json::array({json{{"id", "f2"}, {"type", "cylinder"}, {"radius", 1},
+                                       {"height", 2}, {"mode", "new"}}});
+    r = compile(json::array(), rod, json{{"of", "edge"}, {"side", "top"}});
+    CHECK(r.statuses.back().error.find("not straight") != std::string::npos);
+
+    // circular_pattern: four 2 mm holes 10 mm off a sketch line or datum along Z at (30, 0).
+    const json line_z = json::array({json{
+        {"id", "f2"}, {"type", "sketch"}, {"plane", "front"},
+        {"entities", json::array({line("e1", 30, 0, 30, 9)})}, {"constraints", json::array()}}});
+    for (const json& source : {line_z, axis_datum({30, 0, 0}, {1, 0, 0})}) {
+        json features = json::array({json{{"id", "f1"}, {"type", "box"}, {"length", 100},
+                                          {"width", 60}, {"height", 4}}});
+        for (const json& other : source) features.push_back(other);
+        features.push_back(json{{"id", "f3"}, {"type", "cylinder"}, {"radius", 1}, {"height", 10},
+                                {"at", {40, 0, 0}}, {"mode", "cut"}});
+        features.push_back(json{{"id", "f4"}, {"type", "circular_pattern"}, {"count", 4},
+                                {"angle", 360}, {"axis", "f2"}, {"features", json::array({"f3"})}});
+        const CompileResult p = compile_document(json{{"features", features}}, json::object());
+        for (const auto& s : p.statuses) CHECK_MESSAGE(s.ok, s.error);
+        CHECK(p.volume == doctest::Approx(100 * 60 * 4 - 4 * M_PI * 4));
+    }
+}
+
+TEST_CASE("validation: a sketch line is an axis only where a feature turns about it") {
+    auto errors = [](const char* type, const json& params, const json& axis) {
+        json feature = {{"id", "f2"}, {"type", type}, {"name", "X"}, {"suppressed", false},
+                        {"params", params}, {"refs", {{"axis", axis}}}};
+        if (std::string(type) == "revolve") feature["refs"]["profile"] = json::array({"f1"});
+        return chudware::doc::validate_document(json{
+            {"schema", "aicad.part/1"}, {"id", "doc1"}, {"name", "A"},
+            {"units", json{{"system", "MMGS"}}},
+            {"features", json::array({
+                json{{"id", "f1"}, {"type", "sketch"}, {"name", "S"}, {"suppressed", false},
+                     {"params", {{"entities", json::array({line("e1", 1, 0, 1, 9)})},
+                                 {"constraints", json::array()}}},
+                     {"refs", {{"plane", "plane.front"}}}}, feature})}});
+    };
+    const json named = {{"kind", "sketch_entity"}, {"sketch", "f1"}, {"entity", "e1"}};
+    CHECK(errors("revolve", {{"mode", "boss"}, {"angle", 360}}, named).empty());
+    CHECK_FALSE(errors("cylinder", {{"radius", 1}, {"height", 2}}, named).empty());
+    const auto bad = errors("revolve", {{"mode", "boss"}, {"angle", 360}},
+                            {{"kind", "sketch_entity"}, {"sketch", "f1"}});
+    REQUIRE(bad.size() == 1);
+    CHECK(bad.front().find(R"("entity":"e5")") != std::string::npos);
+}
+
 TEST_CASE("surface through-all needs no depth while depth-driven ends remain required") {
     using namespace chudware::doc;
     bool switch_from_blind = false;

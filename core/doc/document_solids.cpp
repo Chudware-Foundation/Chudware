@@ -1707,21 +1707,7 @@ void DocumentCompiler::build_revolve(const json& feat, const std::string& id, Fe
     if (prof.empty())
         throw std::runtime_error("missing string ref 'profile'");
     const SketchResult& src = require_sketch(results, prof, prof.c_str());
-    // Axis: either pre-translated reserved-datum vecs (axis_pt/axis_dir)
-    // or a datum-axis FEATURE ref left in feat["axis"] (resolve here so a
-    // revolve can spin about an authored `axis` datum — the datum's gate).
-    Eigen::Vector3d axis_pt, axis_dir;
-    if (feat.contains("axis_pt") && feat.contains("axis_dir")) {
-        axis_pt = req_vec3(feat, "axis_pt");
-        axis_dir = req_vec3(feat, "axis_dir");
-    } else if (feat.contains("axis")) {
-        auto ax = resolve_axis_ref(feat.at("axis"));
-        if (!ax) throw std::runtime_error("revolve: axis is not a datum axis");
-        axis_pt = ax->first;
-        axis_dir = ax->second;
-    } else {
-        throw std::runtime_error("revolve: missing axis");
-    }
+    const auto [axis_pt, axis_dir] = turning_axis(feat, "revolve");
     // Canonical revolve angle is in DEGREES (SolidWorks/Python); the kernel
     // revolve_face takes radians.
     const double angle_deg =

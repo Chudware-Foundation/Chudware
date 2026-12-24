@@ -26,6 +26,8 @@ Geometry-query side words use the same frame: top=+Z, bottom=-Z, front=-Y, back=
 right=+X, left=-X.
 
 Datum refs elsewhere: {"kind":"datum","feature":"plane.right"} (mirror/split planes),
-axes "axis.x"/"axis.y"/"axis.z", point "point.origin". When an ASSEMBLY or motion tool takes a
+axes "axis.x"/"axis.y"/"axis.z", point "point.origin". The three axes pass through the world
+origin; name any other line as {"axis":[1,0,0],"point":[0,0,63]}. A revolve or circular_pattern
+also turns about a sketch line, {"kind":"sketch_entity","sketch":"f2","entity":"e5"}. When an ASSEMBLY or motion tool takes a
 direction and you give a plane name, the engine uses +Y for "plane.front" there; pass an
 explicit vector such as [0,-1,0] whenever the sign matters.

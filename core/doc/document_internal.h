@@ -308,6 +308,9 @@ private:
     Eigen::Vector3d resolve_point(const json& ref, const char* slot);
     std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> resolve_axis_ref(const json& ref);
     std::optional<chudware::geom::SketchPlane> resolve_plane_ref(const json& ref);
+    std::pair<Eigen::Vector3d, Eigen::Vector3d> sketch_line(const json& ref, const SketchResult& sk,
+                                                            const char* what);
+    std::pair<Eigen::Vector3d, Eigen::Vector3d> turning_axis(const json& feat, const char* what);
     static bool is_datum_ref(const json& ref);
     const TopoDS_Shape& last_body_shape(const char* what);
     TopoDS_Face resolve_face_sel(const json& sel, const char* slot);

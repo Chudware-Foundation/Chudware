@@ -5655,6 +5655,23 @@ def _axis_vector_to_ref(v: Any, ftype: str, slot: str) -> Union[str, dict, None]
     return None if ref == v else ref
 
 
+#: Features that turn about a line of a sketch (document_geometry.cpp turning_axis).
+_SKETCH_LINE_AXIS_TYPES = frozenset({"revolve", "circular_pattern", "surf_revolve"})
+
+
+def _sketch_line_axis(v: Any) -> Optional[dict]:
+    """`{"kind":"edge","sketch":"$0","entity":"e5"}` and the like -> the engine's one form,
+    {"kind":"sketch_entity","sketch":…,"entity":…}. None when `v` names no line of a sketch."""
+    if not isinstance(v, dict) or not isinstance(v.get("sketch"), str):
+        return None
+    entity = next((v[k] for k in ("entity", "entity_id", "line", "id")
+                   if isinstance(v.get(k), str)), None)
+    if entity is None:
+        return None
+    ref = {"kind": "sketch_entity", "sketch": v["sketch"], "entity": entity}
+    return None if ref == v else ref
+
+
 #: A ref-slot synonym valid ONLY because the feature type has exactly one ref slot that
 #: could plausibly mean it — mirrors validate.cpp's REF_SLOT_ALIASES (single-slot types),
 #: but applied client-side so the "interpreted" note reaches the model the SAME turn
@@ -5714,6 +5731,14 @@ def _normalize_feature_refs(feat: dict, ftype: str, notes: list) -> dict:
                 notes.append(f"{label}: completed the datum selector in refs.{slot} into "
                              f'{{"kind":"datum","feature":"{fixed["feature"]}"}} — a datum '
                              f"selector names its datum under `feature`")
+                continue
+            line = _sketch_line_axis(v) if (
+                slot == "axis" and ftype in _SKETCH_LINE_AXIS_TYPES) else None
+            if line is not None:
+                out_refs[slot] = line
+                changed = True
+                notes.append(f"{label}: read refs.axis {_compact(v)} as the sketch line "
+                             f"{_compact(line)}")
                 continue
             if slot in _AXIS_DIRECTION_SLOTS:
                 axis_ref = _axis_vector_to_ref(v, ftype, slot)

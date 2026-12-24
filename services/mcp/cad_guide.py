@@ -2079,7 +2079,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     slot (refs.axis/dir1/dir2/pull) given a bare vector keeps its exact
                     numbers: a positive cardinal vector becomes axis.x/y/z, anything else
                     (negative, diagonal, or through a point) is sent as
-                    {"axis":[x,y,z],"point":[x,y,z]}. A boolean takes one target and any
+                    {"axis":[x,y,z],"point":[x,y,z]}. The axis of a revolve, surf_revolve or
+                    circular_pattern can also be a sketch line,
+                    {"kind":"sketch_entity","sketch":"$0","entity":"e5"}, an axis feature id
+                    or one straight edge query. A boolean takes one target and any
                     number of tools (refs.tools); keep_tools:true leaves the tools. An arc needs ccw:true|false
                     (or a third point): start/end alone describe the arc and its complement.
 
@@ -2388,7 +2391,7 @@ _CHEATSHEET_ALIASES = {
     "primitive": "primitives", "sphere": "primitives", "cone": "primitives",
     "torus": "primitives",
     "plane": "planes", "datum_plane": "planes", "datum_planes": "planes",
-    "sketch_offset": "planes",
+    "sketch_offset": "planes", "datum": "planes", "datums": "planes", "axes": "planes",
     "move": "transform", "move_body": "transform", "rotate": "transform",
     "region": "regions", "centroid": "regions", "profile": "regions",
     "profile_regions": "regions",

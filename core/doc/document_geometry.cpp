@@ -896,6 +896,79 @@ std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> DocumentCompiler::res
     return std::nullopt;
 }
 
+// A straight line of a solved sketch as a world axis (point, direction): the line `ref` names
+// as {"kind":"sketch_entity","sketch":"f2","entity":"e5"}, or for a bare sketch id its only
+// line, else its only construction line (the centreline of a profile sketch).
+std::pair<Eigen::Vector3d, Eigen::Vector3d> DocumentCompiler::sketch_line(
+        const json& ref, const SketchResult& sk, const char* what) {
+    const std::string sketch = selector_owner_id(ref);
+    std::vector<std::string> lines, centerlines;
+    if (sk.entities.is_object())
+        for (auto it = sk.entities.begin(); it != sk.entities.end(); ++it) {
+            if (!it->is_object() || it->value("type", std::string()) != "line") continue;
+            lines.push_back(it.key());
+            if (it->value("construction", false)) centerlines.push_back(it.key());
+        }
+    std::string line;
+    if (ref.is_object() && ref.contains("entity") && ref["entity"].is_string())
+        line = ref["entity"].get<std::string>();
+    else if (lines.size() == 1)
+        line = lines.front();
+    else if (centerlines.size() == 1)
+        line = centerlines.front();
+    if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
+        std::string names;
+        for (std::size_t i = 0; i < lines.size() && i < 12; ++i)
+            names += (i ? ", " : "") + lines[i];
+        if (lines.size() > 12) names += ", ...";
+        throw std::runtime_error(
+            std::string(what) + ": " +
+            (line.empty() ? "sketch " + sketch + " has " + std::to_string(lines.size()) +
+                                " lines, so it does not name one axis"
+                          : "'" + line + "' is not a line of sketch " + sketch) +
+            (lines.empty() ? std::string(". It has no straight line to turn about")
+                           : ". Name one: {\"kind\":\"sketch_entity\",\"sketch\":\"" + sketch +
+                                 "\",\"entity\":\"" + lines.front() + "\"}. Its lines: " + names));
+    }
+    const json& entity = sk.entities.at(line);
+    auto end = [&](const char* key) {
+        const json& p = entity.at(key);
+        return sk.plane.lift(Eigen::Vector2d(p.at(0).get<double>(), p.at(1).get<double>()));
+    };
+    const Eigen::Vector3d a = end("p1"), d = end("p2") - a;
+    if (!(d.norm() > 1e-9))
+        throw std::runtime_error(std::string(what) + ": sketch line " + line + " has no length");
+    return {a, d.normalized()};
+}
+
+// The axis (point, unit direction) a revolve or circular pattern turns about.
+std::pair<Eigen::Vector3d, Eigen::Vector3d> DocumentCompiler::turning_axis(const json& feat,
+                                                                          const char* what) {
+    // normalize_feature already turned a reserved or explicit axis into vectors.
+    if (feat.contains("axis_pt") && feat.contains("axis_dir"))
+        return {req_vec3(feat, "axis_pt"), req_vec3(feat, "axis_dir")};
+    auto it = feat.find("axis");
+    if (it == feat.end()) throw std::runtime_error(std::string(what) + ": missing axis");
+    if (auto axis = resolve_axis_ref(*it)) return *axis;
+    if (edge_ref(*it)) {
+        const std::string slot = std::string(what) + " axis";
+        const TopoDS_Edge edge = resolve_edge_sel(*it, slot.c_str());
+        if (BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line)
+            throw std::runtime_error(slot + ": the edge is not straight");
+        auto [point, dir] = edge_line_dir(edge, slot.c_str());
+        return {point, dir.normalized()};
+    }
+    auto source = results.find(selector_owner_id(*it));
+    if (source != results.end() && std::holds_alternative<SketchResult>(*source->second))
+        return sketch_line(*it, std::get<SketchResult>(*source->second), what);
+    throw std::runtime_error(
+        std::string(what) + ": axis " + it->dump() + " is not an axis. Use \"axis.x\" / "
+        "\"axis.y\" / \"axis.z\" (through the origin), {\"axis\":[1,0,0],\"point\":[0,0,63]} (any "
+        "line), an axis feature id, a sketch line "
+        "{\"kind\":\"sketch_entity\",\"sketch\":\"f2\",\"entity\":\"e5\"}, or a straight edge "
+        "{\"of\":\"edge\",...}");
+}
+
 // Resolve a ref to a datum PLANE (origin, normal): a reserved plane.top/front/
 // right, OR a plane/csys datum feature id (its SketchPlane). nullopt otherwise.
 std::optional<chudware::geom::SketchPlane> DocumentCompiler::resolve_plane_ref(const json& ref) {

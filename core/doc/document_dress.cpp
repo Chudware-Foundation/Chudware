@@ -1200,15 +1200,14 @@ void DocumentCompiler::build_circular_pattern(const json& feat, const std::strin
     // cleanly); otherwise `angle` is the increment between instances.
     const double step_deg = equal_spacing ? angle_deg / count : angle_deg;
 
-    const Eigen::Vector3d axis_pt = req_vec3(feat, "axis_pt");
-    const Eigen::Vector3d axis_dir = req_vec3(feat, "axis_dir");
+    const std::pair<Eigen::Vector3d, Eigen::Vector3d> axis = turning_axis(feat, "circular_pattern");
 
     apply_pattern(id, "circular pattern", seeds, tgt_id, [&](const TopoDS_Shape& tool) {
         std::vector<TopoDS_Shape> copies;
         copies.reserve((size_t)(count - 1));
         for (int k = 1; k < count; ++k)
             copies.push_back(::geom::rotate_copy(
-                tool, axis_pt, axis_dir, radians(step_deg * k)));
+                tool, axis.first, axis.second, radians(step_deg * k)));
         return copies;
     });
     st.ok = true;

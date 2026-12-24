@@ -1,23 +1,29 @@
 REVOLVE a sketch region about an axis into a solid of revolution.
 
-Op shape: one `add_feature` of type `revolve`. params: `mode` ("boss"|"cut"), `angle` (dim, default 360). refs.profile = [region selector], refs.axis = an axis selector (a sketch line edge or a datum axis). The axis must NOT cross the profile interior.
+Op shape: one `add_feature` of type `revolve`. params: `mode` ("boss"|"cut"), `angle` (dim, default 360). refs.profile = [region selector], refs.axis = the line to turn about. The axis must NOT cross the profile interior.
+
+refs.axis takes any one of:
+- "axis.x" / "axis.y" / "axis.z" - through the world origin.
+- {"axis":[1,0,0],"point":[0,0,63]} - any line: a direction and a world point on it.
+- {"kind":"sketch_entity","sketch":"$0","entity":"e5"} - a straight line of a sketch (construction or not, the profile sketch or another). It follows that sketch when you edit it. A bare sketch id works when the sketch has one line, or one construction line.
+- "f3" - an `axis` datum feature, or {"of":"edge",...} - one straight edge of the current body.
 
 A region selector: {"kind":"region","sketch":"<sketch id>","centroid":[x,y],"hint_index":0}.
 
-Example A - revolve sketch f1's region a full 360 about a datum axis edge:
+Example A - revolve sketch f1's region a full 360 about world Z:
 [
- {"op":"add_feature","feature":{"type":"revolve","name":"Revolve1","params":{"mode":"boss","angle":{"value":360,"expr":null}},"refs":{"profile":[{"kind":"region","sketch":"f1","centroid":[10,0],"hint_index":0}],"axis":{"kind":"edge","surf":"line","centroid":[0,0,0],"axis":[0,0,1],"area_or_len":20,"owner_feature":"f1","hint_index":0}}}}
+ {"op":"add_feature","feature":{"type":"revolve","name":"Revolve1","params":{"mode":"boss","angle":{"value":360,"expr":null}},"refs":{"profile":[{"kind":"region","sketch":"f1","centroid":[10,0],"hint_index":0}],"axis":"axis.z"}}}
 ]
 
-Example B - revolve 180 degrees (half):
+Example B - revolve 180 degrees (half) about line e5 of the same sketch:
 [
- {"op":"add_feature","feature":{"type":"revolve","name":"Half","params":{"mode":"boss","angle":{"value":180,"expr":null}},"refs":{"profile":[{"kind":"region","sketch":"f1","centroid":[10,0],"hint_index":0}],"axis":{"kind":"edge","surf":"line","centroid":[0,0,0],"axis":[0,0,1],"area_or_len":20,"owner_feature":"f1","hint_index":0}}}}
+ {"op":"add_feature","feature":{"type":"revolve","name":"Half","params":{"mode":"boss","angle":{"value":180,"expr":null}},"refs":{"profile":[{"kind":"region","sketch":"f1","centroid":[10,0],"hint_index":0}],"axis":{"kind":"sketch_entity","sketch":"f1","entity":"e5"}}}}
 ]
 
 3 common mistakes:
-1. The axis must lie OUTSIDE the profile region (offset the profile from the axis), or the revolve fails. It must also lie IN the sketch's plane: revolving about a plane's own NORMAL sweeps nothing and is rejected as zero-volume. Sketch on `plane.top` for `axis.x`, `plane.right` for `axis.y`, `plane.front` for `axis.z`.
+1. The axis may touch the edge of the profile region but must not pass through its inside, or the revolve fails. It must also lie IN the sketch's plane: revolving about a plane's own NORMAL sweeps nothing and is rejected as zero-volume. Sketch on `plane.top` for `axis.x`, `plane.right` for `axis.y`, `plane.front` for `axis.z`.
 2. `angle` is a dim object; 360 makes a full body, smaller angles make a wedge.
-3. profile is an ARRAY of selectors; axis is a SINGLE selector, not an array.
+3. profile is an ARRAY of selectors; axis is ONE value, not an array.
 
 SOLID vs HOLLOW (vase / nozzle / tube / bottle):
 - A profile that TOUCHES THE AXIS at both ends (points at radius 0) revolves into a CLOSED,

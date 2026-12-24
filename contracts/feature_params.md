@@ -1304,3 +1304,17 @@ direction, exactly as for a sketch drawn on it: a boss grows away from the body 
 into it (with no `dir`, a cut starts against the face's normal, and `flip` reverses it). A cut without `body` cuts the body that owns the face. Several faces must belong to one body,
 lie in one plane and face the same way. Refused by name: a curved face, and a list that mixes faces
 with sketch regions.
+
+## Turning axes of `revolve`, `circular_pattern` and `surf_revolve` (append-only, 2026-12-23)
+
+`refs.axis` of these three features takes one of:
+
+- a reserved datum `axis.x`/`axis.y`/`axis.z`, or an explicit `{"axis":[x,y,z],"point":[x,y,z]}`
+  (unchanged);
+- the id of an `axis` datum feature (before this, `circular_pattern` and `surf_revolve` refused it);
+- a straight line of a sketch, `{"kind":"sketch_entity","sketch":"f2","entity":"e5"}`. The line may
+  be a construction line and the sketch may be the profile sketch or another one. The axis follows
+  the solved sketch. A bare sketch id names the sketch's only line, else its only construction
+  line; otherwise the feature fails and lists the sketch's lines;
+- one straight edge of the current body, as an `edge` selector or a geometry query
+  (`{"of":"edge",...}`). A curved edge is refused.

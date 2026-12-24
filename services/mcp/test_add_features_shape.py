@@ -5379,6 +5379,47 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
 
 
 @enginetest
+@pytest.mark.parametrize("axis", [
+    {"kind": "edge", "sketch": "$0", "entity": "e5"},
+    {"kind": "sketch_entity", "sketch": "$0", "entity": "e5"},
+    {"sketch": "$0", "line": "e5"},
+    "$0",
+    {"origin": [0, 0, 63], "direction": [1, 0, 0]},
+])
+def test_revolve_about_an_offset_axis_in_any_natural_spelling(axis):
+    from services.agent.agent_turn import _bind_tool
+    add = _bind_tool("add_features")
+    doc = _cb.call("doc_new", {"name": "offset_axis"})["doc_id"]
+    corners = [[0, 65], [50, 65], [50, 70], [0, 70]]
+    entities = [{"id": f"e{i + 1}", "type": "line", "p1": corners[i], "p2": corners[(i + 1) % 4]}
+                for i in range(4)]
+    entities.append({"id": "e5", "type": "line", "p1": [0, 63], "p2": [50, 63], "construction": True})
+    try:
+        made = json.loads(add(doc_id=doc, ops=[
+            {"type": "sketch", "refs": {"plane": "plane.front"},
+             "params": {"entities": entities, "constraints": []}},
+            {"type": "revolve", "params": {"mode": "new", "angle": 360},
+             "refs": {"profile": "$0", "axis": axis}}]))
+        assert made["ok"], made
+        assert made["volume_mm3"] == pytest.approx(math.pi * (49 - 4) * 50, rel=5e-3)
+    finally:
+        _cb.call("doc_close", {"doc_id": doc})
+
+
+def test_a_sketch_line_axis_is_read_only_where_a_feature_turns():
+    line = {"kind": "edge", "sketch": "f1", "entity": "e5"}
+    for kind in ("revolve", "circular_pattern", "surf_revolve"):
+        notes = []
+        fixed = M._normalize_feature_refs({"type": kind, "refs": {"axis": line}}, kind, notes)
+        assert fixed["refs"]["axis"] == {"kind": "sketch_entity", "sketch": "f1", "entity": "e5"}
+        assert len(notes) == 1
+    picked = {"kind": "edge", "sid": "E1", "centroid": [0, 0, 1], "axis": [1, 0, 0]}
+    for kind, axis in (("cylinder", line), ("revolve", picked)):
+        fixed = M._normalize_feature_refs({"type": kind, "refs": {"axis": axis}}, kind, [])
+        assert fixed["refs"]["axis"].get("kind") != "sketch_entity"
+
+
+@enginetest
 @pytest.mark.parametrize("replace", [False, True])
 def test_compound_sketch_fix_pins_all_segments_for_creation_and_replacement(replace):
     from services.agent.agent_turn import _bind_tool

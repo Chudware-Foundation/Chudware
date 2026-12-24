@@ -107,6 +107,24 @@ def test_cut_target_and_new_bodies_follow_the_engine_body_policy():
     assert plan.steps[2]["body"] == {"mode": "cut", "target": "f2"}
 
 
+def test_a_revolve_about_a_named_line_uses_that_line_as_its_centerline():
+    def plan(axis, construction=True):
+        sketch = _rect("f1", "plane.front", 2, 0, 5, 9)
+        sketch["params"]["entities"] += [
+            {"id": "e8", "type": "line", "p1": [0, 0], "p2": [0, 9], "construction": True},
+            {"id": "e9", "type": "line", "p1": [1, 0], "p2": [1, 9], "construction": construction}]
+        return build_plan([sketch, {"id": "f2", "type": "revolve", "name": "R", "params":
+                                    {"mode": "boss", "angle": 360},
+                                    "refs": {"profile": "f1", "axis": axis}}], name="p")
+
+    done = plan({"kind": "sketch_entity", "sketch": "f1", "entity": "e9"})
+    assert done.unsupported == []
+    centerlines = [e for e in done.steps[0]["entities"] if e.get("construction")]
+    assert [(e["p1"][:2], e["p2"][:2]) for e in centerlines] == [([1, 0], [1, 9])]
+    other = plan({"kind": "sketch_entity", "sketch": "f7", "entity": "e9"})
+    assert "another sketch" in str(other.unsupported)
+
+
 def test_primitives_become_a_sketch_on_their_centre_plane_and_a_symmetric_feature():
     feats = [
         {"id": "f1", "type": "cylinder", "name": "Shaft",

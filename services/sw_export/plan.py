@@ -430,8 +430,15 @@ class _Builder:
             return
         step = next(s for s in self.plan.steps if s.get("id") == sid and s["op"] == "sketch")
         lines = [e for e in step["entities"] if e["type"] == "line" and e.get("construction")]
-        axis_line = self._axis_line_2d(sid, r.get("axis")) if r.get("axis") is not None \
-            else None
+        axis = r.get("axis")
+        if isinstance(axis, dict) and axis.get("kind") == "sketch_entity":
+            named = next((e for e in (self.by_id[sid].get("params") or {}).get("entities") or []
+                          if axis.get("sketch") == sid and e.get("id") == axis.get("entity")), None)
+            if named is None:
+                return self.refuse(f, "a revolve axis from another sketch is not exported yet")
+            axis_line = [[float(x) for x in named[end]] for end in ("p1", "p2")]
+        else:
+            axis_line = self._axis_line_2d(sid, axis) if axis is not None else None
         if axis_line is not None:
             # The revolve names its axis: make it the sketch's only centerline.
             step["entities"] = [e for e in step["entities"] if not e.get("construction")

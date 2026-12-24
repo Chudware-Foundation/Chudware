@@ -1049,8 +1049,7 @@ void DocumentCompiler::build_surf_extrude(const json& feat, const std::string& i
 
 void DocumentCompiler::build_surf_revolve(const json& feat, const std::string& id, FeatureStatus& st) {
     std::vector<TopoDS_Face> faces = surf_profile_faces(feat);
-    const Eigen::Vector3d axis_pt = req_vec3(feat, "axis_pt");
-    const Eigen::Vector3d axis_dir = req_vec3(feat, "axis_dir");
+    const auto [axis_pt, axis_dir] = turning_axis(feat, "surf_revolve");
     double angle_deg = feat.contains("angle")
         ? num_or_expr(feat.at("angle"), env) : 360.0;
     if (std::abs(angle_deg) < 1e-6)

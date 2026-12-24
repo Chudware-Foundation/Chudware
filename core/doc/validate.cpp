@@ -783,6 +783,9 @@ bool looks_like_topology_sel(const json& v) {
 // must too — but ONLY in direction slots, where a direction vector is meaningful.
 bool is_explicit_axis(const json& v) { return v.is_object() && is_vec(get(v, "axis"), 3); }
 const std::set<string> AXIS_DIR_SLOTS = {"axis", "dir1", "dir2", "pull"};
+// The features whose `axis` may be a line of a sketch, which stays tied to that sketch:
+// {"kind":"sketch_entity","sketch":"f2","entity":"e5"}.
+const std::set<string> SKETCH_LINE_AXIS_TYPES = {"revolve", "circular_pattern", "surf_revolve"};
 
 // `of` is OPTIONAL: picks.cpp::resolve_geom_query defaults an absent (or non-string)
 // `of` to "face", the overwhelmingly common intent — a model writing
@@ -1787,6 +1790,17 @@ vector<string> validate_feature(const json& f, const string& where,
                 if (point != v.end() && !point->is_null() && !is_vec(*point, 3))
                     errs.push_back(loc + "." + point_key + ": must be [x,y,z]");
             }
+            continue;
+        }
+        if (name == "axis" && SKETCH_LINE_AXIS_TYPES.count(ftype) && v.is_object() &&
+            get(v, "kind") == json("sketch_entity")) {
+            const json& sketch = get(v, "sketch");
+            const json& entity = get(v, "entity");
+            if (!sketch.is_string() || !std::regex_match(sketch.get<string>(), FEATURE_ID_RE) ||
+                !entity.is_string())
+                errs.push_back(loc + ": a sketch line axis is {\"kind\":\"sketch_entity\","
+                               "\"sketch\":\"f2\",\"entity\":\"e5\"} (a sketch feature id and "
+                               "the id of a line in it)");
             continue;
         }
         // hole `positions` is a list of [u,v] face-local coordinate pairs — that is what

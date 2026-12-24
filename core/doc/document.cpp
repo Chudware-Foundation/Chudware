@@ -1726,8 +1726,9 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             eligible = before && profile != feat.end() && !picks_model_face(*profile) &&
                        same_input(profile_sketch_id(*profile)) &&
                        standalone_solid() && tool && op;
-            if (eligible && type == "revolve" && feat.contains("axis") && feat["axis"].is_string())
-                eligible = same_input(feat["axis"].get<std::string>());
+            // A model edge can move with any earlier feature, so it is resolved again.
+            if (eligible && type == "revolve" && feat.contains("axis"))
+                eligible = !edge_ref(feat["axis"]) && same_input(selector_owner_id(feat["axis"]));
             restore_solid = eligible;
         } else if (type == "loft" && solid_mode(feat, "new") == "new") {
             auto sections = feat.find("sections");

@@ -15,7 +15,7 @@ def test_audit_topics_resolve():
         assert not _missing(cad_guide_text(topic)), topic
     assert cad_guide_text("weld_member") == cad_guide_text("weldment")
     assert cad_guide_text("sphere") == cad_guide_text("primitives")
-    assert cad_guide_text("plane") == cad_guide_text("planes")
+    assert cad_guide_text("plane") == cad_guide_text("datum") == cad_guide_text("planes")
     assert cad_guide_text("set_material") == cad_guide_text("material")
 
 
