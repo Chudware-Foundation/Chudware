@@ -20,6 +20,7 @@
 // Windows COM -> STEP preferred for exact analytic B-rep; Parasolid still requires COM.
 #pragma once
 
+#include <array>
 #include <map>
 #include <cstddef>
 #include <cstdint>
@@ -119,6 +120,16 @@ int parse_units(const std::string& units);
 // located instances of shared native edges use synchronized parameter samples.
 // This prevents overlapping chords without modifying the source B-rep.
 MeshData shape_to_mesh(const TopoDS_Shape& shape, const TessOptions& tess = TessOptions{});
+
+// BRepMesh can lay a facet A-B-M with M on the line A-B, along a face boundary that a vertex
+// divides. It covers no area, so an STL reader may drop it and leave the two sides unmatched.
+// Swapping its long edge A-B for M-D, D being the far corner of the facet beyond A-B, keeps
+// every node and the same outline. `solid[i]` is the solid facet i belongs to; facets of
+// different solids are never joined. Returns the index of a facet that has no such neighbour,
+// or -1 when none is left.
+std::ptrdiff_t flip_flat_facets(std::vector<std::array<int, 3>>& facets,
+                                const std::vector<int>& solid,
+                                const std::vector<std::array<double, 3>>& points);
 
 // Count the triangles/vertices a mesh export would produce at the given quality, without
 // writing a file. Returns {triangles, vertices} summed over the bodies. Used by the GUI

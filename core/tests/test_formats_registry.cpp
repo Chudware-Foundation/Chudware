@@ -390,6 +390,41 @@ TEST_CASE("STL exports a vanishing fillet whose pole BRepMesh folds as closed or
     }
 }
 
+// ScopeCam pod, face 8: BRepMesh laid a facet along (83, y, 53.9) with all three corners on
+// that line, and the whole part was refused as STL.
+TEST_CASE("a facet without area is folded into its neighbour and the mesh stays closed") {
+    using chudware::doc::flip_flat_facets;
+    // A tetrahedron whose edge 0-1 is divided at 4 on one side only.
+    const std::vector<std::array<double, 3>> points{
+        {83, -43.8, 53.9}, {83, -25.8, 53.9}, {93, -30, 53.9}, {88, -30, 43.9}, {83, -40.2, 53.9}};
+    std::vector<std::array<int, 3>> facets{
+        {0, 1, 3}, {1, 0, 2}, {1, 2, 3}, {2, 0, 3}};
+    facets[0] = {0, 4, 3};
+    facets.push_back({4, 1, 3});
+    facets.push_back({0, 1, 4});
+    const std::vector<int> solid(facets.size(), 1);
+    CHECK(flip_flat_facets(facets, solid, points) == -1);
+    REQUIRE(facets.size() == 6);
+    std::map<std::pair<int, int>, int> edges;
+    for (const auto& f : facets) {
+        const gp_Pnt a(points[f[0]][0], points[f[0]][1], points[f[0]][2]);
+        const gp_Pnt b(points[f[1]][0], points[f[1]][1], points[f[1]][2]);
+        const gp_Pnt c(points[f[2]][0], points[f[2]][1], points[f[2]][2]);
+        CHECK(gp_Vec(a, b).Crossed(gp_Vec(a, c)).Magnitude() > 1.0);
+        for (int k = 0; k < 3; ++k) ++edges[{f[k], f[(k + 1) % 3]}];
+    }
+    for (const auto& [edge, uses] : edges) {
+        CHECK(uses == 1);
+        CHECK(edges.count({edge.second, edge.first}) == 1);
+    }
+    // Nothing on the far side of the long edge: the caller must refuse, not write a gap.
+    std::vector<std::array<int, 3>> alone{{0, 1, 4}};
+    CHECK(flip_flat_facets(alone, {1}, points) == 0);
+    // The facet beyond it belongs to another solid that only touches this one.
+    std::vector<std::array<int, 3>> two{{0, 1, 4}, {1, 0, 2}};
+    CHECK(flip_flat_facets(two, {1, 2}, points) == 0);
+}
+
 TEST_CASE("STL refuses output precision collapse rather than deleting source facets") {
     const auto box = BRepPrimAPI_MakeBox(gp_Pnt(1e8, 1e8, 1e8), 1, 1, 1).Shape();
     REQUIRE(BRepCheck_Analyzer(box).IsValid());

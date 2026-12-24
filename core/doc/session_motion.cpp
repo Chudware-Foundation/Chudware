@@ -1378,18 +1378,22 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                   " geometry failure(s), " + std::to_string(pair_failures.size()) +
                   " failed pair(s); " + std::to_string(interferences.size()) +
                   " known interfering pair(s).";
-        // Name the first failure: the caller should not need a second call to learn which.
-        if (!pair_failures.empty()) {
-            const json& first = pair_failures.front();
-            summary += " First failed pair: " + first.value("a", std::string()) + "<->" +
-                       first.value("b", std::string()) + " (" +
-                       first.value("reason", std::string()) + "); pair_failures[].detail "
-                       "says where and why.";
-        } else if (!geometry_failures.empty()) {
+        // Name the first failure: the caller should not need a second call to learn which. A part
+        // without usable geometry fails all its pairs, so it comes before them.
+        if (!geometry_failures.empty()) {
             const json& first = geometry_failures.front();
             summary += " First geometry failure: " + first.value("name", std::string()) + " (" +
-                       first.value("reason", std::string()) + ").";
+                       first.value("reason", std::string()) +
+                       "), so none of its pairs could be checked; repair that part first.";
         }
+        const auto pair = std::find_if(pair_failures.begin(), pair_failures.end(), [](const json& f) {
+            return f.value("reason", std::string()) != "member_geometry_unavailable";
+        });
+        if (pair != pair_failures.end())
+            summary += " First failed pair: " + pair->value("a", std::string()) + "<->" +
+                       pair->value("b", std::string()) + " (" +
+                       pair->value("reason", std::string()) + "); pair_failures[].detail "
+                       "says where and why.";
     } else if (!interferences.empty()) {
         const auto biggest = std::max_element(interferences.begin(), interferences.end(),
             [](const json& a, const json& b) {

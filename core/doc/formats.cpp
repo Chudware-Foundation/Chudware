@@ -2708,6 +2708,70 @@ void validate_stl_solid(const TopoDS_Shape& solid, const TopTools_IndexedMapOfSh
     }
 }
 
+}  // namespace
+
+std::ptrdiff_t flip_flat_facets(std::vector<std::array<int, 3>>& facets,
+                                const std::vector<int>& solid,
+                                const std::vector<std::array<double, 3>>& points) {
+    const auto side = [&](int a, int b) {
+        const auto &p = points[a], &q = points[b];
+        return gp_Vec(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+    };
+    const auto flat = [&](const std::array<int, 3>& f) {
+        return side(f[0], f[1]).Crossed(side(f[0], f[2])).SquareMagnitude() == 0.0;
+    };
+    std::vector<std::size_t> open;
+    for (std::size_t i = 0; i < facets.size(); ++i)
+        if (flat(facets[i])) open.push_back(i);
+    if (open.empty()) return -1;
+
+    std::map<std::array<double, 3>, int> ids;
+    std::vector<int> id(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i)
+        id[i] = ids.emplace(points[i], static_cast<int>(ids.size())).first->second;
+    // Directed edge -> the facet that runs along it.
+    std::map<std::array<int, 3>, std::size_t> along;
+    const auto each_edge = [&](std::size_t i, auto&& use) {
+        for (int k = 0; k < 3; ++k)
+            use(std::array<int, 3>{solid[i], id[facets[i][k]], id[facets[i][(k + 1) % 3]]});
+    };
+    for (std::size_t i = 0; i < facets.size(); ++i)
+        each_edge(i, [&](const auto& edge) { along.emplace(edge, i); });
+
+    // A flat neighbour can stay flat after the swap, so go round again, a bounded number of times.
+    for (std::size_t budget = 8 * open.size(); !open.empty(); --budget) {
+        const std::size_t i = open.back();
+        open.pop_back();
+        if (!flat(facets[i])) continue;
+        int longest = 0;
+        for (int k = 1; k < 3; ++k)
+            if (side(facets[i][k], facets[i][(k + 1) % 3]).SquareMagnitude() >
+                side(facets[i][longest], facets[i][(longest + 1) % 3]).SquareMagnitude())
+                longest = k;
+        const int a = facets[i][longest], b = facets[i][(longest + 1) % 3],
+                  m = facets[i][(longest + 2) % 3];
+        const auto beyond = along.find({solid[i], id[b], id[a]});
+        if (budget == 0 || beyond == along.end()) return static_cast<std::ptrdiff_t>(i);
+        const std::size_t j = beyond->second;
+        int d = -1;
+        for (int n : facets[j])
+            if (id[n] != id[a] && id[n] != id[b]) d = n;
+        if (d < 0 || id[d] == id[m] || along.count({solid[i], id[m], id[d]}) ||
+            along.count({solid[i], id[d], id[m]}))
+            return static_cast<std::ptrdiff_t>(i);
+        for (std::size_t f : {i, j}) each_edge(f, [&](const auto& edge) { along.erase(edge); });
+        facets[i] = {m, a, d};
+        facets[j] = {b, m, d};
+        for (std::size_t f : {i, j}) {
+            each_edge(f, [&](const auto& edge) { along.emplace(edge, f); });
+            if (flat(facets[f])) open.push_back(f);
+        }
+    }
+    return -1;
+}
+
+namespace {
+
 Handle(Poly_Triangulation) stl_triangulation(const TopoDS_Shape& shape, bool ascii) {
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
@@ -2792,41 +2856,54 @@ Handle(Poly_Triangulation) stl_triangulation(const TopoDS_Shape& shape, bool asc
     }
     if (count == 0) throw OpError("export_failed", "STL has no facets to write");
     Handle(Poly_Triangulation) mesh = new Poly_Triangulation(nodes, count, Standard_False);
-    int offset = 0, written = 0;
+    std::map<int, int> solid_of;  // face index -> its source solid
+    int solid_count = 0;
+    for (TopExp_Explorer sx(shape, TopAbs_SOLID); sx.More(); sx.Next()) {
+        ++solid_count;
+        for (TopExp_Explorer fx(sx.Current(), TopAbs_FACE); fx.More(); fx.Next())
+            solid_of.emplace(faces.FindIndex(fx.Current()), solid_count);
+    }
+    std::vector<std::array<int, 3>> out;  // zero-based nodes of the mesh
+    std::vector<int> out_solid, out_face;
+    int offset = 0;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         const TopoDS_Face face = TopoDS::Face(ex.Current());
         TopLoc_Location loc;
         const auto& tri = BRep_Tool::Triangulation(face, loc);
         for (int i = 1; i <= tri->NbNodes(); ++i)
             mesh->SetNode(offset + i, tri->Node(i).Transformed(loc.Transformation()));
-        for (const auto& facet : facets[static_cast<std::size_t>(faces.FindIndex(face)) - 1]) {
+        const int face_index = faces.FindIndex(face);
+        for (const auto& facet : facets[static_cast<std::size_t>(face_index) - 1]) {
             int n[3];
             facet.Get(n[0], n[1], n[2]);
             if (face.Orientation() == TopAbs_REVERSED) std::swap(n[1], n[2]);
-            gp_Pnt p[3];
-            for (int k = 0; k < 3; ++k) {
-                n[k] += offset;
-                const auto key = stl_position(mesh->Node(n[k]), ascii);
-                p[k].SetCoord(key[0], key[1], key[2]);
-            }
-            if (gp_Vec(p[0], p[1]).Crossed(gp_Vec(p[0], p[2])).SquareMagnitude() == 0.0) {
-                nlohmann::json source = nlohmann::json::array(), output = nlohmann::json::array();
-                for (int k = 0; k < 3; ++k) {
-                    const gp_Pnt& q = mesh->Node(n[k]);
-                    source.push_back({q.X(), q.Y(), q.Z()});
-                    output.push_back({p[k].X(), p[k].Y(), p[k].Z()});
-                }
-                throw OpError("export_failed", "STL facet collapses in the output representation",
-                              {{"face_index", faces.FindIndex(face)}, {"source_corners", source},
-                               {"output_corners", output}});
-            }
-            mesh->SetTriangle(++written, Poly_Triangle(n[0], n[1], n[2]));
+            out.push_back({n[0] + offset - 1, n[1] + offset - 1, n[2] + offset - 1});
+            out_solid.push_back(solid_of[face_index]);
+            out_face.push_back(face_index);
         }
         offset += tri->NbNodes();
     }
+    // Prove the source mesh closed first: the swap keeps the outline of what it is given.
     int solid_index = 0;
     for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
         validate_stl_solid(ex.Current(), faces, facets, ascii, ++solid_index);
+    std::vector<std::array<double, 3>> points(static_cast<std::size_t>(nodes));
+    for (int i = 1; i <= nodes; ++i) points[i - 1] = stl_position(mesh->Node(i), ascii);
+    const std::ptrdiff_t stuck = flip_flat_facets(out, out_solid, points);
+    if (stuck >= 0) {
+        nlohmann::json source = nlohmann::json::array(), output = nlohmann::json::array();
+        for (int n : out[stuck]) {
+            const gp_Pnt q = mesh->Node(n + 1);
+            source.push_back({q.X(), q.Y(), q.Z()});
+            output.push_back(points[n]);
+        }
+        throw OpError("export_failed", "STL facet collapses in the output representation",
+                      {{"face_index", out_face[stuck]}, {"source_corners", source},
+                       {"output_corners", output}});
+    }
+    for (std::size_t i = 0; i < out.size(); ++i)
+        mesh->SetTriangle(static_cast<int>(i) + 1,
+                          Poly_Triangle(out[i][0] + 1, out[i][1] + 1, out[i][2] + 1));
     return mesh;
 }
 

@@ -154,6 +154,44 @@
         "url": "https://www.rolledalloys.com/wp-content/uploads/316_316L_Stainless_DataSheet_RolledAlloys.pdf"
       }
     },
+    "aluminum_alsi10mg_lpbf": {
+      "name": "AlSi10Mg, laser powder bed fused",
+      "category": "metal",
+      "aliases": [
+        "AlSi10Mg",
+        "AlSi10Mg DMLS",
+        "AlSi10Mg SLM",
+        "AlSi10Mg LPBF",
+        "DMLS aluminum",
+        "DMLS aluminium",
+        "SLM aluminum",
+        "3D printed aluminum",
+        "printed aluminum",
+        "EOS Aluminium AlSi10Mg"
+      ],
+      "condition": "Laser powder bed fused, stress relieved 90 min at 270 C",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 70000,
+        "nu": 0.33,
+        "density_g_cm3": 2.67,
+        "yield_mpa": 200,
+        "ultimate_mpa": 310
+      },
+      "property_basis": {
+        "yield_mpa": "typical after stress relief, not a minimum; build direction not stated",
+        "ultimate_mpa": "typical after stress relief, not a minimum; build direction not stated",
+        "E_mpa": "usual value for Al-Si-Mg casting alloys, not given by the source",
+        "nu": "aluminium convention, not given by the source",
+        "density_g_cm3": "usual value for the fully dense alloy, not given by the source"
+      },
+      "selection_status": "Metal 3D-printed housings and brackets; strength depends on machine, build direction and heat treatment, so use the print service's own data for design.",
+      "provenance": {
+        "source": "EOS Aluminium AlSi10Mg material data sheet, typical properties after stress relief",
+        "source_type": "supplier",
+        "url": "https://eos.info/metal-solutions/metal-materials/data-sheets/mds-eos-aluminium-alsi10mg"
+      }
+    },
     "steel_a1008_crs_sheet": {
       "name": "Cold rolled steel sheet, 1008 (ASTM A1008 CS)",
       "category": "metal",

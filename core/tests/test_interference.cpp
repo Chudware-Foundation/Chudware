@@ -1977,6 +1977,9 @@ TEST_CASE("assembly health: surviving surface is inspected and missing sources p
     CHECK(interference.at("pair_failures")[0].at("reason") == "member_geometry_unavailable");
     REQUIRE(interference.at("geometry_failures").size() == 1);
     CHECK(interference.at("geometry_failures")[0].at("name") == "Surface");
+    const std::string summary = interference.at("summary");
+    CHECK(summary.find("First geometry failure: Surface (") != std::string::npos);
+    CHECK(summary.find("First failed pair") == std::string::npos);
     const int surface_id = census["non_solids"][0]["body_id"].get<int>();
     const json health = chudware::doc::doc_eval_solid_health(did, 0);
     REQUIRE(health["bodies"].size() == 2);
