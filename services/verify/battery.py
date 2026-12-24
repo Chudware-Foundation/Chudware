@@ -737,11 +737,12 @@ CHECKS: dict[str, tuple[str, str, str, str, str]] = {
     "compare_parts":             ("recon","compare_parts",             "seconds",   "any",   "scalar"),
     # --- ecad
     "ecad_run_erc":              ("ecad", "ecad_run_erc",              "subsecond", "any",   "binary"),
-    "ecad_simulate":             ("ecad", "ecad_simulate",             "seconds",   "any",   "scalar"),
+    # Voltages and currents have no limit of their own either.
+    "ecad_simulate":             ("ecad", "ecad_simulate",             "seconds",   "any",   "info"),
     "ecad_run_drc":              ("ecad", "ecad_run_drc",              "seconds",   "any",   "binary"),
     "ecad_run_dfm":              ("ecad", "ecad_run_dfm",              "seconds",   "any",   "findings"),
-    "ecad_check_impedance":      ("ecad", "ecad_check_impedance",      "subsecond", "any",   "scalar"),
-    "ecad_check_diff_impedance": ("ecad", "ecad_check_diff_impedance", "subsecond", "any",   "scalar"),
+    "ecad_check_impedance":      ("ecad", "ecad_check_impedance",      "subsecond", "any",   "binary"),
+    "ecad_check_diff_impedance": ("ecad", "ecad_check_diff_impedance", "subsecond", "any",   "binary"),
     # --- cam
     "cam_simulate":              ("cam",  "cam_simulate",              "seconds",   "any",   "scalar"),
     # --- gap verifiers (implemented directly in this module)
@@ -1314,6 +1315,8 @@ _BINARY_VERDICT_FIELDS: dict[str, str] = {
     "check_sketch": "fully_defined",
     "check_symmetry": "symmetric",
     "check_feature_overlap": "complete",
+    "ecad_check_impedance": "pass",
+    "ecad_check_diff_impedance": "pass",
 }
 
 
@@ -1388,6 +1391,8 @@ def _info_readout(check_name: str, r: dict) -> dict:
     if check_name in ("run_fea_modal", "run_cfd_flow", "run_cfd_accurate"):
         return {key: r[key] for key in ("freqs_hz", "cd", "drag_n", "converged", "warnings")
                 if key in r}
+    if check_name == "ecad_simulate":
+        return {key: r[key] for key in ("analysis", "reading", "warnings") if key in r}
     return {}
 
 
@@ -1466,7 +1471,7 @@ def _extract_score(check_name: str, reward_shape: str,
             verdict_field is None or r.get(verdict_field) is True)
         score = 1.0 if passed else 0.0
         if not passed:
-            detail = r.get("error") or r.get("summary") or r.get("verdict")
+            detail = r.get("error") or r.get("summary") or r.get("verdict") or r.get("reading")
             if not detail and verdict_field and r.get("ok"):
                 detail = f"{check_name} reported ok but not {verdict_field}=true"
             findings.append({
@@ -1497,19 +1502,14 @@ def _extract_score(check_name: str, reward_shape: str,
             else:
                 # Scalar metrics may sit at the top level OR nested under
                 # `summary`. The sim tools (run_fea_static / _modal / cfd)
-                # return {ok, doc_id, material, summary:{min_fos, …}}, so a
-                # top-level-only scan matched NOTHING for them and fell through
-                # to the `ok` fallback below — scoring 1.0 for any solve that
-                # merely COMPLETED. Measured 2026-08-04: an 80x50x4 aluminium
-                # plate at 50 kN solves ok=True with min_fos 0.9944 (the part
-                # FAILS) and scored a perfect 1.0. That is the fabricated-success
-                # shape in the very check that gates mission done-ness.
+                # return {ok, doc_id, material, summary:{min_fos, …}}. A result
+                # without any of these numbers scores 0.0: finishing is not passing.
                 _nested = r.get("summary")
                 _sources = [r, _nested] if isinstance(_nested, dict) else [r]
-                for key in ("match_pct", "score", "min_fos", "cd", "max_von_mises_mpa",
-                            "coverage_ratio", "machined_fraction"):
+                for key in ("match_pct", "score", "min_fos", "coverage_ratio",
+                            "machined_fraction"):
                     src = next((s for s in _sources if key in s), None)
-                    if src is not None:
+                    if src is not None and (src[key] is not None or key == "min_fos"):
                         val = src[key]
                         if key == "match_pct":
                             score = min(float(val) / 100.0, 1.0)
@@ -1517,14 +1517,14 @@ def _extract_score(check_name: str, reward_shape: str,
                             score = 0.0
                             findings.append({"check": check_name, "ok": False,
                                              "detail": part_movement.no_safety_factor(src)})
+                        elif val is None:
+                            break
                         elif key == "min_fos":
                             score = min(float(val) / 2.0, 1.0)  # FoS 2+ → 1.0
                             if loose_elements.affected(src, key):
                                 findings.append({"check": check_name, "ok": False,
                                                  "detail": f"min_fos {val}: "
                                                  + loose_elements.note(src, key)})
-                        elif key == "max_von_mises_mpa":
-                            score = 1.0 if r.get("ok", True) else 0.0
                         else:
                             fval = float(val)
                             if 0.0 <= fval <= 1.0:
@@ -1533,14 +1533,16 @@ def _extract_score(check_name: str, reward_shape: str,
                                 score = min(abs(fval) / 100.0, 1.0)
                         found = True
                         break
-            if not found:
-                score = 1.0 if r.get("ok", False) else 0.0
-            if not r.get("ok", True):
+            if r.get("ok") is not True:  # the number may be fine and another condition not
+                score = min(score, 0.99)
                 findings.append({
                     "check": check_name,
                     "ok": False,
-                    "detail": r.get("summary") or r.get("error") or "",
+                    "detail": r.get("error") or r.get("summary") or "",
                 })
+            elif not found:
+                findings.append({"check": check_name, "ok": False,
+                                 "detail": f"{check_name} gave no number to judge it by"})
 
     elif reward_shape == "dfm":
         checks = r.get("checks") if isinstance(r.get("checks"), list) else []

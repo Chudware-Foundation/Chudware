@@ -37,7 +37,7 @@ def register_verify_tools(mcp: FastMCP) -> None:
         Returns stable scores/findings plus coverage and limitations. A PASS covers ONLY
         checks named in scores. Names in skipped did not run and are not passes; names in
         informational (measure_part, measure_between, query_geometry, run_fea_modal,
-        run_cfd_flow, run_cfd_accurate) completed a reading that has no pass criterion, so
+        run_cfd_flow, run_cfd_accurate, ecad_simulate) completed a reading that has no pass criterion, so
         they are neither. A simulation that outlasts the call is skipped with reason
         still_solving and its job_id, and the verdict is then "still_solving" unless another
         check failed: wait_job, then read sim_results. In particular,

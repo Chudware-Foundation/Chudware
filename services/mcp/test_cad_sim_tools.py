@@ -2654,8 +2654,9 @@ def test_joints_from_faces_use_the_picked_part_and_refuse_vague_records(monkeypa
 def test_a_coarse_mesh_solve_scores_zero_in_a_mission():
     """Without a safety factor the scorer fell through to the stress and gave full marks."""
     from services.verify.battery import _extract_score
-    solved = {"ok": True, "summary": {"max_von_mises_mpa": 12.0, "max_disp_mm": 0.1}}
+    solved = {"ok": True, "summary": {"max_von_mises_mpa": 12.0, "min_fos": 20.0}}
     assert _extract_score("run_fea_static", "scalar", json.dumps(solved))[0] == 1.0
+    del solved["summary"]["min_fos"]
     solved["summary"]["draft"] = "Coarse mesh: not for a safety factor."
     score, findings = _extract_score("run_fea_static", "scalar", json.dumps(solved))
     assert score == 0.0 and findings[0]["detail"].startswith("Coarse mesh:")

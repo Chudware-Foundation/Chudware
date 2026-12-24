@@ -817,10 +817,54 @@ def test_extract_score_top_level_metric_still_wins():
 def test_extract_score_string_summary_is_not_treated_as_metrics():
     """`summary` is a human string on several checks — it must not be indexed."""
     from services.verify.battery import _extract_score
-    score, _ = _extract_score(
+    score, findings = _extract_score(
         "run_fea_static", "scalar",
         json.dumps({"ok": True, "summary": "solved in 3 s"}))
-    assert score == pytest.approx(1.0)   # bare-ok fallback, no crash
+    assert score == 0.0, "finishing is not passing"
+    assert "no number" in findings[0]["detail"]
+
+
+@pytest.mark.parametrize("check, result", [
+    # A stress with nothing to compare it with.
+    ("run_fea_static", {"ok": True, "summary": {"max_von_mises_mpa": 900.0}}),
+    ("run_fea_static", {"ok": True, "summary": {"max_von_mises_mpa": 900.0, "min_fos": None}}),
+    # The boolean failed on sick geometry, so there is no match to report.
+    ("compare_parts", {"ok": True, "degraded": True, "match_pct": None, "summary": "bbox only"}),
+])
+def test_a_scalar_check_without_its_number_scores_nothing(check, result):
+    from services.verify.battery import _extract_score
+    score, findings = _extract_score(check, "scalar", result)
+    assert score == 0.0
+    assert findings and findings[0]["ok"] is False
+
+
+def test_a_full_number_does_not_hide_another_failed_condition():
+    """round_trip matches 100 % of the volume and still leaves open edges."""
+    from services.verify.battery import _extract_score
+    score, findings = _extract_score(
+        "round_trip", "scalar", {"ok": False, "match_pct": 100.0, "eval_check_clean": False})
+    assert score < 1.0
+    assert findings[0]["ok"] is False
+
+
+@pytest.mark.parametrize("check", ["ecad_check_impedance", "ecad_check_diff_impedance"])
+@pytest.mark.parametrize("passed", [True, False])
+def test_impedance_is_judged_by_its_verdict_not_by_finishing(check, passed):
+    from services.verify.battery import CHECKS, _extract_score
+    score, findings = _extract_score(check, CHECKS[check][4], {
+        "ok": True, "pass": passed, "complete": True, "reading": "Net CLK: Z0=71.0 ohm"})
+    assert score == (1.0 if passed else 0.0)
+    assert [f["detail"] for f in findings] == ([] if passed else ["Net CLK: Z0=71.0 ohm"])
+
+
+def test_a_circuit_simulation_is_a_reading(monkeypatch):
+    from services.verify import battery as bat
+    monkeypatch.setattr(bat, "_adapt_check_kwargs", lambda *_: ({}, None))
+    monkeypatch.setattr(bat, "_get_fn", lambda *_: lambda **_kw: json.dumps(
+        {"ok": True, "analysis": "op", "reading": "V(OUT) = 0.1 V"}))
+    r = bat.verify("ecad-1", ["ecad_simulate"])
+    assert not r["scores"]
+    assert r["informational"]["ecad_simulate"]["reading"] == "V(OUT) = 0.1 V"
 
 
 @pytest.mark.parametrize("mass_material", [
@@ -1159,7 +1203,7 @@ def test_adapt_impedance_runs_with_board_net(monkeypatch):
         seen["net"] = net_or_ref
         seen["target"] = target
         seen["doc_id"] = doc_id
-        return json.dumps({"ok": True, "z0": 50.0, "score": 1.0})
+        return json.dumps({"ok": True, "pass": True, "complete": True, "z0": 60.0})
 
     monkeypatch.setattr(bat, "_find_ecad_board_doc", lambda preferred=None: "pcb-1")
     monkeypatch.setattr(bat, "_board_routed_nets", lambda bid: ["GND", "CLK"])
@@ -1200,7 +1244,7 @@ def test_adapt_diff_impedance_runs_with_pair(monkeypatch):
         seen["net_n"] = net_n
         seen["target"] = target
         seen["doc_id"] = doc_id
-        return json.dumps({"ok": True, "z_diff": 100.0, "score": 1.0})
+        return json.dumps({"ok": True, "pass": True, "complete": True, "z0": 90.0})
 
     monkeypatch.setattr(bat, "_find_ecad_board_doc", lambda preferred=None: "pcb-1")
     monkeypatch.setattr(bat, "_board_routed_nets", lambda bid: ["USB_DP", "USB_DN"])
