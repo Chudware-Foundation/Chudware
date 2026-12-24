@@ -12,6 +12,7 @@
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -470,6 +471,27 @@ TEST_CASE("three walls that meet in an inner corner keep it") {
         CHECK(covered(mesh, skin, inner, gp_Pnt(40, 21, 19)) == doctest::Approx(17.0));
         CHECK(covered(mesh, skin, inner, gp_Pnt(23, 40, 19)) == doctest::Approx(19.0));
         CHECK(covered(mesh, skin, inner, gp_Pnt(23, 21, 40)) == doctest::Approx(21.0));
+    }
+}
+
+TEST_CASE("a step far lower than an element does not stop the mesher") {
+    // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
+    const TopoDS_Shape block = BRepAlgoAPI_Fuse(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 10)).Shape(),
+        BRepPrimAPI_MakeBox(gp_Pnt(-0.03, -0.03, 10), gp_Pnt(20.03, 20.03, 20)).Shape()).Shape();
+    const Part part(block, "low_step");
+    for (const double size : {4.0, 2.0}) {
+        MeshOptions options;
+        options.target_size_mm = size;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(size << " " << mesh.error << cad_departure_warning(mesh.departure));
+        REQUIRE(mesh.ok);
+        // The warning still says how far off the mesh is there.
+        CHECK(mesh.departure.reportable());
+        CHECK(mesh.departure.max_mm < 0.05);
+        CHECK(volume_of(mesh) == doctest::Approx(4000.0 + 20.06 * 20.06 * 10.0).epsilon(0.005));
+        CHECK(nearest_node(mesh, 0, 0, 0) < 1e-5);
+        CHECK(nearest_node(mesh, 20.03, 20.03, 20) < 1e-5);
     }
 }
 
