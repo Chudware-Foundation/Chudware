@@ -101,6 +101,7 @@ def test_a_conversation_starts_with_the_commands_first_on_its_path(tmp_path, mon
     monkeypatch.setattr(host, "_rpc_factory", lambda: Client)
     monkeypatch.setattr(host, "_resolve_binary", lambda required: "omp")
     monkeypatch.setattr(omp_host, "_cad_system_prompt_template", lambda binary: None)
+    monkeypatch.setattr(omp_host, "_binary_help", lambda binary: "usage: omp")
     monkeypatch.setattr(omp_host, "_binary_supports_flag", lambda binary, flag: True)
     monkeypatch.setattr(paths, "ROOT", tmp_path, raising=False)
 
