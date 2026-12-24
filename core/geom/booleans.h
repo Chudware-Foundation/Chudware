@@ -107,7 +107,8 @@ bool brep_valid(const TopoDS_Shape& s);
 
 // BRepCheck for a boolean's result, skipping the faces it shares with its target: true when
 // the solids, the shells and every face not in `target` pass. A face is checked on its own
-// boundary only, so if this is true and `target` is valid, `result` is valid. False when a
+// boundary only, so if this is true and `target` is valid, `result` is valid. Of a flat face
+// with holes, those that `target` has in the same outline are not checked again. False when a
 // check fails or the shape is not made of plain solids; run the full check then. A
 // cavity whose faces are all in `target` is not checked for its place either, unless another
 // solid of the result reaches it.

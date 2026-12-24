@@ -506,12 +506,36 @@ TEST_CASE("a plate with many holes is checked and meshed like any other") {
     CHECK(geom::valid_except_shared_faces(good, none));
     CHECK(geom::brep_valid(good));
     CHECK(geom::brep_valid(plate(ring(10, 10, 0.5))));
+    // The faces of a plate before its extra hole, the only one narrower than 5, was made.
+    const auto before = [&](const TopoDS_Shape& after) {
+        const auto extra = [](const TopoDS_Shape& s) {
+            const BRepAdaptor_Curve curve(TopoDS::Edge(TopExp_Explorer(s, TopAbs_EDGE).Current()));
+            return curve.GetType() == GeomAbs_Circle && curve.Circle().Radius() < 2.5;
+        };
+        BRep_Builder builder;
+        TopoDS_Compound faces;
+        builder.MakeCompound(faces);
+        for (TopExp_Explorer ex(after, TopAbs_FACE); ex.More(); ex.Next()) {
+            TopoDS_Shape face = ex.Current().EmptyCopied();
+            bool side = false;
+            for (TopoDS_Iterator wire(ex.Current()); wire.More(); wire.Next())
+                if (!extra(wire.Value())) builder.Add(face, wire.Value());
+                else side = ex.Current().NbChildren() == 1;
+            if (!side) builder.Add(faces, face);
+        }
+        return faces;
+    };
+    const TopoDS_Shape drilled = plate(ring(10, 10, 0.5));
+    REQUIRE(BRepCheck_Analyzer(before(drilled)).IsValid());
+    CHECK(geom::valid_except_shared_faces(drilled, before(drilled)));
     // holes that cross, lie one in the other, cross the outline or lie outside it
     for (const TopoDS_Wire& extra :
-         {ring(8, 5, 2), ring(5, 5, 1), ring(100, 10, 0.5), ring(150, 10, 3)}) {
+         {ring(8, 5, 2), ring(5, 5, 1), ring(100, 10, 0.5), ring(150, 10, 2)}) {
         const TopoDS_Shape bad = plate(extra);
         REQUIRE_FALSE(BRepCheck_Analyzer(bad).IsValid());
         CHECK_FALSE(geom::valid_except_shared_faces(bad, none));
+        REQUIRE(BRepCheck_Analyzer(before(bad)).IsValid());
+        CHECK_FALSE(geom::valid_except_shared_faces(bad, before(bad)));
         CHECK_FALSE(geom::brep_valid(bad));
     }
 

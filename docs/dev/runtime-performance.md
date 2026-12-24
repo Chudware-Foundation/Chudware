@@ -273,6 +273,11 @@ parts. Milliseconds on a plate with 110 to 120 features, medians of three altern
 | Change the last hole | 306 | 197 |
 | `eval_check` | 202 | 21 |
 
+A flat face that gains a hole used to be checked with all its older holes. Holes that the valid
+body before had, edge for edge and in the same outline, are now left out unless a new one
+reaches them. On the same plate this took adding a boss from 121 to 106 ms and a hole from 134
+to 107 ms, and changing the last boss from 176 to 109 ms and the last hole from 240 to 106 ms.
+
 ### Sketches with many holes
 
 An extrude or sweep of several sketch regions used to fuse their solids one by one, so each

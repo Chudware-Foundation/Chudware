@@ -36,6 +36,7 @@
 #include <Geom_ToroidalSurface.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <Message_ProgressScope.hxx>
+#include <NCollection_DataMap.hxx>
 #include <Precision.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
@@ -43,6 +44,7 @@
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -61,6 +63,7 @@
 #include <gp_Trsf.hxx>
 
 #include <algorithm>
+#include <iterator>
 #include <atomic>
 #include <cmath>
 #include <map>
@@ -580,10 +583,64 @@ bool has_many_holes(const TopoDS_Face& face) {
     return true;
 }
 
-// Faces that are all valid only if the flat `face` is: each has the outer wire and some of the
-// holes. Holes whose boxes in the plane do not touch cannot cross or enclose each other, so
-// only those that do have to be checked together.
-void add_in_parts(const TopoDS_Face& face, TopoDS_Compound& out) {
+// The wires `face` has in common with faces of `body` on the same surface, by their edges: a
+// boolean rebuilds the wires of a face it changes, but keeps the edges it does not touch.
+class SharedWires {
+public:
+    SharedWires(const TopoDS_Face& face, const TopoDS_Shape& body) {
+        TopLoc_Location at, here;
+        const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, at);
+        int faces = 0;
+        for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face& other = TopoDS::Face(ex.Current());
+            if (BRep_Tool::Surface(other, here) != surface || !here.IsEqual(at) ||
+                BRep_Tool::Tolerance(other) != BRep_Tool::Tolerance(face))
+                continue;
+            ++faces;
+            for (TopoDS_Iterator wire(other.Oriented(TopAbs_FORWARD)); wire.More(); wire.Next()) {
+                for (TopoDS_Iterator edge(wire.Value()); edge.More(); edge.Next())
+                    edges_.Bind(edge.Value(), {wires_.size(), edge.Value().Orientation()});
+                wires_.push_back({faces, wire.Value().NbChildren()});
+            }
+        }
+    }
+
+    // The number of the face that has this wire, edge for edge, or 0.
+    int face_with(const TopoDS_Shape& wire) const {
+        std::size_t same = wires_.size();
+        for (TopoDS_Iterator edge(wire); edge.More(); edge.Next()) {
+            const Use* use = edges_.Seek(edge.Value());
+            if (!use || use->orientation != edge.Value().Orientation() ||
+                (same != wires_.size() && use->wire != same))
+                return 0;
+            same = use->wire;
+        }
+        return same != wires_.size() && wires_[same].edges == wire.NbChildren() ? wires_[same].face
+                                                                                : 0;
+    }
+
+private:
+    struct Use {
+        std::size_t wire;
+        TopAbs_Orientation orientation;
+    };
+    struct Wire {
+        int face, edges;
+    };
+    NCollection_DataMap<TopoDS_Shape, Use, TopTools_ShapeMapHasher> edges_;
+    std::vector<Wire> wires_;
+};
+
+// Adds faces that are all valid only if the flat `face` is, given that those of `valid` are:
+// each has the outer wire and some of the holes. Holes whose boxes in the plane do not touch
+// cannot cross or enclose each other, so only those that do have to be checked together, and
+// not again when a face of `valid` has the same ones in the same outline. False, adding
+// nothing, when checking the whole face is no slower.
+bool add_in_parts(const TopoDS_Face& face, const TopoDS_Shape& valid, TopoDS_Compound& out) {
+    constexpr int kFewHoles = 8;
+    if (face.NbChildren() <= kFewHoles ||
+        Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face)).IsNull())
+        return false;
     gp_Trsf flat;
     flat.SetTransformation(Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face))->Position());
     struct Wire {
@@ -618,6 +675,17 @@ void add_in_parts(const TopoDS_Face& face, TopoDS_Compound& out) {
     std::map<std::size_t, std::vector<std::size_t>> groups;
     for (std::size_t i = 1; i < wires.size(); ++i) groups[group_of(i)].push_back(i);
 
+    const SharedWires shared(face, valid);
+    bool skipped = false;
+    if (const int home = shared.face_with(wires[0].shape))
+        for (auto group = groups.begin(); group != groups.end();) {
+            const bool checked = std::all_of(group->second.begin(), group->second.end(),
+                [&](std::size_t i) { return shared.face_with(wires[i].shape) == home; });
+            skipped = skipped || checked;
+            group = checked ? groups.erase(group) : std::next(group);
+        }
+    if (!skipped && !has_many_holes(face)) return false;
+
     BRep_Builder builder;
     TopoDS_Shape part;
     int holes = 0;
@@ -635,19 +703,17 @@ void add_in_parts(const TopoDS_Face& face, TopoDS_Compound& out) {
         if (holes >= kManyHoles / 4) finish();
     }
     finish();
+    return true;
 }
 
-// BRepCheck of a compound of faces.
-bool faces_valid(const TopoDS_Compound& faces) {
+// BRepCheck of a compound of faces, given that those of `valid` are.
+bool faces_valid(const TopoDS_Compound& faces, const TopoDS_Shape& valid) {
     BRep_Builder builder;
     TopoDS_Compound parts;
     builder.MakeCompound(parts);
     for (TopoDS_Iterator it(faces); it.More(); it.Next()) {
         const TopoDS_Face& face = TopoDS::Face(it.Value());
-        if (has_many_holes(face))
-            add_in_parts(face, parts);
-        else
-            builder.Add(parts, face);
+        if (!add_in_parts(face, valid, parts)) builder.Add(parts, face);
     }
     return BRepCheck_Analyzer(parts).IsValid();
 }
@@ -709,7 +775,7 @@ bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& t
         } else {
             return false;
         }
-        return faces_valid(fresh);
+        return faces_valid(fresh, target);
     } catch (const Standard_Failure&) {
         return false;
     }
