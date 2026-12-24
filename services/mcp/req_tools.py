@@ -148,7 +148,14 @@ def register_req_tools(mcp: "FastMCP") -> None:
         - ``add_need``:        Add a stakeholder need.  Requires ``need_text``.
         - ``add_requirement``: Add a new requirement.  Requires ``need_id``, ``kind``,
                                ``text``, ``verify_by`` (list of ``{verifier, args?}``).
-                               ``quantity`` is optional for qualitative requirements.
+                               ``quantity`` is optional for qualitative requirements:
+                               ``{param, op, value, unit}`` with op ``>=``, ``<=``, ``==`` (and
+                               ``tol: {plus, minus}``) or ``range`` (and ``value_max``). For
+                               automatic verification ``param`` is the name of the number in the
+                               verifier's result, in that number's unit: ``min_fos`` or
+                               ``max_von_mises_mpa`` (run_fea_static), ``freqs_hz``
+                               (run_fea_modal), ``min_thickness_mm`` (wall_thickness),
+                               ``mass_g`` (measure_part), ``distance`` in mm (measure_between).
         - ``update_requirement``: Update fields of an existing requirement.  Requires
                                ``requirement_id``; supply any of ``text``, ``kind``,
                                ``quantity``, ``verify_by`` to change.
@@ -280,12 +287,19 @@ def register_req_tools(mcp: "FastMCP") -> None:
         doc_id: Optional[str] = None,
         req_path: Optional[str] = None,
         req_doc_id: Optional[str] = None,
+        verifier_inputs: Optional[dict] = None,
     ) -> str:
         """Auto-verify a single requirement by running its named ``verify_by`` verifiers.
 
         Runs the battery verifiers listed in the requirement's ``verify_by`` field,
         writes the result (status + evidence) back into the requirements doc, and
         returns a JSON summary.
+
+        Every verifier must pass. A requirement with a ``quantity`` is verified only when a
+        verifier measured the number that ``quantity.param`` names and it meets the limit; when
+        none did, the status stays as it is and ``summary`` lists the names to choose from. A
+        tool that only takes a reading (measure_part, run_fea_modal) verifies nothing without a
+        quantity. A simulation is waited for, however long it takes.
 
         Verifiers not supported by the battery in v1 (``confirm_dimensions``,
         ``dfm_check``, ``fit_report``) are skipped and noted in the response.
@@ -296,6 +310,9 @@ def register_req_tools(mcp: "FastMCP") -> None:
             req_path:       Path to the ``.req.json`` file holding the requirements doc.
             req_doc_id:     Doc-meta doc_id holding the requirements doc (alternative
                             to req_path; if omitted, falls back to ``doc_id``).
+            verifier_inputs: More arguments for the verifiers, by name. A simulation needs
+                            its setup here: ``{"run_fea_static": {"fixtures": [...],
+                            "loads": [...], "material": "steel"}}``.
 
         Returns JSON: ``{ok, requirement_id, status, evidence_count, verifiers_run, unsupported}``.
         """
@@ -313,6 +330,7 @@ def register_req_tools(mcp: "FastMCP") -> None:
             "req_doc_id": _req_doc_id,
             "doc_id": doc_id,
             "check_type": "requirement",
+            "verifier_inputs": verifier_inputs,
         }
         verdict, output_state = _run_requirement_verify(
             node_id="mcp-req-verify",

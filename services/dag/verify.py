@@ -655,6 +655,39 @@ def _make_output(
     }
 
 
+# Result names end in their unit; names without one (distance) hold a unit of the requirements
+# contract.
+_UNIT_ENDINGS = ("mm", "mm2", "mm3", "deg", "g", "kg", "n", "nm", "mpa", "hz", "c", "s", "ms",
+                 "mm_s", "m_s", "pct", "w", "ohm")
+_PLAIN_UNITS = ("mm", "mm2", "mm3", "mm_s", "deg", "g", "n", "mpa", "", "1", "-", "\u2014")
+
+
+def _numbers(result: dict) -> dict[str, list[float]]:
+    """The numbers a tool reports by name, at the top and one level down. A list counts as all its
+    values. A name that stands for different numbers in two places is left out."""
+    found: dict[str, list[float]] = {}
+    clash: set[str] = set()
+    for part in (result, *(v for v in result.values() if isinstance(v, dict))):
+        for name, value in part.items():
+            values = value if isinstance(value, list) else [value]
+            if not values or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                                 or not math.isfinite(v) for v in values):
+                continue
+            if found.setdefault(name, values) != values:
+                clash.add(name)
+    return {name: values for name, values in found.items() if name not in clash}
+
+
+def _in_unit(name: str, unit: str) -> bool:
+    """Whether the number of this name is in the unit a requirement states."""
+    unit = (unit or "").strip().lower()
+    for old, new in (("\u00b2", "2"), ("\u00b3", "3"), ("\u00b0", ""), ("/", "_"), ("%", "pct"),
+                     ("\u00b7", ""), ("\u03c9", "ohm"), ("^", ""), (" ", "")):
+        unit = unit.replace(old, new)
+    ending = max((e for e in _UNIT_ENDINGS if name.lower().endswith("_" + e)), key=len, default=None)
+    return unit == ending or (ending is None and unit in _PLAIN_UNITS)
+
+
 def _run_requirement_verify(
     node_id: str,
     node_name: str,
@@ -672,9 +705,13 @@ def _run_requirement_verify(
       req_path    — (optional) path to .req.json file
       req_doc_id  — (optional) doc-meta doc_id holding the req doc
       doc_id      — (optional) geometry doc the verifiers run against
+      verifier_inputs — (optional) more arguments, by verifier name:
+                    {"run_fea_static": {"fixtures": [...], "loads": [...]}}
 
     Fail-closed: any exception / missing req → ESCALATE.
-    Every verify_by verifier the battery supports must pass (score >= 0.5) to flip to verified.
+    Every verify_by verifier the battery supports must pass to flip to verified, and a
+    requirement with a quantity needs a verifier that measured it: quantity.param is the name of a
+    number in that tool's result.
     VALID_VERIFIERS not in battery.CHECKS are skipped (v1 limitation, not a failure).
     """
     from services.verify.battery import CHECKS as _BATTERY_CHECKS
@@ -684,6 +721,7 @@ def _run_requirement_verify(
     req_path: str | None = node_inputs.get("req_path")
     req_doc_id: str | None = node_inputs.get("req_doc_id")
     geo_doc_id: str | None = node_inputs.get("doc_id")
+    more_inputs: dict[str, dict] = node_inputs.get("verifier_inputs") or {}
 
     def _escalate(reason: str, summary: str) -> tuple[str, dict[str, Any]]:
         out = _make_output(
@@ -722,14 +760,16 @@ def _run_requirement_verify(
                          f"Verify node {node_name!r}: requirement {req_id!r} not found in doc.")
 
     # Collect supported verifiers (those in battery.CHECKS). An "info" check (measure_part,
-    # measure_between) takes a reading with no pass criterion, so it cannot verify a requirement.
+    # run_fea_modal) or a match percentage has no limit of its own: only the requirement's
+    # quantity can turn its reading into a verdict.
+    quantity = req_obj.quantity
     _UNSUPPORTED_IN_BATTERY = {"confirm_dimensions", "dfm_check", "fit_report"}
     supported: list[dict] = []
     unsupported: list[str] = []
     for vr in req_obj.verify_by:
         name = vr.verifier
         if (name in _UNSUPPORTED_IN_BATTERY or name not in _BATTERY_CHECKS
-                or _BATTERY_CHECKS[name][4] == "info"):
+                or quantity is None and (_BATTERY_CHECKS[name][4] == "info" or name == "compare_parts")):
             unsupported.append(name)
         else:
             supported.append({"verifier": name, "args": vr.args})
@@ -738,7 +778,17 @@ def _run_requirement_verify(
         return _escalate("no_supported_verifiers",
                          f"Verify node {node_name!r}: requirement {req_id!r} has no verifiers "
                          f"supported by the battery (v1 limitation). "
-                         f"Unsupported: {unsupported}")
+                         f"Unsupported: {unsupported}. A tool that only takes a reading needs a "
+                         f"quantity to compare it with.")
+    if stray := sorted(set(more_inputs) - {entry["verifier"] for entry in supported}):
+        return _escalate("unknown_verifier_inputs",
+                         f"Verify node {node_name!r}: verifier_inputs names {stray}, which requirement "
+                         f"{req_id!r} is not verified by.")
+    if quantity is not None and not _in_unit(quantity.param, quantity.unit):
+        return _escalate("quantity_unit",
+                         f"Verify node {node_name!r}: requirement {req_id!r} cannot be compared: "
+                         f"{quantity.param} is not in {quantity.unit!r}. Give it in the unit of the "
+                         f"tool's result.")
 
     # Run verifiers — every one must pass: a failed or crashed one is not outvoted
     verifier_results: list[dict[str, Any]] = []
@@ -773,41 +823,61 @@ def _run_requirement_verify(
         call_kwargs: dict[str, Any] = {}
         if geo_doc_id is not None:
             call_kwargs["doc_id"] = geo_doc_id
+        call_kwargs.update(more_inputs.get(verifier_name) or {})
+        if verifier_name == "wall_thickness":
+            call_kwargs["image"] = False  # its data comes alone, without the picture
 
         # Call
         try:
             raw_result = tool_fn(**call_kwargs)
+            if isinstance(raw_result, str):
+                try:
+                    raw_result = json.loads(raw_result)
+                except ValueError:
+                    pass  # scored below as a reply that cannot be read
+            result_dict = (_finished(raw_result) if isinstance(raw_result, dict)
+                           else {"raw": str(raw_result)})
         except Exception as exc:
             verifier_results.append({
                 "verifier": verifier_name, "error": str(exc), "passed": False,
             })
             continue
 
-        # Extract score
-        score, findings = _battery_extract_score(verifier_name, reward_shape, raw_result)
-        passed_this = score >= 0.5
-
-        if isinstance(raw_result, str):
-            try:
-                import json as _json
-                result_dict = _json.loads(raw_result)
-            except Exception:
-                result_dict = {"raw": raw_result}
-        else:
-            result_dict = raw_result if isinstance(raw_result, dict) else {"raw": str(raw_result)}
-
-        verifier_results.append({
+        # Extract score. None is a reading. A safety factor of 1 scores 0.5 and the quantity judges a
+        # match percentage; anything else passes only in full, not with a few findings.
+        score, findings = _battery_extract_score(verifier_name, reward_shape, result_dict)
+        passed_this = score is None or score >= (0.5 if reward_shape == "scalar" else 1.0)
+        entry = {
             "verifier": verifier_name,
             "passed": passed_this,
             "score": score,
             "result": result_dict,
             "findings": findings,
             "source": "battery",
-        })
+        }
+        if quantity is not None:
+            measured = _numbers(result_dict).get(quantity.param)
+            if measured is not None:
+                entry["quantity"] = {"required": quantity.format_short(), "measured": measured,
+                                     "met": all(map(quantity.met_by, measured))}
+                entry["passed"] = passed_this and entry["quantity"]["met"]
+            elif score is None:  # a reading of something else
+                unsupported.append(verifier_name)
+                entry.update(skipped=True, reason="quantity_not_in_result")
+        verifier_results.append(entry)
 
     ran = [r for r in verifier_results if not r.get("skipped")]
     all_passed = bool(ran) and all(r["passed"] for r in ran)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
+    if quantity is not None and all(r["passed"] for r in ran) and not any("quantity" in r for r in ran):
+        reported = {name for r in verifier_results for name in _numbers(r.get("result") or {})}
+        fitting = [n for n in reported if quantity.unit and _in_unit(n, quantity.unit)
+                   and any(n.lower().endswith("_" + e) for e in _UNIT_ENDINGS)]
+        return _escalate(
+            "quantity_not_measured",
+            f"Verify node {node_name!r}: requirement {req_id!r} asks for {quantity.format_short()}, "
+            f"but no verifier that ran reports a number named {quantity.param!r}. Set quantity.param to "
+            f"one of: {', '.join(sorted(fitting or reported)) or 'none reported'}.")
 
     # Build evidence list for writeback
     import datetime as _dt
@@ -818,6 +888,7 @@ def _run_requirement_verify(
             "result": r.get("result", {}),
             # The battery verdict. A tool's own `ok` can mean "the check ran", not "passed".
             "passed": r["passed"],
+            **({"quantity": r["quantity"]} if "quantity" in r else {}),
             "ts": _now,
             "source": "battery",
         }
@@ -873,6 +944,10 @@ def _run_requirement_verify(
             + ("escalating (budget exhausted)" if verdict == VERDICT_ESCALATE
                else f"retrying (budget remaining: {new_budget})")
             + f" in {elapsed_ms / 1000:.1f}s."
+            + "".join(f" {r['verifier']} measured {quantity.param} = "
+                      f"{', '.join(f'{v:g}' for v in r['quantity']['measured'][:6])}, required "
+                      f"{r['quantity']['required']}."
+                      for r in ran if not r.get("quantity", {}).get("met", True))
         )
         out = _make_output(
             verdict, node_inputs, new_budget, "requirement",

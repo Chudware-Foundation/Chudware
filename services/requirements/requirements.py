@@ -120,6 +120,20 @@ class Quantity:
             tol=copy.deepcopy(d["tol"]) if d.get("tol") else None,
         )
 
+    def met_by(self, value: float) -> bool:
+        """Whether a measured value in this quantity's unit meets it. ``tol`` belongs to ``==``;
+        without one the values must agree to a millionth, since results are rounded."""
+        slack = 1e-6 * max(abs(self.value), abs(self.value_max or 0.0), 1e-3)
+        if self.op == ">=":
+            return value >= self.value - slack
+        if self.op == "<=":
+            return value <= self.value + slack
+        if self.op == "range":
+            return (self.value_max is not None
+                    and self.value - slack <= value <= self.value_max + slack)
+        tol = self.tol or {}
+        return -tol.get("minus", 0.0) - slack <= value - self.value <= tol.get("plus", 0.0) + slack
+
     def format_short(self) -> str:
         """Human-readable short form for markdown projection."""
         val_str = f"{self.value:g}"

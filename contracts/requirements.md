@@ -101,6 +101,10 @@
 - `op` values: `"=="` (exact), `">="` (minimum), `"<="` (maximum), `"range"` (requires both
   `value` and `value_max`).
 - `tol` is optional; when present both `plus` and `minus` are non-negative floats in the same unit.
+  It belongs to `"=="`. The other operators take the limit as written.
+- For automatic verification `param` is the name of a number in the verifier's result (`min_fos`,
+  `max_von_mises_mpa`, `freqs_hz`, `min_thickness_mm`, `mass_g`, `distance`) and `unit` is that number's
+  unit. Every value of a list has to meet the limit.
 
 ### 2.2 `verify_by`
 
@@ -126,8 +130,15 @@ Transition rules:
 - Agents MUST NOT set `user_confirmed` or `waived` autonomously.
 - With several `verify_by` entries, `verified` needs every one that the battery can run to pass. One that
   fails or crashes makes the requirement `failed`.
-- `measure_part`, `measure_between`, `query_geometry`, `run_fea_modal`, `run_cfd_flow` and `run_cfd_accurate`
-  give a reading, not a verdict, so on their own they never make a requirement `verified`.
+- A requirement with a `quantity` becomes `verified` only when a verifier reported the number named by
+  `param` and it meets the limit. When none reported it, or the unit differs, the status stays as it is
+  and the reason names the numbers there are. Evidence holds the comparison as
+  `quantity: {required, measured, met}`.
+- `measure_part`, `measure_between`, `query_geometry`, `run_fea_modal`, `run_cfd_flow`, `run_cfd_accurate`
+  and `compare_parts` give a reading, not a verdict, so without a `quantity` they never make a
+  requirement `verified`.
+- A verifier passes in full or not at all: one thin wall or one badly drafted face is a fail.
+  `run_fea_static` passes at a safety factor of 1; ask for more with `min_fos`.
 
 ### 2.4 `audit`
 

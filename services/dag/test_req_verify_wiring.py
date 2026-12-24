@@ -180,6 +180,98 @@ class TestReqVerifyWiring:
         assert requirement["status"] == "failed"
         assert [e["passed"] for e in requirement["trace"]["evidence"]] == [True, False]
 
+    @staticmethod
+    def _verify(req_file, quantity, reply, verifiers=("run_fea_static",), **inputs):
+        """R1 with a quantity, checked by tools that all answer `reply`."""
+        from services.dag.verify import run as dag_run
+
+        _build_req_doc(req_file)
+        data = json.loads(Path(req_file).read_text())
+        data["requirements"][0].update(quantity=quantity, verify_by=[{"verifier": v} for v in verifiers])
+        Path(req_file).write_text(json.dumps(data))
+        calls = []
+        context = _make_context("R1", req_file)
+        context["node_inputs"].update(inputs)
+        verdict, output = dag_run(_make_node(), context,
+                                  tool_fn_override=lambda **kw: calls.append(kw) or json.dumps(reply))
+        return verdict, output, json.loads(Path(req_file).read_text())["requirements"][0], calls
+
+    @pytest.mark.parametrize("quantity, status", [
+        ({"param": "min_fos", "op": ">=", "value": 2.5, "unit": "\u2014"}, "failed"),
+        ({"param": "min_fos", "op": ">=", "value": 1.8, "unit": "\u2014"}, "verified"),
+        ({"param": "max_von_mises_mpa", "op": "<=", "value": 100.0, "unit": "MPa"}, "failed"),
+        ({"param": "max_disp_mm", "op": "range", "value": 0.1, "value_max": 0.2, "unit": "mm"}, "verified"),
+        ({"param": "max_disp_mm", "op": "==", "value": 0.14, "unit": "mm"}, "failed"),
+        ({"param": "max_disp_mm", "op": "==", "value": 0.14, "unit": "mm",
+          "tol": {"plus": 0.02, "minus": 0.0}}, "verified"),
+    ])
+    def test_the_number_the_requirement_states_decides(self, req_file, quantity, status):
+        """The part holds (safety factor 1.9), but the requirement may ask for more."""
+        reply = {"ok": True, "summary": {"min_fos": 1.9, "max_von_mises_mpa": 130.0, "max_disp_mm": 0.15}}
+        verdict, output, requirement, _ = self._verify(req_file, quantity, reply)
+        assert requirement["status"] == status, output["summary"]
+        assert (verdict == "done") == (status == "verified")
+        measured = requirement["trace"]["evidence"][0]["quantity"]
+        assert measured["met"] == (status == "verified")
+        assert measured["measured"] == [reply["summary"][quantity["param"]]]
+        assert (measured["required"] in output["summary"]) == (status == "failed")
+
+    def test_a_number_nobody_measured_verifies_nothing(self, req_file):
+        reply = {"ok": True, "summary": {"min_fos": 5.0, "max_disp_mm": 0.1}}
+        verdict, output, requirement, _ = self._verify(
+            req_file, {"param": "deflection", "op": "<=", "value": 1.0, "unit": "mm"}, reply)
+        assert (verdict, output["data"]["reason"]) == ("escalate", "quantity_not_measured")
+        assert "one of: max_disp_mm." in output["summary"]
+        assert requirement["status"] == "user_confirmed" and not requirement["trace"]["evidence"]
+
+    @pytest.mark.parametrize("param, unit", [("max_disp_mm", "in"), ("max_disp_mm", "MPa"), ("distance", "in")])
+    def test_a_number_in_another_unit_is_not_compared(self, req_file, param, unit):
+        verdict, output, requirement, calls = self._verify(
+            req_file, {"param": param, "op": "<=", "value": 1.0, "unit": unit},
+            {"ok": True, "summary": {"min_fos": 5.0, param: 0.1}})
+        assert (verdict, output["data"]["reason"]) == ("escalate", "quantity_unit")
+        assert requirement["status"] == "user_confirmed" and not calls
+
+    @pytest.mark.parametrize("limit, status", [(100.0, "verified"), (130.0, "failed")])
+    def test_a_reading_becomes_a_verdict_through_the_quantity(self, req_file, limit, status):
+        """Every natural frequency has to meet the limit, so the lowest decides."""
+        _, output, requirement, _ = self._verify(
+            req_file, {"param": "freqs_hz", "op": ">=", "value": limit, "unit": "Hz"},
+            {"ok": True, "freqs_hz": [120.5, 340.0]}, verifiers=("run_fea_modal",))
+        assert requirement["status"] == status, output["summary"]
+
+    def test_a_match_percentage_needs_a_limit(self, req_file):
+        reply = {"ok": True, "match_pct": 60.0}
+        _, output, _, _ = self._verify(req_file, None, reply, verifiers=("compare_parts",))
+        assert output["data"]["reason"] == "no_supported_verifiers"
+        quantity = {"param": "match_pct", "op": ">=", "value": 95.0, "unit": "%"}
+        _, _, requirement, _ = self._verify(req_file, quantity, reply, verifiers=("compare_parts",))
+        assert requirement["status"] == "failed"
+
+    @pytest.mark.parametrize("verifier, reply", [
+        ("wall_thickness", {"ok": True, "min_wall_mm": 3.0, "min_thickness_mm": 2.4, "n_thin_regions": 1}),
+        ("draft_analysis", {"ok": True, "faces_below_threshold": ["F1", "F2"]}),
+    ])
+    def test_a_few_findings_are_a_fail(self, req_file, verifier, reply):
+        _, output, requirement, _ = self._verify(req_file, None, reply, verifiers=(verifier,))
+        assert requirement["status"] == "failed", output["summary"]
+
+    def test_the_verifier_gets_its_setup(self, req_file):
+        setup = {"fixtures": ["bottom"], "loads": [{"face": "top", "force": [0, 0, -10]}]}
+        reply = {"ok": True, "summary": {"min_fos": 3.0}}
+        verdict, _, _, calls = self._verify(req_file, None, reply, verifier_inputs={"run_fea_static": setup})
+        assert verdict == "done" and calls == [{"doc_id": "doc-abc", **setup}]
+        _, output, _, calls = self._verify(req_file, None, reply, verifier_inputs={"run_fea_modal": setup})
+        assert output["data"]["reason"] == "unknown_verifier_inputs" and not calls
+
+    def test_wall_thickness_is_asked_for_data_only(self, req_file):
+        """With its picture the reply is a list, which reads as no result."""
+        quantity = {"param": "min_thickness_mm", "op": ">=", "value": 5.0, "unit": "mm"}
+        reply = {"ok": True, "min_wall_mm": 1.0, "min_thickness_mm": 6.0, "n_thin_regions": 0}
+        _, output, requirement, calls = self._verify(req_file, quantity, reply, verifiers=("wall_thickness",))
+        assert requirement["status"] == "verified", output["summary"]
+        assert calls == [{"doc_id": "doc-abc", "image": False}]
+
     def test_req_report_shows_battery_evidence_distinct(self, req_file):
         """req_report must distinguish battery evidence from hand-entered."""
         from services.dag.verify import run as dag_run
