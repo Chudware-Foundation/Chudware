@@ -444,6 +444,11 @@ def fatigue_anchor(
     out["sa_eq_mpa"] = sa_eq
     out["fos_endurance"] = fos_endurance
 
+    if sy and max(abs(smax), abs(smin)) > sy:
+        # The S-N line holds only while the part stays elastic (Shigley: check first-cycle yield too).
+        out.update({"regime": "yields_first_cycle", "cycles": None})
+        return out
+
     # S-N life (Shigley Eq. 6-14..6-16, f=0.9). Same clamps as the host mirror
     # (services/mcp/fea_advanced.py sn_life) so cross-checks agree bit-for-bit.
     if sa_eq <= se:

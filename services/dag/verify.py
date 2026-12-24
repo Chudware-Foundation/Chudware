@@ -120,10 +120,11 @@ def _check_vibration_default(r: dict) -> bool:
 # is NOT a pass — it escalates, never silently green.
 def _check_fatigue_default(r: dict) -> bool:
     """Pass when the fatigue solve ran and the reported theory is in the INFINITE
-    (runout) regime — finite/overload life fails closed."""
+    (runout) regime — finite/overload life fails closed, and so does a peak at a sharp
+    inner corner, where the stress follows the mesh and there is no verdict."""
     if not r.get("ok", False) or r.get("skipped"):
         return False
-    return r.get("regime") == "infinite"
+    return r.get("regime") == "infinite" and "inner_corner" not in r
 
 def _check_thermal_default(r: dict) -> bool:
     """Pass when the thermal solve ran and returned a mid-plane temperature."""

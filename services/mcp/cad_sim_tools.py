@@ -2860,6 +2860,17 @@ def _collect_job_modal(st: dict, raw: dict) -> dict:
     return _collect_modal(meta, freqs, n, notes, note, raw, all_freqs)
 
 
+def _no_life_after_yield(life: dict, yield_fos) -> None:
+    """An S-N life holds only while the part stays elastic: none for one that yields at once."""
+    if yield_fos is None:
+        return
+    life["yield_fos"] = yield_fos
+    if yield_fos < 1.0:
+        for row in (life, *life["theories"].values()):
+            if row["regime"] != "static_overload":
+                row.update(cycles=None, regime="yields_first_cycle")
+
+
 def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     """COLLECT stage for a fatigue solve: Marin-corrected endurance + Basquin life."""
     from . import fea_advanced as fa  # noqa: PLC0415
@@ -2897,6 +2908,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         if kf < 1.0:
             raise ValueError("kf must be >= 1")
         life = fa.fatigue_summarize(theories, se, sut, theory=theory, kf=kf)
+        _no_life_after_yield(life, raw["summary"].get("yield_fos"))
         if mark := loose_elements.block_name(raw["summary"], "theories"):
             rest = raw["summary"][mark]["elsewhere"]["theories"]
             life[mark] = {
@@ -2907,6 +2919,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                    "add the real radius and run again." if mark == "inner_corner" else ""),
                 "elsewhere": fa.fatigue_summarize(rest, se, sut, theory=theory, kf=kf),
             }
+            _no_life_after_yield(life[mark]["elsewhere"], loose_elements.elsewhere(raw["summary"], "yield_fos"))
     except ValueError as exc:
         return {
             "ok": False,
@@ -2947,6 +2960,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "regime": life["regime"],
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
+                **({"yield_fos": life["yield_fos"]} if "yield_fos" in life else {}),
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
                 **{k: life[k] for k in ("loose_elements", "inner_corner") if k in life},
             },
@@ -6606,8 +6620,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          a hot spot identifier is refused rather than substituted
                          with the global maximum or an invented Kf.
 
-        Returns {ok, regime: infinite|finite|static_overload, cycles, fos_endurance,
-        se_corrected_mpa, theories{...}}. regime="infinite" ⇒ >1e6 cycles (runout).
+        Returns {ok, regime: infinite|finite|static_overload|yields_first_cycle, cycles, fos_endurance,
+        se_corrected_mpa, yield_fos, theories{...}}. regime="infinite" ⇒ >1e6 cycles (runout).
+        regime="yields_first_cycle" ⇒ the highest stress of the cycle is above the yield strength
+        (yield_fos < 1): the part bends for good on the first load, so it has no fatigue life.
         Degrades like run_fea_static when the C++ FEA mesher backend is unavailable.
         """
         try:

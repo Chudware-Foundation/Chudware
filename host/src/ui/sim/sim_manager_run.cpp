@@ -1966,6 +1966,9 @@ void SimManager::drainSimClientJob(AppState &st) {
                     " \xc2\xb7 " +
                     (life >= 1e6 ? std::string("infinite life (over 1,000,000 cycles)")
                                  : "life " + kit::fmtValue(life, 3) + " cycles");
+        if (const auto yieldFos = loosenote::yieldFos(sm); yieldFos && *yieldFos < 1.0)
+          s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 yields in the first cycle, yield FoS " +
+                      kit::fmtValue(*yieldFos, 3);
         if (const std::string noLife = loosenote::noSafetyFactor(sm); !noLife.empty()) {
           s.summary = std::string(kTheoryNames[m]) + " \xc2\xb7 " + noLife;
         } else if (loosenote::affected(sm, "crit_sigma_a")) {

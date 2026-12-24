@@ -586,6 +586,42 @@ TEST_CASE("the same cycle scores the same whichever way the load is written") {
     }
 }
 
+TEST_CASE("a part that yields on the first load gets no fatigue life") {
+    // A 1 mm^2 bar of A36 (yield 250, ultimate 400 MPa), nu = 0, so the stress is uniform.
+    const auto run = [](double force, double lmin, double lmax, bool with_yield = true) {
+        json fatigue = {{"se_corrected_mpa", 200.0}, {"ultimate_mpa", 400.0}, {"lmin", lmin}, {"lmax", lmax}};
+        if (with_yield) fatigue["yield_mpa"] = 250.0;
+        json study = cube_study(fatigue);
+        study["material"]["nu"] = 0.0;
+        if (!with_yield) study["material"].erase("yield_mpa");
+        study["loads"] = {{{"type", "pressure"}, {"magnitude", -force}, {"faces", cube_face(1.0)}}};
+        const json out = fea_run_fatigue(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        return out;
+    };
+    const auto warned = [](const json& out) {
+        return out.value("warnings", json::array()).dump().find("first_cycle_yield") != std::string::npos;
+    };
+    // 140 to 260 MPa: sa = 60, sm = 200, Goodman 60/(1 - 200/400) = 120, well under the endurance
+    // limit of 200. Yet the bar yields at 250 the first time it is loaded.
+    const json over = run(260.0, 140.0 / 260.0, 1.0);
+    CHECK(over["summary"]["theories"]["goodman"]["sa_eq_mpa"].get<double>() == doctest::Approx(120.0).epsilon(1e-6));
+    CHECK(over["summary"]["max_cycle_stress_mpa"].get<double>() == doctest::Approx(260.0).epsilon(1e-6));
+    CHECK(over["summary"]["yield_fos"].get<double>() == doctest::Approx(250.0 / 260.0).epsilon(1e-4));
+    CHECK(warned(over));
+    // The larger end of the cycle counts, whichever way it points.
+    const json reversed = run(260.0, -1.0, 0.5);
+    CHECK(reversed["summary"]["yield_fos"].get<double>() == doctest::Approx(250.0 / 260.0).epsilon(1e-4));
+    CHECK(warned(reversed));
+    const json under = run(240.0, 0.5, 1.0);
+    CHECK(under["summary"]["yield_fos"].get<double>() == doctest::Approx(250.0 / 240.0).epsilon(1e-4));
+    CHECK_FALSE(warned(under));
+    // Without a yield strength it cannot be checked, and the result says so.
+    const json unknown = run(260.0, 0.5, 1.0, false);
+    CHECK(unknown["summary"]["yield_fos"].is_null());
+    CHECK(unknown["solver_notes"].dump().find("not checked whether the part yields") != std::string::npos);
+}
+
 TEST_CASE("legacy load_type fallback: zero_based derives lmin=0,lmax=1") {
     json res = fea_run_fatigue(cube_study(json{{"se_corrected_mpa", 200.0},
                                                {"ultimate_mpa", 440.0},

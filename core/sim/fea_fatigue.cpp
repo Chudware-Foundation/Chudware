@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -408,6 +409,18 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         const json rest_peak =
             loose.value("elsewhere", json::object()).value("max_von_mises_raw_mpa", json());
         const double rest_vm = rest_peak.is_number() ? rest_peak.get<double>() + 1e-6 : -1.0;
+
+        // An S-N curve holds while the part stays elastic. A cycle with a high mean load can pass
+        // every mean-stress theory and still yield the part the first time the load is applied.
+        const double cycle_factor = std::max(std::abs(lmin), std::abs(lmax));
+        const double cycle_peak = *std::max_element(vm.begin(), vm.end()) * cycle_factor;
+        const auto yield_fos = [&](double stress) -> json {
+            if (Sy <= 0.0 || !no_life.empty()) return nullptr;
+            return round_nd(stress > 0.0 ? std::min(Sy / stress, 15.0) : 15.0, 4);
+        };
+        if (Sy <= 0.0)
+            notes.push_back("not checked whether the part yields in the first cycle: the material "
+                            "has no yield strength");
         std::array<double, 5> rest{};
         double rest_sa = 0.0, rest_sm = 0.0;
 
@@ -564,6 +577,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                   {"status", limit_morrow ? "mean_stress_limit_exceeded" : "ok"}}}}}}},
             {"solver_notes", notes}};
         (void)crit_i;
+        res["summary"]["max_cycle_stress_mpa"] = round_nd(cycle_peak, 4);
+        res["summary"]["yield_fos"] = yield_fos(cycle_peak);
         if (!no_life.empty()) res["summary"]["fos_note"] = no_life;
         // The stress field came from a static solve, so what that solve says about
         // its mesh holds for the life computed from it.
@@ -574,10 +589,13 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             static constexpr const char* kTheories[] = {"goodman", "gerber", "soderberg", "asme",
                                                         "morrow"};
             json elsewhere = {{"crit_sigma_a", round_nd(rest_sa, 4)},
-                              {"crit_sigma_m", round_nd(rest_sm, 4)}};
+                              {"crit_sigma_m", round_nd(rest_sm, 4)},
+                              {"max_cycle_stress_mpa", round_nd(rest_vm * cycle_factor, 4)},
+                              {"yield_fos", yield_fos(rest_vm * cycle_factor)}};
             for (size_t k = 0; k < rest.size(); ++k)
                 elsewhere["theories"][kTheories[k]]["sa_eq_mpa"] = round_nd(rest[k], 4);
-            json affected = json::array({"crit_sigma_a", "crit_sigma_m", "theories"});
+            json affected = json::array({"crit_sigma_a", "crit_sigma_m", "theories",
+                                         "max_cycle_stress_mpa", "yield_fos"});
             json& block = res["summary"][block_name];
             block = {{"affected", std::move(affected)}, {"elsewhere", std::move(elsewhere)}};
             for (const char* where : {"at_mm", "elsewhere_at_mm"})
@@ -585,6 +603,18 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             for (const char* fact : {"material_angle_deg", "rise_per_halving_pct", "left_out_mm"})
                 if (loose.contains(fact)) block[fact] = loose[fact];
             res["summary"]["crit_sigma_a_note"] = static_summary["max_von_mises_raw_mpa_note"];
+        }
+        const double part_peak = rest_vm >= 0.0 ? rest_vm * cycle_factor : cycle_peak;
+        if (Sy > 0.0 && no_life.empty() && part_peak > Sy) {
+            char text[320];
+            std::snprintf(text, sizeof text,
+                          "first_cycle_yield: the part yields the first time the full load is applied. "
+                          "The highest stress in the cycle is %.4g MPa and the yield strength is "
+                          "%.4g MPa. A fatigue life holds only for a part that stays elastic, so "
+                          "none can be given.",
+                          part_peak, Sy);
+            if (!res["warnings"].is_array()) res["warnings"] = json::array();
+            res["warnings"].push_back(text);
         }
         if (!overlay_path.empty()) res["overlay_aicm"] = overlay_path;
         if (post_job.cancelled())

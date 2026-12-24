@@ -128,6 +128,8 @@ def test_verify_pass(check_type, tool_result):
     ("buckling",     _tool_ok(critical_load_factor=0.99)),
     ("buckling",     _tool_ok(critical_load_factor=2.0, fos_note="Not valid: loose elements")),
     ("fatigue",      _tool_ok(regime="not_valid")),
+    ("fatigue",      _tool_ok(regime="yields_first_cycle", fos_endurance=1.67)),
+    ("fatigue",      _tool_ok(regime="infinite", inner_corner={"note": "no verdict"})),
     ("buckling",     _tool_ok(critical_load_factor=None)),
 ])
 def test_verify_fail_with_budget_gives_retry(check_type, tool_result):

@@ -1198,10 +1198,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         const double saRest = loosenote::fatigueElsewhere(sm, kTheoryKeys[m]).value_or(saeq);
         const double fosRestLife = saRest > 1e-9 ? SeD / saRest : 15.0;
         const double lifeRest = sn_life(saRest, SeD, Sut);
+        const auto yieldFos = loosenote::yieldFos(sm);
+        const bool yields = yieldFos && *yieldFos < 1.0;
         const auto lifeText = [](double cycles) {
           return cycles >= 1e6 ? std::string("Infinite") : kit::fmtValue(cycles, 3) + " cycles";
         };
-        status = (lifeLoose ? fosRestLife : ffos) < 1.0 ? kit::Status::Failed
+        status = yields || (lifeLoose ? fosRestLife : ffos) < 1.0 ? kit::Status::Failed
                  : lifeLoose ? kit::Status::Retry : kit::Status::Done;
         fatigueTip = std::string("Fatigue factor of safety (") +
                      kTheoryNames[m] + " mean-stress theory).";
@@ -1209,17 +1211,28 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                          saeq > 1e-9 ? kit::fmtValue(ffos, 3) : std::string("15 or more"),
                          lifeLoose ? kit::Tone::Warn : ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          fatigueTip.c_str()});
-        if (lifeLoose) {
+        if (lifeLoose)
           chips.push_back({"Fatigue FoS elsewhere", kit::fmtValue(fosRestLife, 3),
                            fosRestLife < 1.0 ? kit::Tone::Err : kit::Tone::Ok, lifeWords.why});
-          chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, lifeWords.why});
+        if (yieldFos)
+          chips.push_back({lifeLoose ? "Yield FoS elsewhere" : "Yield FoS",
+                           *yieldFos >= 15.0 ? std::string("15 or more") : kit::fmtValue(*yieldFos, 3),
+                           yields ? kit::Tone::Err : kit::Tone::Ok,
+                           "Yield strength over the highest stress of the cycle. Below 1 the part "
+                           "yields the first time the full load is applied."});
+        if (yields) {
+          chips.push_back({"Life", "Not valid", kit::Tone::Err,
+                           "A fatigue life holds only for a part that stays elastic."});
+        } else {
+          if (lifeLoose)
+            chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, lifeWords.why});
+          chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : "Life", lifeText(life),
+                           lifeLoose ? kit::Tone::Warn
+                                     : infinite ? kit::Tone::Ok : kit::Tone::Neutral,
+                           infinite ? "Runout: the alternating stress is below the "
+                                      "endurance limit."
+                                    : "Cycles to failure from the S-N curve."});
         }
-        chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : "Life", lifeText(life),
-                         lifeLoose ? kit::Tone::Warn
-                                   : infinite ? kit::Tone::Ok : kit::Tone::Neutral,
-                         infinite ? "Runout: the alternating stress is below the "
-                                    "endurance limit."
-                                  : "Cycles to failure from the S-N curve."});
         verdict = std::string((lifeLoose ? lifeRest >= 1e6 : infinite) ? "Infinite life"
                                                                        : "Finite life") +
                   (lifeLoose ? std::string(", leaving out ") + lifeWords.without + "," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
@@ -1228,6 +1241,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
             std::string(loosenote::blockName(sm, "crit_sigma_a")) == "inner_corner")
           verdict = "No verdict: a changing load cracks the part at the sharp inner corner first. Give "
                     "the corner its real radius and run again.";
+        if (yields)
+          verdict = "The part yields the first time the full load is applied, so it has no fatigue "
+                    "life. Lower the stress or use a stronger material.";
       }
     } else if (thermalFlow) {
       status = indicative ? kit::Status::Retry : kit::Status::Done;

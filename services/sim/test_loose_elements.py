@@ -122,6 +122,28 @@ def test_fatigue_life_is_given_with_and_without_the_loose_elements(monkeypatch):
     assert out["warnings"] and saved[0]["results"]["loose_elements"] == out["loose_elements"]
 
 
+def test_a_part_that_yields_on_the_first_load_gets_no_life(monkeypatch):
+    monkeypatch.setattr(cad_sim_tools, "_persist_study", lambda *a: "s1")
+    meta = {"doc": "d", "material": {"name": "steel"}, "theory": "goodman", "ultimate_mpa": 400.0,
+            "kf": 1.0, "marin": {"se_corrected_mpa": 200.0}}
+
+    def life(summary):
+        summary = {"theories": {"goodman": {"sa_eq_mpa": 120.0}}, **summary}
+        return cad_sim_tools._collect_job_fatigue({"meta": meta}, {"ok": True, "summary": summary})
+
+    out = life({"yield_fos": 0.9615})
+    assert out["regime"] == out["theories"]["goodman"]["regime"] == "yields_first_cycle"
+    assert out["cycles"] is None and out["yield_fos"] == 0.9615 and out["fos_endurance"] > 1
+    assert life({"yield_fos": 1.04})["regime"] == "infinite"
+    assert life({"yield_fos": None})["regime"] == "infinite"
+    # A marked peak and the rest of the part are judged apart.
+    corner = life({"yield_fos": 0.9, "inner_corner": {
+        "affected": ["theories", "yield_fos"],
+        "elsewhere": {"yield_fos": 1.5, "theories": {"goodman": {"sa_eq_mpa": 60.0}}}}})
+    assert corner["regime"] == "yields_first_cycle"
+    assert corner["inner_corner"]["elsewhere"]["regime"] == "infinite"
+
+
 def test_study_description_and_evidence_checklist_name_it(monkeypatch):
     monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": [study(SUMMARY)]})
     monkeypatch.setattr(gsl_tools, "_study_bc_faces", lambda *a: {"fixed": [], "loaded": []})

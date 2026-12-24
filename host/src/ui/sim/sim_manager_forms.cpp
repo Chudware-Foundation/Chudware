@@ -1729,6 +1729,13 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
                         kit::Tone::Warn);
   }
 
+  const auto yieldFos = loosenote::yieldFos(sm);
+  const bool yields = yieldFos && *yieldFos < 1.0;
+  if (yields)
+    kit::inlineStatus("The part yields in the first cycle. The lives here are those of a part that "
+                      "stays elastic, so they do not hold for it.",
+                      kit::Tone::Err);
+
   // ---- life band per theory (99.9 % .. 50 %, dot = design reliability) ----
   kit::sectionHeader("Life estimate");
   {
@@ -1849,9 +1856,10 @@ void SimManager::drawFatigueGraphs(AppState &st, Study &s) {
     const std::string key = std::string(kTheoryNames[m]) + " life at " +
                             kit::fmtQuantity(s.fatigueReliability, "%");
     kit::keyValueRowId("life_headline", key.c_str(),
-                       lifeM >= 1e6 ? "Infinite (runout)"
-                                    : (kit::fmtValue(lifeM, 3) + " cycles").c_str(),
-                       lifeM >= 1e6 ? kit::Tone::Ok : kit::Tone::Neutral);
+                       yields        ? "Not valid: yields first"
+                       : lifeM >= 1e6 ? "Infinite (runout)"
+                                      : (kit::fmtValue(lifeM, 3) + " cycles").c_str(),
+                       yields ? kit::Tone::Err : lifeM >= 1e6 ? kit::Tone::Ok : kit::Tone::Neutral);
   }
 }
 

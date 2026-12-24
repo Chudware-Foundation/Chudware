@@ -36,6 +36,12 @@ int main() {
     corner.erase("loose_elements");
     corner["inner_corner"]["elsewhere"]["theories"]["goodman"]["sa_eq_mpa"] = 20.0;
     CHECK(*ln::fatigueElsewhere(corner, "goodman") == 20.0);
+    // A fatigue study judges yielding by the rest of the part when its peak is marked.
+    CHECK(*ln::yieldFos({{"yield_fos", 0.96}}) == 0.96 && !ln::yieldFos({{"yield_fos", nullptr}}));
+    corner["yield_fos"] = 0.8;
+    corner["inner_corner"]["affected"].push_back("yield_fos");
+    corner["inner_corner"]["elsewhere"]["yield_fos"] = 1.4;
+    CHECK(*ln::yieldFos(corner) == 1.4 && !ln::yieldFos(json()));
     // Studies without the mark, and damaged ones, show nothing.
     for (const json& plain : {json{{"max_von_mises_mpa", 30.59}}, json(), json(3),
                               json{{"loose_elements", 1}}, json{{"loose_elements", {{"affected", "x"}}}}})

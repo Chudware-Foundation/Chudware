@@ -74,6 +74,15 @@ inline std::optional<double> fatigueElsewhere(const nlohmann::json &summary, con
   return {};
 }
 
+// How far the highest stress of a fatigue cycle stays below the yield strength, over the rest of the
+// part when the peak is marked. Below 1 the part yields on the first load and has no fatigue life.
+inline std::optional<double> yieldFos(const nlohmann::json &summary) {
+  if (affected(summary, "yield_fos"))
+    return elsewhere(summary, "yield_fos");
+  const nlohmann::json *value = child(&summary, "yield_fos");
+  return value && value->is_number() ? std::optional<double>(value->get<double>()) : std::nullopt;
+}
+
 // Why a result has no safety factor, life or verdict (core/sim/part_movement.h and
 // loose_elements.h), empty when it has one.
 inline std::string noSafetyFactor(const nlohmann::json &summary) {

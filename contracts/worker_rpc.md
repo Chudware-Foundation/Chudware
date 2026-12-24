@@ -4643,6 +4643,19 @@ with every finer mesh, at a rate that the angle alone sets.
 - `run_fea_convergence` never reports `converged` for such a value: `trend` is
   `growing_at_sharp_inner_corner` and `inner_corner_note` lists the values elsewhere.
 
+## Yielding in a fatigue study (2026-12-24, additive)
+
+An S-N curve holds only while the part stays elastic, and a cycle with a high mean load can pass every
+mean-stress theory and still yield the part the first time the load is applied.
+
+- `sim_run_fatigue` returns `summary.max_cycle_stress_mpa`, the highest von Mises stress at either end of
+  the cycle, and `summary.yield_fos`, the yield strength over it (15 at most). `yield_fos` is null without
+  a yield strength, which a solver note then says, and when `fos_note` rules out every safety factor.
+- Both are marked in `summary.loose_elements` and `summary.inner_corner` like the other keys.
+- Below 1, over the rest of the part when the peak is marked, a warning starts with
+  `first_cycle_yield:`. The theories keep their numbers, but no life may be read from them: the tool
+  `run_fea_fatigue` answers `regime: "yields_first_cycle"` with `cycles: null`.
+
 ## Movement larger than the part (2026-12-23)
 
 The solves are linear and assume small movements. `plausibility.max_disp_over_bbox_diag` is the

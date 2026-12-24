@@ -132,6 +132,8 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   soderberg/asme/morrow) + Marin endurance correction + Shigley S-N line to report cycles-
   to-failure and a factor of safety. load_type "reversed"|"zero_based"|"ratio" sets the
   cyclic spectrum; any mean stress is taken as tensile. regime="infinite" ⇒ runout (>1e6 cycles). Same FEA backend as run_fea_static.
+  regime="yields_first_cycle" (yield_fos < 1) ⇒ the part yields on the first load, so no life is given:
+  lower the stress or use a stronger material, whatever fos_endurance says.
   Supply explicit kf >= 1. A kf above 1 requires stress_basis="nominal": only use it
   when the local notch is not already resolved in the FEA field. For a resolved notch,
   explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as

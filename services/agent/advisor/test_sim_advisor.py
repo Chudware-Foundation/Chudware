@@ -1095,6 +1095,14 @@ class TestFatigueAnchor:
         assert a["regime"] == "static_overload"
         assert a["fos_endurance"] == 0.0
 
+    def test_a_part_that_yields_on_the_first_load_has_no_life(self):
+        """260/140 MPa on A36: Goodman gives 120 MPa, FoS 1.67, but 260 is over the yield of 250."""
+        a = fatigue_anchor(260.0, 140.0, ultimate_mpa=400.0, yield_mpa=250.0, endurance_mpa=200.0)
+        assert math.isclose(a["sa_eq_mpa"], 120.0)
+        assert a["regime"] == "yields_first_cycle" and a["cycles"] is None
+        below = fatigue_anchor(240.0, 140.0, ultimate_mpa=400.0, yield_mpa=250.0, endurance_mpa=200.0)
+        assert below["regime"] == "infinite"
+
     def test_no_amplitude_is_not_a_fatigue_problem(self):
         a = fatigue_anchor(150.0, 150.0, ultimate_mpa=400.0)
         assert a is not None

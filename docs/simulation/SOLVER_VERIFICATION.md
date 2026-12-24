@@ -631,6 +631,7 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Buckling of a clamped column | Euler | 2 % |
 | Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80 |
 | Fatigue, zero to full load | Goodman by hand | 0.5 % |
+| Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
 
 **How large a movement is still small (A3).** A cantilever pushed sideways at its tip, linear theory
 against the exact bending curve:
@@ -666,6 +667,7 @@ Found in the second round, and fixed:
 | Contact pressure | Between 68 % low and 93 % high with tet10 |
 | Modal | Accepted folded tet10 elements |
 | Fatigue | A load cycled −1 to 0 got no mean-stress penalty, though it is the same cycle as 0 to 1 |
+| Fatigue | A part that yields on the first load could still get an infinite life. A36 steel between 140 and 260 MPa showed a safety factor of 1.67, though it yields at 250. The highest stress is now checked against yield, and such a part gets no life |
 | Large models, Linux | A factor past 2³¹ entries (about 1.4 million unknowns in a solid) crashed the program |
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
 | Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment, while a cube read 61 to 66 % high. The set-up has since been replaced; see [Airflow](#airflow) |
@@ -1343,7 +1345,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
 | Modal | P13, exact orders, CalculiX | Design work; coarse meshes read high |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
-| Fatigue | Mean-stress rules checked by hand | Screening. Mean stress is taken as tensile everywhere |
+| Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14, one column benchmark | With a knockdown factor |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
 | Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it; refine until it settles |
