@@ -111,7 +111,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
-  ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
+  ICCG solver (solver_notes and the running job's progress.note say so). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
 

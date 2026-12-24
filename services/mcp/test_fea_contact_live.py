@@ -552,6 +552,38 @@ def test_a_glued_joint_does_not_hold_past_its_edge(tools):
     assert out["freqs_hz"][0] == pytest.approx(4215.0, rel=0.07), out["freqs_hz"]
 
 
+@pytest.mark.parametrize("width_mm", [20, 40], ids=["narrower", "flush"])
+def test_a_fixture_beside_the_contact_holds_only_its_own_body(tools, width_mm):
+    """The lower edge of the upper block's side also lies on the lower block."""
+    doc = json.loads(tools["new_part"](name=f"contact_live_beside_{width_mm}"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Lower", "at": [0, 0, 5],
+            "params": {"length": 40, "width": 40, "height": 10}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Upper", "mode": "new", "at": [0, 0, 20],
+            "params": {"length": width_mm, "width": 40, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+    side = {"of": "face", "surf": "flat", "near": [width_mm / 2, 0, 20], "count": 1}
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom", side], load={"face": "top", "force": [0.0, 0.0, -FORCE_N]},
+        max_gap_mm=0.2, mesh_size_mm=5.0, doc_id=doc)))
+    assert out.get("ok"), json.dumps(out)
+    assert out["contact"]["active_pairs"] > 0, out["contact"]
+    if width_mm != 40:
+        return
+    # Only the upper block is held. The edge the two sides share must not hold the lower one.
+    def lower(force_z):
+        return _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[side], load={"face": "bottom", "force": [0.0, 0.0, force_z]},
+            max_gap_mm=0.2, mesh_size_mm=3.0, doc_id=doc)))
+    pushed = lower(FORCE_N)
+    assert pushed.get("ok"), json.dumps(pushed)
+    assert pushed["contact"]["pairs"][0]["contact_force_n"] == pytest.approx(FORCE_N, rel=1e-3)
+    assert not lower(-FORCE_N).get("ok")
+
+
 @pytest.mark.parametrize("clearance_mm", [0.0, -0.01], ids=["same_size", "press_fit"])
 def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance_mm):
     """The two meshes leave small gaps and overlaps there; the fit must still hold the pin."""
