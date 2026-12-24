@@ -1502,7 +1502,8 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                     if annotate or highlight is not None:
                         png, _info = _annotate_render(
                             png, render_doc, dirs[i], highlight=highlight,
-                            edges=bool(annotate), callouts=False, scale=bool(annotate),
+                            edges=bool(annotate), callouts=False,
+                            scale="inside" if annotate else False,
                             frame=frame, out_png=png)
                     collision_text, current_hit = _collision_legend(measured, i)
                     if collision_text:

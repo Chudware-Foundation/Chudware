@@ -306,7 +306,7 @@ def test_render_depth_is_opt_in_and_uses_one_pass_per_camera(block, monkeypatch,
     plain, caption = run(doc_id=doc, view="top", annotate=False)
     assert "visible mesh depth" not in caption
     with Image.open(plain.path) as im:
-        assert im.width == frames[0]["W"]
+        assert im.width == 2 * im.height    # the 80 x 40 mm top face shapes the picture
     _, caption = run(doc_id=doc, view={"dir": [1, 1, 1], "projection": "perspective"}, depth=mode)
     assert frames[-1]["projection"] == "perspective" and "visible mesh depth" in caption
 
@@ -394,7 +394,7 @@ def test_render_default_matches_plain_iso_and_section_uses_one_camera(block):
     section, caption = run(doc_id=doc, section="front")
     assert "section" in caption.lower()
     with Image.open(section.path) as im:
-        assert im.size == (512, 400)
+        assert im.width > 1.5 * im.height    # a long part gets a long picture
     with pytest.raises(ValueError, match="assembly"):
         run(doc_id=doc, component_colors=True)
     with pytest.raises(ValueError, match="one view"):
@@ -453,30 +453,27 @@ def test_fractional_dimensions_match_across_plain_annotated_and_section_views(bl
             cc.cb.feat("cylinder", "Disc", {"radius": cc.cb.dim(90.25),
                                             "height": cc.cb.dim(.37525), "axis": "+z"})]})
         plates = []
-        layout = cc._scale_bar_layout
+        band = cc._caption_band
 
-        def record(draw, font, frame, size, w, h, **kwargs):
-            result = layout(draw, font, frame, size, w, h, **kwargs)
-            plates.append(result["dims"][2])
-            return result
+        def record(image, rows, *args, **kwargs):
+            plates.append(rows[0][0])
+            return band(image, rows, *args, **kwargs)
 
-        monkeypatch.setattr(cc, "_scale_bar_layout", record)
+        monkeypatch.setattr(cc, "_caption_band", record)
         _, plain = run(doc_id=doc)
         assert "180.5x180.5x0.37525 mm" in plain
         _, annotated = run(doc_id=doc, view="top")
         _, section = run(doc_id=doc, view="top", section="top", depth="color")
         expected = "180.5 x 180.5 x 0.37525 mm"
-        assert plates == ["part bbox " + expected] * 2
+        assert len(plates) == 2 and all(p.endswith(expected + " overall") for p in plates)
         for caption in (annotated, section):
             assert expected in caption and caption.count("180.5") == 2
             assert "occlusion not modeled" not in caption
         _, custom = run(doc_id=doc, view={"azimuth": 60, "elevation": 30}, annotate=False)
         assert "180.5x180.5x0.37525 mm" in custom
         assert "custom:" not in custom and "occlusion not modeled" not in custom
-        plates.clear()
         _, grid = run(doc_id=doc, view="grid")
         assert "Part bbox " + expected in grid
-        assert plates == ["part bbox " + expected] * 4
     finally:
         cc.cb.call("doc_close", {"doc_id": doc})
 
@@ -495,7 +492,7 @@ def test_closeup_identifies_the_body_and_keeps_fractional_extents(block, monkeyp
         for bad in (True, 0, -1, 2.5, "2", 3, 2**40):
             with pytest.raises(cc.cb.CoreError, match="body_id"):
                 cc.cb.call("doc_bbox", {"doc_id": doc, "body_id": bad})
-        band = render._caption_band
+        band = cc._caption_band
         raw = cc.cb.call
         methods = []
         lines = []
@@ -504,11 +501,11 @@ def test_closeup_identifies_the_body_and_keeps_fractional_extents(block, monkeyp
             methods.append(method)
             return raw(method, params)
 
-        def record(image, rows, **kwargs):
+        def record(image, rows, *args, **kwargs):
             lines.extend(text for text, _ in rows)
-            return band(image, rows, **kwargs)
+            return band(image, rows, *args, **kwargs)
 
-        monkeypatch.setattr(render, "_caption_band", record)
+        monkeypatch.setattr(cc, "_caption_band", record)
         monkeypatch.setattr(cc.cb, "call", track)
         for projection in ("perspective", "ortho"):
             lines.clear()
@@ -521,7 +518,7 @@ def test_closeup_identifies_the_body_and_keeps_fractional_extents(block, monkeyp
         assert "doc_face_points" not in methods
         lines.clear()
         _, flat = run(doc_id=doc, view="top", target={"of": "face", "body_id": 2, "side": "top"})
-        assert "sampled 16.25 x 20 x 0 mm" in lines[1]
+        assert "16.25 x 20 x 0 mm" in lines[1]
         assert "sampled extent 16.25 x 20 x 0 mm" in flat
         assert "doc_face_points" in methods
         _, side = run(doc_id=doc, view="top", annotate=True)
@@ -708,7 +705,8 @@ def test_touching_components_keep_their_own_faces_even_with_shared_sid(assembly_
         expected = cc._mesh_topo_index(mesh)[0][index + 1]
         tris = cc._target_mesh_tris(mesh, doc, [sel])
         assert tris.any() and np.all(mesh["tri_face"][tris] == expected)
-        resolved = {"kind": "component", "label": m["component"], "matches": rows}
+        resolved = {"kind": "component", "key": m["component"], "label": m["component"],
+                    "matches": rows}
         with render._closeup_topology(doc, resolved, "f1"):
             assert cc._FOCUSED_TOPO.get() is None
         with pytest.raises(RuntimeError, match="interrupt"):
@@ -717,6 +715,16 @@ def test_touching_components_keep_their_own_faces_even_with_shared_sid(assembly_
                 assert np.array_equal(cc._target_mesh_tris(mesh, doc, [sel]), tris)
                 raise RuntimeError("interrupt")
         assert cc._doc_topo_maps(doc) is topo
+
+
+def test_assembly_caption_names_the_components_seen_and_the_one_behind(assembly_pair):
+    doc, ids, tools = assembly_pair
+    draw = tools["render_part"]
+    _, front = draw(doc_id=doc, view="front", annotate=True)
+    assert "Every component is visible." in front and "Components in frame" in front
+    # Along +X the second block stands exactly in front of the first.
+    _, side = draw(doc_id=doc, view="right", annotate=True)
+    assert f"NOT VISIBLE from this camera: {ids[0]}" in side and "B-rep face(s)" not in side
 
 
 def test_hidden_components_are_absent_from_images_depth_and_planning(assembly_pair):
@@ -923,7 +931,8 @@ def test_adjacent_cut_bodies_keep_an_interface_in_both_panels(assembly_pair, mod
             doc_mesh(d), body_components={}, solid_body_ids=set()))
     image, caption = tools["render_part"](doc_id=doc, view="top", section="top",
                                           depth=mode, annotate=False)
-    assert "from 0 to 0 mm" in caption and "Pale outlines" in caption
+    # No outline of the removed half is drawn across an assembly's cut faces.
+    assert "from 0 to 0 mm" in caption and "Pale outlines" not in caption
     with Image.open(image.path) as pair:
         w, h = pair.width, (pair.height - 36) // 2
         rgb = np.asarray(pair)

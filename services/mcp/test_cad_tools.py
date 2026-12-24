@@ -3823,7 +3823,7 @@ def test_render_part_caption_pairs_image_with_text():
     # Every tile is described, the part's size is stated, what no tile sees is accounted
     # for, the SID tags drawn on the tiles are keyed, and the overlay did not silently fail.
     for letter in "ABCD":
-        assert f"{letter}: dir [" in caption, caption
+        assert f"{letter}: from " in caption, caption
     assert "60 x 40 x 10 mm" in caption, caption
     assert "Faces NO tile sees" in caption or "Every face is visible" in caption, caption
     assert "Tags (" in caption, caption

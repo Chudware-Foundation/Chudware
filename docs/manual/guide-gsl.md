@@ -68,11 +68,11 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          plate is RENDERED at 5 mm scale, not cropped out of a whole-part shot.
                          view="auto" is the shot planner's single best MEASURED camera (every
                          candidate is measured in the engine); for an internal target that is
-                         a SECTION through it, cut face hatched and the removed half ghosted.
+                         a SECTION or X-ray through it.
                          section= (render_part / inspect_part / contact_sheet) is YOUR cut
                          instead: "top"/"front"/"right" (XY/XZ/YZ), {"plane":name,"offset":mm}
                          or {"origin":[x,y,z],"normal":[nx,ny,nz]}, optional "flip":true. The
-                         +normal half is removed (ghost outline), the cut face hatched; a datum
+                         +normal half is removed, the cut face hatched; a datum
                          plane passes through the WORLD ORIGIN unless offset moves it, so for a
                          feature away from the origin give origin+normal through it. The
                          caption names the plane and its area ON THAT SAME PLANE; a bad plane,
@@ -84,8 +84,10 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   render_views(views?)   the planner's 7 complementary views (or a custom view list, e.g. the
                          6-ortho+iso drawing set). target= frames every tile on a feature,
                          sid/query, or world point [x,y,z] / {"point":[x,y,z],"radius":mm}.
-                         A point only sets the framing; highlight= separately
-                         selects geometry. The caption names what each view shows.
+                         A point only sets the framing (radius is what the image shows);
+                         highlight= separately selects geometry. render_part(target=point)
+                         picks a camera that sees the point, or cuts through it when it is
+                         enclosed, and names the nearest surface.
   look_around(target)    N close-ups of one target tiled (n_views 1-8; more is an ERROR, not a
                          clamp): the planner's complementary set by default (ranked=False for an
                          even orbit), each labelled with how much of the target it shows. Tiles

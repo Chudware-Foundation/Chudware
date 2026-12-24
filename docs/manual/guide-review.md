@@ -66,11 +66,15 @@ Choose one follow-up for the specific uncertainty.
 * render_part(view="grid") plans four complementary angles with face IDs.
   Read the coverage caption for unseen faces. Combine with target or section
   for four views of that feature or cut. An explicit section
-  keeps the chosen plane on all four panels. On annotated grids
-  containing cuts, the footer identifies the view on each panel.
-  On assemblies the caption pairs each tagged face ID with its
-  component ("F3d2b59 on k1"). Copies share face IDs, so use that
-  component as the target or query scope.
+  keeps the chosen plane on all four panels.
+  The strip below every annotated image or panel gives the target
+  and its size, the viewpoint, any cut plane, the world axes and
+  the scale. Nothing but ID tags is drawn on the picture itself.
+  A whole assembly is tagged by component ("k3 Scope"). The caption
+  also lists the components in frame with their share and position.
+  With a target, face IDs are paired with their component
+  ("F3d2b59 on k1"). Copies share face IDs, so use that component
+  as the target or query scope.
 * render_part(target="f2") frames a feature. Use inspect_feature for
   additional close-ups. Confirm ambiguous face IDs with query_geometry.
 * render_part(view="top", depth="color") pairs the shaded view with
@@ -82,7 +86,8 @@ Choose one follow-up for the specific uncertainty.
 * render_part(section={"plane":"right","offset":12}) shows internals.
   Add depth="color" to compare pocket floors behind the cut. The
   automatic view looks down the section normal. Choose an explicit
-  angle to see a side wall. The shaded view ghosts removed geometry.
+  angle to see a side wall. A whole single part keeps a pale outline
+  of the removed half; close-ups and assemblies leave it out.
   Depth appears beside it or below wide sections. It measures
   perpendicular distance from the section plane in mm. Gray hatching
   is cut material at zero. Black means no retained surface on that ray.

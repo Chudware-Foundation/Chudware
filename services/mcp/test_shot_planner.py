@@ -595,7 +595,7 @@ def test_explicit_grid_lists_the_faces_no_tile_sees(monkeypatch):
     with PILImage.open(getattr(img, "path", img)) as im:
         assert im.size == (2 * 512 + 4, 2 * 400 + 4)
     for letter in "ABCD":
-        assert f" {letter}: dir [" in caption
+        assert f" {letter}: from " in caption
     unseen = caption.split("Faces NO tile sees", 1)[1].split("—", 1)[0]
     assert "Fhidden" in unseen
     assert "Ftop" not in unseen and "Fbot" not in unseen
@@ -641,17 +641,19 @@ def test_section_grid_keys_use_rendered_flags_and_preserve_cropped_tiles(monkeyp
     def render(doc, direction, png, *, name, section, **kwargs):
         src.save(png)
         echo = {"section": dict(plane, ghost=name.startswith("A"), hatch=True)} if section else {}
-        return png, {"section": section}, echo
+        return png, {"section": section, "r": [1, 0, 0], "u": [0, 0, 1], "scale": 4}, echo
 
-    def capture(image, lines):
-        keys.append(lines[0][0])
-        return band(image, lines)
+    def capture(image, lines, *args):
+        keys.append([text for text, _ in lines])
+        return band(image, lines, *args)
 
     monkeypatch.setattr(sp.cc, "_render_view_png", render)
     monkeypatch.setattr(sp.cc, "_caption_band", capture)
     path, info = sp.render_shot_grid("doc-box", plan, tile=src.size)
-    assert keys == ["A | SECTION | Hatching = cut material | Pale ghost = removed half",
-                    "B | SECTION | Hatching = cut material", "C | EXTERIOR", "D | EXTERIOR"]
+    assert [k[0].split(" from ")[0] for k in keys] == [
+        "A | Section", "B | Section", "C | Exterior", "D | Exterior"]
+    assert [k[1:] for k in keys] == [["Cut at X = 0 mm, +X side removed (pale outline)"],
+                                     ["Cut at X = 0 mm, +X side removed"], [], []]
     assert info["caption"].count("removed half ghosted") == 1
     with Image.open(path) as grid:
         assert grid.width == 2 * width + 4
@@ -946,10 +948,10 @@ def test_native_and_feature_pointers_share_clearance_on_a_drilled_plate(monkeypa
                                      "diameter": cb.dim(12)},
                     {"face": {"of": "face", "side": "top"}})]})
         direction = (1, 1, .8)
-        # The copilot reserves header and axes, leaving direction words out.
+        # The copilot reserves the axes only: no view name or direction words on the picture.
         _, clean, _ = cc._render_view_png(d, direction, str(tmp_path / "clean.png"))
         assert clean["annotation_leaders"] == []
-        assert len(clean["annotation_rects"]) == 2
+        assert len(clean["annotation_rects"]) == 1
         # Standalone clients still get direction pointers by default. Overlay
         # placement must respect those bounds when a caller supplies them.
         png = str(tmp_path / "plate.png")
@@ -1025,21 +1027,13 @@ def test_short_detour_spares_a_small_neighbouring_face():
         assert faces[row, round(160 + (x - 160) * (row - 120) / (y - 120))] == 0
 
 
-def test_full_crop_keeps_corner_text_and_caption_off_geometry(tmp_path):
-    from PIL import Image, ImageDraw
+def test_strip_keeps_text_axes_and_scale_off_the_picture():
+    from PIL import Image
     from services.mcp import cad_common as cc
 
-    path = tmp_path / "crop.png"
     im = Image.new("RGB", (320, 200), (80, 120, 140))
-    im.save(path)
-    frame = {"r": [1, 0, 0], "u": [0, 1, 0], "scale": 5, "background": [245] * 3}
-    keepout = cc._label_keepout(im, background=frame["background"])
-    plate = cc._scale_bar_layout(ImageDraw.Draw(im), cc._annot_font(12), frame,
-                                 (40, 20, 10), *im.size)
-    assert cc._place_scale_bar(plate, keepout, cc._occupied_pixels(*im.size), []) is None
-    sp._stamp_tile(path, "A", frame)
-    ct_render._draw_closeup_chip(path, frame, "Bore", {"size": [8, 8, 10]},
-                                 {"vertical_fov_deg": 30, "distance": 45}, None)
-    with Image.open(path) as out:
-        assert out.height > im.height
-        assert out.crop((0, 0, *im.size)).tobytes() == im.tobytes()
+    frame = {"r": [1, 0, 0], "u": [0, 1, 0], "scale": 5, "W": 320}
+    rows = [("Bore of a part with a long name " * 3, (255, 255, 255)), ("8 x 8 x 10 mm", (200,) * 3)]
+    out = cc._caption_band(im, rows, frame)
+    assert out.width == im.width and out.height > im.height
+    assert out.crop((0, 0, *im.size)).tobytes() == im.tobytes()

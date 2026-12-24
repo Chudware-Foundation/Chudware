@@ -1382,11 +1382,11 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          plate is RENDERED at 5 mm scale, not cropped out of a whole-part shot.
                          view="auto" is the shot planner's single best MEASURED camera (every
                          candidate is measured in the engine); for an internal target that is
-                         a SECTION through it, cut face hatched and the removed half ghosted.
+                         a SECTION or X-ray through it.
                          section= (render_part / inspect_part / contact_sheet) is YOUR cut
                          instead: "top"/"front"/"right" (XY/XZ/YZ), {"plane":name,"offset":mm}
                          or {"origin":[x,y,z],"normal":[nx,ny,nz]}, optional "flip":true. The
-                         +normal half is removed (ghost outline), the cut face hatched; a datum
+                         +normal half is removed, the cut face hatched; a datum
                          plane passes through the WORLD ORIGIN unless offset moves it, so for a
                          feature away from the origin give origin+normal through it. The
                          caption names the plane and its area ON THAT SAME PLANE; a bad plane,
@@ -1398,8 +1398,10 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   render_views(views?)   the planner's 7 complementary views (or a custom view list, e.g. the
                          6-ortho+iso drawing set). target= frames every tile on a feature,
                          sid/query, or world point [x,y,z] / {"point":[x,y,z],"radius":mm}.
-                         A point only sets the framing; highlight= separately
-                         selects geometry. The caption names what each view shows.
+                         A point only sets the framing (radius is what the image shows);
+                         highlight= separately selects geometry. render_part(target=point)
+                         picks a camera that sees the point, or cuts through it when it is
+                         enclosed, and names the nearest surface.
   look_around(target)    N close-ups of one target tiled (n_views 1-8; more is an ERROR, not a
                          clamp): the planner's complementary set by default (ranked=False for an
                          even orbit), each labelled with how much of the target it shows. Tiles
@@ -2839,11 +2841,15 @@ def cad_guide_text(topic: str = "") -> str:
             * render_part(view="grid") plans four complementary angles with face IDs.
               Read the coverage caption for unseen faces. Combine with target or section
               for four views of that feature or cut. An explicit section
-              keeps the chosen plane on all four panels. On annotated grids
-              containing cuts, the footer identifies the view on each panel.
-              On assemblies the caption pairs each tagged face ID with its
-              component ("F3d2b59 on k1"). Copies share face IDs, so use that
-              component as the target or query scope.
+              keeps the chosen plane on all four panels.
+              The strip below every annotated image or panel gives the target
+              and its size, the viewpoint, any cut plane, the world axes and
+              the scale. Nothing but ID tags is drawn on the picture itself.
+              A whole assembly is tagged by component ("k3 Scope"). The caption
+              also lists the components in frame with their share and position.
+              With a target, face IDs are paired with their component
+              ("F3d2b59 on k1"). Copies share face IDs, so use that component
+              as the target or query scope.
             * render_part(target="f2") frames a feature. Use inspect_feature for
               additional close-ups. Confirm ambiguous face IDs with query_geometry.
             * render_part(view="top", depth="color") pairs the shaded view with
@@ -2855,7 +2861,8 @@ def cad_guide_text(topic: str = "") -> str:
             * render_part(section={"plane":"right","offset":12}) shows internals.
               Add depth="color" to compare pocket floors behind the cut. The
               automatic view looks down the section normal. Choose an explicit
-              angle to see a side wall. The shaded view ghosts removed geometry.
+              angle to see a side wall. A whole single part keeps a pale outline
+              of the removed half; close-ups and assemblies leave it out.
               Depth appears beside it or below wide sections. It measures
               perpendicular distance from the section plane in mm. Gray hatching
               is cut material at zero. Black means no retained surface on that ray.

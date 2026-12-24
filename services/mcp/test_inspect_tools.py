@@ -684,7 +684,7 @@ class TestInspectToolsE2E:
         assert not any(m == "doc_render_contact_sheet" for m, _ in calls)
         assert sum(1 for m, _ in calls if m == "doc_render_view") == 7
         for letter in "ABCDEFG":
-            assert f" {letter}: dir [" in caption
+            assert f" {letter}: from " in caption
 
     def test_render_views_custom_list(
             self, monkeypatch, top_face_match, part_bbox, tmp_path):
@@ -895,7 +895,7 @@ class TestRenderToolHardening:
         _img, caption = self._tool("render_part")(
             doc_id="doc-test", view="front", annotate=False,
             section={"plane": "top", "offset": 5})
-        assert seen == [{"point": [0.0, 0.0, 5.0], "normal": [0.0, 0.0, 1.0]}]
+        assert seen == [{"point": [0.0, 0.0, 5.0], "normal": [0.0, 0.0, 1.0], "ghost": True}]
         sent = [p for m, p in calls if m == "doc_render_view"][0]["view"]["section"]
         assert sent["point"] == [0.0, 0.0, 5.0] and sent["normal"] == [0.0, 0.0, 1.0]
         assert sent["ghost"] and sent["hatch"]
@@ -968,7 +968,7 @@ class TestRenderToolHardening:
         calls = self._install_seams(monkeypatch, [top_face_match], part_bbox, tmp_path)
         plane = {"point": [1.0, 2.0, 3.0], "normal": [1.0, 0.0, 0.0]}
         monkeypatch.setattr(ct_render, "_auto_view",
-                            lambda *a, **k: ((0.0, -1.0, 0.0), "cut", None, dict(plane)))
+                            lambda *a, **k: ((0.0, -1.0, 0.0), "cut", None, dict(plane), False))
         self._tool("inspect_part")(target="top", doc_id="doc-test")
         props = [p["plane"] for m, p in calls if m == "eval_section_props"]
         assert props == [{"origin": [1.0, 2.0, 3.0], "normal": [1.0, 0.0, 0.0]}]
@@ -997,7 +997,7 @@ class TestRenderToolHardening:
     def test_contact_sheet_reports_the_tiles_that_failed(
             self, monkeypatch, top_face_match, part_bbox, tmp_path):
         self._install_seams(monkeypatch, [top_face_match], part_bbox, tmp_path)
-        self._refuse_renders(monkeypatch, lambda p: p["view"]["name"] == "TOP")
+        self._refuse_renders(monkeypatch, lambda p: p["view"]["dir"][2] > 0.99)
         _img, caption = self._tool("contact_sheet")(
             doc_id="doc-test", views=["front", "top", "iso"], annotate=False, section="front")
         assert "1 of 3 views FAILED" in caption

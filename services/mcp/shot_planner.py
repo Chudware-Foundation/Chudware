@@ -19,6 +19,7 @@ from typing import Callable, Optional
 
 from . import cad_common as cc
 from . import cad_viewpoint as _vp
+from .point_view import unblocked
 
 try:
     from services.viewpoint.utility import features as _uf
@@ -1122,6 +1123,31 @@ def _readability_tiers(metrics: dict, candidates: list, roles: dict, subject,
     return tiers.tolist(), face_ids
 
 
+def _component_tiers(doc_id: str, candidates: list, tiers: list, matches: list) -> list:
+    """The one picture of a whole component: prefer an uncut view from above with no neighbour
+    in front. The face-area score alone picks a camera under the assembly with another part
+    across half of the target. A part no camera sees clearly is opened (x-ray or section)."""
+    mesh = cc._doc_mesh(doc_id)
+    sel = cc._target_mesh_tris(mesh, doc_id, matches)
+    if sel is None:
+        return tiers
+    plain = sorted((i for i, c in enumerate(candidates)
+                    if not c.get("section") and not c.get("xray") and c["dir"][2] > -0.1),
+                   key=lambda i: tiers[i])[:40]
+    clear = dict(zip(plain, unblocked(mesh, sel, [candidates[i]["dir"] for i in plain])))
+    best = max(clear.values(), default=0.0)
+    out = []
+    for i, c in enumerate(candidates):
+        if c.get("section") or c.get("xray"):
+            worse = (c["dir"][2] < -0.1) + 2 * (best >= 0.6)
+        elif i in clear:
+            worse = int(clear[i] < best - 0.1) + 2 * (clear[i] < 0.6)
+        else:
+            worse = 2
+        out.append(min(4, tiers[i] + int(worse)))
+    return out
+
+
 def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int = 4,
                mode: str = "auto", pinned: Optional[list] = None,
                part_bbox: Optional[dict] = None, sections: bool = True) -> dict:
@@ -1224,6 +1250,8 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
             sectioned = True
     tiers, face_ids = _readability_tiers(metrics, cands, roles, subject, matches,
                                         targeted=bool(tgt))
+    if k == 1 and isinstance(target, dict) and target.get("kind") == "component":
+        tiers = _component_tiers(doc_id, cands, tiers, matches)
     uninformative = None
     mandatory = list(range(len(pins)))
     if not tgt and sectioned:
@@ -1282,72 +1310,20 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
 
 
 # ------------------------------------------------------------------------------ rendering
-def draw_triad(draw, frame: dict, H: int) -> None:
-    """World X/Y/Z triad bottom-left, through the render's own camera basis."""
-    ox, oy, L = 30, H - 29, 15
-    labels = []
-    for axis, rgb, name in (((1, 0, 0), (220, 80, 80), "X"), ((0, 1, 0), (95, 185, 95), "Y"),
-                            ((0, 0, 1), (90, 140, 225), "Z")):
-        su = sum(axis[i] * frame["r"][i] for i in range(3))
-        sv = sum(axis[i] * frame["u"][i] for i in range(3))
-        length = math.hypot(su, sv)
-        if length < 0.15:
-            continue  # looking along this axis
-        ex, ey = ox + su * L, oy - sv * L
-        draw.line([(ox, oy), (ex, ey)], fill=rgb, width=2)
-        x, y = ox + 22 * su / length, oy - 22 * sv / length
-        if all(abs(x - a) > 9 or abs(y - b) > 11 for a, b in labels):
-            labels.append((x, y))
-            draw.text((x, y), name, fill=rgb, font=cc._annot_font(11), anchor="mm")
-
-
 def _letter(j: int) -> str:
     return chr(ord("A") + j) if j < 26 else f"T{j + 1}"
 
 
-def _reserved_rects(W: int, H: int) -> list:
-    """Tile corners the letter badge and the triad own — tags route around them (the scale
-    plate registers its own measured rect in cad_common._annotate_render)."""
-    return [(0, 0, 44, 38), (0, H - 58, 62, H)]
-
-
-def _tile_legend(record: dict) -> str:
-    """The cut key is for the rendered section, independent of camera orientation."""
+def _tile_title(record: dict) -> list:
+    """What this tile shows: its letter, where the camera stands and how the part is opened."""
     cut = record["section"]
+    where = cc._view_words(record["dir"])
     if cut:
-        key = ["SECTION"]
-        if cut.get("hatch"):
-            key.append("Hatching = cut material")
-        if cut.get("ghost"):
-            key.append("Pale ghost = removed half")
-        return " | ".join(key)
-    if ((record["annotation"] or {}).get("emphasis") or {}).get("xray"):
-        return "X-RAY"
-    return "EXTERIOR"
-
-
-def _stamp_tile(png: str, letter: str, frame: Optional[dict], legend: str = "") -> None:
-    from PIL import Image as PILImage, ImageDraw  # noqa: PLC0415
-    with PILImage.open(png) as im0:
-        im = im0.convert("RGB")
-    draw = ImageDraw.Draw(im)
-    # Check the finished tile too: a crop or section ghost may
-    # extend into a reserved corner. Tile order remains explicit in the caption.
-    badge, axes = _reserved_rects(*im.size)
-    bg = tuple((frame or {}).get("background") or (245, 245, 245))
-
-    def clear(rect):
-        colours = im.crop(rect).getcolors(1)
-        return colours and colours[0][1] == bg
-
-    if not legend and clear(badge):
-        draw.rectangle([4, 4, 36, 34], fill=(18, 19, 22), outline=(235, 240, 248))
-        draw.text((20, 19), letter, font=cc._annot_font(22), anchor="mm", fill=(250, 250, 252))
-    if frame and frame.get("r") is not None and frame.get("u") is not None and clear(axes):
-        draw_triad(draw, frame, im.height)
-    if legend:
-        im = cc._caption_band(im, [(f"{letter} | {legend}", (240, 242, 248))])
-    im.save(png, format="PNG")
+        return [f"{record['letter']} | Section {where}", "C" + cc._cut_words(cut)[1:]
+                + (" (pale outline)" if cut.get("ghost") else "")]
+    if record["xray"]:
+        return [f"{record['letter']} | X-ray {where}", "outer material drawn translucent"]
+    return [f"{record['letter']} | Exterior {where}"]
 
 
 def _compose(tiles: list, out_png: str) -> str:
@@ -1521,15 +1497,15 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     columns, more -> 3), lettered A, B, C... left-to-right, top-to-bottom.
 
     Every tile is an exact perspective render of the planned camera at `tile` size; a
-    section view renders the engine's cut (ghosted removed half, hatched cap) and skips the
-    Python hidden-line overlay since the engine draws the ghost's edges itself. With a target
+    section view renders the engine's cut (hatched cap; removed half ghosted only for a whole
+    single part) and skips the Python hidden-line overlay. With a target
     (plan["target"]["matches"]) the tile carries the close-up emphasis overlay (target painted
     with its shading, context desaturated, occluded target ghosted). With `annotate`, up to 8
     faces per tile get a SID tag — target faces first, then fixture/load, then the context
     ring, then the largest visible — on a leader to the face's largest visible pixel cluster;
-    tags never overlap each other or the letter/triad/scale-bar corners. On annotated grids
-    with sections, each tile gets a footer with its letter and view type outside the camera
-    image. `decorate(png, frame, view)` paints extra evidence on a tile before it is stamped.
+    tags never overlap each other. A whole assembly gets one tag per component, with its name.
+    The strip below each annotated tile holds its letter, viewpoint, cut, world axes and
+    scale. `decorate(png, frame, view)` paints extra evidence on a tile before it is stamped.
 
     Returns (png_path, info): info["caption"] is the self-sufficient text (per tile: camera
     direction, section or not, target visible %, best-seen faces and their features; union
@@ -1547,38 +1523,41 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     palette = (cc._build_emphasis_palette(matches, mode=emphasis_mode)
                if matches and emphasis_mode else None)
     prio = _tag_priority(plan.get("roles"))
+    # The removed half locates a cut on one part; over an assembly or a close-up it only
+    # draws unrelated outlines across the cut face.
+    ghost = not tgt and _doc_kind_word(doc_id) != "assembly"
     tiles: list = []
     records: list = []
-    frames: list = []
     for j, v in enumerate(views):
         letter = _letter(j)
         cam = {k: v["camera"][k] for k in _CAM_KEYS if k in v["camera"]}
         cam["width"], cam["height"] = W, H
         png, frame, rendered = cc._render_view_png(
             doc_id, v["dir"], cc._tmp(".png"), name=f"{letter} {v.get('label') or ''}"[:28],
-            camera=cam, annotate=False, background=background, section=v.get("section"))
+            camera=cam, annotate=False, background=background,
+            section=(dict(v["section"], ghost=ghost) if v.get("section") else None))
         # The engine echoes ghost and hatch flags alongside the camera frame.
         sec = rendered.get("section") or (frame or {}).get("section")
         emphasis = ({"matches": matches, "mode": emphasis_mode, "label": label,
                      "palette": palette, "draw_label": False,
                      "xray": bool(v.get("xray"))} if palette is not None else None)
+        record = {"letter": letter, "label": v.get("label"), "dir": list(v["dir"]),
+                  "section": sec, "xray": bool(v.get("xray")) and emphasis is not None}
         ann = None
         if annotate or emphasis is not None or highlight is not None:
             png, ann = cc._annotate_render(
                 png, doc_id, tuple(v["dir"]), highlight=highlight, callouts=False,
-                edges=bool(annotate) and not sec, scale=bool(annotate), frame=frame,
+                edges=bool(annotate) and not (sec or {}).get("ghost"), scale=bool(annotate), frame=frame,
                 emphasis=emphasis, out_png=cc._tmp(".png"),
                 face_tags=({"max": _TAG_MAX, "priority": prio,
                             "min_px": int(_TAG_MIN_FRAC * W * H)} if annotate else None),
-                reserved=_reserved_rects(W, H), tint=bool(annotate),
-                part_bbox=plan.get("part_bbox"))
+                tint=bool(annotate), part_bbox=plan.get("part_bbox"),
+                title=_tile_title(record) if annotate else None)
         if decorate is not None:
             decorate(png, frame, v)
-        frames.append(frame)
         tiles.append(png)
         summ = v.get("summary") or {}
-        records.append({"letter": letter, "label": v.get("label"), "dir": list(v["dir"]),
-                        "section": sec, "target_visible": summ.get("target_visible"),
+        records.append({**record, "target_visible": summ.get("target_visible"),
                         "best_faces": [b.get("sid") for b in summ.get("best_faces") or []
                                        if b.get("sid")],
                         "tags": list((ann or {}).get("tags") or []),
@@ -1587,12 +1566,6 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                         "overlay_problems": _overlay_problems(
                             ann, annotate=bool(annotate), section=bool(sec),
                             emphasis=emphasis is not None or highlight is not None)})
-    # A close-up can fill the tile. Keep the letter and cut key together outside
-    # the image on every panel of a section grid, including its exterior views.
-    legends = annotate and any(r["section"] for r in records)
-    if annotate:
-        for png, frame, record in zip(tiles, frames, records):
-            _stamp_tile(png, record["letter"], frame, _tile_legend(record) if legends else "")
     part_name = (cc._handoff_doc_name(doc_id) or "").strip()
     out = cc.render_output_path(stem or f"{part_name or doc_id}-shots", ".png")
     _compose(tiles, out)
@@ -1632,11 +1605,10 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     source = "fixed" if fixed else "planner-chosen"
     parts = [f"SHOT GRID of {what}: {len(records)} {source} perspective view"
              f"{'s' if len(records) != 1 else ''}, tiles {W}x{H} "
-             + (f"{letters[0]}-{letters[-1]} left-to-right, top-to-bottom, with letters and "
-                "a world axis triad where the corners are clear." if annotate else
+             + (f"{letters[0]}-{letters[-1]} left-to-right, top-to-bottom. The strip under each "
+                "tile gives its letter, viewpoint, any cut, the world axes and the scale."
+                if annotate else
                 f"{letters[0]}-{letters[-1]} in reading order, unlabelled (annotate=False).")]
-    if legends:
-        parts.append("Each footer identifies the view and any section hatching or ghost.")
     broken = [f"tile {r['letter']}: {'; '.join(r['overlay_problems'])}" for r in records
               if r["overlay_problems"]]
     if broken:
@@ -1658,6 +1630,10 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                  if cov.get(k) is not None]
         parts.append(f"Union legible coverage: {cov['all'] * 100:.0f}% of the surface area"
                      + (f" ({', '.join(extra)})" if extra else "") + ".")
+    def names_only(tags):
+        return bool(tags) and all(t.get("component") and t["text"].startswith(t["component"])
+                                  for t in tags)
+
     def cut_caption(cut):
         description = (f"SECTION through {cc._section_vector(cut['point'])} "
                        f"normal {cc._section_vector(cut['normal'])}")
@@ -1673,7 +1649,7 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     else:
         common_cut = None
     for r in records:
-        bits = [f"dir {_vec_text(r['dir'])} ({r['label']})"]
+        bits = [f"{cc._view_words(r['dir'])}, dir {_vec_text(r['dir'])}"]
         if r["section"]:
             if not common_cut:
                 bits.append(cut_caption(r["section"]))
@@ -1685,7 +1661,9 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
             bits.append(f"target visible {r['target_visible'] * 100:.0f}%")
         if r["best_faces"]:
             bits.append("best seen: " + ", ".join(_owned(s) for s in r["best_faces"][:4]))
-        if any(t.get("component") for t in r["tags"]):
+        if names_only(r["tags"]):
+            bits.append("tagged: " + ", ".join(t["text"] for t in r["tags"]))
+        elif any(t.get("component") for t in r["tags"]):
             # Group by instance so a repeated SID is never separated from its component.
             groups: dict = {}
             for t in r["tags"]:
@@ -1708,7 +1686,7 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     legend: list = []
     tagged: dict = {}
     for r in records:
-        for t in r["tags"]:
+        for t in () if names_only(r["tags"]) else r["tags"]:
             tagged.setdefault((t["sid"], t.get("component")), t)
     if tagged:
         mesh = cc._doc_mesh(doc_id)
