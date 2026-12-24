@@ -219,8 +219,8 @@ def _get_fn(module_key: str, fn_name: str):
     # Extend the battery's cache for additional families.
     from services.verify.battery import _PRIVATE_MCP
     if module_key not in _PRIVATE_MCP:
-        from mcp.server.fastmcp import FastMCP
-        _mcp = FastMCP(f"battery-{module_key}")
+        from services.mcp.lazy_tools import function_registry
+        _mcp = function_registry(f"battery-{module_key}")
         if module_key == "firmware":
             try:
                 from services.mcp.firmware_tools import register_firmware_tools

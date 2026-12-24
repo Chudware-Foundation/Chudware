@@ -95,7 +95,7 @@ def test_installed_omp_root_and_child_eval_keep_selected_project(tmp_path, monke
     # The runtime refuses to start without a selectable model; no request is ever sent.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder")
     monkeypatch.setattr(config, "get_tool_options", lambda *_: {})
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
     monkeypatch.setattr(cad_exchange_tools, "_doc", lambda doc_id=None: doc_id or "dwg")
     monkeypatch.setattr(cad_render_tools, "_doc", lambda doc_id=None: doc_id or "dwg")
     monkeypatch.setattr(cad_render_tools, "_render_stem", lambda *_: "fixture")
@@ -203,7 +203,7 @@ def test_background_cad_jobs_keep_each_turn_root_until_completion(tmp_path, monk
         monkeypatch.setenv(name, str(ambient))
     monkeypatch.delenv("CHUDWARE_RENDER_SAVE_ANYWHERE", raising=False)
     monkeypatch.setattr(config, "get_tool_options", lambda *_: {})
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
     release = threading.Event()
     started = {str(root): threading.Event() for root in projects}
 

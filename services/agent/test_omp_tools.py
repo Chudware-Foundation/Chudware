@@ -2900,7 +2900,7 @@ def test_initial_and_refreshed_sdk_threads_use_each_tenants_nested_roots(tmp_pat
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(repository))
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(repository / "ambient-save"))
     monkeypatch.setattr(config, "get_tool_options", lambda *_: dict(_NEUTRAL_TOOL_OPTIONS))
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
     monkeypatch.setattr(workspace, "_session_registry", {})
     tenants = {}
     for actor in ("alice", "bob"):

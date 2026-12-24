@@ -156,17 +156,19 @@ def _description_block(desc: str) -> str:
 def render_tool_description(
     name: str, description: str, *, trim: bool | None = None,
     options: dict[str, Any] | None = None, skill_names: tuple[str, ...] = (),
+    cfg: dict[str, Any] | None = None,
 ) -> str:
     """Render the effective model-visible description shared by both lanes.
 
     ``trim=None`` keeps the full description unless a per-tool trim is enabled;
-    explicit True/False selects the sentence/paragraph offline floor.
+    explicit True/False selects the sentence/paragraph offline floor. *cfg* is the config a
+    caller rendering many tools has already read.
     """
     from services.agent.config import (
         effective_tool_call_cap, get_tool_options, tool_timeout_s_default,
     )
 
-    opts = get_tool_options(None, name) if options is None else options
+    opts = get_tool_options(cfg, name) if options is None else options
     opts = opts or {}
     body = str(opts.get("description_override") or "").strip() or description.strip()
     configured_trim = opts.get("schema_trim")
@@ -181,12 +183,12 @@ def render_tool_description(
     if defaults:
         rendered = ", ".join(f"{key}={value!r}" for key, value in sorted(defaults.items()))
         sections.append(f"Effective defaults when omitted: {rendered}.")
-    cap = effective_tool_call_cap(name, opts=opts)
+    cap = effective_tool_call_cap(name, opts=opts, cfg=cfg)
     if cap:
         sections.append(f"Per-turn limit: at most {cap} call(s) to this tool per turn.")
     timeout = opts.get("timeout_s")
     if timeout is None:
-        timeout = tool_timeout_s_default()
+        timeout = tool_timeout_s_default(cfg)
     if timeout:
         sections.append(f"Wait timeout: {timeout} s per invocation.")
     note = str(opts.get("prompt_note") or "").strip()

@@ -92,6 +92,7 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP
 
+from services.mcp.lazy_tools import LazyToolManager
 from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
 from services.windows_process import sync_std_handle
 
@@ -1071,6 +1072,7 @@ mcp = FastMCP(
         "disk-only descendants without a manual solve.\n"
     ),
 )
+mcp._tool_manager = LazyToolManager()
 
 # Tool registry (contracts/providers.md §6): tag every tool with {family, risk} and enforce
 # a per-context allow-list at dispatch. `view(mcp, family)` stamps each register_*_tools()

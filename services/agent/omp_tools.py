@@ -17,6 +17,7 @@ import threading
 import time
 import types
 import uuid
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -1404,6 +1405,21 @@ def _schema_from_callable(fn: Any) -> dict[str, Any]:
     return out
 
 
+#: Every turn asks for the same few hundred tools' signatures several times over. Weak keys,
+#: so a handler made for one turn is dropped with it.
+_SIGNATURES: weakref.WeakKeyDictionary[Any, inspect.Signature] = weakref.WeakKeyDictionary()
+
+
+def _signature(fn: Any) -> inspect.Signature:
+    """``inspect.signature(fn)``, remembered while *fn* is alive."""
+    if not isinstance(fn, types.FunctionType):
+        return inspect.signature(fn)
+    signature = _SIGNATURES.get(fn)
+    if signature is None:
+        signature = _SIGNATURES[fn] = inspect.signature(fn)
+    return signature
+
+
 def _var_param_names(fn: Any) -> frozenset[str]:
     """Names of *fn*'s ``*args`` / ``**kwargs`` catch-alls.
 
@@ -1411,7 +1427,7 @@ def _var_param_names(fn: Any) -> frozenset[str]:
     the tool schema handed to the model.
     """
     try:
-        signature = inspect.signature(fn)
+        signature = _signature(fn)
     except (TypeError, ValueError) as exc:
         _debug_fallback("catch-all probe", exc)
         return frozenset()
@@ -1648,7 +1664,9 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
     project_root, save_root = _context_roots(context)
     skill_tools = _auto_skill_tools(project_root, _ctx(context, "actor", None))
     from services.agent.tool_categories import AGENT_DENIED_TOOLS
+    from services.agent.config import load_config_readonly
     from services.agent.tool_schemas import render_tool_description
+    config = load_config_readonly()
     resolve = _resolver(context)
     call_counts = _ctx(context, "tool_call_counts", None)
     if call_counts is None:
@@ -1724,6 +1742,7 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
         description = render_tool_description(
             name, description,
             skill_names=tuple(skill_tools.get(name, ())) if load_mode == "discoverable" else (),
+            cfg=config,
         )
         if name == "delegate":
             from services.agent.role_catalog import format_delegate_specialists
@@ -1794,7 +1813,7 @@ def _accepts(fn: Callable[..., Any], name: str) -> bool:
     names with ``model_selectors`` so omission remains meaningful.
     """
     try:
-        sig = inspect.signature(fn)
+        sig = _signature(fn)
     except (TypeError, ValueError) as exc:
         _debug_fallback(f"signature probe for {name}", exc)
         return False
@@ -1835,7 +1854,7 @@ def _document_args(
     from services.agent.arg_reconciliation import plausible_targets
 
     if not replaced and _accepts(fn, "doc_id"):
-        params = inspect.signature(fn).parameters
+        params = _signature(fn).parameters
         replaced = not any(p.kind is p.VAR_KEYWORD for p in params.values()) and any(
             value is not None and key not in params and plausible_targets(key, ("doc_id",), set())
             for key, value in out.items()

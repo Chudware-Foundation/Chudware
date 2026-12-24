@@ -778,8 +778,8 @@ _PRIVATE_MCP: dict[str, Any] = {}  # module_key → FastMCP instance (built once
 def _get_fn(module_key: str, fn_name: str):
     """Return the raw Python function for a tool registered on the private MCP."""
     if module_key not in _PRIVATE_MCP:
-        from mcp.server.fastmcp import FastMCP
-        _mcp = FastMCP(f"battery-{module_key}")
+        from services.mcp.lazy_tools import function_registry
+        _mcp = function_registry(f"battery-{module_key}")
         if module_key == "cad":
             from services.mcp.cad_tools import register_cad_tools
             register_cad_tools(_mcp)

@@ -74,13 +74,13 @@ def _tool_manager() -> Any:
     the ImportError surfaces as ``reveng_unavailable`` on the first call)."""
     global _TOOL_MANAGER
     if _TOOL_MANAGER is None:
-        from mcp.server.fastmcp import FastMCP
+        from services.mcp.lazy_tools import function_registry
 
         from services.mcp.recon_tools import register_photo_recon_tools, register_recon_tools
         from services.mcp.reveng_tools import register_reveng_tools
         from services.mcp.reveng_splat_tools import register_reveng_splat_tools
 
-        mcp = FastMCP("_reveng_worker_rpc")
+        mcp = function_registry("_reveng_worker_rpc")
         register_reveng_tools(mcp)
         register_reveng_splat_tools(mcp)
         register_recon_tools(mcp)

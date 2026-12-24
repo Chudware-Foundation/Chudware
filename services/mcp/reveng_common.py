@@ -830,11 +830,11 @@ def _call_reverse_engineer(
     ``budget_s`` bounds the run: once it is spent, no further batch is tried.
     """
     try:
-        from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
+        from services.mcp.lazy_tools import function_registry  # noqa: PLC0415
         from services.mcp.recon_tools import (  # noqa: PLC0415
             BATCH_BUDGET_S, NATIVE_HINTS, register_recon_tools)
 
-        mcp = FastMCP("_reveng_internal")
+        mcp = function_registry("_reveng_internal")
         register_recon_tools(mcp)
         tool = mcp._tool_manager.get_tool("reverse_engineer")
         if tool is None or not getattr(tool, "fn", None):
@@ -1007,12 +1007,12 @@ def _autosolve_scale(session_id: str) -> dict:
     except (TypeError, ValueError):
         pass
     try:
-        from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
+        from services.mcp.lazy_tools import function_registry  # noqa: PLC0415
         from .reveng_session_tools import (  # noqa: PLC0415
             register_reveng_session_tools,
         )
 
-        mcp = FastMCP("_reveng_scale_internal")
+        mcp = function_registry("_reveng_scale_internal")
         register_reveng_session_tools(mcp)
         tool = mcp._tool_manager.get_tool("reveng_set_scale")
         fn = getattr(tool, "fn", None) if tool is not None else None

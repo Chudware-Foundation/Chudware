@@ -682,7 +682,7 @@ def test_persisted_loads_are_revalidated_for_scope_role_policy_and_registry(
 
     monkeypatch.setattr(tool_categories, "resolve_tool_requests", resolve)
     monkeypatch.setattr(config, "get_tool_options", lambda *_: dict(_NEUTRAL_TOOL_OPTIONS))
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
     records = {}
 
     class Bridge:
@@ -941,7 +941,7 @@ def test_turn_callbacks_keep_selected_nested_workspace(
     for name in ("CHUDWARE_PROJECT_DIR", "CHUDWARE_FS_ROOT", "CHUDWARE_PROJECT_SAVE_DIR"):
         monkeypatch.setenv(name, str(repository))
     monkeypatch.setattr(config, "get_tool_options", lambda *_: dict(_NEUTRAL_TOOL_OPTIONS))
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
     monkeypatch.setattr(workspace, "_session_registry", {})
     monkeypatch.setattr(
         mission_dispatch, "role_prompt",
@@ -1769,7 +1769,7 @@ def test_turn_policy_never_reaches_the_cached_prefix(online_lane, monkeypatch):
         )
     )
     monkeypatch.setattr(config, "get_tool_options", lambda *_: dict(_NEUTRAL_TOOL_OPTIONS))
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
     monkeypatch.setattr(mission_dispatch, "role_prompt", online_lane.real_role_prompt)
 
     def build(context):
@@ -1999,7 +1999,7 @@ def test_turn_and_resumed_conversation_bind_selected_root_on_host_threads(
         monkeypatch.setenv(name, str(ambient))
     monkeypatch.delenv("CHUDWARE_RENDER_SAVE_ANYWHERE", raising=False)
     monkeypatch.setattr(config, "get_tool_options", lambda *_: {})
-    monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
+    monkeypatch.setattr(config, "tool_timeout_s_default", lambda cfg=None: 0)
 
     def probe(path):
         return {

@@ -127,8 +127,8 @@ def _resolve_extra(module_key: str, fn_name: str) -> Callable[..., Any] | None:
     (verify_tools, intake_tools).  Best-effort; returns None on any failure."""
     try:
         if module_key not in _EXTRA_MCP:
-            from mcp.server.fastmcp import FastMCP
-            mcp = FastMCP(f"reviewer-{module_key}")
+            from services.mcp.lazy_tools import function_registry
+            mcp = function_registry(f"reviewer-{module_key}")
             if module_key == "verify":
                 from services.mcp.verify_tools import register_verify_tools
                 register_verify_tools(mcp)
