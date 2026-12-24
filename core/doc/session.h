@@ -652,6 +652,11 @@ nlohmann::json doc_render_diff(const nlohmann::json& params);
 // params.face, or a resolved-but-non-planar face.
 nlohmann::json doc_face_wires(const std::string& doc_id, const nlohmann::json& params);
 
+// The bolts or welds that belong at a picked face or edge, as study.bolts / study.welds
+// entries (contracts/design_calc.md). params: kind "bolt"|"weld", max_gap_mm, and either a
+// face `selector` or the display ids {body_id, topo: "face"|"edge", topo_id}.
+nlohmann::json doc_joint_at(const std::string& doc_id, const nlohmann::json& params);
+
 // Evaluate — measure 1-8 refs in world space. Picked refs carry
 // {body_id, selector}; the body ID is the AICM identity, not a vector index. 1 ref ->
 // single-entity measure (length/radius/area/point/volume) plus `anchor` [x,y,z] centroid

@@ -249,7 +249,12 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
   bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
-  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
+  Model the holes, not the bolts, and size them first with bolt_select. {"face": the hole's
+  wall} in place of head/nut finds the points, the size and the matching holes. WELDS:
+  welds=[{"path":[[x,y,z],[x,y,z]],"leg_mm":5}] ties the parts along that line only and
+  gives the metal beside it the lower strength of welded metal; read welds.verdict and
+  welds.welds[].used / leg_needed_mm / beside_safety_factor. run_fea_static takes welds too,
+  for a weldment modelled as one solid. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,
@@ -4316,7 +4321,7 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("mechanical", "gear_check", "bearing_life", "bearing", "bolt", "bolts",
                  "bolt_select", "torque", "preload", "machine_calc", "machine_design", "weld",
-                 "shaft", "spring", "agma", "iso281", "transmission", "power_transmission"):
+                 "welds", "haz", "heat_affected_zone", "shaft", "spring", "agma", "iso281", "transmission", "power_transmission"):
         return (
             "MACHINE DESIGN — bolts, welds, shafts, keys, gears, bearings, springs, fatigue\n\n"
             "Tools: bolt_select / machine_calc / gear_check / bearing_life.\n"
@@ -4325,12 +4330,18 @@ def cad_guide_text(topic: str = "") -> str:
             "    Which bolts, how many, how long, the torque and a shopping list. Loads are for\n"
             "    the whole joint. more={...} takes the rest: tilt_nm, twist_nm, pattern,\n"
             "    load_type 'repeated', service 'permanent', lubrication, series 'inch', count.\n\n"
-            "  machine_calc()                 lists the 18 calculators\n"
+            "  machine_calc()                 lists the 21 calculators\n"
             "  machine_calc('shaft')          lists its inputs, units, choices and defaults\n"
             "  machine_calc('shaft', {...})   runs it\n"
             "    bolted_joint checks a joint that exists: yield, separation, slip, bolt shear,\n"
             "    bearing, tear-out, crushing, fatigue, thread stripping, tightening scatter.\n"
             "    bolt_torque turns torque into preload and back.\n\n"
+            "WELDS\n"
+            "  fillet_weld sizes a corner weld, butt_weld checks plates welded edge to edge,\n"
+            "  weld_fatigue gives the life under repeated load. All of them use the strength that\n"
+            "  is left beside the weld. weld_haz shows it: 6061-T6 aluminum keeps about 40 %, mild\n"
+            "  steel all of it. Where it is an estimate the result says so; pass that on.\n"
+            "  On the real parts: run_fea_contact(welds=...).\n\n"
             "HOW TO WORK\n"
             "  1. Get the load. If the user cannot say, estimate it from weights, pressure or\n"
             "     motor torque and say so. safety_factor tells which margin to ask for.\n"
@@ -4341,7 +4352,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  5. For real part shapes, confirm a bolted joint with run_fea_contact(bolts=...).\n"
             "     The calculator assumes the pull acts in line with the bolt, so in the FEA a bolt\n"
             "     usually gains no more than that, and much less when the pull is spread over a wide\n"
-            "     part. If it gains clearly more, the parts are prying: trust the FEA.\n\n"
+            "     part. If it gains clearly more, the parts are prying: trust the FEA.\n"
+            "     Quote not_checked with the verdict of bolts and welds: a pass covers only what was\n"
+            "     checked. bolted_joint checks bolt shear, stripping, tear-out and fatigue.\n\n"
             "GEAR TEETH AND BEARINGS WITH YOUR OWN FACTORS (to model the teeth:\n"
             "cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need fewer.\n\n"
             "  gear_check(Wt, module, face_width, pitch_diameter, J, I, ...)\n"

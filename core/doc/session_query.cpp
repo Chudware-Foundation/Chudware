@@ -11,6 +11,7 @@
 #include "geom/edge_analysis.h"
 #include "geom/face_normal.h"
 #include "geom/fit.h"
+#include "geom/joint_finder.h"
 #include "geom/optimal_box.h"
 #include "geom/wall_thickness.h"
 #include "materials/materials.h"
@@ -900,24 +901,13 @@ json doc_adjacency(const std::string& doc_id) {
     return json{{"faces", jfaces}, {"edges", edges}};
 }
 
-json doc_face_points(const std::string& doc_id, const json& selector, int max_n) {
-    DocLock lk;
-    Session& s = require_session(doc_id);
-
-    if (!selector.is_object() || selector.value("kind", std::string()) != "face")
-        throw OpError("invalid_op", "face_points requires a face selector");
-    if (max_n <= 0) throw OpError("invalid_op", "face_points requires a positive max_n");
-
+// The face a selector names, in the whole document's shape. `index` is its place in
+// TopExp_Explorer(TopAbs_FACE) order.
+static TopoDS_Face document_face(Session& s, const TopoDS_Shape& shape, const json& selector, int& index) {
     // Resolve against the WHOLE document (asm-fea) — every body of a multi-body/assembly
     // doc, not bodies[-1]. Selector centroid/area scoring pins the exact face, so a GUI
     // pick or doc_query match on ANY component (a wheel, a seat) resolves here instead of
     // dangling against whichever body compiled last. Single-body docs are unchanged.
-    const TopoDS_Shape shape = whole_doc_shape(s);
-    if (shape.IsNull()) {
-        const CompileResult& rr_fail = ensure_compiled(s);
-        throw_no_bodies(doc_id, rr_fail, "evaluate");
-    }
-
     if (s.face_info_revision != s.revision || s.face_info_shape.IsNull() ||
         !same_query_shape(s.face_info_shape, shape)) {
         auto infos = describe_faces(shape);
@@ -927,8 +917,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
         s.face_info_shape = shape;
         s.face_info_revision = s.revision;
     }
-    const double diag = s.face_info_diag;
-    ResolveResult rr = resolve(selector, s.face_infos, diag);
+    ResolveResult rr = resolve(selector, s.face_infos, s.face_info_diag);
     if (!rr.index.has_value())
         throw OpError("invalid_op",
                       "face selector dangling: " +
@@ -937,20 +926,28 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     // elems[index]: the index'th face in TopExp_Explorer(TopAbs_FACE) order — the SAME
     // enumeration describe_faces uses, so rr.index maps directly (build123d's
     // shape.faces() likewise enumerates faces in TopExp_Explorer order).
-    TopoDS_Face face;
-    {
-        int idx = 0;
-        bool found = false;
-        for (TopExp_Explorer exp(shape, TopAbs_FACE); exp.More(); exp.Next(), ++idx) {
-            if (idx == *rr.index) {
-                face = TopoDS::Face(exp.Current());
-                found = true;
-                break;
-            }
+    int idx = 0;
+    for (TopExp_Explorer exp(shape, TopAbs_FACE); exp.More(); exp.Next(), ++idx)
+        if (idx == *rr.index) {
+            index = idx;
+            return TopoDS::Face(exp.Current());
         }
-        if (!found)
-            throw OpError("invalid_op", "face selector dangling: index out of range");
-    }
+    throw OpError("invalid_op", "face selector dangling: index out of range");
+}
+
+json doc_face_points(const std::string& doc_id, const json& selector, int max_n) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+
+    if (!selector.is_object() || selector.value("kind", std::string()) != "face")
+        throw OpError("invalid_op", "face_points requires a face selector");
+    if (max_n <= 0) throw OpError("invalid_op", "face_points requires a positive max_n");
+
+    const TopoDS_Shape shape = whole_doc_shape(s);
+    if (shape.IsNull()) throw_no_bodies(doc_id, ensure_compiled(s), "evaluate");
+    int face_index = 0;
+    const TopoDS_Face face = document_face(s, shape, selector, face_index);
+    const double diag = s.face_info_diag;
 
     std::vector<std::array<double, 3>> pts = sample_face_nodes(face);
 
@@ -1137,7 +1134,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     // study holds the numbers of the original click, and a rebuild can renumber the faces.
     {
         const std::vector<TopoDS_Shape> bodies = gather_export_shapes(s);
-        int topo = *rr.index + 1;
+        int topo = face_index + 1;
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             const int faces = face_count(bodies[i]);
             if (topo <= faces) {
@@ -2569,6 +2566,71 @@ TopoDS_Face doc_face_wires_resolve(const TopoDS_Shape& body, const json& face_re
         throw OpError("invalid_op", "doc_face_wires: ref did not resolve to a face",
                       {{"reason", "not a face"}});
     return TopoDS::Face(sub);
+}
+
+// See session.h.
+json doc_joint_at(const std::string& doc_id, const json& params) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    const std::string kind = params.value("kind", std::string());
+    if (kind != "bolt" && kind != "weld")
+        throw OpError("invalid_op", "doc_joint_at: kind must be bolt or weld", {{"reason", "bad kind"}});
+    const double gap = params.contains("max_gap_mm") && params["max_gap_mm"].is_number() ? params["max_gap_mm"].get<double>() : 0.5;
+    if (!(gap > 0.0) || gap > 100.0)
+        throw OpError("invalid_op", "doc_joint_at: max_gap_mm must be above 0 and at most 100", {{"reason", "bad max_gap_mm"}});
+    const std::vector<TopoDS_Shape> bodies = gather_export_shapes(s);
+    if (bodies.empty()) throw_no_bodies(doc_id, ensure_compiled(s), "evaluate");
+    TopoDS_Shape pick;
+    if (params.contains("selector")) {
+        TopoDS_Compound all;
+        BRep_Builder build;
+        build.MakeCompound(all);
+        for (const TopoDS_Shape& b : bodies) build.Add(all, b);
+        int index = 0;
+        pick = document_face(s, all, params["selector"], index);
+    } else {
+        const int body = params.value("body_id", 0), topo = params.value("topo_id", 0);
+        TopTools_IndexedMapOfShape map;
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+            if ((s.is_assembly() ? s.asm_result->bodies[i].body_id : int(i) + 1) == body)
+                TopExp::MapShapes(bodies[i], params.value("topo", std::string("face")) == "edge" ? TopAbs_EDGE : TopAbs_FACE, map);
+        if (topo < 1 || topo > map.Extent())
+            throw OpError("invalid_op", "doc_joint_at: no such face or edge; select it again", {{"reason", "invalid pick"}});
+        pick = map(topo);
+    }
+    const std::vector<TopoDS_Shape> parts = geom::solid_parts(bodies);
+    const auto point = [](const gp_Pnt& p) {
+        const auto clean = [](double v) { return std::round(v * 1e6) / 1e6 + 0.0; };
+        return json::array({clean(p.X()), clean(p.Y()), clean(p.Z())});
+    };
+    std::string why;
+    json out = {{"ok", true}, {"kind", kind}};
+    if (kind == "bolt") {
+        const auto bolts = geom::bolts_at(parts, pick, gap, why);
+        if (bolts.empty()) return {{"ok", false}, {"error", why}};
+        const geom::FoundBolt& first = bolts.front();
+        out["hole_diameter_mm"] = first.hole_diameter;
+        out["tapped_diameter_mm"] = first.tapped_diameter;
+        out["thread_depth_mm"] = first.thread_depth;
+        out["parts"] = json::array();
+        for (int p : first.parts) out["parts"].push_back(p + 1);
+        out["bolts"] = json::array();
+        for (const geom::FoundBolt& b : bolts)
+            out["bolts"].push_back({{"head", point(b.head)}, {"nut", point(b.nut)}, {"tapped", b.tapped}});
+        return out;
+    }
+    const auto welds = geom::welds_at(parts, pick, gap, why);
+    if (welds.empty()) return {{"ok", false}, {"error", why}};
+    out["welds"] = json::array();
+    for (const geom::FoundWeld& w : welds) {
+        json row = {{"path", json::array()}, {"type", w.butt ? "butt" : "fillet"}, {"thickness_mm", std::round(w.thickness * 1000.0) / 1000.0}};
+        for (const gp_Pnt& p : w.path) row["path"].push_back(point(p));
+        // The usual leg is about 0.7 of the thinner part, which makes the weld as strong as it.
+        if (w.butt) row["depth_mm"] = row["thickness_mm"];
+        else row["leg_mm"] = std::min(w.thickness, std::clamp(std::round(1.4 * w.thickness) / 2.0, 3.0, 10.0));
+        out["welds"].push_back(std::move(row));
+    }
+    return out;
 }
 
 // C2 (WS-C reverse-engineering) — convert-entities primitive; see session.h / recon.h::

@@ -122,6 +122,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "firmware/firmware_rpc.h"
 #include "hydraulic/hydraulic.h"
 #include "materials/materials.h"
+#include "mechanical/fasteners.h"
 #include "mechanical/mechanical.h"
 #include "parts/place.h"
 #include "piping/piping.h"
@@ -3271,6 +3272,20 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             out_json, 0);
             if (m == "eval_compare")
                 return emit(chudware::doc::doc_eval_compare(params), out_json, 0);
+            if (m == "doc_joint_at") {
+                json found = chudware::doc::doc_joint_at(params.value("doc_id", std::string()), params);
+                if (found.contains("bolts")) {
+                    const std::string size = chudware::mechanical::bolt_for_hole(
+                        found["hole_diameter_mm"].get<double>(), found["tapped_diameter_mm"].get<double>());
+                    for (json& bolt : found["bolts"]) {
+                        if (!size.empty()) bolt["size"] = size;
+                        const double depth = found["thread_depth_mm"].get<double>();
+                        if (!size.empty() && depth > 0.0)
+                            bolt["engagement_mm"] = std::min(depth, 1.5 * chudware::mechanical::find_thread(size).d);
+                    }
+                }
+                return emit(std::move(found), out_json, 0);
+            }
             if (m == "doc_face_wires")
                 return emit(chudware::doc::doc_face_wires(
                                 params.value("doc_id", std::string()), params),

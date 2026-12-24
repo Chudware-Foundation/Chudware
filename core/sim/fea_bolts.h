@@ -37,8 +37,15 @@ struct BoltSpec {
 //  "engagement_mm"?, "washers"?, "name"?}. False with a reason a user can act on.
 bool parse_bolts(const nlohmann::json& bolts, std::vector<BoltSpec>& out, std::string& error);
 
-// Area each node carries on the exterior faces lying wholly inside a node set (n values).
-using FaceWeights = std::function<std::vector<double>(const std::unordered_set<int>&)>;
+// The disc a bolt head, nut or washer presses on; the hole in the part is not in it.
+struct BoltSeat {
+    Eigen::Vector3d centre, axis;
+    double radius;  // mm
+};
+
+// Area each node carries on the exterior faces lying wholly inside a node set (n values), or on
+// the part of those faces that a seat covers.
+using FaceWeights = std::function<std::vector<double>(const std::unordered_set<int>&, const BoltSeat*)>;
 
 // Ties the bolt to its two seats, ready for the tightening solve.
 bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights,

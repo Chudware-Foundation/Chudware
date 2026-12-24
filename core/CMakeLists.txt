@@ -1184,7 +1184,8 @@ add_library(chudware_mechanical STATIC
   mechanical/composite.cpp
   mechanical/design_calc.cpp
   mechanical/fasteners.cpp
-  mechanical/machine_elements.cpp)
+  mechanical/machine_elements.cpp
+  mechanical/welds.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
@@ -1494,6 +1495,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/transform.cpp
     geom/fit.cpp
     geom/wall_thickness.cpp
+    geom/joint_finder.cpp
     geom/hole.cpp
     geom/sheetmetal.cpp
     geom/weldment.cpp
@@ -2408,6 +2410,15 @@ if(CHUDWARE_WITH_OCCT)
   add_test(NAME wall_thickness COMMAND test_wall_thickness)
   set_tests_properties(wall_thickness PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
+  # --- geom/joint_finder.cpp: the bolt or weld that belongs at a picked face or edge.
+  add_executable(test_joint_finder tests/test_joint_finder.cpp)
+  target_include_directories(test_joint_finder PRIVATE ${doctest_SOURCE_DIR})
+  target_link_libraries(test_joint_finder PRIVATE chudware_geom_occt)
+  set_target_properties(test_joint_finder PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME joint_finder COMMAND test_joint_finder)
+  set_tests_properties(joint_finder PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+
   # --- B5: ctest coverage for eval_interference's B4 params (include_coincident /
   # min_clearance_mm), doc_eval_feature_overlap (B2 intra-part tool-solid overlap: boss_
   # swallowed/cut_overlap/dead_features), and doc_eval_compare (C1 shape-vs-shape match_pct
@@ -3024,7 +3035,7 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
 # sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
 # thread and grade tables so the two cannot disagree about a bolt.
-target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp)
+target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp sim/fea_welds.cpp)
 target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with

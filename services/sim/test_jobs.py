@@ -384,6 +384,15 @@ def live_backend(monkeypatch):
         "ok": False, "error": "study is required"})
 
 
+def test_only_bolts_make_a_study_without_a_load_worth_solving(geometry):
+    """The engine solves the tightening alone; without bolts the answer would be all zeros."""
+    study = {**_static_study(geometry), "loads": []}
+    J._validate_driving_loads("sim_run_static", {**study, "bolts": [{"size": "M8"}]})
+    for method, bolts in (("sim_run_static", []), ("sim_run_fatigue", [{"size": "M8"}])):
+        with pytest.raises(ValueError, match="at least one non-zero load"):
+            J._validate_driving_loads(method, {**study, "bolts": bolts})
+
+
 def test_payload_cannot_name_a_function_outside_the_stage_allowlist(isolated_registry):
     """A payload names a STAGE and a METHOD from closed lists — never an import path."""
     with pytest.raises(ValueError, match="unknown stage"):

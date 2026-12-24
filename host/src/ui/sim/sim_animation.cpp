@@ -36,7 +36,7 @@ Clip clipOf(const AppState& st, const Study& s) {
     } else if (st.docMeshHasDisp) {
         clip.kind = s.type == StudyType::Modal      ? Kind::Swing
                     : s.type == StudyType::Buckling ? Kind::Shape
-                    : s.type == StudyType::Static   ? Kind::Load
+                    : isStaticFamily(s.type)        ? Kind::Load
                                                     : Kind::None;
     }
     return clip;
@@ -44,7 +44,7 @@ Clip clipOf(const AppState& st, const Study& s) {
 
 // Contact, bolts and yielding: the run says whether its result grows with the load.
 bool illustration(const Study& s) {
-    if (s.type != StudyType::Static) return false;
+    if (!isStaticFamily(s.type)) return false;
     const auto linear = s.advResult.find("proportional_to_load");
     return linear == s.advResult.end() || !linear->is_boolean() || !linear->get<bool>();
 }

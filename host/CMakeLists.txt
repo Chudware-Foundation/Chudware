@@ -280,6 +280,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/sim_manager_forms.cpp
   src/ui/sim/sim_manager_run.cpp
   src/ui/sim/sim_manager_results.cpp
+  src/ui/sim/sim_manager_joints.cpp
   src/ui/sim/sim_manager_viewport.cpp
   src/ui/sim/sim_manager_conditions.cpp
   src/ui/sim/sim_manager_flow.cpp

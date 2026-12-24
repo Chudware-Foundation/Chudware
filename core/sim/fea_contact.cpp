@@ -323,6 +323,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     auto kind_of = [&](int a, int b) {
         const int oa = ordinal(a), ob = ordinal(b);
         if (oa == ob) return InterfaceKind::Free;
+        if (options.welded && options.welded(&points[static_cast<std::size_t>(a) * 3]))
+            return InterfaceKind::Bonded;
         const auto it = interfaces.find({std::min(oa, ob), std::max(oa, ob)});
         return it == interfaces.end() ? options.default_interface : it->second;
     };
@@ -698,6 +700,7 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
             if (bonded) {
                 s.group = -1;
                 out.bonded.push_back(s);
+                out.bond_ties.push_back({i, out.bond_springs.size()});
                 ties.add(i, b.node, s.k, out.bond_springs);
                 continue;
             }

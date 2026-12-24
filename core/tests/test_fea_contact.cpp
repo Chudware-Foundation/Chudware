@@ -28,6 +28,7 @@
 #include "sim/fea_contact.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_run.h"
+#include "sim/fea_welds.h"
 #endif
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
@@ -2586,10 +2587,11 @@ namespace {
 
 struct BoltedRings {
     nlohmann::json study;
-    explicit BoltedRings(int upper_segments = 32) {
+    explicit BoltedRings(int upper_segments = 32, int lower_radial = 10, bool collar = false) {
         Mesh m;
-        add_tube(m, 10, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
+        add_tube(m, lower_radial, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
         add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
+        if (collar) add_tube(m, 3, 32, 6, 20.0, 26.0, 8.0, 24.0, 0.0, 0.0);  // around both rings
         study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
                  {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
                  {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
@@ -2630,12 +2632,83 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     CHECK(out["bolts"]["clamped_faces"][0]["clamp_tightened_n"].get<double>() ==
           doctest::Approx(20000).epsilon(1e-3));
     CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    CHECK(out["reactions"]["moment_error_pct"].get<double>() < 0.1);  // rounding is no lost moment
     CHECK(out["bolts"]["verdict"] == "draft");  // linear elements: never a pass
     // Shigley Eq. 8-20 for 40 mm of steel under an M10 head (d_w = 1.5 d): 2.6e6 N/mm.
     const double t = 40.0, d = 10.0, c = 0.5774;
     const double cone = c * M_PI * kE * d /
                         (2.0 * std::log(5.0 * (c * t + 0.5 * d) / (c * t + 2.5 * d)));
-    CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.35));
+    CHECK(bolt["parts_stiffness_n_per_mm"].get<double>() == doctest::Approx(cone).epsilon(0.2));
+    CHECK(out["bolts"]["not_checked"].size() == 5);
+    // Bolt force over the washer's ring, 20 mm washer on an 11 mm hole at most.
+    CHECK(bolt["head_pressure_mpa"].get<double>() > bolt["bolt_force_n"].get<double>() / (3.1416 / 4 * (20 * 20 - 11 * 11)));
+}
+
+TEST_CASE("bolts: the stress under the head stays near the washer pressure, however fine the mesh") {
+    // The stiffness of a seat uses at most 150 of its nodes; 64 segments put more than that there.
+    for (const int segments : {32, 64}) {
+        const auto out = BoltedRings(segments).run(0, 0);
+        INFO(segments, " segments: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        const double pressure = out["bolts"]["bolts"][0]["head_pressure_mpa"].get<double>();
+        const auto& summary = out["summary"];
+        CHECK(summary["max_von_mises_mpa"].get<double>() < 1.3 * pressure);
+        CHECK(summary["max_von_mises_mpa"].get<double>() > 0.6 * pressure);
+        // Nothing beside a bolt is left out of the peak.
+        CHECK(summary["max_von_mises_raw_mpa"].get<double>() < 1.3 * pressure);
+        CHECK(summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2");
+    }
+}
+
+TEST_CASE("bolts: a head may press as hard as the calculator allows, and no harder") {
+    // Without washers an M10 head presses 28 kN on the part with more than its 250 MPa yield
+    // strength and less than the 400 MPa ultimate strength that A36 has in the library.
+    const auto run = [](double preload, const char* grade, const char* material) {
+        BoltedRings rings;
+        auto& bolt = rings.study["bolts"][0];
+        bolt["washers"] = false;
+        bolt["preload_n"] = preload;
+        bolt["grade"] = grade;
+        rings.study["material"]["yield_mpa"] = 250;
+        if (*material) rings.study["material"]["name"] = material;
+        const auto out = rings.run(0, 0);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        return out["bolts"];
+    };
+    const auto known = run(28000, "8.8", "steel_a36");
+    CHECK(known["bolts"][0]["head_pressure_mpa"].get<double>() > 250);
+    CHECK(known["bolts"][0]["head_pressure_limit_mpa"].get<double>() == doctest::Approx(400).epsilon(0.02));
+    CHECK(known["verdict"] == "pass");
+    const auto unknown = run(28000, "8.8", "");
+    CHECK(unknown["bolts"][0]["head_pressure_limit_mpa"].get<double>() == doctest::Approx(250));
+    CHECK(unknown["verdict"] == "marginal");
+    const auto crushed = run(45000, "12.9", "steel_a36");
+    CHECK(crushed["verdict"] == "marginal");
+    CHECK(crushed["warnings"].dump().find("can sink in") != std::string::npos);
+}
+
+TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
+    // Two springs side by side: the bolt takes k_bolt / (k_bolt + k_parts), no more and no less.
+    // Too little would hide fatigue in the bolt. Pulled further out, the parts let go sooner and it takes less.
+    BoltedRings rings;
+    const auto seat = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        const std::vector<double> p = rings.study["points"];
+        for (std::size_t i = 0; i < p.size(); i += 3)
+            if (std::abs(p[i + 2] - z) < 1e-6 && std::hypot(p[i], p[i + 1]) < 8.5)
+                samples.push_back({p[i], p[i + 1], p[i + 2]});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    rings.study["fixtures"] = nlohmann::json::array({seat(0)});
+    rings.study["loads"] = nlohmann::json::array(
+        {{{"faces", seat(40)}, {"type", "force"}, {"vector", {0, 0, 4000}}}});
+    const auto out = rings.run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& bolt = out["bolts"]["bolts"][0];
+    CHECK(bolt["added_by_load_n"].get<double>() / 4000 ==
+          doctest::Approx(bolt["load_share"].get<double>()).epsilon(0.02));
 }
 
 TEST_CASE("bolts: the clamp force adds up when the two parts have different meshes") {
@@ -2688,9 +2761,19 @@ TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
     CHECK(slid["bolts"]["verdict"] == "fail");
 }
 
+TEST_CASE("bolts: a part that fits around the joint is not judged as a clamped face") {
+    // Like a dowel in its hole: it is held by its shape, no bolt presses it, and it only helps.
+    const auto held = BoltedRings(32, 10, true).run(1500, 0);
+    INFO(held.dump().substr(0, 3000));
+    REQUIRE(held["ok"] == true);
+    CHECK(held["bolts"]["clamped_faces"].size() == 1);
+    CHECK(held["bolts"]["verdict"] == "pass");
+    CHECK(held["bolts"]["not_checked"].back().get<std::string>().find("no bolt clamps") != std::string::npos);
+}
+
 TEST_CASE("bolts: a twist about the bolt needs friction although its net force is zero") {
-    const auto friction_needed = [](int upper_segments) {
-        BoltedRings rings(upper_segments);
+    const auto friction_needed = [](int upper_segments, int lower_radial) {
+        BoltedRings rings(upper_segments, lower_radial);
         auto loads = nlohmann::json::array();
         for (const double side : {-1.0, 1.0})
             loads.push_back({{"faces", {{"points", {{side * 20.0, 0, 40}}}, {"tol_mm", 0.001}}},
@@ -2702,11 +2785,13 @@ TEST_CASE("bolts: a twist about the bolt needs friction although its net force i
         return out["bolts"]["clamped_faces"][0]["friction_needed_n"].get<double>();
     };
     const double torque = 400.0 * 40.0;  // held somewhere between the hole and the rim
-    const double need = friction_needed(32);
+    const double need = friction_needed(32, 10);
     CHECK(need > torque / 20.0);
     CHECK(need < torque / 5.5);
     // The answer belongs to the joint, not to how the two meshes meet.
-    CHECK(friction_needed(44) == doctest::Approx(need).epsilon(0.02));
+    CHECK(friction_needed(44, 10) == doctest::Approx(need).epsilon(0.015));
+    // 1.0 % apart; 2.1 % when the lever arm is measured to the wrong node of each pair.
+    CHECK(friction_needed(32, 4) == doctest::Approx(need).epsilon(0.015));
 }
 
 TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {
@@ -2724,5 +2809,205 @@ TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {
     BoltedRings loose;
     loose.study.erase("contact");
     CHECK(loose.run(0, 1000)["error"].get<std::string>().find("contact") != std::string::npos);
+}
+
+// A 6 mm rib standing on a 10 mm plate, held by a fillet weld along each side of it. What the
+// welds carry has to add up to the load, and the stress in them is the hand calculation's.
+namespace {
+
+// The two meshes meet node to node unless the plate gets its own number of elements.
+nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json material,
+                          int plate_across = 0, int plate_along = 10) {
+    Mesh m;
+    add_box(m, plate_across > 0 ? plate_across : 10 * across, plate_along, 2 * across, -30, 0, 0, 60, 40, 10);
+    add_box(m, across, 10, 4 * across, -3, 0, 10, 6, 40, 30);
+    const auto at = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z)) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto weld = [](double x) {
+        return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
+    };
+    return chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", std::move(material)},
+         {"fixtures", nlohmann::json::array({at(0)})},
+         {"loads", nlohmann::json::array({{{"faces", at(40)}, {"type", "force"}, {"vector", {fx, 0, fz}}}})},
+         {"contact", {{"max_gap_mm", 0.05}}},
+         {"welds", nlohmann::json::array({weld(-3), weld(3)})}});
+}
+
+const nlohmann::json kMildSteel = {{"name", "steel_a36"}, {"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 250.0}};
+
+}  // namespace
+
+TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
+    for (int across : {2, 3}) {
+        const auto out = welded_rib(across, 0, 8000, kMildSteel);
+        INFO(across, " elements across the rib: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+        for (const auto& w : out["welds"]["welds"]) {
+            CHECK(w["force_n"].get<double>() == doctest::Approx(4000).epsilon(0.03));
+            // 4000 N on 40 mm: 100 N/mm over a 0.707 x 3 mm throat.
+            CHECK(w["weld_stress_mpa"].get<double>() == doctest::Approx(100 / (0.707 * 3)).epsilon(0.1));
+            CHECK(w["haz_yield_mpa"].get<double>() == doctest::Approx(250));
+        }
+        CHECK(out["welds"]["verdict"] == "draft");  // linear elements: never a pass
+        CHECK(out["material_id"].empty() == false);
+    }
+}
+
+TEST_CASE("welds: a rib welded on both sides is not judged on the peak at the other weld") {
+    // 500 N at 30 mm bends the 6 x 40 mm rib to 500 x 30 / (40 x 6^2 / 6) = 62.5 MPa at the plate.
+    // The first row beside each weld is skipped, so the stress judged is a little less than that.
+    for (const int across : {4, 6}) {
+        const auto out = welded_rib(across, 500, 0, kMildSteel);
+        INFO(across, " elements across: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        for (const auto& w : out["welds"]["welds"]) {
+            CHECK(w["beside_stress_mpa"].get<double>() < 1.1 * 62.5);
+            CHECK(w["beside_stress_mpa"].get<double>() > 0.5 * 62.5);
+        }
+        const auto& summary = out["summary"];
+        CHECK(summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_and_weld_bead");
+        CHECK(summary["max_von_mises_mpa"].get<double>() < 1.25 * 62.5);
+        CHECK(summary["max_von_mises_raw_mpa"].get<double>() >= summary["max_von_mises_mpa"].get<double>());
+    }
+}
+
+TEST_CASE("welds: a rib pushed sideways pulls on its weld as hard as statics asks") {
+    // The rib can only push on the plate within its own 6 mm. So the pulled weld carries at least
+    // 500 x 30 / 6 = 2500 N upward, and half of the 500 N sideways: 2512 N.
+    for (const int across : {2, 4, 6}) {
+        const auto out = welded_rib(across, 500, 0, kMildSteel);
+        INFO(across, " elements across: ", out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        double pulled = 0.0;
+        for (const auto& w : out["welds"]["welds"]) pulled = std::max(pulled, w["force_n"].get<double>());
+        MESSAGE(across, " elements across: the pulled weld carries ", pulled, " N");
+        CHECK(pulled > 0.99 * 2512);
+        CHECK(pulled < 1.6 * 2512);
+    }
+}
+
+TEST_CASE("welds: one linear element through the rib is too few for a pass") {
+    const auto out = welded_rib(1, 500, 0, kMildSteel);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["welds"]["verdict"] != "pass");
+    CHECK(out["welds"]["warnings"].dump().find("one element through") != std::string::npos);
+    CHECK(out["welds"]["headline"].get<std::string>().find("little margin") == std::string::npos);
+}
+
+TEST_CASE("welds: in parts modelled as one piece only the metal beside the weld is judged") {
+    Mesh m;
+    add_box(m, 12, 8, 4, 0, 0, 0, 60, 40, 10);
+    const auto at = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z)) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto out = chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", kMildSteel},
+         {"fixtures", nlohmann::json::array({at(0)})},
+         {"loads", nlohmann::json::array({{{"faces", at(10)}, {"type", "force"}, {"vector", {0, 0, 5000}}}})},
+         {"welds", nlohmann::json::array({{{"path", {{30, 0, 10}, {30, 40, 10}}}, {"leg_mm", 3}}})}});
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["welds"]["verdict"] == "draft");  // linear elements: never a pass
+    CHECK(out["welds"]["not_checked"][0].get<std::string>().find("the weld itself") == 0);
+}
+
+TEST_CASE("welds: a welded assembly that only rests on something still has to be held") {
+    Mesh m;
+    add_box(m, 12, 8, 2, -30, 0, -10, 60, 40, 10);  // the fixed block it stands on
+    add_box(m, 20, 10, 4, -30, 0, 0, 60, 40, 10);
+    add_box(m, 2, 10, 8, -3, 0, 10, 6, 40, 30);
+    const auto at = [&](double z, double x_min) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z))
+            if (m.points[i * 3] >= x_min) samples.push_back({m.points[i * 3], m.points[i * 3 + 1], z});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto weld = [](double x) {
+        return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
+    };
+    const auto run = [&](double sideways, double down) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}, {"material", kMildSteel},
+             {"fixtures", nlohmann::json::array({at(-10, -100)})},
+             {"loads", nlohmann::json::array(
+                 {{{"faces", at(40, -100)}, {"type", "force"}, {"vector", {0, 0, -down}}},
+                  {{"faces", at(10, 29.9)}, {"type", "force"}, {"vector", {sideways, 0, 0}}}})},
+             {"contact", {{"max_gap_mm", 0.05}}},
+             {"welds", nlohmann::json::array({weld(-3), weld(3)})}});
+    };
+    const auto pressed = run(1, 8000);
+    INFO(pressed.value("error", std::string()));
+    REQUIRE(pressed["ok"] == true);
+    CHECK(pressed["contact"]["contact_carries_load"] == true);
+    CHECK(pressed["contact"]["load_path"]["fraction"].get<double>() == doctest::Approx(1.0).epsilon(0.02));
+    // Nothing but friction, which is not modelled, would stop this one from sliding away.
+    const auto sliding = run(4000, 1700);
+    CHECK(sliding["ok"] == false);
+    INFO(sliding.value("error", std::string()));
+    CHECK(sliding.value("error", std::string()).find("not held against this load") != std::string::npos);
+}
+
+TEST_CASE("welds: parts with different meshes pass on force and moment") {
+    // No plate node lies on either weld line, and few lie across from a rib node.
+    const auto pulled = welded_rib(3, 0, 8000, kMildSteel, 28, 13);
+    INFO(pulled.value("error", std::string()));
+    REQUIRE(pulled["ok"] == true);
+    CHECK(pulled["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    for (const auto& w : pulled["welds"]["welds"]) {
+        CHECK(w["force_n"].get<double>() == doctest::Approx(4000).epsilon(0.03));
+        CHECK(w["weld_stress_mpa"].get<double>() == doctest::Approx(100 / (0.707 * 3)).epsilon(0.1));
+    }
+    // Pushed sideways at the top, the joint has to carry a moment down to the plate.
+    const auto pushed = welded_rib(3, 500, 0, kMildSteel, 28, 13);
+    INFO(pushed.value("error", std::string()));
+    REQUIRE(pushed["ok"] == true);
+    CHECK(pushed["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    CHECK(pushed["reactions"]["moment_error_pct"].get<double>() < 0.1);
+}
+
+TEST_CASE("welds: an undersized weld fails and says what size it needs") {
+    const auto out = welded_rib(2, 0, 30000, kMildSteel);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["welds"]["verdict"] == "fail");
+    // 375 N/mm: over 0.3 x 482 on the throat needs 3.7 mm, over 0.4 x 250 beside it 3.75 mm.
+    CHECK(out["welds"]["welds"][0]["leg_needed_mm"].get<double>() == doctest::Approx(3.75).epsilon(0.1));
+}
+
+TEST_CASE("welds: heat-treated aluminum is weaker beside the weld, and only there") {
+    const nlohmann::json aluminum = {{"name", "aluminum_6061_t6"}, {"E_mpa", 69000.0}, {"nu", 0.33}, {"yield_mpa", 276.0}};
+    const auto out = welded_rib(2, 0, 8000, aluminum);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& w = out["welds"]["welds"][0];
+    CHECK(w["haz_yield_mpa"].get<double>() == doctest::Approx(115));
+    CHECK(w["haz_reach_mm"].get<double>() == doctest::Approx(20));
+    CHECK(w["haz_is_estimate"] == false);
+    // Safety factor times stress gives back the strength each element was judged with.
+    std::set<int> strengths;
+    for (std::size_t e = 0; e < out["element_von_mises"].size(); ++e) {
+        const double fos = out["element_factor_of_safety"][e], vm = out["element_von_mises"][e];
+        if (fos < 14.9) strengths.insert(static_cast<int>(std::lround(fos * vm)));
+    }
+    CHECK(strengths == std::set<int>{115, 276});
+}
+
+TEST_CASE("welds: a weld that joins nothing is refused in words") {
+    auto study = nlohmann::json{{"path", {{0, 0, 0}}}, {"leg_mm", 3}};
+    std::vector<chudware::sim::WeldSpec> specs;
+    std::string error;
+    CHECK_FALSE(chudware::sim::parse_welds(nlohmann::json::array({study}), specs, error));
+    CHECK(error.find("two or more points") != std::string::npos);
+    study = {{"path", {{0, 0, 0}, {10, 0, 0}}}, {"type", "butt"}};
+    CHECK_FALSE(chudware::sim::parse_welds(nlohmann::json::array({study}), specs, error));
+    CHECK(error.find("depth_mm") != std::string::npos);
 }
 #endif

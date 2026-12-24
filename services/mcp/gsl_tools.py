@@ -1160,7 +1160,13 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
     warnings += [results[key] for key in ("warning", "reynolds_note")
                  if isinstance(results.get(key), str) and results[key]]
 
+    # Joints are judged apart from the parts, so the safety factor below does not cover them.
+    joints = [j for j in (study.get("joint_results") or {}).values() if isinstance(j, dict)]
+    for joint in joints:
+        warnings += [w for w in joint.get("warnings") or [] if w not in warnings]
+
     lines = [f'FEA results — "{sname}" ({stype})']
+    lines.extend(f'Joint verdict, {j.get("verdict")}: {j["headline"]}' for j in joints if j.get("headline"))
 
     mat_src = {"fea_static": "run_fea_static", "fea_modal": "run_fea_modal",
                "cfd_flow": "run_cfd_flow"}.get(stype, "the study record")

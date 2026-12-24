@@ -97,6 +97,11 @@ inline bool isFlowFamily(StudyType t) {
   return t == StudyType::Flow || t == StudyType::Thermal;
 }
 
+// Contact is a static run whose parts press on each other: same inputs, solver and result fields.
+inline bool isStaticFamily(StudyType t) {
+  return t == StudyType::Static || t == StudyType::Contact;
+}
+
 // A fatigue life and a buckling load are verdicts, and linear elements put both on the unsafe side:
 // the solver refuses them.
 inline bool needsQuadratic(StudyType t) {
@@ -426,9 +431,9 @@ inline bool applyPartMaterial(AppState &st, Study &s, const std::string &key) {
 // ---------------------------------------------------------------- result
 // fields
 
-// Why the result of a static study carries no safety factor (linear elements), or "".
+// Why the result of a static or contact study carries no safety factor (linear elements), or "".
 inline std::string draftNote(const Study &s) {
-  if (s.type != StudyType::Static || !s.resultSummary.is_object()) return {};
+  if (!isStaticFamily(s.type) || !s.resultSummary.is_object()) return {};
   const auto it = s.resultSummary.find("draft");
   return it != s.resultSummary.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
@@ -1235,7 +1240,7 @@ struct SetupTool {
 };
 
 // Only what the study's solver reads. Modal, frequency response and buckling refuse roller
-// supports; contact (two-block proxy), flow and motion take no face conditions.
+// supports, and the engine takes no rollers with contact; flow and motion take no face conditions.
 inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   static const SetupTool kFixture = {"fixture", "Fixture", "Clamp faces in place."};
   static const SetupTool kRoller = {"roller", "Roller",
@@ -1248,6 +1253,10 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   case StudyType::Static:
   case StudyType::Fatigue:
     return {kFixture, kRoller, kForce, kPressure};
+  case StudyType::Contact:
+    return {kFixture, kForce, kPressure,
+            {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},
+            {"weld", "Weld", "Join two parts along the line where they meet."}};
   case StudyType::Buckling:
     return {kFixture, kForce, kPressure};
   case StudyType::Modal:
@@ -1320,14 +1329,12 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
   const int mi = SimManager::materialIndexByKey(s.materialKey);
   const bool authored = record.is_object() && record.contains("material") &&
                         record["material"].is_object();
-  const bool proxyMaterial = s.type == StudyType::Contact && record.is_object() &&
-                             record.contains("E_mpa") && record.contains("nu");
-  if (!authored && !proxyMaterial && mi < 0) {
+  if (!authored && mi < 0) {
     blocker = "Pick a material or define native material properties.";
     return false;
   }
   static const nlohmann::json empty = nlohmann::json::object();
-  const auto &material = authored ? record["material"] : proxyMaterial ? record : empty;
+  const auto &material = authored ? record["material"] : empty;
   const auto *library = !authored && mi >= 0 ? &SimManager::materials()[mi] : nullptr;
   auto number = [](const nlohmann::json &j, const char *key, double fallback) {
     const auto it = j.find(key);
@@ -1370,7 +1377,7 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
   bool valid = elastic(material) ||
                (library && std::isfinite(library->E_mpa) && library->E_mpa > 0.0 &&
                 std::isfinite(library->nu) && library->nu > -1.0 && library->nu < 0.5);
-  if ((s.type == StudyType::Static || s.type == StudyType::Fatigue) &&
+  if ((isStaticFamily(s.type) || s.type == StudyType::Fatigue) &&
       material.contains("per_body") && material["per_body"].is_object()) {
     valid = !material["per_body"].empty() || material.contains("default");
     for (const auto &leaf : material["per_body"])
@@ -1443,8 +1450,7 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     return true;
   }
 #ifdef __EMSCRIPTEN__
-  if (isFlowFamily(s.type) || s.type == StudyType::Contact ||
-      s.type == StudyType::FreqResponse) {
+  if (isFlowFamily(s.type) || s.type == StudyType::FreqResponse) {
     blocker = "Not available in the web version yet.";
     return false;
   }
@@ -1505,7 +1511,7 @@ inline bool studyReady(const Study &s, std::string &blocker) {
                 "or compound-level geometry hints.";
       return false;
     }
-  if (s.type == StudyType::Static || s.type == StudyType::Modal ||
+  if (isStaticFamily(s.type) || s.type == StudyType::Modal ||
       s.type == StudyType::Fatigue || s.type == StudyType::ThermalFea ||
       s.type == StudyType::FreqResponse || s.type == StudyType::Buckling) {
     if (!finite(s.meshFineness) || s.meshFineness < 0.0f ||
@@ -1526,13 +1532,6 @@ inline bool studyReady(const Study &s, std::string &blocker) {
   if (s.type == StudyType::Buckling && s.nModes < 1) {
     blocker = "Set at least one mode.";
     return false;
-  }
-  if (s.type == StudyType::Contact) {
-    if (!finite(s.contactPressureMpa) || s.contactPressureMpa <= 0.0f) {
-      blocker = "Set a contact pressure above zero.";
-      return false;
-    }
-    return true;
   }
   if (s.type == StudyType::ThermalFea) {
     if (!finite(s.thermK) || s.thermK <= 0.0f) {
@@ -1596,11 +1595,13 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     blocker = "Pick at least one fixed face.";
     return false;
   }
-  if (s.loads.empty()) {
+  // Tightening the bolts is a load of its own.
+  const bool bolted = s.type == StudyType::Contact && !s.bolts.empty();
+  if (s.loads.empty() && !bolted) {
     blocker = "Add a force or pressure load.";
     return false;
   }
-  bool driving = false;
+  bool driving = bolted;
   for (int i = 0; i < (int)s.loads.size(); ++i) {
     const SimLoad &ld = s.loads[i];
     if (!nativeLoadHasFaces(ld)) {

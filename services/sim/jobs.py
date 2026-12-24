@@ -638,6 +638,8 @@ def _validate_material(method: str, study: dict, keys: tuple) -> None:
 def _validate_driving_loads(method: str, study: dict) -> None:
     """A study nothing drives solves to an identically zero field — a well-formed lie."""
     loads = study.get("loads")
+    if not loads and study.get("bolts") and method == "sim_run_static":
+        return  # tightening the bolts is a load case of its own
     if not isinstance(loads, list) or not loads:
         raise ValueError(f"{method} needs at least one non-zero load")
     driven = False

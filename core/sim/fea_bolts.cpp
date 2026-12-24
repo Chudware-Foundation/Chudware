@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 
 #include "mechanical/fasteners.h"
@@ -15,7 +16,8 @@ namespace {
 
 using nlohmann::json;
 constexpr double kPi = 3.14159265358979323846;
-// Every seat node couples to every other, so a fine mesh is thinned to this many per seat.
+// Every node of a bolt's stiffness couples to every other, so there a fine mesh is thinned to
+// this many per seat. The preload goes to all of them.
 constexpr std::size_t kSeatNodes = 150;
 
 std::string num(double v) { return mechanical::fmt(v, 4); }
@@ -60,18 +62,28 @@ void thin(const std::vector<double>& points, std::vector<int>& nodes, std::vecto
     area = std::move(a);
 }
 
-std::optional<RemotePoint> remote_point(const std::vector<double>& points, const std::unordered_set<int>& set,
-                                         const FaceWeights& weights) {
+struct Seat {
+    RemotePoint all, few;
+};
+
+std::optional<Seat> find_seat(const std::vector<double>& points, const std::unordered_set<int>& set,
+                                         const FaceWeights& weights, const BoltSeat* seat = nullptr,
+                                         double* covered = nullptr) {
     if (set.size() < 3) return std::nullopt;
-    const std::vector<double> w = weights(set);
+    const std::vector<double> w = weights(set, seat);
+    if (covered) *covered = std::min(*covered, std::accumulate(w.begin(), w.end(), 0.0));
     std::vector<int> nodes;
     std::vector<double> area;
     for (int nid : set)
-        if (w[static_cast<std::size_t>(nid)] > 0.0) nodes.push_back(nid);
+        // A quadratic face that the ring covers in part gives some corners a negative weight.
+        if (std::abs(w[static_cast<std::size_t>(nid)]) > 1e-9) nodes.push_back(nid);
     std::sort(nodes.begin(), nodes.end());  // the set's own order is not reproducible
     for (int nid : nodes) area.push_back(w[static_cast<std::size_t>(nid)]);
+    const auto all = RemotePoint::build(points, nodes, area, true);
     thin(points, nodes, area);
-    return RemotePoint::build(points, nodes, area);
+    const auto few = RemotePoint::build(points, nodes, area, true);
+    if (!all || !few) return std::nullopt;
+    return Seat{*all, *few};
 }
 
 // What each contact spring carries: the force pressing it closed and the friction force along it.
@@ -104,7 +116,8 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
 
 // Friction each clamped face needs so that nothing slides: the net sideways force and twist the
 // load puts on the zone around each bolt. The grip that only balances itself there (the parts
-// squash sideways around a tight bolt) moves nothing.
+// squash sideways around a tight bolt) moves nothing. Parts pressed together mainly across the
+// bolts, like a pin in its hole, are held by their shape and have no entry.
 std::map<int, double> friction_needed(const std::vector<double>& points, const std::vector<ContactSpring>& springs,
                                       const std::vector<BoltSpec>& bolts, const Contact& before, const Contact& after) {
     struct Zone {
@@ -112,6 +125,7 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
         double twist = 0.0, press = 0.0, press_arm = 0.0;
     };
     std::map<int, std::vector<Zone>> zones;
+    std::map<int, double> across;  // above zero: pressed more across the bolts than along them
     for (std::size_t p = 0; p < springs.size(); ++p) {
         // Where the force acts; the pair's other node is only near it when the meshes differ.
         const Eigen::Vector3d at = RemotePoint::node(
@@ -134,12 +148,14 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
         z.force += added;
         z.twist += arm.cross(added).dot(axis);
         z.press += after.press[p];
+        const Eigen::Vector3d normal(springs[p].normal[0], springs[p].normal[1], springs[p].normal[2]);
+        across[springs[p].group] += (before.press[p] + after.press[p]) * (0.5 - std::abs(normal.dot(axis)));
         z.press_arm += after.press[p] * arm.norm();
     }
     std::map<int, double> need;
     for (const auto& [group, around] : zones)
         for (const Zone& z : around)
-            need[group] += std::hypot(z.force.norm(), z.press_arm > 0.0 ? z.twist * z.press / z.press_arm : 0.0);
+            if (!(across[group] > 0.0)) need[group] += std::hypot(z.force.norm(), z.press_arm > 0.0 ? z.twist * z.press / z.press_arm : 0.0);
     return need;
 }
 
@@ -216,21 +232,16 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
     const Eigen::Vector3d axis = (spec.nut - spec.head).normalized();
     const int n = static_cast<int>(points.size() / 3);
     const double tol = 0.05 * spec.d;
-    // The face under a head or nut: a disc square to the bolt. A mesh too coarse to fit whole
-    // faces inside the washer uses the next ones out.
-    const auto disc = [&](const Eigen::Vector3d& centre) -> std::optional<RemotePoint> {
-        for (double grow : {1.0, 1.25, 1.5, 2.0}) {
-            std::unordered_set<int> set;
-            for (int i = 0; i < n; ++i) {
-                const Eigen::Vector3d r = RemotePoint::node(points, i) - centre;
-                const double along = r.dot(axis);
-                if (std::abs(along) <= tol && (r - along * axis).norm() <= grow * spec.seat_radius + 1e-6) set.insert(i);
-            }
-            if (auto rp = remote_point(points, set, weights)) return rp;
-        }
-        return std::nullopt;
+    // The face under a head or nut, square to the bolt. The pressure is even over just the ring that
+    // the head covers: whole mesh faces would be a lopsided few on a coarse mesh.
+    const auto disc = [&](const Eigen::Vector3d& centre) -> std::optional<Seat> {
+        std::unordered_set<int> set;
+        for (int i = 0; i < n; ++i)
+            if (std::abs((RemotePoint::node(points, i) - centre).dot(axis)) <= tol) set.insert(i);
+        const BoltSeat ring{centre, axis, spec.seat_radius};
+        return find_seat(points, set, weights, &ring, &out.seat_area);
     };
-    const auto wall = [&]() -> std::optional<RemotePoint> {
+    const auto wall = [&]() -> std::optional<Seat> {
         std::unordered_set<int> set;
         for (int i = 0; i < n; ++i) {
             const Eigen::Vector3d r = RemotePoint::node(points, i) - spec.nut;
@@ -238,7 +249,7 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
             if (along >= -tol && along <= spec.engagement + tol && radius >= 0.38 * spec.d && radius <= 0.6 * spec.d)
                 set.insert(i);
         }
-        return remote_point(points, set, weights);
+        return find_seat(points, set, weights);
     };
     const auto missing = [&](const char* what, const Eigen::Vector3d& at) {
         error = spec.name + ": no part surface square to the bolt was found under the " + what + " at " + at_text(at) +
@@ -246,6 +257,8 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
                 num(spec.seat_radius / 2.0) + " mm";
         return false;
     };
+    out = FeaBolt{};
+    out.seat_area = std::numeric_limits<double>::infinity();
     const auto H = disc(spec.head);
     if (!H) return missing("head", spec.head);
     const auto N = spec.tapped ? wall() : disc(spec.nut);
@@ -261,10 +274,15 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
     // Side forces are taken at one point, the middle of the grip, so the pair makes no couple.
     const Eigen::Vector3d middle = 0.5 * (spec.head + nut_at);
     const Eigen::Vector3d side1 = axis.unitOrthogonal(), side2 = axis.cross(side1);
-    out = FeaBolt{};
-    out.force_n = spec.preload;
+    out.preload_n = spec.preload;
     out.k_side = spec.k_side;
-    const auto add = [&](const RemotePoint& rp, double sign, const Eigen::Vector3d& end) {
+    const auto add = [&](const Seat& seat, double sign, const Eigen::Vector3d& end) {
+        for (std::size_t i = 0; i < seat.all.nodes.size(); ++i) {
+            const Eigen::Vector3d pull = sign * (seat.all.follow(points, i, end).transpose() * axis);
+            out.seat_nodes.push_back(seat.all.nodes[i]);
+            out.seat_pull.push_back({pull.x(), pull.y(), pull.z()});
+        }
+        const RemotePoint& rp = seat.few;
         for (std::size_t i = 0; i < rp.nodes.size(); ++i) {
             out.nodes.push_back(rp.nodes[i]);
             const Eigen::Vector3d rows[3] = {sign * (rp.follow(points, i, end).transpose() * axis),
@@ -287,6 +305,21 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              FeaContactReport& tightened, FeaContactReport& loaded, json& report,
                              const SimCancelToken& cancel_token, const FeaMaterials& materials) {
     options.tangential_stabilization = 1.0;  // clamped faces grip; the need for it is checked below
+    std::vector<double> part_yield;  // of the softest part under each bolt
+    if (materials.materials.empty()) {
+        part_yield.assign(bolts.size(), yield_mpa);
+    } else {
+        std::vector<double> at_node(points.size() / 3, std::numeric_limits<double>::infinity());
+        for (std::size_t i = 0; i < tets.size(); ++i) {
+            double& y = at_node[static_cast<std::size_t>(tets[i])];
+            y = std::min(y, materials.materials[materials.elem_material[i / static_cast<std::size_t>(nodes_per_elem)]].yield_mpa);
+        }
+        for (const FeaBolt& b : bolts) {
+            double y = std::numeric_limits<double>::infinity();
+            for (int n : b.seat_nodes) y = std::min(y, at_node[static_cast<std::size_t>(n)]);
+            part_yield.push_back(y);
+        }
+    }
     const auto solve = [&](const std::vector<double>& forces, FeaContactReport& state) {
         return fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces, nodes_per_elem,
                                         bond_springs, contact_springs, options, state, cancel_token, materials, bolts);
@@ -303,7 +336,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         const double e = bolts[i].stretch(first.displacement, 0);  // under zero: the parts got thinner
         squash.push_back(-e);
         bolts[i].k_axial = specs[i].k_axial;
-        bolts[i].force_n = specs[i].preload - specs[i].k_axial * e;
+        bolts[i].force_n = -specs[i].k_axial * e;
     }
     const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
     FeaStaticResult last = has_load ? solve(nodal_forces, loaded) : first;
@@ -325,7 +358,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     double worst_proof = 0.0;
     for (std::size_t i = 0; i < bolts.size(); ++i) {
         const BoltSpec& s = specs[i];
-        const double tension = bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(last.displacement, 0);
+        const double tension = s.preload + bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(last.displacement, 0);
         const double side = s.k_side * std::hypot(bolts[i].stretch(last.displacement, 1) - bolts[i].stretch(first.displacement, 1),
                                                   bolts[i].stretch(last.displacement, 2) - bolts[i].stretch(first.displacement, 2));
         const double proof_load = s.area * s.proof, used = tension / proof_load;
@@ -335,6 +368,18 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                     {"bolt_stress_mpa", tension / s.area}, {"proof_load_n", proof_load}, {"proof_used", used},
                     {"bolt_stiffness_n_per_mm", s.k_axial}, {"parts_stiffness_n_per_mm", parts},
                     {"load_share", parts > 0.0 ? json(s.k_axial / (s.k_axial + parts)) : json(nullptr)}};
+        {
+            const double pressure = tension / bolts[i].seat_area;
+            row["head_pressure_mpa"] = pressure;
+            // Like the bolted_joint calculator: metal squeezed under a head is held by the metal around it.
+            const double crush = part_yield[i] * bolts[i].ultimate_over_yield;
+            row["head_pressure_limit_mpa"] = crush;
+            if (pressure > crush) {
+                lower("marginal");
+                warnings.push_back(s.name + " presses on the part with " + num(pressure) + " MPa, more than the " + num(crush) +
+                                   " MPa it can take. The head can sink in and the bolt goes loose. Use larger washers or a lower preload.");
+            }
+        }
         rows.push_back(std::move(row));
         worst_proof = std::max(worst_proof, used);
         if (used > 1.0) {
@@ -344,10 +389,15 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             lower("marginal");
         }
     }
+    bool other_contact = false;
     double least_kept = 1.0, least_slip = std::numeric_limits<double>::infinity();
     for (const auto& [group, before] : tight.clamp) {
         const double after = service.clamp.at(group);
         if (!(std::max(before, after) > 0.0)) continue;  // never touch
+        if (!needed.count(group)) {
+            other_contact = true;
+            continue;
+        }
         const double need = needed.at(group), have = friction * after;
         const double slip = need > 1e-3 * friction * std::max(before, after) ? have / need : std::numeric_limits<double>::infinity();
         faces.push_back({{"group", group}, {"clamp_tightened_n", before}, {"clamp_in_service_n", after},
@@ -366,7 +416,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     if (least_slip < 1.0) {
         lower("fail");
         warnings.push_back("The parts would slide: friction cannot hold this sideways load, so the stresses here, which assume "
-                           "they grip, do not apply. Raise the preload, add bolts, or add dowel pins.");
+                           "they grip, do not apply. Raise the preload, add bolts, or add dowel pins sized by hand for the "
+                           "whole sideways load: this study does not show pins taking over.");
     } else if (least_slip < 1.5) {
         lower("marginal");
     }
@@ -377,11 +428,17 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     if (std::isfinite(least_slip)) line += ", and the slip safety factor is " + num(least_slip);
     report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", friction}, {"bolts", rows},
               {"clamped_faces", faces}, {"warnings", warnings},
+              {"not_checked", {"bending and side shear in the bolt itself", "stripping of the threads",
+                               "repeated loads", "bolts working loose", "tearing at the edge of a hole"}},
               {"assumptions",
                {"Each bolt is a spring between its head and nut seats, tightened first and loaded second.",
                 "Results are for the preload given. Real preload varies by about 30 % with a torque wrench; the "
                 "bolted_joint calculator checks the loosest and tightest bolt.",
-                "Stress right under a head or nut is spread over the washer, not resolved."}}};
+                "The pressure under a head or nut is even over the ring it covers.",
+                "With bolts, this study does not check whether a part tips over: check tipping by hand. Use at "
+                "least 4 elements across a part that bends."}}};
+    if (other_contact)
+        report["not_checked"].push_back("sliding between parts that no bolt clamps, like a pin along its hole");
     return last;
 }
 

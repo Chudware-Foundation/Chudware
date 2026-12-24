@@ -97,17 +97,20 @@ std::string bodyName(const std::vector<form::Choice> &bodies, const std::string 
   return "Body " + number;
 }
 
-void addContact(const json &record, const std::vector<form::Choice> &bodies,
+// `study`: a Contact study, where contact is always on and its own page has the largest gap.
+void addContact(const json &record, const std::vector<form::Choice> &bodies, bool study,
                 std::vector<Setting> &out) {
   const char *group = "Contact between bodies";
-  out.push_back(form::toggle("/contact/enabled", "Let bodies press on each other",
-                             onByDefault(record, "/contact"))
-                    .in(group)
-                    .tip("Bodies that touch push against each other but can separate."));
-  if (isOn(record, "/contact")) {
-    out.push_back(form::number("/contact/max_gap_mm", "Largest gap", "mm")
-                      .in(group).range(1e-6, 1e4).usually(0.5)
-                      .tip("Faces further apart than this are not checked for contact."));
+  if (!study)
+    out.push_back(form::toggle("/contact/enabled", "Let bodies press on each other",
+                               onByDefault(record, "/contact"))
+                      .in(group)
+                      .tip("Bodies that touch push against each other but can separate."));
+  if (study || isOn(record, "/contact")) {
+    if (!study)
+      out.push_back(form::number("/contact/max_gap_mm", "Largest gap", "mm")
+                        .in(group).range(1e-6, 1e4).usually(0.5)
+                        .tip("Faces further apart than this are not checked for contact."));
     out.push_back(form::number("/contact/interface_size_mm", "Element size at contact", "mm")
                       .in(group).range(1e-4, 1e4).empty("Same as the part")
                       .tip("Refines the mesh only where bodies meet."));
@@ -146,6 +149,8 @@ void addContact(const json &record, const std::vector<form::Choice> &bodies,
         "Bodies that move together as if glued.");
   pairs("/interfaces/contact", "Contact pairs",
         "Bodies that push on each other but can separate.");
+  if (study)
+    return;
   out.push_back(form::number("/bond_gap_mm", "Join bodies across gaps up to", "mm")
                     .in(group).atLeast(0.0).empty("Off")
                     .tip("Glues bodies that are this close. Use it for welded or glued joints, "
@@ -199,10 +204,9 @@ std::vector<Setting> studySettings(const Study &s, const json &record,
                                    const std::vector<form::Choice> &bodies) {
   using T = StudyType;
   std::vector<Setting> out;
-  const bool solid = s.type != T::Motion && s.type != T::Contact && s.type != T::Topology &&
-                     !isFlowFamily(s.type);
-  if (s.type == T::Static || s.type == T::Fatigue)
-    addContact(record, bodies, out);
+  const bool solid = s.type != T::Motion && s.type != T::Topology && !isFlowFamily(s.type);
+  if (s.type == T::Static || s.type == T::Fatigue || s.type == T::Contact)
+    addContact(record, bodies, s.type == T::Contact, out);
   if (s.type == T::ThermalFea)
     addThermal(s, record, out);
   if (s.type == T::FreqResponse)
@@ -219,14 +223,6 @@ std::vector<Setting> studySettings(const Study &s, const json &record,
                            "size, loading and temperature."));
     out.push_back(form::number("/fatigue/yield_mpa", "Yield strength", "MPa")
                       .in("Fatigue").above(0.0).empty("From the material"));
-  }
-  if (s.type == T::Contact) {
-    const char *group = "Contact blocks";
-    const char *help = "The study models the part as a block of this size. Taken from the part when "
-                       "empty.";
-    out.push_back(form::number("/L_mm", "Length", "mm").in(group).above(0.0).empty("Auto").tip(help));
-    out.push_back(form::number("/b_mm", "Width", "mm").in(group).above(0.0).empty("Auto").tip(help));
-    out.push_back(form::number("/h_mm", "Height", "mm").in(group).above(0.0).empty("Auto").tip(help));
   }
   if (solid)
     out.push_back(form::number("/max_size_mm", "Largest element", "mm")
@@ -249,8 +245,7 @@ std::vector<Setting> studySettings(const Study &s, const json &record,
 // How far from the picked face a mesh node may be and still belong to it.
 std::vector<Setting> matchingSettings(const Study &s, const json &record) {
   std::vector<Setting> out;
-  if (s.type == StudyType::Motion || s.type == StudyType::Contact ||
-      s.type == StudyType::Topology || isFlowFamily(s.type))
+  if (s.type == StudyType::Motion || s.type == StudyType::Topology || isFlowFamily(s.type))
     return out;
   const auto add = [&](const json &face, const std::string &path, const std::string &name) {
     if (!face.is_object() || face.contains("facesets"))
@@ -403,6 +398,10 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
     out.push_back(path);
   if (isFlowFamily(s.type))
     out.insert(out.end(), {"/cells", "/n_steps"});
+  // The Bolts and welds page, and the block sizes of contact studies saved before they used the parts.
+  if (s.type == StudyType::Contact)
+    out.insert(out.end(), {"/contact/max_gap_mm", "/bolts", "/bolt_friction", "/welds", "/L_mm",
+                           "/b_mm", "/h_mm"});
   if (s.type == StudyType::Topology)
     return {"/id", "/type", "/runs", "/last_job", "/results", "/result"};
   json typed = typedStudyJson(Study{});
@@ -512,7 +511,7 @@ void SimManager::drawStudyMaterial(AppState &st, Study &s) {
   }
   if (drawStudySettings(st, s, "material_values", settings))
     return;
-  if (s.type != StudyType::Static && s.type != StudyType::Fatigue)
+  if (!isStaticFamily(s.type) && s.type != StudyType::Fatigue)
     return;
   const json bodies = form::valueAt(record, "/material/per_body");
   std::string error;

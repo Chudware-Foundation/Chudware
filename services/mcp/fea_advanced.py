@@ -523,7 +523,7 @@ def build_contact_block_inp(L: float, b: float, h: float, E: float, nu: float,
     through the engine (core/sim/fea_contact.cpp + fea_static_solve_contact). What
     still needs this deck is the frozen `sim_run_contact` worker RPC
     (services/sim/multiphysics_rpc.py, contracts/worker_rpc.md), whose parameters ARE
-    box dimensions and which the GUI sim manager calls.
+    box dimensions. The app's own Contact study runs the engine as well.
 
     Validation (numeric, ENGINEERING tier): by static equilibrium the vertical
     reaction summed over the fixed base must equal the applied load

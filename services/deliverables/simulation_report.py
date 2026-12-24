@@ -53,6 +53,11 @@ _LABELS = {
     "solid_kappa": "Solid conductivity (W/m·K)", "h_w_m2k": "Convection (W/m²·K)",
     "cd": "Drag coefficient", "cl": "Lift coefficient", "cp_max": "Maximum Cp",
     "cp_min": "Minimum Cp", "vmax_mps": "Maximum speed (m/s)",
+    "proof_used": "Used of proof load", "clamp_kept": "Clamp kept",
+    "slip_safety_factor": "Safety against sliding", "force_per_length_n_mm": "Force per length (N/mm)",
+    "haz_yield_mpa": "Yield beside the weld (MPa)", "beside_stress_mpa": "Stress beside the weld (MPa)",
+    "beside_safety_factor": "Safety beside the weld", "haz_basis": "Where the yield beside the weld comes from",
+    "preload_n": "Tightening force (N)", "torque_nm": "Torque (N·m)",
 }
 _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "N·m",
           "c": "°C", "w": "W", "wm2": "W/m²", "s": "s", "pa": "Pa", "kg": "kg",
@@ -153,6 +158,34 @@ def _records(title, records, keys):
                                        [_label(k) for k in keys])
 
 
+def _joints(result):
+    """Results of preloaded bolts and welds: the verdict, then one row for each."""
+    out = ""
+    for key, title in (("bolts", "Bolts"), ("welds", "Welds")):
+        joint = result.get(key)
+        if not isinstance(joint, dict):
+            continue
+        out += f"<h2>{title}</h2><p><strong>{escape(_value(joint.get('headline')))}</strong></p>"
+        if joint.get("not_checked"):
+            out += f"<p>Not checked: {escape(', '.join(joint['not_checked']))}.</p>"
+        if key == "bolts":
+            out += _records("Each bolt", joint.get("bolts"),
+                            ("name", "size", "grade", "preload_n", "bolt_force_n", "bolt_stress_mpa", "proof_used",
+                             "head_pressure_mpa"))
+            out += _records("Clamped faces", joint.get("clamped_faces"),
+                            ("group", "clamp_tightened_n", "clamp_in_service_n", "clamp_kept",
+                             "friction_needed_n", "friction_available_n", "slip_safety_factor"))
+        else:
+            out += _records("Each weld", joint.get("welds"),
+                            ("name", "type", "leg_mm", "depth_mm", "length_mm", "weld_stress_mpa",
+                             "weld_allowed_mpa", "used", "leg_needed_mm"))
+            out += _records("Metal beside the welds", joint.get("welds"),
+                            ("name", "haz_yield_mpa", "beside_stress_mpa", "beside_safety_factor", "haz_basis"))
+        for note in [*(joint.get("warnings") or []), *(joint.get("assumptions") or [])]:
+            out += f"<p>{escape(_value(note))}</p>"
+    return out
+
+
 def _setup(study, kind, *, contact_proxy):
     data = dict(study)
     for key in ("type", "name", "id"):
@@ -196,14 +229,14 @@ def _setup(study, kind, *, contact_proxy):
     if not data.get("adapt_enabled"):
         for key in ("adapt_max_passes", "adapt_eta_target"):
             data.pop(key, None)
-    if kind != "static":
+    if kind not in {"static", "contact"}:
         data.pop("criterion", None)
     if flow or kind == "motion" or contact_proxy:
         for key in list(data):
             if key.startswith(("mesh_", "advisor_", "adapt_")) or key in {"material", "learned_advisor"}:
                 data.pop(key)
     if isinstance(data.get("adv"), dict):
-        prefix = {"thermal_fea": "therm_", "contact": "contact_", "freq_response": "fr_"}.get(kind)
+        prefix = {"thermal_fea": "therm_", "freq_response": "fr_"}.get(kind)
         advanced = data.pop("adv")
         if prefix:
             data.update({k: v for k, v in advanced.items() if k.startswith(prefix)})
@@ -215,7 +248,13 @@ def _setup(study, kind, *, contact_proxy):
         if data.get(key) == 0:
             data[key] = "Automatic"
     fixtures, loads = data.pop("fixtures", []), data.pop("loads", [])
+    data.pop("joint_results", None)
     out = _table(_rows(data))
+    if kind in {"static", "contact"} and not contact_proxy:
+        out += _records("Bolts", data.get("bolts"),
+                        ("size", "grade", "preload_n", "torque_nm", "tapped", "engagement_mm", "head", "nut"))
+        out += _records("Welds", data.get("welds"),
+                        ("type", "leg_mm", "depth_mm", "thickness_mm", "process", "filler_mpa", "haz_yield_mpa", "path"))
     if kind == "motion":
         out += _records("Drivers", data.get("motion", {}).get("drivers"),
                         ("mate_id", "start", "end", "unit"))
@@ -387,7 +426,7 @@ def _build(params):
     contact_proxy = kind == "contact" and {"applied_load_n", "base_reaction_n"} <= result.keys()
     if contact_proxy:
         parts.append("<aside>This contact study uses the two-block proxy model.</aside>")
-    data = dict(result)
+    data = {k: v for k, v in result.items() if k not in {"bolts", "welds"}}
     summary = data.pop("summary", {})
     parts.append("<h2>Results</h2>")
     if isinstance(summary, dict):
@@ -395,7 +434,8 @@ def _build(params):
         scope = summary or result
         if (scope.get("max_von_mises_reduction") == "node_averaged_excluding_fixture_ring2"
                 or scope.get("summary_nodes_excluded", 0) > 0):
-            parts.append("<p>The reported peak excludes two element rings beside ideal fixtures. "
+            welds = " and the strip under each weld bead" if "weld" in str(scope.get("max_von_mises_reduction")) else ""
+            parts.append(f"<p>The reported peak excludes two element rings beside ideal fixtures{welds}. "
                          "The unfiltered peak includes those nodes and can be mesh-sensitive.</p>")
     elif summary:
         parts.append(f"<p>{escape(_value(summary))}</p>")
@@ -417,6 +457,7 @@ def _build(params):
                                "note")))
     if result.get("freqs_hz"):
         parts.append(_table(enumerate(result["freqs_hz"], 1), ("Mode", "Frequency (Hz)")))
+    parts.append(_joints(result))
     probes = params.get("probes") or []
     if probes:
         keys = list(dict.fromkeys(k for p in probes for k in p.keys()))

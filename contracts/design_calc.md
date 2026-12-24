@@ -49,8 +49,8 @@ Bolt calculators put in `data`: `options` (ranked alternatives), `shopping_list`
 two seat points `head` and `nut`.
 
 Calculators: `bolt_select`, `bolted_joint`, `bolt_torque`, `tapped_hole`, `pin_joint`,
-`fillet_weld`, `press_fit`, `beam`, `column`, `shaft`, `shaft_key`, `bearing_select`,
-`gear_pair`, `power_screw`, `compression_spring`, `fatigue`, `combined_stress`,
+`fillet_weld`, `butt_weld`, `weld_haz`, `weld_fatigue`, `press_fit`, `beam`, `column`,
+`shaft`, `shaft_key`, `bearing_select`, `gear_pair`, `power_screw`, `compression_spring`, `fatigue`, `combined_stress`,
 `safety_factor`. Results are preliminary estimates, not certified analysis.
 
 ## Preloaded bolts in contact FEA: `study.bolts`
@@ -74,11 +74,48 @@ the tightened joint. Bolts cannot be combined with `material.plasticity`. Contac
 clamped parts resists sliding in this study; the friction that takes is reported against
 `bolt_friction` times the clamp, and a joint that needs more than it has fails.
 
-The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`,
+The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`, `not_checked`,
 `bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
-proof_used, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
+proof_used, head_pressure_mpa, head_pressure_limit_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
+
+## Welds in FEA: `study.welds`
+
+`sim_run_static` accepts 1 to 200 welds:
+
+```json
+{"welds": [{"path": [[-3,0,10], [-3,40,10]], "leg_mm": 3, "thickness_mm": 6}]}
+```
+
+- `path` is two or more points in mm along the line where the welded faces meet; repeat the first
+  point to close it. One entry is one weld bead.
+- `type` is `fillet` (default, needs `leg_mm`) or `butt` (needs `depth_mm`).
+- Optional: `thickness_mm` of the metal (default the weld size), `process` (`mig`, `tig`, `stick`),
+  `filler_mpa`, `haz_yield_mpa` and `name`.
+
+Separate parts need `contact`: they are tied along the welds and only touch elsewhere. On one
+solid the welds tie nothing and mark the heat-affected zone. Elements in that zone keep their
+stiffness and get the yield strength of welded metal, which the safety factors then use. Welds
+cannot be combined with `material.plasticity`.
+
+The result adds `welds`: `verdict`, `headline`, `warnings`, `assumptions`, `not_checked` and `welds[]`
+(`haz_yield_mpa, base_yield_mpa, haz_reach_mm, haz_is_estimate, haz_basis, beside_stress_mpa,
+beside_safety_factor`, and for welds that join parts `force_n, force_per_length_n_mm,
+weld_stress_mpa, weld_allowed_mpa, base_stress_mpa, base_allowed_mpa, used, leg_needed_mm`).
+
+## Stress peaks at welds
+
+A weld ties the parts along its line and the bead itself is not in the mesh, so the stress at the line
+grows as the mesh gets finer. `summary.max_von_mises_mpa`, `min_fos` and the other masked keys leave out
+the nodes within one weld leg (or butt depth) of the line, besides the two element rings at fixtures, and
+`summary.max_von_mises_reduction` is then `node_averaged_excluding_fixture_ring2_and_weld_bead`.
+A part with more than half of its nodes in that strip keeps them all. `max_von_mises_raw_mpa` and
+`min_fos_raw` include every node. `welds[]` judges the strip by the force on the weld; when an element
+there is above yield, `verdict` is `marginal` at best and `warnings[]` gives the stress and the place.
+Bolts leave nothing out: the preload is an even pressure over the ring under the head and nut.
+`head_pressure_limit_mpa` is the ultimate strength of the part, as in `bolted_joint`, when its material is in
+the library, and the yield strength otherwise. Above it `verdict` is `marginal` at best.
 
 ## Amendment 2026-12-22
 
