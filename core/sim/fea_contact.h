@@ -101,6 +101,8 @@ struct ContactCandidateOptions {
     // default tied to the element size let the mesh pick the answer.
     bool closed_fit = false;
     double closed_fit_gap_mm = -1.0;
+    // Spacing (mm) of ContactCandidateSet::interface_points. 0 = none.
+    double interface_sample_mm = 0.0;
 };
 
 struct ContactCandidateSet {
@@ -108,6 +110,9 @@ struct ContactCandidateSet {
     std::vector<std::array<double, 3>> support_normals; // same order/orientation as springs
     // Per spring, the end that sits on a sharp edge of its body (60 degrees or more), or -1.
     std::vector<int> edge_node;
+    // Points on both sides wherever the facets around a contact pair lie within max_gap_mm of each
+    // other: x,y,z in a row. The nodes of a coarse mesh are too far apart to mark the interface.
+    std::vector<double> interface_points;
     int support_normal_analytic_pairs = 0;
     // Same geometric pairing as contact, but these ties carry all three components
     // of relative displacement, including tension, through the BondSpring kernel.

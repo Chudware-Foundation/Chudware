@@ -318,7 +318,7 @@ def test_a_pin_levered_in_its_bushing_is_not_called_loose(tools, sizes):
         load={"face": "top", "force": [FORCE_N, 0.0, 0.0]},
         interfaces={"bonded": [[1, 2]], "contact": [[2, 3]], "default": "free"},
         bond_gap_mm=0.05, max_gap_mm=0.4, max_iterations=100,
-        doc_id=_plate_bushing_pin(tools, "contact_live_levered_pin"), **sizes)))
+        doc_id=_plate_bushing_pin(tools, f"contact_live_levered_pin_{sizes['mesh_size_mm']}"), **sizes)))
     assert out.get("ok"), json.dumps(out)
     path = out["contact"]["load_path"]
     # The facets of the bore push the pin along its axis, never along the load.
@@ -397,7 +397,9 @@ def test_a_plate_pulled_on_a_loose_pin_moves_by_the_clearance(tools, order, mesh
     With the pin at the bottom of the bore the plate also drops or rises 0.05 mm until the pull
     passes through the pin. It can swing about the pin freely, which must not show as movement.
     """
-    doc = json.loads(tools["new_part"](name="contact_live_loose_pin"))["doc_id"]
+    # A name of its own: new_part resumes an open part of the same name, features and all.
+    doc = json.loads(tools["new_part"](
+        name=f"contact_live_pulled_plate_{order}_{mesh_mm}_{drop_mm}"))["doc_id"]
     built = json.loads(tools["add_features"](doc_id=doc, ops=[
         {"op": "add_feature", "feature": {
             "type": "box", "name": "Plate", "at": [13.35, 0, 0],

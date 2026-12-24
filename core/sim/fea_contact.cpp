@@ -499,6 +499,43 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                     if (facet_covers(points, facets[static_cast<std::size_t>(g)], p, n)) return true;
         return false;
     };
+    // Adds the points of `node`'s facets, seen along `n`, that a facet around `partner` faces
+    // within max_gap_mm, and the points they face.
+    const auto sample_interface = [&](int node, const double n[3], int partner) {
+        std::set<int> ring;
+        for (int f : node_facets[static_cast<std::size_t>(partner)])
+            for (int corner : facets[static_cast<std::size_t>(f)])
+                for (int g : node_facets[static_cast<std::size_t>(corner)]) ring.insert(g);
+        const auto at = [&](int id) {
+            const double* q = &points[static_cast<std::size_t>(id) * 3];
+            return Eigen::Vector3d(q[0], q[1], q[2]);
+        };
+        const Eigen::Vector3d line(n[0], n[1], n[2]);
+        for (int f : node_facets[static_cast<std::size_t>(node)]) {
+            const auto& facet = facets[static_cast<std::size_t>(f)];
+            const Eigen::Vector3d o = at(facet[0]), a = at(facet[1]) - o, b = at(facet[2]) - o;
+            if (std::abs(a.cross(b).normalized().dot(line)) < kSameDirection) continue;
+            const double longest = std::max({a.norm(), b.norm(), (a - b).norm()});
+            const int parts =
+                static_cast<int>(std::ceil(std::min(longest / options.interface_sample_mm, 500.0)));
+            for (int u = 0; u <= parts; ++u)
+                for (int v = 0; u + v <= parts; ++v) {
+                    const Eigen::Vector3d p = o + (a * u + b * v) / parts;
+                    for (int g : ring) {
+                        const auto& other = facets[static_cast<std::size_t>(g)];
+                        if (!facet_covers(points, other, p.data(), n)) continue;
+                        const Eigen::Vector3d q = at(other[0]);
+                        const Eigen::Vector3d across = (at(other[1]) - q).cross(at(other[2]) - q);
+                        const double gap = (q - p).dot(across) / line.dot(across);
+                        if (std::abs(gap) > options.max_gap_mm) continue;
+                        for (const Eigen::Vector3d& side : {p, Eigen::Vector3d(p + gap * line)})
+                            out.interface_points.insert(out.interface_points.end(), side.data(),
+                                                        side.data() + 3);
+                        break;
+                    }
+                }
+        }
+    };
     std::map<std::array<int, 2>, int> group_of;
     std::map<std::array<int, 2>, char> paired;  // (min node, max node) dedupe
     const auto on_edge = [&](int node) {
@@ -575,6 +612,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
         for (const auto& kv : best) {
             const Best& b = kv.second;
             if (!covered(pi, dirs_i[static_cast<std::size_t>(b.dir)].n, b.node)) continue;
+            if (options.interface_sample_mm > 0.0 && kind_of(i, b.node) == InterfaceKind::Contact)
+                sample_interface(i, dirs_i[static_cast<std::size_t>(b.dir)].n, b.node);
             // Each two nodes pair once, except beside an edge: the push acts at the node that
             // found the pair, and the seat must reach the edge itself.
             const std::array<int, 2> dedupe{std::min(i, b.node), std::max(i, b.node)};

@@ -4744,6 +4744,15 @@ The `explode` object of its reply adds:
 - Files at `vtu_path` carry FieldData: `proportional_to_load` (static: 1 when part of the load gives
   that part of the result, 0 with contact, bolts or yielding), `freqs_hz` or `load_factors`.
 
+## A force acts through the middle of the CAD face (2026-12-24, additive)
+
+- `doc_face_points` replies carry `cad_centroid_mm`, the exact centre of area of the face, beside
+  `cad_area_mm2`.
+- A `force` load whose faceset carries both (on a terminal faceset, or on every child of a compound
+  one) acts through that point, or through the area-weighted middle of several faces. The mesh of a
+  round face is a polygon whose own middle is slightly off, which used to add a small twist. It is
+  also the default for `at` when a load gives only `moment`. A faceset without it is applied as before.
+
 ## A message to one sub-agent, or its stop (append-only, 2026-12-23)
 
 `agent_steer` takes an optional `subagent_id`: the id a run's `agent.*` events carry for one of its

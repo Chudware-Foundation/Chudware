@@ -1149,12 +1149,17 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
         }
     }
     // Exact BRep area of the face: a thermal study compares it with the mesh boundary
-    // its flux or film is integrated over (fea_run.cpp, loaded-area check).
+    // its flux or film is integrated over (fea_run.cpp, loaded-area check). A force on the
+    // face acts through its exact centre.
     {
         GProp_GProps area_props;
         BRepGProp::SurfaceProperties(face, area_props);
         const double cad_area = area_props.Mass();
-        if (std::isfinite(cad_area) && cad_area > 0.0) result["cad_area_mm2"] = cad_area;
+        if (std::isfinite(cad_area) && cad_area > 0.0) {
+            result["cad_area_mm2"] = cad_area;
+            const gp_Pnt middle = area_props.CentreOfMass();
+            result["cad_centroid_mm"] = {middle.X(), middle.Y(), middle.Z()};
+        }
     }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;

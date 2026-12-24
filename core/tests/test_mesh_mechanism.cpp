@@ -164,7 +164,7 @@ TEST_CASE("zero-gap press-fit preserves delivered bore and shaft boundary patche
   std::filesystem::remove(step);
 }
 
-TEST_CASE("sub-resolution raised rim is reported as absorbed rather than missing") {
+TEST_CASE("a sub-resolution raised rim costs its own height and no element") {
   const auto stock = BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, 0), 20, 20, 5).Shape();
   const auto pad = BRepPrimAPI_MakeCylinder(
       gp_Ax2(gp_Pnt(0, 0, 4), gp_Dir(0, 0, 1)), 3.0, 1.001).Shape();
@@ -175,7 +175,10 @@ TEST_CASE("sub-resolution raised rim is reported as absorbed rather than missing
   options.target_size_mm = 3.5;
   const auto mesh = mesh_step(step, options);
   REQUIRE_MESSAGE(mesh.ok, mesh.error);
-  CHECK(mesh.note.find("feature_absorbed face=") != std::string::npos);
+  // The rim is 0.001 mm high: the mesh may leave it out, but be nowhere farther off than that.
+  REQUIRE(mesh.departure.measured);
+  CHECK(mesh.departure.max_mm < 0.0011);
+  CHECK(mesh.jacobian_min > 0.034);
   CHECK(mesh.connected_components == 1);
   CHECK(mesh.char_len_mm > 0.8 * options.target_size_mm);
   std::filesystem::remove(step);

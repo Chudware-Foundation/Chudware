@@ -2039,6 +2039,47 @@ void flip_region(pm::fea::NodalMesh &nodal,
   }
 }
 
+// May `from` be collapsed onto `into` without taking a CAD edge or corner along?
+// A corner may not. An edge node may only go to another node of its own edge, and
+// only where the chord that then replaces the two pieces stays within the drift
+// bound of the removed node, which on a curved rim is the sag.
+bool keeps_feature_line(const pm::fea::NodalMesh &nodal, const StarTopology &topo,
+                        std::uint32_t from, std::uint32_t into) {
+  constexpr double kAlongCos = 0.9;  // a rim of 14 elements turns 13 deg per half
+  const std::int32_t from_slot = topo.at(from);
+  if (from_slot < 0) return false;
+  const std::size_t at = static_cast<std::size_t>(from_slot);
+  if (topo.corner[at] != 0) return false;
+  if (topo.fixed[at] == 0) return true;
+  const std::int32_t into_slot = topo.at(into);
+  if (into_slot < 0 || topo.fixed[static_cast<std::size_t>(into_slot)] == 0)
+    return false;
+  const Eigen::Vector3d &p = nodal.nodes[from];
+  const Eigen::Vector3d ahead = nodal.nodes[into] - p;
+  const double along = ahead.dot(topo.edge_dir[at]);
+  if (!(std::abs(along) >= kAlongCos * ahead.norm())) return false;
+  // The neighbour straightest the other way along the edge. It need not be in the
+  // working set, so its position decides, not its class.
+  double size = 0.0;
+  double straightest = -kAlongCos;
+  const Eigen::Vector3d *behind = nullptr;
+  for (const std::uint32_t other : topo.boundary_ring[at]) {
+    const Eigen::Vector3d d = nodal.nodes[other] - p;
+    size += d.norm();
+    const double cosine =
+        d.dot(topo.edge_dir[at]) * (along > 0.0 ? 1.0 : -1.0) / d.norm();
+    if (cosine <= straightest) {
+      straightest = cosine;
+      behind = &nodal.nodes[other];
+    }
+  }
+  if (behind == nullptr) return false;
+  size /= static_cast<double>(topo.boundary_ring[at].size());
+  const Eigen::Vector3d chord = nodal.nodes[into] - *behind;
+  return chord.norm() > 0.0 &&
+         ahead.cross(chord).norm() / chord.norm() <= kBoundaryDriftFrac * size;
+}
+
 // Remove a sliver by collapsing its shortest edge onto one end.
 //
 // `boundary_edge_limit` is the longest BOUNDARY edge the collapse may leave at
@@ -2120,21 +2161,20 @@ void collapse_slivers(const pm::geom::TriSurface *surface,
         const std::uint32_t into = ends[1 - order];
         const std::int32_t slot = topo.at(from);
         // A node the working set never classified is not a candidate. A CAD
-        // edge or corner is NOT vetoed here, unlike in the smoother: a
-        // smoothing move relocates the node and would round the feature, while
-        // a collapse REMOVES it, and removing one node from a straight feature
-        // edge leaves that edge exactly where it was. The drift bound below is
-        // what tells the two cases apart, without a special case: collapsing
-        // ALONG a straight edge sweeps no volume at all, while collapsing an
-        // edge node sideways onto a face sweeps a wedge whose mean
-        // displacement is a third of the local element size, an order over the
-        // bound. Vetoing features outright instead left the hinge saddle with
-        // 4 cells under the ship floor and a jacobian_min of 0.029: they were
+        // corner is never removed, and an edge node only along its own edge
+        // (keeps_feature_line): removing one node from a straight edge leaves
+        // that edge exactly where it was. The drift bound below cannot tell
+        // this by itself. It samples facet centroids, and the facets that cut
+        // a corner off or pull an edge node onto a face can have theirs inside
+        // the bound while the edge itself is a third of an element away.
+        // Vetoing edge nodes outright instead left the hinge saddle with 4
+        // cells under the ship floor and a jacobian_min of 0.029: they were
         // wedged into the saddle's own radial edges, where every node of the
         // cell is a feature node.
         if (slot < 0) continue;
         const std::size_t at = static_cast<std::size_t>(slot);
         const bool interior = topo.on_boundary[at] == 0;
+        if (!keeps_feature_line(nodal, topo, from, into)) continue;
         // Every boundary edge the collapse leaves at `into` is one from a node
         // that shared a boundary face with `from`, so this is the whole set.
         // The bar is the contract's own marking threshold OR the longest

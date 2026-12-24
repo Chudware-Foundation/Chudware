@@ -18,7 +18,7 @@
 # Pin an immutable commit on the single public Polyhedral-FEA line (master). There is no
 # private fork: all polymesh work lands publicly, and CAD moves this pin to a master commit.
 # Local maintenance trees opt in through POLYMESH_SOURCE_DIR (CHUDWARE_POLYMESH_ROOT).
-set(POLYMESH_COMMIT "8416fa7993fac0ab707e581e0c00a6e827c4b96b"
+set(POLYMESH_COMMIT "5b4e0779e36e8e08c8db15bda80228ef95ca2e0f"
     CACHE STRING "Polyhedral-FEA commit to build" FORCE)
 set(POLYMESH_REPOSITORY "https://github.com/Hunter-124/Polyhedral-FEA.git"
     CACHE STRING "Polyhedral-FEA fetch repository")
@@ -115,10 +115,12 @@ if(NOT _pm_root_is_override)
       # Campaign archives are Git-LFS objects and are not build inputs. Some historical
       # objects are intentionally unavailable; skipping smudge leaves their pointer files
       # intact while the advisor's small ONNX/JSON artifacts check out normally.
+      # Automatic maintenance would repack in the background while the check below reads the packs.
       execute_process(
         COMMAND "${CMAKE_COMMAND}" -E env GIT_LFS_SKIP_SMUDGE=1
                 "${GIT_EXECUTABLE}" --no-replace-objects -C "${_pm_src}" -c http.sslVerify=true
-                -c credential.helper= -c core.hooksPath= fetch --depth 1
+                -c credential.helper= -c core.hooksPath= -c maintenance.auto=false -c gc.auto=0
+                fetch --depth 1
                 "${POLYMESH_REPOSITORY}" "${POLYMESH_COMMIT}"
         RESULT_VARIABLE _pm_rc)
     endif()
@@ -340,9 +342,9 @@ set(POLYMESH_BUILD_TESTS  OFF CACHE BOOL "" FORCE)
 set(POLYMESH_WITH_GUI     OFF CACHE BOOL "" FORCE)
 set(POLYMESH_WITH_ADVISOR ${POLYMESH_ADVISOR_ENABLED} CACHE BOOL "" FORCE)
 set(POLYMESH_WITH_CUDA    OFF CACHE BOOL "" FORCE)
-# Chudware consumes the graded-tet family only; the restricted CVT/Geogram kernel cannot
-# cross the fixed-stride tet contract and is intentionally not built.
-set(POLYMESH_WITH_GEOGRAM OFF CACHE BOOL "" FORCE)
+# The graded-tet mesher starts from the corners and edges of the part, and joins its nodes
+# with the Delaunay code of the vendored Geogram (BSD-3-Clause).
+set(POLYMESH_WITH_GEOGRAM ON  CACHE BOOL "" FORCE)
 # polymesh compiles itself -Werror under -Wconversion. That is its own CI's business;
 # a dependency must never be able to fail OUR build on a new compiler's new warning.
 set(POLYMESH_WERROR       OFF CACHE BOOL "" FORCE)

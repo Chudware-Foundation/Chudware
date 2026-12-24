@@ -3536,6 +3536,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 return std::isfinite(all.right) ? std::max(force_band, 1e-4 * all.right) : -1.0;
             };
             bool set_stable = false;
+            // A bolted pair grips sideways only while it touches. At the rim of the clamped zone
+            // neither state may then be right: with the grip the pair pulls, without it the pair
+            // overlaps. It presses next to nothing there, and nothing grips without a press. So
+            // a pair that has opened twice and overlaps again slides from then on. All sliding
+            // pairs together may hold 1% of the pushes; the result is not taken with more.
+            std::vector<char> opened(static_cast<std::size_t>(n_pairs), 0);
+            std::vector<char> slides(static_cast<std::size_t>(n_pairs), 0);
             const int max_it = contact_options.max_iterations;
             int solves = 0;
             for (int iter = 1; iter <= max_it; ++iter) {
@@ -3605,6 +3612,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 int n_changed = 0;
                 Pushes all;
                 std::vector<int> left_out;  // released, yet overlapping again
+                double slid = 0.0;
                 for (int p = 0; p < n_pairs; ++p) {
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
                     const double rel = along_normal(cp, pair_opening(cp, u_iter));
@@ -3613,6 +3621,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     const double normal_force = -cp.k * gap;
                     const bool was_active = contact_active[at] != 0;
                     if (was_active || !(gap >= 0.0)) all.add(normal_force, was_active);
+                    if (slides[at] && was_active) slid += std::abs(normal_force);
                     if (!was_active && gap < 0.0) left_out.push_back(p);
                     const char now = was_active ? normal_force >= -tol_f :
                         (!union_iteration && gap < -(released[at] ? tol_g : 0.0));
@@ -3629,7 +3638,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 prof.note("contact iteration %d: %d pair(s) changed state", iter, n_changed);
                 solved = true;  // uf holds this iterate's solution
                 if (n_changed == 0 && !travel_retained) {
-                    set_stable = all.wrong <= allowed(all);
+                    set_stable = all.wrong <= allowed(all) && slid <= 0.01 * all.right;
                     if (set_stable) break;
                     // The search has stopped with pairs left out that should push. The second
                     // method goes on from here. Bolted faces grip, which it does not model, so
@@ -3655,7 +3664,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 for (int p = 0; p < n_pairs; ++p) {
                     const auto at = static_cast<std::size_t>(p);
-                    if (contact_active[at] && !next_active[at]) released[at] = 1;
+                    if (contact_active[at] && !next_active[at]) {
+                        released[at] = 1;
+                        if (opened[at] < 2) ++opened[at];
+                    }
+                    if (bolts.empty() || slides[at] || opened[at] < 2 || !next_active[at]) continue;
+                    slides[at] = 1;
+                    pairs[at].kt = std::min(pairs[at].kt, 1e-5 * pairs[at].k);
                 }
                 contact_active.swap(next_active);
             }
@@ -3775,7 +3790,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 if (contact_report) contact_report->second_method = set_stable;
             }
-            if (contact_report) contact_report->converged = set_stable;
+            if (contact_report) {
+                contact_report->converged = set_stable;
+                contact_report->slides = std::move(slides);
+            }
             Eigen::Vector3d low = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
             Eigen::Vector3d high = -low;
             for (int i = 0; i < n_nodes; ++i) {

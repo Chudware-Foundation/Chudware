@@ -712,12 +712,13 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     // fixture's plate envelope and axial extent; radius, clearance, curvature
     // and sub-mm delivery stay unchanged. CHUDWARE_FEA_SOLVER=ldlt replays it on Linux.
     const bool compact = scalar_direct && !limited;
-    // The reduced plate is symmetric about the bore, so its load is centred over the pin: a
-    // load beside the pin's axis turns the plate, and that study is refused.
+    // The plate is symmetric about the bore, and its whole top face is pulled, so the load is
+    // centred over the pin on any mesh: a load beside the pin's axis turns the plate, and that
+    // study is refused.
     const double plate_x = compact ? 24.0 : 30.0;
     const double wall = compact ? 1.0 : 6.0, plate_z = compact ? 16.0 : 24.0;
     const double bore_r = 6.35, pin_r = 6.0;  // 0.35 mm radial clearance
-    const double bore_x = compact ? 12.0 : 9.0, bore_z = plate_z / 2.0;
+    const double bore_x = plate_x / 2.0, bore_z = plate_z / 2.0;
     TopoDS_Shape plate =
         BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), plate_x, wall, plate_z).Shape();
     const TopoDS_Shape bore =
@@ -764,6 +765,11 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
                  : plane_grid_z(bore_x - 7.0, bore_x + 7.0, 0.0, wall, plate_z);
     const double requested = limited ? 0.32 : 0.35, force = 250.0 * wall;
     json study = make_study(step, 0.5, /*order=*/1, fix, load, /*F=*/off_seat ? force : -force);
+    if (!off_seat)
+        study["loads"][0]["faces"] = json{{"points", {{bore_x, wall / 2.0, plate_z}}},
+                                          {"tol_mm", 100.0},
+                                          {"face_normal", {0.0, 0.0, 1.0}},
+                                          {"perp_tol_mm", 1e-3}};
     study["contact"] = json{{"enabled", true},
                             {"max_gap_mm", 0.4},
                             {"max_iterations", 25},
@@ -1363,9 +1369,9 @@ TEST_CASE("camera cradle: the automatic size puts about two elements through its
 }
 
 // fixtures/camera_cradle_gap.brep is a tilt head with a camera body held 3 mm above its
-// cradle. At 5.5 mm elements the fill joins the two over part of that gap, and the camera
+// cradle. At 5.5 mm elements the grid mesh joined the two over part of that gap, and the camera
 // then moved 0.073 mm instead of 0.225 mm with nothing in the result to say so.
-TEST_CASE("a gap the elements closed is reported, and a part without one is not") {
+TEST_CASE("a gap narrower than the elements stays open") {
     MeshOptions options;
     options.order = 2;
     options.target_size_mm = 5.5;
@@ -1376,7 +1382,10 @@ TEST_CASE("a gap the elements closed is reported, and a part without one is not"
     MESSAGE("camera cradle: " << head.n_elems << " elements, " << head.buried_cad_area_mm2
                               << " mm2 of CAD face inside the mesh near z "
                               << head.buried_cad_point[2]);
-    CHECK(head.buried_cad_area_mm2 > 100.0);
+    // The grid mesh closed part of the gap and buried 294 mm2 of its walls.
+    CHECK(head.buried_cad_area_mm2 == 0.0);
+    REQUIRE(head.departure.measured);
+    CHECK_FALSE(head.departure.reportable());
 
     const std::string step = write_step(BRepPrimAPI_MakeBox(60, 40, 12).Shape(), "no_gap");
     const MeshOut plain = mesh_step(step, options);

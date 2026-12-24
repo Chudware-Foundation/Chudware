@@ -12,7 +12,9 @@
 // 1: 0.4.0. Results of 0.3.11 and older carry no number.
 // 2: after 0.4.0. A peak on a loose element, or a part that moved farther than its own size, no longer
 //    gives a safety factor; 0.4.0 saved one without a warning. Contact no longer settles with
-//    overlapping pairs left out, and linear elements give no safety factor in any study.
+//    overlapping pairs left out, and linear elements give no safety factor in any study. The mesh
+//    keeps the corners, straight edges and bore rims of the part; before, a pressurised bore could
+//    lose 5 % of its load.
 #pragma once
 
 namespace chudware::sim {

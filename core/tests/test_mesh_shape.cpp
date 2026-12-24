@@ -10,6 +10,8 @@
 #include "sim/mesh_departure.h"
 #include "sim/mesher.h"
 
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -27,6 +29,8 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <map>
+#include <set>
 #include <utility>
 
 using namespace chudware::sim;
@@ -200,6 +204,32 @@ TEST_CASE("shape check: no false alarm on a plain box") {
     }
 }
 
+TEST_CASE("sharp edges and corners stay in the mesh between slanted walls") {
+    const std::pair<const char*, TopoDS_Shape> shapes[] = {
+        {"slanted_wall", prism({{0, 0}, {30, 0}, {26, 18}, {3, 14}}, 9)},
+        {"wedge", prism({{0, 0}, {40, 0}, {40, 10}, {0, 2}}, 20)},
+        {"notch", notched_bar()},
+        {"odd_outline", prism({{0, 9}, {4.5, 1.5}, {17, 0}, {22, 8.5},
+                               {31, 12.5}, {23.5, 17}, {18, 14.5},
+                               {16.5, 24}, {3.5, 18}}, 8)}};
+    for (const auto& [name, shape] : shapes) {
+        const Part part(shape, name);
+        for (const double fineness : {0.5, 0.75}) {
+            for (const int order : {1, 2}) {
+                MeshOptions options;
+                options.fineness = fineness;
+                options.order = order;
+                const MeshOut mesh = mesh_step(part.step, options);
+                INFO(name << " " << fineness << " order " << order << " " << mesh.error
+                          << cad_departure_warning(mesh.departure));
+                REQUIRE(mesh.ok);
+                REQUIRE(mesh.departure.measured);
+                CHECK_FALSE(mesh.departure.reportable());
+            }
+        }
+    }
+}
+
 TEST_CASE("shape check: every study type reports it, and warns when the mesh leaves the part") {
     const Part bar(notched_bar(), "studies");
     json study = study_of(bar.step);
@@ -283,7 +313,9 @@ TEST_CASE("a tilted part gets the mesh of the straight one") {
         REQUIRE_MESSAGE(mesh.ok, mesh.error);
         CHECK(volume_of(mesh) == doctest::Approx(20000.0).epsilon(1e-6));
         CHECK_FALSE(mesh.departure.reportable());
-        CHECK(mesh.n_nodes == doctest::Approx(straight.n_nodes).epsilon(0.02));
+        // About as fine, not node for node: a turn of a thousandth of a degree already joins
+        // the nodes in another way, and the finer elements asked for multiply the difference.
+        CHECK(mesh.n_nodes == doctest::Approx(straight.n_nodes).epsilon(0.12));
         // It lies where the part lies.
         for (const auto& [px, py, pz] : {std::array{60.0, 0.0, 0.0}, {0.0, 50.0, 20.0}}) {
             const gp_Pnt p = gp_Pnt(px, py, pz).Transformed(turn);
@@ -319,6 +351,164 @@ TEST_CASE("frames as good as each other: noise in the part does not pick another
         if (noise == 0.0) CHECK(mesh.points == first);
         // Noise shifts single nodes a little. The next frame, 60 degrees on, shifts far more.
         CHECK(apart(mesh, 1.0, 0.0) < 0.5 * apart(mesh, 0.5, std::sqrt(0.75)));
+    }
+}
+
+// The triangles that belong to one element only: the skin of the mesh.
+std::vector<std::array<int, 3>> skin_of(const MeshOut& mesh) {
+    std::map<std::array<int, 3>, std::pair<int, std::array<int, 3>>> uses;
+    for (std::size_t e = 0; e + mesh.nodes_per_elem <= mesh.tets.size(); e += mesh.nodes_per_elem)
+        for (int left_out = 0; left_out < 4; ++left_out) {
+            std::array<int, 3> side{};
+            for (int k = 0, i = 0; k < 4; ++k)
+                if (k != left_out) side[i++] = static_cast<int>(mesh.tets[e + k]);
+            auto key = side;
+            std::sort(key.begin(), key.end());
+            ++uses.try_emplace(key, 0, side).first->second.first;
+        }
+    std::vector<std::array<int, 3>> skin;
+    for (const auto& [key, use] : uses)
+        if (use.first == 1) skin.push_back(use.second);
+    return skin;
+}
+
+gp_Pnt node_of(const MeshOut& mesh, int i) {
+    const double* p = &mesh.points[static_cast<std::size_t>(i) * 3];
+    return gp_Pnt(p[0], p[1], p[2]);
+}
+
+// Length of the straight line from `a` to `b` that is covered by sides of skin triangles.
+double covered(const MeshOut& mesh, const std::vector<std::array<int, 3>>& skin, const gp_Pnt& a,
+               const gp_Pnt& b) {
+    const gp_Vec along(a, b);
+    const double length = along.Magnitude();
+    const auto on_line = [&](const gp_Pnt& p) {
+        return gp_Vec(a, p).Crossed(along).Magnitude() / length < 1e-6 &&
+               gp_Vec(a, p).Dot(along) > -1e-6 * length && gp_Vec(b, p).Dot(along) < 1e-6 * length;
+    };
+    std::set<std::pair<int, int>> sides;
+    for (const auto& t : skin)
+        for (int k = 0; k < 3; ++k) sides.insert(std::minmax(t[k], t[(k + 1) % 3]));
+    double total = 0.0;
+    for (const auto& [i, j] : sides)
+        if (on_line(node_of(mesh, i)) && on_line(node_of(mesh, j)))
+            total += node_of(mesh, i).Distance(node_of(mesh, j));
+    return total;
+}
+
+TEST_CASE("corners and straight edges are held at coarse, default and fine size") {
+    using Outline = std::vector<std::array<double, 2>>;
+    struct Prism { const char* name; Outline outline; double height; };
+    const auto solid = [](const Prism& p) {
+        BRepBuilderAPI_MakePolygon wire;
+        for (const auto& [x, y] : p.outline) wire.Add(gp_Pnt(x, y, 0.0));
+        wire.Close();
+        return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(),
+                                     gp_Vec(0, 0, p.height)).Shape();
+    };
+    const Prism prisms[] = {
+        {"l_bracket", {{0, 0}, {60, 0}, {60, 7}, {7, 7}, {7, 43}, {0, 43}}, 20},
+        // A thin plate with a slot from one side and a sharp notch in the other.
+        {"slotted_plate", {{0, 0}, {12, 0}, {12, 11}, {15, 11}, {15, 0}, {30, 0}, {30, 9},
+                           {24, 12.5}, {30, 16}, {30, 25}, {0, 25}}, 2},
+        {"wedge", {{0, 0}, {40, 0}, {40, 12}, {0, 1}}, 20}};
+    const gp_Trsf none, turned = tilt(20, 35, 50);
+    for (const Prism& p : prisms)
+        for (const gp_Trsf& turn : {none, turned}) {
+            const Part part(BRepBuilderAPI_Transform(solid(p), turn).Shape(), p.name);
+            double area = 0.0;
+            for (std::size_t i = 0; i < p.outline.size(); ++i) {
+                const auto &a = p.outline[i], &b = p.outline[(i + 1) % p.outline.size()];
+                area += 0.5 * (a[0] * b[1] - b[0] * a[1]);
+            }
+            for (const double fineness : {0.0, 0.5, 0.8}) {
+                MeshOptions options;
+                options.fineness = fineness;
+                const MeshOut mesh = mesh_step(part.step, options);
+                INFO(p.name << " fineness " << fineness << " " << mesh.error
+                            << cad_departure_warning(mesh.departure));
+                REQUIRE(mesh.ok);
+                CHECK_FALSE(mesh.departure.reportable());
+                CHECK(volume_of(mesh) == doctest::Approx(area * p.height).epsilon(1e-6));
+                const auto skin = skin_of(mesh);
+                double missing = 0.0, off = 0.0;
+                const auto edge = [&](gp_Pnt a, gp_Pnt b) {
+                    a.Transform(turn);
+                    b.Transform(turn);
+                    off = std::max(off, nearest_node(mesh, a.X(), a.Y(), a.Z()));
+                    missing = std::max(missing, a.Distance(b) - covered(mesh, skin, a, b));
+                };
+                for (std::size_t i = 0; i < p.outline.size(); ++i) {
+                    const auto &a = p.outline[i], &b = p.outline[(i + 1) % p.outline.size()];
+                    for (const double z : {0.0, p.height})
+                        edge(gp_Pnt(a[0], a[1], z), gp_Pnt(b[0], b[1], z));
+                    edge(gp_Pnt(a[0], a[1], 0.0), gp_Pnt(a[0], a[1], p.height));
+                }
+                CHECK(off < 1e-5);      // mm from the farthest corner to its node
+                CHECK(missing < 1e-4);  // mm of the worst edge without element sides on it
+            }
+        }
+}
+
+TEST_CASE("three walls that meet in an inner corner keep it") {
+    // A 40 mm cube without one octant.
+    const TopoDS_Shape block =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(40, 40, 40)).Shape(),
+                        BRepPrimAPI_MakeBox(gp_Pnt(23, 21, 19), gp_Pnt(50, 50, 50)).Shape()).Shape();
+    const Part part(block, "octant");
+    for (const double fineness : {0.0, 0.5, 0.8}) {
+        MeshOptions options;
+        options.fineness = fineness;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(fineness << " " << mesh.error << cad_departure_warning(mesh.departure));
+        REQUIRE(mesh.ok);
+        CHECK_FALSE(mesh.departure.reportable());
+        CHECK(nearest_node(mesh, 23, 21, 19) < 1e-5);
+        CHECK(volume_of(mesh) == doctest::Approx(64000.0 - 17.0 * 19.0 * 21.0).epsilon(1e-6));
+        const auto skin = skin_of(mesh);
+        const gp_Pnt inner(23, 21, 19);
+        CHECK(covered(mesh, skin, inner, gp_Pnt(40, 21, 19)) == doctest::Approx(17.0));
+        CHECK(covered(mesh, skin, inner, gp_Pnt(23, 40, 19)) == doctest::Approx(19.0));
+        CHECK(covered(mesh, skin, inner, gp_Pnt(23, 21, 40)) == doctest::Approx(21.0));
+    }
+}
+
+TEST_CASE("the rim of a bore is held, so a pressure on the bore pushes with all its force") {
+    // A quarter of a tube: bore radius 20, outside 40, height 30 mm.
+    const TopoDS_Shape tube = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(40, 30).Shape(),
+                                              BRepPrimAPI_MakeCylinder(20, 30).Shape()).Shape();
+    const TopoDS_Shape quarter =
+        BRepAlgoAPI_Common(tube, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(50, 50, 30)).Shape())
+            .Shape();
+    for (const bool whole : {false, true}) {
+        const Part part(whole ? tube : quarter, whole ? "tube" : "quarter_tube");
+        const double around = whole ? 2.0 * M_PI : 0.5 * M_PI;
+        for (const double size : {0.0, 3.0}) {
+            MeshOptions options;
+            options.target_size_mm = size;
+            const MeshOut mesh = mesh_step(part.step, options);
+            INFO(whole << " " << size << " " << mesh.error << cad_departure_warning(mesh.departure));
+            REQUIRE(mesh.ok);
+            CHECK_FALSE(mesh.departure.reportable());
+            const auto bore = [&](const gp_Pnt& p) { return std::abs(std::hypot(p.X(), p.Y()) - 20.0) < 1e-5; };
+            double area = 0.0, rim[2] = {0.0, 0.0};
+            for (const auto& t : skin_of(mesh)) {
+                const gp_Pnt a = node_of(mesh, t[0]), b = node_of(mesh, t[1]), c = node_of(mesh, t[2]);
+                if (!bore(a) || !bore(b) || !bore(c)) continue;
+                area += 0.5 * gp_Vec(a, b).Crossed(gp_Vec(a, c)).Magnitude();
+                for (const auto& [p, q] : {std::pair{a, b}, {b, c}, {c, a}})
+                    for (int end = 0; end < 2; ++end)
+                        if (std::abs(p.Z() - 30.0 * end) < 1e-6 && std::abs(q.Z() - 30.0 * end) < 1e-6)
+                            rim[end] += p.Distance(q);
+            }
+            // Straight sides are shorter than the arc: by 1 % at 28 degrees a side.
+            CHECK(area > 0.99 * around * 20.0 * 30.0);
+            CHECK(area < 1.0001 * around * 20.0 * 30.0);
+            for (const double length : rim) {
+                CHECK(length > 0.99 * around * 20.0);
+                CHECK(length < 1.0001 * around * 20.0);
+            }
+        }
     }
 }
 

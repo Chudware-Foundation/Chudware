@@ -336,6 +336,30 @@ TEST_CASE("pressure load acts along the INWARD face normal (sign convention)") {
         CHECK(std::abs(v[i] - u[i]) < 1e-12);
 }
 
+TEST_CASE("a force on a face acts through the middle of the CAD face, not of its mesh") {
+    json study = cube_study(nullptr);
+    json& load = study["loads"][0];
+    load["vector"] = {40., 0., 0.};
+    const auto solve = [&] {
+        const json out = fea_run_static(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        return out.at("displacement").get<std::vector<double>>();
+    };
+    const auto spread = solve();
+    load["faces"]["cad_area_mm2"] = 1.0;
+    load["faces"]["cad_centroid_mm"] = {0.5, 0.42, 1.0};
+    const auto moved = solve();
+    load["faces"].erase("cad_centroid_mm");
+    load["at"] = {0.5, 0.42, 1.0};
+    const auto at = solve();
+    double turned = 0.0;
+    for (size_t i = 0; i < at.size(); ++i) {
+        CHECK(moved[i] == doctest::Approx(at[i]).epsilon(1e-9));
+        turned = std::max(turned, std::abs(moved[i] - spread[i]));
+    }
+    CHECK(turned > 0.0);
+}
+
 TEST_CASE("static pressure reports the actual loaded patch independently of equilibrium") {
     json study = cube_study(nullptr);
     auto top = study["loads"][0]["faces"];

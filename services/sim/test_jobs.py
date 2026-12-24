@@ -730,7 +730,7 @@ sys.exit(code)
     assert evidence["solve_complete"] is True, evidence
     probes = evidence["before_solve_complete"]
     assert probes, "no positive native fill probe reached partial.json before solve.complete"
-    assert any(record["probe"]["sub_phase"] == "background_lattice"
+    assert any(record["probe"]["sub_phase"].startswith("conforming_")
                and record["probe"]["cells_done"] > 0 for record in probes), (
         "progress must originate inside the fill, not only after volume_mesh returns")
     for record in probes:

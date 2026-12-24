@@ -112,9 +112,17 @@ TEST_CASE("finer sizing increases curved-boundary resolution") {
   REQUIRE_MESSAGE(coarse_mesh.ok, coarse_mesh.error);
   REQUIRE_MESSAGE(fine_mesh.ok, fine_mesh.error);
 
-  const int coarse_sectors = circumferential_sectors(coarse_mesh.points, R, 72);
-  const int fine_sectors = circumferential_sectors(fine_mesh.points, R, 72);
-  CHECK(fine_sectors > coarse_sectors);
+  // Nodes on the bottom circle. Counting filled sectors over the whole height does not tell:
+  // the rows of a coarse wall are staggered, so together they fill nearly every sector too.
+  const auto rim = [](const MeshOut& mesh) {
+    int count = 0;
+    for (size_t i = 0; i + 2 < mesh.points.size(); i += 3)
+      count += std::abs(mesh.points[i + 2]) < 1e-6 &&
+               std::abs(std::hypot(mesh.points[i], mesh.points[i + 1]) - R) < 1e-5;
+    return count;
+  };
+  CHECK(rim(coarse_mesh) >= 12);
+  CHECK(rim(fine_mesh) > rim(coarse_mesh));
   CHECK(fine_mesh.n_elems > coarse_mesh.n_elems);
   CHECK(coarse_mesh.jacobian_min > 0.0);
   CHECK(fine_mesh.jacobian_min > 0.0);

@@ -81,7 +81,8 @@ struct Contact {
     std::vector<Eigen::Vector3d> grip;
 };
 
-Contact read_contact(const std::vector<ContactSpring>& springs, const std::vector<double>& u, double grip_ratio) {
+Contact read_contact(const std::vector<ContactSpring>& springs, const std::vector<double>& u, double grip_ratio,
+                     const std::vector<char>& slides) {
     Contact out;
     out.press.assign(springs.size(), 0.0);
     out.grip.assign(springs.size(), Eigen::Vector3d::Zero());
@@ -95,7 +96,7 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
         double& total = out.clamp[s.group];
         if (gap >= 0.0) continue;  // open here
         out.press[p] = -s.k * gap;
-        out.grip[p] = s.k * grip_ratio * (du - n.dot(du) * n);
+        if (p >= slides.size() || !slides[p]) out.grip[p] = s.k * grip_ratio * (du - n.dot(du) * n);
         total += out.press[p];
     }
     return out;
@@ -312,8 +313,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         return last;
     }
 
-    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization);
-    const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization);
+    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened.slides);
+    const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded.slides);
     const auto needed = friction_needed(points, contact_springs, specs, tight, service);
 
     json rows = json::array(), faces = json::array(), warnings = json::array();

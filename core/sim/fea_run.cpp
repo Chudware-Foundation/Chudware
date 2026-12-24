@@ -640,6 +640,27 @@ double faceset_cad_area(const json& fs) {
     return total;
 }
 
+// The middle of the CAD faces by their exact areas, or nullopt when any face lacks it.
+std::optional<Eigen::Vector3d> faceset_cad_centroid(const json& fs) {
+    const double total = faceset_cad_area(fs);
+    if (!(total > 0.0)) return std::nullopt;
+    Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+    const auto add = [&](const json& f) {
+        if (!f.contains("cad_centroid_mm")) return false;
+        const json& c = f["cad_centroid_mm"];
+        sum += f["cad_area_mm2"].get<double>() *
+               Eigen::Vector3d(c[0].get<double>(), c[1].get<double>(), c[2].get<double>());
+        return true;
+    };
+    if (!fs.contains("facesets")) {
+        if (!add(fs)) return std::nullopt;
+    } else {
+        for (const auto& child : fs["facesets"])
+            if (!add(child)) return std::nullopt;
+    }
+    return Eigen::Vector3d(sum / total);
+}
+
 bool validate_faceset_input(const json& fs, std::string& error) {
     if (!fs.is_object()) {
         error = "faceset must be an object";
@@ -704,6 +725,10 @@ bool validate_faceset_input(const json& fs, std::string& error) {
                     " must be finite and positive";
             return false;
         }
+    }
+    if (fs.contains("cad_centroid_mm") && !finite_vec3_json(fs["cad_centroid_mm"])) {
+        error = "faceset cad_centroid_mm must be a finite 3-vector";
+        return false;
     }
     if (fs.contains("face_normal")) {
         if (!finite_vec3_json(fs["face_normal"])) {
@@ -1135,6 +1160,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
       // would be the wrong trade.
       ContactCandidateOptions seed_options;
       seed_options.max_gap_mm = contact_max_gap_mm(study);
+      seed_options.interface_sample_mm = 2.0 * interface_size;
       if (!contact_interface_policy(study, true, seed_options, err)) return false;
       if (!mesh->bodies.empty())
           seed_options.node_body_ordinal = [&](int node) {
@@ -1156,15 +1182,14 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
             std::max(mesh->char_len_mm, 2.0 * interface_size);
         refined.local_refine.max_depth_mm = 3.0 * interface_size;
         refined.local_refine.label = "contact interface";
-        // Seeds at the candidate NODES themselves — both endpoints, so both
-        // bodies' faces are refined — deduped onto a grid of the requested size
-        // so a dense candidate set cannot blow the seed count up. The midpoint of
-        // the pair was tried first and is worse: it lies in the clearance, i.e.
-        // outside both solids, and the fill carves those cells away.
+        // Seeds at the candidate NODES themselves and at points between them wherever the
+        // two faces are that close — on both bodies, so both faces are refined — deduped
+        // onto a grid of the requested size so a dense set cannot blow the seed count up.
+        // The midpoint of the pair was tried first and is worse: it lies in the clearance,
+        // i.e. outside both solids, and the fill carves those cells away.
         std::set<std::array<long long, 3>> cells;
         const double cell = std::max(interface_size, 1e-6);
-        auto seed_node = [&](int node) {
-            const double* p = &mesh->points[static_cast<size_t>(node) * 3];
+        auto seed = [&](const double* p) {
             const std::array<long long, 3> key{
                 static_cast<long long>(std::floor(p[0] / cell)),
                 static_cast<long long>(std::floor(p[1] / cell)),
@@ -1174,9 +1199,11 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
                 refined.local_refine.points.push_back(p[c]);
         };
         for (const ContactSpring& s : probe.springs) {
-            seed_node(s.a);
-            seed_node(s.b);
+            seed(&mesh->points[static_cast<size_t>(s.a) * 3]);
+            seed(&mesh->points[static_cast<size_t>(s.b) * 3]);
         }
+        for (size_t i = 0; i + 2 < probe.interface_points.size(); i += 3)
+            seed(&probe.interface_points[i]);
         const auto refined_mesh = mesh_step_cached(step_path, refined);
         quality.governor = mesh_governor_json(*refined_mesh);
         // A refinement contract that cannot be met is a REFUSAL, not a silent
@@ -3164,6 +3191,7 @@ json deposit_mechanical_load_list(
                     const auto& v = load["vector"];
                     for (size_t c = 0; c < 3 && c < v.size(); ++c) fv[c] = v[c].get<double>();
                 }
+                const auto cad_middle = faceset_cad_centroid(faces);
                 if (remote_force(load)) {
                     // The point is tied to the face's area-weighted mean motion, so the
                     // nodal forces sum to F and their moment is (at - centroid) x F + M.
@@ -3184,7 +3212,7 @@ json deposit_mechanical_load_list(
                     };
                     const Eigen::Vector3d force(fv[0], fv[1], fv[2]);
                     const Eigen::Vector3d moment =
-                        (vec("at", rp->centroid) - rp->centroid).cross(force) +
+                        (vec("at", cad_middle.value_or(rp->centroid)) - rp->centroid).cross(force) +
                         vec("moment", Eigen::Vector3d::Zero());
                     for (size_t i = 0; i < rp->nodes.size(); ++i) {
                         const Eigen::Vector3d f = rp->nodal_force(points, i, force, moment);
@@ -3201,6 +3229,22 @@ json deposit_mechanical_load_list(
                     for (int nid : node_ids) {
                         const double s = node_w[static_cast<size_t>(nid)] * invw;
                         for (int c = 0; c < 3; ++c) nodal_forces[nid * 3 + c] += fv[c] * s;
+                    }
+                    // The mesh of a round face is a polygon whose middle is a little off the
+                    // face's own, so the force would also twist the part. Turn it back, so
+                    // that it acts through the middle of the CAD face.
+                    if (cad_middle) {
+                        std::vector<double> weights;
+                        for (int nid : node_ids) weights.push_back(node_w[static_cast<size_t>(nid)]);
+                        if (const auto rp = RemotePoint::build(points, node_ids, weights)) {
+                            const Eigen::Vector3d moment = (*cad_middle - rp->centroid)
+                                .cross(Eigen::Vector3d(fv[0], fv[1], fv[2]));
+                            for (size_t i = 0; i < rp->nodes.size(); ++i) {
+                                const Eigen::Vector3d f =
+                                    rp->nodal_force(points, i, Eigen::Vector3d::Zero(), moment);
+                                for (int c = 0; c < 3; ++c) nodal_forces[rp->nodes[i] * 3 + c] += f[c];
+                            }
+                        }
                     }
                     notes.push_back("Force spread work-consistently over " +
                                     std::to_string(node_ids.size()) + " nodes");

@@ -444,8 +444,11 @@ It can circle between sets for ever, or stop with overlapping pairs left out. Th
    each state to the next keeps a part that touches nothing yet from flying off. It pulls in
    proportion to the step, so it carries nothing once the steps have died out. ∎
 
-Bolted faces are the exception. They grip sideways while they touch, which has no such energy, so a
-bolted study whose search does not settle is refused.
+Bolted faces are the exception. They grip sideways while they touch, which has no such energy. At
+the rim of the clamped zone neither state may be right: with the grip a pair pulls, without it the
+pair overlaps. A pair that has opened twice and overlaps again is therefore left to slide, which is
+what a surface that presses next to nothing does. All such pairs together may hold at most 1 % of
+the pushes. With more than that, or when the search still does not settle, the study is refused.
 
 **Free motion.** Without friction a pin can spin in its bore and a plate can swing on its pin. Such
 a motion changes no gap and strains nothing, so no force resists it and the study cannot say how
@@ -622,11 +625,11 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Pulled bar: stress, movement, factor of safety | F/A | 0.2 % |
 | The same bar in aluminium, and ten times larger | stress unchanged, stretch follows E and size | 0.1 % |
 | Pulled plate with a hole | Heywood | 5 % |
-| Tube under inner pressure: peak, and every node through the wall | Lamé | 5 % peak, 2 % rms. **Fails now**, see section 5 |
+| Tube under inner pressure: peak, and every node through the wall | Lamé | 5 % peak, 2 % rms |
 | Twisted round shaft | Tr/J | 5 % |
 | Natural frequencies of a clamped bar | Slender beam (Euler-Bernoulli) | 2 % |
 | Buckling of a clamped column | Euler | 2 % |
-| Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80. **Fails now**, see section 5 |
+| Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80 |
 | Fatigue, zero to full load | Goodman by hand | 0.5 % |
 
 **How large a movement is still small (A3).** A cantilever pushed sideways at its tip, linear theory
@@ -695,9 +698,56 @@ degrees. Tilted about three axes it moved 4 to 5 % less, and the result carried 
 warning: from there the nearest right-angled position is a different one, and the grid cut the
 steps of the part differently.
 
-The orientation is the frame of right angles that carries the most flat area. Faces at other angles,
-such as a chamfer or a wedge, still cross the grid, and the warning `mesh_shape` reports what is left.
+Since December 2026 most parts are no longer filled from a grid, see the next section.
 To run it again: `test_mesh_shape`.
+
+### The shape of the mesh
+
+Until December 2026 the grid filled sharp inward corners in part, stepped edges that crossed it, and cut
+the rims of bores. The mesh now starts from the part: a node on every corner, a chain of nodes along
+every edge, then the faces, then the inside. The grid is the fallback when that fails. Straight tubes
+and parts made of boxes that fit the element size are meshed in regular layers, which also hold every edge.
+
+Largest distance between the edges of the part and the edges of the mesh, straight-sided elements, at the
+coarse, default and fine settings:
+
+| Part | Grid mesh | Now |
+|---|---|---|
+| L bracket with holes | 0.97 / 0.78 / 0.64 mm | 0.14 / 0.12 / 0.10 mm |
+| Plate with slot and notch, 2 mm thick | 0.94 / 1.00 / 0.61 mm | 0.04 / 0.04 / 0.03 mm |
+| Wedge | 0.93 / 2.87 / 0.39 mm | 0 |
+| Chamfered block | 1.13 / 1.44 / 0.77 mm | 0 |
+| Stepped block with inner corners | 0 / 2.28 / 1.15 mm | 0 |
+| The same, tilted | 0 / 1.32 / 1.35 mm | 0 |
+| Plate with holes | 1.59 / 0.62 / 0.45 mm | 0.16 / 0.11 / 0.06 mm |
+| Quarter tube, bore radius 20 mm | 1.87 / 1.40 / 1.11 mm | 0.25 / 0.13 / 0.09 mm |
+| Damaged solid (hole touching an outside edge) | 1.93 / 0.96 / 1.40 mm | the same, with the warning |
+
+On a round edge the rest is the height of the arc over a straight element side. Quadratic elements,
+the default, follow the arc.
+
+A 30 × 25 × 2 mm plate with a slot and a notch, free, first four natural frequencies with tet10. Largest
+error against a 0.6 mm mesh:
+
+| Element size | Grid mesh | Now |
+|---|---|---|
+| 4.5 mm | 9.0 % | 2.3 % |
+| Default | 3.0 % | 0.35 % |
+| 0.8 mm | 0.9 % | 0.08 % |
+
+A quarter tube, bore 20 mm, outside 40 mm, 30 mm high, default mesh:
+
+| Quantity | Theory | Grid mesh | Now |
+|---|---|---|---|
+| Force of 50 MPa on the bore, each direction | 30000 N | 28505 and 28340 N | 30000 and 30000 N |
+| Von Mises stress at the bore | 116.7 MPa | 49 to 144 MPa | 114.3 to 117.1 MPa |
+| Largest heat flux, 80 °C across the wall | 288.5 kW/m² | 550.8 | 283.8 |
+
+**What it still cannot hold.** A solid that CAD itself reports as damaged, and bodies that touch along a
+line only and are not declared as contact, such as a pin resting in a wider bore. Both use the grid.
+
+The peak stress at a sharp inward corner still has no finite value (A8), however exact the corner is.
+To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` for the table.
 
 ### Electromagnetics
 
@@ -1196,8 +1246,8 @@ How to read them:
 Checked on the running app with `CHUDWARE_SHOT=simvisual`, on one bracket: static, fatigue, modal, buckling, steady and
 transient thermal, external flow and topology results. At every sampled point clear of drawn lines and signs the
 colour is the legend colour of the solved value (topology: density). Except for topology, whose shape is meant to
-differ, the drawn outline is that of the CAD part and the surface lies within 1.5 mm of it on a 100 mm part; the
-largest gap is at the 12 mm holes and comes from the mesh.
+differ, the drawn outline is that of the CAD part and the surface lies within 0.05 mm of it on a 100 mm part. The
+largest gap is at the 12 mm holes, where element sides cut across the arc.
 
 Not checked: the colours of velocity slices, streamlines, board, contact, thermal CFD and pipe CFD pictures. A static or buckling study that is saved and opened again does not show its
 solver warnings; run it again to see them. For a scale that colour-blind users can read, turn on **Color blind friendly
@@ -1209,13 +1259,11 @@ scale** in the settings.
   those code paths unlikely. It does not exclude one. The proofs call the solver kernels directly.
   Meshing, face selection and unit conversion are checked end to end on the nine simple parts in
   section 4, not on parts as complex as yours.
-- **The shape of the mesh. Known fault, being fixed.** The proofs hold for the mesh the solver is given,
-  and that mesh can differ from the part: sharp inward corners are partly filled and straight edges can be
-  stepped. On a 30 × 25 × 2 mm plate with a slot and a notch the third natural frequency read 3 % high at
-  the default size and 11 % high at 4.5 mm, against a 0.6 mm mesh; the first was within 2 %. The rim of a bore
-  is cut in the same way: a quarter tube under 50 MPa read 144 MPa where theory gives 117, and the heat flux
-  through its wall read 91 % high. Stress and flux at such an edge must not be relied on. Look at the mesh before you use a result, and
-  repeat the study with a smaller element size.
+- **The shape of the mesh.** The proofs hold for the mesh the solver is given. Since December 2026 the mesh
+  starts from the corners and edges of the CAD part, so corners and straight edges are exact
+  ([section 4](#the-shape-of-the-mesh)). A part with a damaged solid can still fall back to the older
+  grid mesh, which fills inward corners and steps edges. When the mesh differs from the part, the result
+  carries the warning `mesh_shape`: do not use its numbers near the place that the warning names.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
 - **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.

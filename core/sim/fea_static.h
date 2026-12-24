@@ -389,6 +389,9 @@ struct FeaContactReport {
     double tangential_force_fraction = 0.0;
     // The statics check for tipping was too large or did not settle, so it refused nothing.
     bool tipping_unchecked = false;
+    // Bolted faces only, one entry per spring: 1 = it kept opening and closing at the rim of the
+    // clamped zone, so it presses too lightly to grip and was left to slide.
+    std::vector<char> slides;
     // The pair-by-pair loop did not settle, or stopped with pairs left out that should push, and
     // the energy descent found the state.
     bool second_method = false;

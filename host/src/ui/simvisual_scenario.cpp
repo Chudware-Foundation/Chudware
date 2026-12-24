@@ -450,9 +450,9 @@ json checkPicture(AppState& st, bool colour) {
     double diagonal = 0.0;
     if (cad)
         for (const auto& b : cad->bodies) diagonal = std::max(diagonal, double(length(b.bbMax - b.bbMin)));
-    // The solved elements cut across a hole by about this much; the study warns about it itself.
+    // The elements at a hole cut its arc by less than this.
     if (!colour)
-        return {{"ok", both > 200 && cadOnly + resultOnly <= std::max(3, both / 200) && depth < 0.015 * diagonal}, {"rays", rays}, {"both", both},
+        return {{"ok", both > 200 && cadOnly + resultOnly <= std::max(3, both / 200) && depth < 0.001 * diagonal}, {"rays", rays}, {"both", both},
                 {"cad_only", cadOnly}, {"result_only", resultOnly}, {"max_gap_mm", depth}, {"gap_at", {farthest.x, farthest.y, farthest.z}}};
     return {{"ok", coloured > 200 && matched >= int(0.995 * coloured)}, {"points", coloured}, {"covered", covered}, {"matched", matched},
             {"range", {vmin, vmax}}, {"wrong", wrong}};

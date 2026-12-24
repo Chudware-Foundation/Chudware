@@ -97,9 +97,6 @@ def _roller(face, axis):
     return {"face": face, "dofs": [axis]}
 
 
-# The mesh cuts corners where a curved face ends: at the rim of this bore it misses 5 % of the face.
-ROUGH_RIM = pytest.mark.xfail(strict=True, reason="known mesh fault at the rim of a bore")
-
 # Three planes that hold a part at the origin corner without straining it.
 CORNER = [_roller("-x", 0), _roller("-y", 1), _roller("-z", 2)]
 
@@ -133,7 +130,6 @@ def test_hole_in_a_pulled_plate(tools):
     assert out["summary"]["min_fos"] == pytest.approx(YIELD / peak, rel=0.05)
 
 
-@ROUGH_RIM
 def test_pressurised_tube(tools, tmp_path):
     """Lame, open ends. The highest stress is at the bore, where a safety factor is decided."""
     a, b, p = 20.0, 40.0, 50.0
@@ -197,7 +193,6 @@ def test_buckling_load_of_a_clamped_column(tools):
     assert out["critical_load_factor"] == pytest.approx(exact / 1000, rel=0.02)
 
 
-@ROUGH_RIM
 def test_heat_through_a_tube_wall(tools, tmp_path):
     """T falls with the logarithm of the radius; the flux is highest at the bore, k dT / (a ln(b/a))."""
     a, b, k = 20.0, 40.0, 50.0

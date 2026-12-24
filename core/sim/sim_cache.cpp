@@ -76,9 +76,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /19: contact settles by the size of the wrong pushes, free motion is left out of the movement, and
 // linear elements give no safety factor. 18 was never released.
 // /20: airflow results carry the error of lift and side force.
+// /21: the mesh keeps the corners, straight edges and bore rims of the part.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/20";
+constexpr const char* kCacheSchema = "chudware-simcache/21";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

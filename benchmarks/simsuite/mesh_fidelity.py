@@ -115,6 +115,34 @@ def _parts() -> dict:
     def wedge():
         return extrude([(0, 0), (40, 0), (40, 12)], 20)
 
+    def chamfered_block():
+        block = b.Pos(20, 15, 10) * b.Box(40, 30, 20)
+        return b.chamfer([e for e in block.edges() if abs(e.center().Z - 20) < 1e-6], 3)
+
+    def stepped_block():
+        # Inner corners where two and three walls meet, none on a round number.
+        part = b.Pos(25, 20, 7.5) * b.Box(50, 40, 15) + b.Pos(11.3, 20, 19) * b.Box(22.6, 40, 8)
+        part += b.Pos(11.3, 7.85, 28) * b.Box(22.6, 15.7, 10)
+        return part - b.Pos(43.35, 33.15, 11) * b.Box(13.3, 13.7, 8.1)
+
+    def hole_plate():
+        part = b.Pos(40, 25, 4) * b.Box(80, 50, 8)
+        for x, y, r in ((12, 12, 3), (68, 12, 3), (12, 38, 3), (68, 38, 3), (40, 25, 9)):
+            part -= b.Pos(x, y, 4) * b.Cylinder(r, 20)
+        return part
+
+    def tube():
+        return b.Pos(0, 0, 25) * (b.Cylinder(15, 50) - b.Cylinder(12, 60))
+
+    def thick_tube():
+        return b.Pos(0, 0, 15) * (b.Cylinder(40, 30) - b.Cylinder(20, 40))
+
+    def quarter_tube():
+        return thick_tube() & b.Pos(50, 50, 15) * b.Box(100, 100, 100)
+
+    def tilted(part):
+        return lambda: b.Rot(20, 35, 50) * part()
+
     def fixture(name):
         return lambda: b.import_brep(str(ROOT / "core/tests/fixtures" / f"{name}.brep"))
 
@@ -122,13 +150,18 @@ def _parts() -> dict:
             "l_section": l_section, "t_section": t_section, "tilted_l": tilted_l, "bracket": bracket,
             "gusset": gusset, "enclosure": enclosure, "small_features": small_features,
             "v_notch_bar": v_notch_bar, "wedge": wedge, "dome": dome, "shaft": shaft,
+            "chamfered_block": chamfered_block, "stepped_block": stepped_block,
+            "hole_plate": hole_plate, "tube": tube, "thick_tube": thick_tube,
+            "quarter_tube": quarter_tube, "tilted_step": tilted(stepped_block),
+            "tilted_notch_plate": tilted(lambda: notch_plate(2)), "tilted_holes": tilted(hole_plate),
             "cone_hole": cone_hole, "prop_guard": fixture("prop_guard_ring"),
             "camera_cradle": fixture("camera_cradle_gap")}
 
 
 PARTS = ["notch_plate_1mm", "notch_plate_2mm", "l_section", "t_section", "tilted_l", "bracket",
          "gusset", "enclosure", "small_features", "v_notch_bar", "wedge", "dome", "shaft",
-         "cone_hole", "prop_guard", "camera_cradle"]
+         "cone_hole", "chamfered_block", "stepped_block", "hole_plate", "tube", "thick_tube",
+         "quarter_tube", "tilted_step", "tilted_notch_plate", "tilted_holes", "prop_guard", "camera_cradle"]
 
 
 def part_file(name: str, folder: Path) -> Path:
@@ -233,9 +266,12 @@ class Cad:
                 normals.append(-n if face.Orientation() == TopAbs_REVERSED else n)
             if len(normals) == 2 and normals[0] @ normals[1] > math.cos(math.radians(SHARP_DEG)):
                 continue
-            sample = GCPnts_QuasiUniformAbscissa(curve, 41)
-            at = np.array([[p.X(), p.Y(), p.Z()] for p in
-                           (curve.Value(sample.Parameter(k)) for k in range(1, 42))])
+            try:
+                sample = GCPnts_QuasiUniformAbscissa(curve, 41)
+                stops = [sample.Parameter(k) for k in range(1, 42)]
+            except Exception:  # noqa: BLE001 - Open CASCADE gives up on some tiny splines
+                stops = np.linspace(curve.FirstParameter(), curve.LastParameter(), 41)
+            at = np.array([[p.X(), p.Y(), p.Z()] for p in (curve.Value(float(u)) for u in stops)])
             self.edges.append((curve.GetType() == GeomAbs_Line, at))
             for here, there in ((at[0], at[1]), (at[-1], at[-2])):
                 key = tuple(np.round(here / (1e-6 * self.diag)).astype(int))

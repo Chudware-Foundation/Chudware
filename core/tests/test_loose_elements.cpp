@@ -416,7 +416,9 @@ TEST_CASE("a real peak in a sharp inner corner or at a hole is not marked") {
     CAPTURE(turn);
     const gp_Trsf pose = turn ? turned() : gp_Trsf();
     const Part l(l_section(5.0), "chudware_loose_corner.step", pose);
-    const json out = corner(l, 0.09);
+    // Bending alone gives 75 MPa on the outer face of the leg. The mesh must be fine enough for
+    // the corner to read more.
+    const json out = corner(l, 0.4);
     unmarked(out);
     const gp_Pnt at = peak_place(l, out);
     MESSAGE("corner peak at " << at.X() << ", " << at.Y() << ", " << at.Z() << ": "
