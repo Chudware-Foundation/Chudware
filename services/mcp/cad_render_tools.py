@@ -485,7 +485,7 @@ def _annotated_view_tiles(d: str, view_list: list, highlight=None, annotate: boo
                           margin: float = _CLOSEUP_MARGIN,
                           clip_near: bool = False,
                           background: Optional[list] = None,
-                          point: Optional[tuple] = None, *, tool: str,
+                          *, tool: str,
                           section: Optional[dict] = None) -> tuple:
     """Render each view on its own, overlay the mesh annotation, return
     (tiles, labels, infos, failures).
@@ -533,8 +533,6 @@ def _annotated_view_tiles(d: str, view_list: list, highlight=None, annotate: boo
                 edges=bool(annotate) and section is None,
                 callouts=bool(annotate) and not focused,
                 scale=bool(annotate), frame=frame, emphasis=emphasis)
-        if point is not None:
-            _tile_decorator(point)(png_tile, frame, {})
         tiles.append(png_tile)
         labels.append(name)
         infos.append(info)
@@ -804,12 +802,12 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
     """Burn the key numbers into the close-up itself, in a band below the target:
     WHAT is framed, its world extents and Z range (the number that says "this rib starts
     4 mm above the plate"), the camera, and any attachment defect in words; the defect's
-    evidence painted on the geometry; a world triad; edge arrowheads for a point target."""
+    evidence painted on the geometry; a world triad."""
     try:
         from PIL import Image as PILImage, ImageDraw  # noqa: PLC0415
     except Exception:  # noqa: BLE001
         return
-    if not show_text and point is None and not defect:
+    if not show_text and not defect:
         return
     span = target_bb.get("sampled", target_bb)
     basis = "sampled" if "sampled" in target_bb else "frame" if point is not None else "extent"
@@ -829,36 +827,12 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
         except Exception:  # noqa: BLE001 — evidence paint must never cost the render
             pass
         draw = ImageDraw.Draw(im)
-    if point is not None and frame is not None:
-        _draw_point_ticks(draw, frame, point)
     if show_text:
         axes = camera and frame is not None and frame.get("r")
         im = _caption_band(im, lines, left=66 if axes else 8)
         if axes:
             _sp.draw_triad(ImageDraw.Draw(im), frame, im.height)
     im.save(png, format="PNG")
-
-
-_POINT_NOTE = (" The requested world point is where the magenta arrowheads on the image edges "
-               "line up (row and column); nothing is drawn over the model there, and no face is "
-               "selected.")
-
-
-def _draw_point_ticks(draw, frame: dict, point: tuple) -> None:
-    """Locate a world-point target by arrowheads on the image edges, in line with its row and
-    column. The point is what the caller asked to look at, so nothing is drawn over it."""
-    s = _screen_xyz([point], frame)[0]
-    x, y = float(s[0]), float(s[1])
-    w, h = draw.im.size
-    if not (0 <= x < w and 0 <= y < h):     # also false for nan / inf
-        return
-    x, y, right, bottom = int(round(x)), int(round(y)), w - 1, h - 1
-    for head in ([(x - 5, 0), (x + 5, 0), (x, 8)],
-                 [(x - 5, bottom), (x + 5, bottom), (x, bottom - 8)],
-                 [(0, y - 5), (0, y + 5), (8, y)],
-                 [(right, y - 5), (right, y + 5), (right - 8, y)]):
-        draw.polygon(head, fill=_HIGHLIGHT_PALETTE[0][0], outline=(24, 26, 32))
-
 
 
 def _split_view(view) -> tuple:
@@ -1309,39 +1283,31 @@ def _with_save_note(result, note: str):
 
 
 # ------------------------------------------------------------------- planner shot grids
-def _tile_decorator(point: Optional[tuple]) -> Callable:
+def _decorate_tile(png: str, frame: Optional[dict], view: dict) -> None:
     """Per-tile evidence for render_shot_grid: an attachment defect painted on the tile aimed
-    at it (the pinned view carries "defect"), and edge arrowheads for a world-point target."""
-    def _decorate(png: str, frame: Optional[dict], view: dict) -> None:
-        defect = view.get("defect")
-        if frame is None or (not defect and point is None):
-            return
-        from PIL import Image as PILImage, ImageDraw  # noqa: PLC0415
-        with PILImage.open(png) as im0:
-            im = im0.convert("RGB")
-        draw = ImageDraw.Draw(im)
-        if defect:
-            try:
-                _draw_defect(im, draw, frame, defect)
-            except Exception:  # noqa: BLE001 — evidence paint must never cost the render
-                pass
-            draw = ImageDraw.Draw(im)
-        if point is not None:
-            _draw_point_ticks(draw, frame, point)
-        im.save(png, format="PNG")
-    return _decorate
+    at it (the pinned view carries "defect")."""
+    defect = view.get("defect")
+    if frame is None or not defect:
+        return
+    from PIL import Image as PILImage, ImageDraw  # noqa: PLC0415
+    with PILImage.open(png) as im0:
+        im = im0.convert("RGB")
+    try:
+        _draw_defect(im, ImageDraw.Draw(im), frame, defect)
+    except Exception:  # noqa: BLE001 — evidence paint must never cost the render
+        pass
+    im.save(png, format="PNG")
 
 
 def _shot_grid(d: str, plan: dict, *, stem: str, highlight=None,
                emphasis_mode: Optional[str] = "emphasis", annotate: bool = True,
-               background: Optional[list] = None, point: Optional[tuple] = None) -> tuple:
+               background: Optional[list] = None) -> tuple:
     """(png, caption) for a plan: the lettered grid and its self-sufficient caption, plus the
     emphasis palette block when a target is painted."""
     png, info = _sp.render_shot_grid(d, plan, highlight=highlight, emphasis_mode=emphasis_mode,
                                      annotate=annotate, background=background,
-                                     decorate=_tile_decorator(point), stem=stem)
-    return png, (info["caption"] + (_POINT_NOTE if point is not None else "")
-                 + _palette_caption_block(info.get("palette")))
+                                     decorate=_decorate_tile, stem=stem)
+    return png, info["caption"] + _palette_caption_block(info.get("palette"))
 
 
 # ------------------------------------------------------------------- study-setup figure
@@ -1779,7 +1745,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             png, caption = _shot_grid(d, plan, stem=_render_stem(d, f"shots-{label}"),
                                       highlight=highlight,
                                       emphasis_mode=emphasis_mode or "emphasis",
-                                      annotate=bool(annotate), background=bg, point=point)
+                                      annotate=bool(annotate), background=bg)
             if defect:
                 caption += (f" ATTACHMENT DEFECT ({defect.get('verdict')}): "
                             f"{defect.get('detail')} — tile A is aimed to show it, with the "
@@ -1849,8 +1815,6 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 + (", SECTION through the target (cut face hatched, removed half ghosted)"
                    if section is not None and sec is None else "") + "."
             ) + _visibility_note(ann_info)
-            if point is not None:
-                caption_extra += _POINT_NOTE
             if defect:
                 caption_extra += (f" ATTACHMENT DEFECT ({defect.get('verdict')}, camera chosen to "
                                   f"show it): {defect.get('detail')}")
@@ -2102,8 +2066,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
         target (optional): frame every tile on a feature id "f2", sid, geometry query,
         or world point [x,y,z] / {"point":[x,y,z],"radius":mm}, as in render_part.
-        Geometry is emphasized; a point is located by arrowheads on the image
-        edges, not a face selection.
+        Geometry is emphasized; a point only sets the framing, it selects no face.
 
         highlight (optional): same target vocabulary as render_part — a feature NAME ("Boss"),
         a feature id ("f2"), a sid ("F58db6d"), a query dict, or a list of those. Painted in a
@@ -2148,13 +2111,12 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
     def _views(d, views, target, highlight, annotate, bg, save_to):
         if not views:
             plan_target = None
-            point = None
             label = "views"
             if target is not None:
                 part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
                 if not part_bb.get("size"):
                     raise ValueError("render_views: the part has no geometry to frame yet")
-                resolved, target_bb, point = _render_target(d, target, part_bb)
+                resolved, target_bb, _point = _render_target(d, target, part_bb)
                 label = str(resolved.get("label") or "target")
                 plan_target = {"matches": resolved["matches"], "label": label,
                                "bbox": target_bb, "kind": resolved.get("kind")}
@@ -2162,7 +2124,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             png, caption = _shot_grid(
                 d, plan, stem=_render_stem(d, f"{label}-views" if plan_target else "views"),
                 highlight=highlight, emphasis_mode="emphasis" if plan_target else None,
-                annotate=bool(annotate), background=bg, point=point)
+                annotate=bool(annotate), background=bg)
             return _with_save_note([Image(path=png), f"render_views grid. {caption}"],
                                    _render_save_note(png, save_to))
 
@@ -2217,7 +2179,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             part_bb=part_bb, target_bb=target_bb, matches=matches,
             emphasis_mode="emphasis",
             clip_near=bool(matches) and _target_is_internal(matches, part_bb),
-            background=bg, point=point, tool="render_views")
+            background=bg, tool="render_views")
         if not tile_paths:
             raise _all_failed("render_views", failures, len(view_list))
         out = render_output_path(
@@ -2230,7 +2192,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         caption = (
             f"render_views of {resolved.get('label')!r}: {len(tile_paths)} labelled tiles "
             f"({', '.join(labels)}), each FRAMED on the target by the engine. "
-            + (_POINT_NOTE.strip() + " "
+            + ("The point only sets the framing; no face is selected. "
                if point is not None else
                f"Views that actually show the target: "
                f"{', '.join(seen) if seen else 'none — try inspect_section'}. ")
@@ -2587,8 +2549,6 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         caption += f" Camera: {view_label}" + (
             f", perspective fov {cam['vertical_fov_deg']:.0f} deg at {cam['distance']:.4g} mm"
             if cam.get("distance") else ", orthographic") + "."
-        if point is not None:
-            caption += _POINT_NOTE
         if clip:
             caption += (" Near-clip CUTAWAY: material between the camera and the target has been"
                         " cut away so you can see into it.")

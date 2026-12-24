@@ -7720,7 +7720,7 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
 
 def _caption_band(im, lines, left=8):
     """Append measured caption rows outside the camera image. Projected
-    geometry, point ticks and pointer anchors retain their original coordinates."""
+    geometry and pointer anchors retain their original coordinates."""
     from PIL import Image, ImageDraw
     if not lines:
         return im
