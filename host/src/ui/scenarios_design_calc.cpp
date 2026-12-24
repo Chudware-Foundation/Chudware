@@ -109,7 +109,6 @@ static void contactJointsTick(AppState& st) {
     switch (s.step) {
     case 0:
     case 20: {
-        st.starterTried = true;
         if (!check(shot + "_part", st.docMirror.newPart(st.worker, err), {{"error", err}})) return;
         st.clearViewportForNewDoc();
         st.addDocTab(false);
