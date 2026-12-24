@@ -442,40 +442,6 @@ bool glassRow(const char* strId, const char* label, const char* icon, bool selec
     return clicked;
 }
 
-void glassFieldBegin() {
-    // Transparent stock frame — the gradient painted by glassFieldEnd IS the frame. Border
-    // goes too: glassFieldEnd draws a hue-tinted one that tracks hover/active.
-    ImGui::PushStyleColor(ImGuiCol_FrameBg,        ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(0, 0, 0, 0));
-    ImGui::GetWindowDrawList()->ChannelsSplit(2);
-    ImGui::GetWindowDrawList()->ChannelsSetCurrent(1);
-}
-
-void glassFieldEnd(const float tint[3], float rounding) {
-    const float sc = ui::uiScale;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p0 = ImGui::GetItemRectMin();
-    const ImVec2 p1 = ImGui::GetItemRectMax();
-    const bool hovered = ImGui::IsItemHovered();
-    const bool active  = ImGui::IsItemActive();
-
-    dl->ChannelsSetCurrent(0);
-    // Opaque base first: the field must not read as a hole punched in the pane, and the
-    // wash alone is far too faint to seat text on.
-    dl->AddRectFilled(p0, p1, Palette::toU32(active ? palette.frameBgActive
-                                            : hovered ? palette.frameBgHovered
-                                                      : palette.frameBg),
-                      rounding * sc);
-    ui::glassCardWash(dl, p0, p1, rounding, tint,
-                      active ? 0.26f : (hovered ? 0.20f : 0.13f), 0.25f);
-    float br[4] = {tint[0], tint[1], tint[2], active ? 0.90f : (hovered ? 0.62f : 0.34f)};
-    dl->AddRect(ImVec2(p0.x + 0.5f, p0.y + 0.5f), ImVec2(p1.x - 0.5f, p1.y - 0.5f),
-                Palette::toU32(br), rounding * sc, 0, (active ? 1.5f : 1.0f) * sc);
-    dl->ChannelsMerge();
-    ImGui::PopStyleColor(3);
-}
-
 void fieldLabel(const char* text) {
     ContentInset inset;
     ImGui::PushStyleColor(ImGuiCol_Text,

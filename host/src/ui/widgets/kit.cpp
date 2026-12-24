@@ -180,17 +180,6 @@ void drawWarnGlyph(ImDrawList* dl, ImVec2 c, float sz, ImU32 col) {
     dl->AddCircleFilled(ImVec2(c.x, c.y + r * 0.50f), ui::metrics::stroke(1.4f), col);
 }
 
-// Disclosure chevron: a triangle pointing +x at ang 0 and down at ang PI/2, so the SAME shape
-// carries the open state continuously instead of snapping between two ImGui arrow directions.
-void drawChevron(ImDrawList* dl, ImVec2 c, float r, float ang, ImU32 col) {
-    const float ca = std::cos(ang), sa = std::sin(ang);
-    auto rot = [&](float x, float y) {
-        return ImVec2(c.x + x * ca - y * sa, c.y + x * sa + y * ca);
-    };
-    dl->AddTriangleFilled(rot(r * 0.85f, 0.0f), rot(-r * 0.55f, -r * 0.72f),
-                          rot(-r * 0.55f, r * 0.72f), col);
-}
-
 // Aspect-agnostic thumbnail: a rounded matte plate plus the texture inside it. ImTextureID carries
 // no dimensions, so the plate (not a letterbox computation) is what keeps a non-square or
 // transparent preview reading as a framed tile rather than a hole.
@@ -664,7 +653,7 @@ bool cardBegin(const char* id, const char* title, const char* icon, bool* open,
     const float cy   = rowMin.y + rowH * 0.5f;
     const float gap  = ui::metrics::U(1.5f);
     if (canCollapse) {
-        drawChevron(dl, ImVec2(x + txtH * 0.5f, cy), txtH * 0.30f, t * IM_PI * 0.5f,
+        ui::chevron(dl, ImVec2(x + txtH * 0.5f, cy), txtH * 0.25f, t * IM_PI * 0.5f,
                     roleU32(palette.textDim, kChipIdleTextA + (1.0f - kChipIdleTextA) * hv));
         x += txtH + gap;
     }

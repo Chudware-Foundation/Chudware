@@ -75,7 +75,7 @@ static constexpr int kRibbonTabCount = 24;  // + W17 contextual "View Layout"/"A
                                             //   + "Hydraulics" (23, Simulate only)
 
 // W-overhaul: per-workspace tab icon, parallel to kRibbonTabs[]. The eight true workspace tabs use
-// the dedicated ws_* atlas glyphs from the icon contract; PCB and the two contextual drawing tabs
+// the dedicated ws_* atlas glyphs from the icon contract; the two contextual drawing tabs
 // reuse the closest existing atlas icon as a placeholder until dedicated glyphs ship.
 static const char* kTabIcons[] = {
     "ws_features",    // Features
@@ -85,7 +85,7 @@ static const char* kTabIcons[] = {
     "ws_assembly",    // Assembly
     "ws_sheetmetal",  // Sheet Metal
     "ws_weldments",   // Weldments
-    "ai_panel",       // PCB Design (placeholder — no ws_pcb glyph in the contract)
+    "ecad_pcb",       // PCB Design
     "ws_surfaces",    // Surfaces
     "view_selector",  // View Layout (drawing — placeholder)
     "smart_dim",      // Annotation (drawing — placeholder)
@@ -1408,9 +1408,7 @@ static bool ribbon_bigBtn(const char* cmd_id, const char* faceId, const char* ic
         float ay = snap(p0.y + mainH + dropH * 0.5f);
         ImU32 aCol = ui::Palette::toU32(ui::palette.text);
         float hs = 3.5f * s;
-        dl->AddTriangleFilled(ImVec2(ax - hs, ay - hs * 0.5f),
-                              ImVec2(ax + hs, ay - hs * 0.5f),
-                              ImVec2(ax,      ay + hs * 0.5f), aCol);
+        ui::chevron(dl, ImVec2(ax, ay), hs, IM_PI * 0.5f, aCol);
     }
     // Press feedback: darken the button slightly while the mouse button is held down.
     // Draws over hover/active layers — gives physical "click-down" feel.
@@ -1552,9 +1550,7 @@ static bool ribbon_bigBtnAsSmall(const char* cmd_id, const char* faceId, const c
         float ay = snap(p0.y + rowH * 0.5f);
         ImU32 aCol = ui::Palette::toU32(ui::palette.text);
         float hs = 3.0f * s;
-        dl_sm->AddTriangleFilled(ImVec2(ax - hs, ay - hs * 0.5f),
-                                 ImVec2(ax + hs, ay - hs * 0.5f),
-                                 ImVec2(ax,      ay + hs * 0.5f), aCol);
+        ui::chevron(dl_sm, ImVec2(ax, ay), hs, IM_PI * 0.5f, aCol);
     }
     if (mainPress && enabled) {
         dl_sm->AddRectFilled(p0, p1_sm, ribbon_pressScrim(), rnd_sm);
@@ -1616,6 +1612,13 @@ static bool ribbon_dismissPopupOnEscape() {
     ImGui::SetKeyOwner(ImGuiKey_Escape, popup->ID, ImGuiInputFlags_LockThisFrame);
     ImGui::CloseCurrentPopup();
     return true;
+}
+
+// The highlight of a drop-down row: rounded and inset from the popup's edge, like every menu's.
+static void ribbon_rowHighlight(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
+    const float inset = ui::metrics::px(4.0f), hair = ui::metrics::stroke(1.0f);
+    dl->AddRectFilled(ImVec2(mn.x + inset, mn.y + hair), ImVec2(mx.x - inset, mx.y - hair),
+                      ui::Palette::toU32(ui::palette.accentSoft), ImGui::GetStyle().FrameRounding);
 }
 
 // Popup for full-width command rows: no side padding, so a row's hover fill reaches both edges.
@@ -1719,8 +1722,7 @@ static const char* ribbon_flyoutPopup(const char* parentId,
             ImDrawList* dl = ImGui::GetWindowDrawList();
 
             if (rowHov && scEnabled)
-                dl->AddRectFilled(cp0, ImVec2(cp0.x + popW, cp0.y + rowH),
-                                  ui::Palette::toU32(ui::palette.buttonHovered));
+                ribbon_rowHighlight(dl, cp0, ImVec2(cp0.x + popW, cp0.y + rowH));
 
             {
                 float ix = snap(cp0.x + padX);
@@ -1835,8 +1837,7 @@ static void ribbon_sketchFinishFlyout(const ui::RibbonCmd* cmd) {
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         if (rowHov && enabled)
-            dl->AddRectFilled(cp0, ImVec2(cp0.x + popW, cp0.y + rowH),
-                              ui::Palette::toU32(ui::palette.buttonHovered));
+            ribbon_rowHighlight(dl, cp0, ImVec2(cp0.x + popW, cp0.y + rowH));
         {
             // Base pencil glyph + procedural ✗ badge (no dedicated sketch_cancel atlas glyph).
             float ix = snap(cp0.x + padX);
@@ -2690,8 +2691,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
 
                     ImDrawList* odl = ImGui::GetWindowDrawList();
                     if (rowHov && enabled)
-                        odl->AddRectFilled(cp0, ImVec2(cp0.x + popW, cp0.y + rowH),
-                                           ui::Palette::toU32(ui::palette.buttonHovered));
+                        ribbon_rowHighlight(odl, cp0, ImVec2(cp0.x + popW, cp0.y + rowH));
                     {
                         float ix = snap(cp0.x + padX);
                         float iy = snap(cp0.y + (rowH - iconSz) * 0.5f);

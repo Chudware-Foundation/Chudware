@@ -142,7 +142,7 @@ void drawScadEditor(AppState& st) {
     if (!editor.open) return;
     setNextCommandDialogPlacement("SCAD Editor", ImVec2(metrics::px(660), metrics::px(650)),
                                   ImVec2(metrics::px(380), metrics::px(300)));
-    if (ImGui::Begin("SCAD Editor", &editor.open)) {
+    if (ui::kit::toolWindowBegin("SCAD Editor", &editor.open)) {
         ImGui::TextWrapped("OpenSCAD uses an optional external renderer and produces faceted geometry; feature history is not recovered.");
         if (st.docMirror.docId() != editor.doc)
             ImGui::TextWrapped("This draft belongs to another document. Return to that document before applying it.");
@@ -246,10 +246,10 @@ void drawScadEditor(AppState& st) {
             const auto split = editor.diagnostics.find('\n');
             const std::string summary = editor.diagnostics.substr(0, split);
             kit::inlineStatus(summary.c_str(), editor.diagnosticError ? kit::Tone::Err : kit::Tone::Neutral);
-            if (split != std::string::npos && ImGui::CollapsingHeader("Diagnostic details"))
+            if (split != std::string::npos && ui::kit::disclosure("Diagnostic details"))
                 ImGui::TextWrapped("%s", editor.diagnostics.c_str() + split + 1);
         }
-        if (ImGui::CollapsingHeader("OpenSCAD status")) {
+        if (ui::kit::disclosure("OpenSCAD status")) {
             if (!editor.ready)
                 ImGui::TextWrapped("%s", chudware::platform::toolNotReady("OpenSCAD", "OpenSCAD was not found on the computer that runs the CAD engine. Set it up there, then choose Recheck.").c_str());
             if (ImGui::Button("Recheck")) capability(st);

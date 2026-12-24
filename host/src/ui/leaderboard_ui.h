@@ -22,6 +22,7 @@
 #include "../core/app_state.h"
 #include "../ui_theme.h"
 #include "metrics.h"
+#include "widgets/kit.h"
 
 namespace ui {
 namespace leaderboard {
@@ -382,7 +383,7 @@ inline void drawCompactTable(const Board& b, float /*sc*/) {
     // Stretch weights leave room for the pass-rate bar + percent so the bar is never clipped
     // when the Settings modal is at its default width. Numeric columns right-align.
     if (ImGui::BeginTable("##lb_compact", 6,
-                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_SizingStretchProp |
                               ImGuiTableFlags_NoHostExtendX)) {
         ImGui::TableSetupColumn("Model", ImGuiTableColumnFlags_WidthStretch, 2.2f);
@@ -391,7 +392,7 @@ inline void drawCompactTable(const Board& b, float /*sc*/) {
         ImGui::TableSetupColumn("Discipline", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("Tool valid", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("Cost", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
         for (const auto& m : b.models) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -541,7 +542,7 @@ inline void drawFullPane(Board& b, bool& wantRefresh) {
 
     // Summary table (+ Discipline column)
     if (ImGui::BeginTable("##lb_full", 7,
-                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY,
                           ImVec2(0, 140.0f * S))) {
         ImGui::TableSetupColumn("Model", ImGuiTableColumnFlags_WidthStretch, 0.26f);
@@ -551,7 +552,7 @@ inline void drawFullPane(Board& b, bool& wantRefresh) {
         ImGui::TableSetupColumn("Tool", ImGuiTableColumnFlags_WidthStretch, 0.09f);
         ImGui::TableSetupColumn("Cost", ImGuiTableColumnFlags_WidthStretch, 0.11f);
         ImGui::TableSetupColumn("Latency", ImGuiTableColumnFlags_WidthStretch, 0.13f);
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
         for (const auto& m : b.models) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -598,7 +599,7 @@ inline void drawFullPane(Board& b, bool& wantRefresh) {
     // Per-model detail cards: divisions + calibration + challenge bars + axes + failures + instr.
     for (const auto& m : b.models) {
         ImGui::PushID(m.id.c_str());
-        if (ImGui::CollapsingHeader(m.label.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ui::kit::disclosure(m.label.c_str(), true)) {
             ImGui::Indent(8.0f * S);
 
             // Division sub-tables — only when present (hidden for old-format files).

@@ -25,6 +25,7 @@
 
 #include "parts_internal.h"
 #include "parts_widgets.h"
+#include "imgui_internal.h"
 
 // Wizard diagnostics share the explicit opt-in, bounded CEF event sink.
 #define WIZ_TRACE(...)                                                       \
@@ -628,14 +629,15 @@ void drawBrowserPanel(AppState& st) {
 
         // Back / Forward / Reload + editable URL (in-process CEF only).
         if (w.web->hasNavChrome()) {
+            const ImVec2 arrowSize(ImGui::GetFrameHeight(), ImGui::GetTextLineHeight());
             ImGui::SameLine(0.0f, 12.0f * sc);
             vcenter(th);
             ImGui::BeginDisabled(!w.web->canGoBack());
-            if (ImGui::SmallButton("<")) w.web->goBack(st);
+            if (ImGui::ArrowButtonEx("##back", ImGuiDir_Left, arrowSize)) w.web->goBack(st);
             ImGui::EndDisabled();
             ImGui::SameLine(0.0f, 2.0f * sc); vcenter(th);
             ImGui::BeginDisabled(!w.web->canGoForward());
-            if (ImGui::SmallButton(">")) w.web->goForward(st);
+            if (ImGui::ArrowButtonEx("##forward", ImGuiDir_Right, arrowSize)) w.web->goForward(st);
             ImGui::EndDisabled();
             ImGui::SameLine(0.0f, 2.0f * sc); vcenter(th);
             if (ImGui::SmallButton("Reload")) w.web->reload(st);

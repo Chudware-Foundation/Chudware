@@ -11,7 +11,8 @@ provisioned by scripts/provision_venv.sh; CI supplies CHECK_PYTHON. requirements
 runtime dependency authority, not a promise that this aggregate gate is standard-library only.
 
 Gates:
-  - gui_lint icons+theme  : icon names exist in the atlas; no applyTheme(.,1.0f) HiDPI-collapse bug.
+  - gui_lint icons+theme+stock : icon names exist in the atlas; no applyTheme(.,1.0f) HiDPI-collapse
+                            bug; no unthemed ImGui widget where ui::kit has the app's own.
                             (The heuristic `scale` rule is a manual ratchet against
                             scripts/gui_lint_baseline.json; it is not wired into any gate.)
   - feature_surface_audit : every visible ribbon command routes to a real handler (no dead buttons).
@@ -89,6 +90,7 @@ def audit_test_suites() -> int:
 GATES = [
     ("gui_lint (icons)", ["scripts/gui_lint.py", "--rule", "icons"]),
     ("gui_lint (theme)", ["scripts/gui_lint.py", "--rule", "theme"]),
+    ("gui_lint (stock)", ["scripts/gui_lint.py", "--rule", "stock"]),
     ("feature_surface_audit (ribbon -> handlers)", ["scripts/feature_surface_audit.py"]),
     ("parity_audit (spec <-> code drift)", ["scripts/parity_audit.py"]),
     ("agent_events_audit (event kinds)", ["scripts/agent_events_audit.py"]),

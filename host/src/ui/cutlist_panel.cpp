@@ -97,7 +97,7 @@ void CutListPanel::draw(AppState& st) {
         ImVec2(ui::metrics::px(680), ui::metrics::px(440)),
         ImVec2(ui::metrics::px(320), ui::metrics::px(260)));
     ImGui::SetNextWindowBgAlpha(1.0f);
-    if (!ImGui::Begin("Cut List", &st.showCutListPanel, ImGuiWindowFlags_NoDocking)) {
+    if (!kit::toolWindowBegin("Cut List", &st.showCutListPanel, ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
         return;
     }
@@ -134,7 +134,7 @@ void CutListPanel::draw(AppState& st) {
     ImGui::Separator();
 
     // ---- cut-list table ----
-    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+    const ImGuiTableFlags flags = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                                   ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable;
     const float footerHeight = 2 * ImGui::GetTextLineHeightWithSpacing() +
@@ -149,7 +149,7 @@ void CutListPanel::draw(AppState& st) {
         ImGui::TableSetupColumn("Length", ImGuiTableColumnFlags_WidthFixed, ui::metrics::px(100));
         ImGui::TableSetupColumn("Qty", ImGuiTableColumnFlags_WidthFixed, ui::metrics::px(44));
         ImGui::TableSetupColumn("Total Length", ImGuiTableColumnFlags_WidthFixed, ui::metrics::px(120));
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
 
         const bool ips = st.ips();
         for (const auto& r : rows_) {

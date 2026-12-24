@@ -57,6 +57,7 @@
 #include "ui/panel_collapse.h"
 #include "ui_theme.h"
 #include "util/managed_tools.h"
+#include "imgui_internal.h"
 
 namespace ui {
 namespace firmware {
@@ -232,9 +233,9 @@ static float fwGlassButtonWidth(const char* label, const char* icon) {
     return w;
 }
 
-// Liquid-glass action button (the plmGlassButton recipe): frosted base + optional accent
-// fill with a hover/held alpha ramp, atlas icon + centered label. `enabled=false` draws
-// the same shell dimmed and inert — BeginDisabled can't fade custom draw-list paint.
+// Action button in the kit's button face: a centered label, after an atlas icon if one is given.
+// Accent buttons take no icon: the icons' own orange vanishes on the accent fill.
+// `enabled=false` draws it dimmed and inert — BeginDisabled can't fade custom draw-list paint.
 static bool fwGlassButton(const char* id, const char* label, const char* icon, bool accent,
                           float width, bool enabled = true) {
     const float sc = ui::uiScale;
@@ -257,24 +258,19 @@ static bool fwGlassButton(const char* id, const char* label, const char* icon, b
         hov = ImGui::IsItemHovered();   // still lets callers show a gating tooltip
     }
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float dim = enabled ? 1.0f : 0.45f;
-    ui::glassBackground(dl, p0, p1, 9.0f, dim);
-    if (accent) {
-        const float a = (held ? 0.92f : hov ? 0.80f : 0.62f) * dim;
-        dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImVec4(
-            palette.accent[0], palette.accent[1], palette.accent[2], a)), 9.0f * sc);
-    } else if (hov && enabled) {
-        dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImVec4(
-            palette.text[0], palette.text[1], palette.text[2], held ? 0.10f : 0.06f)),
-            9.0f * sc);
-    }
-    ImU32 tcol;
-    if (accent && enabled) {
-        tcol = ImGui::GetColorU32(ui::maxContrastTextOn(
-            ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f)));
-    } else {
-        tcol = enabled ? palette.toU32(palette.text) : palette.toU32(palette.textDisabled);
-    }
+    // The kit's raised button face, with room for an icon.
+    const float* fill = accent ? (hov ? palette.accentDim : palette.accent)
+                      : held   ? palette.buttonActive
+                      : hov    ? palette.buttonHovered : palette.button;
+    float face[4];
+    ui::Palette::withAlpha(fill, face, enabled ? 1.0f : 0.45f);
+    ui::controlFace(dl, p0, p1, ImGui::GetColorU32(ImVec4(face[0], face[1], face[2], face[3])),
+                    ui::controlBorderU32(enabled ? 1.0f : 0.5f), ui::kit::chipRound(),
+                    !enabled ? 0.0f : held ? 0.35f : 1.0f);
+    const ImU32 tcol = !enabled ? palette.toU32(palette.textDisabled)
+                     : accent   ? ImGui::GetColorU32(ui::maxContrastTextOn(
+                                      ImVec4(fill[0], fill[1], fill[2], 1.0f)))
+                                : palette.toU32(palette.text);
     float tx = p0.x + (w - content) * 0.5f;
     if (iconSz > 0.0f) {
         ui::drawIconGlass(dl, icon, ImVec2(tx + iconSz * 0.5f, p0.y + h * 0.5f), iconSz,
@@ -949,8 +945,8 @@ static void drawTargetBar(AppState& st) {
 
     // Measure the same padding/icon geometry the buttons paint. Keep the action widths
     // stable while busy, and move the cluster to its own row when the target fields fill it.
-    const float buildW = std::max(84.0f * sc, fwGlassButtonWidth("Building\xe2\x80\xa6", "eng_firm"));
-    const float flashW = std::max(84.0f * sc, fwGlassButtonWidth("Flash", "issue_bug"));
+    const float buildW = std::max(84.0f * sc, fwGlassButtonWidth("Building\xe2\x80\xa6", nullptr));
+    const float flashW = std::max(84.0f * sc, fwGlassButtonWidth("Flash", "load_force"));
     const float debugW = std::max(84.0f * sc, fwGlassButtonWidth("Debug", "run_study"));
     const float monitorW = std::max(84.0f * sc, fwGlassButtonWidth("Monitor*", "activity"));
     const float gap = 8.0f * sc;
@@ -966,7 +962,7 @@ static void drawTargetBar(AppState& st) {
     const bool canBuildGo = haveProject && st.workerStarted && !s.buildPending &&
                             (!s.statusLoaded || s.canBuild);
     if (fwGlassButton("##fw_tb_build", s.buildPending ? "Building\xe2\x80\xa6" : "Build",
-                      "eng_firm", /*accent=*/true, buildW, canBuildGo))
+                      nullptr, /*accent=*/true, buildW, canBuildGo))
         triggerBuild(st);
     if (!canBuildGo && s.statusLoaded && !s.canBuild && ImGui::IsItemHovered())
         ImGui::SetTooltip("The compiler is not ready. See Firmware tools on the left.");
@@ -974,7 +970,7 @@ static void drawTargetBar(AppState& st) {
 
     const bool canFlashGo = haveProject && st.workerStarted && !s.hwPending &&
                             !s.elfPath.empty() && (!s.statusLoaded || s.canFlash);
-    if (fwGlassButton("##fw_tb_flash", s.hwPending ? "\xe2\x80\xa6" : "Flash", "issue_bug",
+    if (fwGlassButton("##fw_tb_flash", s.hwPending ? "\xe2\x80\xa6" : "Flash", "load_force",
                       /*accent=*/false, flashW, canFlashGo))
         triggerFlash(st);
     if (!canFlashGo && ImGui::IsItemHovered()) {
@@ -1030,7 +1026,7 @@ static void drawProjectRail(AppState& st, float w) {
     const bool canCreate = st.workerStarted && !s.createPending;
     if (fwGlassButton("##fw_create",
                       s.createPending ? "Creating\xe2\x80\xa6" : "New Project",
-                      "new_doc", /*accent=*/true, ImGui::GetContentRegionAvail().x,
+                      nullptr, /*accent=*/true, ImGui::GetContentRegionAvail().x,
                       canCreate)) {
         s.createPending = true;
         s.createErr.clear();
@@ -1248,7 +1244,7 @@ static void drawDebugTab(AppState& st) {
     const bool canHw = st.workerStarted && !s.hwPending && s.chipBuf[0] != '\0';
     const float bw2 = 130.0f * sc;
     if (fwGlassButton("##fw_dbg_run", s.hwPending ? "Working\xe2\x80\xa6" : "Reset + run",
-                      "run_study", /*accent=*/true, bw2, canHw && haveProject))
+                      nullptr, /*accent=*/true, bw2, canHw && haveProject))
         hwCall(st, "fw_debug_start", {{"chip", std::string(s.chipBuf)}});
     ImGui::SameLine(0.0f, 8.0f * sc);
     if (fwGlassButton("##fw_dbg_halt2", "Halt", nullptr, /*accent=*/false, bw2, canHw))
@@ -1377,6 +1373,13 @@ static void drawEmulationSection(AppState& st, float h) {
     FwState& s = S();
     ImGui::BeginChild("##fw_sim_sec", ImVec2(0, h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar);
+    {
+        // Full-width fields stop short of the scroll bar, which is drawn over the right edge.
+        ImGuiWindow* w = ImGui::GetCurrentWindow();
+        const float lane = ui::metrics::U(3);
+        w->WorkRect.Max.x -= lane;
+        w->ContentRegionRect.Max.x -= lane;
+    }
     const auto surf = ui::adaptiveSurface(-1.0f);
     fwSectionHeader("run_study", "Emulation");
     const bool haveProject = s.selected >= 0 && s.selected < (int)s.projects.size();
@@ -1702,7 +1705,7 @@ static void drawSerialDockTab(AppState& st) {
     const float sc = ui::uiScale;
     if (!s.serialOpen) {
         if (fwGlassButton("##fw_ser_open", s.serialPending ? "Opening\xe2\x80\xa6" : "Open port",
-                          "activity", /*accent=*/true, 120.0f * sc,
+                          nullptr, /*accent=*/true, 120.0f * sc,
                           st.workerStarted && !s.serialPending && s.portBuf[0] != '\0'))
             triggerSerialOpen(st);
         if (!s.portBuf[0] && ImGui::IsItemHovered())
@@ -1792,9 +1795,14 @@ static void drawBottomDock(AppState& st, float h) {
     ImGui::PopStyleVar();
 
     ImGui::BeginGroup();
-    if (ImGui::SmallButton(s.dockCollapsed ? "v" : "^")) s.dockCollapsed = !s.dockCollapsed;
+    const float toggleH = ImGui::GetTextLineHeight();
+    if (ImGui::ArrowButtonEx("##dock_toggle", s.dockCollapsed ? ImGuiDir_Up : ImGuiDir_Down,
+                             ImVec2(toggleH * 1.5f, toggleH)))
+        s.dockCollapsed = !s.dockCollapsed;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", s.dockCollapsed ? "Show the output" : "Hide the output");
     ImGui::SameLine();
-    ImGui::TextDisabled("Dock");
+    ImGui::TextDisabled("Output");
     ImGui::EndGroup();
     s.dockAnim.measureHeader();
 

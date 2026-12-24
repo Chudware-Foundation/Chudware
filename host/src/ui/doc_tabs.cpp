@@ -162,9 +162,9 @@ static const char* docIconName(const AppState::DocTab& t) {
     using K = AppState::DocTab::TabKind;
     switch (t.kind) {
         case K::Assembly: return "assembly";
-        case K::Drawing: return "section_props";
-        case K::Schematic: return "ai_panel";
-        case K::PCB: return "ai_panel";
+        case K::Drawing: return "ws_drawing";
+        case K::Schematic: return "schematic";
+        case K::PCB: return "ecad_pcb";
         case K::Part:
         default: return "part";
     }

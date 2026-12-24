@@ -1111,7 +1111,7 @@ bool drawScalarResults(const nlohmann::json& results) {
                               ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
             ImGui::TableSetupColumn("Signal");
             ImGui::TableSetupColumn("Value");
-            ImGui::TableHeadersRow();
+            ui::kit::tableHeaders();
             int shown = 0;
             for (auto it = results[key].begin(); it != results[key].end() && shown < 16; ++it, ++shown) {
                 ImGui::TableNextRow();

@@ -307,7 +307,7 @@ bool fieldPath(const char* id, const char* label, std::string* v, bool* browse,
 bool fieldPath(const char* id, const char* label, char* buf, std::size_t n, bool* browse,
                const FieldOpts& o = FieldOpts());
 
-// Kit-styled checkbox (promoted InterwebzCheckbox): rounded box, eased accent fill, vector check;
+// Kit-styled checkbox: rounded box, eased accent fill, vector check;
 // the box AND the label are one hit target. Returns true when toggled. Inline use (DOF X/Y/Z):
 //   kit::checkbox("fx", "X", &fx); ImGui::SameLine(); kit::checkbox("fy", "Y", &fy);
 // A positive maxWidth wraps long captions within the row, leaving any trailing controls free.
@@ -339,7 +339,9 @@ bool fieldCombo(const char* id, const char* label, int* sel, const std::vector<s
 //   kit::listPage("rows", (int)rows.size(), &from, &to);
 //   for (int i = from; i < to; ++i) drawRow(rows[i]);
 void listPage(const char* id, int count, int* first, int* last, int perPage = 20);
-// A collapsing header whose title ends in "..." with the full text on hover when it does not fit.
+// The one collapsing header: a quiet chevron row on the caller's surface. Its title ends in "..."
+// with the full text on hover when it does not fit, and a control may follow on the same line.
+// Use it instead of ImGui::CollapsingHeader, which paints a filled bar wider than its card.
 //   if (kit::disclosure("Run time and time limit")) { ... }
 bool disclosure(const char* label, bool openAtFirst = false);
 // Popup geometry for the NEXT ImGui::BeginCombo whose frame starts at screen x `frameX` and is

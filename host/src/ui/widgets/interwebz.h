@@ -20,10 +20,7 @@ void InterwebzTwoColumnBegin(float gap_dp = 12.0f);
 void InterwebzTwoColumnNext();
 void InterwebzTwoColumnEnd();
 
-// ---- Form controls ----------------------------------------------------------
-// Checkbox with rounded square + accent fill when on. Hit target includes label.
-bool InterwebzCheckbox(const char* label, bool* v);
-
+// ---- Rows -------------------------------------------------------------------
 // Label | value row. Value is dim; label is primary.
 void InterwebzKeyValueRow(const char* key, const char* value);
 

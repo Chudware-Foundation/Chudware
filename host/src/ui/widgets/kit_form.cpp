@@ -5,7 +5,7 @@
 // numField/intField/comboField/pickField/textField, piping_panel numField/intField/comboField/
 // vec3Field, sim_topology fieldLabel/numberField/boolField/directionField + parseReal/fmtG +
 // SettingsView edit plumbing, sim_topology_bc numberField/vectorField/textField (and its unit
-// width bug: the unit slot here reserves unitW + ItemSpacing), and InterwebzCheckbox's look.
+// width bug: the unit slot here reserves unitW + ItemSpacing), and the checkbox look.
 //
 // House rules (kit.cpp): palette roles only, metrics/density sizes only, motion through ui::anim.
 // GL/GUI thread only.
@@ -666,12 +666,6 @@ const char* vectorItem(const void* ctx, int i) {
     return (*static_cast<const std::vector<std::string>*>(ctx))[(std::size_t)i].c_str();
 }
 
-void paintChevronDown(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
-    const ImVec2 pts[3] = {ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x, c.y + r * 0.5f),
-                           ImVec2(c.x + r, c.y - r * 0.5f)};
-    dl->AddPolyline(pts, 3, col, ImDrawFlags_None, ui::metrics::stroke(1.5f));
-}
-
 // Reused splitter for the combo popup's item rows: rounded highlight pills go on channel 0 under
 // the Selectable labels on channel 1. Combos never nest their popups, so one instance suffices.
 ImDrawListSplitter& comboSplitter() {
@@ -788,7 +782,7 @@ bool comboCore(const char* cid, int* sel, int n, ItemGetter get, const void* ctx
     const ImVec2      ts    = ImGui::CalcTextSize(txt.c_str());
     dl->AddText(ImVec2(p0.x + st.FramePadding.x, p0.y + (h - ts.y) * 0.5f),
                 placeholder ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : inkU32(), txt.c_str());
-    paintChevronDown(dl, ImVec2(p0.x + w - h * 0.5f, p0.y + h * 0.5f), chevR, inkU32(kUnitInkA));
+    ui::chevron(dl, ImVec2(p0.x + w - h * 0.5f, p0.y + h * 0.5f), chevR, IM_PI * 0.5f, inkU32(kUnitInkA));
     if (n == 0) ImGui::EndDisabled();
 
     if (!o.disabled && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
@@ -1905,12 +1899,23 @@ void listPage(const char* id, int count, int* first, int* last, int perPage) {
 }
 
 bool disclosure(const char* label, bool openAtFirst) {
+    // A quiet row, not a filled bar: chevron and label on the caller's surface, a light wash while
+    // hovered. It stays inside the content width (CollapsingHeader overhangs it on both sides), and
+    // AllowOverlap lets a control placed on the same line take its own clicks.
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                        ImVec2(ui::metrics::U(1.0f), ImGui::GetStyle().FramePadding.y));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, roleVec(palette.treeHover));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, roleVec(palette.accentSoft));
     const std::string full(label, ImGui::FindRenderedTextEnd(label));
-    const float room = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() -
-                       ImGui::GetStyle().FramePadding.x;
+    const float room = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
     const std::string shown = elide(full.c_str(), ImMax(room, ui::metrics::stroke(1.0f)));
-    const bool open = ImGui::CollapsingHeader((shown + "###" + label).c_str(),
-                                              openAtFirst ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    const bool open = ImGui::TreeNodeEx(
+        (shown + "###" + label).c_str(),
+        ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_FramePadding |
+            ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_AllowOverlap |
+            (openAtFirst ? ImGuiTreeNodeFlags_DefaultOpen : 0));
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
     [[maybe_unused]] ImGuiContext& g = *GImGui;
     IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label,
                                 g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Openable |

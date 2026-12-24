@@ -116,19 +116,6 @@ float chipW(const char* label, bool dot) {
 }
 float chipH() { return ImGui::GetTextLineHeight() + ui::metrics::U(0.5f) * 2.0f; }
 
-// Small right-pointing chevron (vector, never a glyph) marking flow between stepper steps.
-void paintChevron(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
-    const ImVec2 pts[3] = {ImVec2(c.x - r * 0.5f, c.y - r), ImVec2(c.x + r * 0.5f, c.y),
-                           ImVec2(c.x - r * 0.5f, c.y + r)};
-    dl->AddPolyline(pts, 3, col, ImDrawFlags_None, ui::metrics::stroke(1.5f));
-}
-// Down-pointing twin: the scroll body's "more below" cue.
-void paintChevronDown(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
-    const ImVec2 pts[3] = {ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x, c.y + r * 0.5f),
-                           ImVec2(c.x + r, c.y - r * 0.5f)};
-    dl->AddPolyline(pts, 3, col, ImDrawFlags_None, ui::metrics::stroke(1.5f));
-}
-
 // Layout snapshot of the current window: an overlay item (a header-row icon button, the fade
 // child) placed with SetCursorScreenPos must not move the cursor, grow the line or the content
 // size of what the caller lays out next. Capture before, restore() after.
@@ -621,7 +608,7 @@ bool stepper(const char* id, const StepItem* steps, int count, int* current,
     }
     // Boundary chevrons last so no wash paints over them; centred on the label line.
     for (int i = 1; i < count; ++i)
-        paintChevron(dl, ImVec2(p0.x + segX[(size_t)i], p0.y + h * 0.5f), txtH * 0.22f,
+        ui::chevron(dl, ImVec2(p0.x + segX[(size_t)i], p0.y + h * 0.5f), txtH * 0.22f, 0.0f,
                      role(palette.textDim));
 
     float bottom = p0.y + h;
@@ -795,6 +782,18 @@ bool stepperCompact(const char* id, const StepItem* steps, int count, int* curre
 // ==================================================================================================
 // panel scaffold
 // ==================================================================================================
+bool toolWindowBegin(const char* name, bool* open, ImGuiWindowFlags flags) {
+    const ImVec4 surface(palette.panelBg[0], palette.panelBg[1], palette.panelBg[2], 1.0f);
+    for (ImGuiCol slot : {ImGuiCol_WindowBg, ImGuiCol_TitleBg, ImGuiCol_TitleBgActive,
+                          ImGuiCol_TitleBgCollapsed})
+        ImGui::PushStyleColor(slot, surface);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);   // else Begin rules a line under the title
+    const bool visible = ImGui::Begin(name, open, flags);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(4);
+    return visible;
+}
+
 void panelBegin(const char* id, const AdaptiveSurface* surf) {
     ImGui::PushID(id && id[0] ? id : "kit_panel");
     PanelFrame f;
@@ -888,7 +887,7 @@ void bodyEdgeCues(const ImRect& r, bool above, bool below, float bandH, const Im
                                     solid, solid);
         if (bandH > 0.0f) dl->AddRectFilled(ImVec2(r.Min.x, bandY), r.Max, solid);
         const float cr = ImMin(ui::metrics::U(kFadeChevronU), bandH);
-        paintChevronDown(dl, ImVec2((r.Min.x + r.Max.x) * 0.5f, bandY + bandH * 0.5f), cr,
+        ui::chevron(dl, ImVec2((r.Min.x + r.Max.x) * 0.5f, bandY + bandH * 0.5f), cr, IM_PI * 0.5f,
                          role(palette.textDim));
     }
     ImGui::EndChild();

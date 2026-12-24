@@ -518,13 +518,7 @@ void drawDownloadQueue(AppState& st) {
             // rather than dissolving into the row chrome like a caption.
             textRole(palette.statusWarn, "  Cancelled");
         } else {
-            float ph = (float)(0.5 + 0.5 * sin(ImGui::GetTime() * 2.5));
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
-                ImVec4(palette.accent[0], palette.accent[1],
-                       palette.accent[2], 0.80f));
-            ImGui::ProgressBar(ph, ImVec2(-1.0f, 4.0f * sc),
-                               q.status == "running" ? "downloading" : "queued");
-            ImGui::PopStyleColor();
+            kit::progressBar(-1.0f, q.status == "running" ? "Downloading" : "Queued");
         }
         ImGui::EndGroup();
         if (q.status == "error" && (!q.askUser.empty() || !q.candidates.empty())) {
@@ -634,10 +628,8 @@ void drawVendorsPopup(AppState& st) {
     const float popW = 420.0f * sc;
 
     ImGui::SetNextWindowSize(ImVec2(popW, 540.0f * sc), ImGuiCond_FirstUseEver);
-    ui::pushGlassWindowStyle();
-    ImGui::SetNextWindowBgAlpha(1.0f);  // the parts list must not show through the rows
-    if (ImGui::Begin("Vendor Accounts##parts_vendors_popup", &S().vendorsPopupOpen,
-                     ImGuiWindowFlags_NoCollapse)) {
+    if (ui::kit::toolWindowBegin("Vendor Accounts##parts_vendors_popup", &S().vendorsPopupOpen,
+                                 ImGuiWindowFlags_NoCollapse)) {
         if (ImGui::Button("Connect accounts"))
             startLoginWizard(st);
         drawVendorSignInList(st);
@@ -646,7 +638,6 @@ void drawVendorsPopup(AppState& st) {
         drawHealthTable(st);
     }
     ImGui::End();
-    ui::popGlassWindowStyle();
 }
 
 }  // namespace parts

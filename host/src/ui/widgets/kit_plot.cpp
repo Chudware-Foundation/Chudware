@@ -1483,6 +1483,33 @@ bool tableBegin(const char* id, const std::vector<TableColumn>& columns, float h
     return g_tables.back().table;
 }
 
+void tableHeaders() {
+    ImGuiTable* t = ImGui::GetCurrentTable();
+    if (!t) return;
+    const bool resizable = (t->Flags & ImGuiTableFlags_Resizable) != 0;
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    ImGui::PushStyleColor(ImGuiCol_Text, inkVec(kDimInkA));
+    for (int i = 0; i < t->ColumnsCount; ++i) {
+        if (!ImGui::TableSetColumnIndex(i)) continue;
+        const char*       name  = ImGui::TableGetColumnName(i);
+        const std::string full(name, ImGui::FindRenderedTextEnd(name));
+        const std::string shown = elide(full.c_str(), ImGui::GetContentRegionAvail().x);
+        // Columns sized to their content must fit the whole name, not what is left of it.
+        ImGuiTableColumn& col = t->Columns[i];
+        col.ContentMaxXHeadersIdeal = std::max(
+            col.ContentMaxXHeadersIdeal,
+            ImGui::GetCursorScreenPos().x + ImGui::CalcTextSize(full.c_str()).x);
+        ImGui::TextUnformatted(shown.c_str());
+        if (shown != full && ImGui::IsItemHovered()) tooltip(full.c_str());
+        // ImGui's own header row offers "size to fit" on right-click; keep it.
+        if (resizable && ImGui::IsWindowHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+            const ImRect cell = ImGui::TableGetCellBgRect(t, i);
+            if (ImGui::IsMouseHoveringRect(cell.Min, cell.Max)) ImGui::TableOpenContextMenu(i);
+        }
+    }
+    ImGui::PopStyleColor();
+}
+
 void tableRow() {
     if (g_tables.empty() || !g_tables.back().table) return;
     ImGui::TableNextRow();

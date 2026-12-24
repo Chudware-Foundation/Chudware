@@ -21,6 +21,7 @@
 #include "../metrics.h"
 #include "cam_internal.h"
 #include "cam_panel.h"
+#include "ui/widgets/kit.h"
 
 namespace ui {
 namespace camui {
@@ -281,7 +282,7 @@ void drawBend(AppState& st) {
                                               ImGuiTableFlags_SizingStretchSame)) {
             for (const char* h : {"Step", "Bend", "Angle", "Side up", "Back gauge", "Force"})
                 ImGui::TableSetupColumn(h);
-            ImGui::TableHeadersRow();
+            ui::kit::tableHeaders();
             for (const json& s : sequence) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn(); ImGui::Text("%d", s.value("step", 0));

@@ -809,7 +809,7 @@ void drawLeftPane(AppState& st,
             const float hdrX = ePaneOrigin.x + railW + egap;
             const float hdrW = ePaneInnerW - railW - egap;
             const char* hdrTitle = st.simSidebarTab == 0 ? "Explorer" : "Simulation Manager";
-            const char* hdrIcon  = st.simSidebarTab == 0 ? "body_folder" : "ai_panel";
+            const char* hdrIcon  = st.simSidebarTab == 0 ? "body_folder" : "ws_simulate";
             const ImVec2 saveLocal = ImGui::GetCursorPos();
             ImGui::SetCursorScreenPos(ImVec2(hdrX, ePaneOrigin.y + erowPad + 2.0f * S));
             ui::fmPaneHeaderChip(st, hdrTitle, hdrIcon, hdrX + hdrW * 0.5f);
@@ -916,7 +916,7 @@ void drawLeftPane(AppState& st,
                                   : s_camTab == 3 ? "Devices"
                                   : s_camTab == 4 ? "Run" : "Attention";
             const char* hdrIcon  = s_camTab == 0 ? "body_folder"
-                                  : s_camTab == 1 ? "ai_panel"
+                                  : s_camTab == 1 ? "cam_contour2d"
                                   : s_camTab == 2 ? "save"
                                   : s_camTab == 3 ? "ws_manufacture"
                                   : s_camTab == 4 ? "run_study" : "warning_badge";
@@ -1000,7 +1000,7 @@ void drawLeftPane(AppState& st,
             const float hdrX = ePaneOrigin.x + railW + egap;
             const float hdrW = ePaneInnerW - railW - egap;
             const char* hdrTitle = s_ecadTab == 0 ? "Explorer" : ui::ecadManagerTitle();
-            const char* hdrIcon  = s_ecadTab == 0 ? "body_folder" : "ai_panel";
+            const char* hdrIcon  = s_ecadTab == 0 ? "body_folder" : "ecad_pcb";
             const ImVec2 saveLocal = ImGui::GetCursorPos();
             ImGui::SetCursorScreenPos(ImVec2(hdrX, ePaneOrigin.y + erowPad + 2.0f * S));
             ui::fmPaneHeaderChip(st, hdrTitle, hdrIcon, hdrX + hdrW * 0.5f);

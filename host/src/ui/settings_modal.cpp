@@ -530,12 +530,10 @@ static float settingsCheckboxWidth(const char* label) {
 // Rows are sized only to the pinned popup interior so a long label can never make the popup
 // grow on its next auto-fit frame.
 static bool settingsPopupRowSelectable(
-    const char* label, bool selected, float height = 0.0f,
-    ImDrawFlags cornerRound = ImDrawFlags_RoundCornersNone) {
+    const char* label, bool selected, float height = 0.0f) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const ImVec2 windowPos = ImGui::GetWindowPos();
     const float windowWidth = ImGui::GetWindowWidth();
-    const float border = style.WindowBorderSize;
     const ImVec2 rowPos = ImGui::GetCursorScreenPos();
     // Content region, never window width: a row sized from the window edge feeds the popup's
     // own auto-fit and the popup grows a little every frame until ImGui flips it left.
@@ -553,13 +551,14 @@ static bool settingsPopupRowSelectable(
     ImGui::PopStyleColor(3);
 
     if (selected || hovered) {
+        // Same inset, rounded highlight as every other menu row (ui/imgui_widgets_themed.cpp).
         const float rowHeight = ImGui::GetItemRectSize().y;
+        const float inset = ui::metrics::px(4.0f), hair = ui::metrics::stroke(1.0f);
         ImGui::GetWindowDrawList()->AddRectFilled(
-            ImVec2(windowPos.x + border, rowPos.y),
-            ImVec2(windowPos.x + windowWidth - border, rowPos.y + rowHeight),
-            ImGui::GetColorU32(ImVec4(ui::palette.accent[0], ui::palette.accent[1],
-                                     ui::palette.accent[2], 0.30f)),
-            style.PopupRounding, cornerRound);
+            ImVec2(windowPos.x + inset, rowPos.y + hair),
+            ImVec2(windowPos.x + windowWidth - inset, rowPos.y + rowHeight - hair),
+            ui::Palette::toU32(hovered ? ui::palette.accentMid : ui::palette.accentSoft),
+            style.FrameRounding);
     }
     if (hovered && label[0] != '#' && ImGui::CalcTextSize(label).x > rowWidth) {
         const ImGuiLastItemData rowItem = GImGui->LastItemData;
@@ -639,8 +638,8 @@ static bool settingsBeginPopupRowCombo(
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, ui::kit::rowRound());
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, ui::metrics::stroke(1.0f));
-    // Nonzero popup padding is dead space the edge-to-edge row wash cannot paint over.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    // Rows span the popup and inset their own highlight; the first and last keep clear of its edge.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, ui::metrics::U(1.0f)));
     const ImGuiID comboId = ImGui::GetID(id);
     const bool open = ImGui::BeginCombo(id, "", flags | ImGuiComboFlags_NoArrowButton);
     // BeginCombo does not publish an ItemInfo label of its own. Keep the real closed
@@ -651,8 +650,8 @@ static bool settingsBeginPopupRowCombo(
         IMGUI_TEST_ENGINE_ITEM_INFO(comboId, preview, g.LastItemData.StatusFlags);
     }
     // Border/padding are consumed when the popup window begins. Row spacing is read live by the
-    // popup content and the row wash rounds its corners with PopupRounding, so those two stay
-    // pushed until settingsEndPopupRowCombo.
+    // popup content and nested popups share the rounding, so those two stay pushed until
+    // settingsEndPopupRowCombo.
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(4);
     if (open) {
@@ -669,11 +668,7 @@ static bool settingsBeginPopupRowCombo(
     dl->AddText(ImVec2(p0.x + style.FramePadding.x, ty), ImGui::GetColorU32(ImGuiCol_Text),
                 shown.c_str());
     const ImVec2 c(p1.x - h * 0.5f, p0.y + h * 0.5f);
-    const float r = h * 0.16f;
-    const ImVec2 chev[3] = {ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x, c.y + r * 0.5f),
-                            ImVec2(c.x + r, c.y - r * 0.5f)};
-    dl->AddPolyline(chev, 3, ImGui::GetColorU32(ImGuiCol_Text, 0.62f), ImDrawFlags_None,
-                    ui::metrics::stroke(1.5f));
+    ui::chevron(dl, c, h * 0.16f, IM_PI * 0.5f, ImGui::GetColorU32(ImGuiCol_Text, 0.62f));
     if (!open && hovered && shown != (preview ? preview : "") && preview && preview[0])
         ui::kit::tooltip(preview);
     return open;
@@ -736,14 +731,14 @@ static void settingsGlassSectionEnd() {
 // Window-local accent pill scrollbar for a scrolling child inside the Settings modal. Call
 // immediately before EndChild(); it is a no-op when the content fits. One adaptivePanel id for
 // the whole modal — adaptivePanel is idempotent per frame, so repeated fetches are free.
-// kChatScrollbar: the same 9dp flush-right bar the copilot chat uses (the tab bodies'
-// 10dp right padding is its lane, so content never runs under it).
+// A slim pill centred in the tab bodies' 10dp right padding: it stays clear of the cards and of
+// the dialog's rounded edge.
 static void settingsPillScrollbar() {
     ImVec2 mn = ImGui::GetWindowPos();
     ImVec2 mx(mn.x + ImGui::GetWindowSize().x, mn.y + ImGui::GetWindowSize().y);
     ui::drawWindowPillScrollbarV(ui::adaptivePanel(ui::panelId("settings_modal_glass"),
                                                   ImRect(mn, mx), ui::GlassGroup::Global),
-                                 ui::kChatScrollbar);
+                                 ui::PillScrollbarStyle{4.0f, false});
 }
 
 // Sticky Settings tabs: tab bar stays put; only the body child scrolls.
@@ -2424,7 +2419,7 @@ static void drawOmpProviderDetail(AppState& st, float sc) {
     }
 
     // Store the key through the runtime; storage does not imply provider validation.
-    if (prov.hasApiKey || ImGui::CollapsingHeader("Add API key (provider support unconfirmed)")) {
+    if (prov.hasApiKey || ui::kit::disclosure("Add API key (provider support unconfirmed)")) {
         if (!prov.hasApiKey)
             dimText("A saved key does not establish that this provider accepts API-key authentication.");
         ImGui::Dummy(ImVec2(0, 4.0f * sc));
@@ -2673,7 +2668,7 @@ static void drawOmpProviderDetail(AppState& st, float sc) {
             char depTitle[48];
             std::snprintf(depTitle, sizeof(depTitle), "Older / deprecated (%d)",
                           (int)deprecatedMatches.size());
-            if (ImGui::CollapsingHeader(depTitle)) {
+            if (ui::kit::disclosure(depTitle)) {
                 modelCellIdx = 0;
                 for (const auto* mp : deprecatedMatches) {
                     ImGui::PushID(mp->id.c_str());
@@ -2968,15 +2963,11 @@ static void drawOmpProviderManager(AppState& st) {
             for (int i = 0; i < (int)filteredRows.size(); ++i) {
                 const OmpProviderRow& r = *filteredRows[i];
                 ImGui::PushID(r.id.c_str());
-                ImDrawFlags corners = ImDrawFlags_RoundCornersNone;
-                if (i == 0) corners |= ImDrawFlags_RoundCornersTop;
-                if (i == (int)filteredRows.size() - 1)
-                    corners |= ImDrawFlags_RoundCornersBottom;
                 const ImVec2 rowPos = ImGui::GetCursorScreenPos();
                 const float rowHeight = ImMax(ImGui::GetFrameHeight(), badgeSide);
                 if (settingsPopupRowSelectable("##provider_row",
                                                r.id == s_omp.selectedId,
-                                               rowHeight, corners))
+                                               rowHeight))
                     selectOmpProvider(r.id);
 
                 ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3664,14 +3655,14 @@ static void drawBenchCategories(AppState& st, float sc) {
     dimText("One row per tool family. Run queues that suite; history comes from the last cycle.");
 
     if (ImGui::BeginTable("##bench_cats", 4,
-                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_SizingStretchProp |
                               ImGuiTableFlags_NoHostExtendY)) {
         ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 2.0f);
         ImGui::TableSetupColumn("Tools", ImGuiTableColumnFlags_WidthFixed, 56.0f * sc);
         ImGui::TableSetupColumn("Last result", ImGuiTableColumnFlags_WidthStretch, 2.4f);
         ImGui::TableSetupColumn("Run", ImGuiTableColumnFlags_WidthFixed, 64.0f * sc);
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
 
         for (const auto& cat : s_cats.cats) {
             ImGui::TableNextRow();
@@ -4011,17 +4002,10 @@ static void drawAssignmentPicker(AppState& st, const char* key, const RoleAssign
         for (const auto& group : groups) visibleCount += static_cast<int>(group.rows.size());
         const float rowH = ImGui::GetFrameHeight();
         const float headH = ImGui::GetTextLineHeight() + ui::metrics::px(8.0f);
-        const int firstRow = !specials.empty() ? specials.front()
-                           : !groups.empty() ? groups.front().rows.front() : -1;
-        const int lastRow = !groups.empty() ? groups.back().rows.back()
-                          : !specials.empty() ? specials.back() : -1;
 
         auto drawRow = [&](int pi, bool grouped) {
             ImGui::PushID(pi);
             const bool selected = (pi == sel);
-            ImDrawFlags corners = ImDrawFlags_RoundCornersNone;
-            if (pi == firstRow) corners |= ImDrawFlags_RoundCornersTop;
-            if (pi == lastRow) corners |= ImDrawFlags_RoundCornersBottom;
             const std::string fullLabel = isChat && picks[pi].mode == RoleMode::Default
                 ? std::string("Runtime default") : picks[pi].label;
             // Under a provider header the row shows the model name only; the observable label
@@ -4031,7 +4015,7 @@ static void drawAssignmentPicker(AppState& st, const char* key, const RoleAssign
                 const size_t sep = fullLabel.find(" \xc2\xb7 ");
                 if (sep != std::string::npos) shown = fullLabel.substr(sep + 4);
             }
-            const bool clicked = settingsPopupRowSelectable(shown.c_str(), selected, 0.0f, corners);
+            const bool clicked = settingsPopupRowSelectable(shown.c_str(), selected);
             // Open on the current choice even when it sits deep in a long catalog.
             if (selected && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(0.5f);
             {
@@ -4258,18 +4242,19 @@ static void drawModelSizeThinking(AppState& st, const char* key, bool ro, float 
 static void drawModelSizeTable(AppState& st, bool ro) {
     const auto& picks = buildRolePickList(st, /*localOnly=*/false, /*includeAuto=*/false);
     if (!ImGui::BeginTable("##model_sizes", 3,
-                           ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                           ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                                ImGuiTableFlags_SizingStretchProp)) return;
     ImGui::TableSetupColumn("Size / usage", ImGuiTableColumnFlags_WidthStretch, 1.4f);
     ImGui::TableSetupColumn("Model", ImGuiTableColumnFlags_WidthStretch, 2.4f);
     ImGui::TableSetupColumn("Thinking", ImGuiTableColumnFlags_WidthFixed,
                             110.0f * ui::uiScale);
-    ImGui::TableHeadersRow();
+    ui::kit::tableHeaders();
     for (int i = 0; i < 3; ++i) {
         const char* key = kSizeKeys[i];
         ImGui::PushID(key);
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(kSizeLabels[i]);
         settingsAuditLastText(kSizeLabels[i]);
         std::string usage, fullUsage;
@@ -4336,9 +4321,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
     pollModelRoles(st, /*force=*/false);
     ensureDefaultRoles();
 
-    dimText("Choose three model sizes for the team, each with its thinking effort, or turn on "
-            "per-role overrides below. Unassigned sizes follow the chat model. "
-            "The redaction role takes only a local model and is set in Advanced overrides.");
+    dimText("Pick a model for each size. A size left unset uses the chat model.");
 
     const bool ro = drawModelRolesStatus(st);
     const bool hasDraft = !s_roles.pendingPatch.is_null();
@@ -4352,7 +4335,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
     drawAssignmentPicker(st, "chat", chat, chatPicks, false, false, ro, true);
     ImGui::PopID();
     drawModelSizeTable(st, ro);
-    if (!ImGui::CollapsingHeader("Advanced overrides")) return;
+    if (!ui::kit::disclosure("Advanced overrides")) return;
     // Explicit opt-in. Off: every role dispatches through its tier above, and any saved
     // overrides below are kept but ignored.
     bool overridesOn = s_roles.advancedOverrides;
@@ -4374,12 +4357,12 @@ static void drawModelRolesSection(AppState& st, float sc) {
     const auto& localPicks = buildRolePickList(st, /*localOnly=*/true);
 
     if (ImGui::BeginTable("##model_roles", 3,
-                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Role", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("Model", ImGuiTableColumnFlags_WidthStretch, 2.4f);
         ImGui::TableSetupColumn("Thinking", ImGuiTableColumnFlags_WidthFixed, 110.0f * sc);
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
 
         for (int i = 0; i < kRoleCount; ++i) {
             const char* key = kRoleKeys[i];
@@ -9828,18 +9811,14 @@ void drawSettingsModal(AppState& st, bool busy) {
             if (clamped.x != saved->Pos.x || clamped.y != saved->Pos.y)
                 ImGui::SetNextWindowPos(clamped, ImGuiCond_Always);
         }
-        // Opaque title strip — the global applyTheme sets TitleBg* to rgba(0,0,0,0) so floating
-        // glass windows render transparently by default.  Override here so the Settings dialog
-        // reads as a crisp native chrome dialog in both light and dark themes.
-        ImGui::PushStyleColor(ImGuiCol_TitleBg,
-            ImVec4(ui::palette.headerBg[0], ui::palette.headerBg[1],
-                   ui::palette.headerBg[2], 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TitleBgActive,
-            ImVec4(ui::palette.headerBg[0], ui::palette.headerBg[1],
-                   ui::palette.headerBg[2], 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed,
-            ImVec4(ui::palette.headerBg[0], ui::palette.headerBg[1],
-                   ui::palette.headerBg[2], 1.0f));
+        // One opaque surface: title strip and window take the pages' own fill, so no band of
+        // another grey shows above the page or around the navigation.
+        const ImVec4 surface(ui::palette.panelBg[0], ui::palette.panelBg[1],
+                             ui::palette.panelBg[2], 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, surface);
+        ImGui::PushStyleColor(ImGuiCol_TitleBg, surface);
+        ImGui::PushStyleColor(ImGuiCol_TitleBgActive, surface);
+        ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, surface);
         // Rounded, softly elevated dialog: a large corner radius (the title strip follows it via
         // RoundCornersTop) and ONE low-alpha glass hairline as the outer edge. FrameBorderSize
         // stays zero — RenderFrame strokes the title rect with ImGuiCol_Border independently of
@@ -9865,7 +9844,7 @@ void drawSettingsModal(AppState& st, bool busy) {
         // Decorations render inside Begin, so the chrome vars pop immediately after it —
         // widgets inside keep their normal frame borders.
         ImGui::PopStyleVar(3);    // FrameBorderSize, WindowBorderSize, WindowRounding
-        ImGui::PopStyleColor(4);  // Border / TitleBg / TitleBgActive / TitleBgCollapsed
+        ImGui::PopStyleColor(5);  // Border / TitleBg ×3 / WindowBg
         // All placement is resolved above, before Begin paints the window decorations.
         if (settingsBegun) {
         // openSettingsTab: a SettingsRoute from the command search, a deep link or a scenario.

@@ -13,6 +13,7 @@
 #include "../feature_tree.h"
 #include "../metrics.h"
 #include "cam_internal.h"
+#include "ui/widgets/kit.h"
 
 namespace ui {
 namespace camui {
@@ -320,7 +321,7 @@ void drawOperationInspector(AppState& st) {
         const bool any = std::any_of(group.fields.begin(), group.fields.end(),
                                      [&](const Field& f) { return applies(f.ops, op.type); });
         if (!any) continue;
-        if (!ImGui::CollapsingHeader(group.title, group.open ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
+        if (!ui::kit::disclosure(group.title, group.open)) continue;
         if (beginFieldTable(group.title)) {
             for (const Field& f : group.fields)
                 if (applies(f.ops, op.type)) drawField(f);

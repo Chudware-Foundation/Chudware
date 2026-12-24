@@ -38,56 +38,9 @@
 
 namespace ui {
 
-// Liquid-glass v2 for the floating assembly tool windows (Insert / Mate / Pattern /
-// Explode / Interference / BOM). These are independent top-level ImGui::Begin() windows (NOT embedded
-// in a pinned column), so each paints its OWN frosted backdrop — the layout.cpp drawLeftPane recipe:
-//   pushGlassWindow()  -> WindowBg transparent (so the native fill doesn't sit over our glassPanel)
-//   Begin(...)
-//   popGlassWindow()
-//   if (win) { paintGlassWindow(id) -> adaptivePanel(rect) + glassPanel + push surf.textPrimary; }
-//   ... content ...
-//   if (win) endGlassWindow();       // pop the content text color
-//   End();
-// The scrim tracks the LIVE viewport behind the window, so text contrast holds in dark + light theme.
-static void pushGlassWindow() {
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));  // v2: transparent — glassPanel fills
-}
-static void popGlassWindow() { ImGui::PopStyleColor(); }
-
-// Paint the frosted backdrop over the just-Begun window and push its adaptive content text color.
-// `id` MUST be unique + stable per window (independent rects; a shared id thrashes the adaptivePanel
-// cache). Call once right after a successful Begin(); pair with endGlassWindow() before End(). Mirrors
-// evaluate_dialogs.cpp's proven floating-window recipe (glassPanel straight onto the window draw list;
-// the frost is translucent so the native title-bar text bleeds through legibly).
-// The active window's adaptive surface (set by paintGlassWindow while a live viewport backdrop is
-// under the window; cleared by endGlassWindow). pushText() consults it so the file's many
-// pushText(pal.text)/pushText(pal.textDim) call sites become backdrop-adaptive with ZERO edits:
-// over the frosted light glass, theme near-white ink would vanish, so we remap the primary/secondary
-// text ROLES to the surface's contrast-matched tones. Semantic roles (accent/status*) pass through
-// unchanged — they must keep their meaning.
-static const ui::AdaptiveSurface* g_asmSurf = nullptr;
-
-static void paintGlassWindow(const char* id) {
-    ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-    ImRect r(wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
-    const ui::AdaptiveSurface& surf =
-        ui::adaptivePanel(ui::panelId(id), r, ui::GlassGroup::Global);
-    ui::glassPanel(ImGui::GetWindowDrawList(), r, ui::GlassLevel::Regular, 12.0f, surf);
-    g_asmSurf = ui::viewportBackdrop().valid() ? &surf : nullptr;
-    ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);  // adaptive content ink (default)
-}
-static void endGlassWindow() { ImGui::PopStyleColor(); g_asmSurf = nullptr; }
-
 // ---- small theme helpers (mirror feature_tree.cpp / property_manager.cpp) ----
 
 static void pushText(const float c[4]) {
-    // Remap the primary / secondary text ROLES to adaptive tones when a frosted surface is active
-    // (pointer-identity compare against the palette role arrays — cheap + exact). All other colors
-    // (accent, statusWarn/statusErr, custom) pass through so semantic meaning is preserved.
-    if (g_asmSurf) {
-        if (c == ui::palette.text)    { ImGui::PushStyleColor(ImGuiCol_Text, g_asmSurf->textPrimary);   return; }
-        if (c == ui::palette.textDim) { ImGui::PushStyleColor(ImGuiCol_Text, g_asmSurf->textSecondary); return; }
-    }
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(c[0], c[1], c[2], c[3]));
 }
 static void asmIcon(const char* name, const char* fallback, float size = 18.0f) {
@@ -667,8 +620,7 @@ void AsmPanels::drawInsertBody(AppState& st) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Open a part file from disk (STEP+, STEP, mesh, \xe2\x80\xa6)");
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Open & recent parts");
+    ui::kit::sectionHeader("Open and recent parts");
 
     const auto candidates = buildInsertCandidates(st);
     // Paths already offered under Open/Recent — Workspace rows skip these (already() pattern).
@@ -720,8 +672,7 @@ void AsmPanels::drawInsertBody(AppState& st) {
     ImGui::EndChild();
 
     // ---- Workspace directory browser ---------------------------------------
-    ImGui::Spacing();
-    ImGui::SeparatorText("Workspace");
+    ui::kit::sectionHeader("Workspace");
 
     if (insertBrowseDir_.empty()) {
         pushText(pal.textDim);
@@ -1052,7 +1003,7 @@ void AsmPanels::drawMateFormBody(AppState& st) {
     if (activeWell_ >= wellCount) activeWell_ = 0;
 
     // ---- Mate Selections — standard PM selection wells ----
-    ImGui::SeparatorText("Mate Selections");
+    ui::kit::sectionHeader("Mate selections");
     static const char* const kWellLabels[3] = {
         "Reference 1", "Reference 2", "Reference 3 (jaw / plane)"};
     static const char* const kWellIds[3] = {
@@ -1067,7 +1018,7 @@ void AsmPanels::drawMateFormBody(AppState& st) {
     }
 
     // ---- Standard Mates ----
-    ImGui::SeparatorText("Standard Mates");
+    ui::kit::sectionHeader("Standard mates");
     bool bothPlanes = picks_[0].surf == MateSurfKind::Plane && picks_[1].surf == MateSurfKind::Plane;
     bool bothCyl    = picks_[0].surf == MateSurfKind::Cylinder && picks_[1].surf == MateSurfKind::Cylinder;
     const char* const* opts; int nopts;
@@ -1082,17 +1033,14 @@ void AsmPanels::drawMateFormBody(AppState& st) {
         bool sel = selectedMateType_.empty()
             ? (mateType_ == i)
             : (selectedMateType_ == opts[i]);
-        if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
-            ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 1.0f));
-        if (ImGui::Button((label + "##mt" + std::to_string(i)).c_str())) {
+        const std::string id = label + "##mt" + std::to_string(i);
+        if (sel ? ui::kit::primaryButton(id.c_str()) : ui::kit::secondaryButton(id.c_str())) {
             mateType_ = i;
             selectedMateType_ = opts[i];
         }
-        if (sel) ImGui::PopStyleColor();
     }
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Mechanical & Advanced Mates");
+    ui::kit::sectionHeader("Mechanical and advanced mates");
     struct AdvOpt { const char* label; const char* type; };
     static const AdvOpt kAdvOpts[] = {
         {"Gear", "gear"}, {"Screw", "screw"}, {"Rack & Pinion", "rack_pinion"},
@@ -1103,14 +1051,12 @@ void AsmPanels::drawMateFormBody(AppState& st) {
     for (int i = 0; i < (int)(sizeof(kAdvOpts) / sizeof(kAdvOpts[0])); ++i) {
         bool sel = (selectedMateType_ == kAdvOpts[i].type);
         if (i) continueButtonFlow(kAdvOpts[i].label);
-        if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
-            ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 1.0f));
-        if (ImGui::Button((std::string(kAdvOpts[i].label) + "##adv" + std::to_string(i)).c_str())) {
+        const std::string id = std::string(kAdvOpts[i].label) + "##adv" + std::to_string(i);
+        if (sel ? ui::kit::primaryButton(id.c_str()) : ui::kit::secondaryButton(id.c_str())) {
             selectedMateType_ = kAdvOpts[i].type;
             mateError_.clear();
             if (activeWell_ >= (typeNeedsThirdRef(selectedMateType_) ? 3 : 2)) activeWell_ = 0;
         }
-        if (sel) ImGui::PopStyleColor();
     }
     type = effectiveMateType();
 
@@ -1312,8 +1258,7 @@ void AsmPanels::drawPatternFormBody(AppState& st) {
         ImGui::Checkbox("Equal spacing (fill angle)", &patternEqual_);
     }
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Components to Pattern");
+    ui::kit::sectionHeader("Components to pattern");
     // Multi-select well visual for seed components (picks toggle via routeAsmPatternPick).
     {
         std::string chip;
@@ -1951,7 +1896,6 @@ void AsmPanels::drawInterferenceBody(AppState& st) {
     const auto& pal = ui::palette;
     interferenceFocus_ = false;
 
-    ImGui::Text("Interference Detection — %s", interferenceDocName_.c_str());
     const bool activeAssembly = st.activeTab >= 0 &&
         st.activeTab < static_cast<int>(st.docTabs.size()) &&
         st.docTabs[st.activeTab].kind == AppState::DocTab::TabKind::Assembly &&
@@ -1989,11 +1933,12 @@ void AsmPanels::drawInterferenceBody(AppState& st) {
         ImGui::PopStyleColor();
         ImGui::Spacing();
         if (ImGui::BeginTable("##inter_tbl", 3,
-            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Component A");
-            ImGui::TableSetupColumn("Component B");
-            ImGui::TableSetupColumn("Overlap / Gap");
-            ImGui::TableHeadersRow();
+            ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
+            // Fixed shares: columns sized from their content are crushed on the table's first frame.
+            ImGui::TableSetupColumn("First", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Second", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+            ui::kit::tableHeaders();
             for (const auto& it : inter) {
                 ImGui::TableNextRow();
                 ImGui::PushStyleColor(ImGuiCol_Text,
@@ -2001,7 +1946,7 @@ void AsmPanels::drawInterferenceBody(AppState& st) {
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(it.value("a", std::string()).c_str());
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(it.value("b", std::string()).c_str());
                 ImGui::TableNextColumn();
-                ImGui::Text("%.3f mm3 overlap", it.value("volume", 0.0));
+                ImGui::TextWrapped("%.3f mm\xC2\xB3 overlap", it.value("volume", 0.0));
                 ImGui::PopStyleColor();
             }
             for (const auto& it : clear) {
@@ -2010,13 +1955,13 @@ void AsmPanels::drawInterferenceBody(AppState& st) {
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(it.value("b", std::string()).c_str());
                 ImGui::TableNextColumn();
                 if (it.contains("distance_lower_bound_mm") && it["distance_lower_bound_mm"].is_number())
-                    ImGui::Text(">= %.3f mm (lower bound, not measured)",
+                    ImGui::TextWrapped("At least %.3f mm (not measured)",
                                 it["distance_lower_bound_mm"].get<double>());
                 else if (it.contains("distance") && it["distance"].is_number())
-                    ImGui::Text("%.3f mm %s", it["distance"].get<double>(),
+                    ImGui::TextWrapped("%.3f mm %s", it["distance"].get<double>(),
                                 it.value("approx", false) ? "lower bound (not measured)" : "gap");
                 else
-                    ImGui::TextUnformatted("Exact gap not measured");
+                    ImGui::TextWrapped("Exact gap not measured");
             }
             ImGui::EndTable();
         }
@@ -2111,8 +2056,7 @@ void AsmPanels::drawBom(AppState& st) {
         ImVec2(ui::metrics::px(700), ui::metrics::px(480)),
         ImVec2(ui::metrics::px(340), ui::metrics::px(300)));
     if (bomFocus_) { ImGui::SetNextWindowFocus(); bomFocus_ = false; }
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    const bool bomWin = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoDocking);
+    const bool bomWin = ui::kit::toolWindowBegin(title.c_str(), &open, ImGuiWindowFlags_NoDocking);
     if (bomWin) {
         ui::kit::sectionHeader("Components", "bom", nullptr, (int)bomRows_.size(), true);
         const bool activeAssembly = st.activeTab >= 0 &&
@@ -2136,7 +2080,7 @@ void AsmPanels::drawBom(AppState& st) {
         const float tableHeight = std::max(ImGui::GetFrameHeightWithSpacing(),
                                           ImGui::GetContentRegionAvail().y - footerHeight);
         if (ImGui::BeginTable("##bom_tbl", 5,
-            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit |
+            ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit |
             ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,
             ImVec2(0, tableHeight))) {
             ImGui::TableSetupScrollFreeze(0, 1);
@@ -2145,7 +2089,7 @@ void AsmPanels::drawBom(AppState& st) {
             ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, ui::metrics::px(220));
             ImGui::TableSetupColumn("Qty", ImGuiTableColumnFlags_WidthFixed, ui::metrics::px(44));
             ImGui::TableSetupColumn("Mass (g)", ImGuiTableColumnFlags_WidthFixed, ui::metrics::px(100));
-            ImGui::TableHeadersRow();
+            ui::kit::tableHeaders();
             int n = 1;
             for (const auto& row : bomRows_) {
                 ImGui::TableNextRow();

@@ -1481,7 +1481,7 @@ static void drawQuickQuote(AppState& st) {
     if (active && ImGui::Button(pcb ? "Export active PCB" : "Export active part")) prepare("");
     // The worker reads an open board's layers and size; only a ZIP needs them typed.
     if (pcb && active) ImGui::TextWrapped("Layers and size come from the active board.");
-    if (!pcb || !active || ImGui::CollapsingHeader("Quote a Gerber ZIP instead")) {
+    if (!pcb || !active || ui::kit::disclosure("Quote a Gerber ZIP instead")) {
         if (pcb) {
             ImGui::TextWrapped("Enter the layers of the board in the Gerber ZIP.");
             changed |= ImGui::InputInt("Copper layers", &q.layers);
@@ -1842,10 +1842,6 @@ void drawPartsLibraryWorkspace(AppState& st) {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8 * sc, 5 * sc));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,  ImVec2(6 * sc, 6 * sc));
 
-        // Every field on this row wears the workspace accent as its liquid-glass hue; the
-        // per-category hues belong to the panes, not to the toolbar.
-        const float barTint[3] = {palette.accent[0], palette.accent[1], palette.accent[2]};
-
         // Short labels on purpose: the combo is sized to the WIDEST of them and shares a row
         // with the search field in a ~430 px results column, so "Price: high to low" cost the
         // field its readable width. Index order is persisted (settings.partsSortMode).
@@ -1898,7 +1894,6 @@ void drawPartsLibraryWorkspace(AppState& st) {
 
         // Both in-field affordances sit in the frame padding: widening FramePadding.x for the
         // input ONLY is the one way to move ImGui's own text/hint origin clear of them.
-        parts::glassFieldBegin();
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(26.0f * sc, 5 * sc));
         ImGui::SetNextItemWidth(inputW);
         // ImGui hard-clips a hint at the frame edge ("…electronics, ve"), and an ellipsized
@@ -1946,33 +1941,13 @@ void drawPartsLibraryWorkspace(AppState& st) {
                 ui::drawIconGlass(dl, "cancel_x", xCenter, 12.0f * sc, Palette::toU32(xc), 0);
             }
         }
-        // Closed only HERE, after the magnifier/clear-x decoration: glassFieldBegin splits the
-        // window draw list and those two are painted into the widget's channel, so merging
-        // earlier would bury them under the field's own gradient.
-        parts::glassFieldEnd(barTint);
         if (clearHit) {
             S().searchBuf[0] = '\0';
             doSearch(st);
         }
         ImGui::SameLine();
-        // Accent liquid-glass pill. A flat accent Button read as a solid slab next to the
-        // glass fields; the wash + hairline border puts it in the same material.
-        bool go = false;
-        {
-            ImDrawList*  dl = ImGui::GetWindowDrawList();
-            const ImVec2 p0 = ImGui::GetCursorScreenPos();
-            go = ImGui::InvisibleButton("##parts_go", ImVec2(searchW, frameH));
-            const bool  hov = ImGui::IsItemHovered();
-            const ImVec2 p1(p0.x + searchW, p0.y + frameH);
-            ui::glassCardWash(dl, p0, p1, 6.0f, barTint, hov ? 0.48f : 0.34f, 0.35f);
-            float br[4];
-            Palette::withAlpha(palette.accent, br, hov ? 0.95f : 0.70f);
-            dl->AddRect(ImVec2(p0.x + 0.5f, p0.y + 0.5f), ImVec2(p1.x - 0.5f, p1.y - 0.5f),
-                        Palette::toU32(br), 6.0f * sc, 0, 1.0f * sc);
-            const ImVec2 ts = ImGui::CalcTextSize("Search");
-            dl->AddText(ImVec2(p0.x + (searchW - ts.x) * 0.5f, p0.y + (frameH - ts.y) * 0.5f),
-                        Palette::toU32(palette.text), "Search");
-        }
+        const bool go = ui::kit::primaryButton("Search##parts_go", true, nullptr,
+                                               ImVec2(searchW, frameH));
         if (!splitToolbar) ImGui::SameLine();
         // A one-cell table bounds the kit field to the measured toolbar slot;
         // fieldEnum takes its width from the content region, not SetNextItemWidth.
@@ -1999,70 +1974,35 @@ void drawPartsLibraryWorkspace(AppState& st) {
         }
         if (!splitToolbar || toolbarW >= frameH + segW * 2.0f + gapW) ImGui::SameLine();
 
-        // Two-segment view switch. The old single button was labelled with the mode you were
-        // NOT in, so the toolbar never said which view was live; now both affordances are
-        // always present and the active one is accent-filled.
-        auto viewSegment = [&](const char* id, bool wantGrid, const char* tip) {
-            const bool on = (S().gridView == wantGrid);
-            // The active segment is an accent liquid-glass tile, painted below from the item
-            // rect so it shares the material of the fields on this row; ImGui's own frame
-            // goes fully transparent for it. Inactive keeps the stock button surface.
-            float bg[4], bgHov[4];
-            if (on) {
-                bg[0] = bg[1] = bg[2] = bg[3] = 0.0f;
-                bgHov[0] = bgHov[1] = bgHov[2] = bgHov[3] = 0.0f;
-            } else {
-                Palette::withAlpha(palette.button,        bg,    0.80f);
-                Palette::withAlpha(palette.buttonHovered, bgHov, 1.0f);
-            }
-            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(bg[0], bg[1], bg[2], bg[3]));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(bgHov[0], bgHov[1], bgHov[2], bgHov[3]));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(bgHov[0], bgHov[1], bgHov[2], bgHov[3]));
-            const bool clicked = ImGui::Button(id, ImVec2(segW, frameH));
-            ImGui::PopStyleColor(3);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
-
-            // The atlas has no grid/list glyph, so both are drawn: a 2x2 dot matrix and three
-            // stacked rules — legible at 20px where a text label would not fit the segment.
-            ImDrawList*  dl = ImGui::GetWindowDrawList();
-            const ImVec2 a  = ImGui::GetItemRectMin();
-            const ImVec2 b  = ImGui::GetItemRectMax();
-            if (on) {
-                const bool segHov = ImGui::IsItemHovered();
-                ui::glassCardWash(dl, a, b, 6.0f, barTint, segHov ? 0.44f : 0.34f, 0.35f);
-                float sbr[4];
-                Palette::withAlpha(palette.accent, sbr, segHov ? 0.90f : 0.62f);
-                dl->AddRect(ImVec2(a.x + 0.5f, a.y + 0.5f), ImVec2(b.x - 0.5f, b.y - 0.5f),
-                            Palette::toU32(sbr), 6.0f * sc, 0, 1.0f * sc);
-            }
-            const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-            const ImU32  gcol = Palette::toU32(on ? palette.accent : palette.textDim);
-            if (wantGrid) {
-                const float d = 3.4f * sc, gap = 2.2f * sc;
-                for (int i = 0; i < 4; ++i) {
-                    const float ox = ((i & 1) ? 0.5f : -0.5f) * (d + gap);
-                    const float oy = ((i & 2) ? 0.5f : -0.5f) * (d + gap);
-                    dl->AddRectFilled(ImVec2(c.x + ox - d * 0.5f, c.y + oy - d * 0.5f),
-                                      ImVec2(c.x + ox + d * 0.5f, c.y + oy + d * 0.5f),
-                                      gcol, 1.0f * sc);
-                }
-            } else {
-                const float w = 10.0f * sc, gap = 3.6f * sc, th = 1.6f * sc;
-                for (int i = -1; i <= 1; ++i)
-                    dl->AddLine(ImVec2(c.x - w * 0.5f, c.y + i * gap),
-                                ImVec2(c.x + w * 0.5f, c.y + i * gap), gcol, th);
-            }
-            return clicked;
-        };
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 6 * sc));  // segments touch
-        const bool wantGridView = viewSegment("##parts_view_grid", true,  "Grid view");
-        ImGui::SameLine();
-        const bool wantListView = viewSegment("##parts_view_list", false, "List view");
-        ImGui::PopStyleVar();
-        if ((wantGridView && !S().gridView) || (wantListView && S().gridView)) {
-            S().gridView = !S().gridView;
+        // The atlas has no grid/list glyph, so both are drawn over the blank segments: a 2x2 dot
+        // matrix and three stacked rules.
+        static const char* const kViewLabels[] = {" ", " "};
+        static const char* const kViewTips[]   = {"Grid view", "List view"};
+        const ImVec2 view0 = ImGui::GetCursorScreenPos();
+        int viewSel = S().gridView ? 0 : 1;
+        if (ui::kit::segmented("##parts_view", kViewLabels, 2, &viewSel, segW * 2.0f, kViewTips)) {
+            S().gridView = viewSel == 0;
             st.settings.partsGridView = S().gridView;
             saveSettings(st.settings);
+        }
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            auto ink = [&](bool on) {
+                return ImGui::GetColorU32(on ? ui::maxContrastTextOn(ui::kit::toneVec(ui::kit::Tone::Accent))
+                                             : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+            };
+            const float cy = view0.y + ImGui::GetItemRectSize().y * 0.5f;
+            const float gx = view0.x + segW * 0.5f, lx = gx + segW;
+            const float d = 3.4f * sc, half = (d + 2.2f * sc) * 0.5f;
+            for (int i = 0; i < 4; ++i) {
+                const ImVec2 c(gx + ((i & 1) ? half : -half), cy + ((i & 2) ? half : -half));
+                dl->AddRectFilled(ImVec2(c.x - d * 0.5f, c.y - d * 0.5f),
+                                  ImVec2(c.x + d * 0.5f, c.y + d * 0.5f), ink(viewSel == 0), 1.0f * sc);
+            }
+            const float w = 10.0f * sc, gap = 3.6f * sc;
+            for (int i = -1; i <= 1; ++i)
+                dl->AddLine(ImVec2(lx - w * 0.5f, cy + i * gap), ImVec2(lx + w * 0.5f, cy + i * gap),
+                            ink(viewSel == 1), 1.6f * sc);
         }
         ImGui::PopStyleVar(2);
 

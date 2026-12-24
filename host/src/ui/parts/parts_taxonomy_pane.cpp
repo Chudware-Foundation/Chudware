@@ -118,7 +118,7 @@ const char* taxonomyIcon(const TaxNode& node) {
     return node.icon.empty() ? partIcon(node.id) : node.icon.c_str();
 }
 
-// Right-aligned expand chevron over the row rect (drawlist triangle; rotates when expanded).
+// Right-aligned expand chevron over the row rect (turns down when expanded).
 // Expanded is tinted accent so an open branch is readable from the chevron alone — a uniformly
 // disabled-grey chevron made the pane's open/closed state depend entirely on the rotation.
 void rowChevron(ImVec2 mn, ImVec2 mx, bool expanded) {
@@ -127,12 +127,7 @@ void rowChevron(ImVec2 mn, ImVec2 mx, bool expanded) {
     ImVec2 c(mx.x - 12.0f * sc, (mn.y + mx.y) * 0.5f);
     const float r = 3.5f * sc;
     ImU32 col = Palette::toU32(expanded ? palette.accent : palette.textDim);
-    if (expanded)  // pointing down
-        dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.6f), ImVec2(c.x + r, c.y - r * 0.6f),
-                              ImVec2(c.x, c.y + r), col);
-    else           // pointing right
-        dl->AddTriangleFilled(ImVec2(c.x - r * 0.6f, c.y - r), ImVec2(c.x + r, c.y),
-                              ImVec2(c.x - r * 0.6f, c.y + r), col);
+    ui::chevron(dl, c, r, expanded ? IM_PI * 0.5f : 0.0f, col);
 }
 
 // `first` = this node is the first child under its parent, so only one ItemSpacing sits above

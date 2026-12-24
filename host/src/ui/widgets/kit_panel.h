@@ -143,6 +143,12 @@ void panelBodyEnd();
 void panelFooterBegin();
 void panelEnd();
 
+// A floating tool window: ImGui::Begin with title bar and body as ONE solid, rounded surface in the
+// docked panes' color, so nothing behind it shows through. Close it with ImGui::End().
+//   if (kit::toolWindowBegin("Equations", &open)) drawBody();
+//   ImGui::End();
+bool toolWindowBegin(const char* name, bool* open = nullptr, ImGuiWindowFlags flags = 0);
+
 // ---- action footer -------------------------------------------------------------------------------
 // The pane's ONE primary action. Idle: the blocker (when !primaryEnabled) is shown INLINE above
 // a full-width primary button, word-wrapped to at most two lines (only text past the second line

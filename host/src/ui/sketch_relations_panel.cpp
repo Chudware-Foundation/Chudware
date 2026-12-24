@@ -98,7 +98,7 @@ RelationsPanelResult drawRelationsBody(RelationsPanelState& state,
     kit::chipFlowEnd();
     kit::gapRow();
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##search", "Search names, references, values or states...",
+    ImGui::InputTextWithHint("##search", "Search constraints...",
                              state.search, sizeof(state.search));
 
     std::vector<int> filtered;
@@ -315,20 +315,17 @@ RelationsPanelResult drawRelationsPanel(RelationsPanelState& state,
                                 ImGuiCond_FirstUseEver);
     }
 
-    pushGlassWindowStyle();
-    const bool visible = ImGui::Begin(windowName, &state.open,
+    const bool visible = kit::toolWindowBegin(windowName, &state.open,
         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse);
     if (!visible) {
         ImGui::End();
-        popGlassWindowStyle();
         return result;
     }
     kit::pushDensity(kit::Density::Cozy);
     result = drawRelationsBody(state, rows, selected);
     kit::popDensity();
     ImGui::End();
-    popGlassWindowStyle();
     return result;
 }
 

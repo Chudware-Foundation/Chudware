@@ -9,6 +9,7 @@
 #include "../core/app_state.h"
 #include "../renderer.h"
 #include "../ui_theme.h"
+#include "ui/widgets/kit.h"
 
 namespace ui {
 
@@ -342,9 +343,8 @@ void SectionTool::updateAndDraw(AppState& st, Renderer& renderer, bool imgHovere
             bool showRow = true;
             if (pi > 0) {
                 char hdrLbl[32]; std::snprintf(hdrLbl, sizeof(hdrLbl), "Section %d", pi+1);
-                showRow = ImGui::CollapsingHeader(hdrLbl,
-                              pi < m_planeCount-1 || m_planeCount < kMaxPlanes
-                                  ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen);
+                showRow = ui::kit::disclosure(hdrLbl,
+                                               pi == m_planeCount - 1 && m_planeCount == kMaxPlanes);
                 ImGui::SameLine();
                 char chkId[32]; std::snprintf(chkId, sizeof(chkId), "##sec_en%d", pi);
                 ImGui::Checkbox(chkId, &pl.enabled);
@@ -359,11 +359,10 @@ void SectionTool::updateAndDraw(AppState& st, Renderer& renderer, bool imgHovere
             // Preset buttons.
             for (int k = 0; k < 3; ++k) {
                 bool sel = ((int)pl.preset == k);
-                if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
-                    ImVec4(pal.buttonActive[0], pal.buttonActive[1], pal.buttonActive[2], 1));
-                if (ImGui::Button(kPresets[k].label, ImVec2(56*s, 0)))
+                const ImVec2 size(56*s, 0);
+                if (sel ? ui::kit::primaryButton(kPresets[k].label, true, nullptr, size)
+                        : ui::kit::secondaryButton(kPresets[k].label, true, nullptr, size))
                     applyPreset(renderer, pi, (Preset)k);
-                if (sel) ImGui::PopStyleColor();
                 if (k < 2) ImGui::SameLine();
             }
 
@@ -389,8 +388,8 @@ void SectionTool::updateAndDraw(AppState& st, Renderer& renderer, bool imgHovere
         // Add plane buttons.
         ImGui::Separator();
         if (m_planeCount < kMaxPlanes) {
-            char addLbl[32]; std::snprintf(addLbl, sizeof(addLbl), "+ Section %d", m_planeCount+1);
-            if (ImGui::Button(addLbl, ImVec2(120*s, 0))) {
+            char addLbl[32]; std::snprintf(addLbl, sizeof(addLbl), "Add section %d", m_planeCount+1);
+            if (ImGui::Button(addLbl)) {
                 int ni = m_planeCount;
                 m_planes[ni] = PlaneState{};
                 m_planes[ni].enabled = true;
@@ -404,17 +403,17 @@ void SectionTool::updateAndDraw(AppState& st, Renderer& renderer, bool imgHovere
         }
         if (m_planeCount > 1) {
             if (m_planeCount < kMaxPlanes) ImGui::SameLine();
-            char remLbl[32]; std::snprintf(remLbl, sizeof(remLbl), "- Section %d", m_planeCount);
-            if (ImGui::Button(remLbl, ImVec2(120*s, 0))) {
+            char remLbl[32]; std::snprintf(remLbl, sizeof(remLbl), "Remove section %d", m_planeCount);
+            if (ImGui::Button(remLbl)) {
                 m_planes[m_planeCount-1].enabled = false;
                 m_planeCount--;
             }
         }
 
         ImGui::Separator();
-        if (ImGui::Button("OK", ImVec2(56*s, 0))) m_collapsed = true;
+        if (ui::kit::primaryButton("Done")) m_collapsed = true;
         ImGui::SameLine();
-        if (ImGui::Button("X", ImVec2(40*s, 0))) toggle(st);
+        if (ui::kit::secondaryButton("Turn off")) toggle(st);
 
         // Paint the frosted glass background behind the content now that the auto-resized window
         // rect is known, then merge the split channels back.

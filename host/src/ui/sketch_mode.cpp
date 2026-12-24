@@ -1930,7 +1930,7 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImV
     const auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove;
     bool open = true;
-    if (ImGui::Begin("Add Relations##SketchRel", &open, flags)) drawRelationsBody(st);
+    if (ui::kit::toolWindowBegin("Add Relations##SketchRel", &open, flags)) drawRelationsBody(st);
     ImGui::End();
     if (!open) closeRelations();
 }

@@ -4,10 +4,6 @@
 // text → InputTextWithHint. Every change stamps S().filterDirtyAt; the workspace loop fires
 // doSearch once 0.35 s after the last change (debounce — no Apply button). The pane's fixed
 // footer is the compact vendor strip (parts_vendors.cpp).
-// V3: every framed widget in the pane wears the shared liquid-glass frame (glassFieldBegin /
-// glassFieldEnd) in ONE hue taken from the selected category, so the filters read as part of
-// the branch being browsed instead of a grey box bolted to its side. NO slab sits behind the
-// global block — the field frames alone carry the hue.
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
@@ -64,9 +60,7 @@ void clearPartFilters() {
 
 namespace {
 
-// `tint` is the pane hue (see drawFiltersBlock) — every framed facet widget wears it, so a
-// facet group and the global block above it read as one coloured surface.
-void drawFacetWidgets(const TaxNode& node, const float* tint) {
+void drawFacetWidgets(const TaxNode& node) {
     const float sc = ui::uiScale;
     // Same explicit rhythm as the global block above (see drawFiltersBlock): a label hugs
     // the field it names, the next facet starts a real gap away.
@@ -97,21 +91,15 @@ void drawFacetWidgets(const TaxNode& node, const float* tint) {
             // ties min <= max, which pins min at an unset (0) max and kills min-only queries.
             const float gap  = ImGui::GetStyle().ItemInnerSpacing.x;
             const float half = (ImGui::GetContentRegionAvail().x - gap - laneW) * 0.5f;
-            // glassFieldEnd reads the widget's REAL item rect and hover/active state, so it
-            // must follow its own widget immediately — markDirty() waits until after.
-            glassFieldBegin();
             ImGui::SetNextItemWidth(half);
             const bool minChanged = ImGui::DragFloat("##rmin", &fv.rmin, 0.25f, 0.0f,
                                                      fv.rmax > 0.0f ? fv.rmax : FLT_MAX, fmtMin,
                                                      ImGuiSliderFlags_AlwaysClamp);
-            glassFieldEnd(tint);
             if (minChanged) markDirty();
             ImGui::SameLine(0.0f, gap);
-            glassFieldBegin();
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - laneW);
             const bool maxChanged = ImGui::DragFloat("##rmax", &fv.rmax, 0.25f, 0.0f, FLT_MAX,
                                                      fmtMax, ImGuiSliderFlags_AlwaysClamp);
-            glassFieldEnd(tint);
             if (maxChanged) {
                 // Dragging max down past min drags min with it rather than inverting the range.
                 if (fv.rmax > 0.0f && fv.rmax < fv.rmin) fv.rmin = fv.rmax;
@@ -146,11 +134,9 @@ void drawFacetWidgets(const TaxNode& node, const float* tint) {
                 ImGui::PopID();
             }
         } else {  // "text" (and anything unknown degrades to a substring box)
-            glassFieldBegin();
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - laneW);
             const bool changed =
                 ImGui::InputTextWithHint("##text", "contains…", fv.text, sizeof(fv.text));
-            glassFieldEnd(tint);
             if (changed) markDirty();
         }
 
@@ -200,15 +186,6 @@ void drawFiltersBlock(AppState& st, float paneW) {
     // under the bar and nothing touches the pane's right edge.
     const float laneW = ui::metrics::px(ui::kChatScrollbarLane);
 
-    // ---- pane hue ----------------------------------------------------------------
-    // ONE colour for the whole pane, taken from the category being browsed, so the filters
-    // read as part of that branch rather than a separate grey box beside it. categoryTint()
-    // hashes an unmapped id, but an EMPTY id is not a category at all — nothing is selected —
-    // so that case falls back to the app accent instead of a hash of "".
-    const float accentTint[3] = {palette.accent[0], palette.accent[1], palette.accent[2]};
-    const float* tint = S().selectedCategory.empty() ? accentTint
-                                                     : categoryTint(S().selectedCategory);
-
     // "N active" in the header: a filter that scrolled out of view (or one set on a facet of
     // a category the user has since collapsed) is still visible from the top of the pane.
     const int activeCount = activeFilterCount();
@@ -219,8 +196,7 @@ void drawFiltersBlock(AppState& st, float paneW) {
     ImGui::Dummy(ImVec2(0, 2.0f * sc));
 
     // ---- global filters ---------------------------------------------------------
-    // No card behind this group: the per-field liquid-glass frames (glassFieldBegin /
-    // glassFieldEnd, all in the one pane hue) are the only chrome it needs.
+    // No card behind this group: the fields' own frames are the only chrome it needs.
 
     // Price span of the results on screen, from the rows that actually CARRY a price
     // (priceUsd > 0; 0 means the source quoted none). It is only a caption — the two fields
@@ -290,7 +266,6 @@ void drawFiltersBlock(AppState& st, float paneW) {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                             ImVec2(basePadX + curW + 2.0f * sc,
                                    ImGui::GetStyle().FramePadding.y));
-        glassFieldBegin();
         ImGui::SetNextItemWidth(fieldW);
         const bool edited = ImGui::InputTextWithHint(id, hint, t.buf, sizeof(t.buf),
                                                      ImGuiInputTextFlags_CharsDecimal);
@@ -299,12 +274,9 @@ void drawFiltersBlock(AppState& st, float paneW) {
         const bool left = ImGui::IsItemDeactivated();
         const ImVec2 r0 = ImGui::GetItemRectMin();
         const float  rh = ImGui::GetItemRectSize().y;
-        // Still on glassFieldBegin's FOREGROUND channel (1): glassFieldEnd paints the gradient
-        // into channel 0, so a "$" emitted after the merge would be buried under the frame.
         ImGui::GetWindowDrawList()->AddText(
             ImVec2(r0.x + basePadX, r0.y + (rh - ImGui::GetTextLineHeight()) * 0.5f),
             Palette::toU32(palette.textDim), "$");
-        glassFieldEnd(tint);
         bool changed = false;
         if (edited) {
             // Empty or unparsable = unset (0, which the serializer omits); never negative.
@@ -335,21 +307,17 @@ void drawFiltersBlock(AppState& st, float paneW) {
     ImGui::Dummy(ImVec2(0, gapField));
     fieldLabel("Vendor");
     ImGui::Dummy(ImVec2(0, gapLabel));
-    glassFieldBegin();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - laneW);
     const bool venChanged = ImGui::InputTextWithHint("##fven", "any vendor",
                                                      S().vendorBuf, sizeof(S().vendorBuf));
-    glassFieldEnd(tint);
     if (venChanged) markDirty();
 
     ImGui::Dummy(ImVec2(0, gapField));
     fieldLabel("Material");
     ImGui::Dummy(ImVec2(0, gapLabel));
-    glassFieldBegin();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - laneW);
     const bool matChanged = ImGui::InputTextWithHint("##fmat", "steel, brass, nylon…",
                                                      S().materialBuf, sizeof(S().materialBuf));
-    glassFieldEnd(tint);
     if (matChanged) markDirty();
 
     ImGui::Dummy(ImVec2(0, gapField));
@@ -415,7 +383,7 @@ void drawFiltersBlock(AppState& st, float paneW) {
         if (node && !node->facets.empty()) {
             sectionHeader(node->label.c_str(), /*firstInPane=*/false,
                           node->icon.empty() ? partIcon(node->id) : node->icon.c_str());
-            drawFacetWidgets(*node, tint);
+            drawFacetWidgets(*node);
             drewFacets = true;
         }
     }

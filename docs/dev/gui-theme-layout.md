@@ -60,6 +60,28 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
 | `color` | `IM_COL32`/`ImVec4` literals in draw calls, and `GetStyleColorVec4(<anything but ImGuiCol_Text>)`. Reading `ImGuiCol_Text` is the adaptive-ink idiom and is allowed. Image tints and brand-mark files (`ui_theme.cpp`, `icons*.cpp`, `provider_logos.cpp`, `tesseract.cpp`) are excluded |
 | `glyph` | Codepoints the UI font does not carry. The allowlist is parsed from `host/src/ui/glyph_ranges.h` (`kBody` + `kCadSymbols`), the same table font loading uses; extend the font there, never in the lint. The font carries `…` `—` `·` `×` `•` `°` but no arrows, checkmarks, crosses, circles, box-drawing or dingbats; those render as `?`. Use `kit::statusGlyph` or an atlas icon |
 | `dupe` | A second implementation of a `ui::kit` primitive (see below) |
+| `stock` | ImGui widgets that keep ImGui's own look: `CollapsingHeader` (use `kit::disclosure`), `TableHeadersRow` (`kit::tableHeaders`), `SeparatorText` (`kit::sectionHeader`), `ProgressBar` (`kit::progressBar`), and buttons labelled with a typed arrow (`ImGui::ArrowButton`). Runs in `scripts/check.py` |
+
+## Raw ImGui controls
+
+`host/src/ui/imgui_widgets_themed.cpp` compiles ImGui's own `imgui_widgets.cpp` with the app's
+shapes, and the app links it instead of the original. Raw `ImGui::` calls therefore match the kit
+without any styling at the call site:
+
+- Highlights behind menu, list and tree rows are rounded. In a menu they are inset 4 dp from its
+  edge at any item spacing; never pad a popup to make a highlight reach the edge.
+- `Button`/`SmallButton` in the theme's button colors get `controlFace`, the raised kit face. A
+  button whose colors a caller pushed keeps them.
+- `BeginCombo`/`Combo` draw one rounded field with a chevron, not a field plus an arrow block.
+- `Checkbox`/`RadioButton` marks are one text line tall, filled with the accent when on.
+- Arrows are `ui::chevron`, the app's only open/closed and drop-down mark.
+
+Open a floating tool window with `kit::toolWindowBegin`, not `ImGui::Begin` with pushed colors: title
+bar and body are one solid surface and the model never shows through. `CHUDWARE_SHOT=controls`
+captures the File menu and a window of plain controls.
+
+Colors come from `applyTheme`, which sets every `ImGuiCol` slot the app can show, tables included.
+A slot left unset falls back to ImGui's blue; after an ImGui upgrade check for new slots.
 
 ## Shared vocabulary: `ui::kit` and `ui::anim`
 

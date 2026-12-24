@@ -2712,7 +2712,7 @@ void partsCatalogTick(AppState& st) {
         ImGui::GetIO().AddInputCharactersUTF8(p.query.c_str());
         next(3); return;
     case 3:
-        if (click("##parts_go")) next(4, 8); return;
+        if (click("Search##parts_go")) next(4, 8); return;
     case 4: {
         auto& s = ui::parts::S();
         if (s.searching || !s.searchDone) return;

@@ -307,6 +307,12 @@ void controlFace(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 fill, ImU32 border,
 // The theme's soft control edge (palette.controlBorder) at `alphaMul`, honouring style.Alpha.
 ImU32 controlBorderU32(float alphaMul = 1.0f);
 
+// The app's one open/closed, drop-down and "goes deeper" arrow: a stroked chevron centred on `c`,
+// `r` px from its centre to each end. It points right at angle 0 and down at PI/2, so an angle
+// eased through ui::anim turns it. ImGui's own arrows are drawn with it too
+// (ui/imgui_widgets_themed.cpp); never paint a filled triangle for this.
+void chevron(ImDrawList* dl, ImVec2 c, float r, float angle, ImU32 col);
+
 // Push/pop ImGuiStyle overrides for the BeginTooltip() + glassBackground() pattern.
 // pushGlassTooltipStyle() sets PopupBg=transparent so ImGui's native rect fill does not
 // compete with the custom-drawn glass layers. popGlassTooltipStyle() restores all pushed state.

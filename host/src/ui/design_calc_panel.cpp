@@ -543,26 +543,8 @@ void drawDesignCalcPanel(AppState& st) {
     setNextCommandDialogPlacement("Design Calculators", ImVec2(metrics::px(1080), metrics::px(720)),
                                   ImVec2(metrics::px(680), metrics::px(360)));
 
-    // Frosted content under an opaque title bar, like the Equations window.
-    const ImVec4 title(palette.glassBg[0], palette.glassBg[1], palette.glassBg[2], 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_TitleBg, title);
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, title);
-    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, title);
-    const bool visible = ImGui::Begin("Design Calculators", &g.open);
-    ImGui::PopStyleColor(3);
-    if (visible) {
-        const ImVec2 at = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
-        const float top = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().WindowPadding.y;
-        const ImRect rect(ImVec2(at.x, top), ImVec2(at.x + size.x, at.y + size.y));
-        const AdaptiveSurface& surf = adaptivePanel(panelId("host_design_calc_glass"), rect, GlassGroup::Global);
-        glassPanel(ImGui::GetWindowDrawList(), rect, GlassLevel::Regular, 12.0f, surf);
-        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-        drawBody(st);
-        ImGui::PopStyleColor();
-    }
+    if (kit::toolWindowBegin("Design Calculators", &g.open)) drawBody(st);
     ImGui::End();
-    ImGui::PopStyleColor();
 }
 
 }  // namespace ui

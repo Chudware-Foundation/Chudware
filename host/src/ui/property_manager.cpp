@@ -2161,7 +2161,7 @@ static bool pmSectionHeader(const char* label, const Palette& pal, bool startOpe
     // Force default open/closed when the header appears (form open / first show). User toggles
     // stick for the rest of the session while the form stays open (ImGuiCond_Appearing).
     ImGui::SetNextItemOpen(startOpen, ImGuiCond_Appearing);
-    const bool open = ImGui::CollapsingHeader(label);
+    const bool open = ImGui::CollapsingHeader(label);  // gui-lint: allow (paints its own row)
 
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(3);

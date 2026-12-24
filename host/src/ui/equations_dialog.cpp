@@ -13,7 +13,6 @@
 #include "imgui.h"
 #include "imgui_internal.h"     // ImRect (ui::adaptivePanel / ui::glassPanel rect argument)
 
-#include "icons.h"
 #include "layout.h"             // setNextCommandDialogPlacement (floating dialog anchor)
 #include "metrics.h"
 #include "widgets/kit.h"        // kit::iconButton (row delete action)
@@ -29,11 +28,6 @@ namespace {
 // ---- small theme helpers (mirror asm_panels.cpp) ----
 void pushText(const float c[4]) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(c[0], c[1], c[2], c[3]));
-}
-void eqIcon(const char* name, const char* fallback, float size) {
-    IconUV iv = getIcon(name, 20);
-    if (iv.valid) ImGui::Image(iv.texId, ImVec2(size, size), iv.uv0, iv.uv1);
-    else ImGui::TextUnformatted(fallback);
 }
 
 // Validate a global-variable name against the engine's identifier rule ^[A-Za-z_]\w*$.
@@ -93,57 +87,21 @@ void setEquationsFloat(AppState& st, bool floating) {
 
 void drawEquationsDialog(AppState& st) {
     if (!st.showEquations || leftToolDocked(LeftTool::Equations)) return;
-    const auto& pal = ui::palette;
 
     ui::setNextCommandDialogPlacement("Equations",
         ImVec2(ui::metrics::px(460), ui::metrics::px(360)),
         ImVec2(ui::metrics::px(320), ui::metrics::px(220)));
 
     bool open = st.showEquations;
-    // Liquid-glass v2: transparent native WindowBg so the adaptive glassPanel (painted below,
-    // once Begin succeeds) is the only fill — ImGui's dark rect must not compete with the frost.
-    // The title bar renders DURING Begin (before our glass paint), so give it its own opaque-ish
-    // glassBg backing via a scoped TitleBg push (the theme sets it transparent globally); we then
-    // frost only the CONTENT region so the title/X stay crisp instead of filmed over.
-    // Opaque title backing: a translucent tint let whatever sits behind (ribbon) ghost through.
-    const ImVec4 titleTint(pal.glassBg[0], pal.glassBg[1], pal.glassBg[2], 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_TitleBg, titleTint);
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, titleTint);
-    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, titleTint);
-    const bool eqVis = ImGui::Begin("Equations", &open);
-    ImGui::PopStyleColor(3);  // title bar already rendered; WindowBg stays for the frame
-    if (eqVis) {
-        // Paint the editor's own frosted-glass background over the content region (below title).
-        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-        const float contentTopY =
-            ImGui::GetCursorScreenPos().y - ImGui::GetStyle().WindowPadding.y;
-        const ImRect winRect(ImVec2(wp.x, contentTopY), ImVec2(wp.x + ws.x, wp.y + ws.y));
-        const ui::AdaptiveSurface& surf = ui::adaptivePanel(
-            ui::panelId("host_equations_glass"), winRect, ui::GlassGroup::Global);
-        ui::glassPanel(ImGui::GetWindowDrawList(), winRect, ui::GlassLevel::Regular, 12.0f, surf);
-        // Default ink for the plain readouts tracks the frost's contrast tone; branches that need
-        // semantic color (status warn/err) push their own on top of this.
-        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-
-        // ---- header: icon + title ----
-        eqIcon("equations", "[=]", ui::metrics::iconHeader());
-        ImGui::SameLine(0, ui::metrics::asmHeaderIconGap());
-        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-        ImGui::TextUnformatted("Global Variables");
-        ImGui::PopStyleColor();
+    if (kit::toolWindowBegin("Equations", &open)) {
+        drawEquationsBody(st, ui::adaptiveSurface(-1.0f));
         if (st.settings.equationsFloat) {
-            ImGui::SameLine();
+            ImGui::Spacing();
             if (kit::secondaryButton("Dock##eq_dock")) setEquationsFloat(st, false);
             kit::itemTooltip("Show Equations in the left column");
         }
-        ImGui::Separator();
-
-        drawEquationsBody(st, surf);
-        ImGui::PopStyleColor();  // default text ink
     }
     ImGui::End();
-    ImGui::PopStyleColor();  // ImGuiCol_WindowBg
     st.showEquations = open;  // close box drives the AppState flag
 }
 
@@ -188,10 +146,10 @@ void drawEquationsBody(AppState& st, const AdaptiveSurface& surf) {
             if (ImGui::BeginTable("##eq_table", 3, tf)) {
                 ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed,
                                         ui::metrics::pmLabelCol());
-                ImGui::TableSetupColumn("Value / Equation", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Value or equation", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed,
                                         ui::metrics::pmOkBtn());
-                ImGui::TableHeadersRow();
+                kit::tableHeaders();
 
                 // Reconcile the per-row edit buffers with the current set of names.
                 for (const auto& g : globals) {
@@ -264,8 +222,7 @@ void drawEquationsBody(AppState& st, const AdaptiveSurface& surf) {
         }
 
         // ---- Add row ----
-        ImGui::Spacing();
-        ImGui::SeparatorText("Add Global Variable");
+        kit::sectionHeader("Add global variable");
         // In the left column the name takes its own row, so the equation keeps a usable width.
         const bool stacked = ImGui::GetContentRegionAvail().x < ui::metrics::px(360);
         ImGui::SetNextItemWidth(stacked ? -1.0f : ui::metrics::pmLabelCol());

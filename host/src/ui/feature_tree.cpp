@@ -634,17 +634,12 @@ static bool fmSectionHeaderRow(const char* label, bool* open, bool* rightClicked
                                                       pal.treeSection[2], pal.treeSection[3])),
                 shown.c_str());
 
-    // Chevron: pointing down when open, right when closed. Hand-drawn filled triangle.
+    // Chevron: pointing down when open, right when closed.
     const ImVec2 cc(chevX + chev * 0.5f, cy);
     const float a = chev * 0.24f;
     const ImU32 ink = ImGui::ColorConvertFloat4ToU32(fmSurf().textPrimary);
     // open == nullptr: a plain titled rule with nothing to fold (no chevron, no toggle).
-    if (open && *open)
-        dl->AddTriangleFilled(ImVec2(cc.x - a, cc.y - a * 0.6f), ImVec2(cc.x + a, cc.y - a * 0.6f),
-                              ImVec2(cc.x, cc.y + a * 0.7f), ink);
-    else if (open)
-        dl->AddTriangleFilled(ImVec2(cc.x - a * 0.6f, cc.y - a), ImVec2(cc.x - a * 0.6f, cc.y + a),
-                              ImVec2(cc.x + a * 0.7f, cc.y), ink);
+    if (open) ui::chevron(dl, cc, a, *open ? IM_PI * 0.5f : 0.0f, ink);
 
     lead(p, rowH);
     if (trailW > 0.0f) trail(ImVec2(trailX, p.y), rowH);

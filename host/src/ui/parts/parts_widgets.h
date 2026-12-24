@@ -96,17 +96,6 @@ bool glassRow(const char* strId, const char* label, const char* icon, bool selec
               ImVec2 size, const float tint[3], float emphasis = 1.0f,
               float rounding = 7.f);
 
-// Liquid-glass background for a FRAMED WIDGET (InputText / InputFloat / Combo). ImGui paints
-// ImGuiCol_FrameBg before the widget's own text, so a gradient can only go behind it by
-// splitting the draw list: glassFieldBegin() makes the stock frame transparent and opens
-// channel 1 for the widget, glassFieldEnd() paints the gradient into channel 0 from the
-// widget's REAL item rect and hover/active state, then merges. Always pair them.
-//   glassFieldBegin();
-//   changed = ImGui::InputTextWithHint(...);
-//   glassFieldEnd(tint);
-void glassFieldBegin();
-void glassFieldEnd(const float tint[3], float rounding = 6.f);
-
 // Dim field label on the pane's content line (partsPadX). Plain TextDisabled would sit a
 // frame padding left of the widget it labels — the "label and body don't line up" defect.
 void fieldLabel(const char* text);

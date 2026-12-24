@@ -2174,8 +2174,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                             exclusive.empty() ? nullptr : exclusive.c_str()});
     }
     bool open = true;
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    const bool vis = ImGui::Begin("Mass Properties##eval_mass", &open, ImGuiWindowFlags_NoScrollbar);
+    const bool vis = kit::toolWindowBegin("Mass Properties##eval_mass", &open, ImGuiWindowFlags_NoScrollbar);
     if (vis) {
         const auto surf = ui::adaptiveSurface(-1.0f);
         kit::panelBegin("eval_mass", &surf);
@@ -2534,8 +2533,7 @@ void EvaluateDialogs::drawSectionWindow(AppState& st) {
                             exclusive.empty() ? nullptr : exclusive.c_str()});
     }
     bool open = true;
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    const bool vis = ImGui::Begin("Section Properties##eval_section", &open, ImGuiWindowFlags_NoScrollbar);
+    const bool vis = kit::toolWindowBegin("Section Properties##eval_section", &open, ImGuiWindowFlags_NoScrollbar);
     if (vis) {
         const auto surf = ui::adaptiveSurface(-1.0f);
         kit::panelBegin("eval_section", &surf);
@@ -3599,8 +3597,7 @@ void EvaluateDialogs::drawExclusiveWindow(AppState& st) {
         ImVec2(ui::metrics::px(340), ui::metrics::px(240)));
     evalPlaceAppearing(winTitle.c_str(), toolSize,
                        {"Mass Properties##eval_mass", "Section Properties##eval_section"});
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    const bool evVis = ImGui::Begin(winTitle.c_str(), &open, ImGuiWindowFlags_NoScrollbar);
+    const bool evVis = kit::toolWindowBegin(winTitle.c_str(), &open, ImGuiWindowFlags_NoScrollbar);
     if (evVis) {
         const auto surf = ui::adaptiveSurface(-1.0f);
         // A footer action may close the tool mid-frame; the layout keys off the tool that opened it.

@@ -186,6 +186,8 @@
 // report.json is in scratch/ribbon_choices_shots; same private paths as selection_actions.
 // CHUDWARE_SHOT=left_column opens Configurations, Equations, Measure and the sketch relations in
 // the left column, with a form over them; report.json is in scratch/left_column_shots, same paths.
+// CHUDWARE_SHOT=controls opens the File menu under the mouse and a window of plain ImGui controls;
+// report.json is in scratch/controls_shots, same private paths.
 // CHUDWARE_SHOT=nothing_open checks the app with no document, at launch and after the last tab
 // closes, in each workspace; report.json is in scratch/nothing_open_shots, same private paths.
 // CHUDWARE_SHOT=ai_page walks the AI page: its columns, the session overview, a sub-agent's chat and
@@ -438,5 +440,8 @@ private:
     nlohmann::json topoRunIds = nlohmann::json::array();
     nlohmann::json topoReport = nlohmann::json::object();
 };
+
+// The window of plain controls CHUDWARE_SHOT=controls captures; nothing in any other run.
+void drawControlsShot();
 
 }  // namespace ui

@@ -24,6 +24,7 @@
 #include "../file_dialog.h"
 #include "../metrics.h"
 #include "../settings_model.h"
+#include "ui/widgets/kit.h"
 
 namespace ui {
 
@@ -998,7 +999,7 @@ void camDrawViewportHud(AppState& /*st*/, const ImVec2& vpMin, const ImVec2& vpS
                vpMin.y + vpSize.y - height - ui::metrics::camSectionGap()));
     ImGui::SetNextWindowSize(ImVec2(width, height));
     float bg[4], border[4];
-    ui::Palette::withAlpha(ui::palette.statusBg, bg, 0.88f);
+    ui::Palette::withAlpha(ui::palette.panelBg, bg, 0.96f);
     ui::Palette::withAlpha(ui::palette.border, border, 0.9f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(bg[0], bg[1], bg[2], bg[3]));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(border[0], border[1], border[2], border[3]));
@@ -1024,7 +1025,7 @@ void camDrawViewportHud(AppState& /*st*/, const ImVec2& vpMin, const ImVec2& vpS
         if (!evidence) {
             ImGui::TextColored(ImVec4(ui::palette.statusWarn[0], ui::palette.statusWarn[1],
                                       ui::palette.statusWarn[2], ui::palette.statusWarn[3]),
-                               "UNVERIFIED");
+                               "Not verified");
         } else {
             const bool clean = evidence->value("gouges", 0) == 0 &&
                                evidence->value("rapid_collisions", 0) == 0 &&
@@ -1033,18 +1034,19 @@ void camDrawViewportHud(AppState& /*st*/, const ImVec2& vpMin, const ImVec2& vpS
             const float* color = incomplete ? ui::palette.statusWarn
                                             : clean ? ui::palette.statusOk : ui::palette.statusErr;
             ImGui::TextColored(ImVec4(color[0], color[1], color[2], color[3]),
-                               incomplete ? "INCOMPLETE" : clean ? "VERIFIED" : "FINDINGS");
+                               incomplete ? "Incomplete" : clean ? "Verified" : "Problems found");
         }
 
         auto legend = [](const char* label, const float color[4]) {
             ImGui::TextColored(ImVec4(color[0], color[1], color[2], color[3]), "%s", label);
             ImGui::SameLine(0.0f, ui::metrics::camBtnGap());
         };
-        legend("RAPID", ui::palette.camRapid);
-        legend("LEAD", ui::palette.camLead);
-        legend("PLUNGE", ui::palette.camPlunge);
-        legend("CUT", ui::palette.camCut);
-        legend("ARC", ui::palette.camArc);
+        ImGui::AlignTextToFramePadding();
+        legend("Rapid", ui::palette.camRapid);
+        legend("Lead", ui::palette.camLead);
+        legend("Plunge", ui::palette.camPlunge);
+        legend("Cut", ui::palette.camCut);
+        legend("Arc", ui::palette.camArc);
         ImGui::Checkbox("Path##cam_hud_path", &g.backplot);
         ImGui::SameLine(0.0f, ui::metrics::camBtnGap());
         ImGui::Checkbox("Stock##cam_hud_stock", &g.showStock);
@@ -1561,7 +1563,7 @@ void drawMachineInspector(AppState& st) {
         ImGui::SetNextItemOpen(true);
         g.openCustomize = false;
     }
-    if (ImGui::CollapsingHeader("Customize (save as my machine)")) {
+    if (ui::kit::disclosure("Customize (save as my machine)")) {
         if (g.detailId != sel->id) {
             ImGui::TextDisabled("loading…");
         } else {

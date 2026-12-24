@@ -17,6 +17,7 @@
 #include "ui/web_panel.h"
 #include "ui/web_capabilities.h"  // ui::webGapReason (web-build "desktop only" copy)
 #include "ui/widgets/web_view_backend.h"
+#include "imgui_internal.h"
 
 namespace ui {
 
@@ -132,11 +133,11 @@ void drawWebBrowserPanel(AppState& st) {
         // Back / Forward / Reload. CEF exposes nav chrome; the null backend never gets here.
         vcenter(th);
         ImGui::BeginDisabled(!w.web->canGoBack());
-        if (ImGui::SmallButton("<")) w.web->goBack(st);
+        if (ImGui::ArrowButtonEx("##back", ImGuiDir_Left, ImVec2(bsz("<"), ImGui::GetTextLineHeight()))) w.web->goBack(st);
         ImGui::EndDisabled();
         ImGui::SameLine(0.0f, 2.0f * sc); vcenter(th);
         ImGui::BeginDisabled(!w.web->canGoForward());
-        if (ImGui::SmallButton(">")) w.web->goForward(st);
+        if (ImGui::ArrowButtonEx("##forward", ImGuiDir_Right, ImVec2(bsz(">"), ImGui::GetTextLineHeight()))) w.web->goForward(st);
         ImGui::EndDisabled();
         ImGui::SameLine(0.0f, 2.0f * sc); vcenter(th);
         if (ImGui::SmallButton("Reload")) w.web->reload(st);

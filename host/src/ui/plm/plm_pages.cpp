@@ -40,11 +40,13 @@ nlohmann::json pathParam(AppState& st) {
     return p;
 }
 
+// The page's main action, at the size of the plain buttons beside it. Pop three colors.
 void accentButtonColors() {
-    ImGui::PushStyleColor(ImGuiCol_Button,
-        ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 0.85f));
+    const ImVec4 fill(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, fill);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-        ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f));
+        ImVec4(palette.accentDim[0], palette.accentDim[1], palette.accentDim[2], 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::maxContrastTextOn(fill));
 }
 
 // ---- card tint by category (priority / severity / status) ---------------------
@@ -675,7 +677,7 @@ void drawFilesTab(AppState& st) {
         ImGui::SameLine();
         if (kit::secondaryButton("Cancel")) H.trackPath[0] = '\0';
     }
-    if (ImGui::CollapsingHeader("Link a code repository")) {
+    if (ui::kit::disclosure("Link a code repository")) {
         dimText("Track issues from a Git repository. Its code stays under separate version control.");
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##linkurl", "https://github.com/owner/repo",
@@ -874,7 +876,7 @@ void plmDrawHistoryPage(AppState& st) {
         for (const auto& it : H.items)
             if (it.itemId == H.histItemFilter) dimText("Showing changes to %s", it.path.c_str());
     }
-    if (ImGui::CollapsingHeader("Filter by file or author")) {
+    if (ui::kit::disclosure("Filter by file or author")) {
         static unsigned long long itemRevision = ~0ULL, authorRevision = ~0ULL;
         static std::vector<std::string> itemNames, authorNames;
         if (itemRevision != H.itemsRevision) {
@@ -1641,7 +1643,7 @@ void plmDrawSettingsPage(AppState& st) {
             plmInvalidate();
         });
     }
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor(3);
     plmPanelEnd();
 
     // Row 1 · right: AI assistance
@@ -1702,7 +1704,7 @@ void plmDrawSettingsPage(AppState& st) {
 
     plmPanelBegin("##set_org", "Access settings", "settings", colW);
     dimText("Preview only. These controls do not save permissions or change who can access this project.");
-    if (ImGui::CollapsingHeader("Preview permissions")) {
+    if (ui::kit::disclosure("Preview permissions")) {
         // project visibility
         ImGui::Dummy(ImVec2(0, 2 * S));
         ImGui::TextUnformatted("Visibility");
@@ -1963,7 +1965,7 @@ static void drawMilestoneRow(AppState& st, const PlmMilestoneRow& m) {
             planCall(st, "update", "milestone", d, m.id);
             H.msEditId.clear();
         }
-        ImGui::PopStyleColor(2);
+        ImGui::PopStyleColor(3);
         ImGui::SameLine();
         if (ImGui::SmallButton("Cancel")) H.msEditId.clear();
     } else {
@@ -2045,7 +2047,7 @@ static void drawIssueRow(AppState& st, const PlmIssueRow& is) {
                                     {{"kind", "issue"}, {"id", is.id}}})}};
             planCall(st, "create", "task", d);
         }
-        ImGui::PopStyleColor(2);
+        ImGui::PopStyleColor(3);
         ImGui::SameLine();
         if (ImGui::SmallButton(closed ? "Reopen" : "Close"))
             planCall(st, "update", "issue", {{"state", closed ? "open" : "closed"}}, is.id);
@@ -2122,7 +2124,7 @@ void plmDrawPlanningPage(AppState& st) {
                 if (ImGui::SmallButton("Create task")) {
                     planCall(st, "create", "task", {{"title", gi.title}});
                 }
-                ImGui::PopStyleColor(2);
+                ImGui::PopStyleColor(3);
                 plmActionRowEnd();
                 plmCardEnd();
                 ImGui::PopID();
@@ -2438,8 +2440,7 @@ void plmDrawGitPage(AppState& st) {
                     float x = p0.x + indent + 4 * S;
                     const float cy = p0.y + rowH * 0.5f;
                     const ImU32 chev = Palette::toU32(palette.textDim);
-                    if (open) dl->AddTriangleFilled(ImVec2(x, cy - 3 * S), ImVec2(x + 6 * S, cy - 3 * S), ImVec2(x + 3 * S, cy + 3 * S), chev);
-                    else      dl->AddTriangleFilled(ImVec2(x, cy - 3 * S), ImVec2(x + 6 * S, cy), ImVec2(x, cy + 3 * S), chev);
+                    ui::chevron(dl, ImVec2(x + 3 * S, cy), 3.5f * S, open ? IM_PI * 0.5f : 0.0f, chev);
                     x += 11 * S;
                     // Icon centered horizontally and vertically in its box; size and
                     // color both step with nesting depth.

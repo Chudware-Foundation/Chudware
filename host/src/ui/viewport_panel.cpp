@@ -4197,7 +4197,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         }
         // Manufacture owns every CAM screen-space overlay just as it owns the native geometry.
         if (inManufacture && ui::camSimHudActive())
-            ui::camDrawViewportHud(st, vr0, ImVec2(vr1.x - vr0.x, vr1.y - vr0.y));
+            ui::camDrawViewportHud(st, ImVec2(hudLeft, vr0.y), ImVec2(hudRight - hudLeft, vr1.y - vr0.y));
         // Simulate > Hydraulics (hook): the panel's Schematic | Plots | 3D toggle over the 3D view.
         if (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager)
             st.simManager->drawViewportHud(st);
@@ -5585,7 +5585,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     if (ImGui::MenuItem(r.lbl, r.keys)) applyViewPreset(st, r.p);
                 if (ImGui::MenuItem("Normal To", "Ctrl+8"))
                     normalToSelectionOrNearestAxis(st, inSketch);
-                ImGui::SeparatorText("Display Style");
+                ui::kit::sectionHeader("Display Style");
                 static constexpr struct { const char* lbl; int val; } drows[] = {
                     {"Shaded",                0},
                     {"Shaded with Edges",     1},
@@ -5599,7 +5599,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                         renderer.setDisplayStyle(static_cast<DisplayStyle>(dr.val));
                     }
                 }
-                ImGui::SeparatorText("Hide / Show");
+                ui::kit::sectionHeader("Hide / Show");
                 bool allPlanes = st.planeVisEff[0] && st.planeVisEff[1] && st.planeVisEff[2];
                 if (ImGui::MenuItem("Reference Planes", nullptr, allPlanes)) {
                     bool nv = !allPlanes;

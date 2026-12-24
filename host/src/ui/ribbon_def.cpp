@@ -567,7 +567,7 @@ static const RibbonCmd kCmds[] = {
     // --- Group: Output ---
     { "cam_generate",      "Generate",    "ok_check",        "Manufacture", "Output",    true,  nullptr, false },
     { "cam_simulate",      "Simulate",    "study_static",    "Manufacture", "Output",    true,  nullptr, false },
-    { "cam_post",          "Post G-code", "ai_panel",        "Manufacture", "Output",    true,  nullptr, false },
+    { "cam_post",          "Post G-code", "file_code",       "Manufacture", "Output",    true,  nullptr, false },
     { "cam_setup_sheet",     "Setup Sheet", "bom",              "Manufacture", "Output",    false, nullptr, false },
 
     // =========================================================================

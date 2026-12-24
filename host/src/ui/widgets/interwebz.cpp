@@ -12,12 +12,6 @@ namespace {
 
 static ImU32 colU32(const float f[4]) { return Palette::toU32(f); }
 
-static ImU32 colU32A(const float f[4], float aMul) {
-    float t[4];
-    Palette::withAlpha(f, t, aMul);
-    return Palette::toU32(t);
-}
-
 static ImVec4 colV4(const float f[4]) {
     return ImVec4(f[0], f[1], f[2], f[3]);
 }
@@ -97,64 +91,6 @@ void InterwebzTwoColumnNext() {
 void InterwebzTwoColumnEnd() {
     ImGui::PopItemWidth();
     ImGui::EndGroup();
-}
-
-bool InterwebzCheckbox(const char* label, bool* v) {
-    ImGuiWindow* window = ImGui::GetCurrentWindow();
-    if (window->SkipItems || !v) return false;
-
-    ImGuiContext& g = *GImGui;
-    const ImGuiStyle& style = g.Style;
-    const ImGuiID id = window->GetID(label);
-    const float S = ui::uiScale;
-
-    const float box = 16.0f * S;
-    const ImVec2 label_size = ImGui::CalcTextSize(label, nullptr, true);
-    const float h = ImMax(box, label_size.y);
-    const float pad = 8.0f * S;
-
-    const ImVec2 pos = window->DC.CursorPos;
-    const float total_w = box + pad + label_size.x;
-    const ImRect total_bb(pos, ImVec2(pos.x + total_w, pos.y + h));
-    ImGui::ItemSize(total_bb, style.FramePadding.y);
-    if (!ImGui::ItemAdd(total_bb, id)) return false;
-
-    bool hovered = false, held = false;
-    const bool pressed = ImGui::ButtonBehavior(total_bb, id, &hovered, &held);
-    bool changed = false;
-    if (pressed) {
-        *v = !(*v);
-        changed = true;
-        ImGui::MarkItemEdited(id);
-    }
-
-    const float box_y = pos.y + (h - box) * 0.5f;
-    const ImRect box_bb(ImVec2(pos.x, box_y), ImVec2(pos.x + box, box_y + box));
-    ImDrawList* dl = window->DrawList;
-    const float r = 3.0f * S;
-
-    if (*v) {
-        dl->AddRectFilledMultiColor(box_bb.Min, box_bb.Max,
-                                    colU32(palette.accent), colU32(palette.accentDim),
-                                    colU32(palette.accentDim), colU32(palette.accent));
-        dl->AddRect(box_bb.Min, box_bb.Max, colU32A(palette.accent, 0.9f), r, 0, 1.0f * S);
-        const float pad_ck = 3.0f * S;
-        ImGui::RenderCheckMark(dl, ImVec2(box_bb.Min.x + pad_ck, box_bb.Min.y + pad_ck),
-                               colU32(palette.text), box - pad_ck * 2.0f);
-    } else {
-        ImU32 fill = hovered ? colU32(palette.frameBgHovered) : colU32(palette.frameBg);
-        if (held) fill = colU32(palette.frameBgActive);
-        dl->AddRectFilled(box_bb.Min, box_bb.Max, fill, r);
-        dl->AddRect(box_bb.Min, box_bb.Max, colU32(palette.border), r, 0, 1.0f * S);
-    }
-
-    if (label_size.x > 0.0f) {
-        dl->AddText(ImVec2(box_bb.Max.x + pad, pos.y + (h - label_size.y) * 0.5f),
-                    colU32(palette.text), label);
-    }
-
-    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    return changed;
 }
 
 void InterwebzKeyValueRow(const char* key, const char* value) {

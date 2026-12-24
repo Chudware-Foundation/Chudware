@@ -295,7 +295,7 @@ void DesignTablePanel::draw(AppState& st) {
         ImVec2(ui::metrics::px(760), ui::metrics::px(520)),
         ImVec2(ui::metrics::px(340), ui::metrics::px(300)));
     ImGui::SetNextWindowBgAlpha(1.0f);
-    if (!ImGui::Begin("Design Table", &st.showDesignTablePanel, ImGuiWindowFlags_NoDocking)) {
+    if (!kit::toolWindowBegin("Design Table", &st.showDesignTablePanel, ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
         return;
     }
@@ -440,7 +440,7 @@ void DesignTablePanel::draw(AppState& st) {
 
     // ---- the grid: first column = config name; one column per driven param / suppression ----
     const int ncols = 1 + (int)columns_.size();
-    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+    const ImGuiTableFlags flags = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                                   ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit;
     const float footerHeight = ImGui::GetFrameHeightWithSpacing() + ui::kit::sectionGap();
@@ -453,7 +453,7 @@ void DesignTablePanel::draw(AppState& st) {
         for (const auto& c : columns_)
             ImGui::TableSetupColumn(c.label.c_str(), ImGuiTableColumnFlags_WidthFixed,
                                     120.0f * ui::uiScale);
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
 
         for (int row = 0; row < (int)names_.size(); ++row) {
             const std::string& name = names_[row];

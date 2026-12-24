@@ -7837,6 +7837,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "selection_actions") == 0 ||
          std::strcmp(shotMode, "ribbon_choices") == 0 ||
          std::strcmp(shotMode, "left_column") == 0 ||
+         std::strcmp(shotMode, "controls") == 0 ||
          std::strcmp(shotMode, "nothing_open") == 0 ||
          std::strcmp(shotMode, "ai_page") == 0 ||
          std::strcmp(shotMode, "design_calc") == 0 ||
@@ -9550,6 +9551,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // node (double-click) or View > Equations. Lists doc.equations.globals;
     // add/edit -> eq_set, delete -> eq_delete, then reloads the mesh.
     ui::drawEquationsDialog(st);
+#ifndef __EMSCRIPTEN__
+    if (st.shot) ui::drawControlsShot();
+#endif
     ui::drawDesignCalcPanel(st);
     ui::drawScadEditor(st);
 

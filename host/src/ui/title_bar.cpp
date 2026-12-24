@@ -1085,9 +1085,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                            ImVec2(pickerX + pickerW, barTopScreenY + chipVPad + chipH));
             if (pickerW >= iconW + 2.0f * arrow) {
                 const float x = pickerX + pickerW - padX, y = barTopScreenY + barH * 0.5f;
-                ImGui::GetWindowDrawList()->AddTriangleFilled(
-                    ImVec2(x - arrow, y - arrow * 0.5f), ImVec2(x + arrow, y - arrow * 0.5f),
-                    ImVec2(x, y + arrow * 0.5f), ui::Palette::toU32(ui::palette.text));
+                ui::chevron(ImGui::GetWindowDrawList(), ImVec2(x, y), arrow, IM_PI * 0.5f,
+                            ui::Palette::toU32(ui::palette.text));
             }
             if (res.hovered) ImGui::SetTooltip("Switch workspace (%s)", workspaceLabel);
             if (res.clicked) ImGui::OpenPopup("##workspace_menu");

@@ -28,6 +28,7 @@
 #include "../core/cpp_core.h"  // core::cpp_core() — the prof_* RPC seam
 #include "../core/frame_stats.h"
 #include "../ui_theme.h"
+#include "ui/widgets/kit.h"
 
 namespace ui {
 
@@ -270,7 +271,7 @@ void drawModulesTable(const json& mods) {
         ImGui::TableSetupColumn("Module", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Self", ImGuiTableColumnFlags_WidthFixed, M::px(64));
         ImGui::TableSetupColumn("%", ImGuiTableColumnFlags_WidthFixed, M::px(54));
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
         for (const auto& m : mods) {
             std::string name = m.value("module", std::string("?"));
             ImGui::TableNextRow();
@@ -304,7 +305,7 @@ void drawFlatTable(const char* id, const json& arr, const char* valKey, const ch
         ImGui::TableSetupColumn("Frame", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn(valHdr, ImGuiTableColumnFlags_WidthFixed, M::px(64));
         ImGui::TableSetupColumn("%", ImGuiTableColumnFlags_WidthFixed, M::px(54));
-        ImGui::TableHeadersRow();
+        ui::kit::tableHeaders();
         for (const auto& row : arr) {
             std::string frame = row.value("frame", std::string());
             ImGui::TableNextRow();
@@ -335,8 +336,7 @@ void drawFrameTiming(const core::framestats::Snapshot& frames) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Frame work = wall time minus event wait and swap blocking.");
 
-    if (ImGui::CollapsingHeader("Frame sections (exclusive wall time)",
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ui::kit::disclosure("Frame sections (exclusive wall time)", true)) {
         const ImGuiTableFlags flags = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                                       ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
         if (ImGui::BeginTable("##prof_frame_sections", 4, flags,
@@ -346,7 +346,7 @@ void drawFrameTiming(const core::framestats::Snapshot& frames) {
             ImGui::TableSetupColumn("p50 ms", ImGuiTableColumnFlags_WidthFixed, M::px(70));
             ImGui::TableSetupColumn("p99 ms", ImGuiTableColumnFlags_WidthFixed, M::px(70));
             ImGui::TableSetupColumn("Max ms", ImGuiTableColumnFlags_WidthFixed, M::px(70));
-            ImGui::TableHeadersRow();
+            ui::kit::tableHeaders();
             for (std::size_t i = 0; i < frames.section_count; ++i) {
                 const auto& section = frames.sections[i];
                 ImGui::TableNextRow();
@@ -404,28 +404,8 @@ void drawProfilerWindow(AppState& st) {
     ImGui::SetNextWindowSize(ImVec2(M::px(600), M::px(560)), ImGuiCond_FirstUseEver);
 
     bool open = st.showProfilerWindow;
-    // Liquid-glass v2: transparent native WindowBg so the adaptive glassPanel (painted below,
-    // once Begin succeeds) is the only fill — ImGui's dark rect must not compete with the frost.
-    // Title bar renders DURING Begin, so give it an opaque-ish glassBg tint; frost only the
-    // content region so the title/X stay crisp.
-    const ImVec4 titleTint(pal.glassBg[0], pal.glassBg[1], pal.glassBg[2], pal.glassBg[3]);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_TitleBg, titleTint);
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, titleTint);
-    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, titleTint);
-    const bool profVis = ImGui::Begin("Profiler", &open);
-    ImGui::PopStyleColor(3);  // title bar already rendered; WindowBg stays for the frame
-    if (profVis) {
-        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-        const float contentTopY =
-            ImGui::GetCursorScreenPos().y - ImGui::GetStyle().WindowPadding.y;
-        const ImRect winRect(ImVec2(wp.x, contentTopY), ImVec2(wp.x + ws.x, wp.y + ws.y));
-        const ui::AdaptiveSurface& surf = ui::adaptivePanel(
-            ui::panelId("host_profiler_glass"), winRect, ui::GlassGroup::Global);
-        ui::glassPanel(ImGui::GetWindowDrawList(), winRect, ui::GlassLevel::Regular, 12.0f, surf);
-        // Default ink tracks the frost's contrast tone; semantic status colors push on top.
-        ImGui::PushStyleColor(ImGuiCol_Text, surf.textPrimary);
-
+    if (ui::kit::toolWindowBegin("Profiler", &open)) {
+        const ui::AdaptiveSurface surf = ui::adaptiveSurface(-1.0f);
         // ---- header: icon + title + run state + live FPS ----
         IconUV iv = ui::getIcon("performance", 20);
         if (iv.valid) {
@@ -566,25 +546,25 @@ void drawProfilerWindow(AppState& st) {
             ImGui::PopStyleColor();
             ImGui::Spacing();
 
-            if (ImGui::CollapsingHeader("Modules (self-time)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ui::kit::disclosure("Modules (self-time)", true)) {
                 ImGui::Spacing();
                 drawModulesTable(s_report.value("modules", json::array()));
                 ImGui::Spacing();
             }
-            if (ImGui::CollapsingHeader("Flat self-time (hottest leaves)")) {
+            if (ui::kit::disclosure("Flat self-time (hottest leaves)")) {
                 ImGui::Spacing();
                 drawFlatTable("##prof_self", s_report.value("flat_self", json::array()), "self",
                               "Self");
                 ImGui::Spacing();
             }
-            if (ImGui::CollapsingHeader("Flat total-time (callers on the stack)")) {
+            if (ui::kit::disclosure("Flat total-time (callers on the stack)")) {
                 ImGui::Spacing();
                 drawFlatTable("##prof_total", s_report.value("flat_total", json::array()),
                               "total", "Total");
                 ImGui::Spacing();
             }
 
-            if (ImGui::CollapsingHeader("Flame graph", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ui::kit::disclosure("Flame graph", true)) {
                 ImGui::Spacing();
                 rebuildFlameIfNeeded(s_report.value("folded", std::string()));
                 if (s_rects.empty()) {
@@ -609,10 +589,8 @@ void drawProfilerWindow(AppState& st) {
             }
         }
 
-        ImGui::PopStyleColor();  // surf.textPrimary
     }
     ImGui::End();
-    ImGui::PopStyleColor();  // WindowBg
     st.showProfilerWindow = open;  // window close box drives the AppState flag
 
     // Corner overlay — always-on-top labeled FPS while the Performance profiler

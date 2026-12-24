@@ -41,6 +41,7 @@
 #include "core/async_rpc.h"
 #include "ui_theme.h"
 #include "../settings_model.h"
+#include "imgui_internal.h"
 
 namespace ui {
 namespace {
@@ -555,7 +556,7 @@ void drawVersionStrip() {
 
     // "<" walks toward the newest version, ">" toward the oldest. Both clamp.
     ImGui::BeginDisabled(c.verIdx <= 0);
-    if (ImGui::Button("<", ImVec2(btnW, stripH))) { c.verIdx--; c.scrollToVer = true; }
+    if (ImGui::ArrowButtonEx("##newer", ImGuiDir_Left, ImVec2(btnW, stripH))) { c.verIdx--; c.scrollToVer = true; }
     ImGui::EndDisabled();
     tip("Newer version");
     ImGui::SameLine(0, gap);
@@ -591,7 +592,7 @@ void drawVersionStrip() {
 
     ImGui::SameLine(0, gap);
     ImGui::BeginDisabled(n == 0 || c.verIdx >= n - 1);
-    if (ImGui::Button(">", ImVec2(btnW, stripH))) { c.verIdx++; c.scrollToVer = true; }
+    if (ImGui::ArrowButtonEx("##older", ImGuiDir_Right, ImVec2(btnW, stripH))) { c.verIdx++; c.scrollToVer = true; }
     ImGui::EndDisabled();
     tip("Older version");
 }

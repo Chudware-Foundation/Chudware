@@ -93,6 +93,21 @@ def test_other_rules_still_report_non_geometry_violations(tmp_path):
     }
 
 
+def test_stock_widgets_point_at_their_kit_replacement(tmp_path):
+    assert lint_source(tmp_path, "\n".join([
+        'if (ImGui::CollapsingHeader("Advanced")) {}',
+        "ImGui::TableHeadersRow();",
+        'ImGui::SeparatorText("Display");',
+        "ImGui::ProgressBar(f, size, label);",
+        'if (ImGui::SmallButton(open ? "v" : "^")) open = !open;',
+        'if (ImGui::Button(">##next", size)) ++page;',
+        'if (ui::kit::disclosure("Advanced")) ui::kit::tableHeaders();',
+        'ImGui::ArrowButton("##next", ImGuiDir_Right);',
+        'ImGui::Button("View");',
+        "const bool open = ImGui::CollapsingHeader(label);  // gui-lint: allow (own row)",
+    ]), {"stock"}) == {(n, "stock") for n in range(1, 7)}
+
+
 def test_empty_scan_cannot_pass_or_erase_baseline(tmp_path):
     root = tmp_path / "empty"
     root.mkdir()

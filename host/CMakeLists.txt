@@ -423,7 +423,7 @@ set(CHUDWARE_CORE_SOURCES
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
-  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  src/ui/imgui_widgets_themed.cpp   # imgui_widgets.cpp itself, with the app's highlight, button and arrow shapes
   ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
 )
@@ -436,7 +436,7 @@ set_property(SOURCE
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
-  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  src/ui/imgui_widgets_themed.cpp
   src/ui/widgets/kit.cpp
   src/ui/widgets/kit_panel.cpp
   src/ui/widgets/kit_form.cpp
@@ -488,6 +488,7 @@ else()
     src/ui/scenarios_settings.cpp
     src/ui/scenarios_selection.cpp
     src/ui/scenarios_ribbon.cpp
+    src/ui/scenarios_controls.cpp
     src/ui/scenarios_left_column.cpp
     src/ui/scenarios_nothing_open.cpp
     src/ui/scenarios_ai_page.cpp

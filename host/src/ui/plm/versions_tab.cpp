@@ -606,7 +606,7 @@ void drawInspector(AppState& st, const PlmVersionNodeRow& n) {
     ImGui::InputTextWithHint("##checkpoint_message", "Checkpoint message", V.checkpointMessage, sizeof(V.checkpointMessage));
     if (kit::secondaryButton("New checkpoint", !g_plmHub.busy))
         callMutation(st, "plm_checkpoint", {{"message", V.checkpointMessage}}, "Checkpoint created");
-    if (ImGui::CollapsingHeader("Branches")) {
+    if (ui::kit::disclosure("Branches")) {
         kit::dimText("Create a branch to try changes separately.");
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##branch_name", "New branch name", V.branchName, sizeof(V.branchName));

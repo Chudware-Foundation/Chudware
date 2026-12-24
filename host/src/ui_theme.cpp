@@ -124,7 +124,7 @@ static void applyAccentStyleColors() {
     c[ImGuiCol_HeaderActive]        = fromRole(p.accentMid);
     c[ImGuiCol_SeparatorHovered]    = fromRole(p.accentMid);
     c[ImGuiCol_SeparatorActive]     = fromRole(p.accent);
-    c[ImGuiCol_ResizeGrip]          = fromRole(p.accentSoft);
+    c[ImGuiCol_ResizeGrip]          = ImVec4(0, 0, 0, 0);  // shown under the mouse only
     c[ImGuiCol_ResizeGripHovered]   = fromRole(p.accentMid);
     c[ImGuiCol_ResizeGripActive]    = fromRole(p.accent);
     c[ImGuiCol_TabHovered]          = fromRole(p.accentMid);
@@ -133,6 +133,13 @@ static void applyAccentStyleColors() {
     c[ImGuiCol_PlotHistogram]       = fromRole(p.accent);
     c[ImGuiCol_TextSelectedBg]      = fromRole(p.accentSoft);
     c[ImGuiCol_NavHighlight]        = fromRole(p.accent);
+    c[ImGuiCol_NavWindowingHighlight]     = fromRole(p.accent);
+    c[ImGuiCol_TabSelectedOverline]       = fromRole(p.accent);
+    c[ImGuiCol_TabDimmedSelectedOverline] = fromRole(p.accentSoft);
+    c[ImGuiCol_TextLink]                  = fromRole(p.accent);
+    c[ImGuiCol_DragDropTarget]            = fromRole(p.accent);
+    c[ImGuiCol_PlotLinesHovered]          = fromRole(p.accentDim);
+    c[ImGuiCol_PlotHistogramHovered]      = fromRole(p.accentDim);
 }
 
 // =========================================================================
@@ -291,12 +298,12 @@ static void fillLight(Palette& p) {
     applyAccents(p, kLightAccentPrimary, kLightAccentSecondary, kLightAccentAlphas);
     // interactive
     set4(p.button,        0.922f,0.922f,0.922f, 1);
-    set4(p.buttonHovered, 0.831f,0.886f,0.969f, 1);   // light-blue tint
-    set4(p.buttonActive,  0.733f,0.831f,0.961f, 1);
+    set4(p.buttonHovered, 0.906f,0.864f,0.830f, 1);   // the neutral, leaning toward the accent
+    set4(p.buttonActive,  0.889f,0.806f,0.738f, 1);
     // frame
     set4(p.frameBg,       0.949f,0.949f,0.949f, 1);
-    set4(p.frameBgHovered,0.878f,0.918f,0.980f, 1);
-    set4(p.frameBgActive, 0.800f,0.867f,0.961f, 1);
+    set4(p.frameBgHovered,0.939f,0.919f,0.902f, 1);
+    set4(p.frameBgActive, 0.926f,0.876f,0.835f, 1);
     // viewport — C25: light studio gradient (SolidWorks look)
     set4(p.viewportTop,   0.957f,0.965f,0.976f, 1);   // #F4F6F9
     set4(p.viewportMid,   0.851f,0.867f,0.894f, 1);   // #D9DDE4
@@ -486,13 +493,13 @@ void applyTheme(Theme t, float scale) {
     c[ImGuiCol_FrameBgActive]       = fromRole(p.frameBgActive);
     // Floating-window title bar chrome. Was fully transparent so ImGui title text sat on
     // the frosted body (BOM / Profiler / other Begin()-with-title windows: text bleeds
-    // through, chrome looks missing). headerBg is the palette role for menu/title bars
-    // and is fully opaque in both themes — distinct from glass body fill. Pinned
+    // through, chrome looks missing). windowBg is opaque in both themes and is the body's own
+    // fill, so a floating window reads as one surface instead of a grey strip over a white box. Pinned
     // FeatureManager + Copilot columns use NoTitleBar|NoBackground and never sample
     // these colors (they paint their own glass over a transparent WindowBg locally).
-    c[ImGuiCol_TitleBg]             = fromRole(p.headerBg);
-    c[ImGuiCol_TitleBgActive]       = fromRole(p.headerBg);
-    c[ImGuiCol_TitleBgCollapsed]    = fromRole(p.headerBg);
+    c[ImGuiCol_TitleBg]             = fromRole(p.windowBg);
+    c[ImGuiCol_TitleBgActive]       = fromRole(p.windowBg);
+    c[ImGuiCol_TitleBgCollapsed]    = fromRole(p.windowBg);
     c[ImGuiCol_MenuBarBg]           = fromRole(p.headerBg);
     c[ImGuiCol_ScrollbarBg]         = rgba(0,0,0,0);
     c[ImGuiCol_ScrollbarGrab]       = fromRole(p.button);
@@ -501,6 +508,13 @@ void applyTheme(Theme t, float scale) {
     c[ImGuiCol_ButtonHovered]       = fromRole(p.buttonHovered);
     c[ImGuiCol_ButtonActive]        = fromRole(p.buttonActive);
     c[ImGuiCol_Separator]           = fromRole(p.border);
+    // Tables: no filled header band, ink hairlines and a barely-there stripe. Left unset, these
+    // fall back to ImGui's own blue header and grey grid.
+    c[ImGuiCol_TableHeaderBg]       = rgba(0,0,0,0);
+    c[ImGuiCol_TableBorderStrong]   = ImVec4(p.text[0], p.text[1], p.text[2], 0.14f);
+    c[ImGuiCol_TableBorderLight]    = c[ImGuiCol_TableBorderStrong];
+    c[ImGuiCol_TableRowBg]          = rgba(0,0,0,0);
+    c[ImGuiCol_TableRowBgAlt]       = ImVec4(p.text[0], p.text[1], p.text[2], 0.03f);
     c[ImGuiCol_Tab]                 = fromRole(p.windowBg);
     c[ImGuiCol_TabActive]           = fromRole(p.button);
     c[ImGuiCol_TabUnfocused]        = fromRole(p.panelBg);
@@ -608,8 +622,9 @@ void pushContextMenuStyle() {
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, fromRole(p.accentSoft));
     ImGui::PushStyleColor(ImGuiCol_HeaderActive,  fromRole(p.accentMid));
     // A MenuItem's hover band extends half of ItemSpacing past the content box on each side
-    // (Selectable pad-with-half-spacing), so ItemSpacing.x == 2 * WindowPadding.x runs the band
-    // edge to edge, with labels 12 dp in. Vertically it stays 6 dp clear of the rounded corners.
+    // (Selectable pad-with-half-spacing), so ItemSpacing.x == 2 * WindowPadding.x makes the whole
+    // width clickable, with labels 12 dp in. imgui_widgets_themed.cpp draws the highlight 4 dp
+    // inside that.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 10.0f * s));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,   ImVec2(24.0f * s, 8.0f * s));
 }
@@ -1013,6 +1028,15 @@ void controlFace(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 fill, ImU32 border,
     }
     // 4. Soft 1-px edge.
     if ((border >> IM_COL32_A_SHIFT) & 0xFF) dl->AddRect(mn, mx, border, r, 0, hair);
+}
+
+void chevron(ImDrawList* dl, ImVec2 c, float r, float angle, ImU32 col) {
+    const float ca = std::cos(angle), sa = std::sin(angle);
+    auto at = [&](float x, float y) {
+        return ImVec2(c.x + x * ca - y * sa, c.y + x * sa + y * ca);
+    };
+    const ImVec2 pts[3] = {at(-r * 0.5f, -r), at(r * 0.5f, 0.0f), at(-r * 0.5f, r)};
+    dl->AddPolyline(pts, 3, col, ImDrawFlags_None, std::max(1.0f, 1.5f * uiScale));
 }
 
 ImU32 controlBorderU32(float alphaMul) {

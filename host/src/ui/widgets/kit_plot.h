@@ -313,6 +313,10 @@ struct TableColumn {
 //   }
 //   kit::tableEnd();
 bool tableBegin(const char* id, const std::vector<TableColumn>& columns, float height = 0.0f);
+// Header row for a raw ImGui table (one whose cells hold controls): dim captions over a hairline,
+// elided with the full text on hover. Call it where ImGui::TableHeadersRow() would go, and give the
+// table ImGuiTableFlags_BordersInnerH: the theme supplies the hairline and stripe colors.
+void tableHeaders();
 void tableRow();
 // Next cell of the current row: aligned per its column, wrapped inside the cell (`tooltip` on
 // hover), colored by `tone` (Neutral = primary ink, or dim for dim columns).

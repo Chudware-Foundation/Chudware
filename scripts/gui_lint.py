@@ -18,10 +18,13 @@ cleared (and kept clear) deterministically:
               are not geometry; raw offsets added to pre-scaled metrics still need scaling.
               This is heuristic; suppress a legitimate case with a trailing // gui-lint: allow
               <reason> comment, or absorb accepted findings into a baseline (see --baseline).
+  rule=stock  flags ImGui widgets whose own look cannot be themed into the app's: filled collapsing
+              bars, header bands, titled rules, stock progress bars, and buttons labelled with a
+              typed arrow ("<", ">", "^", "v"). Each has a ui::kit replacement.
 
 Usage:
   python scripts/gui_lint.py [ROOT ...]            # lint host/src (default), text output
-  python scripts/gui_lint.py --rule icons          # one rule only (icons|theme|scale|all)
+  python scripts/gui_lint.py --rule icons          # one rule only (icons|theme|scale|stock|...|all)
   python scripts/gui_lint.py --report md           # markdown report (for docs / PR comment)
   python scripts/gui_lint.py --baseline scripts/gui_lint_baseline.json
   python scripts/gui_lint.py --update-baseline scripts/gui_lint_baseline.json   # snapshot current
@@ -251,6 +254,22 @@ COLOR_AUTHORING_FILES = {
     "host/src/ui/tesseract.cpp",
 }
 
+# ---- rule "stock": ImGui widgets that keep ImGui's own look ---------------------------------------
+STOCK_WIDGETS = {
+    "CollapsingHeader": "ui::kit::disclosure",
+    "TableHeadersRow": "ui::kit::tableHeaders",
+    "SeparatorText": "ui::kit::sectionHeader",
+    "ProgressBar": "ui::kit::progressBar",
+}
+STOCK_WIDGET_RE = re.compile(r"\bImGui::(" + "|".join(STOCK_WIDGETS) + r")\s*\(")
+TYPED_ARROW_RE = re.compile(r'\bImGui::(?:Small)?Button\s*\([^;"]*"(?:<|>|\^|v|<<|>>)(?:##[^"]*)?"')
+# The AI workspace is being rebuilt on its own branch; its widgets move to the kit there.
+STOCK_PENDING = {
+    "host/src/ui/ai/docs_panel.cpp",
+    "host/src/ui/ai/metrics_view.cpp",
+    "host/src/ui/ai/plan_board.cpp",
+}
+
 # ---- rule "glyph": codepoints the UI font does not carry ------------------------------------------
 # This is an ALLOWLIST parsed from the source of truth, host/src/ui/glyph_ranges.h (kBody +
 # kCadSymbols, the exact tables ui_theme.cpp loadFonts() requests) — not a guessed blocklist.
@@ -453,6 +472,16 @@ def lint_file(path: str, atlas: set[str], rules: set[str], findings: list):
                                  "GetStyleColorVec4 — reads ImGui state, not the palette role; "
                                  "ignores the adaptive-surface ink", line.strip()))
 
+        if "stock" in rules and not suppressed and rel not in STOCK_PENDING:
+            for m in STOCK_WIDGET_RE.finditer(code):
+                findings.append((rel, n, "stock",
+                                 f"ImGui::{m.group(1)} — use {STOCK_WIDGETS[m.group(1)]}",
+                                 line.strip()))
+            if TYPED_ARROW_RE.search(code):
+                findings.append((rel, n, "stock",
+                                 "a typed character as an arrow — use ImGui::ArrowButton, which "
+                                 "draws the app's chevron", line.strip()))
+
         if ("glyph" in rules and not suppressed and rel not in GLYPH_NONUI_FILES
                 and not GLYPH_NONUI_RE.search(code)):
             for kind, detail in glyph_offenders(code):
@@ -491,7 +520,7 @@ def main(argv) -> int:
     ap = argparse.ArgumentParser(description="Chudware GUI sizing/icon/theme linter")
     ap.add_argument("roots", nargs="*", default=None)
     ap.add_argument("--rule", default="all",
-                    choices=["all", "icons", "theme", "scale", "color", "glyph", "dupe"])
+                    choices=["all", "icons", "theme", "scale", "color", "glyph", "dupe", "stock"])
     ap.add_argument("--report", default="text", choices=["text", "md"])
     ap.add_argument("--baseline", default=DEFAULT_BASELINE,
                     help="JSON baseline to ignore known findings (default: %(default)s)")
@@ -504,7 +533,7 @@ def main(argv) -> int:
         print(f"gui_lint: atlas not found at {ATLAS}", file=sys.stderr)
         return 2
     atlas = load_atlas_names(ATLAS)
-    rules = ({"icons", "theme", "scale", "color", "glyph", "dupe"}
+    rules = ({"icons", "theme", "scale", "color", "glyph", "dupe", "stock"}
              if args.rule == "all" else {args.rule})
     if "glyph" in rules:
         try:

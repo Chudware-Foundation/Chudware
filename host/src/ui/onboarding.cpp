@@ -395,7 +395,7 @@ void drawRuntimeStatus(AppState& st, bool appBusy) {
                               s_wizard.runtimeReceived / 1048576.0, total / 1048576.0);
             else
                 std::snprintf(overlay, sizeof(overlay), "Starting\xe2\x80\xa6");
-            ImGui::ProgressBar(fraction, ImVec2(-1.0f, 0.0f), overlay);
+            ui::kit::progressBar(total > 0.0 ? fraction : -1.0f, overlay);
         } else if (s_wizard.runtimeState == "updating") {
             ImGui::TextUnformatted("Updating the Copilot runtime");
             dimWrapped("Oh My Pi is updating itself to a version Copilot supports\xe2\x80\xa6");
