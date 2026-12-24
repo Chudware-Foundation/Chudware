@@ -689,19 +689,22 @@ bool start_worker(const std::filesystem::path& executable, const std::string& ar
                                    sizeof(limits)))
         return false;
 
-    // Only the three standard handles cross over, whatever else this process has inheritable.
+    // Only the three standard handles cross over, whatever else this process has inheritable. The
+    // worker is created in the job: put there later, it stayed behind when this process ended first.
     SIZE_T size = 0;
-    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    ::InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
     std::vector<unsigned char> storage(size);
     const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!size || !::InitializeProcThreadAttributeList(attributes, 1, 0, &size)) return false;
+    if (!size || !::InitializeProcThreadAttributeList(attributes, 2, 0, &size)) return false;
     struct Attributes {
         LPPROC_THREAD_ATTRIBUTE_LIST list;
         ~Attributes() { ::DeleteProcThreadAttributeList(list); }
     } const held{attributes};
     HANDLE handles[] = {in.value, out.value, quiet.value};
     if (!::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
-                                     sizeof(handles), nullptr, nullptr))
+                                     sizeof(handles), nullptr, nullptr) ||
+        !::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                     &worker.job.value, sizeof(worker.job.value), nullptr, nullptr))
         return false;
 
     std::wstring command = L"\"" + executable.wstring() + L"\" ";
@@ -714,7 +717,7 @@ bool start_worker(const std::filesystem::path& executable, const std::string& ar
     startup.StartupInfo.hStdError = quiet.value;
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION started{};
-    const DWORD creation = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    const DWORD creation = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     std::wstring environment;
     if (restricted) environment = minimal_environment();
     const BOOL created = restricted
@@ -725,13 +728,7 @@ bool start_worker(const std::filesystem::path& executable, const std::string& ar
                            nullptr, nullptr, &startup.StartupInfo, &started);
     if (!created) return false;
     worker.process.value = started.hProcess;
-    const OwnedHandle thread(started.hThread);
-    if (!::AssignProcessToJobObject(job.value, started.hProcess) ||
-        ::ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
-        ::TerminateProcess(started.hProcess, 1);
-        ::WaitForSingleObject(started.hProcess, INFINITE);
-        return false;
-    }
+    ::CloseHandle(started.hThread);
     return true;
 }
 

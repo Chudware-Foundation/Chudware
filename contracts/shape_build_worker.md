@@ -240,8 +240,8 @@ known. At most one waits. It is still a fresh process that does one job and ends
 never use it, and other platforms start every worker with its job as before.
 
 **Command.** `--wait-v1`, with an anonymous pipe as standard input. The parent authenticates and
-starts it exactly as in v6: from the verified, locked file, suspended until it is in its
-kill-on-close job, with three inherited handles. It loads its libraries and reads.
+starts it as in v6: from the verified, locked file, in its kill-on-close job, with three inherited
+handles. It loads its libraries and reads.
 
 **Job message.** 256 bytes, padded with zeros: the values of two handles the parent duplicated
 into the worker (request, answer), then the arguments of the v1 command line, separated by single
@@ -253,3 +253,8 @@ parent has now. Otherwise it is ended and a new worker is started for the job.
 **When it ends without a job.** After one minute, when its pipe closes, or with its parent. Exit
 105 says it took no job, and the parent then starts a new worker for it. Any other end after the
 message was written is classified as in the tables above, never retried.
+
+**Joining the job.** Supersedes "starts suspended" and "joins a kill-on-close job before it runs"
+in v6, for every Windows worker. The worker is created inside its job, in one step. A worker that
+was created first and assigned to its job afterwards stayed behind, suspended, when the parent
+ended in between.
