@@ -349,6 +349,7 @@ add_library(chudware_util STATIC
   util/aicm_handoff.cpp
   util/resource_governor.cpp
   util/hardware_fault.cpp
+  util/hardware_fault_posix.cpp
   util/thread_pool.cpp
   util/platform_paths.cpp
   util/managed_tools.cpp
@@ -1481,6 +1482,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
     geom/minimum_distance.cpp
+    geom/hull_gap.cpp
     geom/edge_analysis.cpp
     geom/features.cpp
     geom/profile.cpp

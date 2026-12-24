@@ -1,6 +1,7 @@
 """Unit tests for services.browser.cef_client's resolution and spawn helpers (no real daemon)."""
 from __future__ import annotations
 
+import io
 import os
 import signal
 import sys
@@ -77,6 +78,15 @@ def test_spawn_stays_single_flight_while_the_recorded_daemon_lives(tmp_path):
     finally:
         os.kill(first.pid, signal.SIGKILL)
         first.wait()
+
+
+def test_a_daemon_that_has_only_just_started_counts_as_alive(monkeypatch):
+    """Linux shows no command line for a moment after a process starts."""
+    reads = [b"", b"", b"chudware\0--cef-daemon\0/run/cefd.sock\0"]
+    monkeypatch.setattr(cef_client, "open", lambda *_: io.BytesIO(reads.pop(0)), raising=False)
+    assert cef_client._daemon_alive(4321, "/run/cefd.sock")
+    monkeypatch.setattr(cef_client, "open", lambda *_: io.BytesIO(b""), raising=False)
+    assert not cef_client._daemon_alive(4321, "/run/cefd.sock")
 
 
 def test_fnv1a64_is_stable_and_hex():

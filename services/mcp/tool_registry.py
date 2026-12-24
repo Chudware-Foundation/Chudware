@@ -49,7 +49,7 @@ _READ_SUFFIXES = ("_status",)
 _READ_EXACT = {"hover", "cad_guide", "intake_status", "ecad_status", "cam_job_tree",
               # cad_skill reads one SKILL.md out of the skills catalog — same
               # zero-risk knowledge class as cad_guide, no document is touched.
-              "cad_skill",
+              "cad_skill", "design_recipe",
               "cam_materials", "cam_op_types", "cam_tool_types", "cam_post_dialects",
               # Machining-library lookups read the library files; nothing is written.
               "cam_library_search", "cam_library_get",

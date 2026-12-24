@@ -1,4 +1,4 @@
-// hardware_fault.cpp — see hardware_fault.h.
+// hardware_fault.cpp — see hardware_fault.h. Other systems: hardware_fault_posix.cpp.
 #include "util/hardware_fault.h"
 
 #ifdef _WIN32
@@ -22,11 +22,9 @@
 #include <vector>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
-#endif
 
 namespace chudware::util {
 
-#ifdef _WIN32
 namespace {
 
 bool hardware_fault(unsigned code) {
@@ -214,8 +212,5 @@ std::string describe_fault(unsigned code, const void* address) {
     std::snprintf(text, sizeof text, "fault 0x%08x%s", code, at);
     return text;
 }
-#else
-void guarded(const std::function<void()>& work) { work(); }
-#endif
-
 }  // namespace chudware::util
+#endif

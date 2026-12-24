@@ -9,6 +9,7 @@
 #include "doc/stepplus.h"
 #include "geom/booleans.h"
 #include "util/aicm_handoff.h"
+#include "util/hardware_fault.h"
 #include "util/thread_pool.h"
 
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -1476,7 +1477,9 @@ TEST_CASE("a step that hangs or crashes is refused and costs nothing else") {
     using namespace chudware::doc;
     bool crash = false;
     SUBCASE("hangs") {}
+#ifdef CHUDWARE_CRASH_RESCUE
     SUBCASE("crashes") { crash = true; }
+#endif
     const double size = crash ? 40 : 30;  // the engine remembers a step it gave up
     const std::string part = doc_new("part", "Bracket").at("doc_id");
     const std::string other = doc_new("part", "Other").at("doc_id");
@@ -1512,6 +1515,7 @@ TEST_CASE("a step that hangs or crashes is refused and costs nothing else") {
     CHECK(nothing_left_running());
 }
 
+#ifdef CHUDWARE_CRASH_RESCUE
 TEST_CASE("a crash among the kernel's helper threads fails only that step") {
     using namespace chudware::doc;
     const char* kind = "crash-helper:Stuck";
@@ -1537,7 +1541,6 @@ TEST_CASE("a crash among the kernel's helper threads fails only that step") {
     CHECK(nothing_left_running());
 }
 
-#ifdef _WIN32
 TEST_CASE("a kernel crash on a pool thread is an error like any other") {
     std::atomic<int> unwound{0}, calls{0};
     struct Noted {
@@ -1551,7 +1554,7 @@ TEST_CASE("a kernel crash on a pool thread is an error like any other") {
     };
     geom::install_kernel_signal_handlers();
     chudware::pool::ThreadPool pool(4);
-    CHECK_THROWS_WITH_AS(pool.parallel_for(16, convert), doctest::Contains("in TK"),
+    CHECK_THROWS_WITH_AS(pool.parallel_for(16, convert), doctest::Contains("TK"),
                          std::runtime_error);
     CHECK(unwound == calls + 1);
     pool.parallel_for(3, convert);

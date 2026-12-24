@@ -2964,11 +2964,6 @@ std::shared_ptr<CompileCache> component_saved_checkpoints(const std::string& abs
     }
 }
 
-std::string component_pick_owner(const json& asm_doc, const std::string& base_dir,
-                                 const AsmBodyOut& body, const std::string& kind, int topo_id) {
-    return component_pick_owners(asm_doc, base_dir, body, kind, {topo_id}).front();
-}
-
 std::vector<std::string> component_pick_owners(const json& asm_doc, const std::string& base_dir,
     const AsmBodyOut& body, const std::string& kind, std::vector<int> topo_ids) {
     std::vector<std::string> out(topo_ids.size());

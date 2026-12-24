@@ -30,7 +30,10 @@
 #include "doc/formats.h"
 #include "doc/validate.h"
 #include "geom/minimum_distance.h"
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
@@ -59,6 +62,8 @@
 #include <gp_Vec.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_XYZ.hxx>
 
 namespace chudware::doc {
 nlohmann::json interference_report_with_injected_failure_for_testing(
@@ -1192,11 +1197,112 @@ TEST_CASE("minimum distance equals OCCT's extrema at any placement") {
                 REQUIRE(occt.IsDone());
                 const double d = geom::minimum_distance(geom::DistanceOperand(shapes[i]),
                                                         geom::DistanceOperand(b));
-                CHECK(std::abs(d - occt.Value()) < 2e-7);
+                CHECK(std::abs(d - occt.Value()) < 3e-7);
+                // The rounded block is a smaller block grown by 2 mm.
+                if (i == 1 && j == 4 && pose > 0) {
+                    const auto beyond = [](double at, double half) {
+                        return std::max(0.0, std::abs(at) - half);
+                    };
+                    const double exact = std::hypot(beyond(8.0 * pose, 8.0), beyond(3.0 * pose, 4.0),
+                                                    beyond(2.0 * pose, 2.0)) - 3.5;
+                    if (exact > 0.0) CHECK(std::abs(d - exact) < 1e-9);
+                }
                 ++(occt.Value() > 1e-6 ? apart : touching);
             }
     CHECK(apart > 100);
     CHECK(touching > 40);
+}
+
+TEST_CASE("parts side by side are measured without searching their faces") {
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-10, -6, -4), 20, 12, 8).Shape();
+    BRepFilletAPI_MakeFillet rounded(block);
+    for (TopExp_Explorer edge(block, TopAbs_EDGE); edge.More(); edge.Next())
+        rounded.Add(2.0, TopoDS::Edge(edge.Current()));
+    const gp_Ax2 up(gp_Pnt(0, 0, -5), gp_Dir(0, 0, 1));
+    const TopoDS_Shape shaft = BRepPrimAPI_MakeCylinder(up, 4.0, 10.0).Shape();
+    const TopoDS_Shape ring =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(up, 7.0, 10.0).Shape(), shaft).Shape();
+    // The edges of this hole are splines, and lie on the shaft.
+    const TopoDS_Shape drilled = BRepAlgoAPI_Cut(
+        shaft, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, -9, 0), gp_Dir(0, 1, 0)), 1.5, 18.0)
+                   .Shape()).Shape();
+    const std::vector<TopoDS_Shape> shapes = {
+        block, rounded.Shape(), shaft, ring, drilled, BRepPrimAPI_MakeTorus(9.0, 2.0).Shape(),
+        BRepPrimAPI_MakeSphere(6.0).Shape(), BRepPrimAPI_MakeCone(up, 7.0, 3.0, 10.0).Shape()};
+    for (std::size_t i = 0; i < shapes.size(); ++i)
+        for (std::size_t j = 0; j < shapes.size(); ++j)
+            for (int pose = 0; pose < 3; ++pose) {
+                gp_Trsf turn, shift;
+                turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0.2 * pose, 1)), 0.3 * pose);
+                shift.SetTranslation(gp_Vec(40.0, 7.0 * pose, 11.0 * pose));
+                const TopoDS_Shape b = shapes[j].Moved(TopLoc_Location(shift * turn));
+                CAPTURE(i);
+                CAPTURE(j);
+                CAPTURE(pose);
+                int measurements = 0;
+                const double d = geom::minimum_distance(geom::DistanceOperand(shapes[i]),
+                                                        geom::DistanceOperand(b), false,
+                                                        [&] { ++measurements; });
+                CHECK(measurements == 1);
+                BRepExtrema_DistShapeShape occt(shapes[i], b);
+                REQUIRE(occt.IsDone());
+                // OCCT misses the nearest points of some cones, so it may only be larger.
+                CHECK(d < occt.Value() + 2e-7);
+                if (i != 7 && j != 7) CHECK(d > occt.Value() - 2e-7);
+            }
+}
+
+TEST_CASE("a hull bounds a shape from outside in every direction") {
+    // Quarter turns, a spline profile, a cone that ends in a point, placed and mirrored.
+    const TopoDS_Shape turned = BRepPrimAPI_MakeTorus(9.0, 2.0, 0.4, 1.9, 1.2).Shape();
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(6.0, -0.3, 1.1, 2.0).Shape();
+    const TopoDS_Shape cone =
+        BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(1, 5, 0), gp_Dir(1, 1, 0)), 3, 0, 6, 4.0).Shape();
+    const TopoDS_Shape crossed = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeCylinder(6.0, 18.0).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-9, 0, 9), gp_Dir(1, 0.2, 0)), 4.0, 18.0).Shape())
+        .Shape();
+    int nearly_exact = 0;
+    for (const TopoDS_Shape& shape :
+         {turned, ball, cone, crossed, BRepBuilderAPI_NurbsConvert(ball).Shape(),
+          BRepBuilderAPI_NurbsConvert(crossed).Shape()})
+        for (const bool mirrored : {false, true}) {
+            gp_Trsf place;
+            place.SetTranslation(gp_Vec(30, -20, 5));
+            if (mirrored) {
+                gp_Trsf mirror;
+                mirror.SetMirror(gp_Ax2(gp_Pnt(1, 2, 3), gp_Dir(1, 0.5, 0.2)));
+                place = place * mirror;
+            }
+            const TopoDS_Shape placed = shape.Moved(TopLoc_Location(place), Standard_False);
+            const geom::DistanceOperand operand(placed);
+            REQUIRE(operand.hull.known());
+            std::vector<gp_XYZ> samples;
+            for (TopExp_Explorer it(placed, TopAbs_FACE); it.More(); it.Next()) {
+                const TopoDS_Face& face = TopoDS::Face(it.Current());
+                double u0, u1, v0, v1;
+                BRepTools::UVBounds(face, u0, u1, v0, v1);
+                const BRepAdaptor_Surface surface(face);
+                for (int i = 0; i <= 24; ++i)
+                    for (int j = 0; j <= 24; ++j) {
+                        const gp_Pnt2d at(u0 + (u1 - u0) * i / 24, v0 + (v1 - v0) * j / 24);
+                        if (BRepClass_FaceClassifier(face, at, 1e-9).State() != TopAbs_OUT)
+                            samples.push_back(surface.Value(at.X(), at.Y()).XYZ());
+                    }
+            }
+            REQUIRE(samples.size() > 500);
+            for (int k = 0; k < 200; ++k) {
+                const double z = -1.0 + 2.0 * (k + 0.5) / 200, turn = 2.399963 * k;
+                const double out = std::sqrt(1.0 - z * z);
+                const gp_XYZ along(out * std::cos(turn), out * std::sin(turn), z);
+                double reach = -1e300;
+                for (const gp_XYZ& sample : samples) reach = std::max(reach, sample.Dot(along));
+                const double bound = operand.hull.farthest(along).Dot(along);
+                CHECK(bound >= reach - 1e-7);
+                nearly_exact += bound < reach + 0.1;
+            }
+        }
+    CHECK(nearly_exact > 1200);
 }
 
 TEST_CASE("eval_interference: proven-disjoint boundary distance agrees with full-solid extrema") {

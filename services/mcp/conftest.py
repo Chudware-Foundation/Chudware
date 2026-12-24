@@ -87,6 +87,7 @@ def scratch_hostd_state(monkeypatch, tmp_path):
     # On elevated Windows runners Python-created Chudware folders can be owned
     # by Administrators. Let hostd create its own leaf with the TokenUser owner
     # and private ACL it requires. Never share the session's state or log.
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))  # the same folder elsewhere
     if os.name == "nt":
         monkeypatch.setenv("APPDATA", str(tmp_path / "state"))
         monkeypatch.delenv("CHUDWARE_HOSTD_PIPE", raising=False)

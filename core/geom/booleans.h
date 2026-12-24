@@ -162,15 +162,16 @@ TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept,
                       bool outward = false, TopTools_MapOfShape* valid = nullptr);
 
-// Linux: let OCCT turn a hardware fault inside its own algorithms into a Standard_Failure.
+// Keeps a hardware fault in the kernel from ending the process (util/hardware_fault.h).
+// Linux: also let OCCT turn one inside its own algorithms into a Standard_Failure.
 // OCCT 7.9.3 reads through a null approximation in ProjLib_ComputeApprox on some near-
 // tangent face pairs, and with no handler that SIGSEGV killed hostd and every open document
 // (on Windows, SEH in chudware_call already recovers). The boolean runs each face-face
 // intersection under OCC_CATCH_SIGNALS, and the system OCCT is built with
 // OCC_CONVERT_SIGNALS, so with OCCT's handler installed the fault becomes one failed
-// intersection and the feature fails with an error. Installs only on signals that still
-// have their default action, and leaves the process's own termination signals (SIGINT,
-// SIGTERM, SIGHUP, ...) as they were. Idempotent; a no-op on Windows.
+// intersection and the feature fails with an error. OCCT's handler is installed only on
+// signals that still have their default action, and the process's own termination signals
+// (SIGINT, SIGTERM, SIGHUP, ...) stay as they were. Idempotent.
 void install_kernel_signal_handlers();
 
 }  // namespace geom

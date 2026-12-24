@@ -1844,46 +1844,65 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             }
         const AssemblyResult* ares = s.is_assembly() ? s.asm_result.get() : nullptr;
         const std::string base_dir = ares ? component_source_base(s) : std::string();
-        auto owners_of = [&](const std::string& name, const TopoDS_Shape& common) {
-            json ids = json::array();
-            const auto found = by_name.find(name);
-            if (found == by_name.end() || found->second == kNoSource) return ids;
-            const std::size_t src = sources[found->second];
-            if (src == kNoSource) return ids;
-            TopoDS_Shape shape;
-            if (part && src < part->shapes.size()) {
-                shape = part->shapes[src];
-            } else if (ares && src < ares->bodies.size()) {
-                try {
-                    shape = placed_world_shape(ares->bodies[src], std::nullopt);
-                } catch (const Standard_Failure&) {
-                    return ids;
-                }
-            }
-            std::set<std::string> features;
-            for (int face : interference_bounding_faces(shape, common)) {
-                std::string owner;
-                if (part) {
-                    const auto it = part_owner.find({static_cast<int>(src) + 1, face});
-                    if (it != part_owner.end()) owner = it->second;
-                } else {
-                    owner = component_pick_owner(s.doc, base_dir, ares->bodies[src], "face", face);
-                }
-                owner = owner.substr(0, owner.find('#'));  // a split piece -> its feature
-                if (!owner.empty()) features.insert(owner);
-            }
-            for (const std::string& f : features) ids.push_back(f);
-            return ids;
-        };
         json& rows = report["interferences"];
+        struct Side {
+            std::size_t row;
+            const char* key;
+            std::size_t source;
+            std::set<int> faces;
+        };
+        std::vector<Side> sides;
         for (std::size_t k = 0; k < rows.size(); ++k) {
-            json& row = rows[k];
+            const json& row = rows[k];
             if (overlap_shapes[k].IsNull() || !row.is_object() || !row.contains("a") ||
                 !row.contains("b") || !row["a"].is_string() || !row["b"].is_string()) continue;
-            json a = owners_of(row["a"].get<std::string>(), overlap_shapes[k]);
-            json b = owners_of(row["b"].get<std::string>(), overlap_shapes[k]);
-            if (!a.empty()) row["a_features"] = std::move(a);
-            if (!b.empty()) row["b_features"] = std::move(b);
+            for (const auto& [name, key] : {std::pair("a", "a_features"), std::pair("b", "b_features")}) {
+                const auto found = by_name.find(row[name].get<std::string>());
+                if (found != by_name.end() && found->second != kNoSource &&
+                    sources[found->second] != kNoSource)
+                    sides.push_back({k, key, sources[found->second], {}});
+            }
+        }
+        chudware::pool::shared().parallel_for(static_cast<int>(sides.size()), [&](int index) {
+            Side& side = sides[index];
+            try {
+                TopoDS_Shape shape;
+                if (part && side.source < part->shapes.size())
+                    shape = part->shapes[side.source];
+                else if (ares && side.source < ares->bodies.size())
+                    shape = placed_world_shape(ares->bodies[side.source], std::nullopt);
+                side.faces = interference_bounding_faces(shape, overlap_shapes[side.row]);
+            } catch (const Standard_Failure&) {
+            }
+        });
+        // Asking for a component's owners reads its file's state and measures the part, so ask
+        // once for all its faces.
+        std::map<std::pair<int, int>, std::string> component_owner;  // (source, face) -> feature
+        if (ares) {
+            std::map<std::size_t, std::set<int>> wanted;
+            for (const Side& side : sides)
+                if (!side.faces.empty())
+                    wanted[side.source].insert(side.faces.begin(), side.faces.end());
+            for (const auto& [source, faces] : wanted) {
+                const std::vector<int> ids(faces.begin(), faces.end());
+                const auto owners =
+                    component_pick_owners(s.doc, base_dir, ares->bodies[source], "face", ids);
+                for (std::size_t i = 0; i < ids.size(); ++i)
+                    component_owner[{static_cast<int>(source), ids[i]}] = owners[i];
+            }
+        }
+        for (const Side& side : sides) {
+            const int source = static_cast<int>(side.source);
+            std::set<std::string> features;
+            for (const int face : side.faces) {
+                const auto& known = part ? part_owner : component_owner;
+                const auto it = known.find({part ? source + 1 : source, face});
+                if (it == known.end()) continue;
+                // a split piece -> its feature
+                const std::string owner = it->second.substr(0, it->second.find('#'));
+                if (!owner.empty()) features.insert(owner);
+            }
+            if (!features.empty()) rows[side.row][side.key] = features;
         }
     }
     report["scope"] = std::move(scope);

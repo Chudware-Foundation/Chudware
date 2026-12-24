@@ -388,6 +388,34 @@ void check_local_region(const MeshOut& m, double requested,
 
 // ── Tests ──────────────────────────────────────────────────────────────────────────────────
 
+// First, because what the other cases leave in memory counts against its budget.
+TEST_CASE("a study short of memory says it is slow, and why, while it runs") {
+    const auto previous = chudware::governor::set_host_memory_probe(
+        +[] { return chudware::governor::HostMem{2ull << 30, 2ull << 30}; });
+    std::vector<json> events;
+    chudware::sim::set_progress_sink(
+        +[](const char* text, void* out) {
+            static_cast<std::vector<json>*>(out)->push_back(json::parse(text));
+        },
+        &events);
+    const std::string step =
+        write_step(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 30, 30, 30).Shape(), "short_of_memory");
+    json study = make_study(step, 0.5, /*order=*/2, plane_grid_z(0, 30, 0, 30, 0),
+                            plane_grid_z(0, 30, 0, 30, 30), /*F=*/-100.0);
+    study["target_size_mm"] = 1.8;  // the direct solver needs 1.3 GB, the iterative one 0.9
+    const json r = chudware::sim::fea_run_static(study);
+    chudware::sim::set_progress_sink(nullptr, nullptr);
+    chudware::governor::set_host_memory_probe(previous);
+    REQUIRE_MESSAGE(r.value("ok", false), r.value("error", ""));
+    REQUIRE(r.at("provenance").at("governor").value("solver_fallback", "") == "iccg");
+    CHECK(r.at("solver_notes").dump().find("ten times longer") != std::string::npos);
+    std::string running;
+    for (const json& e : events)
+        if (e.at("phase") == "solve") running = e.value("note", "");
+    CHECK_MESSAGE(running.find("short of memory") != std::string::npos, running);
+    CHECK_MESSAGE(running.find("fits the direct solver") != std::string::npos, running);
+}
+
 TEST_CASE("advanced part: boss+pocket plate meshes (tet10) + solves static, bounded time") {
     const auto t0 = std::chrono::steady_clock::now();
     TopoDS_Shape shape = build_boss_pocket_plate();
@@ -859,33 +887,6 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     CHECK(contact.at("load_path").at("carried_n").get<double>() ==
           doctest::Approx(force).epsilon(0.01));
     CHECK(r.at("summary").at("max_disp_mm").get<double>() < 0.1);
-}
-
-TEST_CASE("a study short of memory says it is slow, and why, while it runs") {
-    const auto previous = chudware::governor::set_host_memory_probe(
-        +[] { return chudware::governor::HostMem{2ull << 30, 2ull << 30}; });
-    std::vector<json> events;
-    chudware::sim::set_progress_sink(
-        +[](const char* text, void* out) {
-            static_cast<std::vector<json>*>(out)->push_back(json::parse(text));
-        },
-        &events);
-    const std::string step =
-        write_step(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 30, 30, 30).Shape(), "short_of_memory");
-    json study = make_study(step, 0.5, /*order=*/2, plane_grid_z(0, 30, 0, 30, 0),
-                            plane_grid_z(0, 30, 0, 30, 30), /*F=*/-100.0);
-    study["target_size_mm"] = 2.5;
-    const json r = chudware::sim::fea_run_static(study);
-    chudware::sim::set_progress_sink(nullptr, nullptr);
-    chudware::governor::set_host_memory_probe(previous);
-    REQUIRE_MESSAGE(r.value("ok", false), r.value("error", ""));
-    REQUIRE(r.at("provenance").at("governor").value("solver_fallback", "") == "iccg");
-    CHECK(r.at("solver_notes").dump().find("ten times longer") != std::string::npos);
-    std::string running;
-    for (const json& e : events)
-        if (e.at("phase") == "solve") running = e.value("note", "");
-    CHECK_MESSAGE(running.find("short of memory") != std::string::npos, running);
-    CHECK_MESSAGE(running.find("fits the direct solver") != std::string::npos, running);
 }
 
 TEST_CASE("contact: a node off its own round face still reads the true gap") {

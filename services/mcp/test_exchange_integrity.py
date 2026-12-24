@@ -261,11 +261,14 @@ def test_cyclic_native_references_refuse_without_waiting_on_the_cache(tmp_path, 
 
 def test_detached_native_import_is_reproducible_and_edits_save_separately(
         tmp_path, docs, monkeypatch):
+    from services import paths
     from services.mcp import cad_common as C
 
     # Exercise the real daemon's no-handoff behavior in this module's owned pool.
     assert cb.active_daemon_mode()
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    scratch = tmp_path / "scratch"
+    monkeypatch.setattr(paths, "scratch_workspace", lambda: scratch)
     source = new_doc(docs)
     box(source)
     destination = tmp_path / "parts" / "base.step+"
@@ -292,10 +295,11 @@ def test_detached_native_import_is_reproducible_and_edits_save_separately(
     assert swept["errors"] == []
     assert destination.read_bytes() == before
     assert not list(tmp_path.glob("*.step+"))
-    # Unedited provenance is reproducible scratch, not source-overwrite authority.
+    # Unedited provenance is reproducible scratch, not source-overwrite authority: saved
+    # without a path it goes to the scratch workspace, never into the project.
     saved, _ = _call("save_part", {"doc_id": did})
     assert saved["ok"], saved
-    detached_path = tmp_path / "base_revD.step+"
+    detached_path = scratch / "base_revD.step+"
     assert saved["path"] == str(detached_path)
     assert detached_path.is_file()
     assert destination.read_bytes() == before
@@ -310,7 +314,8 @@ def test_detached_native_import_is_reproducible_and_edits_save_separately(
         {"type": "transform", "body": "f1", "translate": [40, 0, 0]}]})
     assert moved["ok"], moved
     assert moved["scratch"] is True and "saved_path" not in moved, moved
-    assert list(tmp_path.glob("*.step+")) == [detached_path]
+    assert not list(tmp_path.glob("*.step+"))
+    assert list(scratch.iterdir()) == [detached_path]
     assert destination.read_bytes() == before
     authored_path = tmp_path / "authored.step+"
     kept, _ = _call("save_part", {"doc_id": edited, "path": str(authored_path)})
