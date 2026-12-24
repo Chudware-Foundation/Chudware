@@ -348,6 +348,7 @@ add_library(chudware_util STATIC
   util/expr.cpp
   util/aicm_handoff.cpp
   util/resource_governor.cpp
+  util/hardware_fault.cpp
   util/thread_pool.cpp
   util/platform_paths.cpp
   util/managed_tools.cpp

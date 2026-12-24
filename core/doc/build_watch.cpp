@@ -8,6 +8,8 @@
 #include "util/hardware_fault.h"
 #include "util/thread_pool.h"
 
+#include <OSD_Parallel.hxx>
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -15,7 +17,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <set>
 #include <stdexcept>
@@ -24,6 +25,10 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <process.h>
 #endif
 
@@ -76,10 +81,25 @@ constexpr const char* kNotAgain =
     "The part is otherwise unaffected. Change this step or one before it; the same step is not "
     "tried again until Chudware restarts.";
 
-// Tests name a feature to hang or crash on: CHUDWARE_TEST_BUILD_FAULT="hang:<name>".
+// Tests name a feature to hang or crash on: CHUDWARE_TEST_BUILD_FAULT="hang:<name>", "crash:"
+// for the build's own thread, and "crash-helper:" or "crash-beside:" for one of the kernel's
+// helper threads, or the build's own while they work with it.
 bool fault_wanted(const char* kind, const std::string& name) {
     const char* set = std::getenv("CHUDWARE_TEST_BUILD_FAULT");
     return set && !name.empty() && std::string(kind) + ":" + name == set;
+}
+
+void crash() { *static_cast<volatile int*>(nullptr) = 1; }
+
+void crash_among_helpers(bool on_helper) {
+    const auto caller = std::this_thread::get_id();
+    std::atomic<bool> joined{false};
+    OSD_Parallel::For(0, 1000, [&](int) {
+        const bool helper = std::this_thread::get_id() != caller;
+        if (helper) joined = true;
+        if (helper == on_helper && joined) crash();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    });
 }
 
 }  // namespace
@@ -105,7 +125,9 @@ void BuildWatch::feature(std::size_t index, const std::string& id, const std::st
 }
 
 void BuildWatch::fault_for_testing() {
-    if (fault_wanted("crash", name_)) *static_cast<volatile int*>(nullptr) = 1;
+    if (fault_wanted("crash", name_)) crash();
+    if (fault_wanted("crash-helper", name_)) crash_among_helpers(true);
+    if (fault_wanted("crash-beside", name_)) crash_among_helpers(false);
     if (fault_wanted("hang", name_))
         for (int after = 0; after < 10;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -174,33 +196,23 @@ struct BuildThread {
     }
 
 #ifdef _WIN32
-    static int note_fault(BuildThread* self, const EXCEPTION_POINTERS* info) {
+    static int note_fault(BuildThread* self, EXCEPTION_POINTERS* info) {
         self->fault = info->ExceptionRecord->ExceptionCode;
         self->fault_at = info->ExceptionRecord->ExceptionAddress;
-        return util::hardware_fault_filter(self->fault);
+        return util::crash_filter(info);
     }
 
     static void crashed(BuildThread* self) {
-        char at[MAX_PATH + 32] = "";
-        HMODULE module = nullptr;
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               static_cast<const char*>(self->fault_at), &module)) {
-            char path[MAX_PATH] = "";
-            GetModuleFileNameA(module, path, MAX_PATH);
-            const char* file = std::strrchr(path, '\\');
-            std::snprintf(at, sizeof at, " in %s+0x%llx", file ? file + 1 : path,
-                          static_cast<unsigned long long>(static_cast<char*>(self->fault_at) -
-                                                          reinterpret_cast<char*>(module)));
-        }
-        char text[MAX_PATH + 64];
-        std::snprintf(text, sizeof text, "fault 0x%08x%s", self->fault, at);
         // `self` is left allocated: the interrupted build's state is not safe to destroy.
-        finish(*self->watch, std::make_exception_ptr(std::runtime_error(text)), true);
+        finish(*self->watch, std::make_exception_ptr(std::runtime_error(
+                                 util::describe_fault(self->fault, self->fault_at))), true);
     }
 
     static unsigned __stdcall entry(void* raw) {
+        ULONG keep = 64u << 10;  // for looking at a stack overflow
+        SetThreadStackGuarantee(&keep);
         __try {
+            geom::install_kernel_signal_handlers();
             run(static_cast<BuildThread*>(raw));
         } __except (note_fault(static_cast<BuildThread*>(raw), GetExceptionInformation())) {
             crashed(static_cast<BuildThread*>(raw));

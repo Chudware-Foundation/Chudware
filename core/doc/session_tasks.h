@@ -1,5 +1,7 @@
 #pragma once
 
+#include "util/hardware_fault.h"
+
 #include <algorithm>
 #include <chrono>
 #include <future>
@@ -37,7 +39,7 @@ std::shared_future<void> tracked_background_task(Fn&& fn) {
         [task = std::forward<Fn>(fn)]() mutable {
             // Release captured sessions before making the future ready.
             auto work = std::move(task);
-            work();
+            util::guarded([&] { work(); });
         }).share();
     registry.futures.push_back(future);
     return future;

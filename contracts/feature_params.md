@@ -1285,6 +1285,10 @@ A step is also given up once it has run 5 minutes and the client that asked for 
 `reason`: `timed_out`, `crashed` or `requested`, `fault` for a crash, and an increasing
 `serial`), and `abandoned`, how many of them still run in the background.
 
+A crash on a helper thread, where the kernel or the engine shares out part of the work, reaches
+the step as an ordinary error whose text starts "the geometry kernel crashed on this step". Such
+a step is not in `stopped`, and it is tried again when it is sent again.
+
 For a new neutral STEP part, `import_file(display_quality="draft"|"standard"|"fine")`
 sets the initial display tessellation tier. The optional flag keeps the engine
 default when omitted and is rejected with `into` on STEP. Compact STEP replies

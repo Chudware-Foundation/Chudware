@@ -2427,6 +2427,30 @@ def test_a_stuck_edit_ends_neither_the_daemon_nor_the_other_parts(
     owner.call("doc_apply_ops", {"doc_id": held, "ops": _named_box("Lid", 30)})
 
 
+@pytest.mark.parametrize("fault", ["crash", "crash-helper", "crash-beside"])
+def test_a_crashing_edit_ends_neither_the_daemon_nor_the_other_parts(
+        scratch_daemon, monkeypatch, fault):
+    """On the rebuild's own thread, on one of the kernel's helper threads, or beside them."""
+    monkeypatch.setenv("CHUDWARE_TEST_BUILD_FAULT", f"{fault}:Stuck")
+    owner, other = DaemonClient(), DaemonClient()
+    owner.connect()
+    pid = _pid(owner)
+    scratch_daemon.append(pid)
+    other.connect()
+    part = owner.call("doc_new", {"name": "crashing"})["doc_id"]
+    owner.call("doc_apply_ops", {"doc_id": part, "ops": _named_box("Base", 10)})
+    free = other.call("doc_new", {"name": "free"})["doc_id"]
+    before = _doc_row(owner, part)["revision"]
+    for _ in range(3):
+        reply = owner.call("doc_apply_ops", {"doc_id": part, "ops": _named_box("Stuck", 20)})
+        assert "rejected_tree" in reply
+        assert "the geometry kernel crashed on this step" in json.dumps(reply)
+    assert _doc_row(other, part)["revision"] == before
+    other.call("doc_apply_ops", {"doc_id": free, "ops": _named_box("Lid", 5)})
+    owner.call("doc_apply_ops", {"doc_id": part, "ops": _named_box("Lid", 30)})
+    assert _pid(owner) == _pid(other) == pid
+
+
 def test_the_daemon_exits_while_a_stuck_step_still_runs(scratch_daemon, monkeypatch):
     monkeypatch.setenv("CHUDWARE_TEST_BUILD_FAULT", "hang:Stuck")
     a, b = DaemonClient(), DaemonClient()

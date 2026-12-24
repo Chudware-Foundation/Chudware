@@ -1,6 +1,7 @@
 // thread_pool.cpp — see thread_pool.h.
 #include "util/thread_pool.h"
 
+#include "util/hardware_fault.h"
 #include "util/resource_governor.h"
 
 #include <algorithm>
@@ -143,11 +144,13 @@ void ThreadPool::parallel_for(int n, const std::function<void(int)>& body, int l
 
     auto worker_body = [&]() {
         try {
-            for (;;) {
-                const unsigned i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= static_cast<unsigned>(n)) break;
-                body(static_cast<int>(i));
-            }
+            util::guarded([&] {
+                for (;;) {
+                    const unsigned i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= static_cast<unsigned>(n)) break;
+                    body(static_cast<int>(i));
+                }
+            });
         } catch (...) {
             std::lock_guard<std::mutex> guard(mu_);
             if (!exc) exc = std::current_exception();
@@ -189,8 +192,8 @@ std::future<void> ThreadPool::submit(std::function<void()> task) {
         return p.get_future();
     }
 
-    auto shared_task =
-        std::make_shared<std::packaged_task<void()>>(std::move(task));
+    auto shared_task = std::make_shared<std::packaged_task<void()>>(
+        [task = std::move(task)] { util::guarded(task); });
     std::future<void> fut = shared_task->get_future();
     {
         std::unique_lock<std::mutex> lk(mu_);

@@ -52,6 +52,27 @@ TEST_CASE("parallel_for sum matches serial (correctness)") {
                 parallel, serial, wall_ms(t0));
 }
 
+#ifdef _WIN32
+TEST_CASE("a crash in the work is thrown to the caller and costs no worker") {
+    ThreadPool pool(3);
+    const auto crash = [](int i) {
+        if (i == 5) *static_cast<volatile int*>(nullptr) = 1;
+    };
+    for (int i = 0; i < 10; ++i) CHECK_THROWS_AS(pool.parallel_for(64, crash), std::runtime_error);
+    CHECK_THROWS_AS(pool.submit([&] { crash(5); }).get(), std::runtime_error);
+
+    // All three still work: they only get past this together.
+    std::atomic<int> here{0};
+    pool.parallel_for(3, [&](int) {
+        ++here;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (here < 3 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    });
+    CHECK(here == 3);
+    pool.wait();
+}
+#endif
+
 TEST_CASE("pool caps workers to governed budget under nested submits") {
     const auto t0 = std::chrono::steady_clock::now();
     // Fixed small pool — nested parallel_for from a worker MUST run inline so
