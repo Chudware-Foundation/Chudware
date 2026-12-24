@@ -1621,17 +1621,20 @@ def test_agent_discard_is_not_blocked_by_its_own_sibling_connection(scratch_daem
     assert agent.call("doc_discard", {"doc_id": shared}).get("detached") is True
 
 
-def test_an_agents_broken_part_can_be_discarded(scratch_daemon):
-    """No recovery copy can be made of a part that does not build. That kept it open for
-    good: every close_part(discard=True) answered closed:false."""
+def test_an_agents_part_without_a_recovery_copy_can_be_discarded(scratch_daemon, tmp_path):
+    """No recovery copy could be made of a part whose geometry was broken. That kept it open
+    for good: every close_part(discard=True) answered closed:false."""
     agent = DaemonClient(writer_group="turn")
     agent.connect()
     scratch_daemon.append(_pid(agent))
     doc = agent.call("doc_new", {"name": "broken"})["doc_id"]
     agent.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
-    reply = agent.call("doc_apply_ops", {"doc_id": doc, "ops": [{"op": "add_feature", "feature": {
-        "type": "fillet", "params": {"radius": 50}, "refs": {"edges": ["edge.99"]}}}]})
-    assert any(not f["ok"] for f in reply["rebuild"]["feature_status"]), reply
+    root = tmp_path / "state" / "Chudware" / "hostd_autosave" / os.environ["CHUDWARE_INSTANCE_KEY"]
+    orphaned = root / "orphaned"
+    if orphaned.exists():
+        orphaned.rmdir()
+    root.mkdir(parents=True, exist_ok=True)
+    orphaned.write_text("no copy can be written here")
     assert agent.call("doc_discard", {"doc_id": doc}).get("discarded") is True
     assert doc not in [d["doc_id"] for d in agent.call("doc_list", {})["docs"]]
 
