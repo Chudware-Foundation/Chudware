@@ -25,7 +25,6 @@
 #include "settings_form.h"
 #include "layout.h"  // overlayBand
 #include "tool_panel_catalog.h"
-#include "config_panel.h"
 
 #include "../core/app_state.h"
 #include "../core/engine_events.h"

@@ -639,8 +639,6 @@ struct FilMenuDrawer {
             leftPaneEntry("FeatureManager",     AppState::LP_FeatureManager);
             leftPaneEntry("PropertyManager",    AppState::LP_PropertyManager,
                           st.propertyManager && st.propertyManager->active());
-            leftPaneEntry("ConfigurationManager", AppState::LP_Configurations,
-                          !ui::workspaceHomeActive(st));
             leftPaneEntry("Explorer",           AppState::LP_Explorer);
             ImGui::MenuItem("Design Table",     nullptr, &st.showDesignTablePanel);
             ImGui::MenuItem("Cut List",         nullptr, &st.showCutListPanel);

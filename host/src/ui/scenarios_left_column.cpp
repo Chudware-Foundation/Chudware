@@ -1,4 +1,4 @@
-// CHUDWARE_SHOT=left_column: Configurations, Equations, Measure and sketch relations in the left
+// CHUDWARE_SHOT=left_column: Equations, Measure and sketch relations in the left
 // column, driven with real mouse input over a real part.
 #include "scenarios_internal.h"
 
@@ -71,7 +71,7 @@ void leftColumnTick(AppState& st) {
     const auto inColumn = [](const char* label) {
         return shotItem(label, true, "FeatureManager##LeftPane");
     };
-    // The column's nth tab: Explorer, Feature Manager, Configurations, Changes.
+    // The column's nth tab: Explorer, Feature Manager, Changes.
     const auto railTab = [](size_t n) -> const nlohmann::json* {
         std::vector<const nlohmann::json*> tabs;
         for (const auto& item : ui::audit::observedItems())
@@ -139,12 +139,12 @@ void leftColumnTick(AppState& st) {
         next(40); return;
     }
     case 1:
-        if (click(railTab(2))) next(30);
+        if (click(railTab(0))) next(30);
         return;
     case 2:
-        if (!check("configurations_is_a_tab", st.leftPaneTab == AppState::LP_Configurations &&
-                       inColumn("Add...") && !st.openSettings)) return;
-        shoot("configurations"); next(); return;
+        if (!check("three_tabs", st.leftPaneTab == AppState::LP_Explorer && railTab(2) &&
+                       !railTab(3))) return;
+        shoot("tabs"); next(); return;
     case 3:
         st.showEquations = true;
         next(); return;

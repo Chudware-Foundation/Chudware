@@ -4,8 +4,7 @@
 // driven params (+ per-feature suppression). A cell edit writes that config's override via the
 // Configurations RPCs (config_set_override / config_set_suppression) through DocMirror::callConfig,
 // which ingests the ops-response for the ACTIVE config (so editing the active row updates the
-// viewport live) and is a metadata write for inactive rows. Mirrors config_panel's structure,
-// registration, and DocMirror usage; the read-only Configurations panel stays unchanged.
+// viewport live) and is a metadata write for inactive rows.
 #include "design_table_panel.h"
 
 #include <algorithm>
@@ -45,7 +44,7 @@ static bool overrideNumber(const nlohmann::json& v, double& out) {
 }
 
 // A param_overrides entry's typed expression ("=d1*2"), if any (so we display the equation rather
-// than the cached value, matching the read-only Configurations panel).
+// than the cached value).
 static std::string overrideExpr(const nlohmann::json& v) {
     if (v.is_object()) return djstr(v, "expr");
     return std::string();
@@ -92,7 +91,7 @@ static std::string featureName(AppState& st, const std::string& fid) {
 }
 
 // True when the active document is a part/asm we can show a design table for (not a drawing tab,
-// not the empty start state). Mirrors config_panel::configsApplicable.
+// not the empty start state).
 static bool dtApplicable(AppState& st) {
     return st.docMirror.hasDoc() && st.workerStarted && !st.activeTabIsDrawing();
 }
@@ -324,7 +323,7 @@ void DesignTablePanel::draw(AppState& st) {
         invalidate();
     }
     // Auto-invalidate when the mirror advanced its revision (an edit, undo/redo, a config op done
-    // in the Configurations panel): the cached set may be stale.
+    // elsewhere): the cached set may be stale.
     if (cacheValid_ && cacheRevision_ != st.docMirror.revision()) cacheValid_ = false;
     if (!cacheValid_) refresh(st);
 
@@ -398,7 +397,7 @@ void DesignTablePanel::draw(AppState& st) {
         ImGui::EndPopup();
     }
 
-    // ---- add-config inline prompt (mirrors config_panel) ----
+    // ---- add-config inline prompt ----
     if (addCfgOpen_) {
         ImGui::Separator();
         ImGui::TextColored(dimCol, "New configuration");
@@ -429,7 +428,10 @@ void DesignTablePanel::draw(AppState& st) {
     ImGui::Separator();
 
     if (names_.empty()) {
-        ImGui::TextColored(dimCol, "No configurations.");
+        ImGui::TextColored(dimCol, "%s",
+                           cacheValid_ ? "No configurations."
+                           : lastError_.empty() ? "Reading configurations\xe2\x80\xa6"
+                                                : "The configurations could not be read.");
         ImGui::End();
         return;
     }

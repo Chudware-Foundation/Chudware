@@ -53,7 +53,6 @@ namespace render { class IdPass; class Overlays; struct DocMesh; }
 // pointer member, so the headers are NOT pulled in here (app_state.h stays GL-light).
 namespace ui {
 class PropertyManager;
-class ConfigPanel;
 class SketchMode;
 class Sketch3DMode;   // 3D free-space sketcher (sketch3d features) — app-wide singleton
 class SimManager;
@@ -1748,7 +1747,7 @@ struct AppState {
     bool showArtifacts = false;  // Copilot: hide chat log, show Session Artifacts (logo-right button)
     // Design Table panel (SolidWorks Design Table). Dockable "Design Table" window in the right
     // task pane; View > Design Table toggles it. An editable grid (rows=configs, columns=driven
-    // params + per-feature suppression) over the same config_* RPCs the Configurations panel reads.
+    // params + per-feature suppression) over the config_* RPCs; the one place to manage configurations.
     bool showDesignTablePanel = false;
     // Weldment Cut List panel (SolidWorks Weldment Cut List). Dockable "Cut List" window in the
     // right task pane; View > Cut List toggles it. Only meaningful for part docs with weldments.
@@ -1798,11 +1797,11 @@ struct AppState {
     bool showSimulationTools = false; // View-gated advanced module; hidden from default ribbon
     bool showPcbTools = false;        // View-gated ECAD module; hidden until requested/used
     bool showFeatureTree = true;   // View > FeatureManager (C16)
-    // Wave 1D: SW-faithful tabbed LEFT pane — Explorer / FeatureManager / PropertyManager /
-    // Configurations as switchable tabs in one dock window. The PropertyManager auto-selects its
+    // Wave 1D: SW-faithful tabbed LEFT pane — Explorer / FeatureManager / PropertyManager
+    // as switchable tabs in one dock window. The PropertyManager auto-selects its
     // tab while a command form is active; closing the form returns to the FeatureManager tab.
     enum LeftPaneTab { LP_Explorer = 0, LP_FeatureManager = 1, LP_PropertyManager = 2,
-                       LP_Configurations = 3, LP_Simulation = 4, LP_Changes = 6 };
+                       LP_Simulation = 4, LP_Changes = 6 };
     int leftPaneTab = LP_FeatureManager;
     int simSidebarTab = 1;  // Simulate sidebar: 0 = Explorer, 1 = Simulation Manager
     // One-shot: the Simulate workspace's left rail switches to its Simulation Manager tab next
@@ -1827,10 +1826,6 @@ struct AppState {
     // DocSession — it guards its doc id and auto-exits on a doc switch). Never null after startup.
     ui::Sketch3DMode*    sketch3dMode            = nullptr;
     ui::EvaluateDialogs* fallbackEvaluate        = nullptr;
-    // Configurations left-pane tab (SolidWorks ConfigurationManager). The live ConfigPanel is owned
-    // by run_gui and borrowed here so ui::drawLeftPane's Configurations case can render it
-    // (ConfigPanel::drawEmbedded). Null until run_gui wires it.
-    ui::ConfigPanel* configPanel = nullptr;           // owned by run_gui
 
     // ---- C19: simulation + result-overlay UI state ----
     core::SimClient* simClient = nullptr;  // owned by run_gui (single solve worker, shared)

@@ -5,9 +5,9 @@
 // Editing a cell writes that config's override (or suppression) through the Configurations engine
 // RPCs, so the model updates — editing the ACTIVE config's row updates the viewport live; editing
 // an inactive row is a metadata write that takes effect when that config is activated. This is the
-// editing front-end for the read-only Configurations panel (config_panel.{h,cpp}).
+// one place in the app to add, delete, switch and edit configurations.
 //
-// Backed by the same engine config_* RPCs the ConfigurationManager uses: config_list is read on
+// Backed by the engine's config_* RPCs: config_list is read on
 // the async lane (cache of names/active/detail) and DocMirror::callConfig (config_set_override /
 // config_set_suppression / config_add / config_delete / config_activate) ingests the ops-response
 // so the viewport + FeatureManager refresh on the active config. The config_list cache is read

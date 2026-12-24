@@ -407,7 +407,7 @@ config-specific custom properties and config rename.
 
 | Capability | SW acceptance condition | Status | Evidence |
 |---|---|---|---|
-| Named configurations | Add/Delete (last protected)/Activate, ≥1 always | done | rpc `config_add`/`config_delete`/`config_activate`; `core/doc/session.cpp`; host ConfigPanel |
+| Named configurations | Add/Delete (last protected)/Activate, ≥1 always | done | rpc `config_add`/`config_delete`/`config_activate`; `core/doc/session.cpp`; host DesignTablePanel |
 | Config-specific param overrides | Independent per-config dim values, non-mutating | done | rpc `config_set_override`; `core/doc/session.cpp` copy/validate/commit; `core/doc/document.cpp` configuration overlay |
 | Config-specific feature suppression | Suppress per config | done | rpc `config_set_suppression`; `core/doc/validate.cpp` validate_configurations |
 | Compile cache keyed on active config | Round-trip to a prior config is a cache hit | done | `core/doc/document.cpp` CompileCache env/config/feature hash chain; cache-hit behavior retains the prior acceptance assessment |
@@ -428,7 +428,7 @@ config-specific custom properties and config rename.
 | Per-config sketch suppression | Suppress individual sketch dims per config | **missing** | suppressions accept feature ids only |
 | Equations — external spreadsheet link | Link Design Table to Excel | **missing** | no spreadsheet linkage |
 | Equations — sensor-driven variables | Sensor value as a global variable | **missing** | no sensor concept |
-| Config-panel override display | Compact per-config override/suppression view | done | ConfigPanel selected-row expansion |
+| Per-config override display | Overrides and suppressions shown per configuration | done | Design Table cells |
 | Config list reflects undo/redo | Panel refreshes on any edit | done | auto-invalidate on docId/revision change |
 | Schema validation for configs | Reject dup names / unknown refs / bad active | done | rpc `doc_validate`; `core/doc/validate.cpp` validate_configurations; no current test count asserted |
 
@@ -582,7 +582,7 @@ and high-DPI ribbon arithmetic.
 | Copy / Paste features | Ctrl+C/V feature copy + cross-part | **missing** | menu items disabled; no engine op |
 | Document tabs — multi-doc + dirty | Named tabs, '*' dirty, close prompt | done | doc_tabs.cpp |
 | Units toggle — MMGS / IPS | Status-bar click reformats live | done | status_bar units token; persisted |
-| Configurations manager | List/switch/add/delete | done | config_panel + design_table_panel |
+| Configurations manager | List/switch/add/delete | done | design_table_panel |
 | Themes — dark/light runtime | Switch without restart | done | applyThemeNow (DPI bug fixed) |
 | DPI / HiDPI scaling | Clean at 100–200% + cross-monitor | **partial** | foundation sound; ribbon width bugs ≥2×, no cross-monitor handler |
 | Right-click viewport menu | Commands for the picked face/edge/component first; View list, zoom, appearance, clear | done | viewport context menu |

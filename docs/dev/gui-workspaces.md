@@ -283,7 +283,7 @@ keep refusals, limitations and truncated evidence visible. Scenario: `firmware`.
 
 `host/src/ui/doc_tabs.cpp` (document tabs), `file_explorer.cpp` (working-folder browser with
 filter, recents and vault changes), `console_panel.cpp`, `status_bar.cpp` (job status and the
-sticky "Engine daemon unreachable" chip), `title_bar.cpp`, `config_panel.cpp`,
+sticky "Engine daemon unreachable" chip), `title_bar.cpp`,
 `design_table_panel.cpp`, `cutlist_panel.cpp`, `toast.cpp`, and `scenarios.cpp` (the scenario
 harness).
 

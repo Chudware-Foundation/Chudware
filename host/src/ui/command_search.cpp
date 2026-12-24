@@ -134,15 +134,11 @@ const Action kActions[] = {
      kNeedModel, [](AppState& st) { st.ribbonDispatch("display_wireframe"); }},
     {"equations", "Equations", "equations", "File > View", "", "Global Variables|Parameters",
      hasModel, kNeedModel, [](AppState& st) { st.showEquations = true; }},
-    {"design_table", "Design Table", "equations", "File > View", "", "", hasModel, kNeedModel,
+    {"design_table", "Design Table", "equations", "File > View", "",
+     "Configurations|Configuration Manager", hasModel, kNeedModel,
      [](AppState& st) { st.showDesignTablePanel = true; }},
     {"cut_list", "Cut List", "bom", "File > View", "", "", hasModel, kNeedModel,
      [](AppState& st) { st.showCutListPanel = true; }},
-    {"configurations", "Configurations", "parts_all", "File > View", "", "Configuration Manager",
-     hasModel, kNeedModel, [](AppState& st) {
-         st.showFeatureTree = true;
-         st.leftPaneTab = AppState::LP_Configurations;
-     }},
     {"reset_layout", "Reset Layout", "refresh", "File > View", "", "Restore Panels", always, "",
      [](AppState& st) { st.resetLayout = true; }},
 };

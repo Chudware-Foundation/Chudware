@@ -150,7 +150,6 @@ inline void wasmBootReady() {
 #include "ui/ai/agent_dag.h" // feedAgentDagEvent — per-conversation agent execution trace
 #include "ui/appearance_common.h" // Appearance tab: MaterialPreset table (kMaterials) for presets
 #include "ui/cam/cam_panel.h" // CAM: manufacturing workspace (toolpaths / post / sim)
-#include "ui/config_panel.h" // Configurations (SolidWorks ConfigurationManager)
 #include "ui/console_panel.h"
 #include "ui/omp_session_actions.h" // agent.session -> conversation resume link
 #include "ui/copilot/copilot.h"
@@ -3855,12 +3854,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // itself).
   ui::Sketch3DMode sketch3dMode;
   st.sketch3dMode = &sketch3dMode;
-
-  // Configurations panel (SolidWorks ConfigurationManager) — owned here. The
-  // Configurations left-pane tab renders it (ConfigPanel::drawEmbedded) via
-  // st.configPanel; there is no standalone dock window for it anymore.
-  ui::ConfigPanel configPanel;
-  st.configPanel = &configPanel;
 
   // Design Table panel (SolidWorks editable config grid) — owned here, drawn
   // each frame.
@@ -9556,10 +9549,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #endif
     ui::drawDesignCalcPanel(st);
     ui::drawScadEditor(st);
-
-    // Configurations now lives inside the left manager's ConfigurationManager
-    // tab, matching the commercial CAD mental model instead of floating as a
-    // separate task-pane window.
 
     // ---------- Design Table panel (SolidWorks editable config grid)
     // ---------- Editable spreadsheet over the active doc's configurations:

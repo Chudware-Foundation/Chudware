@@ -138,7 +138,7 @@ change the pending color. Use **Apply** to commit it or **Cancel** to discard it
 | Task | Where to go |
 | --- | --- |
 | Change units or display quality | Settings → Document |
-| Switch, add or delete configurations | The Configurations tab of the left column |
+| Switch, add or delete configurations | File → View → Design Table |
 | Choose the Light or Dark theme | Settings → Appearance, or File → View |
 | Make text, icons and panels larger or smaller | Settings → Appearance → UI scale |
 | Choose the workspace folder | Settings → Workspace |

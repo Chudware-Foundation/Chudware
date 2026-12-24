@@ -17,7 +17,6 @@
 #include "feature_tree.h"       // drawFeatureTreeBody
 #include "file_explorer.h"      // Wave 3: drawFileExplorerBody (Explorer tab)
 #include "property_manager.h"   // PropertyManager::drawBody
-#include "config_panel.h"       // ConfigPanel::drawEmbedded (live Configurations tab)
 #include "plm/plm_hub.h"         // g_plmHub, PlmPage
 #include "sim_manager.h"        // SimManager::drawTreeBody (live Simulation tab)
 #include "equations_dialog.h"   // the tools the FeatureManager tab hosts (kLeftTools)
@@ -535,7 +534,6 @@ void drawLeftPane(AppState& st,
     static int s_wasHome = -1;
     const bool home = workspaceHomeActive(st);
     if (home && (st.leftPaneTab == kLeftPaneFeatureManager ||
-                 st.leftPaneTab == kLeftPaneConfigurations ||
                  st.leftPaneTab == kLeftPaneSimulation))
         st.leftPaneTab = kLeftPaneExplorer;
     if (s_wasHome != (int)home) {
@@ -553,18 +551,13 @@ void drawLeftPane(AppState& st,
     const bool railWs = (st.activeWorkspace == AppState::Workspace::Simulate && st.simManager) ||
                         st.activeWorkspace == AppState::Workspace::Manufacture ||
                         st.activeWorkspace == AppState::Workspace::Electronics;
-    // A tool that opens comes into view like a form does; so do the Configurations, which the View
-    // menu and command search can ask for while the column is rolled up.
+    // A tool that opens comes into view like a form does.
     bool toolOpened = false;
     const LeftToolDef* tool = home || railWs ? nullptr : pickLeftTool(st, pmActive, toolOpened);
     if (toolOpened) {
         st.leftPaneTab = kLeftPaneFeatureManager;
         s_collapsed = false;
     }
-    static int s_lastTab = -1;
-    if (st.leftPaneTab == kLeftPaneConfigurations && s_lastTab != kLeftPaneConfigurations)
-        s_collapsed = false;
-    s_lastTab = st.leftPaneTab;
 
     const auto& pal = ui::palette;
     const float S = ui::uiScale;
@@ -1081,15 +1074,14 @@ void drawLeftPane(AppState& st,
     static const TabDef kTabs[] = {
         { kLeftPaneExplorer,        "body_folder", "E", "Explorer" },
         { kLeftPaneFeatureManager,  "history",     "F", "Feature Manager" },
-        { kLeftPaneConfigurations,  "parts_all",   "V", "Configurations" },
         { kLeftPaneChanges,         "git",         "C", "Changes" },
     };
 
     const float btn = 30.0f * S;
     const float glyph = 18.0f * S;
     const float gap = 6.0f * S;
-    // The document's own tabs wait until a file or part is open (see the workspace-home switch above).
-    const int   nTabs      = (int)(sizeof(kTabs)/sizeof(kTabs[0])) - (home ? 2 : 0);
+    // The Feature Manager tab waits until a file or part is open (see the workspace-home switch above).
+    const int   nTabs      = (int)(sizeof(kTabs)/sizeof(kTabs[0])) - (home ? 1 : 0);
     const float rowPad     = headerPad;
     const float railRowH   = rowPad + btn + rowPad;   // full top-row height (icons + top/bottom pad)
     const float paneInnerWFull = ImGui::GetContentRegionAvail().x;
@@ -1107,7 +1099,7 @@ void drawLeftPane(AppState& st,
     ImGui::SetCursorPosY(rowPad);
     for (int i = 0, k = 0; k < (int)(sizeof(kTabs)/sizeof(kTabs[0])); ++k) {
         const TabDef& t = kTabs[k];
-        if (home && (t.id == kLeftPaneFeatureManager || t.id == kLeftPaneConfigurations)) continue;
+        if (home && t.id == kLeftPaneFeatureManager) continue;
         const int col = i++;
         const bool selected = (st.leftPaneTab == t.id) ||
                               (t.id == kLeftPaneFeatureManager && st.leftPaneTab == kLeftPaneSimulation);
@@ -1177,7 +1169,6 @@ void drawLeftPane(AppState& st,
             const char* paneTitle = "Feature Manager";
             if (st.leftPaneTab == kLeftPaneExplorer)             paneTitle = "Explorer";
             else if (st.leftPaneTab == kLeftPaneChanges)        paneTitle = "Changes";
-            else if (st.leftPaneTab == kLeftPaneConfigurations) paneTitle = "Configurations";
             const float titleLeftX = paneOrigin.x + railW + gap;
             const float collapseLeftX = lpPaneRect.Max.x - chevSz - 8.0f * S;
             const float titleRightX = collapseLeftX - 8.0f * S;
@@ -1267,10 +1258,6 @@ void drawLeftPane(AppState& st,
 
             case kLeftPaneChanges:
                 drawChangesPaneBody(st);
-                break;
-
-            case kLeftPaneConfigurations:
-                if (st.configPanel) st.configPanel->drawEmbedded(st);
                 break;
 
             case 5:  // retired PLM rail tab; preserve older in-memory selections

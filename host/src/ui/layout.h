@@ -32,7 +32,6 @@ enum {
     kLeftPaneExplorer        = 0,
     kLeftPaneFeatureManager  = 1,
     kLeftPanePropertyManager = 2,
-    kLeftPaneConfigurations  = 3,
     kLeftPaneSimulation      = 4,
     kLeftPaneChanges         = 6,
 };

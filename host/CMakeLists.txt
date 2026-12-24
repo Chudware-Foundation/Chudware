@@ -266,9 +266,6 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/airfoil.cpp   # NACA 4-/5-digit + .dat airfoil profile generator (SketchTool::Airfoil)
   src/ui/sketch3d_mode.cpp   # 3D free-space sketcher (sketch3d features)
   # --- end C18 ---
-  # --- Configurations panel (SolidWorks ConfigurationManager) ---
-  src/ui/config_panel.cpp
-  # --- end Configurations ---
   # (the tabbed left-pane shell lives in src/ui/layout.cpp — see Wave 1C/1D above)
   # --- Design Table panel (SolidWorks editable config grid) ---
   src/ui/design_table_panel.cpp
