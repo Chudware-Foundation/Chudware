@@ -1289,6 +1289,9 @@ A crash on a helper thread, where the kernel or the engine shares out part of th
 the step as an ordinary error whose text starts "the geometry kernel crashed on this step". Such
 a step is not in `stopped`, and it is tried again when it is sent again.
 
+Crashes are survived on Windows and on x86-64 Linux. On other systems only a crash the kernel
+catches itself is; any other ends the daemon. The time limit works everywhere.
+
 For a new neutral STEP part, `import_file(display_quality="draft"|"standard"|"fine")`
 sets the initial display tessellation tier. The optional flag keeps the engine
 default when omitted and is rejected with `into` on STEP. Compact STEP replies

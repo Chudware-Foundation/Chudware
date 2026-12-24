@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "environment_test_support.h"
+#include "util/hardware_fault.h"
 #include "util/resource_governor.h"
 #include "util/thread_pool.h"
 
@@ -52,11 +53,15 @@ TEST_CASE("parallel_for sum matches serial (correctness)") {
                 parallel, serial, wall_ms(t0));
 }
 
-#ifdef _WIN32
+#ifdef CHUDWARE_CRASH_RESCUE
 TEST_CASE("a crash in the work is thrown to the caller and costs no worker") {
+#ifndef _WIN32
+    chudware::util::install_crash_rescue(nullptr);  // as the engine does before each call
+#endif
     ThreadPool pool(3);
+    static volatile int* volatile nowhere = nullptr;
     const auto crash = [](int i) {
-        if (i == 5) *static_cast<volatile int*>(nullptr) = 1;
+        if (i == 5) *nowhere = 1;
     };
     for (int i = 0; i < 10; ++i) CHECK_THROWS_AS(pool.parallel_for(64, crash), std::runtime_error);
     CHECK_THROWS_AS(pool.submit([&] { crash(5); }).get(), std::runtime_error);

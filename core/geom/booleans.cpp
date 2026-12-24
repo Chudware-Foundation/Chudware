@@ -52,6 +52,7 @@
 #include <mutex>
 #ifndef _WIN32
 #include <OSD.hxx>
+#include <Standard_ErrorHandler.hxx>
 #include <signal.h>
 #endif
 #include <TopTools_ListOfShape.hxx>
@@ -1083,6 +1084,8 @@ void install_kernel_signal_handlers() {
         for (std::size_t i = 0; i < sizeof keep / sizeof keep[0]; ++i)
             sigaction(keep[i], &saved[i], nullptr);
     });
+    // Outside the kernel's own guards that handler would end the process.
+    chudware::util::install_crash_rescue(&Standard_ErrorHandler::IsInTryBlock);
 #endif
 }
 

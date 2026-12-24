@@ -81,7 +81,9 @@ def _build_catalog() -> set[str]:
     return set(reg.catalog().keys()) | mission_tools
 
 
-_CATALOG = _build_catalog()
+# At import, so before any test: the catalogue every other test in this process uses is put back.
+with mock.patch.dict(reg.catalog()):
+    _CATALOG = _build_catalog()
 
 
 # ---------------------------------------------------------------------------
