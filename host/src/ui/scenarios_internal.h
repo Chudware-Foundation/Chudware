@@ -157,6 +157,8 @@ void ribbonChoicesTick(AppState& st);
 bool ribbonChoicesEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void leftColumnTick(AppState& st);
 bool leftColumnEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+void nothingOpenTick(AppState& st);
+bool nothingOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void designCalcTick(AppState& st);
 bool designCalcEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void settingsRouteTick(AppState& st);

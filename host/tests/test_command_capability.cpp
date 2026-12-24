@@ -376,6 +376,14 @@ int main() {
     add("unknown sheet status is not treated as a failed bend",
         "sm_flat_pattern", sheetUnknown, true, true);
 
+    const CommandContext nothingOpen;
+    for (const char* id : {"sketch_new", "extrude_boss", "fillet", "ref_plane", "surf_extrude",
+                           "sm_base_flange", "weld_member", "box"})
+        add("modelling needs a document", id, nothingOpen, true, false);
+    for (const char* id : {"new_assembly", "eval_calculators", "asm_parts_library", "ecad_new_project"})
+        add("needs no document", id, nothingOpen, true, true);
+    add("extrude on a part", "extrude_boss", part, true, true);
+
     add("reserved command stays unavailable", "sk_spline_surface", sketch2d, true, false);
     add("retired reserved command cannot be dispatched", "sim_load_torque", sim, true, false);
     add("unknown internal navigation is not blanket-disabled", "internal_navigation", part, true, true);

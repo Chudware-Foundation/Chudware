@@ -186,6 +186,8 @@
 // report.json is in scratch/ribbon_choices_shots; same private paths as selection_actions.
 // CHUDWARE_SHOT=left_column opens Configurations, Equations, Measure and the sketch relations in
 // the left column, with a form over them; report.json is in scratch/left_column_shots, same paths.
+// CHUDWARE_SHOT=nothing_open checks the app with no document, at launch and after the last tab
+// closes, in each workspace; report.json is in scratch/nothing_open_shots, same private paths.
 // CHUDWARE_SHOT=design_calc opens the Design Calculators from the ribbon and works a bolt joint and
 // a weld; report.json and the captures are in scratch/design_calc_shots, same private paths.
 // CHUDWARE_CALC_CASE='{"name":"gear","find":"gear pair","set":[["module_mm","3"]]}' works that one instead.

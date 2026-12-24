@@ -80,7 +80,6 @@ void ribbonChoicesTick(AppState& st) {
 
     switch (s.step) {
     case 0: {
-        st.starterTried = true;
         st.activeWorkspace = AppState::Workspace::Model;
         if (!check("new_part", st.docMirror.newPart(st.worker, err), {{"error", err}})) return;
         st.addDocTab(false);

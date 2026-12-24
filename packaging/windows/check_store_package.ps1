@@ -204,7 +204,7 @@ while ($hostdClock.Elapsed.TotalSeconds -lt 120) {
 if ($null -eq $measure.later_start_hostd_s) { $failures += 'A later start ran no daemon within two minutes' }
 $measure.later_start_worker_ready_s = Wait-Worker $startedAt
 if ($null -eq $measure.later_start_worker_ready_s) { $failures += 'The workers were not all ready within three minutes of a later start' }
-# Long enough for the worker and the starter part (both came at +134 s and +202 s on store.2).
+# Long enough for the worker and the engine (ready at +134 s and +202 s on store.2).
 Start-Sleep -Seconds 180
 Save-Logs 'logs-later-start'
 Get-CimInstance Win32_Process -Filter "Name LIKE 'chudware%'" |

@@ -1204,40 +1204,6 @@ void AppState::closeDocTab(int idx, bool detachOnly, bool engineClosed) {
     addLog("[tabs] closed '" + closing.title + "'");
 }
 
-void AppState::dropBlankStarterTabs(int keepIdx) {
-    // Identify the keep tab by docId so the index stays valid across the erase below.
-    const std::string keepId = (keepIdx >= 0 && keepIdx < (int)docTabs.size())
-                                   ? docTabs[keepIdx].docId : std::string();
-    for (int i = (int)docTabs.size() - 1; i >= 0; --i) {
-        const DocTab& t = docTabs[i];
-        if (t.docId == keepId) continue;                       // never drop the just-opened doc
-        if (t.isStarter && !t.dirty && t.path.empty()) {       // untouched launch example → discard
-            addLog("[tabs] discarding blank starter '" + t.displayTitle() + "' (real file opened)");
-            closeDocTab(i);
-        }
-    }
-}
-
-void AppState::discardWorkspaceStarter(Workspace leftWs) {
-    using K = DocTab::TabKind;
-    auto kindMatches = [&](K k) {
-        switch (leftWs) {
-            case Workspace::Model:       return k == K::Part || k == K::Assembly;
-            case Workspace::Drawing:     return k == K::Drawing;
-            default:                     return false;
-        }
-    };
-    // Reverse scan so a close doesn't shift the indices we haven't visited yet.
-    for (int i = (int)docTabs.size() - 1; i >= 0; --i) {
-        if ((int)docTabs.size() <= 1) break;                 // never strand the user with zero docs
-        const DocTab& t = docTabs[i];
-        if (!t.isStarter || t.dirty || !t.path.empty()) continue;  // touched / saved → keep
-        if (!kindMatches(t.kind)) continue;
-        addLog("[tabs] discarding untouched starter '" + t.displayTitle() + "' on leaving workspace");
-        closeDocTab(i);   // tears down the engine-side doc (doc_close / ecad_close / drawing_close)
-    }
-}
-
 namespace {
 bool tabMatchesDirtyId(const AppState::DocTab& tab, const std::string& id) {
     if (id.empty()) return false;
@@ -1467,9 +1433,6 @@ void AppState::makeDrawing() {
     // behind the sheet), then push the drawing tab and fall the CAD subsystems back to the singletons.
     noteLeavingTab(*this);
     parkActiveCadSession(*this);
-    // The source now feeds a drawing: it is no longer an "untouched starter" that leaving the
-    // Model workspace may discard (that would close the drawing's source part).
-    docTabs[activeTab].isStarter = false;
     docTabs.push_back(std::move(t));
     markHumanEdit(drawingId, docTabs.back().drawingDoc.value("revision", 0));
     activeTab = (int)docTabs.size() - 1;

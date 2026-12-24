@@ -1007,11 +1007,6 @@ struct AppState {
         bool        overwriteDiskConflict = false;
         nlohmann::json diskConflictStamp;
         std::string conflictPath;  // legacy handoff snapshot; empty for a bound-file conflict
-        // The blank "example" document the app offers on launch (the Welcome chooser's New Part /
-        // New Assembly). It is disposable: opening a real file silently discards it (see
-        // dropBlankStarterTabs) UNLESS the user touched it (then `dirty` is set and it is kept). A
-        // doc from a DELIBERATE mid-session New Part/Assembly is NOT a starter, so it always survives.
-        bool        isStarter = false;
         std::string path;           // last saved file path ("" = never saved)
         // Set while this document has not yet been saved over `path`, a file another document
         // wrote: that file's ui::fileStampText, so a save refuses if the file changed since.
@@ -1268,16 +1263,6 @@ struct AppState {
     // engineClosed: the engine already closed the document, so only the tab goes.
     void closeDocTab(int idx, bool detachOnly, bool engineClosed = false);
     void closeDocTab(int idx) { closeDocTab(idx, false); }
-    // Discard any disposable blank "starter" tab(s) — the launch example doc the user never touched
-    // (isStarter && !dirty && no saved path) — EXCEPT the tab at keepIdx. Called when a real file is
-    // opened so the blank example doesn't linger beside it. A starter the user edited (dirty) or
-    // saved (has a path) is kept. No-op when there is no such tab.
-    void dropBlankStarterTabs(int keepIdx);
-    // Discard the untouched auto-created "starter" document of the workspace being LEFT (an
-    // untouched starter Part on leaving Model) so a blank
-    // initial doc the user never added to doesn't linger. No-op unless the tab is isStarter && clean
-    // && never-saved; never closes the last remaining tab (won't strand the user with zero docs).
-    void discardWorkspaceStarter(Workspace leftWs);
     // CAD and drawing dirty state is attributed only to accepted human edits and
     // cleared only by a save covering the last such revision.
     void markHumanEdit(const std::string& docId, int revision);
@@ -1553,7 +1538,7 @@ struct AppState {
     std::string daemonDrainNotice;
     bool autoSetupTried = false;    // guard so startup auto-heal runs once, not in a loop
     bool importRepairTried = false; // guard so per-job ModuleNotFoundError repair runs once
-    bool starterTried = false;      // guard so the launch default-part creation runs once
+    bool engineSettled = false;     // the engine answered at startup, or failed to load
     // Worker spawn/hello and fallback core loading run off the GL thread. Pending
     // includes both deferred launch and an in-flight boot; completion is applied
     // by pollWorkerStartup() on the GUI thread.
@@ -1570,8 +1555,8 @@ struct AppState {
     std::future<WorkerBootResult> workerBoot;
 #endif
     // Human-readable stage for the left status-bar loading chip during startup/warmup
-    // (e.g. "Starting engine…", "Warming up kernel…", "Opening starter part…"). Cleared
-    // once the app is interactive (worker ready + starter settled / no boot pending).
+    // (e.g. "Starting engine…", "Warming up kernel…", "Loading engine…"). Cleared
+    // once the app is interactive (worker ready + engine settled / no boot pending).
     std::string startupPhase;
 
     // ---- job + chat model ----
@@ -2098,14 +2083,12 @@ struct AppState {
         std::string path;
     };
     std::vector<RecoveryEntry> recoveryPrompt;  // raise the orphan-recovery modal next frame
-    bool recoveryModalOpen = false;   // the orphan-recovery modal is currently showing (promoted
-                                      // from a run_gui static so ensureStarterDoc can defer the
-                                      // blank starter while the user is choosing recover/discard).
+    bool recoveryModalOpen = false;   // the orphan-recovery modal is currently showing
     bool recoveryInFlight = false;    // "Recover" is reopening entries in the background
     // Web only: the shared daemon has connected AND its first bootstrap (doc-list mirror +
     // orphan-recovery check) has run. workerStarted is set synthetically at boot to unlock the UI,
     // so it is NOT a safe signal that daemon RPCs will succeed — gate boot-time daemon actions
-    // (the starter part) on this instead to avoid transient "worker not started" failures.
+    // on this instead to avoid transient "worker not started" failures.
     bool daemonEverConnected = false;
     // De-dup, cap, and persist recently opened files/project folders.
     void pushRecentFile(const std::string& path);

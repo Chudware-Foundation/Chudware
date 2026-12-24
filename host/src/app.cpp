@@ -2553,19 +2553,13 @@ struct NativeStartup {
   bool daemonBootstrapMarked = false;
   bool workerStartedMarked = false;
   bool readinessPending = false;
-  bool engineReady = false;
   std::chrono::steady_clock::time_point nextReadyPoll{};
-  bool starterOpenPending = false;
-  bool starterPresented = false;
   bool interactiveMarked = false;
   bool payloadCheckStarted = false;
 };
 static NativeStartup s_nativeStartup;
 #endif
 
-// Offer a disposable starter only once, after the native engine is ready and
-// bootstrap has checked crash recovery. Readiness RPCs run on the async lane;
-// the GUI never waits for hostd's cold engine load. Web keeps its existing gate.
 // Whether a synchronous GL-thread engine call would wait behind queued work. Daemon
 // background-lane queries (cold PLM/provider reads) use their own connection and never take
 // the WorkerClient mutex such a call needs.
@@ -2573,117 +2567,64 @@ static bool syncEngineCallWouldQueue(const AppState &st) {
   return engine::daemonMode() ? st.rpc.documentLaneBusy() : st.rpc.busy();
 }
 
-static void ensureStarterDoc(AppState &st, bool shot) {
-  if (shot || st.starterTried)
+// Startup is over once the engine can serve documents (or failed to load). The app then waits on
+// the workspace home with nothing open; it never creates a document of its own. Readiness RPCs run
+// on the async lane, so the GUI never waits for hostd's cold engine load.
+static void trackEngineReady(AppState &st, bool shot) {
+  if (st.engineSettled || !st.workerStarted)
     return;
-  if (st.docMirror.hasDoc() || !st.docTabs.empty() || st.designStarted) {
-#ifndef __EMSCRIPTEN__
-    // Seeing any document permanently cancels the offer, even if it is closed
-    // before the engine finishes starting.
-    st.starterTried = true;
-#endif
+  const auto settle = [&st] {
+    st.engineSettled = true;
+    st.startupPhase.clear();
+  };
+  // Captures drive the engine themselves, and an open document proves it answered.
+  if (shot || st.docMirror.hasDoc() || !st.docTabs.empty()) {
+    settle();
     return;
   }
-#ifndef __EMSCRIPTEN__
-  if (!st.requestOpenPath.empty() || st.rebuildsInFlight > 0) {
-    st.starterTried = true;
-    return;
-  }
-#endif
-  if (!st.workerStarted)
-    return;
-  // Never drop a blank starter next to parts the daemon is offering for crash
-  // recovery.
-  if (!st.recoveryPrompt.empty() || st.recoveryModalOpen || st.recoveryInFlight)
-    return;
 #ifdef __EMSCRIPTEN__
-  // Web: workerStarted is synthetic (set at boot to unlock the UI); the daemon
-  // WS may not be connected yet, so a doc_new here would fail with a transient
-  // "worker not started" toast (the exact boot error users hit). Wait for the
-  // first successful bootstrap.
+  // Web: workerStarted is synthetic (set at boot to unlock the UI); the daemon WS may not be
+  // connected yet. Wait for the first successful bootstrap.
   if (engine::daemonMode() && !st.daemonEverConnected)
     return;
+  settle();
 #else
-  st.startupPhase = "Opening starter part\xe2\x80\xa6";
-  if (!s_nativeStartup.engineReady) {
-    if (!engine::daemonMode()) {
-      // A successfully started legacy worker / in-process fallback is ready.
-      s_nativeStartup.engineReady = true;
-      startup_trace::mark("engine ready");
-    } else if (st.daemonEverConnected && core::engineBootstrapped()) {
-      // The bootstrap's doc_list already proved the engine loaded; a daemon_status
-      // round trip would only queue behind background-lane queries.
-      s_nativeStartup.engineReady = true;
-      startup_trace::mark("engine ready");
-    } else {
-      // Do not mint a part before bootstrap has checked the recovery entries.
-      if (!st.daemonEverConnected)
-        return;
-      const auto now = std::chrono::steady_clock::now();
-      if (s_nativeStartup.readinessPending ||
-          now < s_nativeStartup.nextReadyPoll)
-        return;
-      s_nativeStartup.readinessPending = true;
-      st.rpc.call(
-          "daemon_status", nlohmann::json::object(),
-          [&st](const core::RpcResult &r) {
-            s_nativeStartup.readinessPending = false;
-            s_nativeStartup.nextReadyPoll =
-                std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(250);
-            if (!r.ok || !r.result.is_object() || r.result.contains("code"))
-              return;
-            const std::string state =
-                r.result.value("state", std::string());
-            if (state == "ready") {
-              s_nativeStartup.engineReady = true;
-              startup_trace::mark("engine ready");
-            } else if (state == "failed") {
-              st.starterTried = true;
-              st.startupPhase.clear();
-              st.status = "Engine failed to load";
-              st.statusKind = 2;
-              st.toast(ui::ToastLevel::Error, st.status);
-              st.addLog("[startup] engine failed to load in hostd");
-            }
-          },
-          5000);
-      return;
-    }
-  }
-  // A sync mint must not queue behind another call's WorkerClient mutex.
-  // Startup metadata pollers stay deferred while startupPhase is set. Daemon
-  // background-lane queries (cold PLM/provider reads) use their own connection
-  // and never take that mutex.
-  if (engine::daemonMode() ? st.rpc.documentLaneBusy() : st.rpc.busy())
-    return;
-#endif
-  static int s_readyFrame = -1;
-  if (s_readyFrame < 0)
-    s_readyFrame = ImGui::GetFrameCount();
-  if (ImGui::GetFrameCount() < s_readyFrame + 1) {
-    st.startupPhase = "Opening starter part\xe2\x80\xa6";
+  st.startupPhase = "Loading engine\xe2\x80\xa6";
+  // A started legacy worker / in-process fallback is ready, and a finished bootstrap's doc_list
+  // already proved the engine loaded: a daemon_status round trip would only queue behind
+  // background-lane queries.
+  if (!engine::daemonMode() || (st.daemonEverConnected && core::engineBootstrapped())) {
+    startup_trace::mark("engine ready");
+    settle();
     return;
   }
-  st.starterTried = true;
-  st.startupPhase = "Opening starter part\xe2\x80\xa6";
-  ui::createNewDoc(
-      st,
-      0); // New Part — same path as the chooser (incl. per-doc session setup)
-  if (st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size()) {
-    st.docTabs[st.activeTab].isStarter = true;
-#ifndef __EMSCRIPTEN__
-    st.wantFocusViewport = 6;
-    s_nativeStartup.starterOpenPending = true;
-    st.addLog("[startup] opened default starter part");
-#endif
-  }
-#ifdef __EMSCRIPTEN__
-  st.wantFocusViewport = 6;
-#endif
-  st.startupPhase.clear();
-#ifdef __EMSCRIPTEN__
-  st.addLog("[startup] opened default starter part");
+  if (!st.daemonEverConnected)
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (s_nativeStartup.readinessPending || now < s_nativeStartup.nextReadyPoll)
+    return;
+  s_nativeStartup.readinessPending = true;
+  st.rpc.call(
+      "daemon_status", nlohmann::json::object(),
+      [&st, settle](const core::RpcResult &r) {
+        s_nativeStartup.readinessPending = false;
+        s_nativeStartup.nextReadyPoll =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        if (st.engineSettled || !r.ok || !r.result.is_object() || r.result.contains("code"))
+          return;
+        const std::string state = r.result.value("state", std::string());
+        if (state == "ready") {
+          startup_trace::mark("engine ready");
+          settle();
+        } else if (state == "failed") {
+          settle();
+          st.status = "Engine failed to load";
+          st.statusKind = 2;
+          st.toast(ui::ToastLevel::Error, st.status);
+          st.addLog("[startup] engine failed to load in hostd");
+        }
+      },
+      5000);
 #endif
 }
 
@@ -4776,8 +4717,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // NOTE: the old "welcome model" (mounting_plate.stl into the bare renderer)
   // is gone — it contradicted the empty Part1 document (a mesh with no tree
   // features), occluded the plane-pick quads, and inflated the empty-scene
-  // camera radius. Startup now shows the clean empty-doc state: origin planes +
-  // triad, like a fresh SolidWorks part.
+  // camera radius. Startup opens nothing: the workspace home (workspace_home.h).
 
   std::strncpy(st.code.data(), kStarterCode, st.code.size() - 1);
   // Composer starts empty; placeholder lives in ui/copilot/composer.cpp. No
@@ -5977,8 +5917,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.startupPhase = "Warming up kernel\xe2\x80\xa6";
         st.status = "Warming up kernel...";
         st.tryStartWorker();
-        if (st.workerStarted && (st.starterTried || st.docMirror.hasDoc() ||
-                                 !st.docTabs.empty() || st.designStarted))
+        if (st.workerStarted && st.engineSettled)
           st.startupPhase.clear();
       } else {
         st.addLog("[err] " + msg);
@@ -6040,11 +5979,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       if (st.setupRunning.load()) {
         st.startupPhase = "Provisioning runtime\xe2\x80\xa6";
       } else if (st.workerStarted) {
-        if (st.starterTried || st.docMirror.hasDoc() || !st.docTabs.empty() ||
-            st.designStarted)
+        if (st.engineSettled)
           st.startupPhase.clear();
         else
-          st.startupPhase = "Opening starter part\xe2\x80\xa6";
+          st.startupPhase = "Loading engine\xe2\x80\xa6";
       } else {
         st.startupPhase.clear();
       }
@@ -6056,13 +5994,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
 #endif
 
-    // Clear the startup loading chip once the engine is ready and we are past
-    // the starter-doc gate (starter created, skipped, or user already opened
-    // something).
+    // Clear the startup loading chip once the engine has settled.
     if (!st.startupPhase.empty() && !st.workerBootPending &&
-        !st.setupRunning.load() && st.workerStarted &&
-        (st.starterTried || st.docMirror.hasDoc() || !st.docTabs.empty() ||
-         st.designStarted)) {
+        !st.setupRunning.load() && st.workerStarted && st.engineSettled) {
       st.startupPhase.clear();
     }
 
@@ -7904,6 +7838,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "selection_actions") == 0 ||
          std::strcmp(shotMode, "ribbon_choices") == 0 ||
          std::strcmp(shotMode, "left_column") == 0 ||
+         std::strcmp(shotMode, "nothing_open") == 0 ||
          std::strcmp(shotMode, "design_calc") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
@@ -8634,10 +8569,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 
     ribbonTiming.stop();
 
-    // ---------- default starter document ----------
-    // Open straight into a fresh part on launch (non-shot) so the app is
-    // immediately usable.
-    ensureStarterDoc(st, shot);
+    trackEngineReady(st, shot);
 
     // ---------- active document reconciliation ----------
     // The browser/SolidWorks-style document tabs are rendered by the central
@@ -8844,14 +8776,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     static WS ecadPrevWsForInit = WS::Model;
     if (ws != ecadPrevWsForInit) {
       core::framestats::Scope timing("workspace_transition");
-      // Leaving a workspace: discard its untouched auto-created starter doc
-      // (an untouched starter Part) so a blank initial document doesn't
-      // linger. Never closes the last tab.
-      st.discardWorkspaceStarter(ecadPrevWsForInit);
-      // discardWorkspaceStarter -> closeDocTab -> neighbor switchToTab can flip
-      // the workspace (a Part neighbor pulls to Model); re-assert the workspace
-      // the user actually picked.
-      st.activeWorkspace = ws;
       if (ws == WS::Electronics) {
         st.wantFocusEcad = 2; // pop the ECAD tab forward for a couple of frames
       } else if (ecadPrevWsForInit == WS::Electronics) {
@@ -9915,14 +9839,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       s_nativeStartup.firstFramePresented = true;
       startup_trace::mark("first frame presented");
     }
-    if (s_nativeStartup.starterOpenPending) {
-      s_nativeStartup.starterOpenPending = false;
-      s_nativeStartup.starterPresented = true;
-      startup_trace::mark("starter part open (doc visible)");
-    } else if (s_nativeStartup.starterPresented &&
-               !s_nativeStartup.interactiveMarked) {
+    if (st.engineSettled && !s_nativeStartup.interactiveMarked) {
       s_nativeStartup.interactiveMarked = true;
-      startup_trace::mark("first interactive frame after starter");
+      startup_trace::mark("first interactive frame");
     }
 #endif
   }

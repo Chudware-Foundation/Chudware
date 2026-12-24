@@ -37,7 +37,7 @@
 #include "../core/engine_events.h"
 #include "../ui_theme.h"   // ui::uiScale, ui::palette
 #include "ecad/ecad_panel.h"
-#include "workspace_home.h"   // the launch starter's tab is hidden on the empty-workspace home
+#include "workspace_home.h"   // the bare strip is skipped on the empty-workspace home
 
 #ifndef __EMSCRIPTEN__
 void ecadRecoverySaved(const std::string& docId, int savedRevision);
@@ -959,22 +959,16 @@ float drawDocTabs(AppState& st, float availW) {
     const int nTabs = (int)st.docTabs.size();
     std::vector<float> tabWs((size_t)nTabs, 0.0f);
     std::vector<float> tabOff((size_t)nTabs, 0.0f);   // start x within the (unscrolled) content
-    // Workspace home (workspace_home.h): the untouched launch starter is not a document of the
-    // user's, so its tab takes no room (width 0, skipped below) until it is edited or left.
-    const bool home = workspaceHomeActive(st);
-    const bool homeHidesActive = home && st.activeTab >= 0 && st.activeTab < nTabs;
     float fullContentW = 0.0f;
     for (int i = 0; i < nTabs; ++i) {
         tabOff[i] = fullContentW;
-        if (homeHidesActive && i == st.activeTab) continue;
         tabWs[i] = measureTabW(st.docTabs[i], s);
         fullContentW += tabWs[i] + (i + 1 < nTabs ? gap : 0.0f);
     }
-    // Home with no other tab: the home card already offers New Part / New Assembly / Open, so a
-    // lone "+" floating over the empty studio is noise; Ctrl+N still reaches the chooser. No close
-    // prompt or deferred tab action can be pending: a dirty or on-disk tab is never the hidden
-    // starter, so it would have kept the strip.
-    if (home && fullContentW <= 0.0f) {
+    // The home card (workspace_home.h) already offers New Part / New Assembly / Open, so a lone "+"
+    // floating over the empty studio is noise; Ctrl+N still reaches the chooser. With no tab, no
+    // close prompt or deferred tab action can be pending.
+    if (nTabs == 0 && workspaceHomeActive(st)) {
         if (s_openChooser) { st.wantNewDocChooser = true; s_openChooser = false; }
         return barH;
     }
@@ -1177,7 +1171,6 @@ float drawDocTabs(AppState& st, float availW) {
         rightTitles.clear();
         bool anyShown = false;
         for (int i = 0; i < nTabs; ++i) {
-            if (tabWs[i] <= 0.0f) continue;   // hidden starter (workspace home)
             const float x = tabsL + tabOff[i] - viewScroll;
             const float xr = x + tabWs[i];
             if (xr <= tabsL + 0.5f) {
@@ -1233,7 +1226,6 @@ float drawDocTabs(AppState& st, float availW) {
     ImGui::PushClipRect(ImVec2(tabsL, y0), ImVec2(tabsR, y0 + barH), true);
     bool cutLeft = false, cutRight = false, drewAny = false;
     for (int i = 0; i < nTabs; ++i) {
-        if (tabWs[i] <= 0.0f) continue;   // hidden starter (workspace home)
         const float x = tabsL + tabOff[i] - s_scrollX;
         const float xr = x + tabWs[i];
         if (xr <= tabsL + 0.5f) continue;
@@ -1488,11 +1480,6 @@ float drawDocTabs(AppState& st, float availW) {
 
 // Create a document directly, or request the KiCad project name prompt.
 void createNewDoc(AppState& st, int kindOrd) {
-#ifndef __EMSCRIPTEN__
-    // A deliberate New action supersedes the launch starter, even if this
-    // document is closed before the background engine-readiness probe settles.
-    if (!st.shot) st.starterTried = true;
-#endif
     const NewDocKind kind = (NewDocKind)kindOrd;
     if (kind == NewDocKind::Part || kind == NewDocKind::Assembly) {
         const bool asm_ = (kind == NewDocKind::Assembly);

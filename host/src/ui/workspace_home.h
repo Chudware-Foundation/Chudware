@@ -1,12 +1,10 @@
-// Workspace home: the Model workspace with no document of the user's own on screen — no tab at
-// all, or only the untouched launch starter part (contracts: AppState::DocTab::isStarter). The
-// empty starter scene (bare datum axes) says nothing, so this state instead
+// Workspace home: the Model workspace with nothing open, at launch and after the last tab closes.
+// Instead of an empty scene, this state
 //   * widens the Explorer and Copilot columns (layout.cpp / copilot/panel.cpp read the blend),
 //   * shows the Explorer as tiles (file_explorer.cpp),
 //   * frosts the viewport and centres a card: what the agent is doing, any open in flight, and
 //     New Part / New Assembly / Open… (drawWorkspaceHomeOverlay).
-// The state ends the moment a real document becomes active, the starter gains its first
-// feature or edit, or a command/sketch starts.
+// The state ends the moment a document becomes active.
 #pragma once
 
 #include "imgui.h"

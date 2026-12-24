@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ui {
@@ -1190,6 +1191,21 @@ static int commandReservation(std::string_view id) {
     return it == reserved.end() ? -1 : (it->second ? 1 : 0);
 }
 
+// Commands that open a feature form on the active model: every row of the modelling tabs, plus the
+// primitives that have a form but no row.
+static bool modelingCommand(std::string_view id) {
+    static const auto modeling = [] {
+        std::unordered_set<std::string_view> result{"box", "cylinder"};
+        for (const auto& row : kCmds) {
+            const std::string_view tab = row.tab;
+            if (tab == "Features" || tab == "Surfaces" || tab == "Sheet Metal" || tab == "Weldments")
+                result.insert(row.cmd_id);
+        }
+        return result;
+    }();
+    return modeling.count(id) != 0;
+}
+
 CommandAvailability commandAvailability(const char* cmdId, const CommandContext& c) {
     if (!cmdId || !*cmdId) return {};
     const std::string_view id(cmdId);
@@ -1258,6 +1274,9 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
         if (modeling && !allowed)
             return disabled("Leave Simulation to edit model geometry.");
     }
+
+    if (c.activeDocKind == CommandDocKind::None && modelingCommand(id))
+        return disabled("Open or create a part first.");
 
     const bool part = c.activeDocKind == CommandDocKind::Part && c.activeMechanicalReady &&
                       !c.activeDocId.empty();

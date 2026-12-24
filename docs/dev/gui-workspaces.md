@@ -38,12 +38,13 @@ the tiles breadcrumb ends in a Back button (also Backspace and the mouse Back bu
 switches the pane to its Feature Manager once the tab is active; tab bodies slide/fade in over
 `anim::kBase` (`layout.cpp`, an alpha pass over that frame's body vertices only while it runs).
 
-Workspace home (`workspace_home.cpp`): in Model with no tab, or only the untouched launch
-starter, the left and Copilot columns widen (`workspaceHomeBlend`, user widths restored after),
-the Explorer shows tiles, the starter's tab takes no room in the strip, and the viewport draws no
-datums or triad: it is frosted behind a card with the agent's status, any
-open in flight, and New Part / New Assembly / Open. Leaving home (a real document active, the
-starter edited, a command or sketch started) returns the pane to the Feature Manager.
+Workspace home (`workspace_home.cpp`): having no document open is a normal state. The app starts
+in it (nothing is created at launch) and returns to it when the last tab closes. In Model the left
+and Copilot columns widen (`workspaceHomeBlend`, user widths restored after), the Explorer shows
+tiles, and the viewport draws no datums or triad: it is frosted behind a card with the agent's
+status, any open in flight, and New Part / New Assembly / Open. A document becoming active returns
+the pane to the Feature Manager. In every workspace the origin datums need a document, and
+`commandAvailability` disables the modelling commands with "Open or create a part first."
 
 Assembly Feature Manager order: document header (folds only when the assembly has equations),
 Mates, Components, Reference. Material and the Add Folder control are part-only. The Mates section

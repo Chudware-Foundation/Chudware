@@ -2555,7 +2555,7 @@ static ComposerAssignmentView s_composerAssignment;
 static void pollComposerAssignment(AppState& st) {
     auto& view = s_composerAssignment;
     // Not before the engine bootstrap: on a cold daemon the first read starts hostd's service
-    // worker, which must not hold the bootstrap or the starter part. It runs on the background
+    // worker, which must not hold the bootstrap. It runs on the background
     // lane from the first frame after bootstrap.
     if (!st.workerStarted || (engine::daemonMode() && !st.daemonEverConnected)) return;
     if (view.inFlight || ImGui::GetTime() - view.lastPoll < 2.0) return;

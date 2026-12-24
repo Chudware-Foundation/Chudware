@@ -121,7 +121,6 @@ void selectionActionsTick(AppState& st) {
     switch (s.step) {
     // A 60 x 40 x 20 block with a round post: flat faces, a curved face and edges.
     case 0:
-        st.starterTried = true;
         st.activeWorkspace = WS::Model;
         if (!check("new_part", st.docMirror.newPart(st.worker, err), {{"error", err}})) return;
         st.addDocTab(false);

@@ -150,7 +150,6 @@ void designCalcTick(AppState& st) {
     case 111: s.capture = s.dir + "/" + s.one["name"].get<std::string>() + "_end.png"; next(); return;
     case 112: s.done = true; return;
     case 0:
-        st.starterTried = true;
         st.activeWorkspace = AppState::Workspace::Model;
         st.ribbonDispatch("eval_calculators");
         next(); return;

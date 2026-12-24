@@ -675,7 +675,7 @@ void drawNewDocChooser(AppState& st) {
                 ui::createNewDoc(st, 3); finish();
             } next();
             // Open an existing document instead of creating one — routes through the normal deferred
-            // open pump (native dialog + recent), and the untouched starter part is auto-discarded.
+            // open pump (native dialog + recent).
             if (newDocTile("##open_existing", "Open existing", "Browse for a saved file", 8, ImVec2(tileW, tileH))) {
                 st.requestOpenDialog = true; finish();
             }
@@ -3209,11 +3209,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // Publish the effective visibility so plane hit-tests (drawPlanePicker / new-sketch pick /
         // hitTestOriginPlane) gate on what is actually DRAWN, not the raw showPlane toggle. Without
         // this, a force-shown plane renders but stays unclickable (issues #20/#21).
-        // Workspace home (workspace_home.h): the untouched starter's datums are not content —
-        // the viewport stays an empty studio behind the home card.
-        const bool homeScene = ui::workspaceHomeActive(st);
+        // The origin datums belong to a document: with none open the viewport is an empty studio.
+        const bool noDocScene = !st.docMirror.hasDoc();
         const bool pmFacesOnly = pmWantsPlane && st.propertyManager->pickingPlaneFaceOnly();
-        if (homeScene || pmFacesOnly) effPlane[0] = effPlane[1] = effPlane[2] = false;
+        if (noDocScene || pmFacesOnly) effPlane[0] = effPlane[1] = effPlane[2] = false;
         for (int pv = 0; pv < 3; ++pv) st.planeVisEff[pv] = effPlane[pv];
 
         // Origin gizmo + axis auto-hide/force-show: one effective hidden-datums set per frame.
@@ -3325,18 +3324,18 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             s_haveDatumPolicy = true;
         }
         // A mirror refresh can repush raw hiddenFeatures even without a revision change.
-        if (homeScene) {
+        if (noDocScene) {
             // Every loaded datum (origin, axes, points) hidden; rebuilt only when one is missing.
-            static std::unordered_set<std::string> s_homeHidden;
+            static std::unordered_set<std::string> s_noDocHidden;
             const auto& cur = renderer.hiddenDatums();
             bool all = true;
             for (const auto& d : renderer.refDatums())
                 if (!d.id.empty() && !cur.count(d.id)) { all = false; break; }
             if (!all) {
-                s_homeHidden = s_effectiveDatums;
+                s_noDocHidden = s_effectiveDatums;
                 for (const auto& d : renderer.refDatums())
-                    if (!d.id.empty()) s_homeHidden.insert(d.id);
-                renderer.setHiddenDatums(s_homeHidden);
+                    if (!d.id.empty()) s_noDocHidden.insert(d.id);
+                renderer.setHiddenDatums(s_noDocHidden);
             }
         } else if (renderer.hiddenDatums() != s_effectiveDatums) {
             renderer.setHiddenDatums(s_effectiveDatums);
@@ -4163,8 +4162,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // are still on the way, frost the wiped scene and center a brand mark + "Loading <tab>…"
         // so the click reads as registered. Painted before the HUD chrome so status pills (busy,
         // AI badge) stay on top of the scrim; self-clears when the mesh commit lands.
-        // Workspace home (no document of the user's on screen): frost the bare starter scene and
-        // centre the home card; it supersedes the starter's own loading veil.
+        // Workspace home (nothing open): frost the empty scene and centre the home card.
         if (ui::workspaceHomeBlend(st) > 0.01f) ui::drawWorkspaceHomeOverlay(st, vr0, vr1, cr0, cr1);
         else if (tabModelLoading(st)) drawTabLoadingOverlay(st, vr0, vr1, cr0, cr1);
         // Subtle quality readout while the adaptive ladder is holding a reduced step
@@ -4975,7 +4973,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 (pm->activeWellWantsAxis() || pm->activeWellWantsPlane());
             if (!inSketch && !inSketch3d && !st.sketchPlanePickActive && selectionHovered &&
                 !s_viewSelector.active() && !s_lmbDragActive && !pmOwnsAxisPlane &&
-                st.originVisEff && !ui::workspaceHomeActive(st)) {
+                st.originVisEff && st.docMirror.hasDoc()) {
                 // Pick hitbox stays a generous fixed pixel radius (not zoom-dependent).
                 const float grabRadius = 20.0f * ui::uiScale;
                 // ITEM 14: DRAWN ring is a smaller fixed pixel radius — NOT grabRadius*0.8 and
@@ -5050,7 +5048,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const bool pmOwnsPlaneWell = pm && pm->active() && pm->activeWellWantsPlane();
             const bool pmOwnsAxisWell  = pm && pm->active() && pm->activeWellWantsAxis();
             if (!inSketch && !inSketch3d && !st.sketchPlanePickActive && selectionHovered &&
-                !ui::workspaceHomeActive(st) &&
+                st.docMirror.hasDoc() &&
                 !s_viewSelector.active() && !s_lmbDragActive && !originPickHot &&
                 !pmOwnsAxisWell && !pmOwnsPlaneWell && !s_pp.active && !s_dim.active) {
                 ImVec2 a, b;
@@ -5102,7 +5100,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // Wave4: also suppressed while the origin grab radius owns the cursor (origin wins).
         bool pointPickerHot = false;
         if (sketch != nullptr && !inSketch && !inSketch3d && !st.sketchPlanePickActive &&
-            !originPickHot && !planePickerHot && !axisPickerHot && !ui::workspaceHomeActive(st))
+            !originPickHot && !planePickerHot && !axisPickerHot && st.docMirror.hasDoc())
             pointPickerHot = sketch->drawPointPicker(st, io, vr0, vr1, vw, vh, selectionHovered);
 
         // ---- sweep/loft path picker (click a displayed helix / curve to set it as the path) ----
@@ -5121,7 +5119,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         bool datumSelectHot = false;
         if (sketch != nullptr && !inSketch && !inSketch3d && !st.sketchPlanePickActive &&
             !originPickHot && !planePickerHot && !axisPickerHot && !pointPickerHot &&
-            !curvePickerHot && !axisSelectHot && !ui::workspaceHomeActive(st))
+            !curvePickerHot && !axisSelectHot && st.docMirror.hasDoc())
             datumSelectHot = sketch->drawDatumSelect(st, io, vr0, vr1, vw, vh, selectionHovered);
 
         // ---- fillet/chamfer dashed old-edge overlay (deselect targets over the live round) ----

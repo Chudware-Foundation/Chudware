@@ -1985,6 +1985,7 @@ void ScenarioRunner::tick(AppState& st) {
     selectionActionsTick(st);
     ribbonChoicesTick(st);
     leftColumnTick(st);
+    nothingOpenTick(st);
     designCalcTick(st);
     modelSettingsTick(st);
 
@@ -2400,6 +2401,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool leftColumnBreak = false;
     if (leftColumnEndFrame(st, dw, dh, screenshotPath, leftColumnBreak))
         return leftColumnBreak ? FrameAction::Break : FrameAction::Continue;
+    bool nothingOpenBreak = false;
+    if (nothingOpenEndFrame(st, dw, dh, screenshotPath, nothingOpenBreak))
+        return nothingOpenBreak ? FrameAction::Break : FrameAction::Continue;
     bool designCalcBreak = false;
     if (designCalcEndFrame(st, dw, dh, screenshotPath, designCalcBreak))
         return designCalcBreak ? FrameAction::Break : FrameAction::Continue;

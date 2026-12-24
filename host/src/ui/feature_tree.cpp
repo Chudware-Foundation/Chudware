@@ -3948,10 +3948,6 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
             if (sourceImport)
                 st.markHumanEdit(st.docMirror.docId(), st.docMirror.revision());
         }
-        // A real file is now open — discard the blank launch "starter" example if it's still
-        // pristine (the user opened instead of modeling in it). Keeps the just-opened tab.
-        // A shared design (no path) replaces nothing by itself.
-        if (!path.empty()) st.dropBlankStarterTabs(st.activeTab);
     }
     // W2-ref: one-shot Zoom-to-Fit after the next mesh commit for a real file open.
     // Skipped for AI handoff quiet reopens (watching the AI build must not re-frame every step).

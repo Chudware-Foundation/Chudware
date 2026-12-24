@@ -28,19 +28,7 @@ bool workspaceHomeActive(const AppState& st) {
     if (st.sketchMode && st.sketchMode->active()) return false;
     if (st.sketch3dMode && st.sketch3dMode->active()) return false;
     if (st.inComponentEdit()) return false;
-    if (st.activeTab < 0 || st.activeTab >= (int)st.docTabs.size()) return true;
-    const AppState::DocTab& tab = st.docTabs[st.activeTab];
-    if (tab.kind != AppState::DocTab::TabKind::Part || !tab.isStarter || tab.dirty ||
-        !tab.path.empty())
-        return false;
-    // An agent may build straight into the starter: its first feature makes it a real document.
-    if (st.docMirror.hasDoc() && st.docMirror.docId() == tab.docId) {
-        const nlohmann::json& tree = st.docMirror.tree();
-        const auto features = tree.is_object() ? tree.find("features") : tree.end();
-        if (tree.is_object() && features != tree.end() && features->is_array() && !features->empty())
-            return false;
-    }
-    return true;
+    return st.activeTab < 0 || st.activeTab >= (int)st.docTabs.size();
 }
 
 float workspaceHomeBlend(const AppState& st) {
@@ -62,7 +50,7 @@ void drawWorkspaceHomeOverlay(AppState& st, ImVec2 vr0, ImVec2 vr1, ImVec2 cr0, 
     const float S = ui::uiScale;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // The bare starter scene (datum axes, triad) is noise here: frost it away.
+    // There is no scene to show: frost the studio backdrop.
     const ui::AdaptiveSurface& scrim =
         ui::adaptivePanel(ui::panelId("vp_workspace_home"), ImRect(vr0, vr1), ui::GlassGroup::Hud);
     ui::glassPanel(dl, ImRect(vr0, vr1), ui::GlassLevel::Regular, 0.0f, scrim, blend);
@@ -182,7 +170,7 @@ void drawWorkspaceHomeOverlay(AppState& st, ImVec2 vr0, ImVec2 vr1, ImVec2 cr0, 
         const float gap = 8.0f * S;
         total += gap * 2.0f;
         const bool fits = total <= innerW;
-        const bool ready = st.workerStarted;
+        const bool ready = st.workerStarted && st.engineSettled;
         const char* why = "The engine is still starting";
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (fits ? (innerW - total) * 0.5f : 0.0f));
         if (kit::primaryButton(labels[0], ready, why, ImVec2(fits ? widths[0] : innerW, 0)))

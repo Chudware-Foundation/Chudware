@@ -164,8 +164,7 @@ void test_background_queries_do_not_delay_document_calls() {
 }
 
 // The composer's 2 s ai_roles_get poll cold-starts hostd's service worker on first use. On the
-// document lane it held the engine bootstrap (subscribe) behind it, and the starter part with
-// it; while in flight it must count neither as interaction nor as document-lane work.
+// document lane it held the engine bootstrap (subscribe) behind it; while in flight it must count neither as interaction nor as document-lane work.
 void test_role_assignment_poll_is_background() {
     WorkerClient w;
     core::AsyncRpc rpc(w);
@@ -188,7 +187,7 @@ void test_role_assignment_poll_is_background() {
         assert(std::chrono::steady_clock::now() < deadline);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    // The starter part's sync doc_new waits only for the document lane.
+    // A sync doc_new (New Part) waits only for the document lane.
     assert(rpc.busy() && !rpc.interactionBusy() && !rpc.documentLaneBusy());
     rpc.callPrimary("subscribe", {{"doc_ids", "*"}},
                     [&](const core::RpcResult& r) { assert(r.ok); subscribeDone = true; });

@@ -1588,7 +1588,6 @@ void agentLiveTick(AppState& st) {
         const char* mode = std::getenv("CHUDWARE_SHOT");
         s.want = st.shot && mode && std::strcmp(mode, "agent_live") == 0;
         if (!s.want) return;
-        st.starterTried = true;
         s.started = pipingNow();
         const char* turns = std::getenv("CHUDWARE_LIVE_TURNS");
         const char* out = std::getenv("CHUDWARE_LIVE_OUT");
@@ -1718,8 +1717,6 @@ void ompGuiTick(AppState& st) {
         const char* mode = std::getenv("CHUDWARE_SHOT");
         s.want = st.shot && mode && std::strcmp(mode, "omp_gui") == 0;
         if (!s.want) return;
-        // Screenshot runs skip the automatic starter document; start this conversation empty.
-        st.starterTried = true;
         const char* out = std::getenv("CHUDWARE_OMP_GUI_OUT");
         s.report = {{"scenario", "omp_gui"}, {"ok", false},
                     {"checks", nlohmann::json::array()}, {"captures", nlohmann::json::array()}};
