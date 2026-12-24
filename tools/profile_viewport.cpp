@@ -269,6 +269,54 @@ render::DocMesh fixture(int tiles, uint32_t topologyOffset = 0) {
     return doc;
 }
 
+// A face narrower than the grab radius keeps a middle to click, and a wide face keeps the full
+// radius. Drawn one target pixel per final pixel in a 200 x 200 view.
+void checkSmallFaces(const std::string& mode) {
+#ifdef _WIN32
+    _putenv_s("CHUDWARE_IDBUF", mode.c_str());
+#else
+    setenv("CHUDWARE_IDBUF", mode.c_str(), 1);
+#endif
+    constexpr int size = 200, radius = 9;
+    auto ndc = [&](float px) { return px / size * 2.0f - 1.0f; };
+    render::DocMesh doc;
+    doc.version = 1;
+    // Rows of pixels counted from the bottom: a wide face, then a 12 px strip and an 8 px square.
+    tiledBody(doc, 1, ndc(20.5f), ndc(20.5f), ndc(120.5f), ndc(100.5f), 0, 1, 1, 10);
+    tiledBody(doc, 2, ndc(20.5f), ndc(130.5f), ndc(120.5f), ndc(142.5f), 0, 1, 1, 20);
+    tiledBody(doc, 3, ndc(160.5f), ndc(130.5f), ndc(168.5f), ndc(138.5f), 0, 1, 1, 30);
+    render::IdPass pass;
+    std::string error;
+    if (!pass.setDoc(doc, error)) throw std::runtime_error(error);
+    Renderer::CameraXform cam;
+    cam.ssWidth = cam.ssHeight = cam.vpWidth = cam.vpHeight = size;
+    if (!pass.render(cam)) throw std::runtime_error("small-face render failed");
+    auto expect = [&](const char* what, int x, int yUp, uint32_t body, PickKind kind,
+                      bool smallFaces = true) {
+        const int y = size - 1 - yUp;
+        const PickHit hit = pass.pickFinalPreferEdge(x, y, size, size, radius, true, smallFaces);
+        // The hover read arrives a few calls later and must agree with the click.
+        PickHit hover;
+        for (int i = 0; i < 100 && !hover.valid(); ++i) {
+            hover = pass.pickFinalPreferEdgeAsync(x, y, size, size, radius, true, smallFaces);
+            glFinish();
+        }
+        if (hit.body_id != body || hit.kind != kind || hover != hit)
+            throw std::runtime_error(mode + " small faces: " + what + " picked body " +
+                std::to_string(hit.body_id) + " kind " + std::to_string((int)hit.kind) +
+                ", hover kind " + std::to_string((int)hover.kind));
+    };
+    expect("strip middle", 70, 136, 2, PickKind::Face);
+    expect("strip near its edge", 70, 132, 2, PickKind::Edge);
+    expect("outside the strip", 70, 126, 2, PickKind::Edge);
+    expect("square middle", 164, 134, 3, PickKind::Face);
+    expect("wide face middle", 70, 60, 1, PickKind::Face);
+    expect("wide face near its edge", 70, 28, 1, PickKind::Edge);
+    expect("wide face near its corner", 26, 26, 1, PickKind::Vertex);
+    expect("strip middle, edges wanted", 70, 136, 2, PickKind::Edge, false);
+    if (glGetError() != GL_NO_ERROR) throw std::runtime_error("small-face check raised a GL error");
+}
+
 std::vector<std::pair<int, int>> positions(const Options& o, const Renderer::CameraXform& cam,
                                           int width, int height) {
     std::vector<std::pair<int, int>> points;
@@ -650,6 +698,8 @@ int main(int argc, char** argv) {
         Options o = options(argc, argv);
         Context context;
         if (o.requireMemoized) checkMeshCache();
+        for (const std::string mode : {"r32ui", "rgba8"})
+            if (o.mode == "both" || o.mode == mode) checkSmallFaces(mode);
         GLint maxSize = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
         if ((int64_t)o.width * o.supersample + 29 > maxSize ||
