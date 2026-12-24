@@ -3018,7 +3018,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "harmonic": harm,
         "random": rand,
         "verdict": verdict,
-        "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — "
+        "damping_assumption": f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
         "saved_to_study": bool(sid),
         # The response is built on this modal solve, so what it says about its mesh holds here.
@@ -3048,6 +3048,12 @@ _FLOW_RESULT_KEYS = (
     "drag_error_pct",
     "sampling_error_pct",
     "grid_change_pct",
+    "lift_error_n",
+    "lift_sampling_n",
+    "lift_grid_change_n",
+    "side_error_n",
+    "side_sampling_n",
+    "side_grid_change_n",
     "frontal_area_mm2",
     "reynolds",
     "ref_length_mm",
@@ -3235,6 +3241,8 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
         "aoa_deg": meta.get("aoa"),
         "fluid": meta.get("fluid"),
     }
+    # A job finished by an older version has neither.
+    out.update({k: raw[k] for k in ("lift_error_n", "side_error_n") if k in raw})
     if diverged:
         out["error"] = (
             "OpenFOAM diverged; the diagnostic fields are retained but must not "
@@ -6168,8 +6176,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         ACCURACY: `drag_error_pct` is the expected drag error (at least 15%, from spheres,
         cubes, cylinders, spheroids and rods against published values); `grid_change_pct` is how much the drag moved from a
         1.5 times coarser grid and `sampling_error_pct` the 95% uncertainty of the time average.
-        Lift was compared on two spheroids and a rod only and was up to 15% off; moments have only
-        been checked for sign and symmetry.
+        `lift_error_n` and `side_error_n` are this run's own error (N): `*_sampling_n` plus
+        `*_grid_change_n`, the difference between the two grids, which does not show how much a
+        finer grid would still change. Quote lift as value +/- lift_error_n; when lift is no larger
+        than that, say that it cannot be told from zero. Not included: against published solutions
+        lift was up to 15% off on the only shapes compared, two spheroids and a round-ended rod.
+        Moments have only been checked for sign and symmetry.
         Surface roughness is not modelled.
         """
         try:
@@ -6256,7 +6268,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         estimated), plus cd_model_error, which covers the worst comparable case checked against a
         reference. Both are -1 = unchecked for a kind of shape, preset or Reynolds number that was
         not compared (the notes say so); do not present that drag as accurate. cl_error
-        is the mesh error of lift alone. Check a decision against test data, above all for long
+        is the mesh error of lift alone; lift_error_n (N, -1 = unknown) adds half the lift's
+        movement while it was averaged. Lift no larger than lift_error_n cannot be told from zero.
+        side_error_n is always -1. Check a decision against test data, above all for long
         blunt shapes across the flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent
         transition matters and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
         exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs
@@ -6275,7 +6289,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         ref_area_mm2 : area for cd and cl; 0 = the frontal area. Give a wing its planform area.
 
         Result (via get_job): {cd, cd_error, cd_mesh_error, cd_model_error, cl, cl_error,
-        ld (lift/drag), drag_n, lift_n,
+        lift_error_n, ld (lift/drag), drag_n, lift_n,
         reynolds, ref_area_mm2, frontal_area_mm2, steady, settled, cd_swing, y_plus, layer_coverage,
         blockage, cells, converged, iters, notes}. steady=false means the flow kept shedding:
         cd is then an average and cd_swing its peak-to-peak range. settled=false means the steady
@@ -6748,8 +6762,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         area (mesh_quality.load_area: cad_area_mm2, mesh_area_mm2, coverage,
         load_scale, reliable). Beyond 2 % the load is rescaled so q·A and h·A match
         the CAD faces and `warnings` names the face and coverage. A rescale past 1.25x
-        means the mesh is wrong at that face: reliable is false, the warning leads with
-        "UNRELIABLE NEAR" and mesh_quality.load_area_unreliable counts them; re-run
+        means the mesh is wrong at that face: reliable is false, the warning comes
+        first ("Temperatures near load N ...") and mesh_quality.load_area_unreliable counts them; re-run
         with a smaller mesh_size_mm. Below 25 % or above 200 % coverage the run is
         refused — mesh finer (mesh_size_mm) instead.
         learned_advisor : default-off Polyhedral-FEA mesh advice; not a thermal optimizer.

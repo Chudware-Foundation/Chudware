@@ -73,6 +73,10 @@ struct LbmResult {
     double averaged_widths = 0.0;            // averaging time, in widths travelled by the stream
     double sampling_error_pct = 0.0;         // of the mean drag, 95%
     double grid_change_pct = 0.0;            // drag against a run on 1.5 times larger cells
+    // This run's own error of lift and side force: 95% sampling error, and the difference
+    // from the run on 1.5 times larger cells. Errors against references are not in here.
+    double lift_sampling_n = 0.0, lift_grid_change_n = 0.0;
+    double side_sampling_n = 0.0, side_grid_change_n = 0.0;
     bool unsupported = false;                // outside the proven range: refused, not run
     double drag_error_pct = 0.0;             // expected drag error
     std::vector<FlowField> field;            // coarsest level first

@@ -13,6 +13,7 @@ Run:  .venv-mcp/bin/python -m pytest services/mcp/test_animation_tools.py -q -p 
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -489,14 +490,15 @@ def test_keyframes_result_and_disabled_shape_without_engine(tmp_path, monkeypatc
     vtu = tmp_path / "field.vtu"
     vtu.write_text("synthetic renderer input", encoding="utf-8")
 
-    def fake_fea_frames(_path, out_dir, count, size, _view, _warp, _field):
+    def fake_fea_frames(_path, out_dir, count, size, *_options):
         paths = []
         for index in range(count):
             path = os.path.join(out_dir, f"f{index:05d}.png")
             Image.new("RGB", size, (index * 20, 50, 75)).save(path)
             paths.append(path)
-        return {"frames": paths, "field": "von_mises", "peak_field": 12.0,
-                "warp_factor": 1.0}
+        return {"frames": paths, "labels": [""] * count, "notes": [], "animates": "load",
+                "field": "von_mises", "peak_field": 12.0, "warp_factor": 1.0,
+                "summary": "von_mises peak 12 MPa"}
 
     monkeypatch.setattr(anim, "_fea_frames", fake_fea_frames)
     monkeypatch.setattr(anim, "_provenance", lambda: {
@@ -937,6 +939,96 @@ def test_fea_field_prefers_point_data_and_refusal_names_the_fields():
     bare.point_data["displacement"] = np.zeros((5, 3))
     with pytest.raises(ValueError, match="run_fea_static"):
         anim._fea_field(bare, "von_mises")
+
+
+def _solved_grid(pv, **run):
+    import numpy as np
+    grid = _two_tet_grid(pv)
+    for key, value in run.items():
+        grid.field_data[key] = np.atleast_1d(np.asarray(value, dtype=float))
+    return grid
+
+
+def test_fea_plan_grows_with_the_load_and_says_when_that_was_not_solved():
+    pv = pytest.importorskip("pyvista")
+    import numpy as np
+    for flag, exact in ((1.0, True), (0.0, False), (None, False)):
+        grid = _solved_grid(pv, **({} if flag is None else {"proportional_to_load": flag}))
+        grid.point_data["von_mises"] = np.arange(5, dtype=float)
+        grid.point_data["displacement"] = np.ones((5, 3))
+        plan = anim._fea_plan(grid, None, 5, False)
+        assert [state[1] for state in plan["states"]] == pytest.approx(
+            [0, 0.5 - 0.5 * 2 ** -0.5, 0.5, 0.5 + 0.5 * 2 ** -0.5, 1])
+        assert all(shape == value for shape, value, _n, _l in plan["states"])
+        assert plan["states"][2][3] == "50 % of the load"
+        assert (anim._ILLUSTRATION in plan["notes"]) is not exact
+    back = anim._fea_plan(grid, None, 8, True)["states"]
+    assert back[0][0] == 0 and back[4][0] == pytest.approx(1) and back[7][0] == pytest.approx(back[1][0])
+
+
+def test_fea_plan_swings_a_mode_and_grows_a_buckling_shape():
+    pv = pytest.importorskip("pyvista")
+    import numpy as np
+    grid = _solved_grid(pv, freqs_hz=[31.5, 80.0])
+    grid.point_data["mode_1"] = grid.point_data["mode_2"] = np.ones((5, 3))
+    plan = anim._fea_plan(grid, None, 8, False)
+    assert plan["mode"] == "vibration" and plan["frequency_hz"] == 31.5
+    assert [s[0] for s in plan["states"]] == pytest.approx(
+        [math.sin(2 * math.pi * i / 8) for i in range(8)])
+    assert all(value == abs(shape) for shape, value, _n, _l in plan["states"])
+    assert "no real size" in plan["notes"][0]
+    grid = _solved_grid(pv, load_factors=[2.5])
+    grid.point_data["mode_1"] = np.ones((5, 3))
+    plan = anim._fea_plan(grid, "mode_1", 3, False)
+    assert plan["mode"] == "buckling" and plan["load_factor"] == 2.5
+    assert min(s[0] for s in plan["states"]) == 0
+
+
+def test_fea_plan_holds_each_solved_temperature_until_the_next():
+    pv = pytest.importorskip("pyvista")
+    import numpy as np
+    grid = _solved_grid(pv)
+    grid.point_data["temperature"] = np.full(5, 90.0)
+    with pytest.raises(ValueError, match="nothing to play"):
+        anim._fea_plan(grid, None, 5, False)
+    for time in ("0", "1", "4"):
+        grid.point_data[f"temperature@{time}"] = np.full(5, 20.0 + float(time))
+    states = anim._fea_plan(grid, None, 5, False)["states"]
+    assert [s[2] for s in states] == ["temperature@0", "temperature@1", "temperature@1",
+                                      "temperature@1", "temperature@4"]
+    assert all(value == 1.0 for _s, value, _n, _l in states)
+    assert states[2][3] == "Time 1 s of 4 s"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["gif", "png"])
+def test_fea_film_can_be_transparent_and_bare_for_a_slide(tmp_path, monkeypatch, ext):
+    pv = pytest.importorskip("pyvista")
+    from PIL import Image
+    import numpy as np
+    grid = _solved_grid(pv, proportional_to_load=1.0)
+    grid.point_data["von_mises"] = np.linspace(1, 5, 5)
+    grid.point_data["displacement"] = np.tile([0.0, 0.0, 0.25], (5, 1))
+    vtu = tmp_path / "part.vtu"
+    grid.save(str(vtu))
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    m = _CaptureMCP()
+    register_cad_animation_tools(m)
+    options = dict(kind="fea", vtu_path=str(vtu), frames=4, fps=4, size=[640, 360],
+                   background="transparent", there_and_back=True, show=["scale"])
+    out = tmp_path / f"slide.{ext}"
+    result = m.tools["render_animation"](save_path=str(out), frames_dir=str(tmp_path / "seq"),
+                                         **options)
+    assert out.exists(), result
+    assert len(list((tmp_path / "seq").glob("*.png"))) == 4
+    with Image.open(out) as image:
+        assert image.size == (640, 360)
+        rgba = image.convert("RGBA")
+        assert rgba.getpixel((630, 5))[3] == 0
+        assert rgba.getextrema()[3] == (0, 255)
+    refused = json.loads(m.tools["render_animation"](
+        save_path=str(tmp_path / "slide.mp4"), **options)[0])
+    assert "transparent" in refused["error"]
 
 
 if __name__ == "__main__":

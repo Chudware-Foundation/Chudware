@@ -317,6 +317,16 @@ TEST_CASE("thermal overlay: a linear temperature is exact at every drawn vertex"
     CHECK(now.min == doctest::Approx(20 - 4));
     CHECK(now.max == doctest::Approx(20 + 9 + 2));
     CHECK(chudware::sim::thermal_overlay(m.points, m.tets, 10, {1.0}, {}, why).empty());
+
+    // The states of a transient run, each named by its time.
+    std::vector<double> start(temperature.size(), 20.0);
+    const std::string played = chudware::sim::thermal_overlay(
+        m.points, m.tets, 10, temperature, peak, why, {{0.0, start}, {2.5, temperature}});
+    ScalarWire first, last;
+    REQUIRE(read_scalar_wire(played, "temperature@0", first));
+    REQUIRE(read_scalar_wire(played, "temperature@2.5", last));
+    CHECK(first.values == std::vector<float>(fs.surf_to_vol.size(), 20.0f));
+    CHECK(last.values == now.values);
 }
 
 TEST_CASE("result plots keep a peak in the middle of a flat face and the true safety factor") {

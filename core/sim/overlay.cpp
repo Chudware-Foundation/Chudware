@@ -91,6 +91,8 @@ bool finite_field(const std::vector<double>& v, size_t nodes, size_t dim) {
 
 // All mode shapes of a study share one file: 16 bytes per vertex and mode.
 constexpr size_t kMaxModeBytes = size_t(256) << 20;
+// The saved states of a transient run: 4 bytes per vertex and state.
+constexpr size_t kMaxFrameBytes = size_t(64) << 20;
 
 struct ScalarRange {
     float min = 0.0f;
@@ -726,7 +728,8 @@ std::string modal_overlay(const std::string& step_path,
 std::string thermal_overlay(const std::vector<double>& vol_points,
                             const std::vector<int>& tets, int nodes_per_elem,
                             const std::vector<double>& temperature,
-                            const std::vector<double>& envelope_max, std::string& why) {
+                            const std::vector<double>& envelope_max, std::string& why,
+                            const std::vector<ThermalFrame>& frames) {
     try {
         chudware::prof::phases::StudyScope _study("overlay_thermal");
         why = "the outer surface of the mesh could not be built";
@@ -745,6 +748,16 @@ std::string thermal_overlay(const std::vector<double>& vol_points,
             (!map_to_surface_direct(fs.surf_to_vol, envelope_max, vol_nodes, 1, t_s) ||
              !append_scalar(chunks, "temperature_peak", t_s, false)))
             return {};
+        const size_t fits = std::max<size_t>(2, kMaxFrameBytes / (4 * fs.surf_to_vol.size()));
+        const size_t shown = std::min(frames.size(), fits);
+        for (size_t k = 0; shown > 1 && k < shown; ++k) {
+            const ThermalFrame& frame = frames[k * (frames.size() - 1) / (shown - 1)];
+            char name[48];
+            std::snprintf(name, sizeof name, "temperature@%.9g", frame.t_s);
+            if (!map_to_surface_direct(fs.surf_to_vol, frame.temperature, vol_nodes, 1, t_s) ||
+                !append_scalar(chunks, name, t_s, false))
+                return {};
+        }
         why = "the plot could not be stored";
         const std::string uri = publish_surface(fs, chunks);
         if (!uri.empty()) why.clear();

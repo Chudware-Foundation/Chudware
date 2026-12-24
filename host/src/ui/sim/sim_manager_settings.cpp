@@ -290,10 +290,15 @@ void addMaterial(const Study &s, const json &record, const std::string &root,
   const auto shown = [&](const char *key, bool used) {
     return used || !form::valueAt(record, root + "/" + key).is_null();
   };
+  const bool oldCarbon = !thermal &&
+      !chudware::materials::isotropic_refusal(form::valueAt(record, root)).empty();
   const auto add = [&](const char *key, const char *label, const char *unit, bool used,
                        const char *help) {
-    if (shown(key, used))
-      out.push_back(form::number(root + "/" + key, label, unit).in(group).above(0.0).tip(help));
+    if (!shown(key, used))
+      return;
+    out.push_back(form::number(root + "/" + key, label, unit).in(group).above(0.0).tip(help));
+    if (oldCarbon && (std::string(key) == "E_mpa" || std::string(key) == "yield_mpa"))
+      out.back().warning = "Outdated: true only along the fibers.";
   };
   add("E_mpa", "Young's modulus", "MPa", !thermal, "Stiffness. Steel is about 200,000 MPa.");
   if (shown("nu", !thermal)) {
@@ -495,6 +500,16 @@ void SimManager::drawStudyMaterial(AppState &st, Study &s) {
                                    "/material/conductivity_w_mk"});
   for (const auto &other : form::otherSettings({{"material", record["material"]}}, settings, covered))
     settings.push_back(other);
+  if (std::any_of(settings.begin(), settings.end(), [](const Setting &x) { return !x.warning.empty(); })) {
+    const UnitSys u = unitSys(st);
+    const auto stress = [&](double mpa) {
+      return kit::fmtQuantityScaled(mpa * u.stressFromMpa, kit::unitText(u.stress));
+    };
+    kit::inlineStatus(("These are the old carbon fiber values. The stiffness of " + stress(135000.0) +
+                       " and the yield strength of " + stress(1500.0) +
+                       " are true only along the fibers. Choose a material again above, then run "
+                       "the study again.").c_str(), kit::Tone::Warn);
+  }
   if (drawStudySettings(st, s, "material_values", settings))
     return;
   if (s.type != StudyType::Static && s.type != StudyType::Fatigue)

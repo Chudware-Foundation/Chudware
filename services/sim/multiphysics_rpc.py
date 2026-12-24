@@ -383,7 +383,8 @@ def _ecad_thermal_handoff(params: dict) -> dict:
         include_trace_heating=bool(params.get("include_trace_heating", False)),
         transient=params.get("transient"),
         mesh_fineness=mesh_fineness,
-        dry_run=bool(params.get("dry_run", False)))
+        dry_run=bool(params.get("dry_run", False)),
+        overlay=True)
 
 
 def _heatsink_select(params: dict) -> dict:

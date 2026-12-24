@@ -139,11 +139,20 @@ std::string modal_overlay(const std::string& step_path,
                           const std::vector<double>& mode_shapes, double freq_hz,
                           std::string& why, const std::string& field = "mode_amplitude");
 
+// One solved state of a transient run.
+struct ThermalFrame {
+    double t_s = 0.0;
+    std::vector<double> temperature;  // per volume node
+};
+
 // Build the temperature overlay (degrees C): "temperature" is the steady or final field and
 // "temperature_peak" the highest temperature each node reached in a transient run (optional).
+// `frames` become the fields "temperature@<seconds>" that the viewport plays in order; when they
+// would make the file too large, evenly spaced ones are left out and the last one is kept.
 std::string thermal_overlay(const std::vector<double>& vol_points,
                             const std::vector<int>& tets, int nodes_per_elem,
                             const std::vector<double>& temperature,
-                            const std::vector<double>& envelope_max, std::string& why);
+                            const std::vector<double>& envelope_max, std::string& why,
+                            const std::vector<ThermalFrame>& frames = {});
 
 }  // namespace chudware::sim

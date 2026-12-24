@@ -88,6 +88,14 @@ square cylinder, Strouhal number 0.146 (Sohankar and others, 1998).
 `drag_error_pct` is 15%, or the grid change or sampling uncertainty when those are larger. Nothing
 in the solver was fitted to these cases, but the number of cells it insists on was chosen from them.
 
+`lift_error_n` and `side_error_n` are the run's own error only: the sampling error of the average, plus
+the difference from the run on 1.5 times larger cells. A steady run counts as sampled to 0.2% of the
+drag, because it ends once every force has stood still to that over five widths of flow. Two grids do
+not show how fast the difference shrinks, so it is not a bound on what a finer grid would change. The
+app shows lift as value ± this error and says so when it cannot be told from 0. What the comparisons
+below showed for lift, up to 15% on two spheroids and a round-ended rod, is stated beside it and is not
+part of it.
+
 ## Shapes it was not set up with
 
 The grid rule, the limits and an error label of 10% were frozen first. `tunnel_study holdout` then ran shapes that

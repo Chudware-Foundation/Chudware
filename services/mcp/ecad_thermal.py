@@ -671,6 +671,7 @@ def thermal_handoff_impl(
     dry_run: bool = False,
     out_path: str = "",
     find_pdn=None,
+    overlay: bool = False,
 ) -> dict:
     """In-memory board from a KiCad session -> solved thermal FEA study dict."""
     warnings: list = []
@@ -1265,6 +1266,7 @@ def thermal_handoff_impl(
         "loads": [{k: v for k, v in load.items() if k != "_ref"} for load in loads]
         + conv_loads,
         "transient": tr,
+        "overlay": overlay,
     }
     try:
         res = cb.call("sim_run_thermal", {"study": study})
@@ -1349,6 +1351,7 @@ def thermal_handoff_impl(
             "summary": summary,
             "components": rows,
             "solver_notes": res.get("solver_notes", []),
+            **({"overlay_aicm": res["overlay_aicm"]} if res.get("overlay_aicm") else {}),
             "hint": (
                 f"solved: board max {final_max} C in {env['name']} "
                 f"(h={env['h_w_m2k']} W/m2K, Ta={env['t_amb_c']} C); "

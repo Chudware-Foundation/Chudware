@@ -96,6 +96,10 @@ void simClickTick(AppState& st);
 bool simClickEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 
 std::string saRunRefusal(AppState& st);
+// Animates and exports studies on the part of CHUDWARE_SHOT=fea. True when it ended; `why` is empty
+// when everything worked.
+bool simAnimationShot(AppState& st, const char* folder, uint32_t fixedFace, const std::string& fixed,
+                      uint32_t freeFace, const std::string& free, std::string& why);
 void simAuditTick(AppState& st);
 bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 bool siFooterAction(const char* label, ImVec2& point);

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../../core/sim_client.h"
+#include "../../result_ramp.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
 
 namespace ui {
@@ -17,7 +18,6 @@ namespace ui {
 // Compose the incoming-flow unit vector from a study's base axis + AoA +
 // sideslip (defined below; used by both the setup form readout and the viewport
 // setup preview).
-static void flowIncomingDir(const Study &s, float out[3]);
 
 namespace {
 struct FlowResolution {
@@ -74,17 +74,6 @@ namespace {
 // ---------------------------------------------------------------- flow setup
 // preview + result lines
 
-// 8-stop turbo-ish ramp (slow -> fast) for speed-banded flow lines.
-static const float kFlowBandCol[8][4] = {
-    {0.20f, 0.10f, 0.55f, 0.85f}, // indigo (near-stagnant)
-    {0.13f, 0.32f, 0.78f, 0.85f}, // blue
-    {0.10f, 0.58f, 0.85f, 0.88f}, // cyan
-    {0.13f, 0.76f, 0.62f, 0.90f}, // teal
-    {0.46f, 0.84f, 0.27f, 0.92f}, // green
-    {0.88f, 0.85f, 0.18f, 0.95f}, // yellow
-    {0.97f, 0.56f, 0.13f, 0.97f}, // orange
-    {0.92f, 0.23f, 0.14f, 1.00f}, // red (fastest)
-};
 // Push a rectangle outline (centre c, in-plane axes u/v, half-extents hu/hv):
 // the inlet / outlet plane marker. Outline only — no fill, no diagonals.
 void pushPlaneMarker(std::vector<float> &s, const float c[3], const float u[3],
@@ -132,21 +121,12 @@ bool flowModelBounds(const AppState &st, float lo[3], float hi[3]) {
 } // namespace
 
 bool SimManager::flowSetupActive(AppState &st) const {
-  if (hydraulic_.isOpen() || piping_.isOpen())
-    return false; // Industrial panels draw through the simulation scene seam.
-  if (st.leftPaneTab != AppState::LP_Simulation)
-    return false;
-  if (st.colormapOn)
-    return false; // a result colormap is up — the setup overlay would muddy it
-  if (node_ == SimNode::Results)
-    return false; // never stack the setup tunnel over a result view
-  if (sel_ < 0 || sel_ >= (int)studies_.size())
-    return false;
-  return isFlowFamily(studies_[sel_].type);
+  return conditionsShown(st) && isFlowFamily(studies_[sel_].type);
 }
 
 void SimManager::collectFlowSetup(AppState &st, std::vector<float> &arrowSegs,
                                   std::vector<float> &inletSegs,
+                                  std::vector<float> &outletSegs,
                                   std::vector<float> *arrowTris) const {
   if (sel_ < 0 || sel_ >= (int)studies_.size())
     return;
@@ -198,21 +178,20 @@ void SimManager::collectFlowSetup(AppState &st, std::vector<float> &arrowSegs,
   const float hRgt = std::max(extentAlong(rgt) + margin, 0.12f * r);
   const float hUp = std::max(extentAlong(upv) + margin, 0.12f * r);
 
-  // Inlet plane ahead of the part, outlet plane behind it (same batch, drawn in
-  // the flow-inlet colour): together they say where flow enters and leaves.
+  // Inlet plane ahead of the part, outlet plane behind it: where flow enters and leaves.
   float inC[3], outC[3];
   for (int k = 0; k < 3; ++k) {
     inC[k] = ctr[k] - f[k] * planeDist;
     outC[k] = ctr[k] + f[k] * planeDist;
   }
   pushPlaneMarker(inletSegs, inC, rgt, upv, hRgt, hUp);
-  pushPlaneMarker(inletSegs, outC, rgt, upv, hRgt, hUp);
+  pushPlaneMarker(outletSegs, outC, rgt, upv, hRgt, hUp);
 
   // Flow arrows: a 3x3 grid whose tips touch the inlet plane, so they never
   // pierce the part. The length tracks the inlet speed (a fast stream reads a
   // little longer than a slow one) around a nominal ~20 m/s, clamped short.
   const float spd = std::max(0.0f, (float)s.flowSpeed);
-  const float aLen = (0.08f + 0.07f * std::min(spd / 20.0f, 1.4f)) * r;
+  const float aLen = (0.18f + 0.07f * std::min(spd / 20.0f, 1.4f)) * r;
   const float headLen = std::min(0.35f * aLen, 0.05f * r);
   for (int iu = -1; iu <= 1; ++iu)
     for (int iv = -1; iv <= 1; ++iv) {
@@ -268,16 +247,9 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
     int bi = (int)((spd / (float)vmax) * kFlowBands);
     return bi < 0 ? 0 : (bi >= kFlowBands ? kFlowBands - 1 : bi);
   };
-  // Issue #26: streamlines carry NO flow-direction cue. We stamp small
-  // wireframe arrow "barbs" along each streamline (every kArrowEvery segments)
-  // pointing the local flow direction, pushed into the SAME per-band buffer so
-  // they inherit the band colour and the show-streamlines toggle, and are drawn
-  // by the existing per-band drawSegments caller (viewport_panel). They are
-  // wireframe (two barb segs) rather than solid cones because the results draw
-  // path only draws segments per band — filled cones would need a per-band
-  // drawTriangles call the read-only caller doesn't make. Barb size is a small
-  // fraction of the model diagonal (NOT the local segment length, which can be
-  // near-zero) so heads stay legible and uniform.
+  // Small arrow heads on the streamlines show which way the fluid moves. They sit at a fixed
+  // distance from each other, a fraction of the model's diagonal, whatever the length of the
+  // solver's steps, and are offset from line to line so they do not form rows.
   float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
   bool anyF = false;
   for (const auto &kv : st.faceNormalCache) {
@@ -301,8 +273,8 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
   // first, then keep every flowSegStride_'th segment in traversal order — a
   // uniform thinning of the whole field (not a truncation of the first N
   // lines), deterministic for a given overlay. Direction barbs cost two extra
-  // segments each, so the line budget reserves room for them up front and the
-  // emitted total still lands under kFlowSegmentBudget.
+  // segments each, at most one pair in six kept segments, so the line budget
+  // reserves room for them and the total still lands under kFlowSegmentBudget.
   auto forEachCandidate = [&](const auto &ls, auto &&fn) {
     size_t p = 0;
     for (uint32_t li = 0; li < ls.pts_per_line.size(); ++li) {
@@ -321,11 +293,10 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
       continue;
     forEachCandidate(ls, [&](size_t, size_t, uint32_t) { ++flowSegsTotal_; });
   }
-  const size_t barbEvery = 6;  // one direction barb every N kept stream segments
-  const size_t lineBudget =
-      kFlowSegmentBudget * barbEvery / (barbEvery + 2);
+  const size_t lineBudget = kFlowSegmentBudget * 6 / (6 + 2);
   flowSegStride_ = (uint32_t)budgetStrideFor(flowSegsTotal_, lineBudget);
-  const float barbLen = 0.018f * mdiag; // barb leg length
+  const float barbLen = 0.03f * mdiag; // barb leg length
+  const float barbGap = 0.6f * mdiag;  // distance between the arrows of one line
   size_t candidate = 0;                 // traversal index across the whole overlay
   for (const auto &ls : doc.lines) {
     const bool isSlice = (ls.name == "slices");
@@ -333,10 +304,17 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
     if (!isSlice && !isStream)
       continue;
     std::vector<float> *dst = isSlice ? flowSliceSegs_ : flowStreamSegs_;
-    size_t keptInLine = 0;  // kept segments within the current polyline
+    float toBarb = 0.0f;    // distance left to the next arrow of this line
+    size_t sinceBarb = 0;   // kept segments since the last one
+    uint32_t lineNo = 0;
     forEachCandidate(ls, [&](size_t a, size_t c, uint32_t i) {
-      if (i == 0)
-        keptInLine = 0;
+      if (i == 0) {
+        toBarb = barbGap * (0.25f + 0.25f * (float)(lineNo++ % 4));
+        sinceBarb = 0;
+      }
+      const float step = std::hypot(ls.pts[c * 3] - ls.pts[a * 3], ls.pts[c * 3 + 1] - ls.pts[a * 3 + 1],
+                                    ls.pts[c * 3 + 2] - ls.pts[a * 3 + 2]);
+      toBarb -= step;
       const bool keep = (candidate++ % flowSegStride_) == 0;
       if (!keep)
         return;
@@ -349,13 +327,12 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
       dst[bi].insert(dst[bi].end(),
                      {pa[0], pa[1], pa[2], pc[0], pc[1], pc[2]});
       ++flowSegsShown_;
-      // Direction barb on every barbEvery'th KEPT streamline segment. At full
-      // resolution (stride 1) this reproduces the previous cadence exactly.
       // Barbs are a decorative direction cue, not field data, so they are drawn
       // and paid for out of the budget but never counted as shown segments —
       // flowSegsShown_ must stay a true 1-in-stride sample of flowSegsTotal_.
-      const size_t slot = keptInLine++;
-      if (isStream && (slot % barbEvery) == (barbEvery / 2)) {
+      if (isStream && ++sinceBarb >= 6 && toBarb <= 0.0f) {
+        toBarb = barbGap;
+        sinceBarb = 0;
         float d[3] = {pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]};
         const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         if (dl > 1e-6f) {
@@ -395,19 +372,20 @@ void SimManager::collectFlowResultLines(AppState &st,
     flowLinesRetryAt_ = ImGui::GetTime() + 1.0;
   }
   for (int b = 0; b < kFlowBands; ++b) {
+    float rgb[3];
+    result_ramp::sample((b + 0.5f) / kFlowBands, rgb);
     if (flowShowStreamlines_ && !flowStreamSegs_[b].empty()) {
       FlowLineBatch fb;
       fb.segs = &flowStreamSegs_[b];
-      for (int k = 0; k < 4; ++k)
-        fb.color[k] = kFlowBandCol[b][k];
+      std::copy(rgb, rgb + 3, fb.color);
+      fb.color[3] = 0.95f;
       out.push_back(fb);
     }
     if (flowShowSlices_ && !flowSliceSegs_[b].empty()) {
       FlowLineBatch fb;
       fb.segs = &flowSliceSegs_[b];
-      for (int k = 0; k < 4; ++k)
-        fb.color[k] = kFlowBandCol[b][k];
-      fb.color[3] *= 0.55f; // slices a touch fainter than streamlines
+      std::copy(rgb, rgb + 3, fb.color);
+      fb.color[3] = 0.5f; // slices a touch fainter than streamlines
       out.push_back(fb);
     }
   }
@@ -593,7 +571,7 @@ void SimManager::syncFlowStudy(AppState &st, Study &s) {
 // Compose the incoming-flow unit vector from a base axis + AoA + sideslip (Z-up
 // world). Mirrors the solver's construction so the setup preview arrow and the
 // readout match what gets solved.
-static void flowIncomingDir(const Study &s, float out[3]) {
+void simmgr::flowIncomingDir(const Study &s, float out[3]) {
   static const float kAxis[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                     {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
   int di = (s.flowDir < 0 || s.flowDir > 5) ? 0 : s.flowDir;

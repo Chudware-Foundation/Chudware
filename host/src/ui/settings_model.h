@@ -49,6 +49,7 @@ struct Setting {
     std::string label;
     std::string unit;       // any spelling kit::unitText() knows ("mm", "MPa", "W/(m K)")
     std::string help;
+    std::string warning;    // under the field: what is wrong with the value it holds ("" = nothing)
     Kind kind = Kind::Text;
     bool optional = true;   // may be unset: clearing the field removes the key
     json fallback;          // the value in use while unset

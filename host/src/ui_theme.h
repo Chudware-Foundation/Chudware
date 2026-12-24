@@ -132,14 +132,20 @@ struct Palette {
     // ---- in-viewport simulation / flow / CAM overlay roles (viewport_panel.cpp) ----
     // Promoted from viewport_panel file-statics so themes can tune them; the light theme darkens
     // the translucent washes slightly so they hold on the light canvas.
-    float simFixture[4]    = {0.18f,0.80f,0.36f, 0.45f}; // fixture-face wash (green)
-    float simLoad[4]       = {0.95f,0.27f,0.20f, 0.45f}; // load-face wash (red)
-    float simArrow[4]      = {0.95f,0.27f,0.20f, 1};     // load arrows
-    float simGlyph[4]      = {0.10f,0.66f,0.30f, 1};     // fixture ground glyphs
+    // Boundary conditions: hues that stay apart with any colour vision (bluish green against
+    // vermillion, not green against red), mid-toned so they read on a light body and on the canvas.
+    float simLoad[4]       = {0.95f,0.27f,0.20f, 0.45f};
+    float simArrow[4]      = {0.90f,0.36f,0.08f, 1};     // force, pressure, moment, shaking
+    float simGlyph[4]      = {0.00f,0.62f,0.45f, 1};     // supports
+    float simTemperature[4]= {0.66f,0.34f,0.80f, 1};     // held temperature
+    float simHeat[4]       = {0.86f,0.53f,0.02f, 1};     // heat put in or taken out
+    float simConvection[4] = {0.16f,0.56f,0.86f, 1};     // convection to a surrounding fluid
+    float simJoint[4]      = {0.40f,0.47f,0.58f, 1};     // contact, bond, bolt, carried mass
     float simMesh[4]       = {0.55f,0.74f,0.95f, 0.55f}; // mesh-preview wireframe
     float flowArrow[4]     = {0.28f,0.70f,0.98f, 1};     // incoming-flow arrows (bright blue)
     float flowDomain[4]    = {0.45f,0.55f,0.68f, 0.55f}; // wind-tunnel domain box
     float flowInlet[4]     = {0.30f,0.80f,0.85f, 0.75f}; // inlet plane (teal)
+    float flowOutlet[4]    = {0.86f,0.42f,0.64f, 1};     // outlet (pink)
     float camRapid[4]      = {0.78f,0.24f,0.20f, 0.55f}; // CAM backplot: rapid (faint red)
     float camLead[4]       = {0.31f,0.78f,0.47f, 0.95f}; //   lead in/out (green)
     float camPlunge[4]     = {0.31f,0.71f,0.86f, 0.95f}; //   plunge (cyan)

@@ -1,6 +1,7 @@
 // SimManager results: result overlays, view sync/restore, result controls, advisor, provenance.
 #include "sim_manager_internal.h"
 #include "sim_common.h"
+#include "sim_film.h"
 #include "sim_scene.h"
 
 #include <algorithm>
@@ -9,6 +10,9 @@
 #include <filesystem>
 
 #include "../../renderer.h"
+#include "../legend.h"
+#include "../legend_layout.h"
+#include "../ui_audit.h"
 #include "../viewport_panel.h"
 #include "loose_note.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
@@ -208,7 +212,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
   const bool lowest = lowIsBad(st.activeScalarField);
   // Fatigue compares with the endurance limit: below 1 the part has a finite life. The static
   // factors compare with yield.
-  st.legendNote = !lowest ? "" : st.activeScalarField == "life_log10" ? "Red is lowest"
+  st.legendNote = !lowest ? "" : st.activeScalarField == "life_log10" ? "Reversed: the critical end is on top"
                   : st.activeScalarField == "fatigue_fos" ? "Dark red, below 1: limited life"
                                                           : "Dark red, below 1: yields";
   Vec3 at, shift;
@@ -338,9 +342,14 @@ void SimManager::restoreModelMesh(AppState &st) {
   }
   st.rpc.call("doc_activate", {{"doc_id", docId}, {"origin", "system"}},
               [this, &st, docId, revision, generation](const core::RpcResult &r) {
-    if (generation != modelRestoreGeneration_ || !simOriginActive(st, this, docId) ||
-        st.docMirror.revision() != revision || resultShown_)
+    if (generation != modelRestoreGeneration_ || !simOriginActive(st, this, docId) || resultShown_)
       return;
+    if (st.docMirror.revision() != revision) {
+      // The document moved on meanwhile, as when a study is added: ask again, or the model would
+      // stay without the faces that supports and loads are picked on.
+      if (!st.docMeshAnalysisOwner.lock()) restoreModelMesh(st);
+      return;
+    }
     if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
       st.addLog("[sim] restore model mesh failed: " +
                 simJsonText(r.result, "message", "error", r.err));
@@ -399,6 +408,52 @@ void SimManager::syncResultView(AppState &st) {
     resultShown_ = true;
     shownStudyId_ = motion.id;
     return;
+  }
+
+  // A solved board has no study record; its surface is shown like that of a thermal study.
+  const std::string board = onSimWs ? boardOverlay() : std::string();
+  if (!board.empty()) {
+    const std::string id = "board:" + board;
+    if (!resultShown_ || shownStudyId_ != id) {
+      Study shown;
+      shown.type = StudyType::ThermalFea;
+      shown.id = id;
+      shown.overlayPath = board;
+      applyResultField(st, shown);
+      if (st.renderer && st.renderer->modelRadius() > 0.0f) {  // another object than the one framed
+        const Vec3 middle = st.renderer->modelCenter();
+        const float half = st.renderer->modelRadius() / std::sqrt(3.0f);
+        const float at[3] = {middle.x, middle.y, middle.z};
+        for (int k = 0; k < 3; ++k) {
+          st.zoomToBBoxMin[k] = at[k] - half;
+          st.zoomToBBoxMax[k] = at[k] + half;
+        }
+        st.zoomToBBoxRequested = true;
+      }
+      resultShown_ = true;
+      shownStudyId_ = id;
+    }
+    return;
+  }
+
+  // A contact study solves two blocks that reach above the part: bring both into view once.
+  static std::string framedContact;
+  if (!valid || !onSimWs || studies_[sel_].type != StudyType::Contact) {
+    if (!framedContact.empty()) st.fitViewOnNextMeshCommit = true;  // back to the part alone
+    framedContact.clear();
+  } else if (framedContact != studies_[sel_].id && !resultShown_) {
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (const auto &c : collectConditions(st))
+      for (std::size_t i = 0; i < c.outline.size(); ++i) {
+        lo[i % 3] = std::min(lo[i % 3], c.outline[i]);
+        hi[i % 3] = std::max(hi[i % 3], c.outline[i]);
+      }
+    if (lo[0] <= hi[0]) {
+      std::copy(lo, lo + 3, st.zoomToBBoxMin);
+      std::copy(hi, hi + 3, st.zoomToBBoxMax);
+      st.zoomToBBoxRequested = true;
+      framedContact = studies_[sel_].id;
+    }
   }
 
   const bool wantShow = valid && onSimWs && node_ == SimNode::Results &&
@@ -641,10 +696,12 @@ bool SimManager::probingResult() const {
 }
 
 void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp, ImDrawList *dl) {
-  if (!resultShown_ || !extreme_.present || !st.renderer || !st.colormapOn || !st.legendOn) return;
+  extreme_.box = {};
+  animation_.drawNote(st, vp, dl);
+  if (animation_.active() || !resultShown_ || !extreme_.present || !st.renderer || !st.colormapOn || !st.legendOn) return;
   float p[3];
   for (int axis = 0; axis < 3; ++axis)
-    p[axis] = extreme_.position[axis] + st.renderer->deformScale() * extreme_.displacement[axis];
+    p[axis] = extreme_.position[axis] + st.renderer->drawnDeformScale() * extreme_.displacement[axis];
   ImVec2 at;
   if (!simscene::worldToScreen(vp, p, at)) return;
   // An open ring, so the colour at the point itself stays visible, and the value well clear of it
@@ -659,14 +716,27 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
   const ImVec2 middle(
       std::max(lo.x + pad + box.x * 0.5f, std::min(hi.x - pad - box.x * 0.5f, at.x + side * line * 3.0f)),
       at.y + up * (line * 5.0f + box.y * 0.5f));
-  const ImVec2 box0(middle.x - box.x * 0.5f, middle.y - box.y * 0.5f);
-  const ImVec2 box1(box0.x + box.x, box0.y + box.y);
-  const float dx = middle.x - at.x, dy = middle.y - at.y, length = std::sqrt(dx * dx + dy * dy);
+  // Never under the legend, wherever the user put it.
+  LayoutBox place{middle.x - box.x * 0.5f, middle.y - box.y * 0.5f,
+                  middle.x + box.x * 0.5f, middle.y + box.y * 0.5f};
+  ImVec2 legend0, legend1;
+  const float gap = metrics::px(6);
+  place = placeClear(place, {lo.x + pad, lo.y + pad, hi.x - pad, hi.y - pad},
+                     ui::legendRect(legend0, legend1)
+                         ? LayoutBox{legend0.x - gap, legend0.y - gap, legend1.x + gap, legend1.y + gap}
+                         : LayoutBox{},
+                     {at.x - r, at.y - r, at.x + r, at.y + r});
+  const ImVec2 box0(place.x0, place.y0), box1(place.x1, place.y1);
+  extreme_.box = {std::min(box0.x, at.x - r), std::min(box0.y, at.y - r),
+                  std::max(box1.x, at.x + r), std::max(box1.y, at.y + r)};
+  const ImVec2 target((box0.x + box1.x) * 0.5f, (box0.y + box1.y) * 0.5f);
+  const float dx = target.x - at.x, dy = target.y - at.y;
+  const float length = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
   const ImVec2 start(at.x + dx / length * r, at.y + dy / length * r);
   const ImU32 ink = Palette::toU32(palette.text), paper = Palette::toU32(palette.panelBg);
   dl->PushClipRect(vp.imgMin, vp.imgMax, true);
-  dl->AddLine(start, middle, paper, metrics::stroke(3.0f));
-  dl->AddLine(start, middle, ink, metrics::stroke(1.0f));
+  dl->AddLine(start, target, paper, metrics::stroke(3.0f));
+  dl->AddLine(start, target, ink, metrics::stroke(1.0f));
   dl->AddCircle(at, r, paper, 0, metrics::stroke(3.5f));
   dl->AddCircle(at, r, ink, 0, metrics::stroke(1.5f));
   dl->AddRectFilled(box0, box1, paper, metrics::px(3));
@@ -677,7 +747,7 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
 bool SimManager::handleResultProbe(AppState &st, const simscene::ViewportCtx &vp, ImDrawList *dl) {
   if (!probingResult()) return false;
   if (!st.renderer || st.renderer->meshGeneration() != probeMeshGeneration_ ||
-      !st.colormapOn || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+      !st.colormapOn || animation_.active() || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
     probingStudyId_.clear();
     probePressed_ = false;
     return false;
@@ -722,7 +792,7 @@ bool SimManager::handleResultProbe(AppState &st, const simscene::ViewportCtx &vp
     if (sample.field != st.activeScalarField) continue;
     float p[3];
     for (int axis = 0; axis < 3; ++axis)
-      p[axis] = sample.position[axis] + st.renderer->deformScale() * sample.displacement[axis];
+      p[axis] = sample.position[axis] + st.renderer->drawnDeformScale() * sample.displacement[axis];
     ImVec2 screen;
     if (!simscene::worldToScreen(vp, p, screen)) continue;
     const float radius = ImGui::GetTextLineHeight() * 0.75f;
@@ -786,10 +856,11 @@ std::vector<ResultCurve> resultCurves(const Study &s, const SimManager::UnitSys 
     for (const auto &pass : s.adaptPasses)
       plots.back().append(pass.pass, pass.maxVonMisesMpa * units.stressFromMpa);
   }
-  if (s.type == StudyType::ThermalFea && s.advResult.contains("frames") &&
-      s.advResult["frames"].is_array()) {
+  const char *history = s.advResult.contains("plot_frames") ? "plot_frames" : "frames";
+  if (s.type == StudyType::ThermalFea && s.advResult.contains(history) &&
+      s.advResult[history].is_array()) {
     plots.push_back({"Thermal history", "Time (s)", "Peak temperature (\xc2\xb0" "C)", false, true});
-    for (const auto &frame : s.advResult["frames"]) {
+    for (const auto &frame : s.advResult[history]) {
       double time = 0, peak = 0;
       if (finiteNumber(frame, "t_s", time) && finiteNumber(frame, "max_temp_c", peak))
         plots.back().append(time, peak);
@@ -812,6 +883,7 @@ std::vector<ResultCurve> resultCurves(const Study &s, const SimManager::UnitSys 
 } // namespace
 
 void SimManager::drawResultAnalysis(AppState &st, Study &s) {
+  animation_.drawCard(st, s);
   const bool surface = resultShown_ && shownStudyId_ == s.id && !s.overlayPath.empty() &&
                        st.docMeshHasScalar && st.renderer && st.colormapOn &&
                        st.renderer->meshGeneration() == probeMeshGeneration_;
@@ -822,6 +894,7 @@ void SimManager::drawResultAnalysis(AppState &st, Study &s) {
   if (surface) {
     if (kit::secondaryButton(armed ? "Stop probing###probe" : "Probe surface###probe")) {
       probingStudyId_ = armed ? "" : s.id;
+      animation_.stop(); // a probe reads the solved result
       probePressed_ = false;
     }
     kit::itemTooltip("Click the colored surface to sample the viewport field. "
@@ -1132,8 +1205,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       chips.push_back({"Drag", kit::fmtQuantity(s.dragN, "N")});
       chips.push_back({"Cd", kit::fmtValue(s.cd, 3), kit::Tone::Neutral,
                        "Drag coefficient."});
-      chips.push_back({"L/D", kit::fmtValue(s.ld, 3), kit::Tone::Neutral,
-                       "Lift-to-drag ratio."});
+      chips.push_back({"L/D", withError(s.ld, s.ldError), kit::Tone::Neutral,
+                       s.ldError < 0.0 ? "Lift-to-drag ratio. Its error is not known."
+                                       : "Lift-to-drag ratio, with this run's own error."});
       verdict = flowContext;
     }
     if (indicative)
@@ -1274,10 +1348,19 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     std::vector<kit::KeyValueItem> rows;
     if (!s.dragError.empty())
       rows.push_back({"Drag error", s.dragError});
-    rows.push_back({"Lift", kit::fmtQuantity(s.liftN, "N")});
-    if (std::fabs(s.sideN) > 1e-9)
-      rows.push_back({"Side force", kit::fmtQuantity(s.sideN, "N")});
-    rows.push_back({"Lift coefficient (Cl)", kit::fmtValue(s.cl, 3)});
+    rows.push_back({"Lift", withError(s.liftN, s.liftError, "N")});
+    rows.push_back({"Side force", withError(s.sideN, s.sideError, "N")});
+    const bool noLift = savedresult::likeZero(s.liftN, s.liftError);
+    const bool noSide = savedresult::likeZero(s.sideN, s.sideError);
+    if (noLift || noSide)
+      rows.push_back({"Cannot be told from 0", noLift && noSide ? "Lift, side force"
+                                               : noLift         ? "Lift"
+                                                                : "Side force"});
+    // Cl is lift over the same pressure and area as Cd is drag.
+    rows.push_back({"Lift coefficient (Cl)",
+                    withError(s.cl, s.liftError < 0.0 || s.dragN == 0.0
+                                        ? -1.0
+                                        : s.liftError * std::fabs(s.cd / s.dragN))});
     rows.push_back({s.flowRefAreaMm2 > 0 ? "Reference area" : "Frontal area",
                     kit::fmtQuantity(s.refAreaMm2 > 0 ? s.refAreaMm2 : s.frontalMm2,
                                      kit::unitText(kit::Unit::mm2))});
@@ -1458,6 +1541,9 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
                        "temperature; velocity shows on the slices)."
                      : "Color the model by the selected result field.")))
       applyColormapToggle(st);
+    kit::fieldCheckbox("conditions", "Show supports and loads", &showConditions_,
+                       kit::FieldOpts().withTip(
+                           "Mark what holds the part and what acts on it over the result."));
     if (st.renderer && st.renderer->hasMeshEdges()) {
       bool edges = st.renderer->meshEdges();
       if (kit::fieldCheckbox("mesh_edges", "Show mesh edges", &edges,
@@ -1466,14 +1552,15 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
         st.renderer->setMeshEdges(edges);
     }
     if (flow) {
-      if (kit::fieldCheckbox("streamlines", "Show streamlines",
+      const bool lines = kit::fieldCheckbox("streamlines", "Show streamlines",
                              &flowShowStreamlines_,
                              kit::FieldOpts()
                                  .withDisabled(!hasFlowPlot, "This run has no streamlines.")
                                  .withTip(
                                  "Trace the flow as speed-colored streamlines "
-                                 "over the model.")))
-        rebuildFlowLines(st, s);
+                                 "over the model."));
+      audit::nameItem(ImGui::GetItemID(), "Show streamlines");
+      if (lines) rebuildFlowLines(st, s);
       if (kit::fieldCheckbox("slices", "Show velocity slices", &flowShowSlices_,
                              kit::FieldOpts()
                                  .withDisabled(!hasFlowPlot, "This run has no velocity slices.")
@@ -1526,6 +1613,12 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
     }
   }
   kit::cardEnd();
+}
+
+bool SimManager::resultFilm(AppState &st, simanim::Film &film) {
+  if (sel_ < 0 || sel_ >= (int)studies_.size()) return false;
+  const Study &s = studies_[sel_];
+  return s.type == StudyType::Motion ? motionFilm(st, s, film) : animation_.film(st, s, film);
 }
 
 void SimManager::drawProvenance(const nlohmann::json &result) {

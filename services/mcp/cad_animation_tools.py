@@ -7,7 +7,7 @@ is the one animation implementation:
   turntable  360 degree orbit of a document               (read-only)
   explode    the engine's exploded view, step by step
   motion     one mate driven through simulate_motion's own solved trajectory
-  fea        a solved .vtu: von Mises + displacement warp ramp over the undeformed outline
+  fea        a solved .vtu: a load coming on, a mode swinging, or temperature over time
 
 Three rules bind every kind:
 
@@ -86,6 +86,7 @@ _GIF_MAX_BYTES = 25 * 1024 * 1024
 _FPS_LADDER = (30, 24, 20, 15, 12, 10)
 _WIDTH_LADDER = (1280, 1024, 854, 720, 640, 512)
 _BG = (16, 17, 20)
+_FEA_SHOW = ("legend", "outline", "scale", "footer")
 
 
 # --------------------------------------------------------------------------- provenance
@@ -261,13 +262,14 @@ def _stamp_footer(png: str, left: str, right: str = "", *, height: Optional[int]
     """Append two vertically separated, fully wrapped provenance fields; never overprint."""
     from PIL import Image as PILImage, ImageDraw
     with PILImage.open(png) as source:
-        im = source.convert("RGB")
+        im = source.copy() if source.mode == "RGBA" else source.convert("RGB")
     w, h = im.size
     font, pad, pitch, left_rows, right_rows, needed = _footer_layout(w, left, right)
     if height is not None and needed > height:
         raise ValueError(f"Animation footer needs {needed}px, has {height}px; "
                          "shorten footer_note/document name or increase output size.")
-    out = PILImage.new("RGB", (w, h + (height or needed)), _BG)
+    out = PILImage.new(im.mode, (w, h + (height or needed)),
+                       _BG + (255,) if im.mode == "RGBA" else _BG)
     out.paste(im, (0, 0))
     dr = ImageDraw.Draw(out)
     dr.line([(0, h), (w, h)], fill=(60, 62, 70))
@@ -810,36 +812,120 @@ def _fea_field(grid, field: str) -> tuple:
     return fld, disp, source
 
 
-def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
-                warp_mm: Optional[float], field: str) -> dict:
-    """Frames of a SOLVED field: von Mises on the warped mesh over the undeformed outline.
+_ILLUSTRATION = "Illustration: only the full-load result was solved, not the states in between"
 
-    The warp ramps 0 -> `warp_mm` of peak displacement so the deformation reads at all (a
-    real 0.44 mm deflection on a 230 mm post is invisible at true scale); the grey wireframe
-    of the UNDEFORMED grid stays behind it, which is what makes the exaggeration honest —
-    the viewer sees both states. Returns the measured record (peak field value, peak
-    displacement, node/cell counts, warp factor, field source)."""
+
+def _fea_plan(grid, field: Optional[str], frames: int, there_and_back: bool) -> dict:
+    """What each frame of an FEA film shows: {mode, field, displacement, source, states, notes}.
+
+    `states` holds one (shape, value, point field, label) per frame: the share of the full
+    displacement and of the full scalar, the scalar array it applies to, and the words for
+    the moment. mode is "load", "buckling", "vibration" or "time"."""
+    names = list(grid.point_data.keys())
+    modes = sorted((n for n in names if re.fullmatch(r"mode_\d+", n)), key=lambda n: int(n[5:]))
+    times = sorted((float(n.partition("@")[2]), n) for n in names
+                   if re.fullmatch(r"temperature@[-+.\deE]+", n))
+    if field is None:
+        stressed = any(n.lower().startswith(_GENERIC_VON_MISES)
+                       for n in names + list(grid.cell_data.keys()))
+        field = ("von_mises" if stressed or not (modes or "temperature" in names)
+                 else modes[0] if modes else "temperature")
+
+    def run_value(key, index=0):
+        values = grid.field_data[key] if key in grid.field_data else []
+        return float(values[index]) if len(values) > index else None
+
+    if field.lower() == "temperature":
+        if len(times) < 2:
+            raise ValueError(
+                "The file holds one temperature state, so there is nothing to play. Solve with "
+                "run_fea_thermal(transient={..., 'frame_times_s': [...]}, vtu_path=...), "
+                "with about 20 to 40 times.")
+        first, last = times[0][0], times[-1][0]
+        states = []
+        for i in range(frames):
+            now = first + (last - first) * i / max(1, frames - 1)
+            at = max(k for k, (t, _n) in enumerate(times) if k == 0 or t <= now * (1 + 1e-9))
+            states.append((0.0, 1.0, times[at][1], f"Time {times[at][0]:.4g} s of {last:.4g} s"))
+        return {"mode": "time", "field": "temperature", "displacement": None, "source": "point",
+                "unit": "\u00b0C", "states": states, "solved_states": len(times),
+                "notes": [f"{len(times)} solved moments, each held until the next one"]}
+    if field in modes:
+        number = int(field[5:])
+        factor, hz = run_value("load_factors", number - 1), run_value("freqs_hz", number - 1)
+        if factor is not None:
+            rise = _fea_ramp(frames, there_and_back)
+            return {"mode": "buckling", "field": field, "displacement": field, "source": "point",
+                    "unit": "relative", "states": [(s, s, field, "") for s in rise],
+                    "load_factor": factor,
+                    "notes": [f"Buckling shape {number}, load factor {factor:.4g}. "
+                              "Shape only, no real size"]}
+        swing = [math.sin(2 * math.pi * i / frames) for i in range(frames)]
+        rate = f", {hz:.4g} swings a second in reality" if hz is not None else ""
+        return {"mode": "vibration", "field": field, "displacement": field, "source": "point",
+                "unit": "relative", "states": [(s, abs(s), field, "") for s in swing],
+                "frequency_hz": hz,
+                "notes": [f"Vibration mode {number}{rate}. Shape only, no real size"]}
+    fld, disp, source = _fea_field(grid, field)
+    linear = run_value("proportional_to_load") == 1.0
+    return {"mode": "load", "field": fld, "displacement": disp, "source": source, "unit": "MPa",
+            "states": [(s, s, fld, f"{100 * s:.0f} % of the load")
+                       for s in _fea_ramp(frames, there_and_back)],
+            "proportional_to_load": linear, "notes": [] if linear else [_ILLUSTRATION]}
+
+
+def _fea_ramp(frames: int, there_and_back: bool) -> list:
+    """Eased shares of the load from 0 to 1, or to 1 and back so that a repeat does not jump."""
+    if there_and_back:
+        return [0.5 - 0.5 * math.cos(2 * math.pi * i / frames) for i in range(frames)]
+    return [0.5 - 0.5 * math.cos(math.pi * i / max(1, frames - 1)) for i in range(frames)]
+
+
+def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
+                warp_mm: Optional[float], field: Optional[str], there_and_back: bool = False,
+                background: str = "dark", show: tuple = _FEA_SHOW) -> dict:
+    """Frames of a SOLVED result over the grey outline of the undeformed part.
+
+    Displacement and colour grow together on one fixed colour range. The movement is drawn
+    larger than it is (a real 0.44 mm deflection on a 230 mm post is invisible), and the
+    factor is stated. Returns the measured record, with `labels` (the words for each frame)
+    and `notes` (true of every frame) for the caller to draw."""
     import numpy as np  # noqa: PLC0415
     import pyvista as pv  # noqa: PLC0415
     pv.OFF_SCREEN = True
     grid = pv.read(vtu_path)
     try:
-        fld, disp, source = _fea_field(grid, field)
+        plan = _fea_plan(grid, field, frames, there_and_back)
     except ValueError as exc:
         raise ValueError(f"{vtu_path}: {exc}") from None
-    vals = np.asarray(grid.point_data[fld], dtype=float)
-    peak = float(np.nanmax(vals))
+    fld, disp, notes = plan["field"], plan["displacement"], plan["notes"]
+    shape = plan["mode"] in ("vibration", "buckling")
     peak_disp = 0.0
     if disp is not None:
         d = np.asarray(grid.point_data[disp], dtype=float)
-        peak_disp = float(np.nanmax(np.linalg.norm(d, axis=1))) if d.ndim == 2 else \
-            float(np.nanmax(np.abs(d)))
+        length = np.linalg.norm(d, axis=1) if d.ndim == 2 else np.abs(d)
+        peak_disp = float(np.nanmax(length))
+        if shape:
+            grid.point_data[fld + "_relative"] = length / max(peak_disp, 1e-300)
+    used = {name for _s, _v, name, _l in plan["states"]}
+    if shape:
+        low, peak = 0.0, 1.0
+    else:
+        low = min(float(np.nanmin(grid.point_data[n])) for n in used)
+        peak = max(float(np.nanmax(grid.point_data[n])) for n in used)
+        if plan["mode"] == "load":
+            low = min(0.0, low)  # the part starts at zero
     span = float(np.linalg.norm(np.asarray(grid.bounds[1::2]) - np.asarray(grid.bounds[::2])))
     # Default exaggeration: peak deflection drawn at 6 % of the model diagonal — the same
-    # rule ParaView's "auto" warp uses, stated in the caption as a factor so it is never
-    # mistaken for true scale.
-    target = float(warp_mm) if warp_mm else 0.06 * span
+    # rule ParaView's "auto" warp uses, stated as a factor so it is never mistaken for true
+    # scale. A mode shape has no real size, so it has no factor to state.
+    target = (float(warp_mm) if warp_mm else 0.06 * span) if disp is not None else 0.0
     factor = (target / peak_disp) if (peak_disp > 1e-12) else 0.0
+    scale_note = ("" if disp is None or shape else "The deformation is not drawn" if factor == 0
+                  else f"Deformation drawn {factor:.3g} times larger than it is" if factor > 1
+                  else f"Deformation drawn at {factor:.3g} times its real size")
+    if scale_note and "scale" in show:
+        notes = notes + [scale_note]
     az, el = _view_angles(view)
     cam_dir = _dir_from_angles(az, el)
     # Only the boundary is ever seen: warp and draw the surface, which carries the
@@ -850,34 +936,89 @@ def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
     cell_order = (("tet10" if grid.get_cell(0).n_points == 10 else "tet4")
                   if n_cells else "unknown")
     del grid
+    rest = np.asarray(surf.points).copy()
+    move = np.asarray(surf.point_data[disp], dtype=float) if disp is not None else None
+    light = background != "dark"  # transparent frames go on a light slide
+    ink, wire = ("#202227", "#8c9099") if light else ("#e0e2e8", "#6a6e78")
+    # The part's edges say where it was. A smooth body has none, so it gets its mesh.
+    outline = surf.extract_feature_edges(30, boundary_edges=False, manifold_edges=False,
+                                         non_manifold_edges=False)
+    if outline.n_cells == 0:
+        outline = surf
+    text = max(10, round(size[1] / 36))
     written = []
-    for i in range(frames):
-        t = 0.5 - 0.5 * math.cos(math.pi * i / max(1, frames - 1))
+    for i, (warp, share, name, _label) in enumerate(plan["states"]):
         pl = pv.Plotter(off_screen=True, window_size=[int(size[0]), int(size[1])])
-        pl.set_background("#101114")
-        pl.add_mesh(surf, style="wireframe", color="#4a4d55", line_width=1, opacity=0.55)
-        warped = (surf.warp_by_vector(disp, factor=factor * t) if disp is not None else surf)
-        pl.add_mesh(warped, scalars=fld, cmap="turbo", clim=[0.0, peak],
-                    scalar_bar_args={"title": f"{fld} (MPa)", "color": "#e0e2e8",
-                                     "n_labels": 5, "vertical": True, "position_x": 0.88,
-                                     "position_y": 0.12, "height": 0.72, "width": 0.06},
-                    smooth_shading=True)
+        pl.set_background("#ffffff" if light else "#101114")
+        if disp is not None and "outline" in show:
+            pl.add_mesh(outline, style="wireframe", color=wire, line_width=max(1, size[1] / 700))
+        shown = surf.copy(deep=False)
+        if move is not None:
+            shown.points = rest + move * (factor * warp)
+        source = fld + "_relative" if shape else name
+        shown.point_data["shown"] = np.asarray(surf.point_data[source], dtype=float) * share
+        legend = {"title": f"{fld} ({plan['unit']})", "color": ink,
+                  "n_labels": 5, "vertical": True, "position_x": 0.88,
+                  "position_y": 0.12, "height": 0.72, "width": 0.06,
+                  "unconstrained_font_size": True, "title_font_size": text,
+                  "label_font_size": text}
+        pl.add_mesh(shown, scalars="shown", cmap="turbo", clim=[low, peak],
+                    show_scalar_bar="legend" in show,
+                    scalar_bar_args=legend if "legend" in show else None,
+                    smooth_shading=True, split_sharp_edges=True, ambient=0.3)
         pl.camera_position = [
             tuple(c + d * span * 2.4 for c, d in zip(center, cam_dir)),
             center, (0.0, 0.0, 1.0)]
         pl.camera.zoom(1.25)
         png = os.path.join(out_dir, f"f{i:05d}.png")
-        pl.screenshot(png)
+        pl.screenshot(png, transparent_background=background == "transparent")
         pl.close()
         written.append(png)
-    record = {"frames": written, "field": fld, "field_source": source,
+    record = {"frames": written, "labels": [state[3] for state in plan["states"]],
+              "notes": notes, "field": fld, "field_source": plan["source"],
+              "animates": plan["mode"], "unit": plan["unit"], "there_and_back": there_and_back,
               "displacement_field": disp, "peak_field": peak, "peak_disp_mm": peak_disp,
               "warp_factor": factor, "warp_target_mm": target,
               "n_points": n_points, "n_cells": n_cells,
               "model_diag_mm": span, "cell_order": cell_order}
-    if source == "cell_averaged":
+    for key in ("proportional_to_load", "frequency_hz", "load_factor", "solved_states"):
+        if key in plan:
+            record[key] = plan[key]
+    if plan["source"] == "cell_averaged":
         record["field_note"] = _CELL_AVERAGED_NOTE
+    averaged = " (cell avg)" if plan["source"] == "cell_averaged" else ""
+    record["summary"] = (f"{fld} | shape only" if shape else
+                         f"{fld} {low:.4g} to {peak:.4g} {plan['unit']}" if disp is None else
+                         f"{fld}{averaged} peak {peak:.4g} MPa | warp x{factor:.3g}")
     return record
+
+
+def _draw_notes(png: str, lines: list, background: str) -> None:
+    """Words in the lower left corner of a frame, on a plate so that they read over the part."""
+    from PIL import Image as PILImage, ImageDraw
+    lines = [line for line in lines if line]
+    if not lines:
+        return
+    with PILImage.open(png) as source:
+        im = source.copy()
+    w, h = im.size
+    font = _font(False, max(11, round(h / 38)))
+    pad = max(6, font.size // 2)
+    rows, pitch = [], 0
+    for line in lines:
+        wrapped, pitch = _text_rows(line, font, round(w * 0.8))
+        rows += wrapped
+    width = max(font.getlength(row) for row in rows)
+    top = h - 2 * pad - pitch * len(rows)
+    draw = ImageDraw.Draw(im)
+    opaque = (255,) if im.mode == "RGBA" else ()
+    light = background != "dark"
+    if background != "transparent":
+        draw.rectangle((0, top, width + 2 * pad, h), fill=(255, 255, 255) if light else _BG)
+    for k, row in enumerate(rows):
+        draw.text((pad, top + pad + k * pitch), row, font=font, anchor="lt",
+                  fill=((32, 34, 39) if light else (224, 226, 232)) + opaque)
+    im.save(png)
 
 
 def _keyframe_indices(frame_count: int, count: int,
@@ -982,7 +1123,10 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                          footer_note: Optional[str] = None,
                          dark: Optional[bool] = None,
                          annotate: Optional[bool] = None,
-                         keyframes: int = 6) -> list:
+                         keyframes: int = 6,
+                         there_and_back: Optional[bool] = None,
+                         background: Optional[str] = None,
+                         show: Optional[list] = None) -> list:
         """Render a document as an ANIMATION (.gif or .mp4) — the artifact a review PLAYS.
 
         kind:
@@ -1027,15 +1171,31 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                             an ABSOLUTE row-major 4x4 for that component. The escape hatch
                             for a pose sequence you computed yourself; no solve is run.
                             Explicit poses do not run interference checks.
-          "fea"       — a solved .vtu: von Mises on the displacement-warped mesh over the
-                        grey undeformed outline, warp ramping in. Pass `vtu_path` (from
-                        run_fea_static(vtu_path=...)); no document is needed. A topology
-                        reanalysis.vtu also works. For several load cases, set
-                        field='von_mises@<case>'. If the file has the field only as
-                        cell data, the film shows its volume-weighted nodal average and
-                        the result reports field_source='cell_averaged'.
+          "fea"       — a solved .vtu, drawn over the grey undeformed outline. Pass
+                        `vtu_path` (from run_fea_static(vtu_path=...), run_fea_modal,
+                        run_fea_buckling or run_fea_thermal); no document is needed. The
+                        colour range is the same in every frame. `field` picks the film:
+                          "von_mises" (default) — the load comes on: displacement and
+                            stress grow together. In a linear study each frame is exact;
+                            with contact, bolts or yielding only the last one was solved,
+                            and every frame says so. A topology reanalysis.vtu also
+                            works. For several load cases, set 'von_mises@<case>'. If
+                            the file has the field only as cell data, the film shows its
+                            volume-weighted nodal average and the result reports
+                            field_source='cell_averaged'.
+                          "mode_1", "mode_2"... — one full swing of a vibration mode, or
+                            the buckling shape growing. These shapes have no real size.
+                          "temperature" — a transient run over time. Each solved moment is
+                            held until the next. Solve with 20 to 40 transient
+                            frame_times_s, so that the file holds more than the last one.
+                        `there_and_back=True` returns to the undeformed part, so a repeat
+                        does not jump. `background` is "dark" (default), "light" or
+                        "transparent" (.gif and .png only). `show` lists what to draw,
+                        from "legend", "outline", "scale", "footer" (default all; leave
+                        out "footer" for a slide).
 
-        save_path : REQUIRED path ending .gif or .mp4, same rule as render_part: an
+        save_path : REQUIRED path ending .gif or .mp4 (kind='fea' also .png: a still of the
+                    solved result, best with frames_dir for a PNG sequence), same rule as render_part: an
                     absolute path, or project-root relative; inside the project/workspace
                     root when one is configured. A refused path returns
                     {ok:false, code:"save_path_refused"}. A poster PNG is written beside it as
@@ -1093,7 +1253,9 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                            ("check_interference", check_interference))
             explode_args = (("factor", factor), ("components", components),
                             ("reverse", reverse))
-            fea_args = (("vtu_path", vtu_path), ("field", field), ("warp_mm", warp_mm))
+            fea_args = (("vtu_path", vtu_path), ("field", field), ("warp_mm", warp_mm),
+                        ("there_and_back", there_and_back), ("background", background),
+                        ("show", show))
             for applicable, args in (("motion", motion_args), ("explode", explode_args),
                                      ("fea", fea_args)):
                 off_kind = [name for name, value in args if value is not None]
@@ -1137,7 +1299,13 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
             reverse = False if reverse is None else reverse
             dark = True if dark is None else dark
             annotate = False if annotate is None else annotate
-            field = "von_mises" if field is None else field
+            background = str(background or "dark").strip().lower()
+            if background not in ("dark", "light", "transparent"):
+                raise ValueError("background must be dark, light or transparent; "
+                                 f"got {background!r}.")
+            show = _FEA_SHOW if show is None else tuple(require_list(show, "show"))
+            if unknown := [item for item in show if item not in _FEA_SHOW]:
+                raise ValueError(f"show takes {', '.join(_FEA_SHOW)}; got {unknown}.")
             check_interference = True if check_interference is None else check_interference
             min_clearance_mm = 0.0 if min_clearance_mm is None else min_clearance_mm
             if not save_path:
@@ -1147,9 +1315,12 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                     "cannot be returned inline; the poster frame is what comes back in the "
                     "reply.")
             ext = os.path.splitext(str(save_path).strip())[1].lower()
-            if ext not in (".gif", ".mp4"):
-                raise ValueError("save_path must end in .gif or .mp4; got "
-                                 f"{ext or 'no extension'!r}.")
+            if ext not in (".gif", ".mp4") and not (ext == ".png" and kind == "fea"):
+                raise ValueError("save_path must end in .gif or .mp4 (kind='fea' also .png); "
+                                 f"got {ext or 'no extension'!r}.")
+            if background == "transparent" and ext == ".mp4":
+                raise ValueError("MP4 video cannot be transparent. Use .gif, or .png with "
+                                 "frames_dir.")
             target = _render_save_target(save_path, film=True)
             poster = _render_save_target(os.path.join(
                 os.path.dirname(target),
@@ -1162,7 +1333,8 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
             W, H = (int(size[0]), int(size[1])) if (isinstance(size, (list, tuple))
                                                     and len(size) == 2) else (1280, 720)
             W, H = max(160, W - W % 2), max(120, H - H % 2)
-            footer_h = min(H - 32, max(88, round(H * 0.22)))
+            footer_h = (0 if "footer" not in show else
+                        min(H - 32, max(88, round(H * 0.22))))
             scene_size = (W, H - footer_h)
             raster_size = _animation_raster_size(scene_size)
             raster_sizes = set()
@@ -1183,18 +1355,15 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                         "wrote (run_fea_static(vtu_path='results/part.vtu')). A relative "
                         f"path is project-root relative. {vtu_path!r} does not exist.")
                 rec = _fea_frames(vtu_file, work, frames, raster_size, view,
-                                  warp_mm, field)
-                measured = {k: v for k, v in rec.items() if k != "frames"}
+                                  warp_mm, field, bool(there_and_back), background, show)
+                measured = {k: v for k, v in rec.items() if k not in ("frames", "labels")}
                 doc_name = os.path.basename(str(vtu_path))
                 left = f"{left_prefix} | {doc_name}"
                 paths = rec["frames"]
-                for png in paths:
+                for png, label in zip(paths, rec["labels"]):
                     raster_sizes.add(_downsample(png, scene_size))
-                averaged = (" (cell avg)" if measured.get("field_source") == "cell_averaged"
-                            else "")
-                foot_right = (f"{measured['field']}{averaged} peak "
-                              f"{measured['peak_field']:.4g} MPa | "
-                              f"warp x{measured['warp_factor']:.0f}")
+                    _draw_notes(png, [label, *rec["notes"]], background)
+                foot_right = rec["summary"]
             else:
                 d = _doc(doc_id)
                 doc_name = _handoff_doc_name(d) or d
@@ -1522,7 +1691,7 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
             stem = os.path.splitext(os.path.basename(target))[0]
             if footer_note:
                 foot_right = str(footer_note)
-            for i, png in enumerate(paths):
+            for i, png in enumerate(paths if footer_h else []):
                 _stamp_footer(png, f"{left} | {word} {i + 1}/{len(paths)}", foot_right,
                               height=footer_h)
             measured["output_quality"] = {
@@ -1574,19 +1743,30 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                 exported = frame_root
 
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-            enc = _encode(pattern, target, fps, int(max_bytes), W)
-            probe = _ffprobe_film(target)
+            poster_src = paths[min(len(paths) - 1, int(len(paths) * 0.62))]
+            if kind == "fea":
+                # The solved result itself: the full load, or the last moment.
+                poster_src = paths[len(paths) // (4 if measured["animates"] == "vibration" else 2)
+                                   if there_and_back or measured["animates"] == "vibration"
+                                   else -1]
+            if ext == ".png":
+                shutil.copyfile(poster_src, target)
+                enc = {"fps": fps, "width": W, "bytes": os.path.getsize(target), "ladder": []}
+                probe = {}
+            else:
+                enc = _encode(pattern, target, fps, int(max_bytes), W)
+                probe = _ffprobe_film(target)
             with open(target, "rb") as fh:
                 sha = hashlib.sha256(fh.read()).hexdigest()
-            poster_src = paths[min(len(paths) - 1, int(len(paths) * 0.62))]
             shutil.copyfile(poster_src, poster)
             inline = render_output_path(_render_stem(doc_name or stem, "poster"), ".png")
             shutil.copyfile(poster_src, inline)
 
             dur = probe.get("duration_s")
             cap = [
-                f"{kind} animation -> {target}",
+                f"{kind} {'picture' if ext == '.png' else 'animation'} -> {target}",
                 f"{enc['bytes']} B ({enc['bytes'] / 1048576.0:.2f} MiB), sha256 {sha[:12]}",
+                f"still {W}x{H} px" if ext == ".png" else
                 f"{probe.get('frames') or 'unknown'} frames encoded ({total} source frames; "
                 f"{len(set(paths))} rendered"
                 + (f" + {head} title-card" if head else "")
@@ -1598,7 +1778,8 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                 f"engine build {prov['engine_build_id'] or 'unknown'} "
                 f"({prov['engine_build_id_source']}); polymesh commit "
                 f"{prov['polymesh_commit'] or 'unknown'} ({prov['polymesh_commit_source']}) "
-                "- both burned into every frame footer",
+                + ("- both burned into every frame footer" if footer_h else
+                   "- not in the frames: show leaves out the footer"),
                 f"poster {poster}",
                 f"measured: {json.dumps(measured, sort_keys=True, default=str)}",
                 f"render wall time {round(time.time() - t_start, 2)} s",

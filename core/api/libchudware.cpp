@@ -587,10 +587,11 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
     char buf[900];
     std::snprintf(buf, sizeof(buf),
                   "Wind-tunnel CFD at %.3g m/s%s, %.1f deg AoA (Reynolds number %.3g on the part's %.3g mm "
-                  "width): drag %.4g N, lift %.4g N, side %.4g N, Cd %.3f on %.4g mm^2 of frontal area. "
+                  "width): drag %.4g N, lift %.4g +/- %.2g N, side %.4g +/- %.2g N, Cd %.3f on %.4g mm^2 of frontal area. "
                   "Expected drag error about %.0f%% (%.0f cells across the width).%s",
                   fp.velocity_ms, fluid == "water" ? " in water" : "", fp.aoa_deg, r.reynolds_width,
-                  r.width_mm, r.drag_n, r.lift_n, r.side_n, r.cd, r.frontal_area_mm2, r.drag_error_pct,
+                  r.width_mm, r.drag_n, r.lift_n, r.lift_sampling_n + r.lift_grid_change_n, r.side_n,
+                  r.side_sampling_n + r.side_grid_change_n, r.cd, r.frontal_area_mm2, r.drag_error_pct,
                   r.cells_across, warn.c_str());
     return json{{"ok", true},
                 {"answer", std::string(buf)},
@@ -2341,11 +2342,31 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             json res = chudware::sim::fea_run_thermal(study);
             attach_study_overlay(study, res, false, [&](const auto& mesh, const std::string&,
                                                     std::string& why) {
+                std::vector<chudware::sim::ThermalFrame> frames;
+                for (const json& frame :
+                     field_or_empty(res, res.contains("plot_frames") ? "plot_frames" : "frames"))
+                    frames.push_back({frame["t_s"].get<double>(),
+                                      flat_values<double>(frame["temperature"])});
                 return chudware::sim::thermal_overlay(
                     mesh.points, mesh.tets, mesh.nodes_per_elem,
                     flat_values<double>(field_or_empty(res, "temperature")),
-                    flat_values<double>(field_or_empty(res, "envelope_max")), why);
+                    flat_values<double>(field_or_empty(res, "envelope_max")), why, frames);
             });
+            // A caller that meshed the part itself has no STEP path; it asks with "overlay".
+            if (res.value("ok", false) && study.value("overlay", false) &&
+                !study.contains("step_path")) {
+                std::string why;
+                const std::string uri = chudware::sim::thermal_overlay(
+                    flat_values<double>(field_or_empty(study, "points")),
+                    flat_values<int>(field_or_empty(study, "tets")), study.value("nodes_per_elem", 4),
+                    flat_values<double>(field_or_empty(res, "temperature")),
+                    flat_values<double>(field_or_empty(res, "envelope_max")), why);
+                if (!uri.empty()) res["overlay_aicm"] = uri;
+                else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
+            }
+            // The plot holds these states; the reply keeps their times and temperature range.
+            if (res.contains("plot_frames"))
+                for (json& frame : res["plot_frames"]) frame.erase("temperature");
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_modal") {

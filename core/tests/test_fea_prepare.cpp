@@ -1264,8 +1264,8 @@ TEST_CASE("loads: point forces retain node IDs, labels, resultant and moment") {
     REQUIRE(out.selections.size() == selected.size());
     for (std::size_t i = 0; i < selected.size(); ++i) {
       CHECK(out.selections[i].nodes == std::vector<int>{selected[i]});
-      CHECK(out.selections[i].label == "node_" + std::to_string(selected[i]) +
-                                         " (loads[" + std::to_string(i + 1) + "])");
+      CHECK(out.selections[i].label == std::to_string(i + 2) + " (node_" +
+                                         std::to_string(selected[i]) + ")");
     }
     // Neither a shared interior corner nor an interior quadratic edge node
     // becomes a boundary node just because other loads resolve on the skin.

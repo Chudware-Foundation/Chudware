@@ -59,6 +59,7 @@
 #include "omp_descriptors.h"  // ui::parseOmp* — Omp worker payload parsing
 #include "omp_session_actions.h"
 #include "metrics.h"  // ui::metrics::px/stroke — DPI-scaled Settings gutter + usage rings
+#include "../result_ramp.h"
 #include "tesseract.h"  // ui::drawTesseract + TesseractAnim — Appearance > Brand mark picker
 #include "anim.h"
 #include "../ui_theme.h"  // ui::busyLabel — the one inline "working" indicator
@@ -7042,6 +7043,8 @@ const SettingsEntry kSettingsEntries[] = {
     { "Dark theme",               "Appearance",   0 },
     { "UI scale",                 "Appearance",   0 },
     { "Text size",                "Appearance",   0 },
+    { "Result colors",            "Appearance",   SettingsAppearance },
+    { "Color blind",              "Appearance",   SettingsAppearance },
     { "Brand mark",               "Appearance",   SettingsAppearance },
     { "Reduced motion",           "Appearance",   SettingsAppearance },
     { "Liquid glass",             "Appearance",   0 },
@@ -7254,6 +7257,33 @@ static void drawAppearancePage(AppState& st) {
         }
         dimText("Resizes text, icons and panels, on top of your display's own scaling. Saved immediately.");
     }
+    settingsGlassSectionEnd();
+
+    settingsGlassSectionBegin("##app_results", "Result colors");
+    if (ui::kit::checkbox("color_blind_results", "Color blind friendly scale", &settings.colorBlindResults))
+        saveSettings(settings);
+    {
+        // The scale itself, lowest value on the left.
+        const bool live = result_ramp::colorBlind;
+        result_ramp::colorBlind = settings.colorBlindResults;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const ImVec2 size(ImMin(ImGui::GetContentRegionAvail().x, 320.0f * sc), 14.0f * sc);
+        const int pieces = 64;
+        for (int i = 0; i < pieces; ++i) {
+            float a[3], b[3];
+            result_ramp::sample((float)i / pieces, a);
+            result_ramp::sample((float)(i + 1) / pieces, b);
+            const ImU32 left = ImGui::ColorConvertFloat4ToU32(ImVec4(a[0], a[1], a[2], 1.0f));
+            const ImU32 right = ImGui::ColorConvertFloat4ToU32(ImVec4(b[0], b[1], b[2], 1.0f));
+            ImGui::GetWindowDrawList()->AddRectFilledMultiColor(
+                ImVec2(at.x + size.x * i / pieces, at.y),
+                ImVec2(at.x + size.x * (i + 1) / pieces, at.y + size.y), left, right, right, left);
+        }
+        ImGui::Dummy(size);
+        result_ramp::colorBlind = live;
+    }
+    dimText("For stress, temperature, flow and other result plots. This scale goes from dark purple to "
+            "bright yellow and does not need red and green told apart. Saved immediately.");
     settingsGlassSectionEnd();
 
     settingsGlassSectionBegin("##app_brand", "Brand mark");

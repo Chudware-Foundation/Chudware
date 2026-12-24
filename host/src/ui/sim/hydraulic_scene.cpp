@@ -128,6 +128,7 @@ struct Cache {
     std::string selected;
     int selectedIndex = -1;
     std::array<float, 9> colors{};
+    bool colorBlind = false;
     Geometry bodies,hoses;
     std::vector<Glyph> glyphs;
     float peak=0;
@@ -147,6 +148,7 @@ void rebuild(HydraulicPanel& p) {
     std::copy(ui::palette.accent, ui::palette.accent+3, cache.colors.begin());
     std::copy(ui::palette.accent2, ui::palette.accent2+3, cache.colors.begin()+3);
     std::copy(ui::palette.textDim, ui::palette.textDim+3, cache.colors.begin()+6);
+    cache.colorBlind = result_ramp::colorBlind;
     cache.bodies.clear();cache.hoses.clear();cache.glyphs.clear();cache.peak=0;
     const auto& nodes=jobj(p.simulateResult(),"nodes");
     cache.pressureColored = !nodes.empty();
@@ -253,7 +255,8 @@ void ensure(HydraulicPanel& p) {
     const bool themeChanged =
         !std::equal(cache.colors.begin(), cache.colors.begin()+3, ui::palette.accent) ||
         !std::equal(cache.colors.begin()+3, cache.colors.begin()+6, ui::palette.accent2) ||
-        !std::equal(cache.colors.begin()+6, cache.colors.end(), ui::palette.textDim);
+        !std::equal(cache.colors.begin()+6, cache.colors.end(), ui::palette.textDim) ||
+        cache.colorBlind != result_ramp::colorBlind;
     if (cache.owner != &p || cache.circuit != p.circuitRevision() ||
         cache.layout != p.layoutRevision() || cache.result != p.resultRevision() ||
         cache.selectedIndex != p.selectedComponentIndex() || themeChanged)

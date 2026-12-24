@@ -578,7 +578,7 @@ TEST_CASE("steady thermal rescales a film to the CAD area of the loaded face") {
         doctest::Approx(cold_face_temp(1.1 * h)).epsilon(1e-6));
   REQUIRE(short_mesh.contains("warnings"));
   CHECK(short_mesh.at("warnings").at(0).get<std::string>() ==
-        "Load 0: the mesh covers 90.9 % of the CAD face, so the heat transfer coefficient was "
+        "Load 1: the mesh covers 90.9 % of the CAD face, so the heat transfer coefficient was "
         "scaled by 1.100 to keep the total. A smaller element size follows the face more closely.");
   // The summary keeps the requested h and names the scale.
   CHECK(short_mesh.at("flux_summary").at(0).at("h_w_m2k").get<double>() ==
@@ -596,13 +596,15 @@ TEST_CASE("steady thermal rescales a film to the CAD area of the loaded face") {
   CHECK_FALSE(half.at("reliable").get<bool>());
   CHECK(half_mesh.at("mesh_quality").at("load_area_unreliable").get<int>() == 1);
   const std::string loud = half_mesh.at("warnings").at(0).get<std::string>();
-  CHECK(loud.find("UNRELIABLE NEAR load 0") == 0);
-  CHECK(loud.find("50.0%") != std::string::npos);
-  CHECK(loud.find("mesh_size_mm") != std::string::npos);
+  CHECK(loud ==
+        "Temperatures near load 1 are not reliable: the mesh covers 50.0 % of the CAD face, so it "
+        "has the wrong shape there. The heat transfer coefficient was scaled by 2.000 to keep the "
+        "total. Run again with a smaller element size.");
 
   // Under a quarter of the face meshed: refused, naming the remedy.
   const json refused = run(5.0 * mesh_area, h);
   CHECK_FALSE(refused.value("ok", true));
+  CHECK(refused.value("error", "").find("under load 1 is 20.0%") != std::string::npos);
   CHECK(refused.value("error", "").find("cannot represent the loaded face") != std::string::npos);
   CHECK(refused.value("error", "").find("mesh_size_mm") != std::string::npos);
 

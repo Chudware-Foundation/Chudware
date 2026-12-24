@@ -176,6 +176,7 @@ void MeshCache::update(PipingPanel& panel) {
     const float* roles[]={pal.partDefault,pal.selectionHighlight,pal.hoverHighlight};
     bool paletteChanged=false;
     for(int r=0;r<3;++r) for(int c=0;c<3;++c) if(paletteKey[r*3+c]!=roles[r][c]) { paletteKey[r*3+c]=roles[r][c]; paletteChanged=true; }
+    if(colorBlind!=result_ramp::colorBlind) { colorBlind=result_ramp::colorBlind; paletteChanged=true; }
     const std::string sr=panel.selectedRunId(); const auto& sf=panel.selectedFittingId();
     // Hover changes are tracked against the last colours, without re-tessellating the network.
     bool colorsChanged=geometryChanged || solveChanged || paletteChanged || colorBy!=panel.colorBy() || selectedRun!=sr || selectedFitting!=sf || lastHoverRun!=hoverRun || lastHoverFitting!=hoverFitting;

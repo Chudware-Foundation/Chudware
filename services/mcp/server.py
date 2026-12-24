@@ -273,6 +273,8 @@ _TOOL_CALL_GUIDANCE = (
     "render_animation) takes an absolute path when no project folder is configured, as "
     "save_part/export_part do; with a project folder it must lie inside it. Every one "
     "refuses a bad path the same way: {ok:false, code:'save_path_refused'}. "
+    "To show a solved study moving in a presentation, use render_animation(kind='fea', "
+    "vtu_path=...): .mp4, .gif or .png; see cad_guide('fea'). "
     "Errors expose error and code, with optional hint/detail; a reply marked "
     "engine='private' comes from an engine not shared with the app. "
     "render_part target and emphasize are aliases (pass one); a view name that is not a view "

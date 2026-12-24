@@ -410,6 +410,19 @@ public:
     // re-uploads the displaced positions on the CPU, so call sparingly (on slider change).
     void setDeformScale(float s);
     float deformScale() const { return deformScale_; }
+    // A frame of an animated result: `shape` times the deformation, `value` times the scalars,
+    // on the unchanged colour range. 1, 1 is the result as solved.
+    void setResultPhase(float shape, float value);
+    float valuePhase() const { return valuePhase_; }
+    float drawnDeformScale() const { return deformScale_ * shapePhase_; }
+    void setRestOutline(bool on) { updateContent(showRest_, on); }
+    // Its colour, for a picture without a background. Otherwise halfway to the background.
+    void setRestOutlineColor(const float rgb[3]) {
+        restColorSet_ = true;
+        for (int i = 0; i < 3; ++i) updateContent(restColor_[i], rgb[i]);
+    }
+    // New values for the coloured body with this many vertices (one state of a transient result).
+    bool setScalarValues(const std::vector<float>& values);
     // Draw the solver's element edges on result bodies that carry them.
     void setMeshEdges(bool on) { updateContent(meshEdges_, on); }
     bool meshEdges() const { return meshEdges_; }
@@ -423,6 +436,8 @@ public:
     // Query the visible, possibly deformed result mesh. The returned point is in model space.
     bool probeScalar(const std::string& field, Vec3 origin, Vec3 direction,
                      Vec3& point, Vec3& displacement, float& value) const;
+    // How the result moves at the mesh vertex nearest to an undeformed model point.
+    std::array<float, 3> displacementNear(const std::array<float, 3>& point) const;
     // Where the drawn field is highest (or lowest) on the visible bodies, in model space.
     bool scalarExtreme(const std::string& field, bool lowest,
                        Vec3& point, Vec3& displacement, float& value) const;
@@ -609,7 +624,7 @@ private:
     void freeSubVector(std::vector<Sub>& subs);
     void meshCacheTouch(const std::string& key);   // mark key MRU; insert if absent from order
     void meshCacheMakeRoom(uint64_t incomingBytes);
-    void buildLut();              // C19: build the SW-style jet LUT texture (lazy)
+    void buildLut();              // C19: build the result ramp texture (again when the ramp changes)
     void drawResultLines(int colorLoc);  // outlines, undeformed outline, element edges
     void uploadDeformed(Sub& s);  // C19: re-upload displaced positions for the current scale
     void resolveColorTexture() const;  // SS colorTex_ -> final-size resolvedTex_ by box filter
@@ -623,6 +638,7 @@ private:
     // no-op for glUniform*, exactly as before.
     struct FaceUniforms {
         int mvp = -1, keyDir = -1, fillDir = -1, rimDir = -1, camPos = -1, color = -1;
+        int valueGain = -1;
         int useScalar = -1, scalarMin = -1, scalarMax = -1, scalarReversed = -1;
         int failBelow = -1, failColor = -1, failRampTop = -1;
         int metallic = -1, roughness = -1;
@@ -784,6 +800,7 @@ private:
     render::RefDatumPalette datumBatchPalette_;          // palette roles it was built from
     mutable render::RefDatumPalette epochPalette_;
     mutable bool epochPaletteValid_ = false;
+    mutable bool epochColorBlind_ = false;   // the ramp of the last frame
     std::vector<RefDatum> refDatums_;   // feature datum geometry to draw (reference overlays)
     std::unordered_set<std::string> hiddenDatums_;  // datum ids hidden via the FeatureManager eye
     std::string selectedDatumId_;       // id of the emphasized (selected) datum, "" = none
@@ -879,9 +896,13 @@ private:
     bool colormap_ = false;
     result_ramp::Display scalarDisplay_;
     float deformScale_ = 0.0f;
+    float shapePhase_ = 1.0f, valuePhase_ = 1.0f;
+    bool showRest_ = true, restColorSet_ = false;
+    float restColor_[3] = {};
     bool meshEdges_ = false;
     bool framingFrozen_ = false;   // when true, setMeshes() keeps center_/radius_ (no re-frame)
     bool datumAxisClip_ = false;   // setDatumAxisClip(): scissor the datum-axis pass
     float datumAxisClipUV_[4] = {0.0f, 0.0f, 1.0f, 1.0f};   // u0, v0, u1, v1 (v down)
-    unsigned int lutTex_ = 0;  // 256x1 RGB jet ramp
+    unsigned int lutTex_ = 0;  // 256x1 RGB result ramp
+    bool lutColorBlind_ = false;   // the ramp lutTex_ holds
 };

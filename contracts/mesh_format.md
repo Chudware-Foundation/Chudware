@@ -203,3 +203,7 @@ chunks, the k-th `DISP` belongs to the k-th `SCLR` (a modal study writes `mode_a
 point that moves most). In every
 other case the first `DISP` belongs to all scalars. A reader that predates this section shows the
 first shape for every field.
+
+**States over time.** A scalar named `<field>@<seconds>` is `<field>` at that time of a transient
+run (`temperature@2.5`), in the same units. States are written in time order; a reader plays them
+and does not offer them as fields of their own.

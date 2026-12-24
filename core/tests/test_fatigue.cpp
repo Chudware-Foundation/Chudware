@@ -364,8 +364,7 @@ TEST_CASE("static pressure reports the actual loaded patch independently of equi
               doctest::Approx(6.));
         CHECK(out.at("reactions").at("equilibrium_error_pct").get<double>() < 1e-6);
         REQUIRE(out.contains("warnings"));
-        CHECK(out.at("warnings").dump().find("top (loads[1])") != std::string::npos);
-        CHECK(out.at("warnings").dump().find("50.0%") != std::string::npos);
+        CHECK(out.at("warnings").dump().find("Pressure on load 2 (top) acts on 50.0% of the CAD face area") != std::string::npos);
     }
     SUBCASE("two perpendicular faces contribute to different force components") {
         json right{{"points", {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}, {1, 1, 1}}},

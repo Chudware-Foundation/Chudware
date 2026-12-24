@@ -54,6 +54,35 @@ each have their own set.
 Where no 3D model is showing, such as Electronics, **Ctrl** with a number switches workspace,
 in the order of the title bar tabs.
 
+## Read a simulation setup
+
+In the **Simulate** workspace each support, load and other condition is marked on the model as soon as
+you pick its face. The face is tinted, a sign shows what the condition does, and a label gives its name,
+value, unit and direction. Each kind has its own sign, so you can tell them apart without the colors:
+
+| Condition | Sign |
+|---|---|
+| Fixed support | Cones with a hatched ground on all sides |
+| Roller or guided support | A cone on wheels in each held direction; an open double arrow in each free one |
+| Force | Arrows in the direction of the force; longer for the larger of several forces |
+| Pressure | Arrows square to the face with a plate on the outer end |
+| Moment | An arrow that turns about its axis |
+| Vibration | An open double arrow along the shaking direction |
+| Fixed temperature | A ring with an equals sign |
+| Heat flux, heat power | A wavy arrow into or out of the face; heat power also has a ring |
+| Convection | Three waves over the face |
+| Contact, bonded bodies | Two cones that meet; two plates stitched together |
+| Bolt, carried mass | The outline of the bolt; a solid diamond |
+| Flow in, flow out | Closed arrows; open arrows |
+| Keep material, keep empty | A solid tile on the face; a cross |
+
+- The condition that is open in the panel stands out and the others fade. Click a label to open its settings.
+- A dashed line to a label means that the face is on the far side of the model.
+- A label with a warning triangle says what is missing. What still stops a run is listed at the lower left.
+- With a result on screen the signs move with the deformed shape. To hide them, clear
+  **Show supports and loads** under **Viewport** in the results.
+- A **Contact** study runs on two blocks the size of the part. Their outlines are what is solved.
+
 ## Keep your place while modeling
 
 Completing a sketch entity keeps the current view. Use **Zoom to Fit** or press

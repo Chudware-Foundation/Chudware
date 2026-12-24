@@ -1011,7 +1011,34 @@ static void saBuildSteps(SimAuditShot& A) {
                 applied.contains("code")) {
                 saFail("board_outline", err.empty() ? applied.dump() : err); return SaEnter::Done;
             }
-            st.addEcadTab("pcb", A.boardDoc, applied.value("revision", 0), "Simulation audit board");
+            // Two parts that heat it; only the regulator says how its junction follows its case.
+            nlohmann::json read, swapped;
+            if (!st.worker.call("ecad_tree", {{"doc_id", A.boardDoc}}, read, err) || !read.contains("tree")) {
+                saFail("board_read", err.empty() ? read.dump() : err); return SaEnter::Done;
+            }
+            nlohmann::json board = read["tree"];
+            const auto part = [&](const char* id, const char* ref, double x, double pad, double watts,
+                                  nlohmann::json jc, double tjMax) {
+                board["footprints"].push_back(
+                    {{"id", id}, {"ref", ref}, {"fpid", std::string("Audit:") + ref}, {"pos", {x, 25.0}},
+                     {"angle", 0.0}, {"side", "top"}, {"fields", {{"height", 2.0}}},
+                     {"pads", nlohmann::json::array({{{"id", "p1"}, {"number", "1"}, {"pin", "1"},
+                         {"pos", {0.0, 0.0}}, {"angle", 0.0}, {"shape", "rect"}, {"size", {pad, pad}},
+                         {"type", "smd"}, {"layers", nlohmann::json::array({"F.Cu"})}}})},
+                     {"eng_overrides",
+                      {{"power_w", {{"typ", watts}, {"max", watts}}},
+                       {"theta_c_per_w", {{"ja", nullptr}, {"jc", jc}}},
+                       {"limits_c", {{"tj_max", tjMax}, {"ta_max", nullptr}}},
+                       {"sources", nlohmann::json::array({"simulation audit fixture"})}}}});
+            };
+            part("fp1", "U1", 25.0, 6.0, 1.5, 5.0, 125.0);
+            part("fp2", "U2", 60.0, 4.0, 0.3, nullptr, 105.0);
+            if (!st.worker.call("ecad_swap_doc", {{"doc_id", A.boardDoc}, {"doc", board},
+                        {"base_revision", applied.value("revision", 0)}}, swapped, err) ||
+                swapped.contains("code")) {
+                saFail("board_parts", err.empty() ? swapped.dump() : err); return SaEnter::Done;
+            }
+            st.addEcadTab("pcb", A.boardDoc, swapped.value("revision", 0), "Simulation audit board");
             st.switchToTab(A.partTab);
             A.sub = 1;
             return SaEnter::Again;
@@ -1019,10 +1046,21 @@ static void saBuildSteps(SimAuditShot& A) {
         if (st.rpc.busy() || st.activeTab != A.partTab || !st.simManager) return SaEnter::Again;
         st.activeWorkspace = AppState::Workspace::Simulate;  // opening the board left it on Electronics
         st.simManager->handleCommand(st, "sim_board_thermal_setup");
-        A.note = "Real outlined PCB; no powered-result palette or thermal solve fabricated.";
+        A.note = "Real outlined PCB with two powered parts; not solved yet.";
         return SaEnter::Done;
     });
-    S.push_back(saPress("board_thermal_over_time", nullptr,
+    // A real solve: the button changes its name only when a solved result is on the page.
+    S.push_back(saPress("board_thermal_solved", nullptr, {"Send board to thermal FEA"}, "SimulationManager"));
+    S.back().timeoutS = 300.0;
+    S.back().ready = [](AppState& st, ui::SimManager&) {
+        // The board's own temperatures are in the view, not the part that happens to be open.
+        return !st.rpc.busy() && shotItem("Re-send board") != nullptr && st.docMeshHasScalar &&
+               st.legendTitle == "Temperature";
+    };
+    S.push_back(saPress("board_thermal_over_time",
+                        [](AppState& st, ui::SimManager&) {
+                            st.simManager->handleCommand(st, "sim_board_thermal_setup");  // back to Setup
+                        },
                         {"?/transient", "Over time", "/transient/frame_times_s/add", "/transient/frame_times_s/add"},
                         "SimulationManager"));
     custom("firmware_workspace_interactive_setup", VP, [](AppState& st, ui::SimManager&, SimAuditShot& A) {

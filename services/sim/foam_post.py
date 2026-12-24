@@ -183,7 +183,22 @@ def _wall_overlay(info, walls: list, name: str, to_shown, inward: bool) -> Tuple
     return body, np.repeat(value, 3).astype(np.float32)
 
 
-def _streamlines(internal, info: CaseInfo, n_seeds: int = 60
+def _seeds(domain, part) -> np.ndarray:
+    """Start points of the lines, from (xmin,xmax,ymin,ymax,zmin,zmax) of the domain and the part.
+
+    Two sheets through the middle of the part, one upright and one across, as in the built-in
+    solver (core/sim/flow_run.cpp): the flow around the part shows and the part stays in sight.
+    """
+    lines = 24
+    along = -0.25 + 1.5 * (np.arange(lines) + 0.5) / lines
+    width, height = part[3] - part[2], part[5] - part[4]
+    x = max(part[0] - max(width, height), domain[0] + 0.02 * (domain[1] - domain[0]))
+    middle = np.full(lines, 0.5)
+    across, up = np.concatenate([middle, along]), np.concatenate([along, middle])
+    return np.column_stack([np.full(2 * lines, x), part[2] + width * across, part[4] + height * up])
+
+
+def _streamlines(internal, info: CaseInfo, part
                  ) -> Tuple[List[np.ndarray], List[np.ndarray], float]:
     """Integrate forward streamlines through the volume; return (polys_mm, speeds_mps, vmax)."""
     import pyvista as pv
@@ -191,13 +206,8 @@ def _streamlines(internal, info: CaseInfo, n_seeds: int = 60
     U = np.asarray(internal.point_data["U"], dtype=np.float64)
     vmax = float(np.linalg.norm(U, axis=1).max()) if U.size else info.speed_mps
 
-    # Seed a grid in the YZ plane just downstream of the inlet, spanning the domain cross-section.
-    b = internal.bounds  # (xmin,xmax,ymin,ymax,zmin,zmax) in metres
-    x_seed = b[0] + 0.15 * (b[1] - b[0])
-    ys = np.linspace(b[2] + 0.1 * (b[3] - b[2]), b[3] - 0.1 * (b[3] - b[2]), int(math.sqrt(n_seeds)))
-    zs = np.linspace(b[4] + 0.1 * (b[5] - b[4]), b[5] - 0.1 * (b[5] - b[4]), int(math.sqrt(n_seeds)))
-    seeds = np.array([[x_seed, y, z] for y in ys for z in zs], dtype=np.float64)
-    seed_poly = pv.PolyData(seeds)
+    b = internal.bounds  # metres
+    seed_poly = pv.PolyData(_seeds(b, part.bounds))
 
     try:
         strm = internal.streamlines_from_source(
@@ -249,7 +259,7 @@ def build_overlay(info: CaseInfo, internal, part
         bt, shown = _wall_overlay(info, [part], "p", lambda p: p / q_kin, inward=True)
     chunks: list = [tess.scalar_chunk(1, field, shown)]
     scalar_fields: List[str] = [field]
-    sl_pts, sl_spd, _ = _streamlines(internal, info)
+    sl_pts, sl_spd, _ = _streamlines(internal, info, part)
     if sl_pts:
         ch = ov.streamlines_chunk(sl_pts, sl_spd)
         if ch is not None:
@@ -269,6 +279,8 @@ class FoamResult(FlowResult):
     """FlowResult plus what an engineer needs to judge an OpenFOAM number."""
     cd_error: float = -1.0          # total error of cd: mesh plus model; -1 = unchecked
     cl_error: float = -1.0          # numerical (mesh) error of cl; -1 = could not be estimated
+    lift_error_n: float = -1.0      # the run's own error of lift: mesh plus half the swing; -1 = unknown
+    side_error_n: float = -1.0      # side force is not kept from the check mesh, so unknown
     cd_mesh_error: float = -1.0     # numerical (mesh) error of cd; -1 = could not be estimated
     cd_model_error: float = -1.0    # error measured against references; -1 = unchecked
     shape_class: str = ""
@@ -429,6 +441,14 @@ def postprocess(case_dir: str, info: CaseInfo, run: dict,
     else:
         notes.insert(0, unsettled_note(run))
 
+    # The averaged lift lies within half its peak-to-peak movement.
+    lift_error = errors["cl"] + 0.5 * run["cl_swing"] if errors["cl"] >= 0.0 else -1.0
+    if lift_error >= 0.0 and not info.thermal:
+        notes.append(
+            f"Lift's \u00b1 is this run's own error: Cl {errors['cl']:.2g} from the mesh, which is twice the "
+            f"difference between the two meshes, plus {0.5 * run['cl_swing']:.2g}, half its movement "
+            "while it was averaged. Two meshes do not show how much a finer one would still change.")
+
     common = dict(
         drag_n=cd * q * aref_m2, lift_n=cl * q * aref_m2, side_n=side_n, cd=cd, cl=cl,
         ld=cl / cd if abs(cd) > 1e-9 else 0.0,
@@ -437,6 +457,7 @@ def postprocess(case_dir: str, info: CaseInfo, run: dict,
         slice_transforms=[], diverged=False, converged=converged, steps_run=steps, residual=run["residual"],
         mass_imbalance=-1.0, vmax_mps=float(np.linalg.norm(U, axis=1).max()),
         cd_error=-1.0 if share is None else max(errors["cd"], 0.0) + model, cl_error=errors["cl"],
+        lift_error_n=lift_error * q * aref_m2 if lift_error >= 0.0 else -1.0,
         cd_mesh_error=errors["cd"], cd_model_error=model, shape_class=kind, cd_swing=run["cd_swing"],
         steady=run["steady"] or _swing(run) <= SMALL_SWING, settled=converged, cells=run["cells"],
         y_plus=run["y_plus"][2] if run["y_plus"] else -1.0,

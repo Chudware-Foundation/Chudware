@@ -521,6 +521,7 @@ FOAM_PRESETS = ("coarse", "medium", "fine", "xfine")
 #: is written with ``allow_nan=False``) and be mistaken for a missing artifact.
 _FOAM_SCALARS = ("cd", "cl", "ld", "drag_n", "lift_n", "side_n", "reynolds",
                  "ref_area_mm2", "vmax_mps", "cd_error", "cl_error",
+                 "lift_error_n", "side_error_n",
                  "cd_mesh_error", "cd_model_error", "cd_swing", "y_plus",
                  "layer_coverage", "blockage", "frontal_area_mm2", "side_area_mm2")
 

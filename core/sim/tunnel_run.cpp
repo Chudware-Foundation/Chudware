@@ -237,7 +237,9 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
         run.pressure[k] = m[3 + k];
         run.moment[k] = m[6 + k];
         run.rms[k] = steady ? 0.0 : std::sqrt(std::max(0.0, avg.square[k] / avg.samples - avg.mean(k) * avg.mean(k)));
-        run.sampling = std::max(run.sampling, (steady ? 0.002 * drag : avg.error(k)) / drag);
+        // A steady run ends once no component moves by more than this share of the drag.
+        run.force_sampling[k] = steady ? 0.002 * drag : avg.error(k);
+        run.sampling = std::max(run.sampling, run.force_sampling[k] / drag);
     }
     run.drag_sampling = steady ? 0.002 : avg.error(0) / drag;
     // From the body's centre to the tunnel origin.
@@ -333,15 +335,14 @@ TunnelResult tunnel_run(const TunnelInput& in) {
     }
 
     const bool compare = in.compare_grids && fine.across / kCoarser >= kMinAcross;
-    double coarse_drag = 0.0;
     if (compare) {
         if (!make_plan(lo, hi, width, side, reynolds, fine.across / kCoarser, coarse, out.error)) return out;
         const double share = coarse.updates / (coarse.updates + fine.updates);
         TunnelRun run;
         if (!run_once(in, coarse, width, reynolds, false, {in, 0.0, share}, run, out)) { out.fine = run; return out; }
-        coarse_drag = run.force[0];
         if (!run_once(in, fine, width, reynolds, in.fields, {in, share, 1.0 - share}, out.fine, out)) return out;
-        out.grid_change = std::abs(out.fine.force[0] - coarse_drag) / std::max(std::abs(out.fine.force[0]), 1e-30);
+        for (int k = 0; k < 3; ++k) out.grid_difference[k] = std::abs(out.fine.force[k] - run.force[k]);
+        out.grid_change = out.grid_difference[0] / std::max(std::abs(out.fine.force[0]), 1e-30);
     } else if (!run_once(in, fine, width, reynolds, in.fields, {in, 0.0, 1.0}, out.fine, out)) {
         return out;
     }

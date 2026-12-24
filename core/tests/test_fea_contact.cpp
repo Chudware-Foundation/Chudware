@@ -1173,7 +1173,7 @@ TEST_CASE("contact: a fixture filter that captures both bores is refused") {
     // ── The loose leg: perp_tol 1.5 mm across a 0.35 mm clearance ──────────────
     const std::vector<int> loose = cylinder_filter(1.5);
     const SelectionSpan span =
-        selection_spans_contact("fixture", "F7b4f57 (fixtures[0])", loose, cand);
+        selection_spans_contact("fixture", "1 (F7b4f57)", loose, cand);
     REQUIRE(span.spans);
     // Both bodies are NAMED, with the count captured on each against the body's own
     // size: the whole bore inner face (r = 5.35) plus two layers of the pin
@@ -1186,7 +1186,7 @@ TEST_CASE("contact: a fixture filter that captures both bores is refused") {
     CHECK(span.body_b_nodes == (nz + 1) * nt * (nr + 1));
     CHECK(span.message.find("mesh body 0") != std::string::npos);
     CHECK(span.message.find("mesh body 1") != std::string::npos);
-    CHECK(span.message.find("F7b4f57 (fixtures[0])") != std::string::npos);
+    CHECK(span.message.find("1 (F7b4f57)") != std::string::npos);
     CHECK(span.message.find("perp_tol_mm") != std::string::npos);
 
     // And this is what the refusal buys: solved, that same study CONVERGES and the
@@ -1205,7 +1205,7 @@ TEST_CASE("contact: a fixture filter that captures both bores is refused") {
     const std::vector<int> tight = cylinder_filter(0.15);
     REQUIRE(tight.size() == static_cast<std::size_t>((nz + 1) * nt));
     const SelectionSpan ok_span =
-        selection_spans_contact("fixture", "F7b4f57 (fixtures[0])", tight, cand);
+        selection_spans_contact("fixture", "1 (F7b4f57)", tight, cand);
     CHECK_FALSE(ok_span.spans);
     CHECK(ok_span.message.empty());
 

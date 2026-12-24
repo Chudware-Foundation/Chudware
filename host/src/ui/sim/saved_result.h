@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,28 @@ inline int version(const nlohmann::json &record) {
 }
 
 inline bool old(int version) { return version < kResultVersion; }
+
+// A flow force beside the solver's own error of it (negative: not known). There is no other limit
+// under which a force counts as nothing.
+inline bool likeZero(double value, double error) {
+  return error >= 0.0 && std::fabs(value) <= error;
+}
+
+// The value to the last digit that its error, written with two digits, leaves meaning.
+inline double toError(double value, double error) {
+  if (!(error > 0.0))
+    return value;
+  const double step = std::pow(10.0, std::floor(std::log10(error)) - 1.0);
+  const double rounded = std::round(value / step) * step;
+  return rounded == 0.0 ? 0.0 : rounded;  // no "-0"
+}
+
+// The error of force / drag from the errors of both; not known unless both are.
+inline double ratioError(double force, double forceError, double drag, double dragError) {
+  if (forceError < 0.0 || dragError < 0.0 || drag == 0.0)
+    return -1.0;
+  return (forceError + std::fabs(force / drag) * dragError) / std::fabs(drag);
+}
 
 inline void erase(nlohmann::json &record) {
   for (const char *key : kKeys)

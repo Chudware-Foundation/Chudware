@@ -629,12 +629,23 @@ void Overlays::drawSimulationSegments(const Renderer::CameraXform& cam, uint64_t
     bindCommon(cam);
     glUniform4fv(uColor_, 1, rgba);
     glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
+    glDepthFunc(behindModel_ ? GL_GREATER : GL_LEQUAL);
+    const bool blended = glIsEnabled(GL_BLEND);
+    if (behindModel_) {
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
     if (overSurface) glDepthRange(0.0, 0.999);
     glBindVertexArray(buf->vao);
     glLineWidth(lineWidth * widthScale_);
     glDrawArrays(GL_LINES, 0, buf->vertCount);
     if (overSurface) glDepthRange(0.0, 1.0);
+    if (behindModel_) {
+        glDepthMask(GL_TRUE);
+        if (!blended) glDisable(GL_BLEND);
+        glDepthFunc(GL_LEQUAL);
+    }
     glBindVertexArray(0);
 }
 
@@ -649,13 +660,18 @@ void Overlays::drawSimulationTriangles(const Renderer::CameraXform& cam, uint64_
     bindCommon(cam);
     glUniform4fv(uColor_, 1, rgba);
     glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
+    glDepthFunc(behindModel_ ? GL_GREATER : GL_LEQUAL);
+    if (behindModel_) glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if (overSurface) glDepthRange(0.0, 0.999);
     glBindVertexArray(buf->vao);
     glDrawArrays(GL_TRIANGLES, 0, buf->vertCount);
     if (overSurface) glDepthRange(0.0, 1.0);
+    if (behindModel_) {
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+    }
     glDisable(GL_BLEND);
     glBindVertexArray(0);
 }

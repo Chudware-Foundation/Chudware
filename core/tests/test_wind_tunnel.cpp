@@ -339,6 +339,12 @@ TEST_CASE("wind tunnel: cube drag at Re 50 matches a published solution, and mom
     const double d = std::cbrt(6.0 / kPi), re = 50.0 * d;
     CHECK(r.cd == doctest::Approx(24.0 / re * (1.0 + 0.232 * std::pow(re, 0.628)) * kPi / 4 * d * d).epsilon(0.08));
     CHECK(r.drag_error_pct >= 15.0);
+    // Its lift is round-off, and the run's own error says so without any fixed limit. That error
+    // holds the grid difference and stays apart from the 15% seen against references.
+    CHECK(r.lift_sampling_n > 0.0);
+    CHECK(std::abs(r.lift_n) <= r.lift_sampling_n + r.lift_grid_change_n);
+    CHECK(std::abs(r.side_n) <= r.side_sampling_n + r.side_grid_change_n);
+    CHECK(r.lift_sampling_n + r.lift_grid_change_n < 0.05 * r.drag_n);
     CHECK(r.frontal_area_mm2 == doctest::Approx(400.0).epsilon(1e-3));
     CHECK(r.drag_n == doctest::Approx(0.5 * 1.225 * 100.0 * 400e-6 * r.cd).epsilon(1e-3));
     CHECK(r.reynolds_width == doctest::Approx(50.0).epsilon(1e-3));
@@ -355,6 +361,8 @@ TEST_CASE("wind tunnel: a plate with its nose up is pushed up and back, by any o
     const LbmResult pitched = run_wind_tunnel({flat.first}, {flat.second}, p);
     REQUIRE_MESSAGE(pitched.ok, pitched.error);
     CHECK(pitched.lift_n > 0.2 * pitched.drag_n);
+    CHECK(pitched.lift_n > pitched.lift_sampling_n + pitched.lift_grid_change_n);  // told from zero
+    CHECK(pitched.lift_grid_change_n > 0.0);
     // The same plate turned by hand and rolled onto its side is pushed along +Y.
     Body turned = flat;
     place(turned, angle, 0, 0, 0);

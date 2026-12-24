@@ -211,6 +211,16 @@ shared work. Version map, File links and Source control hold the less common too
   Coordinates refer to the undeformed mesh. Two samples of the same field produce a graph.
   Use **Copy data as CSV** for readings and curves, or **Export report** for printable HTML.
   Numeric studies expose their own quantities and histories when no surface field is present.
+- **Animation.** The Results card plays the shown result (`sim/sim_animation.*`): the load coming
+  on, a mode swinging, a buckling shape growing, or the solved states of a transient temperature
+  run. `sim_animation_model.h` is the whole meaning of a frame and is tested against a solved
+  field; the renderer only multiplies (`Renderer::setResultPhase`). The colour range never moves
+  during play. A result that does not grow with the load (`proportional_to_load` in
+  `core/sim/load_path.h`) and a shape without a real size say so in the viewport and in every
+  exported picture, and that line cannot be turned off.
+- **Export.** `sim/sim_film.*` draws the frames in a renderer of its own, a few milliseconds per UI
+  frame, so the user goes on working. `sim/film_writer.*` pipes them to FFmpeg on a thread and
+  renames the file only when it is complete. `render_animation(kind='fea')` is the agents' side.
 - The worker formats reports with `deliverables_simulation_report`. The matching MCP tools
   are `sim_report` for export, `sim_probe` for recorded curve samples and `fea_probe` for VTU data.
 
@@ -249,7 +259,8 @@ shared work. Version map, File links and Source control hold the less common too
 - **Gates.** `CHUDWARE_SHOT=simaudit` must complete every registered state with zero ID
   conflicts and zero overflows; `siminteractive` exercises real mouse/keyboard input, atomic
   Apply/Revert and stale/busy fences. `simclick` sets up piping, CFD ports, ducts, hydraulics,
-  EM, a circuit and motion with real clicks. `pipedraw`, `hydraulics3d` and `piping` are real-input or
+  EM, a circuit and motion with real clicks. `fea` with `CHUDWARE_SHOT_ANIMATE=<folder>` plays and
+  exports a cantilever, the same one yielding, a vibration mode, a buckling shape and a heating bar. `pipedraw`, `hydraulics3d` and `piping` are real-input or
   pixel-checking scenarios. `demoreview` with `CHUDWARE_SHOT_DOC=<file.step+>` opens a copy of a
   saved part and captures every saved study, proving the file reopens intact.
 

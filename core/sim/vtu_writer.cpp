@@ -37,7 +37,8 @@ void append_int(std::string &out, long long value) {
 bool write_vtu(const std::string &path, const std::vector<double> &points,
                const std::vector<int> &tets, int nodes_per_elem,
                const std::vector<VtuPointField> &fields, std::string &error,
-               const std::vector<uint16_t>& material_id) {
+               const std::vector<uint16_t>& material_id,
+               const std::vector<VtuRunField> &run_fields) {
   error.clear();
   if (path.empty()) {
     error = "vtu: empty output path";
@@ -119,6 +120,20 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
     body += "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" "
             "byte_order=\"LittleEndian\">\n";
     body += "  <UnstructuredGrid>\n";
+    if (!run_fields.empty()) {
+      body += "    <FieldData>\n";
+      for (const VtuRunField &field : run_fields) {
+        body += "      <DataArray type=\"Float64\" Name=\"" + field.name + "\" NumberOfTuples=\"";
+        append_int(body, static_cast<long long>(field.values.size()));
+        body += "\" format=\"ascii\">";
+        for (double value : field.values) {
+          body += ' ';
+          append_number(body, std::isfinite(value) ? value : 0.0);
+        }
+        body += "</DataArray>\n";
+      }
+      body += "    </FieldData>\n";
+    }
     body += "    <Piece NumberOfPoints=\"";
     append_int(body, static_cast<long long>(n_nodes));
     body += "\" NumberOfCells=\"";

@@ -4429,6 +4429,9 @@ bore). The recorded `normal` and `concavity` then pick the body, and after them 
 
 - `sim_run_static` adds `material_yield_mpa`: the yield strength used for each value of
   `material_id`. The `fos` plot takes the weakest material around each node.
+- `sim_run_thermal` with an inline mesh (`points`/`tets`, no `step_path`) and `study.overlay: true`
+  returns `overlay_aicm` too. `ecad_thermal_handoff` uses it, so a solved board has a temperature
+  surface to show.
 - `sim_run_thermal` and `sim_run_buckling` on a STEP-backed study may return `overlay_aicm`, like
   the static, modal and fatigue solves; without one `solver_notes` says why.
 - Modal and buckling plots hold every returned mode, each with its own shape
@@ -4702,3 +4705,41 @@ The `explode` object of its reply adds:
   whose build is broken. The removal is then logged with `preservation=discarded`.
 - Calls of the same agent turn that are still running do not hold the document. If it stays open
   after all, the turn's other connections get back the write access they had.
+
+## Names in load and fixture messages (2026-12-23)
+
+- Messages and `warnings` from the solvers count loads and fixtures from 1, as the app's study
+  list does, with the face selector after the number when there is one: `load 2 (top)`,
+  `fixture 1 (F7b4f57)`. Before this date they were counted from 0, some as `loads[1]`. Numeric
+  fields are unchanged: `load` in `mesh_quality.load_area` and `mesh_quality.pressure_area` is
+  still the zero-based index in the `loads` array.
+- The warning for a thermal load with `reliable: false` starts with `Temperatures near load N` and
+  says `are not reliable`; it no longer starts with `UNRELIABLE NEAR`. It is still first in
+  `warnings`. Test `reliable` or `mesh_quality.load_area_unreliable`, not the text.
+- `selection_spans_contact.selector` has the same form, `1 (F7b4f57)`.
+
+## The run's own error of lift and side force (append-only, 2026-12-23)
+
+- `sim_run_flow` (both forms) adds `lift_error_n` and `side_error_n` in newtons, each the sum of
+  `lift_sampling_n` / `side_sampling_n` (95 % error of the average; in a steady run the 0.2 % of the
+  drag within which every force stood still when it ended) and `lift_grid_change_n` /
+  `side_grid_change_n` (the difference from the run on 1.5 times larger cells). Two grids do not show
+  how fast that difference shrinks, so it is no bound on what a finer grid would change.
+- A force no larger than its error cannot be told from zero. The value is still sent as solved.
+- What comparisons with published solutions showed (lift up to 15 % off on two spheroids and a
+  round-ended rod) is not in these fields; `solver_notes` says it separately.
+- OpenFOAM results add `lift_error_n`: `cl_error` (twice the difference between the two meshes) plus
+  half the lift's movement while it was averaged, in newtons, and `side_error_n`. Both are -1 when not
+  known; `side_error_n` always is.
+
+## States of a transient thermal run for animation (2026-12-23, additive)
+
+- `sim_run_thermal` takes `transient.plot_frames` (whole number, 0 to 200, default 0): save that
+  many evenly spaced states and the start, for playing the result. It is ignored when
+  `transient.frame_times_s` names times, and lowered to 1 million values over all nodes (at least
+  4 states). The reply adds `plot_frames`: `[{t_s, min_temp_c, max_temp_c}]`; the
+  temperatures themselves are in the plot and the file at `vtu_path`. `frames` is unchanged.
+- The thermal plot holds each saved state as `temperature@<seconds>`
+  ([mesh_format.md](mesh_format.md) §7), and so does the file at `vtu_path`.
+- Files at `vtu_path` carry FieldData: `proportional_to_load` (static: 1 when part of the load gives
+  that part of the result, 0 with contact, bolts or yielding), `freqs_hz` or `load_factors`.

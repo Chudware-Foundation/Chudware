@@ -1527,6 +1527,13 @@ std::string SimManager::heatsinkSetupBlocker(const AppState &st) const {
   return {};
 }
 
+std::string SimManager::boardOverlay() const {
+  if (!handoffPanelOpen_ || gHoPage != 1 || ho_.running || !ho_.result.is_object() ||
+      !ho_.result.value("solved", false) || sim::jstr(ho_.result, "doc_id") != ho_.ecadDocId)
+    return {};
+  return sim::jstr(ho_.result, "overlay_aicm");
+}
+
 void SimManager::openHandoffPanel(AppState &st, int pcbTab) {
   handoffPanelOpen_ = true;
   if (ho_.running || ho_.heatsinkRunning)

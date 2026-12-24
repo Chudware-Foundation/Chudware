@@ -1,4 +1,5 @@
 // SimManager motion study: drivers, run/cache/trace, playback, collisions, form/timeline/results.
+#include "sim_film.h"
 #include "sim_manager_internal.h"
 #include "sim_common.h"
 
@@ -828,6 +829,153 @@ void SimManager::buildMotionTrace(Study &s) {
   s.motionPlotBody = bestBody;
 }
 
+// The parts of one sampled pose: each cached world-space body moved by
+// frameWorld * inverse(cachedBaseWorld). False with the reason when any of it is not usable.
+static bool buildMotionParts(const render::DocMesh &mesh,
+                             const std::map<uint32_t, std::string> &componentByBodyId,
+                             const std::map<std::string, MotionMat4> &inverseBaseWorld,
+                             const nlohmann::json &frameJ,
+                             std::vector<Renderer::PartMesh> &parts, std::string &error) {
+  const auto fail = [&](const std::string &why) {
+    error = why;
+    return false;
+  };
+  if (!frameJ.is_object() || !frameJ.contains("bodies") ||
+      !frameJ["bodies"].is_array())
+    return fail("trajectory frame has no bodies array");
+
+  std::map<std::string, MotionMat4> frameWorldByComponent;
+  for (const auto &bodyJ : frameJ["bodies"]) {
+    if (!bodyJ.is_object() || !bodyJ.contains("component") ||
+        !bodyJ["component"].is_string() ||
+        !bodyJ.contains("transform"))
+      return fail("trajectory body has no stable component transform");
+    const std::string component =
+        bodyJ["component"].get<std::string>();
+    MotionMat4 frameWorld;
+    std::string matrixError;
+    if (component.empty() ||
+        !readMotionMatrix(bodyJ["transform"],
+                          MotionMatrixLayout::ColumnMajor, frameWorld,
+                          matrixError))
+      return fail("component '" + component + "': " + matrixError);
+    if (!frameWorldByComponent.emplace(component, frameWorld).second)
+      return fail("trajectory frame repeats component id '" +
+                          component + "'");
+  }
+
+  // Build the whole upload before touching the renderer. Any identity, matrix, or vertex failure
+  // leaves the last known-good geometry in place instead of partially corrupting the assembly.
+  parts.clear();
+  parts.reserve(mesh.bodies.size());
+  for (const auto &body : mesh.bodies) {
+    if (body.pos.empty())
+      continue;
+    const auto componentIt =
+        componentByBodyId.find(body.body_id);
+    if (componentIt == componentByBodyId.end())
+      return fail("AICM body " + std::to_string(body.body_id) +
+                          " has no stable component id");
+    const std::string &component = componentIt->second;
+    const auto frameIt = frameWorldByComponent.find(component);
+    const auto inverseBaseIt =
+        inverseBaseWorld.find(component);
+    if (frameIt == frameWorldByComponent.end())
+      return fail("frame is missing component '" + component + "'");
+    if (inverseBaseIt == inverseBaseWorld.end())
+      return fail("base pose is missing component '" + component + "'");
+
+    const MotionMat4 delta =
+        multiplyMotionMatrices(frameIt->second, inverseBaseIt->second);
+    MotionMat4 inverseDelta;
+    if (!invertMotionMatrix(delta, inverseDelta))
+      return fail("relative transform for component '" + component +
+                          "' is non-finite or singular");
+
+    const size_t vertexFloats = static_cast<size_t>(body.n_verts) * 3;
+    if (body.n_verts == 0 || body.pos.size() != vertexFloats ||
+        (!body.nrm.empty() && body.nrm.size() != vertexFloats))
+      return fail("AICM vertex arrays are invalid for component '" +
+                          component + "'");
+
+    Renderer::PartMesh pm;
+    pm.body_id = body.body_id;
+    pm.color[0] = body.color[0];
+    pm.color[1] = body.color[1];
+    pm.color[2] = body.color[2];
+    pm.metallic = body.metallic;
+    pm.roughness = body.roughness;
+    pm.appearance_regions = body.appearance_regions;
+    pm.faces.reserve(body.faces.size());
+    for (const auto &face : body.faces)
+      pm.faces.push_back(
+          {face.face_id, face.first_tri, face.tri_count});
+
+    Mesh moved;
+    moved.indices = body.idx;
+    moved.positions.resize(vertexFloats);
+    moved.normals.resize(vertexFloats, 0.0f);
+    for (uint32_t vi = 0; vi < body.n_verts; ++vi) {
+      const float *p = &body.pos[static_cast<size_t>(vi) * 3];
+      if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
+          !std::isfinite(p[2]))
+        return fail("base vertices are non-finite for component '" +
+                            component + "'");
+      const double x = delta[0] * p[0] + delta[4] * p[1] +
+                       delta[8] * p[2] + delta[12];
+      const double y = delta[1] * p[0] + delta[5] * p[1] +
+                       delta[9] * p[2] + delta[13];
+      const double z = delta[2] * p[0] + delta[6] * p[1] +
+                       delta[10] * p[2] + delta[14];
+      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+          std::abs(x) > FLT_MAX || std::abs(y) > FLT_MAX ||
+          std::abs(z) > FLT_MAX)
+        return fail("transformed vertices overflow for component '" +
+                            component + "'");
+      const size_t out = static_cast<size_t>(vi) * 3;
+      moved.positions[out] = static_cast<float>(x);
+      moved.positions[out + 1] = static_cast<float>(y);
+      moved.positions[out + 2] = static_cast<float>(z);
+      const Vec3 at(moved.positions[out], moved.positions[out + 1], moved.positions[out + 2]);
+      moved.bbMin = vi ? Vec3(std::min(moved.bbMin.x, at.x), std::min(moved.bbMin.y, at.y),
+                              std::min(moved.bbMin.z, at.z)) : at;
+      moved.bbMax = vi ? Vec3(std::max(moved.bbMax.x, at.x), std::max(moved.bbMax.y, at.y),
+                              std::max(moved.bbMax.z, at.z)) : at;
+
+      if (body.nrm.empty()) {
+        moved.normals[out + 1] = 1.0f;
+        continue;
+      }
+      const float *n = &body.nrm[out];
+      if (!std::isfinite(n[0]) || !std::isfinite(n[1]) ||
+          !std::isfinite(n[2]))
+        return fail("base normals are non-finite for component '" +
+                            component + "'");
+      double nx = inverseDelta[0] * n[0] + inverseDelta[1] * n[1] +
+                  inverseDelta[2] * n[2];
+      double ny = inverseDelta[4] * n[0] + inverseDelta[5] * n[1] +
+                  inverseDelta[6] * n[2];
+      double nz = inverseDelta[8] * n[0] + inverseDelta[9] * n[1] +
+                  inverseDelta[10] * n[2];
+      const double normalLength = std::sqrt(nx * nx + ny * ny + nz * nz);
+      if (!std::isfinite(normalLength) || normalLength <= 1e-12)
+        return fail("normal transform is invalid for component '" +
+                            component + "'");
+      nx /= normalLength;
+      ny /= normalLength;
+      nz /= normalLength;
+      moved.normals[out] = static_cast<float>(nx);
+      moved.normals[out + 1] = static_cast<float>(ny);
+      moved.normals[out + 2] = static_cast<float>(nz);
+    }
+    pm.mesh = std::move(moved);
+    parts.push_back(std::move(pm));
+  }
+  if (parts.empty())
+    return fail("base mesh contains no renderable bodies");
+  return true;
+}
+
 // ---------- applyMotionFrame -----------------------------------------------------------
 // CPU-transforms each cached world-space body by frameWorld * inverse(cachedBaseWorld), then
 // atomically re-uploads via Renderer::setMeshes(). Native simulate_motion transforms are
@@ -873,135 +1021,11 @@ bool SimManager::applyMotionFrame(AppState &st, Study &s, int frame) {
     motionHighlightStudyId_.clear();
   }
 
-  const auto &frameJ = s.motionTrajectory[frame];
-  if (!frameJ.is_object() || !frameJ.contains("bodies") ||
-      !frameJ["bodies"].is_array())
-    return failPlayback("trajectory frame has no bodies array");
-
-  std::map<std::string, MotionMat4> frameWorldByComponent;
-  for (const auto &bodyJ : frameJ["bodies"]) {
-    if (!bodyJ.is_object() || !bodyJ.contains("component") ||
-        !bodyJ["component"].is_string() ||
-        !bodyJ.contains("transform"))
-      return failPlayback("trajectory body has no stable component transform");
-    const std::string component =
-        bodyJ["component"].get<std::string>();
-    MotionMat4 frameWorld;
-    std::string matrixError;
-    if (component.empty() ||
-        !readMotionMatrix(bodyJ["transform"],
-                          MotionMatrixLayout::ColumnMajor, frameWorld,
-                          matrixError))
-      return failPlayback("component '" + component + "': " + matrixError);
-    if (!frameWorldByComponent.emplace(component, frameWorld).second)
-      return failPlayback("trajectory frame repeats component id '" +
-                          component + "'");
-  }
-
-  // Build the whole upload before touching the renderer. Any identity, matrix, or vertex failure
-  // leaves the last known-good geometry in place instead of partially corrupting the assembly.
   std::vector<Renderer::PartMesh> parts;
-  parts.reserve(motionDocMesh_->bodies.size());
-  for (const auto &body : motionDocMesh_->bodies) {
-    if (body.pos.empty())
-      continue;
-    const auto componentIt =
-        motionComponentByBodyId_.find(body.body_id);
-    if (componentIt == motionComponentByBodyId_.end())
-      return failPlayback("AICM body " + std::to_string(body.body_id) +
-                          " has no stable component id");
-    const std::string &component = componentIt->second;
-    const auto frameIt = frameWorldByComponent.find(component);
-    const auto inverseBaseIt =
-        motionInverseBaseWorldByComponentId_.find(component);
-    if (frameIt == frameWorldByComponent.end())
-      return failPlayback("frame is missing component '" + component + "'");
-    if (inverseBaseIt == motionInverseBaseWorldByComponentId_.end())
-      return failPlayback("base pose is missing component '" + component + "'");
-
-    const MotionMat4 delta =
-        multiplyMotionMatrices(frameIt->second, inverseBaseIt->second);
-    MotionMat4 inverseDelta;
-    if (!invertMotionMatrix(delta, inverseDelta))
-      return failPlayback("relative transform for component '" + component +
-                          "' is non-finite or singular");
-
-    const size_t vertexFloats = static_cast<size_t>(body.n_verts) * 3;
-    if (body.n_verts == 0 || body.pos.size() != vertexFloats ||
-        (!body.nrm.empty() && body.nrm.size() != vertexFloats))
-      return failPlayback("AICM vertex arrays are invalid for component '" +
-                          component + "'");
-
-    Renderer::PartMesh pm;
-    pm.body_id = body.body_id;
-    pm.color[0] = body.color[0];
-    pm.color[1] = body.color[1];
-    pm.color[2] = body.color[2];
-    pm.metallic = body.metallic;
-    pm.roughness = body.roughness;
-    pm.appearance_regions = body.appearance_regions;
-    pm.faces.reserve(body.faces.size());
-    for (const auto &face : body.faces)
-      pm.faces.push_back(
-          {face.face_id, face.first_tri, face.tri_count});
-
-    Mesh mesh;
-    mesh.indices = body.idx;
-    mesh.positions.resize(vertexFloats);
-    mesh.normals.resize(vertexFloats, 0.0f);
-    for (uint32_t vi = 0; vi < body.n_verts; ++vi) {
-      const float *p = &body.pos[static_cast<size_t>(vi) * 3];
-      if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
-          !std::isfinite(p[2]))
-        return failPlayback("base vertices are non-finite for component '" +
-                            component + "'");
-      const double x = delta[0] * p[0] + delta[4] * p[1] +
-                       delta[8] * p[2] + delta[12];
-      const double y = delta[1] * p[0] + delta[5] * p[1] +
-                       delta[9] * p[2] + delta[13];
-      const double z = delta[2] * p[0] + delta[6] * p[1] +
-                       delta[10] * p[2] + delta[14];
-      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
-          std::abs(x) > FLT_MAX || std::abs(y) > FLT_MAX ||
-          std::abs(z) > FLT_MAX)
-        return failPlayback("transformed vertices overflow for component '" +
-                            component + "'");
-      const size_t out = static_cast<size_t>(vi) * 3;
-      mesh.positions[out] = static_cast<float>(x);
-      mesh.positions[out + 1] = static_cast<float>(y);
-      mesh.positions[out + 2] = static_cast<float>(z);
-
-      if (body.nrm.empty()) {
-        mesh.normals[out + 1] = 1.0f;
-        continue;
-      }
-      const float *n = &body.nrm[out];
-      if (!std::isfinite(n[0]) || !std::isfinite(n[1]) ||
-          !std::isfinite(n[2]))
-        return failPlayback("base normals are non-finite for component '" +
-                            component + "'");
-      double nx = inverseDelta[0] * n[0] + inverseDelta[1] * n[1] +
-                  inverseDelta[2] * n[2];
-      double ny = inverseDelta[4] * n[0] + inverseDelta[5] * n[1] +
-                  inverseDelta[6] * n[2];
-      double nz = inverseDelta[8] * n[0] + inverseDelta[9] * n[1] +
-                  inverseDelta[10] * n[2];
-      const double normalLength = std::sqrt(nx * nx + ny * ny + nz * nz);
-      if (!std::isfinite(normalLength) || normalLength <= 1e-12)
-        return failPlayback("normal transform is invalid for component '" +
-                            component + "'");
-      nx /= normalLength;
-      ny /= normalLength;
-      nz /= normalLength;
-      mesh.normals[out] = static_cast<float>(nx);
-      mesh.normals[out + 1] = static_cast<float>(ny);
-      mesh.normals[out + 2] = static_cast<float>(nz);
-    }
-    pm.mesh = std::move(mesh);
-    parts.push_back(std::move(pm));
-  }
-  if (parts.empty())
-    return failPlayback("base mesh contains no renderable bodies");
+  std::string frameError;
+  if (!buildMotionParts(*motionDocMesh_, motionComponentByBodyId_, motionInverseBaseWorldByComponentId_,
+                        s.motionTrajectory[frame], parts, frameError))
+    return failPlayback(frameError);
 
   ++modelRestoreGeneration_;
   st.meshGen_.fetch_add(1); // an older async model restore cannot replace this playback frame
@@ -1715,6 +1739,25 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
     persist(st, s);
 }
 
+bool SimManager::motionFilm(AppState &st, const Study &s, simanim::Film &film) {
+  if (!st.renderer || !motionDocMesh_ || !s.motionHasResult || s.motionTrajectory.empty())
+    return false;
+  simanim::motionFilm(st, (int)s.motionTrajectory.size(), s.motionFps,
+                      (int)s.motionCollisionFrames.size(), film);
+  film.stillPhase = (s.motionFrame + 0.5) / s.motionTrajectory.size();
+  simanim::nameFilm(st, s.name, film);
+  film.parts = [mesh = motionDocMesh_, components = motionComponentByBodyId_,
+                bases = motionInverseBaseWorldByComponentId_,
+                trajectory = s.motionTrajectory](int state) {
+    std::vector<Renderer::PartMesh> parts;
+    std::string error;
+    if (!buildMotionParts(*mesh, components, bases, trajectory[state], parts, error))
+      parts.clear();
+    return parts;
+  };
+  return true;
+}
+
 // ---------- drawMotionTimeline (transport bar + scrub)
 // --------------------------------
 
@@ -1754,6 +1797,13 @@ void SimManager::drawMotionTimeline(AppState &st, Study &s) {
   ImGui::SameLine(0, gap);
   if (kit::iconButton("last", "media_last", "Last sample", cur < nFrames - 1))
     seek(nFrames - 1);
+  ImGui::SameLine(0, gap);
+  if (kit::secondaryButton("Export...###motion_export", s.motionRenderError.empty())) {
+    simanim::Film film;
+    if (motionFilm(st, s, film))
+      simanim::openFilmDialog(std::move(film));
+  }
+  kit::itemTooltip("Save the motion as a video, GIF or pictures.");
   ImGui::PopID();
 
   {

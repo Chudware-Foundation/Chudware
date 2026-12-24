@@ -12,6 +12,7 @@
 #include "property_manager.h"
 #include "onboarding.h"
 #include "tour.h"
+#include "sim/sim_film.h"
 #include "sim_manager.h"
 #include "sim_topology.h"
 #include "sketch_mode.h"
@@ -1774,6 +1775,21 @@ void ScenarioRunner::runMotion(AppState& st) {
             mtDone = true;
             ++mtStep; break;
         }
+        case 7: {  // CHUDWARE_SHOT_ANIMATE=<folder>: the solved motion as a video
+            const char* folder = std::getenv("CHUDWARE_SHOT_ANIMATE");
+            simanim::Film film;
+            if (folder && *folder) {
+                std::string why = "nothing to export";
+                simanim::FilmOptions options;
+                if (!st.simManager->resultFilm(st, film) ||
+                    !simanim::startFilm(st, film, options, std::string(folder) + "/motion.mp4", why))
+                    std::printf("motion: FAILED export: %s\n", why.c_str());
+            }
+            ++mtStep; break;
+        }
+        case 8:
+            if (!simanim::filmRunning()) ++mtStep;
+            break;
         default:
             st.motionShotDone = true;
             std::printf("motion: scenario complete (runOk=%d)\n", (int)mtRunOk);

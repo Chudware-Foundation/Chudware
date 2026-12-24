@@ -41,11 +41,18 @@ struct VtuPointField {
   std::vector<double> values;
 };
 
+// Numbers that belong to the whole run, such as a frequency per mode, written as FieldData.
+struct VtuRunField {
+  std::string name;
+  std::vector<double> values;
+};
+
 // Write `path` as a VTK XML UnstructuredGrid. Parent directories are created.
 // Never throws: every failure returns false with a diagnostic in `error`.
 bool write_vtu(const std::string &path, const std::vector<double> &points,
                const std::vector<int> &tets, int nodes_per_elem,
                const std::vector<VtuPointField> &fields, std::string &error,
-               const std::vector<uint16_t>& material_id = {});
+               const std::vector<uint16_t>& material_id = {},
+               const std::vector<VtuRunField> &run_fields = {});
 
 } // namespace chudware::sim

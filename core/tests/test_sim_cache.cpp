@@ -500,6 +500,8 @@ TEST_CASE("sim_cache: CFD HIT / invalidate-on-input-change") {
     REQUIRE(r2.ok);
     CHECK(r2.drag_n == doctest::Approx(drag1).epsilon(1e-12));
     CHECK(r2.lift_n == doctest::Approx(lift1).epsilon(1e-12));
+    CHECK(r2.lift_sampling_n == doctest::Approx(r1.lift_sampling_n).epsilon(1e-12));
+    CHECK(r2.side_grid_change_n == doctest::Approx(r1.side_grid_change_n).epsilon(1e-12));
     CHECK(r2.ref_length_mm == doctest::Approx(ref1).epsilon(1e-12));
     std::printf("[sim_cache] CFD wall-time miss=%.3f ms  hit=%.3f ms\n", ms1, ms2);
     MESSAGE("CFD miss ms=", ms1, " hit ms=", ms2);

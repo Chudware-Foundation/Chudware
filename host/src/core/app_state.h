@@ -144,6 +144,9 @@ struct Settings {
     Units units = Units::MMGS;   // document display/input unit system — persisted to config.json
     bool orthographic = true;    // viewport projection: true=orthographic (CAD default), false=perspective
                                  // — persisted to config.json as "orthographic"
+    // Result plots use a colour scale that does not need red and green told apart. Serialized
+    // "color_blind_results".
+    bool colorBlindResults = false;
     // Display tessellation tier for every open document: "draft" | "standard" | "fine".
     // Persisted to config.json as "display_quality"; a change pushes
     // doc_set_display_quality to every open part/assembly doc (contracts/doc_ops.md §7).
@@ -1839,6 +1842,7 @@ struct AppState {
     bool colormapOn = false;           // result colormap toggle (mirrors renderer state)
     bool docMeshHasScalar = false;     // the loaded overlay carries a per-vertex scalar
     std::vector<std::string> docMeshFields;  // names of the loaded overlay's scalar fields
+    std::vector<std::string> docMeshStates;  // its states over time, "temperature@<seconds>"
     bool docMeshHasDisp = false;       // the loaded overlay carries a displacement field
     float dispScaleHint = 1.0f;        // suggested deform multiplier from the last overlay
     std::string legendNote;            // extra legend lines for the active scalar ("" = none)

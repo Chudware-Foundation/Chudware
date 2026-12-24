@@ -36,7 +36,7 @@ void collect(AppState& st,simscene::Scene& out) {
     panel->syncUnits(st);   // viewport HUD lengths follow the display unit even before the pane draws
     auto& s=state(*panel);
     s.sketch.tick(st,*panel);
-    s.mesh.collect(out);
+    if(!panel->sizingOnly()) s.mesh.collect(out);
     if(panel->tool()!=PipingPanel::Tool::None) s.sketch.collect(out);
 }
 bool toolArmed(AppState& st) {
@@ -49,6 +49,10 @@ bool handleViewport(AppState& st,const simscene::ViewportCtx& vp,ImDrawList* dl)
     auto* panel=openPanel(st); if(!panel) return false;
     panel->syncUnits(st);
     auto& s=state(*panel);
+    if(panel->sizingOnly()) {
+        if(dl) drawHint(vp,dl,"Sized from the values in the panel. The view shows your model, not the vessel or duct.");
+        return false;
+    }
     return s.sketch.handle(st,*panel,s.mesh,vp,dl);
 }
 bool onPlaneChip(AppState& st,simscene::Plane plane) {

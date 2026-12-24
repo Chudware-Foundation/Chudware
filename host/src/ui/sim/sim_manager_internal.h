@@ -59,6 +59,16 @@ inline const ui::AdaptiveSurface &simSurf() {
                            ui::GlassGroup::FeatureManager);
 }
 
+// "12.3 N \u00b1 0.4 N": a result with the solver's own error, or the value alone when that is not known.
+inline std::string withError(double value, double error, const char *unit = "") {
+  const auto text = [&](double v, int digits) {
+    return unit[0] ? kit::fmtQuantity(v, unit, digits) : kit::fmtPlain(v, digits);
+  };
+  if (error < 0.0)
+    return text(value, unit[0] ? 4 : 3);
+  return text(savedresult::toError(value, error), 4) + " \xc2\xb1 " + text(error, 2);
+}
+
 // ---- card-surface text pairing ----------------------------------------------------------------
 // In-pane content uses the pane's own adaptive ink (simSurf().textPrimary). Only scopes on the
 // THEME glass surface (floating popups / the custom-material modal, which do not inherit the
@@ -227,6 +237,7 @@ inline void clearTransientResult(Study &s) {
   s.dragTraceStride = 1;
   s.advisor = SimAdvisor{};
   s.dragN = s.liftN = s.sideN = 0.0;
+  s.liftError = s.sideError = s.ldError = -1.0;
   s.cd = s.cl = s.ld = s.reynolds = 0.0;
   s.dragError.clear();
   s.frontalMm2 = s.refAreaMm2 = 0.0;
@@ -1640,6 +1651,14 @@ inline bool studyReady(const Study &s, std::string &blocker) {
 }
 // The engine's own warnings, one line each, right under a result's headline.
 void drawEngineWarnings(const nlohmann::json &warnings);
+
+// The topology entry owning a faces array ("/loads/0/faces" -> "/loads/0"), and the setup tool
+// that makes such entries ("" when it has no type yet).
+std::string entryPointer(const std::string &faces);
+std::string topologyToolAt(const nlohmann::json &study, const std::string &faces);
+
+// Unit vector of the incoming flow, as the solver builds it.
+void flowIncomingDir(const Study &s, float out[3]);
 
 } // namespace simmgr
 

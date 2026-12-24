@@ -13,6 +13,7 @@
 
 
 #include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -38,6 +39,7 @@ layout(location=3) in float aDrag;     // live face drag weight; 0 without one
 uniform mat4 uMVP;
 uniform vec3 uOffset;                  // per-body view offset (exploded view); 0 otherwise
 uniform vec3 uDrag;                    // live face drag; 0 otherwise
+uniform float uValueGain;              // part of the load in an animated result; 1 otherwise
 out vec3 vN;
 out vec3 vPos;
 out float vScalar;
@@ -45,7 +47,7 @@ void main(){
     vec3 p = aPos + uOffset + uDrag * aDrag;
     vN = aNormal;
     vPos = p;
-    vScalar = aScalar;
+    vScalar = aScalar * uValueGain;
     gl_Position = uMVP * vec4(p, 1.0);
 })";
 
@@ -68,7 +70,7 @@ uniform int uScalarReversed;
 uniform float uFailBelow;   // result_ramp::Display::failBelow, 0 = off
 uniform vec3 uFailColor;
 uniform float uFailRampTop;
-uniform sampler2D uLut;   // 256x1 jet ramp
+uniform sampler2D uLut;   // 256x1 result ramp
 uniform int   uClipCount;              // C28-C: 0 = off; 1..3 active planes
 uniform vec3  uClipN[3];               // plane normals
 uniform float uClipOff[3];            // plane offsets
@@ -590,10 +592,12 @@ Renderer::~Renderer() {
     deleteGpuTimer(lumaTimer_);
 }
 
-// SolidWorks-style "jet/rainbow" result ramp from result_ramp.h (shared with the legend). Built
-// once into a 256x1 RGB texture sampled by the shader's normalized scalar t in [0,1].
+// The result ramp from result_ramp.h (shared with the legend) as a 256x1 RGB texture sampled by the
+// shader's normalized scalar t in [0,1].
 void Renderer::buildLut() {
-    if (lutTex_) return;
+    if (lutTex_ && lutColorBlind_ == result_ramp::colorBlind) return;
+    if (lutTex_) glDeleteTextures(1, &lutTex_);
+    lutColorBlind_ = result_ramp::colorBlind;
     const int N = 256;
     std::vector<unsigned char> ramp(N * 3);
     for (int i = 0; i < N; ++i) {
@@ -622,6 +626,10 @@ uint64_t Renderer::contentEpoch() const {
     if (!epochPaletteValid_ || epochPalette_ != pal) {
         epochPalette_ = pal;
         epochPaletteValid_ = true;
+        ++contentEpoch_;
+    }
+    if (epochColorBlind_ != result_ramp::colorBlind) {
+        epochColorBlind_ = result_ramp::colorBlind;
         ++contentEpoch_;
     }
     return contentEpoch_;
@@ -815,6 +823,7 @@ void Renderer::cacheUniformLocations() {
     uFace_.scalarMax  = glGetUniformLocation(prog_, "uScalarMax");
     uFace_.scalarReversed = glGetUniformLocation(prog_, "uScalarReversed");
     uFace_.failBelow = glGetUniformLocation(prog_, "uFailBelow");
+    uFace_.valueGain = glGetUniformLocation(prog_, "uValueGain");
     uFace_.failColor = glGetUniformLocation(prog_, "uFailColor");
     uFace_.failRampTop = glGetUniformLocation(prog_, "uFailRampTop");
     uFace_.metallic   = glGetUniformLocation(prog_, "uMetallic");
@@ -1652,7 +1661,7 @@ void Renderer::refreshPreviewRuns(Sub& s) {
     }
 }
 
-// Re-upload a Sub's positions (and edge lines) as base + deformScale_ * disp. No-op if the body
+// Re-upload a Sub's positions (and edge lines) as base + drawnDeformScale() * disp. No-op if the body
 // carries no displacement field.
 void Renderer::uploadDeformed(Sub& s) {
     // Diagnostic for a "colored but flat" FEA result: a displacement field is present but its length
@@ -1662,7 +1671,7 @@ void Renderer::uploadDeformed(Sub& s) {
         std::fprintf(stderr, "[render] deform skipped: disp=%zu != basePos=%zu (body %u)\n",
                      s.disp.size(), s.basePos.size(), s.body_id);
     if (s.disp.empty() || s.disp.size() != s.basePos.size() || s.vboPos == 0) return;
-    const auto shape = render::deformedShape(s.basePos, s.disp, s.probeIndices, deformScale_);
+    const auto shape = render::deformedShape(s.basePos, s.disp, s.probeIndices, drawnDeformScale());
     glBindBuffer(GL_ARRAY_BUFFER, s.vboPos);
     glBufferSubData(GL_ARRAY_BUFFER, 0, shape.pos.size() * sizeof(float), shape.pos.data());
     glBindBuffer(GL_ARRAY_BUFFER, s.vboNrm);
@@ -1685,9 +1694,10 @@ void Renderer::drawResultLines(int colorLoc) {
         }
         glLineWidth(edgeWidthPx_ * (float)SS);
         draw(s.outline);
-        if (deformScale_ != 0.0f && s.restOutline.count) {
+        if (showRest_ && drawnDeformScale() != 0.0f && s.restOutline.count) {
             float faint[3];  // halfway to the background: the part before it moved
-            for (int i = 0; i < 3; ++i) faint[i] = 0.5f * (bgMid_[i] + edgeLineColor_[i]);
+            for (int i = 0; i < 3; ++i)
+                faint[i] = restColorSet_ ? restColor_[i] : 0.5f * (bgMid_[i] + edgeLineColor_[i]);
             glUniform3fv(colorLoc, 1, faint);
             draw(s.restOutline);
             glUniform3fv(colorLoc, 1, edgeColor_);
@@ -1698,6 +1708,25 @@ void Renderer::drawResultLines(int colorLoc) {
 void Renderer::setDeformScale(float sc) {
     if (!updateContent(deformScale_, sc)) return;
     for (auto& s : subs_) uploadDeformed(s);
+}
+
+void Renderer::setResultPhase(float shape, float value) {
+    updateContent(valuePhase_, value);
+    if (updateContent(shapePhase_, shape) && deformScale_ != 0.0f)
+        for (auto& s : subs_) uploadDeformed(s);
+}
+
+bool Renderer::setScalarValues(const std::vector<float>& values) {
+    for (auto& s : subs_) {
+        if (!s.vboScalar || s.vertexCount != values.size()) continue;
+        glBindBuffer(GL_ARRAY_BUFFER, s.vboScalar);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, values.size() * sizeof(float), values.data());
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        if (!s.probeValues.empty()) s.probeValues = values;
+        ++contentEpoch_;
+        return true;
+    }
+    return false;
 }
 
 bool Renderer::probeScalar(const std::string& field, Vec3 origin, Vec3 direction,
@@ -1713,13 +1742,29 @@ bool Renderer::probeScalar(const std::string& field, Vec3 origin, Vec3 direction
     render::ScalarHit hit;
     for (const auto& s : subs_)
         if (s.visible && s.scalarName == field)
-            render::probeTriangles(s.basePos, s.probeIndices, s.probeValues, s.disp, deformScale_,
+            render::probeTriangles(s.basePos, s.probeIndices, s.probeValues, s.disp, drawnDeformScale(),
                                    origin, direction, visible, hit);
     if (!std::isfinite(hit.value)) return false;
     point = hit.point;
     displacement = hit.displacement;
     value = hit.value;
     return true;
+}
+
+std::array<float, 3> Renderer::displacementNear(const std::array<float, 3>& point) const {
+    std::array<float, 3> move{};
+    float nearest = FLT_MAX;
+    for (const auto& s : subs_) {
+        if (s.disp.size() != s.basePos.size()) continue;
+        for (size_t i = 0; i + 2 < s.basePos.size(); i += 3) {
+            const float x = s.basePos[i] - point[0], y = s.basePos[i + 1] - point[1],
+                        z = s.basePos[i + 2] - point[2], d = x * x + y * y + z * z;
+            if (d >= nearest) continue;
+            nearest = d;
+            move = {s.disp[i], s.disp[i + 1], s.disp[i + 2]};
+        }
+    }
+    return move;
 }
 
 bool Renderer::scalarExtreme(const std::string& field, bool lowest,
@@ -2261,6 +2306,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
         glUniform3f(uFace_.rimDir, rimDir.x, rimDir.y, rimDir.z);
         glUniform3f(uFace_.camPos, eye.x, eye.y, eye.z);
         glActiveTexture(GL_TEXTURE0);
+        buildLut();   // the user may have changed the ramp
         glBindTexture(GL_TEXTURE_2D, lutTex_);
         glUniform1i(uFace_.lut, 0);
         glUniform1i(uFace_.clipCount, section_.count);
@@ -2335,6 +2381,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
                 glUniform1f(smaxLoc, scalarDisplay_.fixedRange ? scalarDisplay_.max : s.scalarMax);
                 glUniform1i(uFace_.scalarReversed, scalarDisplay_.reversed ? 1 : 0);
                 glUniform1f(uFace_.failBelow, scalarDisplay_.failBelow);
+                glUniform1f(uFace_.valueGain, valuePhase_);
                 glUniform3fv(uFace_.failColor, 1, result_ramp::kFail);
                 glUniform1f(uFace_.failRampTop, result_ramp::kFailRampTop);
             }

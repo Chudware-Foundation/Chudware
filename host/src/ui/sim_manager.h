@@ -26,12 +26,13 @@
 #include <nlohmann/json.hpp>
 
 #include "../render/aicm_loader.h"   // render::DocMesh for motion study body-transform cache
-#include "../render/face_samples.h"  // points and normals the setup glyphs stand on
+#include "../render/bc_glyphs.h"     // boundary-condition signs and the face points they stand on
 #include "hydraulic_panel.h"         // hydraulic circuit design / sizing / simulation panel (Hydraulics tab)
 #include "settings_model.h"          // form::Setting, form::Drafts
 #include "piping_panel.h"            // piping / internal-flow / industrial sizing panel (Piping tab)
 #include "sim_topology.h"            // topology capabilities / settings + results views
 #include "sim_topology_bc.h"         // topology boundary-condition editor view
+#include "sim/sim_animation.h"
 #include "sim/sim_fw_scenario.h"
 
 struct AppState;
@@ -298,6 +299,7 @@ struct Study {
     std::string dragError;          // the solver's stated drag error as shown, or "Unchecked"
     // Extended flow results: full force/coefficient set + legend ranges (transient).
     double liftN = 0, sideN = 0, cl = 0, ld = 0, reynolds = 0, refAreaMm2 = 0;
+    double liftError = -1, sideError = -1, ldError = -1;  // the run's own error; negative: not known
     double cpMin = 0, cpMax = 0, vmaxMps = 0;  // legend ranges for the Cp / velocity plots
     std::vector<std::string> flowFields;       // scalar_fields available to plot (pressure_cp, velocity)
     std::vector<std::string> warnings;         // engine warnings, shown under the headline
@@ -440,27 +442,53 @@ public:
 
     // ---- pre-run previews (called from the viewport draw block) ----
     bool previewActive(AppState& st) const;      // Sim tab active + a study selected + no colormap
-    void collectFixtureFaces(std::vector<uint64_t>& keys) const;  // (body<<32)|topo
-    void collectLoadFaces(std::vector<uint64_t>& keys) const;
-    // Topology preview extras: preserve / exclude / flow-port face washes and region box
-    // wireframes of the selected topology study (empty for every other study kind).
-    void collectTopologyPreview(std::vector<uint64_t>& preserveFaces,
-                                std::vector<uint64_t>& excludeFaces,
-                                std::vector<uint64_t>& portFaces,
-                                std::vector<float>& preserveBoxSegs,
-                                std::vector<float>& excludeBoxSegs) const;
+    // Preserve / exclude region box wireframes of the selected topology study (empty for every
+    // other study kind).
+    void collectTopologyBoxes(std::vector<float>& preserveBoxSegs,
+                              std::vector<float>& excludeBoxSegs) const;
 
-    // Build world-space indicator geometry for the selected study's setup, sized to the model: red
-    // arrows for force/pressure loads (force along the vector, pressure into the face) and green
-    // ground/clamp glyphs at fixed faces. Anchors/normals come from st.faceNormalCache. Flat
-    // [x0,y0,z0,x1,y1,z1,…] GL_LINES batches, ready to hand to Overlays::drawSegments. When the
-    // optional triangle batches are supplied the arrowheads / fixture cones are emitted as SOLID
-    // triangulated glyphs (flat xyz triples for Overlays::drawTriangles) instead of the legacy
-    // 4-line wireframe heads — pass both so shafts and heads stay in sync.
-    void collectIndicatorSegments(AppState& st, std::vector<float>& loadSegs,
-                                  std::vector<float>& fixtureSegs,
-                                  std::vector<float>* loadTris = nullptr,
-                                  std::vector<float>* fixtureTris = nullptr) const;
+    // One boundary condition of the selected study as the viewport shows it: a sign on its faces
+    // and a callout with its name and value (sim_manager_conditions.cpp).
+    struct Condition {
+        render::BcSign sign;
+        std::string title, value;       // "Force 1", "100 N, -Z"
+        std::string missing;            // why it is not usable yet ("" when it is)
+        std::vector<uint64_t> faces;    // (body<<32)|topo of the faces on the model
+        float strength = 1.0f;          // relative to the largest load of its kind
+        std::optional<std::array<float, 3>> point;  // acts here instead of on the faces' middle
+        std::optional<std::array<float, 3>> end;    // bolt: the nut, or the depth of the thread
+        std::array<float, 3> moment{};  // a force can carry one
+        render::FaceSamples patch;      // stands here when there is no single model face
+        std::vector<float> outline;     // extra lines: the blocks of the contact study
+        float diameter = 0.0f;          // bolt
+        bool tapped = false;
+        bool selected = false;          // the one open in the pane
+        SimNode node = SimNode::Study;  // where its settings are
+        int load = -1;                  // index in Study::loads
+        std::string pointer;            // topology: its entry in the study
+        std::vector<render::FaceSample> marks;  // where its signs stand, as drawn
+    };
+    std::vector<Condition> collectConditions(AppState& st) const;
+    // The signs of all conditions, merged per colour. Rebuilt by collectConditionBatches; the face
+    // washes belong to the setup view alone, since a tint would change the colours of a result.
+    struct ConditionBatch {
+        render::BcFamily family = render::BcFamily::Support;
+        bool selected = false, dimmed = false;
+        render::BcGeometry geometry;
+        std::vector<uint64_t> faces;
+    };
+    const std::vector<ConditionBatch>& collectConditionBatches(AppState& st);
+    static const float* conditionColor(render::BcFamily family);
+    // Conditions are on screen: always in a setup view, with a result while the user wants them.
+    bool conditionsShown(AppState& st) const;
+    // Another form has the pane: what is solved is not the model on screen. Says so, or "".
+    std::string viewNote(AppState& st) const;
+    // The board's solved temperature surface, while its Results page is open; or "".
+    std::string boardOverlay() const;
+    // The callouts, and what still stops a run. A click on one opens its settings.
+    void drawConditionCallouts(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
+    // True while the pointer is on a callout: the click is not for the model behind it.
+    bool overCallout(const ImVec2& mouse) const;
 
     // Mesh-preview wireframe (surface element edges from the last "Preview mesh") for the selected
     // study, or an empty batch. Only valid while the Sim tab is active and the preview matches sel_.
@@ -498,6 +526,7 @@ public:
     // receives solid arrowhead cones (Overlays::drawTriangles) — without it wireframe heads are
     // emitted.
     void collectFlowSetup(AppState& st, std::vector<float>& arrowSegs, std::vector<float>& inletSegs,
+                          std::vector<float>& outletSegs,
                           std::vector<float>* arrowTris = nullptr) const;
 
     // ---- flow-result streamline / slice lines (drawn over the model while the Results node is up) ----
@@ -560,6 +589,9 @@ public:
     // Advance the active motion study to a specific frame and upload transforms to the viewport.
     // No-op when motionHasResult() is false.
     void applyMotionFramePublic(AppState& st, int frame);
+    // Scripted use: the player of the shown result, and what an export of it needs.
+    simanim::Player& animation() { return animation_; }
+    bool resultFilm(AppState& st, simanim::Film& film);
     // Scripted-shot helper: set the selected motion study's dimensional sweep.
     void configureActiveMotion(AppState& st, float start, float stop, int steps);
     // Scripted-shot helper (CHUDWARE_SHOT=flow): set the active flow study's fluid / angles / resolution.
@@ -673,6 +705,7 @@ private:
         bool present = false;
         std::array<float, 3> position{}, displacement{};
         std::string text;
+        std::array<float, 4> box{};  // its ring and label on screen in this frame; empty when not drawn
     } extreme_;
     // Results step with no result: spinner while this study runs, else emptyState "Run <type>"
     // (or blockedState + "Go to <step>") — sim_manager_results.cpp.
@@ -750,6 +783,7 @@ private:
     void drawMotionResults(AppState& st, Study& s);
     // Advance the playback frame on the main thread (called from tick()).
     void tickMotion(AppState& st);
+    bool motionFilm(AppState& st, const Study& s, simanim::Film& film);
 
     // Piping / internal flow / vessel / duct panel. Its records live in doc["studies"] next to
     // the FEA studies but are kept out of studies_ (refresh hands them over).
@@ -817,6 +851,19 @@ private:
     std::shared_ptr<const render::DocMesh> glyphMesh(AppState& st) const;
     mutable std::weak_ptr<render::DocMesh> glyphMesh_;
     mutable std::unordered_map<uint64_t, render::FaceSamples> glyphPoints_;
+    const render::FaceSamples& facePoints(AppState& st, uint64_t key) const;
+    // Where the two bodies of each touching pair meet, per glyph mesh.
+    mutable std::map<std::pair<uint32_t, uint32_t>, render::FaceSamples> touching_;
+    // Movement of the shown result at the points of a face, for the result mesh numbered here.
+    mutable std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> pointShift_;
+    mutable uint64_t pointShiftMesh_ = 0;
+    std::vector<Condition> conditions_;          // of this frame, with what the callouts need
+    std::vector<ConditionBatch> conditionBatches_;
+    struct CalloutHit { std::array<float, 4> box{}; int condition = -1, step = -1; };
+    std::vector<CalloutHit> callouts_;           // as drawn in frame calloutFrame_
+    int calloutFrame_ = -1;
+    std::string calloutPointer_;                 // topology entry opened from its callout
+    bool showConditions_ = true;                 // with a result; a setup view always shows them
     std::weak_ptr<render::DocMesh> pickMesh_;
     uint64_t pickMeshGen_ = 0;
     // Answers for this mesh by selector text; {0, 0} is a face that is gone, null still asked.
@@ -1171,6 +1218,7 @@ private:
     // Result-view state: whether the FEA result overlay is currently loaded into the viewport, and
     // for which study, so syncResultView only reloads the overlay / restores the model mesh on an
     // actual transition (not every frame). See syncResultView.
+    simanim::Player animation_;
     bool resultShown_ = false;
     std::string shownStudyId_;
     // Restore a collision pose's selection overlay before switching studies or model views.
@@ -1205,7 +1253,7 @@ private:
     // Flow-result line overlays (streamlines + velocity slices) parsed from the cached overlay AICM
     // and split into speed bands so drawSegments (flat-colour) can fake a speed colormap. Rebuilt when
     // the shown study / toggles change. Drawn over the (visible) model while the Results node is up.
-    static constexpr int kFlowBands = 8;
+    static constexpr int kFlowBands = 16;
     std::vector<float> flowStreamSegs_[kFlowBands];  // streamlines per speed band
     std::vector<float> flowSliceSegs_[kFlowBands];   // slice gridlines per speed band
     std::string flowLinesBuiltFor_;        // study id the line bands were built for ("" = none)

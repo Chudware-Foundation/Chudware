@@ -737,6 +737,9 @@ void SimManager::drawStudyRow(AppState &st, int i) {
     };
     const bool topo = s.type == StudyType::Topology;
     const bool cfd = isFlowFamily(s.type);
+    // The rows say the same as the callouts in the viewport.
+    std::vector<Condition> conditions;
+    if (!s.loads.empty() || !s.fixtures.picks.empty()) conditions = collectConditions(st);
     std::string label;
     for (const SetupStep &step : setupSteps(st, s)) {
       const char *key = "study";
@@ -813,8 +816,14 @@ void SimManager::drawStudyRow(AppState &st, int i) {
                                  ? (ld.thermalKind == 1 ? "Convection " : "Heat flux ")
                                  : (ld.pressure ? "Pressure " : "Force ");
           const bool noFaces = !nativeLoadHasFaces(ld);
-          child("load", li, ld.pressure ? "load_pressure" : icon,
-                kind + std::to_string(li + 1) + " (" + ld.faces.label() + ")", SimNode::Load,
+          std::string title = kind + std::to_string(li + 1), value;
+          for (const Condition &c : conditions)
+            if (c.node == SimNode::Load && c.load == li) {
+              title = c.title;
+              value = c.value;
+            }
+          if (value.empty()) value = ld.faces.label();
+          child("load", li, ld.pressure ? "load_pressure" : icon, title + ": " + value, SimNode::Load,
                 noFaces ? kit::Status::Retry : kit::Status::Pending,
                 noFaces ? std::string("No faces picked: open the editor to pick or drop them.")
                         : std::string(),

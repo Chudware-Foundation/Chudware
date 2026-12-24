@@ -910,6 +910,8 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // deformation. CHUDWARE_SHOT_REOPEN=1 then solves again, saves the document beside the original,
 // opens that file, captures the study's Results page as <stem>_reopened.png and solves once
 // more; a lost warning or a changed number on the way is a failure.
+// CHUDWARE_SHOT_LEGEND=1 drags the legend to the top left and shrinks it with the mouse, captures
+// <stem>_legend_moved.png and _legend_small.png and puts it back; turning the model fails.
 // CHUDWARE_SHOT_EDIT_RUNNING=1 changes the setup during the run instead: its result must be
 // discarded. Fails by name, exiting non-zero, when the document never loads or a hidden
 // component does not exist.
@@ -924,6 +926,9 @@ struct DocShot {
     std::string mismatch;              // captures whose colours disagree with the numbers
     bool reopened = false;             // CHUDWARE_SHOT_REOPEN: the saved copy is the document now
     nlohmann::json warnings;           // what the live result warned about
+    int legendStep = 0;                // CHUDWARE_SHOT_LEGEND: the next mouse action
+    ImVec2 legendMin, legendMax;       // the docked legend
+    float legendYaw = 0.0f, legendPitch = 0.0f;
     std::string headline;              // and its numbers, which every later solve must repeat
     int reruns = 0;                    // solved again: at once, then after reopening
     bool edited = false;               // CHUDWARE_SHOT_EDIT_RUNNING: the setup changed during the run
@@ -1005,6 +1010,75 @@ static std::vector<std::string> docShotList(const char* env) {
         at = end + 1;
     }
     return out;
+}
+
+// One mouse action on the result legend per call; false when all are done or one failed.
+static bool docShotLegend(AppState& st) {
+    auto& D = g_docshot;
+    auto& io = ImGui::GetIO();
+    ImVec2 lo, hi, view0, view1;
+    if (!ui::legendRect(lo, hi) || !ui::viewportClearRect(view0, view1)) {
+        docShotFail("legend", "no legend that takes the mouse");
+        return false;
+    }
+    const float line = ImGui::GetTextLineHeight();
+    const ImVec2 button(hi.x - line * 0.8f, lo.y + line * 0.8f);
+    const auto press = [&](bool down) { io.AddMouseButtonEvent(ImGuiMouseButton_Left, down); };
+    const auto near = [](ImVec2 a, ImVec2 b) { return std::fabs(a.x - b.x) + std::fabs(a.y - b.y) < 3.0f; };
+    D.settle = 6;
+    switch (D.legendStep++) {
+    case 0:
+        D.legendMin = lo;
+        D.legendMax = hi;
+        D.legendYaw = st.yaw;
+        D.legendPitch = st.pitch;
+        io.AddMousePosEvent(lo.x + line, hi.y - line);
+        return true;
+    case 1: press(true); return true;
+    case 2: io.AddMousePosEvent(lo.x - line * 2.0f, hi.y - line * 3.0f); return true;
+    case 3: io.AddMousePosEvent(view0.x + line, view0.y + line); return true;
+    case 4: press(false); return true;
+    case 5:
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        if (lo.x > view0.x + line * 2.0f || lo.y > view0.y + line * 2.0f) {
+            docShotFail("legend", "the drag did not move it");
+            return false;
+        }
+        D.capture = "legend_moved";
+        D.step = 6;
+        D.settle = 20;
+        return true;
+    case 6: io.AddMousePosEvent(button.x, button.y); return true;
+    case 7: press(true); return true;
+    case 8: press(false); return true;
+    case 9:
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        if (hi.y - lo.y > line * 3.0f) {
+            docShotFail("legend", "the button did not shrink it");
+            return false;
+        }
+        D.capture = "legend_small";
+        D.step = 6;
+        D.settle = 20;
+        return true;
+    case 10: io.AddMousePosEvent(hi.x - line * 0.8f, (lo.y + hi.y) * 0.5f); return true;
+    case 11: press(true); return true;
+    case 12: press(false); return true;
+    case 13: io.AddMousePosEvent(lo.x + line, hi.y - line); return true;
+    case 14:
+        for (bool down : {true, false, true, false}) press(down);
+        D.settle = 12;
+        return true;
+    default:
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        if (!near(lo, D.legendMin) || !near(hi, D.legendMax))
+            docShotFail("legend", "it did not come back to its corner");
+        else if (st.yaw != D.legendYaw || st.pitch != D.legendPitch)
+            docShotFail("legend", "the model turned under the mouse");
+        else
+            std::printf("docshot: legend dragged, shrunk and put back\n");
+        return false;
+    }
 }
 
 void docShotTick(AppState& st) {
@@ -1196,6 +1270,10 @@ void docShotTick(AppState& st) {
         }
         if (D.results.empty()) {
             if (!D.mismatch.empty()) docShotFail("result_plot", D.mismatch);
+            if (!D.done && D.legendStep >= 0 && std::getenv("CHUDWARE_SHOT_LEGEND")) {
+                if (docShotLegend(st)) return;
+                D.legendStep = -1;
+            }
             if (!D.done && std::getenv("CHUDWARE_SHOT_REOPEN")) {
                 D.warnings = st.simManager->activeStudyDefinition().value("warnings", nlohmann::json());
                 const std::filesystem::path from = D.doc;

@@ -121,6 +121,9 @@ public:
     EndTool endTool() const { return endTool_; }
     // The visible page assigns run ends.
     bool showsRunEnds() const;
+    // Vessel and duct sizing work on typed dimensions: neither the pipe network nor the model is
+    // what they calculate.
+    bool sizingOnly() const { return open_ && (form_ == Form::Vessel || form_ == Form::Duct); }
     // `index`: the condition kind (Condition) or its row (MoveCondition).
     void setEndTool(AppState& st, EndTool tool, int index = 0);
     bool clickRunEnd(AppState& st, const std::string& runId, int end);

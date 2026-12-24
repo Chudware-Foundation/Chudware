@@ -88,6 +88,7 @@ Point gridInterior(const PipingPanel::DrawSettings& settings,const MeshCache& me
 ImU32 ink(const float* colour,float alpha=1) {
     float c[4]; std::copy_n(colour,4,c); c[3]*=alpha; return ui::palette.toU32(c);
 }
+}
 // The active tool's instruction, along the bottom of the clear part of the viewport.
 void drawHint(const simscene::ViewportCtx& vp,ImDrawList* dl,const char* hint) {
     const float scale=ui::uiScale;
@@ -103,7 +104,6 @@ void drawHint(const simscene::ViewportCtx& vp,ImDrawList* dl,const char* hint) {
     dl->AddText(ImGui::GetFont(),fontSize,hintMin,ink(ui::palette.sketchInk),hint);
     ui::publishViewportHudRect(hintMin.x-6.0f*scale,hintMin.y-6.0f*scale,
                               hintMin.x+hintWidth+6.0f*scale,hintMin.y+fontSize+6.0f*scale);
-}
 }
 void SketchTool::clearPolyline(PipingPanel* panel) {
     points_.clear(); numeric_=false; numberLength_=0; number_[0]='\0';
@@ -540,7 +540,8 @@ bool SketchTool::handle(AppState& st,PipingPanel& panel,MeshCache& mesh,const si
     const bool click=released && pressed_ && !dragged_ && vp.hovered && !vp.navigating && !swallowRelease_;
     if(released) { pressed_=false; swallowRelease_=false; }
     if(tool==PipingPanel::Tool::None) {
-        if(panel.showsRunEnds()) {
+        if(!panel.showsRunEnds()) handleRunEnds(st,panel,vp,dl,false);
+        else {
             const bool armed=panel.endTool()!=PipingPanel::EndTool::None;
             if(handleRunEnds(st,panel,vp,dl,click)) return true;
             if(armed) { mesh.hoverRun.clear(); mesh.hoverFitting.clear(); return false; }

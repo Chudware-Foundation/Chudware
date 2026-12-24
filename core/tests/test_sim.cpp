@@ -546,6 +546,7 @@ TEST_CASE("run_flow_stl: STL front-end forces parity + worker envelope") {
     CHECK(std::memcmp(mapping.data, "AICM", 4) == 0);
     std::set<std::string> scalar_names, line_names;
     size_t segments = 0;
+    uint32_t streamlines = 0;
     for (size_t offset = 12; offset + 12 <= mapping.size;) {
         uint64_t bytes = 0;
         std::memcpy(&bytes, mapping.data + offset + 4, sizeof bytes);
@@ -567,6 +568,7 @@ TEST_CASE("run_flow_stl: STL front-end forces parity + worker envelope") {
                 REQUIRE(bytes >= counts_offset + 4);
                 uint32_t count = 0;
                 std::memcpy(&count, payload + counts_offset, sizeof count);
+                if (name == "streamlines") streamlines = count;
                 REQUIRE(bytes >= counts_offset + 4 + (uint64_t)count * 4);
                 for (uint32_t i = 0; i < count; ++i) {
                     uint32_t points = 0;
@@ -581,6 +583,9 @@ TEST_CASE("run_flow_stl: STL front-end forces parity + worker envelope") {
     CHECK(line_names == std::set<std::string>{"streamlines", "slices"});
     CHECK(segments > 0);
     CHECK(segments < 100000);
+    // Two sheets through the middle of the part. A full grid of lines hid the part.
+    CHECK(streamlines > 20);
+    CHECK(streamlines <= 48);
     auto no_overlay = params;
     no_overlay["overlay"] = false;
     const auto numeric_only = run_flow_stl(no_overlay);

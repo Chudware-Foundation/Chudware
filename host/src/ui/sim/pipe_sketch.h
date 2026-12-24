@@ -48,4 +48,6 @@ private:
                        ImDrawList* dl, bool click);
     void drawHud(PipingPanel& panel,const simscene::ViewportCtx& vp,ImDrawList* dl) const;
 };
+// One line of advice along the bottom of the clear part of the viewport.
+void drawHint(const simscene::ViewportCtx& vp, ImDrawList* dl, const char* hint);
 } // namespace ui::pipescene

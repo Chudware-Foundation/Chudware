@@ -86,6 +86,7 @@
 #include "sim/sim_cancel.h"
 #include "sim/progress.h"
 #include "sim/vtu_writer.h"
+#include "sim/load_path.h"
 #include "util/resource_governor.h"
 #include "geom/face_normal.h"  // surface_outward_sign — frame handedness + orientation
 
@@ -537,6 +538,26 @@ bool write_result_vtu(const nlohmann::json& study, const std::vector<double>& po
                                             static_cast<std::ptrdiff_t>((m + 1) * per_mode))});
         }
     }
+    // Transient conduction: the final field is `temperature`, and each saved time is its own field
+    // named by its time in seconds, so one file holds the whole history.
+    const char* history = result.contains("plot_frames") ? "plot_frames" : "frames";
+    if (result.contains(history) && result[history].is_array() && result[history].size() > 1) {
+        for (const auto& frame : result[history]) {
+            auto values = frame["temperature"].get<std::vector<double>>();
+            if (values.size() != n_nodes) continue;
+            char name[48];
+            std::snprintf(name, sizeof name, "temperature@%.9g", frame["t_s"].get<double>());
+            fields.push_back(VtuPointField{name, 1, std::move(values)});
+        }
+    }
+    // What a reader needs to animate the file honestly: whether part of the load gives that part
+    // of the result, and the frequency or load factor of each mode.
+    std::vector<VtuRunField> run_fields;
+    if (result.contains("von_mises"))
+        run_fields.push_back({"proportional_to_load", {proportional_to_load(result) ? 1.0 : 0.0}});
+    for (const char* key : {"freqs_hz", "load_factors"})
+        if (result.contains(key) && result[key].is_array() && !result[key].empty())
+            run_fields.push_back({key, result[key].get<std::vector<double>>()});
     if (fields.empty()) {
         error = "vtu_path was requested but the result carries no nodal field "
                 "matching the solved mesh";
@@ -544,7 +565,8 @@ bool write_result_vtu(const nlohmann::json& study, const std::vector<double>& po
     }
     const auto material_ids = result.contains("material_id")
         ? result["material_id"].get<std::vector<uint16_t>>() : std::vector<uint16_t>{};
-    if (!write_vtu(path, points, tets, nodes_per_elem, fields, error, material_ids)) return false;
+    if (!write_vtu(path, points, tets, nodes_per_elem, fields, error, material_ids, run_fields))
+        return false;
     path_out = path;
     return true;
 }
@@ -2538,17 +2560,16 @@ bool PlanarTrim::contains(const double* point) const {
 // act on and, worse, MISLEADING: the MCP layer expands one face query into as
 // many facesets as it matched, so `fixtures[3]` in the study is not fixtures[3]
 // in the request. `selector` is the original query text stamped on the faceset by
-// cad_sim_tools, `sid` the face id; the positional form is the last resort for a
-// hand-written study.
-std::string selector_label(const nlohmann::json& fs, const char* arg,
-                           std::size_t ordinal) {
-    const std::string positional =
-        std::string(arg) + "[" + std::to_string(ordinal) + "]";
+// cad_sim_tools, `sid` the face id; the bare number is the last resort for a
+// hand-written study. Messages say "fixture " or "load " before it and count from 1,
+// as the study's own list in the app does.
+std::string selector_label(const nlohmann::json& fs, std::size_t ordinal) {
+    const std::string positional = std::to_string(ordinal + 1);
     if (!fs.is_object()) return positional;
     for (const char* key : {"selector", "sid"})
         if (fs.contains(key) && fs[key].is_string() &&
             !fs[key].get<std::string>().empty())
-            return fs[key].get<std::string>() + " (" + positional + ")";
+            return positional + " (" + fs[key].get<std::string>() + ")";
     return positional;
 }
 struct FacesetLookup {
@@ -2827,21 +2848,21 @@ json validate_mechanical_fixture_list(const json& fixtures, const std::string& c
         const auto& fixture = fixtures[i];
         if (!fixture.is_object())
             return json{{"ok", false},
-                        {"error", ctx + ": fixture " + std::to_string(i) +
+                        {"error", ctx + ": fixture " + std::to_string(i + 1) +
                                       " must be an object"}};
         std::string faceset_error;
         if (!validate_faceset_input(fixture, faceset_error))
             return json{{"ok", false},
-                        {"error", ctx + ": fixture " + std::to_string(i) +
+                        {"error", ctx + ": fixture " + std::to_string(i + 1) +
                                       ": " + faceset_error}};
         if (fixture.contains("tol_mm") && !fixture["tol_mm"].is_number())
             return json{{"ok", false},
-                        {"error", ctx + ": fixture " + std::to_string(i) +
+                        {"error", ctx + ": fixture " + std::to_string(i + 1) +
                                       " has non-numeric tol_mm"}};
         const double tol = fixture.value("tol_mm", 1.0);
         if (!std::isfinite(tol) || !(tol > 0.0))
             return json{{"ok", false},
-                        {"error", ctx + ": fixture " + std::to_string(i) +
+                        {"error", ctx + ": fixture " + std::to_string(i + 1) +
                                       " has invalid tol_mm"}};
     }
     return nullptr;
@@ -2864,49 +2885,49 @@ json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
         if (!load.is_object() || !load.contains("faces") ||
             !load["faces"].is_object())
             return json{{"ok", false},
-                        {"error", ctx + ": load " + std::to_string(i) +
+                        {"error", ctx + ": load " + std::to_string(i + 1) +
                                       " requires a faces object"}};
         if (load["faces"].contains("tol_mm") &&
             !load["faces"]["tol_mm"].is_number())
             return json{{"ok", false},
-                        {"error", ctx + ": load " + std::to_string(i) +
+                        {"error", ctx + ": load " + std::to_string(i + 1) +
                                       " has non-numeric tol_mm"}};
         const double tol = load["faces"].value("tol_mm", 1.0);
         std::string faceset_error;
         if (!validate_faceset_input(load["faces"], faceset_error))
             return json{{"ok", false},
-                        {"error", ctx + ": load " + std::to_string(i) +
+                        {"error", ctx + ": load " + std::to_string(i + 1) +
                                       ": " + faceset_error}};
         if (!std::isfinite(tol) || !(tol > 0.0))
             return json{{"ok", false},
-                        {"error", ctx + ": load " + std::to_string(i) +
+                        {"error", ctx + ": load " + std::to_string(i + 1) +
                                       " has invalid tol_mm"}};
         if (!load.contains("type") || !load["type"].is_string())
             return json{{"ok", false},
-                        {"error", ctx + ": load " + std::to_string(i) +
+                        {"error", ctx + ": load " + std::to_string(i + 1) +
                                       " requires a string type"}};
         const std::string type = load.value("type", std::string());
         if (type == "force") {
             if (!load.contains("vector") || !finite3(load["vector"]))
                 return json{{"ok", false},
-                            {"error", ctx + ": force load " + std::to_string(i) +
+                            {"error", ctx + ": force load " + std::to_string(i + 1) +
                                           " requires a finite 3-vector"}};
             for (const char* key : {"at", "moment"})
                 if (load.contains(key) && !finite3(load[key]))
                     return json{{"ok", false},
-                                {"error", ctx + ": force load " + std::to_string(i) + " '" + key +
+                                {"error", ctx + ": force load " + std::to_string(i + 1) + " '" + key +
                                               "' must be a finite 3-vector"}};
             have_nonzero_load = have_nonzero_load || !force_load_is_zero(load);
         } else if (type == "pressure") {
             if (!load.contains("magnitude") || !load["magnitude"].is_number()) {
                 return json{{"ok", false},
-                            {"error", ctx + ": pressure load " + std::to_string(i) +
+                            {"error", ctx + ": pressure load " + std::to_string(i + 1) +
                                           " requires a finite magnitude"}};
             }
             const double magnitude = load["magnitude"].get<double>();
             if (!std::isfinite(magnitude))
                 return json{{"ok", false},
-                            {"error", ctx + ": pressure load " + std::to_string(i) +
+                            {"error", ctx + ": pressure load " + std::to_string(i + 1) +
                                           " requires a finite magnitude"}};
             have_nonzero_load = have_nonzero_load || magnitude != 0.0;
         } else {
@@ -3040,10 +3061,10 @@ struct PressureReport {
                 char pct[64];
                 std::snprintf(pct, sizeof(pct), "%.1f%%", 100.0 * coverage);
                 warnings.push_back(
-                    "Pressure on " + selector_label(faces, "loads", index) +
-                    " covers " + pct + " of its CAD area. Pressure was applied unchanged. "
-                    "Check the face selection, refine the mesh and verify the resultant "
-                    "(mesh_quality.pressure_area).");
+                    "Pressure on load " + selector_label(faces, index) +
+                    " acts on " + pct + " of the CAD face area. The pressure itself was "
+                    "not changed, so the total force can be off. Check the face "
+                    "selection, or run again with a smaller element size.");
             }
         }
         patches.push_back(std::move(patch));
@@ -3115,7 +3136,7 @@ json deposit_mechanical_load_list(
             std::sort(node_ids.begin(), node_ids.end());
             if (load_selections)
                 load_selections->emplace_back(
-                    selector_label(faces, "loads", load_ordinal), node_ids);
+                    selector_label(faces, load_ordinal), node_ids);
             // P5: the consistent-weight arrays are only meaningful when the set can hold a
             // complete boundary face (>= 3 nodes) — oracle-style studies carry hundreds of
             // single-node loads, and zero-filling 4*n_nodes doubles per load was real time.
@@ -3152,7 +3173,7 @@ json deposit_mechanical_load_list(
                     const auto rp = RemotePoint::build(points, node_ids, weights);
                     if (!rp)
                         return json{{"ok", false},
-                                    {"error", ctx + ": load " + std::to_string(load_ordinal) +
+                                    {"error", ctx + ": load " + std::to_string(load_ordinal + 1) +
                                                   " has 'at' or 'moment', which needs a face with "
                                                   "area; the selection has none"}};
                     const auto vec = [&](const char* key, const Eigen::Vector3d& absent) {
@@ -3540,7 +3561,7 @@ json cad_contact_preflight(const json& study) {
                         const char* type) -> json {
             for (const auto& [a, b] : contact_pairs)
                 if (selected.count(a) && selected.count(b))
-                    return refusal({{"error", "fea_static: " + std::string(type) + " selector " +
+                    return refusal({{"error", "fea_static: " + std::string(type) + " " +
                                               label + " spans contact bodies " +
                                               std::to_string(a + 1) + " and " + std::to_string(b + 1)},
                         {"selection_spans_contact", {{"kind", type}, {"selector", label},
@@ -3551,7 +3572,7 @@ json cad_contact_preflight(const json& study) {
             const auto& fixture = study["fixtures"][i];
             const auto selected = selected_bodies(fixture);
             if (selected.empty()) return nullptr;
-            if (auto out = span(selected, selector_label(fixture, "fixtures", i), "fixture"); !out.is_null())
+            if (auto out = span(selected, selector_label(fixture, i), "fixture"); !out.is_null())
                 return out;
             for (int body : possible_bodies(possible_bodies, fixture)) fixed[body] = true;
         }
@@ -3560,7 +3581,7 @@ json cad_contact_preflight(const json& study) {
             const auto& load = study["loads"][i];
             const auto& faces = load.value("faces", json::object());
             const auto selected = possible_bodies(possible_bodies, faces);
-            if (auto out = span(selected_bodies(faces), selector_label(faces, "loads", i), "load"); !out.is_null())
+            if (auto out = span(selected_bodies(faces), selector_label(faces, i), "load"); !out.is_null())
                 return out;
             if (selected.size() != 1 || load.value("type", "force") != "force" || remote_force(load) ||
                 !load.contains("vector") || !load["vector"].is_array() || load["vector"].size() != 3) {
@@ -4128,7 +4149,7 @@ static nlohmann::json fea_run_static_impl(
         for (const auto& fx : study["fixtures"]) {
             const double tol = fx.value("tol_mm", 1.0);
             const std::size_t ordinal = fixture_labels.size();
-            const std::string label = selector_label(fx, "fixtures", ordinal);
+            const std::string label = selector_label(fx, ordinal);
             fixture_labels.push_back(label);
             bool held[3] = {true, true, true};
             if (fx.contains("dofs")) {
@@ -5744,7 +5765,7 @@ static nlohmann::json fea_run_static_impl(
                                         : fixture_of_node.end();
         const std::string fixture_name =
             owner != fixture_of_node.end() && owner->second < fixture_labels.size()
-                ? fixture_labels[owner->second]
+                ? "fixture " + fixture_labels[owner->second]
                 : std::string("an ideal fixed constraint");
         char at[96] = {0};
         std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm",
@@ -5754,9 +5775,7 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(r.max_von_mises_raw_mpa) + " MPa at node " +
             std::to_string(r.max_von_mises_raw_node) + " " + at + ", " +
             (nearest >= 0 ? std::to_string(std::sqrt(std::max(best_d2, 0.0))) : std::string("?")) +
-            " mm from fixture " + fixture_name +
-            " (fixtures[i] is the 0-based position in the study's fixtures list, i.e. "
-            "the face query you passed at that position), i.e. " +
+            " mm from " + fixture_name + ", " +
             std::to_string(r.max_von_mises_raw_mpa / r.max_von_mises_mpa) +
             "x the reported summary.max_von_mises_mpa of " +
             std::to_string(r.max_von_mises_mpa) +
@@ -6380,27 +6399,27 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             const auto& fixture = study["fixtures"][i];
             if (!fixture.is_object())
                 return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i) +
+                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
                                           " must be an object"}};
             std::string faceset_error;
             if (!validate_faceset_input(fixture, faceset_error))
                 return json{{"ok", false},
                             {"error", "fea_modal: fixture " +
-                                          std::to_string(i) + ": " +
+                                          std::to_string(i + 1) + ": " +
                                           faceset_error}};
             if (fixture.contains("tol_mm") &&
                 !fixture["tol_mm"].is_number())
                 return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i) +
+                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
                                           " has non-numeric tol_mm"}};
             const double tol = fixture.value("tol_mm", 1.0);
             if (!std::isfinite(tol) || !(tol > 0.0))
                 return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i) +
+                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
                                           " has invalid tol_mm"}};
             if (fixture.contains("dofs"))
                 return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i) +
+                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
                                           " holds only some axes (dofs); roller / symmetry "
                                           "supports are a linear static feature, and a "
                                           "symmetric model would also miss antisymmetric "
@@ -6503,7 +6522,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 boundary_faceset_membership(fx, points, tets, nodes_per_elem);
             if (ids.empty())
                 return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i) +
+                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
                                           " resolved to 0 mesh nodes"}};
             for (int nid : ids)
                 if (seen.insert(nid).second) fixed_nodes.push_back(nid);
@@ -6809,7 +6828,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                 const auto ids = boundary_faceset_membership(
                     study["fixtures"][i], points, tets, nodes_per_elem);
                 if (ids.empty())
-                    return fail("fea_buckling: fixture " + std::to_string(i) +
+                    return fail("fea_buckling: fixture " + std::to_string(i + 1) +
                                 " resolved to 0 mesh nodes");
                 fixed.insert(ids.begin(), ids.end());
             }
@@ -7199,7 +7218,7 @@ bool resolve_mechanical_fixtures(const json& fixtures, const PreparedMesh& mesh,
         out.fixed_dof.assign(n * 3, 0);
         for (std::size_t i = 0; i < fixtures.size(); ++i) {
             const json& fixture = fixtures[i];
-            const std::string label = selector_label(fixture, "fixtures", i);
+            const std::string label = selector_label(fixture, i);
             bool fixed[3] = {true, true, true};
             if (fixture.contains("dofs")) {
                 const json& dofs = fixture["dofs"];
@@ -7494,30 +7513,30 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 !fx["temp_c"].is_number())
                 return json{{"ok", false},
                             {"error", "fea_thermal: fixture " +
-                                          std::to_string(i) +
+                                          std::to_string(i + 1) +
                                           " requires numeric temp_c"}};
             std::string faceset_error;
             if (!validate_faceset_input(fx, faceset_error))
                 return json{{"ok", false},
                             {"error", "fea_thermal: fixture " +
-                                          std::to_string(i) + ": " +
+                                          std::to_string(i + 1) + ": " +
                                           faceset_error}};
             if (fx.contains("tol_mm") && !fx["tol_mm"].is_number())
                 return json{{"ok", false},
                             {"error", "fea_thermal: fixture " +
-                                          std::to_string(i) +
+                                          std::to_string(i + 1) +
                                           " has non-numeric tol_mm"}};
             const double t_c = fx["temp_c"].get<double>();
             const double tol = fx.value("tol_mm", 1.0);
             if (!std::isfinite(t_c) || !std::isfinite(tol) || !(tol > 0.0))
                 return json{{"ok", false},
-                            {"error", "fea_thermal: fixture " + std::to_string(i) +
+                            {"error", "fea_thermal: fixture " + std::to_string(i + 1) +
                                           " has non-finite temperature or invalid tol_mm"}};
             std::vector<int> ids =
                 resolve_face_nodes(fx, points, tets, nodes_per_elem);
             if (ids.empty())
                 return json{{"ok", false},
-                            {"error", "fea_thermal: fixture " + std::to_string(i) +
+                            {"error", "fea_thermal: fixture " + std::to_string(i + 1) +
                                           " resolved to 0 mesh nodes"}};
             for (int nid : ids) {
                 const auto [it, inserted] = fixed_values.emplace(nid, t_c);
@@ -7570,31 +7589,31 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
             if (!load.is_object() || !load.contains("faces") ||
                 !load["faces"].is_object())
                 return json{{"ok", false},
-                            {"error", "fea_thermal: load " + std::to_string(i) +
+                            {"error", "fea_thermal: load " + std::to_string(i + 1) +
                                           " requires a faces object"}};
             std::string faceset_error;
             if (!validate_faceset_input(load["faces"], faceset_error))
                 return json{{"ok", false},
                             {"error", "fea_thermal: load " +
-                                          std::to_string(i) + ": " +
+                                          std::to_string(i + 1) + ": " +
                                           faceset_error}};
             if (load["faces"].contains("tol_mm") &&
                 !load["faces"]["tol_mm"].is_number())
                 return json{{"ok", false},
-                            {"error", "fea_thermal: load " + std::to_string(i) +
+                            {"error", "fea_thermal: load " + std::to_string(i + 1) +
                                           " has non-numeric tol_mm"}};
             const json& faces = load["faces"];
             const double tol = faces.value("tol_mm", 1.0);
             if (!std::isfinite(tol) || !(tol > 0.0))
                 return json{{"ok", false},
-                            {"error", "fea_thermal: load " + std::to_string(i) +
+                            {"error", "fea_thermal: load " + std::to_string(i + 1) +
                                           " has invalid tol_mm"}};
             const auto groups = compound_faceset_groups(faces, points);
             std::vector<int> ids =
                 resolve_face_nodes(faces, points, tets, nodes_per_elem, groups);
             if (ids.empty())
                 return json{{"ok", false},
-                            {"error", "fea_thermal: load " + std::to_string(i) +
+                            {"error", "fea_thermal: load " + std::to_string(i + 1) +
                                           " resolved to 0 mesh nodes"}};
             std::vector<std::size_t> exterior_face_ids;
             if (!groups.empty()) {
@@ -7612,12 +7631,12 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                               fold_detail}};
                 if (exterior_face_ids.empty())
                     return json{{"ok", false},
-                                {"error", "fea_thermal: compound load " + std::to_string(i) +
+                                {"error", "fea_thermal: compound load " + std::to_string(i + 1) +
                                               " selects no complete exterior mesh face"}};
             }
             if (!load.contains("type") || !load["type"].is_string())
                 return json{{"ok", false},
-                            {"error", "fea_thermal: load " + std::to_string(i) +
+                            {"error", "fea_thermal: load " + std::to_string(i + 1) +
                                           " requires a string type"}};
             const std::string type = load.value("type", std::string());
             double area_scale = 1.0;
@@ -7630,7 +7649,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                         faces.contains("selector") && faces["selector"].is_string()
                             ? " (" + faces["selector"].get<std::string>() + ")"
                             : std::string();
-                    const std::string label = "load " + std::to_string(i) + selector;
+                    const std::string label = "load " + std::to_string(i + 1) + selector;
                     if (!std::isfinite(mesh_area) || !(mesh_area > 0.0))
                         return json{{"ok", false},
                                     {"error", "fea_thermal: " + label +
@@ -7654,12 +7673,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                         area_scale = 1.0 / coverage;
                         char scale[32];
                         std::snprintf(scale, sizeof(scale), "%.3f", area_scale);
-                        const std::string what = type == "flux" ? "the flux" : "h";
                         reliable = area_scale <= kAreaRescaleReliableMax &&
                                    area_scale >= 1.0 / kAreaRescaleReliableMax;
                         if (reliable)
                             load_warnings.push_back(
-                                "Load " + std::to_string(i) + selector +
+                                "Load " + std::to_string(i + 1) + selector +
                                 ": the mesh covers " + std::string(pct, std::strlen(pct) - 1) +
                                 " % of the CAD face, so the " +
                                 (type == "flux" ? "heat flow" : "heat transfer coefficient") +
@@ -7667,11 +7685,12 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                 "element size follows the face more closely.");
                         else
                             unreliable_warnings.push_back(
-                                "UNRELIABLE NEAR " + label + ": the mesh covers only " + pct +
-                                " of the CAD face area, so the mesh is wrong there. " + what +
-                                " was scaled x" + scale + " to keep the CAD total, but "
-                                "temperatures near that face are unreliable. Re-run with a "
-                                "smaller mesh_size_mm (mesh_quality.load_area)");
+                                "Temperatures near " + label + " are not reliable: the mesh covers " +
+                                std::string(pct, std::strlen(pct) - 1) +
+                                " % of the CAD face, so it has the wrong shape there. The " +
+                                (type == "flux" ? "heat flow" : "heat transfer coefficient") +
+                                " was scaled by " + scale + " to keep the total. Run again with "
+                                "a smaller element size.");
                     }
                     area_checks.push_back({{"load", i},
                                            {"type", type},
@@ -7687,13 +7706,13 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                     !load["magnitude"].is_number())
                     return json{{"ok", false},
                                 {"error", "fea_thermal: flux load " +
-                                              std::to_string(i) +
+                                              std::to_string(i + 1) +
                                               " requires a finite non-zero magnitude"}};
                 const double q_wm2 = load["magnitude"].get<double>();
                 if (!std::isfinite(q_wm2) || q_wm2 == 0.0)
                     return json{{"ok", false},
                                 {"error", "fea_thermal: flux load " +
-                                              std::to_string(i) +
+                                              std::to_string(i + 1) +
                                               " requires a finite non-zero magnitude"}};
                 chudware::sim::ThermalFluxLoad fl;
                 fl.exterior_face_ids = std::move(exterior_face_ids);
@@ -7721,7 +7740,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                     !load["t_amb_c"].is_number())
                     return json{{"ok", false},
                                 {"error", "fea_thermal: convection load " +
-                                              std::to_string(i) +
+                                              std::to_string(i + 1) +
                                               " requires numeric h and t_amb_c"}};
                 const double h = load["h"].get<double>();
                 const double ambient = load["t_amb_c"].get<double>();
@@ -7840,6 +7859,20 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 opts.frame_times.push_back(t.get<double>());
             }
         }
+        // Evenly spaced states for the result plot's animation, when the study names no times of its
+        // own. Fewer on a large mesh, so the result still fits the solve cache.
+        int plot_frames = 0;
+        if (tr.contains("plot_frames")) {
+            if (!tr["plot_frames"].is_number_integer() || tr["plot_frames"] < 0 ||
+                tr["plot_frames"] > 200)
+                return json{{"ok", false},
+                            {"error", "transient plot_frames must be a whole number from 0 to 200"}};
+            const int fits = static_cast<int>(1000000 / std::max<std::size_t>(1, points.size() / 3));
+            if (opts.frame_times.empty() && tr["plot_frames"] > 0)
+                plot_frames = std::min(tr["plot_frames"].get<int>(), std::max(4, fits));
+        }
+        for (int i = 0; plot_frames > 0 && i <= plot_frames; ++i)
+            opts.frame_times.push_back(i == plot_frames ? opts.t_end : opts.t_end * i / plot_frames);
         if (opts.dt == 0.0) {
             opts.dt = opts.t_end / 200.0;
             notes.push_back(
@@ -7864,9 +7897,22 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         }();
         if (!r.ok) return json{{"ok", false}, {"error", r.error}, {"solver_notes", notes}};
 
-        json frames = json::array();
-        for (const auto& fr : r.frames)
-            frames.push_back({{"t_s", round_nd(fr.time, 6)}, {"temperature", fr.temperature}});
+        json frames = json::array(), plotted = json::array();
+        // Plot states keep a millionth of the run's temperature range, far below one colour step.
+        const double step = std::pow(10.0, std::ceil(std::log10(
+            std::max(r.max_temp - r.min_temp, 1e-9))) - 6.0);
+        for (const auto& fr : r.frames) {
+            if (plot_frames > 0) {
+                std::vector<double> shown = fr.temperature;
+                for (double& t : shown) t = step < 1.0 ? std::round(t / step) / std::round(1.0 / step)
+                                                       : std::round(t / step) * step;
+                const auto [low, high] = std::minmax_element(fr.temperature.begin(), fr.temperature.end());
+                plotted.push_back({{"t_s", fr.time}, {"min_temp_c", *low}, {"max_temp_c", *high},
+                                   {"temperature", std::move(shown)}});
+            }
+            if (plot_frames == 0 || &fr == &r.frames.back())
+                frames.push_back({{"t_s", round_nd(fr.time, 6)}, {"temperature", fr.temperature}});
+        }
         json flux_summary = json::array();
         for (const auto& fl : flux_log)
             flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2},
@@ -7897,6 +7943,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                                   r.frames.back().temperature.end()), 4)}}},
                     {"flux_summary", flux_summary},
                     {"solver_notes", notes}};
+        if (!plotted.empty()) out["plot_frames"] = std::move(plotted);
         if (mesh_advisor) out["advisor"] = detail::mesh_advisor_json(*mesh_advisor);
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
@@ -7911,7 +7958,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
             // The .vtu carries the FINAL temperature field (the "temperature" key
-            // above); per-frame files would need one path per frame.
+            // above) and every saved state as "temperature@<seconds>".
             std::string vtu_path, vtu_error;
             if (!detail::write_result_vtu(study, points, tets, nodes_per_elem, out,
                                           vtu_path, vtu_error))

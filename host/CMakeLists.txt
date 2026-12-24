@@ -228,6 +228,7 @@ set(CHUDWARE_CORE_SOURCES
   src/render/re_points_fixture.cpp  # RE-21: GL-free fixture builder (also linked by ctest)
   src/render/ref_datum_geom.cpp     # GL-free batched datum overlay geometry (also linked by ctest)
   src/render/face_samples.cpp       # GL-free points and normals on a face (also linked by ctest)
+  src/render/bc_glyphs.cpp          # GL-free signs of boundary conditions (also linked by ctest)
   src/core/selection.cpp
   # --- end C15 ---
   # --- C16: feature tree + doc mirror ---
@@ -283,8 +284,14 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/sim_manager_run.cpp
   src/ui/sim/sim_manager_results.cpp
   src/ui/sim/sim_manager_viewport.cpp
+  src/ui/sim/sim_manager_conditions.cpp
   src/ui/sim/sim_manager_flow.cpp
   src/ui/sim/sim_manager_motion.cpp
+  src/ui/sim/sim_animation.cpp     # playing a result in the viewport
+  src/ui/sim/sim_film.cpp          # exporting it: dialog and drawing the frames
+  src/ui/sim/film_labels.cpp
+  src/ui/sim/film_writer.cpp       # MP4, GIF and PNG on a thread of its own
+  src/platform/pipe_process.cpp
   src/ui/sim/sim_manager_em.cpp
   src/ui/sim/sim_manager_topology.cpp
   src/ui/sim/sim_manager_settings.cpp
@@ -477,6 +484,7 @@ else()
     src/ui/scenarios_piping.cpp
     src/ui/scenarios_simclick.cpp
     src/ui/scenarios_simulation.cpp
+    src/ui/scenarios_sim_animation.cpp
     src/ui/scenarios_modeling.cpp
     src/ui/scenarios_copilot.cpp
     src/ui/scenarios_agent.cpp
@@ -491,6 +499,7 @@ else()
     ${CHUDWARE_SCENARIO_SOURCES}
     ${CHUDWARE_CORE_SOURCES}
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
+    src/ui/simvisual_scenario.cpp  # CHUDWARE_SHOT=simvisual study setups and results against the data
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls
     src/ui/featuredrag_scenario.cpp  # CHUDWARE_SHOT=featuredrag extrude-arrow drag smoothness
@@ -1032,6 +1041,18 @@ target_include_directories(test_face_samples PRIVATE
 set_target_properties(test_face_samples PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_face_samples COMMAND test_face_samples
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# The signs of boundary conditions, and where their callouts go.
+add_executable(test_bc_glyphs
+  src/render/bc_glyphs.cpp
+  src/render/face_samples.cpp
+  tests/test_bc_glyphs.cpp)
+target_include_directories(test_bc_glyphs PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_bc_glyphs PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_bc_glyphs COMMAND test_bc_glyphs
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # The viewport's bounded reference-page assembly is GL-free and shared with this test.
@@ -1741,6 +1762,19 @@ add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME test_scalar_probe COMMAND test_scalar_probe)
 
+# Animated results: what a frame shows against the solved field, and the files an export writes.
+add_executable(test_sim_animation
+  src/platform/pipe_process.cpp
+  src/stb_impl.cpp
+  src/ui/sim/film_writer.cpp
+  tests/test_sim_animation.cpp)
+target_include_directories(test_sim_animation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core ${stb_SOURCE_DIR})
+set_target_properties(test_sim_animation PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_sim_animation COMMAND test_sim_animation
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # Every settings form: no stored value may be lost or hidden, and an edit changes one value.
 add_executable(test_settings_model
   src/ui/settings_model.cpp
@@ -1781,6 +1815,13 @@ target_compile_definitions(test_saved_result PRIVATE
 set_target_properties(test_saved_result PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_saved_result COMMAND test_saved_result
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+add_executable(test_legend_layout tests/test_legend_layout.cpp)
+target_include_directories(test_legend_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_legend_layout PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_legend_layout COMMAND test_legend_layout
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # Windows: the shipped programs use UTF-8 as their code page (applied at the end of this file).

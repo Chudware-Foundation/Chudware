@@ -103,6 +103,8 @@ public:
                                 const std::vector<float>& xyz, const float rgba[4],
                                 float lineWidth = 2.0f, bool overSurface = true,
                                 uint64_t sourceRevision = 0);
+    // While on, drawSimulationSegments draws only where the model hides the lines.
+    void setBehindModel(bool on) { behindModel_ = on; }
     void drawSimulationTriangles(const Renderer::CameraXform& cam, uint64_t batchKey,
                                  const std::vector<float>& xyz, const float rgba[4],
                                  bool overSurface = true, uint64_t sourceRevision = 0);
@@ -204,6 +206,7 @@ private:
     uint64_t simulationGeneration_ = 0;
     uint64_t simulationDocumentScope_ = 0;
     uint64_t simulationFrame_ = 0;
+    bool behindModel_ = false;
     bool simulationFrameActive_ = false;
 
     float hoverCol_[4] = {0.176f, 0.831f, 0.749f, 0.45f};      // teal wash (hover, not selected)

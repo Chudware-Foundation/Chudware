@@ -96,25 +96,7 @@ bool SimManager::routeFacePick(AppState &st, const nlohmann::json &selector,
 
 // ---------------------------------------------------------------- setup tools
 
-namespace {
-struct TopologyTool {
-  const char *token;
-  topology::EntryKind kind;
-};
-constexpr TopologyTool kTopologyTools[] = {
-    {"fixture", topology::EntryKind::Fixture},
-    {"force", topology::EntryKind::ForceLoad},
-    {"pressure", topology::EntryKind::PressureLoad},
-    {"temperature", topology::EntryKind::ThermalFixture},
-    {"flux", topology::EntryKind::ThermalFlux},
-    {"power", topology::EntryKind::ThermalPower},
-    {"convection", topology::EntryKind::ThermalConvection},
-    {"inlet", topology::EntryKind::FlowInlet},
-    {"outlet", topology::EntryKind::FlowOutlet},
-    {"wall", topology::EntryKind::FlowWall},
-    {"preserve", topology::EntryKind::PreserveFaces},
-    {"exclude", topology::EntryKind::ExcludeFaces}};
-
+namespace simmgr {
 // The entry owning a faces array ("/loads/0/faces" -> "/loads/0").
 std::string entryPointer(const std::string &faces) {
   const auto cut = faces.rfind('/');
@@ -135,6 +117,26 @@ std::string topologyToolAt(const nlohmann::json &study, const std::string &faces
   if (!study.contains(entry) || !study[entry].is_object()) return {};
   return study[entry].value("type", std::string());
 }
+} // namespace simmgr
+
+namespace {
+struct TopologyTool {
+  const char *token;
+  topology::EntryKind kind;
+};
+constexpr TopologyTool kTopologyTools[] = {
+    {"fixture", topology::EntryKind::Fixture},
+    {"force", topology::EntryKind::ForceLoad},
+    {"pressure", topology::EntryKind::PressureLoad},
+    {"temperature", topology::EntryKind::ThermalFixture},
+    {"flux", topology::EntryKind::ThermalFlux},
+    {"power", topology::EntryKind::ThermalPower},
+    {"convection", topology::EntryKind::ThermalConvection},
+    {"inlet", topology::EntryKind::FlowInlet},
+    {"outlet", topology::EntryKind::FlowOutlet},
+    {"wall", topology::EntryKind::FlowWall},
+    {"preserve", topology::EntryKind::PreserveFaces},
+    {"exclude", topology::EntryKind::ExcludeFaces}};
 
 // Drop an entry a tool created that never got a face or a value.
 bool dropUntouchedEntry(nlohmann::json &study, const std::string &faces) {
@@ -631,46 +633,13 @@ bool SimManager::previewActive(AppState &st) const {
   return sel_ >= 0 && sel_ < (int)studies_.size();
 }
 
-void SimManager::collectFixtureFaces(std::vector<uint64_t> &keys) const {
-  if (sel_ < 0 || sel_ >= (int)studies_.size())
-    return;
-  if (studies_[sel_].type == StudyType::Topology) {
-    topology::collectFaceKeys(studies_[sel_].topo, topology::WellRole::Support, keys);
-    return;
-  }
-  for (const auto &p : studies_[sel_].fixtures.picks)
-    if (p.pickBody && p.pickTopo)
-      keys.push_back(((uint64_t)p.pickBody << 32) | (uint64_t)p.pickTopo);
-}
-
-void SimManager::collectLoadFaces(std::vector<uint64_t> &keys) const {
-  if (sel_ < 0 || sel_ >= (int)studies_.size())
-    return;
-  if (studies_[sel_].type == StudyType::Topology) {
-    topology::collectFaceKeys(studies_[sel_].topo, topology::WellRole::Load, keys);
-    return;
-  }
-  for (const auto &ld : studies_[sel_].loads)
-    for (const auto &p : ld.faces.picks)
-      if (p.pickBody && p.pickTopo)
-        keys.push_back(((uint64_t)p.pickBody << 32) | (uint64_t)p.pickTopo);
-}
-
-void SimManager::collectTopologyPreview(std::vector<uint64_t> &preserveFaces,
-                                        std::vector<uint64_t> &excludeFaces,
-                                        std::vector<uint64_t> &portFaces,
-                                        std::vector<float> &preserveBoxSegs,
-                                        std::vector<float> &excludeBoxSegs) const {
+void SimManager::collectTopologyBoxes(std::vector<float> &preserveBoxSegs,
+                                      std::vector<float> &excludeBoxSegs) const {
   if (sel_ < 0 || sel_ >= (int)studies_.size() ||
       studies_[sel_].type != StudyType::Topology)
     return;
-  const nlohmann::json &j = studies_[sel_].topo;
-  topology::collectFaceKeys(j, topology::WellRole::Preserve, preserveFaces);
-  topology::collectFaceKeys(j, topology::WellRole::Exclude, excludeFaces);
-  topology::collectFaceKeys(j, topology::WellRole::Port, portFaces);
-  topology::collectFaceKeys(j, topology::WellRole::Wall, portFaces);
-  topology::collectRegionBoxSegments(j, true, preserveBoxSegs);
-  topology::collectRegionBoxSegments(j, false, excludeBoxSegs);
+  topology::collectRegionBoxSegments(studies_[sel_].topo, true, preserveBoxSegs);
+  topology::collectRegionBoxSegments(studies_[sel_].topo, false, excludeBoxSegs);
 }
 
 void SimManager::clearMeshPreview() {
@@ -966,386 +935,6 @@ std::string SimManager::previewLodStatus() const {
            std::to_string(flowSegStride_) + ")";
   }
   return out;
-}
-
-namespace {
-// 3-axis cross glyph (legacy fixture "ground/clamp" marker) of half-length r at
-// c.
-void pushCross3(std::vector<float> &s, const float c[3], float r) {
-  for (int axis = 0; axis < 3; ++axis) {
-    float a[3] = {c[0], c[1], c[2]}, b[3] = {c[0], c[1], c[2]};
-    a[axis] -= r;
-    b[axis] += r;
-    pushSeg3(s, a, b);
-  }
-}
-// A short "ground bar + diagonal hatch" anchor laid in the plane spanned by
-// (u,w), centred at p, half-width r, the bar running along u and the hatch
-// ticks leaning toward -w. This is the classic SolidWorks restraint tick that
-// says "this direction is pinned to ground".
-void pushGroundHatch(std::vector<float> &s, const float p[3], const float u[3],
-                     const float w[3], float r) {
-  float b0[3], b1[3];
-  for (int k = 0; k < 3; ++k) {
-    b0[k] = p[k] - u[k] * r;
-    b1[k] = p[k] + u[k] * r;
-  }
-  pushSeg3(s, b0, b1);
-  for (int i = -2; i <= 2; ++i) {
-    float t0[3], t1[3];
-    for (int k = 0; k < 3; ++k) {
-      t0[k] = p[k] + u[k] * (0.42f * r * i);
-      t1[k] = t0[k] - (u[k] * 0.30f + w[k] * 0.42f) * r;
-    }
-    pushSeg3(s, t0, t1);
-  }
-}
-// A small moment/rotation restraint marker: a ~270-degree arc in the plane
-// (u,w) about centre c with radius r, capped by a tiny double tick at the open
-// end so it reads as a "no rotation about this axis" bracket rather than a full
-// circle. Cheap: 10 chord segments + 2 ticks.
-void pushMomentArc(std::vector<float> &s, const float c[3], const float u[3],
-                   const float w[3], float r) {
-  const int kN = 10;
-  const float a0 = 0.35f, a1 = 0.35f + 4.9f; // ~281 deg sweep, leaves a gap
-  float prev[3];
-  for (int i = 0; i <= kN; ++i) {
-    const float a = a0 + (a1 - a0) * (float)i / (float)kN;
-    const float ca = std::cos(a) * r, sa = std::sin(a) * r;
-    float q[3] = {c[0] + u[0] * ca + w[0] * sa, c[1] + u[1] * ca + w[1] * sa,
-                  c[2] + u[2] * ca + w[2] * sa};
-    if (i > 0)
-      pushSeg3(s, prev, q);
-    if (i ==
-        kN) { // stop-ticks at the arc end so it reads as a restraint bracket
-      float t1[3], t2[3];
-      for (int k = 0; k < 3; ++k) {
-        t1[k] = q[k] - (u[k] * std::cos(a1) + w[k] * std::sin(a1)) * 0.4f * r;
-        t2[k] = q[k] + (u[k] * -std::sin(a1) + w[k] * std::cos(a1)) * 0.4f * r;
-      }
-      pushSeg3(s, q, t1);
-      pushSeg3(s, q, t2);
-    }
-    prev[0] = q[0];
-    prev[1] = q[1];
-    prev[2] = q[2];
-  }
-}
-// Fixture "fixed geometry" glyph at a point on a face — a full 6-DOF restraint
-// symbol so a "Fixed" support visually says it locks all three translations AND
-// all three rotations (moments):
-//   * 3 solid ground-anchored pin-cones along the local orthonormal axes (X/Y/Z
-//   translations)
-//   * a ground hatch under each pin (the SolidWorks "pinned to ground" tick)
-//   * a small moment arc about each of the 3 axes (rotational restraint)
-// `n` is the face outward normal; the two in-plane axes are derived from it so
-// the hatches sit flat on the surface. Falls back to the legacy 3-axis cross
-// when no triangle batch is supplied.
-void pushFixture3(std::vector<float> &s, std::vector<float> *tris,
-                  const float c[3], const float n[3], float r) {
-  if (!tris) {
-    pushCross3(s, c, r);
-    return;
-  }
-  // Local orthonormal frame: e2 = outward normal, e0/e1 span the face plane.
-  float e2[3] = {n[0], n[1], n[2]};
-  vecNorm3(e2);
-  float e0[3], e1[3];
-  perp3(e2, e0);
-  cross3(e2, e0, e1);
-  const float *ax[3] = {e0, e1, e2};
-  const float pinLen = 1.05f * r, pinRad = 0.34f * r;
-  for (int a = 0; a < 3; ++a) {
-    const float *d = ax[a];
-    // Translation pin: solid cone pointing back toward the anchor along +axis
-    // (both directions for the two in-plane axes so the restraint reads
-    // symmetric; normal points outward only).
-    int dirs = (a == 2) ? 1 : 2;
-    for (int sgn = 0; sgn < dirs; ++sgn) {
-      float dd[3] = {d[0], d[1], d[2]};
-      if (sgn == 1) {
-        dd[0] = -dd[0];
-        dd[1] = -dd[1];
-        dd[2] = -dd[2];
-      }
-      float tip[3] = {c[0] + dd[0] * 0.15f * r, c[1] + dd[1] * 0.15f * r,
-                      c[2] + dd[2] * 0.15f * r};
-      pushCone3(*tris, tip, dd, pinLen,
-                pinRad); // tip inboard, base out along axis
-    }
-    // Ground hatch anchoring this axis, drawn in the plane perpendicular to the
-    // axis.
-    const float *u = ax[(a + 1) % 3];
-    const float *w = ax[(a + 2) % 3];
-    float base[3] = {c[0] + d[0] * (pinLen + 0.15f * r),
-                     c[1] + d[1] * (pinLen + 0.15f * r),
-                     c[2] + d[2] * (pinLen + 0.15f * r)};
-    pushGroundHatch(s, base, u, w, 0.6f * r);
-  }
-  // Moment (rotational) restraint: one small arc about each axis, drawn in the
-  // plane it rotates in.
-  for (int a = 0; a < 3; ++a) {
-    const float *u = ax[(a + 1) % 3];
-    const float *w = ax[(a + 2) % 3];
-    pushMomentArc(s, c, u, w, 0.55f * r);
-  }
-}
-// ---- Thermal-FEA boundary-condition glyphs (issue #24)
-// -------------------------------------------- A thermal study's "fixture"
-// faces are a *fixed-temperature* (Dirichlet) BC, not a mechanical restraint,
-// and its "loads" are heat flux or convection — so they get their own symbols
-// instead of the 6-DOF pin cluster / force arrows. All three build the local
-// face frame the same way (e2 = out normal, e0/e1 span the face plane).
-static void faceFrame(const float n[3], float e0[3], float e1[3], float e2[3]) {
-  e2[0] = n[0];
-  e2[1] = n[1];
-  e2[2] = n[2];
-  vecNorm3(e2);
-  perp3(e2, e0);
-  cross3(e2, e0, e1);
-}
-// Fixed-temperature marker: an octagon ring flat on the face + a bold "=" (two
-// parallel bars) at its centre — reads as "held constant" (isothermal), the
-// thermal analogue of the ground hatch.
-void pushIsoTemp(std::vector<float> &s, const float c[3], const float n[3],
-                 float r) {
-  float e0[3], e1[3], e2[3];
-  faceFrame(n, e0, e1, e2);
-  const int kN = 8;
-  float prev[3];
-  for (int i = 0; i <= kN; ++i) {
-    const float a = 6.2831853f * (float)i / (float)kN;
-    const float ca = std::cos(a) * r, sa = std::sin(a) * r;
-    float q[3] = {c[0] + e0[0] * ca + e1[0] * sa,
-                  c[1] + e0[1] * ca + e1[1] * sa,
-                  c[2] + e0[2] * ca + e1[2] * sa};
-    if (i > 0)
-      pushSeg3(s, prev, q);
-    prev[0] = q[0];
-    prev[1] = q[1];
-    prev[2] = q[2];
-  }
-  for (int b = -1; b <= 1; b += 2) { // the "=" bars
-    float off = 0.30f * r * (float)b;
-    float p0[3], p1[3];
-    for (int k = 0; k < 3; ++k) {
-      p0[k] = c[k] + e1[k] * off - e0[k] * 0.42f * r;
-      p1[k] = c[k] + e1[k] * off + e0[k] * 0.42f * r;
-    }
-    pushSeg3(s, p0, p1);
-  }
-}
-// Convection marker: three stacked "≈" waves standing off the surface along the
-// outward normal, so a convective/film BC reads as heat wafting away from the
-// face (distinct from a straight flux arrow).
-void pushConvection(std::vector<float> &s, const float c[3], const float n[3],
-                    float r) {
-  float e0[3], e1[3], e2[3];
-  faceFrame(n, e0, e1, e2);
-  const int kSeg = 12;
-  for (int row = 0; row < 3; ++row) {
-    const float h =
-        (0.25f + 0.55f * (float)row) * r; // stand-off along the normal
-    float prev[3];
-    for (int i = 0; i <= kSeg; ++i) {
-      const float t = (float)i / (float)kSeg; // 0..1 across the face
-      const float u = (t - 0.5f) * 1.7f * r;  // span along e0
-      const float wob = std::sin(t * 6.2831853f) * 0.16f * r; // wave along e1
-      float q[3];
-      for (int k = 0; k < 3; ++k)
-        q[k] = c[k] + e0[k] * u + e1[k] * wob + e2[k] * h;
-      if (i > 0)
-        pushSeg3(s, prev, q);
-      prev[0] = q[0];
-      prev[1] = q[1];
-      prev[2] = q[2];
-    }
-  }
-}
-} // namespace
-
-std::shared_ptr<const render::DocMesh> SimManager::glyphMesh(AppState &st) const {
-  auto mesh = st.docMeshAnalysisOwner.lock();
-  if (!mesh || glyphMesh_.lock() != mesh)
-    glyphPoints_.clear();
-  glyphMesh_ = mesh;
-  return mesh;
-}
-
-void SimManager::collectIndicatorSegments(
-    AppState &st, std::vector<float> &loadSegs, std::vector<float> &fixtureSegs,
-    std::vector<float> *loadTris, std::vector<float> *fixtureTris) const {
-  if (sel_ < 0 || sel_ >= (int)studies_.size())
-    return;
-  const Study &s = studies_[sel_];
-  // Model scale from the face-centroid extent (faceNormalCache holds {n,c} per
-  // face).
-  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-  bool any = false;
-  for (const auto &kv : st.faceNormalCache) {
-    const auto &f = kv.second;
-    for (int k = 0; k < 3; ++k) {
-      lo[k] = std::min(lo[k], f[3 + k]);
-      hi[k] = std::max(hi[k], f[3 + k]);
-    }
-    any = true;
-  }
-  float diag = 100.0f;
-  if (any) {
-    float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
-    diag = std::sqrt(dx * dx + dy * dy + dz * dz);
-  }
-  if (diag < 1e-3f)
-    diag = 100.0f;
-  const float L = 0.14f * diag;
-  auto faceCN = [&](uint32_t body, uint32_t topo, float c[3],
-                    float n[3]) -> bool {
-    uint64_t key = ((uint64_t)body << 32) | topo;
-    auto it = st.faceNormalCache.find(key);
-    if (it == st.faceNormalCache.end())
-      return false;
-    n[0] = it->second[0];
-    n[1] = it->second[1];
-    n[2] = it->second[2];
-    c[0] = it->second[3];
-    c[1] = it->second[4];
-    c[2] = it->second[5];
-    return true;
-  };
-  // The points a face's glyphs stand on, each with the surface normal THERE. Without the display
-  // triangles there is only the face's average, which is right for a flat face alone.
-  const auto mesh = glyphMesh(st);
-  auto facePoints = [&](uint32_t body, uint32_t topo) -> const render::FaceSamples & {
-    const uint64_t key = ((uint64_t)body << 32) | topo;
-    const auto found = glyphPoints_.find(key);
-    if (found != glyphPoints_.end())
-      return found->second;
-    render::FaceSamples samples;
-    float c[3], n[3];
-    if (mesh)
-      samples = render::sampleFace(*mesh, body, topo);
-    if (samples.points.empty() && faceCN(body, topo, c, n))
-      samples.points.push_back({{c[0], c[1], c[2]}, {n[0], n[1], n[2]}, FLT_MAX});
-    return glyphPoints_[key] = std::move(samples);
-  };
-  // Glyph radius: scaled to the model, capped to ~40% of the gap to the next one so neighbours
-  // stay distinct, and to a quarter of the space in front of the face.
-  auto glyphRadius = [&](const render::FaceSamples &f, const render::FaceSample &at) {
-    float r = std::min(L * 0.30f, 0.25f * at.clearance);
-    return f.spacing > 1e-4f ? std::min(r, 0.40f * f.spacing) : r;
-  };
-  // An arrow normal to the surface, on the open side of the face: its head touches the surface
-  // when it pushes and its tail does when it pulls. In a bore it stops short of the axis.
-  auto normalArrow = [&](const render::FaceSample &at, float len, bool push) {
-    len = std::min(len, 0.40f * at.clearance);
-    float dir[3], tail[3];
-    for (int k = 0; k < 3; ++k) {
-      dir[k] = push ? -at.normal[k] : at.normal[k];
-      tail[k] = at.point[k] + (push ? at.normal[k] * len : 0.0f);
-    }
-    pushArrow3(loadSegs, tail, dir, len, loadTris);
-  };
-  // ThermalFea reinterprets the wells: fixture faces are a fixed-temperature
-  // (Dirichlet) BC and loads are heat flux / convection — so both get thermal
-  // glyphs instead of mechanical ones.
-  const bool thermalFea = (s.type == StudyType::ThermalFea);
-  for (const auto &p : s.fixtures.picks) {
-    if (!p.pickBody || !p.pickTopo)
-      continue;
-    const render::FaceSamples &face = facePoints(p.pickBody, p.pickTopo);
-    for (const auto &at : face.points) {
-      const float gr = glyphRadius(face, at);
-      if (thermalFea)
-        pushIsoTemp(fixtureSegs, at.point.data(), at.normal.data(), gr);
-      else
-        pushFixture3(fixtureSegs, fixtureTris, at.point.data(), at.normal.data(), gr);
-    }
-  }
-  // Fatigue with fully-reversed loading swings +/- the load — draw a second,
-  // opposite arrow so the alternating nature reads on the model (a
-  // double-headed indicator).
-  const bool reversed =
-      (s.type == StudyType::Fatigue && s.fatigueLoadType == 0);
-  // Issue #22: scale each load's arrow length by its magnitude relative to the
-  // largest load of the SAME kind (force vs pressure normalized separately —
-  // different units, not comparable). A lone load is unchanged (ratio 1.0); the
-  // smallest of several floors at 0.4*L so it stays legible. Head length tracks
-  // len (pushArrow3 default), so heads scale too.
-  float maxForce = 0.0f, maxPress = 0.0f;
-  for (const auto &ld : s.loads) {
-    if (ld.pressure)
-      maxPress = std::max(maxPress, std::fabs(ld.pressureMpa));
-    else
-      maxForce = std::max(maxForce, std::sqrt(ld.vec[0] * ld.vec[0] +
-                                              ld.vec[1] * ld.vec[1] +
-                                              ld.vec[2] * ld.vec[2]));
-  }
-  for (const auto &ld : s.loads) {
-    // ThermalFea loads: heat flux (arrows normal to the face, into the part) or
-    // convection (the stacked-wave film glyph). No magnitude normalization —
-    // thermal units aren't the force scale.
-    if (thermalFea) {
-      for (const auto &p : ld.faces.picks) {
-        if (!p.pickBody || !p.pickTopo)
-          continue;
-        const render::FaceSamples &face = facePoints(p.pickBody, p.pickTopo);
-        for (const auto &at : face.points) {
-          if (ld.thermalKind == 1)
-            pushConvection(loadSegs, at.point.data(), at.normal.data(), glyphRadius(face, at));
-          else if (std::fabs(ld.fluxWm2) > 1e-12f)
-            normalArrow(at, L * 0.7f, ld.fluxWm2 > 0.0f); // negative flux leaves the part
-        }
-      }
-      continue;
-    }
-    float scale = 1.0f;
-    if (ld.pressure) {
-      if (maxPress > 1e-9f)
-        scale = 0.4f + 0.6f * std::fabs(ld.pressureMpa) / maxPress;
-    } else {
-      float m = std::sqrt(ld.vec[0] * ld.vec[0] + ld.vec[1] * ld.vec[1] +
-                          ld.vec[2] * ld.vec[2]);
-      if (maxForce > 1e-9f)
-        scale = 0.4f + 0.6f * m / maxForce;
-    }
-    const float Ld = L * scale;
-    for (const auto &p : ld.faces.picks) {
-      if (!p.pickBody || !p.pickTopo)
-        continue;
-      // A field of arrows over the face, so the load reads clearly. loadTris is always passed so
-      // every arrowhead is a SOLID 3D cone, never the wireframe fallback.
-      const render::FaceSamples &face = facePoints(p.pickBody, p.pickTopo);
-      if (ld.pressure) {
-        if (std::fabs(ld.pressureMpa) < 1e-9f)
-          continue;
-        for (const auto &at : face.points) {
-          normalArrow(at, Ld, ld.pressureMpa > 0.0f);
-          if (reversed) // the opposite half-cycle
-            normalArrow(at, Ld, ld.pressureMpa < 0.0f);
-        }
-        continue;
-      }
-      float dir[3] = {ld.vec[0], ld.vec[1], ld.vec[2]};
-      const float mag = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-      if (mag < 1e-6f)
-        continue;
-      // A force that pushes on the face ends at it, or its arrows would run through the part.
-      float into = 0.0f;
-      for (const auto &at : face.points)
-        into -= (at.normal[0] * dir[0] + at.normal[1] * dir[1] + at.normal[2] * dir[2]) / mag;
-      const bool push = into > 0.5f * (float)face.points.size();
-      for (const auto &at : face.points) {
-        float tail[3];
-        for (int k = 0; k < 3; ++k)
-          tail[k] = at.point[k] - (push ? dir[k] / mag * Ld : 0.0f);
-        pushArrow3(loadSegs, tail, dir, Ld, loadTris);
-        if (reversed) {
-          const float rd[3] = {-dir[0], -dir[1], -dir[2]};
-          pushArrow3(loadSegs, push ? at.point.data() : tail, rd, Ld, loadTris);
-        }
-      }
-    }
-  }
 }
 
 } // namespace ui

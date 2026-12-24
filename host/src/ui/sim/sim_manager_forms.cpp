@@ -1113,6 +1113,7 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     const char *icon = thermal ? "load_heat" : (ld.pressure ? "load_pressure" : "load_force");
     ImGui::PushID(li);
     bool removed = false, moved = false;
+    const ImVec2 cardTop = ImGui::GetCursorScreenPos();
     if (li == loadIdx_ && li > 0)
       (void)takeFocus("load");
     if (kit::removableCard("load", title, icon, li == loadIdx_ ? ui::palette.accent : nullptr,
@@ -1138,6 +1139,13 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
       break;
     if (removed)
       removeIdx = li;
+    // The card the user works in is the one that stands out in the viewport.
+    else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+             ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+             ImGui::IsMouseHoveringRect(cardTop, ImVec2(cardTop.x + ImGui::GetContentRegionAvail().x,
+                                                        ImGui::GetCursorScreenPos().y)))
+      loadIdx_ = li;
   }
   if (removeIdx >= 0) {
     removeLoad(s, removeIdx);

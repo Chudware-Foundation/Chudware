@@ -215,6 +215,7 @@ bool drawSetting(const Setting& s, const json& value, const std::string& problem
         .withSigFigs(6)
         .withHint(hint.c_str())
         .withIssue(problem.empty() ? nullptr : problem.c_str());
+    if (problem.empty() && !s.warning.empty()) o.withIssue(s.warning.c_str(), kit::Tone::Warn);
     if (s.optional) o.withPresent(&present);
     const char* label = s.label.c_str();
 

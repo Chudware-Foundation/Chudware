@@ -196,7 +196,7 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Loaded area: each flux/convection face's mesh area is checked against its CAD area
   (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
   faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
-  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  mesh is wrong there: that warning leads the list ("Temperatures near load N ..."), the entry
   has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
   smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
   200 % coverage the run is refused — mesh finer.
@@ -290,8 +290,11 @@ run_cfd_flow(velocity, aoa, fluid) — built-in LBM tunnel for slow, small or vi
   the tool returns ok:false, code "outside_proven_range", no force, and next_actions with the
   run_cfd_accurate call (or that OpenFOAM is missing). Never report a guess in its place.
   CONVENTIONS (Z-up): freestream +X, lift +Z, side and span Y; +aoa pitches nose up.
-  `drag_error_pct` is the expected drag error (at least 15%; lift is no better), `grid_change_pct` the change from a
-  coarser grid. n_steps is ignored: the run ends when the mean forces settle. For heavy runs pass
+  `drag_error_pct` is the expected drag error (at least 15%), `grid_change_pct` the change from a
+  coarser grid. Quote lift as lift_n +/- `lift_error_n`, the run's own error
+  (sampling plus the difference between its two grids); a lift no larger than that cannot be told from
+  zero. Separately, lift was up to 15% off published solutions on the only shapes compared, two
+  spheroids and a round-ended rod. n_steps is ignored: the run ends when the mean forces settle. For heavy runs pass
   background=True and poll get_job(job_id). Flow inside a pipe or duct: run_pipe_flow.
 
 run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
@@ -303,7 +306,8 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-
   = unchecked for a kind of shape, preset or Reynolds number that was not compared: say so when
   you quote that drag. settled=false (then converged=false and every
   error -1) means the steady solver found no converged answer, common for long blunt shapes: do
-  not quote that drag. cl_error is the mesh error of lift only. steady=false: cd is an average over
+  not quote that drag. cl_error is the mesh error of lift only; lift_error_n (N, -1 = unknown) adds half
+  the lift's movement: a lift no larger than that cannot be told from zero. steady=false: cd is an average over
   shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
   Chudware's setup installs OpenFOAM on Windows and Linux by itself; a build that
   fails an exact-flow check is refused (some published packages compute wrong forces). If none
@@ -596,6 +600,15 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     failed or killed run starts over from the beginning; its checkpoint iteration is only reported.
     reanalysis.vtu has a point field von_mises[@case] (MPa) and the cell field
     element_von_mises[@case]. To animate it, use render_animation(kind='fea', vtu_path=...).
+
+  Animating any solved study: solve with vtu_path, then render_animation(kind='fea', vtu_path=...,
+    save_path='x.mp4'|'x.gif'|'x.png'). field='von_mises' grows displacement and stress together
+    (exact for a linear study; with contact, bolts or yielding only the full load was solved and the
+    frames say so). field='mode_1' swings a vibration mode or grows a buckling shape; neither has a
+    real size. field='temperature' plays a transient run; solve it with 20 to 40 transient.frame_times_s.
+    there_and_back=True repeats without a jump, background is dark|light|transparent (not MP4), show
+    picks from legend, outline, scale, footer, and frames_dir keeps the PNG sequence. In the app the
+    same is under Results > Animation > Export.
 
   Human workflow (Topology tab): New Study (needs an open part with solid geometry) → Method
     (physics, method, objective, volume budget, limits; only supported pairs) → Material →

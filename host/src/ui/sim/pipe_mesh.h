@@ -21,6 +21,7 @@ struct MeshCache {
     std::string selectedRun, selectedFitting, hoverRun, hoverFitting;
     std::string lastHoverRun, lastHoverFitting;
     float paletteKey[9]{};
+    bool colorBlind=false;
     void update(PipingPanel& panel);
     void collect(simscene::Scene& out) const;
 private:

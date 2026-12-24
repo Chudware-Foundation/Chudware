@@ -2,6 +2,7 @@
 #include "scenarios_internal.h"
 #include "scenarios.h"
 #include "docstall_scenario.h"
+#include "simvisual_scenario.h"
 #include "memsoak_scenario.h"
 #include "sketchstall_scenario.h"
 #include "featuredrag_scenario.h"
@@ -330,6 +331,8 @@ struct StudyShot {
     double idleSince = 0.0;  // first moment the run was seen not running without a result (0 = n/a)
     int studyBefore = 0;
     bool failed = false;
+    uint32_t fixedFace = 0, freeFace = 0;  // fea: the end faces, for the studies after the first
+    std::string fixedSelector, freeSelector;
 };
 static StudyShot g_feaShot, g_flowShot;
 static SceneShotInput g_flowClick;
@@ -1340,9 +1343,11 @@ void ScenarioRunner::tick(AppState& st) {
                     feaStep = 50; break;
                 }
                 int rev = 0;
-                const std::string why = studyShotBox(st, F, "Box1", 60.0, 40.0, 10.0, rev);
+                const std::string why = std::getenv("CHUDWARE_SHOT_ANIMATE")
+                    ? studyShotBox(st, F, "Cantilever", 120.0, 20.0, 6.0, rev)
+                    : studyShotBox(st, F, "Box1", 60.0, 40.0, 10.0, rev);
                 if (!why.empty()) { studyShotFail(F, "fea", "box", why); feaStep = 99; break; }
-                std::printf("fea: box 60x40x10 mm doc=%s rev=%d\n", F.docId.c_str(), rev);
+                std::printf("fea: box doc=%s rev=%d\n", F.docId.c_str(), rev);
                 std::fflush(stdout);
                 st.yaw = 35; st.pitch = 28; st.zoom = 1.0f;
                 F.stepStart = pipingNow();
@@ -1420,6 +1425,8 @@ void ScenarioRunner::tick(AppState& st) {
                 pick(lo, "sim_fixture");
                 pick(hi, "sim_load_force");
                 st.selection.clear();
+                F.fixedFace = lo.tid; F.fixedSelector = lo.sel.dump();
+                F.freeFace = hi.tid; F.freeSelector = hi.sel.dump();
                 std::printf("fea: static study, steel 1018, density %.1f, fixture x=%.1f, force x=%.1f\n",
                             kDensity, lo.cx, hi.cx);
                 std::fflush(stdout);
@@ -1480,7 +1487,8 @@ void ScenarioRunner::tick(AppState& st) {
                     std::fflush(stdout);
                     feaSettle = 8;  // let the legend + overlay settle before the capture
                     F.stepStart = now;
-                    feaStep = std::getenv("CHUDWARE_FEA_PROBE") ? 4 : 99;
+                    feaStep = std::getenv("CHUDWARE_FEA_PROBE") ? 4
+                              : std::getenv("CHUDWARE_SHOT_ANIMATE") ? 10 : 99;
                     break;
                 }
                 const bool running = st.simManager && st.simManager->runUi().running;
@@ -1501,6 +1509,13 @@ void ScenarioRunner::tick(AppState& st) {
                     feaStep = 99;
                 }
                 break;
+            }
+            case 10: {
+                std::string why;
+                if (!simAnimationShot(st, std::getenv("CHUDWARE_SHOT_ANIMATE"), F.fixedFace, F.fixedSelector,
+                                      F.freeFace, F.freeSelector, why)) break;
+                if (!why.empty()) studyShotFail(F, "fea", "animation", why);
+                feaSettle = 8; feaStep = 99; break;
             }
             // CHUDWARE_FEA_PROBE=1: drive the actual probe button and three viewport
             // clicks. Optional CHUDWARE_FEA_REPORT is a fresh HTML output path.
@@ -1949,6 +1964,7 @@ void ScenarioRunner::tick(AppState& st) {
     thicknessShotTick(st);
     ui::memSoakTick(st);
     ui::docStallTick(st);
+    ui::simVisualTick(st);
     ui::sketchStallTick(st);
     ui::featureDragTick(st);
     modelHistoryTick(st);
@@ -2312,6 +2328,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool memSoakBreak = false;
     if (ui::memSoakEndFrame(st, memSoakBreak))
         return memSoakBreak ? FrameAction::Break : FrameAction::Continue;
+    bool simVisualBreak = false;
+    if (ui::simVisualEndFrame(st, dw, dh, simVisualBreak))
+        return simVisualBreak ? FrameAction::Break : FrameAction::Continue;
     bool docStallBreak = false;
     if (ui::docStallEndFrame(st, docStallBreak))
         return docStallBreak ? FrameAction::Break : FrameAction::Continue;

@@ -12,8 +12,10 @@
 #include <vector>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // ImRect
 
 #include "metrics.h"
+#include "panel_collapse.h"
 #include "viewport_panel.h"   // ui::viewportClearRect — the legend anchors in the un-occluded corner
 #include "widgets/kit.h"   // kit::fmtValue / kit::unitText / kit::elide
 #include "../core/app_state.h"
@@ -35,6 +37,16 @@ namespace {
 float s_reserveW = 0.0f;
 bool s_textCut = false;
 int   s_reserveFrame = -1;
+
+// Where the user put the legend, for this session: its place in the free space of the clear rect
+// (0 = left/top, 1 = right/bottom), so it stays in its corner when the view changes size.
+ImVec2 s_place(1.0f, 1.0f);
+bool   s_small = false;        // shrunk to one line
+bool   s_dragging = false;
+ImVec2 s_dragFrom;             // top-left corner of the legend when the drag began
+bool   s_onToggle = false;     // the press began on the shrink button
+ImRect s_rect;
+int    s_rectFrame = -1;
 
 // The colour at height t of the bar, 0 = bottom.
 ImU32 rampColor(float t, double min, double max, const result_ramp::Display& display) {
@@ -220,6 +232,7 @@ struct LegendCache {
     float height = -1.0f, gap = 0.0f, fontSize = 0.0f, labelW = 0.0f;
     ImFont* font = nullptr;
     result_ramp::Display display;
+    bool colorBlind = false;
     std::vector<Tick> ticks;
     struct Segment { float y0, y1; ImU32 top, bottom; };
     std::array<Segment, 64> gradient;
@@ -230,13 +243,14 @@ const LegendCache& cachedLegend(int slot, double min, double max, float height, 
     static std::array<LegendCache, 2> cache;
     auto& entry = cache[slot];
     if (entry.height != height || entry.min != min || entry.max != max || entry.gap != gap ||
-        !(entry.display == display) || entry.font != ImGui::GetFont() ||
+        !(entry.display == display) || entry.colorBlind != result_ramp::colorBlind || entry.font != ImGui::GetFont() ||
         entry.fontSize != ImGui::GetFontSize()) {
         entry.min = min;
         entry.max = max;
         entry.height = height;
         entry.gap = gap;
         entry.display = display;
+        entry.colorBlind = result_ramp::colorBlind;
         entry.font = ImGui::GetFont();
         entry.fontSize = ImGui::GetFontSize();
         entry.ticks = buildTicks(min, max, height, gap);
@@ -275,7 +289,14 @@ float legendReserveWidth() {
     return s_reserveFrame >= ImGui::GetFrameCount() - 1 ? s_reserveW : 0.0f;
 }
 
-void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1) {
+bool legendRect(ImVec2& min, ImVec2& max) {
+    if (s_rectFrame < ImGui::GetFrameCount() - 1) return false;
+    min = s_rect.Min;
+    max = s_rect.Max;
+    return true;
+}
+
+void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1, bool interactive) {
     // Lines under the title: what the field is relative to, and how far the shape is stretched. The
     // second one stays while a deformed shape is on screen, colours or not.
     std::vector<std::string> notes;
@@ -291,14 +312,13 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
 
     const float lineH  = ImGui::GetTextLineHeight() + ui::metrics::px(2);
     const float barW   = ui::metrics::px(18);
-    const float barPref = ui::metrics::px(200);       // preferred bar height (tall viewports)
     const float pad    = ui::metrics::px(8);
     const float margin = ui::metrics::px(12);        // inset from the clear rect edges
     const float tickL  = ui::metrics::px(4);         // tick mark length
     const float tickGap = ui::metrics::px(7);        // bar edge -> label
     const float titleGap = ui::metrics::px(4);       // title -> bar
 
-    // Anchor in the bottom-right corner of the viewport's CLEAR rect (between the pinned
+    // Anchor by default in the bottom-right corner of the viewport's CLEAR rect (between the pinned
     // FeatureManager / Simulation and Copilot columns, below the doc-tab band) — never under a
     // glass pane. The viewport frames the model beside it (legendReserveWidth).
     ImVec2 c0 = r0, c1 = r1;
@@ -313,6 +333,12 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     const float availW = rightLimit - (c0.x + margin);
     const float availH = (c1.y - margin) - (c0.y + margin);
     if (availW <= 0.0f || availH <= 0.0f) return;
+    // A narrow view (small window, both side columns open) gets a narrower and shorter legend.
+    const bool narrow = availW < ui::metrics::px(420);
+    const float barPref = narrow ? std::clamp(availH * 0.3f, lineH * 5.0f, ui::metrics::px(200))
+                                 : ui::metrics::px(200);
+    const bool small = interactive && bar && s_small;
+    const float toggle = interactive && bar ? lineH : 0.0f;   // the shrink button, a square
 
     // Title: the field label, wrapped between words when the pill cannot grow enough to hold it on
     // one line, and the display unit on its own line below.
@@ -340,14 +366,15 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     const float unitTextW = scale.unit.empty() ? 0.0f : ImGui::CalcTextSize(scale.unit.c_str()).x;
     float notesW = 0.0f;
     for (const auto& note : notes) notesW = std::max(notesW, ImGui::CalcTextSize(note.c_str()).x);
-    float boxW = std::max({bodyW, bar ? std::min(labelTextW + pad * 2.0f, bodyW * 4.0f)
+    float boxW = std::max({bodyW, bar ? std::min(labelTextW + toggle + pad * 2.0f, bodyW * 4.0f)
                                       : labelTextW + pad * 2.0f,
                            std::max(unitTextW, notesW) + pad * 2.0f});
+    if (narrow && bar) boxW = std::min(boxW, std::max({bodyW, unitTextW + pad * 2.0f, availW * 0.42f}));
     boxW = std::min(boxW, availW);
     const float innerW = boxW - pad * 2.0f;
     constexpr int kTitleLines = 4, kNoteLines = 3;
     const std::vector<std::string> labelShown =
-        kit::detail::wrapLines(label.c_str(), innerW, kTitleLines, &s_textCut);
+        kit::detail::wrapLines(label.c_str(), innerW - toggle, kTitleLines, &s_textCut);
     std::vector<std::string> notesShown;
     bool cut = unitTextW > innerW;
     s_textCut = s_textCut || cut;
@@ -365,13 +392,74 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     // carry even the two end labels: draw nothing rather than spill over the rect.
     const float chromeH = pad * 2.0f + titleH + (bar ? titleGap + lineH : 0.0f);  // + half a label above/below
     const float barH = bar ? std::min(barPref, availH - chromeH) : 0.0f;
-    if (bar ? barH < lineH * 2.0f : availH < chromeH) return;
-    if (barH < barPref) cached = &cachedLegend(1, vmin, vmax, barH, minGap, display);
-    const float boxH = chromeH + barH;
+    if (!small && (bar ? barH < lineH * 2.0f : availH < chromeH)) return;
+    if (barH < barPref && !small) cached = &cachedLegend(1, vmin, vmax, barH, minGap, display);
+    float boxH = chromeH + barH;
 
-    const ImVec2 b1(rightLimit, c1.y - margin);
-    const ImVec2 b0(b1.x - boxW, b1.y - boxH);
-    s_reserveW = (c1.x - b0.x) + margin;
+    // Shrunk to one line: a strip of the colours and the range they cover.
+    std::string range;
+    float strip = 0.0f;
+    if (small) {
+        const auto& ends = cached->ticks;   // the top value first, then the bottom one
+        const std::string top = ends[0].text + (st.legendMaxOpen ? "+" : "");
+        range = ends.size() > 1 ? ends[1].text + " \xe2\x80\x93 " + top : top;
+        if (!scale.unit.empty()) range += " " + scale.unit;
+        const float textW = ImGui::CalcTextSize(range.c_str()).x;
+        strip = lineH * 2.5f;
+        boxW = pad + strip + tickGap + textW + tickGap + toggle + pad;
+        if (boxW > availW) { boxW -= strip + tickGap; strip = 0.0f; }
+        boxH = lineH + pad;
+        if (boxW > availW || boxH > availH) return;
+    }
+
+    const ImVec2 origin(c0.x + margin, c0.y + margin);
+    const ImVec2 room(availW - boxW, availH - boxH);
+    const ImVec2 place = interactive ? s_place : ImVec2(1.0f, 1.0f);
+    ImVec2 b0(origin.x + room.x * place.x, origin.y + room.y * place.y);
+    bool toggleHovered = false;
+    if (interactive) {
+        // Drag it anywhere in the view, double-click it back to its corner, shrink it with the button.
+        const ImVec2 cursor = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(b0);
+        ImGui::InvisibleButton("##vp_legend", ImVec2(boxW, boxH));
+        const bool hovered = ImGui::IsItemHovered();
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        toggleHovered = hovered && bar && mouse.x >= b0.x + boxW - pad - toggle && mouse.y < b0.y + pad + toggle;
+        if (ImGui::IsItemActivated()) {
+            s_dragFrom = b0;
+            s_onToggle = toggleHovered;
+        }
+        const bool wasDragging = s_dragging;
+        s_dragging = ImGui::IsItemActive() && !s_onToggle &&
+                     (wasDragging || ImGui::IsMouseDragging(ImGuiMouseButton_Left));
+        if (s_dragging) {
+            const ImVec2 by = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
+            const auto fraction = [](float at, float span) {
+                return span > 0.0f ? std::clamp(at / span, 0.0f, 1.0f) : 1.0f;
+            };
+            s_place = ImVec2(fraction(s_dragFrom.x + by.x - origin.x, room.x),
+                             fraction(s_dragFrom.y + by.y - origin.y, room.y));
+            b0 = ImVec2(origin.x + room.x * s_place.x, origin.y + room.y * s_place.y);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        } else if (ImGui::IsItemDeactivated() && s_onToggle && toggleHovered) {
+            s_small = !s_small;
+        } else if (hovered && !toggleHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            s_place = ImVec2(1.0f, 1.0f);
+        }
+        if (toggleHovered) ImGui::SetTooltip(small ? "Show the full legend" : "Shrink the legend");
+        else if (hovered && !s_dragging)
+            ImGui::SetTooltip("%sDrag to move. Double-click to put it back.",
+                              small ? (label + "\n").c_str() : "");
+        ImGui::SetCursorScreenPos(cursor);
+        s_rect = ImRect(b0, ImVec2(b0.x + boxW, b0.y + boxH));
+        s_rectFrame = ImGui::GetFrameCount();
+    }
+    const ImVec2 b1(b0.x + boxW, b0.y + boxH);
+    // The model is framed beside a legend at the right edge. During a drag the frame holds still.
+    if (!s_dragging) {
+        const bool docked = b1.x > rightLimit - 1.0f && !small;
+        s_reserveW = docked ? (c1.x - b0.x) + margin : 0.0f;
+    }
     s_reserveFrame = ImGui::GetFrameCount();
 
     // Liquid-glass v2 (contrast audit P2): the legend floats over the live RESULT colormap, so the
@@ -388,6 +476,31 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     const ImVec4 backing(tone, tone, tone, 0.92f);
     dl->AddRectFilled(b0, b1, ImGui::ColorConvertFloat4ToU32(backing), ui::metrics::px(6.0f));
     dl->PushClipRect(b0, b1, true);
+    if (toggle > 0.0f) {
+        const float y = small ? b0.y + (boxH - toggle) * 0.5f : b0.y + pad * 0.5f;
+        const ImVec2 at(b1.x - pad * 0.5f - toggle, y);
+        ui::paintPanelCollapse(at, ImVec2(at.x + toggle, at.y + toggle), small, toggleHovered, surf);
+    }
+    if (small) {
+        s_textCut = false;
+        const float mid = (b0.y + b1.y) * 0.5f, half = lineH * 0.3f;
+        float x = b0.x + pad;
+        if (strip > 0.0f) {
+            // The bar on its side: its height runs along the strip.
+            const float along = strip / cached->height;
+            for (const auto& segment : cached->gradient)
+                dl->AddRectFilledMultiColor(ImVec2(x + strip - segment.y1 * along, mid - half),
+                                            ImVec2(x + strip - segment.y0 * along, mid + half),
+                                            segment.bottom, segment.top, segment.top, segment.bottom);
+            dl->AddRect(ImVec2(x, mid - half), ImVec2(x + strip, mid + half),
+                        ImGui::ColorConvertFloat4ToU32(surf.textTertiary));
+            x += strip + tickGap;
+        }
+        ui::glassText(dl, nullptr, ImGui::GetFontSize(), ImVec2(x, mid - ImGui::GetTextLineHeight() * 0.5f),
+                      surf, range.c_str());
+        dl->PopClipRect();
+        return;
+    }
 
     // Title rows: label, then the display unit.
     const ImVec2 titleTL(b0.x + pad, b0.y + pad);

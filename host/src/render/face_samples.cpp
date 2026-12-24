@@ -314,4 +314,101 @@ FaceSamples sampleFace(const DocMesh& doc, uint32_t bodyId, uint32_t faceId) {
     return result;
 }
 
+namespace {
+
+double distanceTo(const Tri& t, V p) {
+    const double off = dot(p - t.p[0], t.n);
+    const V flat = p - t.n * off;
+    bool inside = true;
+    double edge = DBL_MAX;
+    for (int k = 0; k < 3; ++k) {
+        const V a = t.p[k], e = t.p[(k + 1) % 3] - a;
+        inside = inside && dot(cross(e, flat - a), t.n) >= 0;
+        const double s = std::clamp(dot(p - a, e) / dot(e, e), 0.0, 1.0);
+        edge = std::min(edge, length(p - a - e * s));
+    }
+    return inside ? std::fabs(off) : edge;
+}
+
+struct Box {
+    double lo[3] = {DBL_MAX, DBL_MAX, DBL_MAX}, hi[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+    void add(V p) {
+        const double c[3] = {p.x, p.y, p.z};
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], c[k]);
+            hi[k] = std::max(hi[k], c[k]);
+        }
+    }
+    bool near(const Box& o, double gap) const {
+        for (int k = 0; k < 3; ++k)
+            if (lo[k] > o.hi[k] + gap || o.lo[k] > hi[k] + gap) return false;
+        return true;
+    }
+};
+
+}  // namespace
+
+FaceSamples touchingPoints(const DocMesh& doc, uint32_t bodyA, uint32_t bodyB, float gap) {
+    FaceSamples out;
+    struct Face {
+        uint32_t id;
+        std::vector<Tri> tris;
+        Box box;
+    };
+    const auto facesOf = [&](uint32_t id) {
+        std::vector<Face> faces;
+        for (const BodyMesh& b : doc.bodies)
+            if (b.body_id == id)
+                for (const FaceRange& f : b.faces) {
+                    Face face{f.face_id, faceTriangles(b, f), {}};
+                    for (const Tri& t : face.tris)
+                        for (const V& p : t.p) face.box.add(p);
+                    if (!face.tris.empty()) faces.push_back(std::move(face));
+                }
+        return faces;
+    };
+    const std::vector<Face> sides[2] = {facesOf(bodyA), facesOf(bodyB)};
+    const uint32_t ids[2] = {bodyA, bodyB};
+    for (int side = 0; side < 2; ++side)
+        for (const Face& face : sides[side]) {
+            std::vector<const Face*> close;
+            for (const Face& other : sides[1 - side])
+                if (face.box.near(other.box, gap)) close.push_back(&other);
+            if (close.empty()) continue;
+            for (const FaceSample& at : sampleFace(doc, ids[side], face.id).points) {
+                const V p{at.point[0], at.point[1], at.point[2]};
+                const V n{at.normal[0], at.normal[1], at.normal[2]};
+                const bool touches = std::any_of(close.begin(), close.end(), [&](const Face* f) {
+                    return std::any_of(f->tris.begin(), f->tris.end(), [&](const Tri& t) {
+                        return dot(t.n, n) < -0.5 && distanceTo(t, p) <= gap;
+                    });
+                });
+                if (touches) out.points.push_back(at);
+            }
+        }
+    double spacing = DBL_MAX;
+    // Both sides sample the same area: keep points that are clear of each other.
+    std::vector<FaceSample> kept;
+    double size = 0;
+    for (const FaceSample& a : out.points)
+        for (const FaceSample& b : out.points)
+            size = std::max(size, std::hypot(std::hypot(double(a.point[0]) - b.point[0],
+                                                        double(a.point[1]) - b.point[1]),
+                                             double(a.point[2]) - b.point[2]));
+    for (const FaceSample& a : out.points) {
+        double nearest = DBL_MAX;
+        for (const FaceSample& b : kept)
+            nearest = std::min(nearest, std::hypot(std::hypot(double(a.point[0]) - b.point[0],
+                                                              double(a.point[1]) - b.point[1]),
+                                                   double(a.point[2]) - b.point[2]));
+        if (nearest < 0.2 * size) continue;
+        kept.push_back(a);
+        kept.back().clearance = FLT_MAX;
+        spacing = std::min(spacing, nearest);
+    }
+    out.points = std::move(kept);
+    out.spacing = spacing < DBL_MAX ? float(spacing) : 0.0f;
+    return out;
+}
+
 }  // namespace render

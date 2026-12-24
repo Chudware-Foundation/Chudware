@@ -1193,9 +1193,15 @@ How to read them:
 - **Deformed shapes** are enlarged by the factor in the legend. The grey outline is the unloaded part.
 - **Ragged edges** come from the mesh, not from the drawing. The study says how far the mesh is from the part.
 
-Not checked: board thermal and topology results on screen, and the colours of flow pictures. A static or buckling study
-that is saved and opened again does not show its solver warnings; run it again to see them. There is no colour scale
-for colour-blind users yet.
+Checked on the running app with `CHUDWARE_SHOT=simvisual`, on one bracket: static, fatigue, modal, buckling, steady and
+transient thermal, external flow and topology results. At every sampled point clear of drawn lines and signs the
+colour is the legend colour of the solved value (topology: density). Except for topology, whose shape is meant to
+differ, the drawn outline is that of the CAD part and the surface lies within 1.5 mm of it on a 100 mm part; the
+largest gap is at the 12 mm holes and comes from the mesh.
+
+Not checked: the colours of velocity slices, streamlines, board, contact, thermal CFD and pipe CFD pictures. A static or buckling study that is saved and opened again does not show its
+solver warnings; run it again to see them. For a scale that colour-blind users can read, turn on **Color blind friendly
+scale** in the settings.
 
 ## 5. What is not proven
 

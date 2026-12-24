@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "../../core/sim_client.h"
+#include "sim/load_path.h"
 #include "engine_backend.h" // engine::daemonMode — server-owned export paths
 #include "util/managed_tools.h"
 
@@ -1129,11 +1130,17 @@ void SimManager::finishStaticModalPrep(
       if (record.contains("specific_heat_j_kgk"))
         study["material"]["cp_j_kgk"] = record["specific_heat_j_kgk"];
       copyNativeKeys(study, record, {"transient", "k_w_mk"});
+      if (study.contains("transient") && study["transient"].is_object())
+        study["transient"]["plot_frames"] = 48; // states to play over time
     }
     copyNativeKeys(study, record,
                    {"fineness", "mesh_order", "order", "target_size_mm", "min_size_mm",
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
+    if (prep->type == StudyType::Static || prep->type == StudyType::Fatigue)
+      copyNativeKeys(study, record, {"bolts", "bolt_friction"});
+    if (prep->type == StudyType::Modal || prep->type == StudyType::FreqResponse)
+      copyNativeKeys(study, record, {"masses"});
     // Canonical mesh aliases are used only when the native key was not explicitly authored.
     for (const auto &alias : {std::pair<const char *, const char *>{"mesh_fineness", "fineness"},
                               {"mesh_target_mm", "target_size_mm"},
@@ -1201,10 +1208,12 @@ void SimManager::finishStaticModalPrep(
         if (pressure)
           item["magnitude"] = row.contains("magnitude")
                                   ? row["magnitude"] : row.value("pressure", nlohmann::json(0.1));
-        else
+        else {
           item["vector"] = row.contains("vector") ? row["vector"]
                               : row.contains("force") ? row["force"]
                                                       : row.value("vec", nlohmann::json::array());
+          copyNativeKeys(item, row, {"at", "moment"});
+        }
       }
       loads.push_back(std::move(item));
     }
@@ -1280,6 +1289,7 @@ void SimManager::tick(AppState &st) {
   syncResultView(st); // keep the viewport in step with the result/model view
                       // (every frame, cheap)
   tickMotion(st);     // advance motion playback frame if playing
+  animation_.sync(st, resultShown_ && sel_ >= 0 && sel_ < (int)studies_.size() ? &studies_[sel_] : nullptr);
   // Footer run clock: one start time per run of this manager (prep, solver job, worker call or
   // motion sample), whichever path launched it.
   {
@@ -1649,6 +1659,18 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.cd = cd;
       s.cl = cl;
       s.ld = (std::fabs(cd) > 1e-12) ? cl / cd : 0.0;
+      if (isThermal || !finiteNumber(res, "lift_error_n", s.liftError))
+        s.liftError = -1.0;
+      if (isThermal || !finiteNumber(res, "side_error_n", s.sideError))
+        s.sideError = -1.0;
+      // The drag's own error, like the lift's: without what comparisons with references showed.
+      double ownDrag = -1.0, sampling = 0.0, gridChange = 0.0, mesh = 0.0;
+      if (finiteNumber(res, "sampling_error_pct", sampling) &&
+          finiteNumber(res, "grid_change_pct", gridChange))
+        ownDrag = 0.01 * (sampling + gridChange) * std::fabs(drag);
+      else if (finiteNumber(res, "cd_mesh_error", mesh) && mesh >= 0.0 && std::fabs(cd) > 1e-12)
+        ownDrag = mesh * std::fabs(drag / cd);
+      s.ldError = savedresult::ratioError(lift, s.liftError, drag, ownDrag);
       // The fast solver states a percentage, OpenFOAM a coefficient (-1 = never compared).
       double error = 0.0, meshError = 0.0;
       s.dragError.clear();
@@ -1683,8 +1705,8 @@ void SimManager::drainSimClientJob(AppState &st) {
                     kit::fmtQuantity(s.flowInletTempC, "\xc2\xb0" "C", 3);
       else
         s.summary = "Drag " + kit::fmtQuantity(s.dragN, "N", 3) + " \xc2\xb7 lift " +
-                    kit::fmtQuantity(s.liftN, "N", 3) + " \xc2\xb7 Cd " +
-                    kit::fmtValue(s.cd, 3) + " \xc2\xb7 Cl " + kit::fmtValue(s.cl, 3) +
+                    withError(s.liftN, s.liftError, "N") + " \xc2\xb7 Cd " +
+                    kit::fmtValue(s.cd, 3) +
                     (s.dragError.empty() ? std::string()
                                          : " \xc2\xb7 drag error " +
                                                (s.dragError == "Unchecked" ? "unchecked" : s.dragError));
@@ -1775,7 +1797,7 @@ void SimManager::drainSimClientJob(AppState &st) {
         adv["transient"] = res["transient"];
       if (res.contains("simhandoff"))
         adv["simhandoff"] = res["simhandoff"];
-      copyNativeKeys(adv, res, {"frames", "envelope_max", "provenance", "mesh_quality",
+      copyNativeKeys(adv, res, {"frames", "plot_frames", "envelope_max", "provenance", "mesh_quality",
                                  "input_hash", "cache_hit", "solver_notes"});
       // Reduce nodal temperatures once when the result arrives. The graph and report use
       // the same peak for each saved time, without rescanning the full field during draw.
@@ -1850,6 +1872,7 @@ void SimManager::drainSimClientJob(AppState &st) {
                             : nlohmann::json::object();
       // Retain the bounded scalar evidence for printable reports without keeping nodal arrays.
       s.advResult = nlohmann::json::object();
+      s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||

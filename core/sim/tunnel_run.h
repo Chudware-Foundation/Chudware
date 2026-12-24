@@ -35,6 +35,7 @@ struct TunnelRun {
     std::array<double, 3> rms{};
     double sampling = 0.0;   // 95% error of the worst mean force component, fraction of the drag
     double drag_sampling = 0.0;
+    std::array<double, 3> force_sampling{};  // 95% error of each mean force component, in its units
     double averaged = 0.0;   // widths travelled while averaging
     bool converged = false;
     int steps = 0;
@@ -49,6 +50,7 @@ struct TunnelResult {
     std::string error, note;
     TunnelRun fine;
     double grid_change = 0.0;  // drag against the coarser grid, fraction
+    std::array<double, 3> grid_difference{};  // each force component against the coarser grid
     double width_mm = 0.0, reynolds_width = 0.0;
     double drag_error = 0.0;   // expected, fraction
     std::vector<FlowField> field;

@@ -26,4 +26,8 @@ struct FaceSamples {
 // Deterministic; empty only when the body or face has no triangles.
 FaceSamples sampleFace(const DocMesh& doc, uint32_t bodyId, uint32_t faceId);
 
+// The face points of either body that lie within `gap` of the other one: where they meet. Empty
+// when they do not.
+FaceSamples touchingPoints(const DocMesh& doc, uint32_t bodyA, uint32_t bodyB, float gap);
+
 }  // namespace render

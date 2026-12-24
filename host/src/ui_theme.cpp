@@ -181,10 +181,14 @@ static void fillDark(Palette& p) {
     set4(p.axisY, 0.470f,0.820f,0.450f, 1);
     set4(p.axisZ, 0.420f,0.620f,0.960f, 1);
     // in-viewport sim / flow / CAM overlay roles (values = the former viewport_panel literals)
-    set4(p.simFixture, 0.18f,0.80f,0.36f, 0.45f);
     set4(p.simLoad,    0.95f,0.27f,0.20f, 0.45f);
-    set4(p.simArrow,   0.95f,0.27f,0.20f, 1);
-    set4(p.simGlyph,   0.10f,0.66f,0.30f, 1);
+    set4(p.simArrow,   0.90f,0.36f,0.08f, 1);
+    set4(p.simGlyph,   0.00f,0.62f,0.45f, 1);
+    set4(p.simTemperature, 0.66f,0.34f,0.80f, 1);
+    set4(p.simHeat,    0.86f,0.53f,0.02f, 1);
+    set4(p.simConvection, 0.16f,0.56f,0.86f, 1);
+    set4(p.simJoint,   0.40f,0.47f,0.58f, 1);
+    set4(p.flowOutlet, 0.86f,0.42f,0.64f, 1);
     set4(p.simMesh,    0.55f,0.74f,0.95f, 0.55f);
     set4(p.flowArrow,  0.28f,0.70f,0.98f, 1);
     set4(p.flowDomain, 0.45f,0.55f,0.68f, 0.55f);
@@ -310,10 +314,14 @@ static void fillLight(Palette& p) {
     set4(p.planeOutline, 0.290f,0.540f,0.870f, 0.750f);
     // in-viewport sim / flow / CAM overlay roles — saturated strokes carry over; the translucent
     // washes (mesh preview, domain box) darken slightly so they hold on the light canvas.
-    set4(p.simFixture, 0.14f,0.62f,0.28f, 0.45f);
     set4(p.simLoad,    0.85f,0.20f,0.15f, 0.45f);
-    set4(p.simArrow,   0.85f,0.18f,0.13f, 1);
-    set4(p.simGlyph,   0.07f,0.52f,0.24f, 1);
+    set4(p.simArrow,   0.78f,0.27f,0.00f, 1);
+    set4(p.simGlyph,   0.00f,0.47f,0.34f, 1);
+    set4(p.simTemperature, 0.50f,0.20f,0.65f, 1);
+    set4(p.simHeat,    0.70f,0.42f,0.00f, 1);
+    set4(p.simConvection, 0.05f,0.42f,0.70f, 1);
+    set4(p.simJoint,   0.26f,0.32f,0.42f, 1);
+    set4(p.flowOutlet, 0.70f,0.22f,0.46f, 1);
     set4(p.simMesh,    0.25f,0.45f,0.75f, 0.60f);
     set4(p.flowArrow,  0.10f,0.48f,0.80f, 1);
     set4(p.flowDomain, 0.35f,0.42f,0.55f, 0.60f);

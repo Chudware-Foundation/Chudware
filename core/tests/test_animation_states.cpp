@@ -1,0 +1,123 @@
+// What a result keeps for playing it as an animation: the states of a transient run, whether a
+// static result grows with the load, and the frequencies beside the mode shapes in the file.
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <STEPControl_Writer.hxx>
+#include <gp_Pnt.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "sim/fea_run.h"
+#include "sim/load_path.h"
+
+using namespace chudware::sim;
+using nlohmann::json;
+
+namespace {
+
+const std::filesystem::path kStep =
+    std::filesystem::temp_directory_path() / "chudware_animation_bar.step";
+const std::filesystem::path kVtu =
+    std::filesystem::temp_directory_path() / "chudware_animation_bar.vtu";
+
+// A 60 x 10 x 10 mm bar held at x = 0.
+json study() {
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 60.0, 10.0, 10.0).Shape(),
+                          STEPControl_AsIs) == IFSelect_RetDone);
+  REQUIRE(writer.Write(kStep.string().c_str()) == IFSelect_RetDone);
+  json held = {{"points", json::array()}, {"tol_mm", 0.01}};
+  for (int j = 0; j <= 20; ++j)
+    for (int k = 0; k <= 20; ++k) held["points"].push_back({0.0, 0.5 * j, 0.5 * k});
+  return {{"step_path", kStep.string()}, {"vtu_path", kVtu.string()},
+          {"target_size_mm", 5.0},       {"mesh_order", 2},
+          {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 250.0}, {"k_w_mk", 50.0},
+                        {"cp_j_kgk", 460.0}, {"density_g_cm3", 7.85}}},
+          {"fixtures", json::array({held})}};
+}
+
+std::string file_text() {
+  std::ifstream file(kVtu);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+bool has(const std::string& text, const char* part) {
+  return text.find(part) != std::string::npos;
+}
+
+}  // namespace
+
+TEST_CASE("a transient run keeps evenly spaced states, and the file holds them") {
+  json heat = study();
+  heat["fixtures"][0]["temp_c"] = 80.0;
+  heat["transient"] = {{"t_end_s", 5.0}, {"dt_s", 0.5}, {"t_init_c", 20.0}};
+  const json plain = fea_run_thermal(heat);
+  REQUIRE_MESSAGE(plain.value("ok", false), plain.value("error", ""));
+  CHECK_FALSE(plain.contains("plot_frames"));
+
+  heat["transient"]["plot_frames"] = 5;
+  const json out = fea_run_thermal(heat);
+  REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+  CHECK(out["frames"] == plain["frames"]);
+  CHECK(out["temperature"] == plain["temperature"]);
+  const json& states = out["plot_frames"];
+  REQUIRE(states.size() == 6);
+  for (int i = 0; i < 6; ++i) CHECK(states[i]["t_s"].get<double>() == doctest::Approx(i));
+  double apart = 0.0;
+  for (std::size_t n = 0; n < out["temperature"].size(); ++n)
+    apart = std::max(apart, std::fabs(states[5]["temperature"][n].get<double>() -
+                                      out["temperature"][n].get<double>()));
+  CHECK(apart < 1e-3);
+  CHECK(states[1]["max_temp_c"].get<double>() == doctest::Approx(80.0));
+  // Away from the hot end the bar goes on warming up.
+  CHECK(states[2]["min_temp_c"].get<double>() < states[5]["min_temp_c"].get<double>());
+  const std::string text = file_text();
+  CHECK(has(text, "Name=\"temperature@0\""));
+  CHECK(has(text, "Name=\"temperature@5\""));
+
+  heat["transient"]["plot_frames"] = 1000;
+  CHECK(has(fea_run_thermal(heat).value("error", ""), "plot_frames"));
+}
+
+TEST_CASE("a static result says whether it grows in proportion to the load") {
+  json push = study();
+  json end = {{"points", json::array()}, {"tol_mm", 0.01}};
+  for (int j = 0; j <= 20; ++j)
+    for (int k = 0; k <= 20; ++k) end["points"].push_back({60.0, 0.5 * j, 0.5 * k});
+  push["loads"] = json::array({{{"type", "force"}, {"vector", {0.0, 0.0, -100.0}}, {"faces", end}}});
+  const json linear = fea_run_static(push);
+  REQUIRE_MESSAGE(linear.value("ok", false), linear.value("error", ""));
+  CHECK(proportional_to_load(linear));
+  CHECK(has(file_text(), "Name=\"proportional_to_load\" NumberOfTuples=\"1\" format=\"ascii\"> 1<"));
+  // Half of the load gives half of the result, which is what an animation of it draws.
+  push["loads"][0]["vector"][2] = -50.0;
+  const json half = fea_run_static(push);
+  CHECK(half["summary"]["max_disp_mm"].get<double>() ==
+        doctest::Approx(0.5 * linear["summary"]["max_disp_mm"].get<double>()).epsilon(1e-4));
+  CHECK(half["summary"]["max_von_mises_mpa"].get<double>() ==
+        doctest::Approx(0.5 * linear["summary"]["max_von_mises_mpa"].get<double>()).epsilon(1e-3));
+
+  const auto with = [](const char* key, json value) { return json{{key, std::move(value)}}; };
+  const json touching = json::parse(R"({"interfaces": {"contact": [{"a": 0}]}})");
+  CHECK_FALSE(proportional_to_load(with("contact", touching)));
+  CHECK(proportional_to_load(with("contact", json::parse(R"({"interfaces": {"contact": []}})"))));
+  CHECK_FALSE(proportional_to_load(with("contact", json{{"enabled", true}})));
+  CHECK_FALSE(proportional_to_load(with("plasticity", json{{"max_equivalent_plastic_strain", 0.01}})));
+  CHECK(proportional_to_load(with("plasticity", json{{"max_equivalent_plastic_strain", 0.0}})));
+}
+
+TEST_CASE("the file of a modal study names the frequency of each shape") {
+  const json out = fea_run_modal(study(), 2);
+  REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+  CHECK(has(file_text(), "Name=\"freqs_hz\" NumberOfTuples=\"2\""));
+  std::filesystem::remove(kStep);
+  std::filesystem::remove(kVtu);
+}

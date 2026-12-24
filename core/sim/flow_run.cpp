@@ -149,6 +149,8 @@ nlohmann::json result_to_json(const LbmResult& R) {
         {"cells_across", R.cells_across}, {"averaged_widths", R.averaged_widths},
         {"sampling_error_pct", R.sampling_error_pct}, {"grid_change_pct", R.grid_change_pct},
         {"drag_error_pct", R.drag_error_pct},
+        {"lift_sampling_n", R.lift_sampling_n}, {"lift_grid_change_n", R.lift_grid_change_n},
+        {"side_sampling_n", R.side_sampling_n}, {"side_grid_change_n", R.side_grid_change_n},
     };
 }
 
@@ -172,6 +174,10 @@ LbmResult result_from_json(const nlohmann::json& j) {
     j.at("sampling_error_pct").get_to(R.sampling_error_pct);
     j.at("grid_change_pct").get_to(R.grid_change_pct);
     j.at("drag_error_pct").get_to(R.drag_error_pct);
+    j.at("lift_sampling_n").get_to(R.lift_sampling_n);
+    j.at("lift_grid_change_n").get_to(R.lift_grid_change_n);
+    j.at("side_sampling_n").get_to(R.side_sampling_n);
+    j.at("side_grid_change_n").get_to(R.side_grid_change_n);
     return R;
 }
 
@@ -406,6 +412,10 @@ LbmResult run_wind_tunnel(const std::vector<std::vector<float>>& body_pos,
     R.sampling_error_pct = 100.0 * run.drag_sampling;
     R.grid_change_pct = 100.0 * T.grid_change;
     R.drag_error_pct = 100.0 * T.drag_error;
+    R.lift_sampling_n = run.force_sampling[1] * newton;
+    R.side_sampling_n = run.force_sampling[2] * newton;
+    R.lift_grid_change_n = T.grid_difference[1] * newton;
+    R.side_grid_change_n = T.grid_difference[2] * newton;
     R.field = std::move(T.field);
 
     std::vector<std::string> warnings;
@@ -441,6 +451,12 @@ nlohmann::json flow_quality_json(const LbmResult& R) {
         {"drag_error_pct", R.drag_error_pct},
         {"sampling_error_pct", R.sampling_error_pct},
         {"grid_change_pct", R.grid_change_pct},
+        {"lift_error_n", R.lift_sampling_n + R.lift_grid_change_n},
+        {"lift_sampling_n", R.lift_sampling_n},
+        {"lift_grid_change_n", R.lift_grid_change_n},
+        {"side_error_n", R.side_sampling_n + R.side_grid_change_n},
+        {"side_sampling_n", R.side_sampling_n},
+        {"side_grid_change_n", R.side_grid_change_n},
         {"reynolds_width", R.reynolds_width},
         {"width_mm", R.width_mm},
         {"cells_across", R.cells_across},
@@ -737,18 +753,21 @@ std::string flow_overlay(const std::vector<float>& model_pos,
     body.idx = std::move(order);
     body.faces.push_back({1, 0, (uint32_t)(corners / 3), 6});
     std::vector<std::vector<float>> streams, stream_speed, slices, slice_speed;
-    streams.reserve(180); stream_speed.reserve(180);
+    constexpr int kSheetLines = 24;
+    streams.reserve(2 * kSheetLines); stream_speed.reserve(2 * kSheetLines);
     auto append = [&](std::vector<float>& line, std::vector<float>& values, const Vec3& p, double s) {
         const Vec3 w = world(p);
         line.insert(line.end(), {(float)w.x, (float)w.y, (float)w.z});
         values.push_back((float)(s * speed_ms));
     };
     const double size = R.width_mm;
-    // 180 seeds, at most 450 points each: <81k segments even on a very fine grid.
-    for (int a = 0; a < 15; ++a) for (int b = 0; b < 12; ++b) {
-        Vec3 p{lo.x - size,
-               lo.y + (hi.y - lo.y) * (-0.25 + 1.5 * (a + 0.5) / 15),
-               lo.z + (hi.z - lo.z) * (-0.25 + 1.5 * (b + 0.5) / 12)};
+    // Two sheets of lines through the middle of the part, one upright and one across, so the flow
+    // around it shows and the part stays in sight. At most 450 points each: <22k segments.
+    for (int line_no = 0; line_no < 2 * kSheetLines; ++line_no) {
+        const bool upright = line_no < kSheetLines;
+        const double along = -0.25 + 1.5 * (line_no % kSheetLines + 0.5) / kSheetLines;
+        Vec3 p{lo.x - size, lo.y + (hi.y - lo.y) * (upright ? along : 0.5),
+               lo.z + (hi.z - lo.z) * (upright ? 0.5 : along)};
         std::vector<float> line, values;
         line.reserve(450*3); values.reserve(450);
         for (int j = 0; j < 450 && p.x < hi.x + 8.0 * size; ++j) {
@@ -939,10 +958,16 @@ nlohmann::json run_flow_stl(const nlohmann::json& params) {
                   R.averaged_widths, R.sampling_error_pct, R.grid_change_pct);
     notes.push_back(nbuf);
     std::snprintf(nbuf, sizeof nbuf,
-                  "Expected drag error about %.0f%%, from comparisons with experiment and published solutions. "
-                  "Lift was only compared on two spheroids and a rod, and was up to 15%% off.",
+                  "Expected drag error about %.0f%%, from comparisons with experiment and published solutions.",
                   R.drag_error_pct);
     notes.push_back(nbuf);
+    std::snprintf(nbuf, sizeof nbuf,
+                  "Lift's \xc2\xb1 is this run's own error: %.2g N of sampling error plus %.2g N, the difference "
+                  "between the two grids. Two grids do not show how much a finer one would still change.",
+                  R.lift_sampling_n, R.lift_grid_change_n);
+    notes.push_back(nbuf);
+    notes.push_back("Not part of that \xc2\xb1: against published solutions lift was up to 15% off on the only shapes "
+                    "compared, two spheroids and a round-ended rod.");
     if (roughness_um > 0.0)
         notes.push_back("Surface roughness is not modelled by this solver: the forces are for a smooth wall.");
     std::string overlay_path;

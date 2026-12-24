@@ -3442,6 +3442,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         }
         // Projection mode: live AppState mirror (persisted via Settings::orthographic).
         renderer.setOrthographic(st.orthographic);
+        result_ramp::colorBlind = st.settings.colorBlindResults;
         const bool inManufacture =
             st.activeWorkspace == AppState::Workspace::Manufacture;
         // Upload remnant stock before renderOrbit so the renderer's normal shaded pass owns it.
@@ -3609,31 +3610,24 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const bool simPreview = inSimulation && st.simManager->previewActive(st);
             const bool flowSetup = inSimulation && st.simManager->flowSetupActive(st);
             const bool flowResult = inSimulation && st.simManager->flowResultLinesActive(st);
-            std::vector<uint64_t> fix, load;
-            std::vector<uint64_t> topoPreserve, topoExclude, topoPorts;
+            const bool conditions = inSimulation && st.simManager->conditionsShown(st);
             std::vector<float> topoPreserveBox, topoExcludeBox;
-            std::vector<float> loadSegs, fixSegs, loadTris, fixTris;
-            std::vector<float> arrowSegs, inletSegs, arrowTris;
+            std::vector<float> arrowSegs, inletSegs, outletSegs, arrowTris;
             std::vector<ui::SimManager::FlowLineBatch> flowBatches;
             bool meshPreview = false;
             if (simPreview) {
-                st.simManager->collectFixtureFaces(fix);
-                st.simManager->collectLoadFaces(load);
-                st.simManager->collectTopologyPreview(topoPreserve, topoExclude, topoPorts,
-                                                      topoPreserveBox, topoExcludeBox);
-                st.simManager->collectIndicatorSegments(st, loadSegs, fixSegs,
-                                                        &loadTris, &fixTris);
+                st.simManager->collectTopologyBoxes(topoPreserveBox, topoExcludeBox);
                 meshPreview = st.simManager->hasMeshPreview(st);
             }
             if (flowSetup)
-                st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, &arrowTris);
+                st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, outletSegs, &arrowTris);
             if (flowResult) st.simManager->collectFlowResultLines(st, flowBatches);
-            // The lines show speed with the same colours as the surface field, so say so.
+            // The lines show speed on the same colour scale as the surface field, so say so.
             st.legendLineNote = flowBatches.empty() ? std::string()
-                : "Lines: speed, blue 0\nto red " +
-                  kit::fmtQuantity(st.simManager->flowLinesMaxSpeed(), "m/s", 3) + " or more";
+                : "Lines: speed, 0 (bottom)\nto " +
+                  kit::fmtQuantity(st.simManager->flowLinesMaxSpeed(), "m/s", 3) + " (top) or more";
 
-            const bool hasSimulationFrame = simPreview || flowSetup || flowResult || sceneActive;
+            const bool hasSimulationFrame = simPreview || conditions || flowSetup || flowResult || sceneActive;
             uint64_t simulationGeneration = 0;
             if (hasSimulationFrame) {
                 simulationGeneration = st.simManager ? st.simManager->overlayGeneration() : 0;
@@ -3645,10 +3639,6 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 st.overlays->clearSimulationBuffers();
             }
 
-            constexpr uint64_t kSimLoadSegments = 1;
-            constexpr uint64_t kSimFixtureSegments = 2;
-            constexpr uint64_t kSimLoadTriangles = 3;
-            constexpr uint64_t kSimFixtureTriangles = 4;
             constexpr uint64_t kSimMeshSegments = 5;
             constexpr uint64_t kSimFlowInletSegments = 7;
             constexpr uint64_t kSimFlowArrowSegments = 8;
@@ -3656,62 +3646,67 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             constexpr uint64_t kSimFlowResultBase = 0x100;
             constexpr uint64_t kSimTopoPreserveBox = 10;
             constexpr uint64_t kSimTopoExcludeBox = 11;
+            constexpr uint64_t kSimFlowOutletSegments = 12;
+            constexpr uint64_t kSimConditionBase = 0x40;  // segments and triangles per colour
 
-            // Simulation pre-run previews: paint the selected study's fixture faces green and its
-            // load faces red so the setup reads at a glance before solving (gated off while a result
-            // colormap is showing so the tints don't muddy the stress plot).
+            // The boundary conditions of the selected study: a wash on their faces while it is set
+            // up (a tint would change the colours of a result) and a sign per condition. The one
+            // open in the pane stands out and the others step back.
+            if (conditions) {
+                const auto& batches = st.simManager->collectConditionBatches(st);
+                // A sign on the far side, or a moment inside a wall, shows faintly through the part.
+                // Not over a result, whose colours have to stay true.
+                if (simPreview) {
+                    st.overlays->setBehindModel(true);
+                    for (size_t i = 0; i < batches.size(); ++i) {
+                        const auto& b = batches[i];
+                        const float* role = ui::SimManager::conditionColor(b.family);
+                        const float faint[4] = {role[0], role[1], role[2], b.dimmed ? 0.16f : 0.38f};
+                        if (!b.geometry.segs.empty())
+                            st.overlays->drawSimulationSegments(renderer.camera(), kSimConditionBase + 2 * i,
+                                                                b.geometry.segs, faint, 1.5f);
+                    }
+                    st.overlays->setBehindModel(false);
+                }
+                for (size_t i = 0; i < batches.size(); ++i) {
+                    const auto& b = batches[i];
+                    const float* role = ui::SimManager::conditionColor(b.family);
+                    const float wash[4] = {role[0], role[1], role[2],
+                                           b.selected ? 0.62f : b.dimmed ? 0.24f : 0.42f};
+                    const float ink[4] = {role[0], role[1], role[2], b.dimmed ? 0.55f : 1.0f};
+                    if (!b.faces.empty())
+                        st.overlays->drawFaceWash(renderer.camera(), b.faces, wash);
+                    if (!b.geometry.segs.empty())
+                        st.overlays->drawSimulationSegments(
+                            renderer.camera(), kSimConditionBase + 2 * i, b.geometry.segs, ink,
+                            b.selected ? 3.5f : 2.5f);
+                    if (!b.geometry.tris.empty())
+                        st.overlays->drawSimulationTriangles(
+                            renderer.camera(), kSimConditionBase + 2 * i + 1, b.geometry.tris, ink);
+                }
+            }
             if (simPreview) {
                 const auto& vpal = ui::palette;
-                if (!fix.empty())  st.overlays->drawFaceWash(renderer.camera(), fix, vpal.simFixture);
-                if (!load.empty()) st.overlays->drawFaceWash(renderer.camera(), load, vpal.simLoad);
-                // Topology keep-in (accent) / keep-out (domain slate) / flow-port (inlet teal)
-                // washes, drawn translucent from existing palette roles.
-                auto washOf = [](const float role[4], float alpha, float out[4]) {
-                    out[0] = role[0]; out[1] = role[1]; out[2] = role[2]; out[3] = alpha;
-                };
-                float preserveWash[4], excludeWash[4], portWash[4];
-                washOf(vpal.accent, 0.45f, preserveWash);
-                washOf(vpal.flowDomain, 0.60f, excludeWash);
-                washOf(vpal.flowInlet, 0.45f, portWash);
-                if (!topoPreserve.empty())
-                    st.overlays->drawFaceWash(renderer.camera(), topoPreserve, preserveWash);
-                if (!topoExclude.empty())
-                    st.overlays->drawFaceWash(renderer.camera(), topoExclude, excludeWash);
-                if (!topoPorts.empty())
-                    st.overlays->drawFaceWash(renderer.camera(), topoPorts, portWash);
                 if (!topoPreserveBox.empty())
                     st.overlays->drawSimulationSegments(renderer.camera(), kSimTopoPreserveBox,
-                                                        topoPreserveBox, vpal.accent, 2.0f);
+                                                        topoPreserveBox, vpal.simJoint, 2.0f);
                 if (!topoExcludeBox.empty())
                     st.overlays->drawSimulationSegments(renderer.camera(), kSimTopoExcludeBox,
                                                         topoExcludeBox, vpal.flowDomain, 2.0f);
-                // On-demand indicator batches use content fingerprints because SimManager's
-                // generation intentionally covers only its retained mesh/flow geometry.
-                if (!loadSegs.empty())
-                    st.overlays->drawSimulationSegments(renderer.camera(), kSimLoadSegments,
-                                                        loadSegs, vpal.simArrow, 2.5f);
-                if (!fixSegs.empty())
-                    st.overlays->drawSimulationSegments(renderer.camera(), kSimFixtureSegments,
-                                                        fixSegs, vpal.simGlyph, 2.5f);
-                if (!loadTris.empty())
-                    st.overlays->drawSimulationTriangles(renderer.camera(), kSimLoadTriangles,
-                                                         loadTris, vpal.simArrow);
-                if (!fixTris.empty())
-                    st.overlays->drawSimulationTriangles(renderer.camera(), kSimFixtureTriangles,
-                                                         fixTris, vpal.simGlyph);
                 if (meshPreview)
                     st.overlays->drawSimulationSegments(
                         renderer.camera(), kSimMeshSegments,
                         st.simManager->meshPreviewSegments(), vpal.simMesh, 1.0f, true,
                         simulationGeneration);
             }
-            // Flow-study setup preview: quiet incoming-flow arrows and inlet/outlet outlines.
+            // Flow study: quiet incoming-flow arrows and inlet/outlet outlines.
             // Scissor scene-scale annotations to the clear region, away from the glass panes.
             if (flowSetup) {
                 const auto& vpal = ui::palette;
-                float inletCol[4], arrowCol[4];
+                float inletCol[4], outletCol[4], arrowCol[4];
                 for (int k = 0; k < 4; ++k) {
                     inletCol[k] = vpal.flowInlet[k];
+                    outletCol[k] = vpal.flowOutlet[k];
                     arrowCol[k] = vpal.flowArrow[k];
                 }
                 inletCol[3] *= 0.55f;
@@ -3721,10 +3716,25 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                                              (clr0.y - imgY0) / (float)vh,
                                              (clr1.x - imgX0) / (float)vw,
                                              (clr1.y - imgY0) / (float)vh);
+                // Seen from downstream the part covers the arrows: they show faintly through it, but
+                // never over a result, whose colours have to stay true.
+                if (simPreview && !arrowSegs.empty()) {
+                    const float faint[4] = {arrowCol[0], arrowCol[1], arrowCol[2], 0.45f};
+                    st.overlays->setBehindModel(true);
+                    st.overlays->drawSimulationSegments(renderer.camera(), kSimFlowArrowSegments,
+                                                        arrowSegs, faint, 1.5f);
+                    st.overlays->drawSimulationTriangles(renderer.camera(), kSimFlowArrowTriangles,
+                                                         arrowTris, faint);
+                    st.overlays->setBehindModel(false);
+                }
                 if (!inletSegs.empty())
                     st.overlays->drawSimulationSegments(renderer.camera(),
                                                         kSimFlowInletSegments, inletSegs,
                                                         inletCol, 1.0f);
+                if (!outletSegs.empty())
+                    st.overlays->drawSimulationSegments(renderer.camera(),
+                                                        kSimFlowOutletSegments, outletSegs,
+                                                        outletCol, 1.0f);
                 if (!arrowSegs.empty())
                     st.overlays->drawSimulationSegments(renderer.camera(),
                                                         kSimFlowArrowSegments, arrowSegs,
@@ -3749,7 +3759,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     if (fb.segs && !fb.segs->empty())
                         st.overlays->drawSimulationSegments(
                             renderer.camera(), kSimFlowResultBase + (uint64_t)i,
-                            *fb.segs, fb.color, 2.0f, true, simulationGeneration);
+                            *fb.segs, fb.color, 2.0f, false, simulationGeneration);
                 }
                 st.overlays->endScreenClip();
             }
@@ -4008,7 +4018,15 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // buttons, or the canvas takes the press and the button sees only the release.
         // A drag begun on the model keeps its owner as it crosses the strip.
         const ImRect toolbar(ImVec2(huLeft, huTop), ImVec2(huLeft + huWidth, huTop + huHeight));
-        const bool overToolbar = !inSketch && hudStripUsable && toolbar.Contains(io.MousePos) &&
+        // The result legend is dragged and clicked in the same way.
+        ImRect legend;
+        const bool overLegend = ui::legendRect(legend.Min, legend.Max) && legend.Contains(io.MousePos);
+        // So are the callouts of a study's boundary conditions.
+        const bool overCallout = st.simManager &&
+            st.activeWorkspace == AppState::Workspace::Simulate &&
+            st.simManager->overCallout(io.MousePos);
+        const bool overToolbar = (overLegend || overCallout ||
+            (!inSketch && hudStripUsable && toolbar.Contains(io.MousePos))) &&
             ImGui::GetActiveID() != ImGui::GetID("##viewport3d");
         const ImVec2 surfaceSize(ImMax(1.0f, avail.x), ImMax(1.0f, avail.y));
         if (overToolbar)
@@ -6908,7 +6926,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             resultView.imgMax = vr1;
             resultView.vw = vw;
             resultView.vh = vh;
-            st.simManager->drawResultExtreme(st, resultView, vdl);
+            resultView.hovered = imgHovered || (st.simManager->overCallout(io.MousePos) &&
+                                                ImGui::IsWindowHovered());
+            st.simManager->drawResultExtreme(st, resultView, vdl);  // first: the callouts keep clear of it
+            if (st.activeWorkspace == AppState::Workspace::Simulate)
+                st.simManager->drawConditionCallouts(st, resultView, vdl);
         }
         ui::drawLegend(st, vdl, cr0, cr1);
         }  // end overlay colors scope

@@ -109,6 +109,15 @@ int main() {
     CHECK(sr::indicative("\xc2\xb1" "12%", coarse, neutral));
     CHECK(sr::indicative("\xc2\xb1" "12%", {}, {neutral[0], "The boundary-layer mesh reached only 40 % of its "
                          "intended thickness, so skin friction and separation are less reliable."}));
+    // A force stands beside its own error: a cube square to the flow, a small lift that is real,
+    // one inside its error, one whose error is not known.
+    CHECK(sr::likeZero(-1.359e-15, 9.8e-10) && sr::toError(-1.359e-15, 9.8e-10) == 0.0);
+    CHECK(!std::signbit(sr::toError(-1.359e-15, 9.8e-10)));
+    CHECK(!sr::likeZero(-2e-10, 5e-11) && std::fabs(sr::toError(-2.04e-10, 5e-11) + 2.04e-10) < 1e-16);
+    CHECK(sr::likeZero(0.5, 0.9) && std::fabs(sr::toError(0.5123, 0.9) - 0.51) < 1e-12);
+    CHECK(!sr::likeZero(0.0, -1.0) && sr::toError(0.5123, -1.0) == 0.5123);
+    CHECK(std::fabs(sr::ratioError(2.0, 0.1, 4.0, 0.4) - 0.075) < 1e-12);
+    CHECK(sr::ratioError(2.0, 0.1, 4.0, -1.0) == -1.0 && sr::ratioError(2.0, -1.0, 4.0, 0.4) == -1.0);
     CHECK(sr::notes(json(3)).empty() && sr::notes({{"solver_notes", 1}}).empty());
     CHECK(sr::warnings({{"warnings", "text"}}).empty() && sr::warnings(json(3)).empty());
     CHECK(sr::warnings({{"results", {{"warnings", 1}}}}).empty() && sr::warnings(json::object()).empty());

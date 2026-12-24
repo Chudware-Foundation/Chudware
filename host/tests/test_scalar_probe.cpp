@@ -47,7 +47,62 @@ static int safetyColours() {
     return 0;
 }
 
+// How a colour looks to someone without red (0) or green (1) cones: Machado, Oliveira and Fernandes
+// 2009, severity 1, in linear light. Returns the linear RGB and its brightness.
+static float seenWithout(int cone, const float srgb[3], float out[3]) {
+    static const float kSim[2][9] = {
+        {0.152286f, 1.052583f, -0.204868f, 0.114503f, 0.786281f, 0.099216f, -0.003882f, -0.048116f, 1.051998f},
+        {0.367322f, 0.860646f, -0.227968f, 0.280085f, 0.672501f, 0.047413f, -0.011820f, 0.042940f, 0.968881f}};
+    float lin[3];
+    for (int c = 0; c < 3; ++c)
+        lin[c] = srgb[c] <= 0.04045f ? srgb[c] / 12.92f : std::pow((srgb[c] + 0.055f) / 1.055f, 2.4f);
+    for (int c = 0; c < 3; ++c) {
+        const float* m = kSim[cone] + 3 * c;
+        out[c] = std::fmin(1.0f, std::fmax(0.0f, m[0] * lin[0] + m[1] * lin[1] + m[2] * lin[2]));
+    }
+    return 0.2126f * out[0] + 0.7152f * out[1] + 0.0722f * out[2];
+}
+
+// True when the colours of the ramp in use get brighter all the way for that person, so no two values
+// look alike.
+static bool ordered(int cone) {
+    float last = -1.0f;
+    for (int i = 0; i <= 100; ++i) {
+        float rgb[3], seen[3];
+        result_ramp::sample(i / 100.0f, rgb);
+        const float light = seenWithout(cone, rgb, seen);
+        if (light <= last) return false;
+        last = light;
+    }
+    return true;
+}
+
+static int colorBlindScale() {
+    CHECK(!ordered(0) && !ordered(1));  // the usual rainbow is not
+    result_ramp::colorBlind = true;
+    CHECK(ordered(0) && ordered(1));
+    // A failed safety factor still stands apart from every value that holds.
+    result_ramp::Display fos{true, true, 0.0f, 5.0f};
+    fos.failBelow = 1.0f;
+    float fail[3], other[3], seenFail[3], seen[3];
+    result_ramp::color(fos, 0.5f, 0, 5, fail);
+    for (int cone = 0; cone < 2; ++cone) {
+        seenWithout(cone, fail, seenFail);
+        for (float v = 1.0f; v <= 15.0f; v += 0.05f) {
+            result_ramp::color(fos, v, 0, 5, other);
+            seenWithout(cone, other, seen);
+            float gap = 0.0f;
+            for (int c = 0; c < 3; ++c)
+                gap = std::fmax(gap, std::fabs(std::cbrt(seen[c]) - std::cbrt(seenFail[c])));
+            CHECK(gap > 0.2f);
+        }
+    }
+    result_ramp::colorBlind = false;
+    return 0;
+}
+
 int main() {
+    if (colorBlindScale()) return 1;
     CHECK(safetyColours() == 0);
     // Surface translated +2 mm in x and +1 mm in z by a 2x display exaggeration.
     const std::vector<float> xyz{0,0,0, 1,0,0, 0,1,0}, disp{1,0,.5f, 1,0,.5f, 1,0,.5f};

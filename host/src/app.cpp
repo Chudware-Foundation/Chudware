@@ -203,6 +203,7 @@ inline void wasmBootReady() {
 #include "core/sim_client.h"
 #include "core/frame_stats.h"
 #include "ui/evaluate_dialogs.h"
+#include "ui/sim/sim_film.h"
 #include "ui/sim_manager.h"
 // --- end C19 ---
 // --- C20b: assembly UI ---
@@ -7821,6 +7822,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "scad_edit") == 0 ||
          std::strcmp(shotMode, "parts_catalog") == 0 ||
          std::strcmp(shotMode, "simaudit") == 0 ||
+         std::strcmp(shotMode, "simvisual") == 0 ||
          std::strcmp(shotMode, "pipedraw") == 0 ||
          std::strcmp(shotMode, "simclick") == 0 ||
          std::strcmp(shotMode, "hydraulics3d") == 0 ||
@@ -9120,6 +9122,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("simulation");
       st.simManager->tick(st);
     }
+    ui::simanim::tickFilm(st);
     st.evaluateDialogs->draw(
         st); // active doc's Measure/Mass/Section windows (per-doc; re-seated)
 
@@ -9917,6 +9920,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // still current (must precede ImGui_ImplOpenGL3_Shutdown / glfwDestroyWindow).
   ui::revengWorkspaceTeardown();
   ui::shutdownBackdropText();
+  ui::simanim::shutdownFilm();  // ends an export and frees what it drew with
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();
 #ifndef __EMSCRIPTEN__

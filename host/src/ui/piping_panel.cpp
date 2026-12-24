@@ -3159,7 +3159,7 @@ void PipingPanel::drawNetworkLegend(AppState& st) {
     st.legendTitle.swap(pipeLegendTitle_); st.legendUnits.swap(pipeLegendUnits_);
     auto* dl = ImGui::GetForegroundDrawList();
     dl->PushClipRect(clearMin, clearMax, true);
-    ui::drawLegend(st, dl, clearMin, clearMax);
+    ui::drawLegend(st, dl, clearMin, clearMax, false);
     dl->PopClipRect();
     st.legendTitle.swap(pipeLegendTitle_); st.legendUnits.swap(pipeLegendUnits_);
     st.legendOn = previousOn; st.legendMin = previousMin; st.legendMax = previousMax;
@@ -5320,7 +5320,8 @@ bool PipingPanel::setCondition(AppState& st, const std::string& runId, int end, 
 
 std::vector<PipingPanel::EndMark> PipingPanel::endMarks() const {
     std::vector<EndMark> out;
-    if (!showsRunEnds()) return out;
+    const bool results = open_ && page_[(int)form_] == 1 && (form_ == Form::Solve || form_ == Form::Flow);
+    if (!showsRunEnds() && !results) return out;
     refreshRows();
     const bool gas = gasNetwork();
     // Solving inside a run leaves no port to pick, so only its inlet and outlet arrows show.
@@ -5339,13 +5340,19 @@ std::vector<PipingPanel::EndMark> PipingPanel::endMarks() const {
                         m.caption += (m.caption.empty() ? "" : ", ") +
                                      std::string((gas ? kGasKinds : kLiquidKinds)[std::clamp(b.kind, 0, gas ? 1 : 2)]) +
                                      " " + fmtQ(b.value, boundaryQ(gas, b.kind), us_);
+            if (results) {  // a reminder beside the colours, not something to click
+                if (m.caption.empty()) continue;
+                m.runId.clear();
+            }
             out.push_back(std::move(m));
         }
     }
     if (form_ == Form::Flow)
         for (const bool inlet : {true, false}) {
             EndMark m;
-            m.caption = inlet ? "Inlet" : "Outlet";
+            m.caption = !inlet ? std::string("Outlet")
+                               : "Inlet " + (flowRateMode_ == 0 ? fmtQ(flowVelocity_, Q::Vel, us_)
+                                                                : fmtQ(flowRateM3h_, Q::Flow, us_));
             for (int k = 0; k < 3; ++k) {
                 m.point[k] = (inlet ? inlet_ : outlet_)[k];
                 m.dir[k] = inlet ? inletN_[k] : -outletN_[k];   // the way the fluid moves

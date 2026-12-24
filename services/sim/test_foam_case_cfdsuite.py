@@ -487,8 +487,17 @@ def test_overlay_keeps_the_solvers_own_wall_values(tmp_path, monkeypatch):
     # The check mesh has as many cells as the reported one, so the two say nothing about the
     # mesh: a plate across the flow once got +/- 0.26 from such a pair, with 25 % to explain.
     assert result.cd_mesh_error == -1.0 and result.cd_error == result.cd_model_error > 0.0
+    assert result.lift_error_n == result.side_error_n == -1.0  # unknown, not zero
     assert any("No mesh error could be estimated" in note for note in result.solver_notes)
     assert (result.cp_min, result.cp_max) == pytest.approx((-8.0, 1.0))
+
+    # On a clearly coarser check mesh: twice the lift's difference plus half its movement, in N.
+    run = dict(cd=1.0, cl=0.02, cd_swing=0.0, cl_swing=0.01, steady=True, window=100, last_time=200.0,
+               ranks=1, notes=[], cells=3000, y_plus=(1.0, 2.0, 3.0), layer_coverage=1.0, residual=1e-4)
+    lifted = foam_post.postprocess(str(tmp_path), info, run, dict(run, cl=0.03, cells=1000))
+    assert lifted.lift_error_n == pytest.approx(0.025 * lifted.drag_n)  # Cd is 1
+    assert abs(lifted.lift_n) < lifted.lift_error_n                     # cannot be told from zero
+    assert any("half its movement" in note for note in lifted.solver_notes)
 
     shown = read_aicm(Path(result.overlay_path).read_bytes())
     field, body = shown["scalars"][0], shown["bodies"][0]
@@ -552,3 +561,15 @@ def test_run_openfoam_tunnel_clean_refusal_when_absent():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_flow_lines_start_ahead_of_the_part_in_two_sheets():
+    """They were spread over the whole tunnel, so few came near the part."""
+    from services.sim.foam_post import _seeds
+    part = (0.0, 0.2, -0.05, 0.05, 0.0, 0.3)
+    seeds = _seeds((-1.0, 3.0, -1.0, 1.0, -1.0, 1.0), part)
+    across, up = seeds[:, 1] / 0.1, (seeds[:, 2] - 0.15) / 0.3      # 0 = the middle of the part
+    assert len(seeds) == 48 and (seeds[:, 0] < part[0]).all() and (seeds[:, 0] > -1.0).all()
+    assert (abs(across * up) < 1e-12).all()                         # each on one middle plane
+    assert (abs(across) < 0.75).all() and (abs(up) < 0.75).all()
+    assert (abs(across) + abs(up) > 0.01).all()                     # none runs into the centre

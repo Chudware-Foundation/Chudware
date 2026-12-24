@@ -1,5 +1,6 @@
 // Chudware shared application state + data model — implementations (extracted from gui_app.cpp).
 #include "gl_compat.h"
+#include "doc_parts.h"
 //
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -645,6 +646,7 @@ void loadSettings(Settings& s) {
             s.uiScale = std::clamp(j.value("ui_scale", 1.0f), ui::kUiScaleMin, ui::kUiScaleMax);
         });
         safely([&] { s.orthographic = j.value("orthographic", true); });
+        safely([&] { s.colorBlindResults = j.value("color_blind_results", false); });
         safely([&] {
             s.displayQuality = j.value("display_quality", std::string("fine"));
             if (s.displayQuality != "draft" && s.displayQuality != "standard" &&
@@ -1442,6 +1444,7 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
     j["theme"] = s.theme;
     j["ui_scale"] = s.uiScale;
     j["orthographic"] = s.orthographic;
+    j["color_blind_results"] = s.colorBlindResults;
     j["display_quality"] = s.displayQuality;
     j["sketch_drag_snap_relations"] = s.sketchDragSnapRelations;
     j["units"] = (s.units == Units::IPS) ? "ips" : "mmgs";
@@ -2256,8 +2259,8 @@ void AppState::showPartMesh(int sel) {
     else addLog("[err] part mesh: " + e);
 }
 
-static std::vector<Renderer::PartMesh> rendererPartsFromDoc(
-    const AppState& st, render::DocMesh& doc, bool includeFields = true) {
+std::vector<Renderer::PartMesh> rendererPartsFromDoc(const AppState& st, render::DocMesh& doc,
+                                                    bool includeFields) {
     std::vector<Renderer::PartMesh> parts;
     parts.reserve(doc.bodies.size());
     for (auto& b : doc.bodies) {
@@ -2888,7 +2891,9 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
     st.docMeshHasScalar = false;
     st.docMeshHasDisp = false;
     st.docMeshFields.clear();
-    for (const auto& sc : doc.scalars) st.docMeshFields.push_back(sc.name);
+    st.docMeshStates.clear();
+    for (const auto& sc : doc.scalars)
+        (sc.name.find('@') == std::string::npos ? st.docMeshFields : st.docMeshStates).push_back(sc.name);
     for (const auto& b : doc.bodies) {
         if (b.pos.empty()) continue;
         newBodyIds.push_back(b.body_id);
