@@ -130,7 +130,7 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
     p->params = params.is_null() ? nlohmann::json::object() : std::move(params);
 #ifndef __EMSCRIPTEN__
     const bool background = !primary && p->coalesceKey.empty() && debounceMs <= 0 &&
-        chudware_ipc::isBackgroundQuery(p->method, p->params);
+        chudware_ipc::leavesDocumentQueue(p->method, p->params);
 #else
     const bool background = false;  // the browser build keeps one dispatch thread
 #endif

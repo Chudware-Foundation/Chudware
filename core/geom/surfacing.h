@@ -121,8 +121,10 @@ TopoDS_Shape surf_thicken_solid(const TopoDS_Shape& surface, double thickness,
                                 const std::string& side, bool flip);
 
 // --- helpers shared with document.cpp ---------------------------------------
-// Surface area (GProp SurfaceProperties) of a shape.
+// Surface area of a shape, and the volume of a solid, from its display mesh: right to about 0.1%.
+// Faces without a mesh count with their exact geometry.
 double shape_area(const TopoDS_Shape& shape);
+double shape_volume(const TopoDS_Shape& shape);
 // Face / edge counts (TopExp::MapShapes deduped maps).
 int shape_face_count(const TopoDS_Shape& shape);
 int shape_edge_count(const TopoDS_Shape& shape);

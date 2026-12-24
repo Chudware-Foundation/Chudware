@@ -557,12 +557,24 @@ void glassBackground(ImDrawList* dl, ImVec2 mn, ImVec2 mx, float rounding, float
     dl->AddRectFilled(mn, mx, A(p.glassBg, 1.0f), r);
 
     // 2. Inner vertical shine gradient — top 35% of height, glassHighlight -> transparent.
-    {
+    if (mx.x > mn.x && mx.y > mn.y) {
+        // AddRectFilledMultiColor cannot round, so its square corners showed outside the panel.
+        // Fill the rounded outline cut off at shineH and fade the vertices instead.
         const float shineH = (mx.y - mn.y) * 0.35f;
-        const ImVec2 shineMx(mx.x, mn.y + shineH);
-        const uint32_t top = A(p.glassHighlight, 1.0f);
-        const uint32_t btm = top & 0x00FFFFFFu;   // same RGB, alpha=0 (toU32 is ABGR: bits 24-31 = A)
-        dl->AddRectFilledMultiColor(mn, shineMx, top, top, btm, btm);
+        const float cr = std::max(0.f, std::min(r, std::min(mx.x - mn.x, mx.y - mn.y) * 0.5f));
+        const float cut = shineH < cr ? std::asin((cr - shineH) / cr) : 0.f;   // arc below shineH
+        const int firstVtx = dl->VtxBuffer.Size;
+        if (shineH > cr) dl->PathLineTo(ImVec2(mn.x, mn.y + shineH));
+        dl->PathArcTo(ImVec2(mn.x + cr, mn.y + cr), cr, IM_PI + cut, IM_PI * 1.5f);
+        dl->PathArcTo(ImVec2(mx.x - cr, mn.y + cr), cr, IM_PI * 1.5f, IM_PI * 2.f - cut);
+        if (shineH > cr) dl->PathLineTo(ImVec2(mx.x, mn.y + shineH));
+        dl->PathFillConvex(A(p.glassHighlight, 1.0f));
+        for (int i = firstVtx; i < dl->VtxBuffer.Size; ++i) {
+            ImDrawVert& v = dl->VtxBuffer[i];
+            const float t = std::min(1.f, std::max(0.f, 1.f - (v.pos.y - mn.y) / shineH));
+            const ImU32 a = (ImU32)((float)(v.col >> IM_COL32_A_SHIFT) * t + 0.5f);
+            v.col = (v.col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+        }
     }
 
     // 3. Border.

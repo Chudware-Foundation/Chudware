@@ -354,6 +354,28 @@ work:
 edges were picked in random order: then 7 of 240 list the loops of a face in another order. 860
 bodies, a part of them with real collisions, got the same self-intersection verdicts.
 
+### Showing bores, cones and rounded rims
+
+The display mesh of a hole's rounded rim is a plain grid of about 2,000 triangles, but OCCT finds
+them with a general triangulation, one node at a time. The same goes for bores and conical
+chamfers. OCCT still places the nodes; when they form a full grid, `GridMeshAlgo` now splits its
+cells into triangles directly. Any other face is triangulated as before. The volume and area shown
+for each body are now added up from the triangles (`shape_volume`, `shape_area`), which gives what
+OCCT's own integration over the mesh gives in a fraction of the time.
+
+Changing the 0.3 mm fillet on the top rims of a plate with n holes, milliseconds until the reply,
+medians of three alternating runs on a 22-thread Windows laptop:
+
+| Holes | Before | After |
+|---:|---:|---:|
+| 25 | 370 | 172 |
+| 100 | 1211 | 548 |
+| 196 | 2522 | 1205 |
+| 400 | 5912 | 3172 |
+
+On 2,690 random bodies all but 3 of 22,200 faces got the same nodes and as many triangles as from
+OCCT; on those 3, OCCT had left out one node of the grid.
+
 ### Changing a fillet on Windows
 
 A fillet is built in a separate helper process, so that a kernel crash cannot end the app.
