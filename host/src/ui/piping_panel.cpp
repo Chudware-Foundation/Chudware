@@ -4220,6 +4220,17 @@ void PipingPanel::drawFlowForm(AppState& st) {
         spec.xAxis = {"Distance along the path", unitOf(Q::Len, us_)};
         spec.yAxis = {"Pressure", unitOf(Q::PressPa, us_)};
         spec.series.push_back({"Pressure", ys});
+        const double end = jnum(flow_, "path_length_mm", 0.0);
+        if (!legs.empty() && end > 0.0) {
+            const auto added = [&](double from, double to) {
+                if (to > from)
+                    spec.bands.push_back(kit::PlotBand::xSpan(
+                        toDisp(from, Q::Len, us_), toDisp(to, Q::Len, us_),
+                        spec.bands.empty() ? "Pipe added for the solve" : nullptr, kit::Tone::Neutral));
+            };
+            added(-jnum(legs, "inlet_mm", 0.0), 0.0);
+            added(end, end + jnum(legs, "outlet_mm", 0.0));
+        }
         kit::linePlot("pressure_profile", spec);
     }
     for (const auto& c : jarr(flow_, "caveats"))
