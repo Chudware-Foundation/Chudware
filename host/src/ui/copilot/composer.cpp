@@ -19,6 +19,7 @@
 #include "ui/copilot/output_speed.h"      // average tok/s beside the context ring
 #include "ui/copilot/context_chips.h"      // context-picker chips: add / reconcile / draw / focus
 #include "ui/compaction_threshold.h"  // where the meter marks automatic compaction
+#include "ui/ui_audit.h"             // names the readouts for the composer_row scenario
 #include "ui/omp_descriptors.h"      // ui::ompCompactReplacement — compact-result guard
 #include "ui/omp_session_actions.h"  // per-conversation Omp session link (resume key)
 #include "ui/copilot/activity_settlement.h"
@@ -2913,6 +2914,12 @@ static ContextMeter contextMeter(AppState& st) {
             std::move(text)};
 }
 
+// Plain text has no item label of its own: name it, so the composer_row scenario can find it.
+static void observedText(const std::string& text) {
+    ImGui::TextUnformatted(text.c_str());
+    ui::audit::nameItem(0, text.c_str());
+}
+
 // Context gauge for the composer prelude row: a fraction ring + "N/M" readout, M being where
 // automatic compaction starts (the readout alone when the pane is too narrow, or when the window
 // itself is unknown).
@@ -2965,7 +2972,7 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
         ImGui::SameLine(0, gap);
     }
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(full.c_str());
+    observedText(full);
     ImGui::PopStyleColor();
     ImGui::EndGroup();
     if (ImGui::IsItemHovered()) {
@@ -2978,7 +2985,7 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
         else if (used == 0 && st.lastContextTokens == 0)
             ImGui::TextUnformatted("No context used yet");
         else
-            ImGui::Text("%s%s tokens used", usage.estimate ? "~" : "", fmtTokens(used).c_str());
+            observedText((usage.estimate ? "~" : "") + fmtTokens(used) + " tokens used");
         if (meter.window.model > 0)
             ImGui::Text("Model context  %s", fmtTokens(meter.window.model).c_str());
         if (meter.window.runtime < meter.window.model) {
@@ -2991,7 +2998,7 @@ static void drawContextMeter(const AppState& st, const ContextMeter& meter, floa
         if (win > meter.window.model)
             ImGui::Text("Configured window  %s", fmtTokens(win).c_str());
         if (meter.compactAt > 0)
-            ImGui::Text("Auto-compaction at %s", fmtTokens(meter.compactAt).c_str());
+            observedText("Auto-compaction at " + fmtTokens(meter.compactAt));
         if (limit > 0 && used > 0) {
             const float barW = ui::metrics::px(400), barH = ui::metrics::px(9);
             const float* role = frac < ui::kUsageWarnFrac ? pal.statusOk
@@ -3262,7 +3269,7 @@ static void drawComposerPrelude(AppState& st, bool busy) {
         if (!speed.empty()) {
             ImGui::AlignTextToFramePadding();
             ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
-            ImGui::TextUnformatted(speed.c_str());
+            observedText(speed);
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Average output speed in this conversation");
