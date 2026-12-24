@@ -31,6 +31,9 @@ bool active(AppState& st) {
     auto* p=openPanel(st);
     return p && (p->network().is_object() || p->tool()!=PipingPanel::Tool::None || p->showsRunEnds());
 }
+bool colorRange(PipingPanel& panel,float& low,float& high) {
+    const auto& mesh=state(panel).mesh; low=mesh.low; high=mesh.high; return low<=high;
+}
 void collect(AppState& st,simscene::Scene& out) {
     auto* panel=openPanel(st); if(!panel) return;
     panel->syncUnits(st);   // viewport HUD lengths follow the display unit even before the pane draws

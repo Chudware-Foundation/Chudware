@@ -3625,10 +3625,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (flowSetup)
                 st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, outletSegs, &arrowTris);
             if (flowResult) st.simManager->collectFlowResultLines(st, flowBatches);
-            // The lines show speed on the same colour scale as the surface field, so say so.
-            st.legendLineNote = flowBatches.empty() ? std::string()
-                : "Lines: speed, 0 (bottom)\nto " +
-                  kit::fmtQuantity(st.simManager->flowLinesMaxSpeed(), "m/s", 3) + " (top) or more";
+            st.legendLineTop = flowBatches.empty() ? 0.0f : (float)st.simManager->flowLinesMaxSpeed();
 
             const bool hasSimulationFrame = simPreview || conditions || flowSetup || flowResult || sceneActive;
             uint64_t simulationGeneration = 0;
@@ -3753,21 +3750,19 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 st.overlays->endScreenClip();
             }
             // Flow-study result: speed-colored streamlines + velocity slices drawn over the
-            // Cp-colored model. Stable logical batch keys plus overlayGeneration avoid both
-            // per-frame uploads and payload scans for these potentially large retained vectors.
+            // Cp-colored model, in exactly the legend's colours. Stable logical batch keys plus
+            // overlayGeneration avoid both per-frame uploads and payload scans for these potentially
+            // large retained vectors.
             if (flowResult) {
                 st.overlays->beginScreenClip(renderer.camera(),
                                              (clr0.x - imgX0) / (float)vw,
                                              (clr0.y - imgY0) / (float)vh,
                                              (clr1.x - imgX0) / (float)vw,
                                              (clr1.y - imgY0) / (float)vh);
-                for (size_t i = 0; i < flowBatches.size(); ++i) {
-                    const auto& fb = flowBatches[i];
-                    if (fb.segs && !fb.segs->empty())
-                        st.overlays->drawSimulationSegments(
-                            renderer.camera(), kSimFlowResultBase + (uint64_t)i,
-                            *fb.segs, fb.color, 2.0f, false, simulationGeneration);
-                }
+                for (size_t i = 0; i < flowBatches.size(); ++i)
+                    st.overlays->drawSimulationResultSegments(
+                        renderer.camera(), kSimFlowResultBase + (uint64_t)i, *flowBatches[i].segs,
+                        *flowBatches[i].scale, 2.0f, renderer.resultRamp(), simulationGeneration);
                 st.overlays->endScreenClip();
             }
             if (sceneActive) {
@@ -3775,7 +3770,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     if (batch.xyz && batch.nrm)
                         st.overlays->drawSimulationLitTriangles(
                             renderer.camera(), batch.key, *batch.xyz, *batch.nrm, batch.rgb,
-                            batch.rgba, batch.revision);
+                            batch.scale, batch.rgba, renderer.resultRamp(), batch.revision);
                 }
                 // Clip annotations, not shaded pipe/component geometry, to the clear viewport.
                 st.overlays->beginScreenClip(renderer.camera(),

@@ -506,14 +506,6 @@ private:
     std::uint64_t networkRevision_ = 1;
     std::string selectedFitting_;
     int colorBy_ = 0;
-    std::uint64_t legendRevision_ = 0;
-    const void* legendLinks_ = nullptr;
-    const void* legendNodes_ = nullptr;
-    int legendColorBy_ = -1;
-    bool legendUs_ = false;
-    bool legendRangeValid_ = false;
-    float pipeLegendMin_ = 0, pipeLegendMax_ = 0;
-    std::string pipeLegendTitle_, pipeLegendUnits_;
     int routeMode_ = 0, bendRadius_ = 0;
     double roughnessMm_ = 0.0;     // new runs; roughnessSet_ false = the material's clean wall
     bool roughnessSet_ = false;

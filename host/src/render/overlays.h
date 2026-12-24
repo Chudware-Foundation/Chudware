@@ -110,10 +110,17 @@ public:
                                  bool overSurface = true, uint64_t sourceRevision = 0);
     // Shaded, two-sided simulation solids. Positions/normals and optional RGB are retained per
     // batch/revision; opaque solids write depth, translucent previews blend without writing it.
+    // `scale` is the place of each vertex on the result scale (0..1, below 0 = its RGB): those show
+    // the colours of the legend, `rampTexture` = Renderer::resultRamp().
     void drawSimulationLitTriangles(const Renderer::CameraXform& cam, uint64_t batchKey,
                                     const std::vector<float>& xyz, const std::vector<float>& nrm,
-                                    const std::vector<float>* rgb, const float rgba[4],
+                                    const std::vector<float>* rgb, const std::vector<float>* scale,
+                                    const float rgba[4], unsigned int rampTexture,
                                     uint64_t sourceRevision);
+    // Lines that carry result values, in exactly the legend's colours.
+    void drawSimulationResultSegments(const Renderer::CameraXform& cam, uint64_t batchKey,
+                                      const std::vector<float>& xyz, const std::vector<float>& scale,
+                                      float lineWidth, unsigned int rampTexture, uint64_t sourceRevision);
     // Removes batches not submitted since beginSimulationFrame. clearSimulationBuffers is also
     // used when the simulation overlay is hidden or the active workspace/document changes.
     void endSimulationFrame();
@@ -163,13 +170,17 @@ private:
 
     struct SimulationBuf {
         unsigned int vao = 0, vbo = 0, primitive = 0;
-        unsigned int nrmVbo = 0, rgbVbo = 0;
-        bool lit = false, hasColor = false;
+        unsigned int nrmVbo = 0, rgbVbo = 0, scaleVbo = 0;
+        bool lit = false, hasColor = false, hasScale = false;
         int vertCount = 0;
         uint64_t sourceRevision = 0;
         uint64_t lastFrame = 0;
-        SourceStamp positions, normals, colors;
+        SourceStamp positions, normals, colors, scale;
     };
+    void drawSimulationLit(const Renderer::CameraXform& cam, uint64_t batchKey, unsigned int primitive,
+                           const std::vector<float>& xyz, const std::vector<float>* nrm,
+                           const std::vector<float>* rgb, const std::vector<float>* scale,
+                           const float rgba[4], unsigned int rampTexture, uint64_t sourceRevision);
     SimulationBuf* prepareSimulationBuffer(uint64_t batchKey, unsigned int primitive,
                                            const std::vector<float>& xyz,
                                            uint64_t sourceRevision);
@@ -184,6 +195,7 @@ private:
     unsigned int prog_ = 0;     // flat color (faces wash + edges)
     unsigned int litProg_ = 0;
     int uLitMVP_ = -1, uLitColor_ = -1, uLitHasColor_ = -1, uLitViewDir_ = -1;
+    int uLitHasScale_ = -1, uLitShaded_ = -1, uLitRamp_ = -1;
     int uLitClipCount_ = -1, uLitClipN_ = -1, uLitClipOff_ = -1;
     unsigned int vao_ = 0, vbo_ = 0;  // scratch buffer for single-vertex point draws
     unsigned int segVao_ = 0, segVbo_ = 0;  // dynamic buffer for line batches

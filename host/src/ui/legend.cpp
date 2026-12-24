@@ -301,13 +301,19 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     // second one stays while a deformed shape is on screen, colours or not.
     std::vector<std::string> notes;
     if (st.legendOn && st.colormapOn) {
-        std::istringstream lines(st.legendNote + "\n" + st.legendLineNote);
+        std::istringstream lines(st.legendNote);
         for (std::string line; std::getline(lines, line);)
             if (!line.empty()) notes.push_back(line);
+        // Flow lines use the same colours for another quantity.
+        if (st.legendLineTop > 0.0f) {
+            notes.push_back("Lines: speed, 0 (bottom)");
+            notes.push_back("to " + kit::fmtQuantity(st.legendLineTop, "m/s", 3) + " (top)");
+        }
     }
     const float deform = st.renderer && st.docMeshHasDisp ? st.renderer->deformScale() : 0.0f;
     if (deform != 0.0f) notes.push_back("Shape \xc3\x97" + kit::fmtValue(deform, 3));
-    const bool bar = st.legendOn;
+    const bool linesOnly = !st.legendOn && st.legendLineTop > 0.0f;   // beside a body without colours
+    const bool bar = st.legendOn || linesOnly;
     if (!bar && notes.empty()) return;
 
     const float lineH  = ImGui::GetTextLineHeight() + ui::metrics::px(2);
@@ -342,12 +348,13 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
 
     // Title: the field label, wrapped between words when the pill cannot grow enough to hold it on
     // one line, and the display unit on its own line below.
-    const std::string label = bar ? legendLabel(st.legendTitle) : std::string("Deformed");
-    const std::string unitCanon = kit::unitText(st.legendUnits.c_str());
+    const std::string label = linesOnly ? "Velocity" : bar ? legendLabel(st.legendTitle) : std::string("Deformed");
+    const std::string unitCanon = linesOnly ? "m/s" : kit::unitText(st.legendUnits.c_str());
     const result_ramp::Display display = st.colormapOn && st.renderer
         ? st.renderer->scalarDisplay() : result_ramp::Display{};
-    const double rawMin = display.fixedRange ? display.min * st.legendValueScale : st.legendMin;
-    const double rawMax = display.fixedRange ? display.max * st.legendValueScale : st.legendMax;
+    const double rawMin = linesOnly ? 0.0 : display.fixedRange ? display.min * st.legendValueScale : st.legendMin;
+    const double rawMax = linesOnly ? st.legendLineTop
+                          : display.fixedRange ? display.max * st.legendValueScale : st.legendMax;
     const LegendScale scale = bar ? legendScale(rawMin, rawMax, unitCanon) : LegendScale{};
     const double vmin = rawMin / scale.div, vmax = rawMax / scale.div;
 

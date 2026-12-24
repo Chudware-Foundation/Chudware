@@ -11,7 +11,6 @@
 #include <string>
 
 #include "../../core/app_state.h"
-#include "../../result_ramp.h"
 #include "../../ui_theme.h"
 #include "../metrics.h"
 #include "../sim_manager.h"
@@ -77,11 +76,12 @@ float dot(V a, V b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
 V cross(V a, V b) { return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}; }
 V unit(V a) { return mul(a, 1.0f/std::max(1e-9f, std::sqrt(dot(a,a)))); }
 struct Geometry {
-    std::vector<float> xyz, nrm, rgb;
-    void clear() { xyz.clear(); nrm.clear(); rgb.clear(); }
+    std::vector<float> xyz, nrm, rgb, scale;
+    float place=-1;   // of what is added next on the result scale, below 0 = its own colour
+    void clear() { xyz.clear(); nrm.clear(); rgb.clear(); scale.clear(); place=-1; }
     void vertex(V p, V n, const float* color) {
         xyz.insert(xyz.end(),p.begin(),p.end()); nrm.insert(nrm.end(),n.begin(),n.end());
-        rgb.insert(rgb.end(), color, color+3);
+        rgb.insert(rgb.end(), color, color+3); scale.push_back(place);
     }
     void tri(V a,V b,V c,const float* color) {
         const V n=unit(cross(sub(b,a),sub(c,a)));
@@ -128,7 +128,6 @@ struct Cache {
     std::string selected;
     int selectedIndex = -1;
     std::array<float, 9> colors{};
-    bool colorBlind = false;
     Geometry bodies,hoses;
     std::vector<Glyph> glyphs;
     float peak=0;
@@ -148,7 +147,6 @@ void rebuild(HydraulicPanel& p) {
     std::copy(ui::palette.accent, ui::palette.accent+3, cache.colors.begin());
     std::copy(ui::palette.accent2, ui::palette.accent2+3, cache.colors.begin()+3);
     std::copy(ui::palette.textDim, ui::palette.textDim+3, cache.colors.begin()+6);
-    cache.colorBlind = result_ramp::colorBlind;
     cache.bodies.clear();cache.hoses.clear();cache.glyphs.clear();cache.peak=0;
     const auto& nodes=jobj(p.simulateResult(),"nodes");
     cache.pressureColored = !nodes.empty();
@@ -239,8 +237,8 @@ void rebuild(HydraulicPanel& p) {
             for(const auto& g:cache.glyphs) if(g.id==id) {const auto it=g.ports.find(port);if(it!=g.ports.end()) ends.push_back(it->second);break;}
         }
         if(ends.size()<2) continue;
-        float rgb[3];std::copy(ui::palette.textDim,ui::palette.textDim+3,rgb);
-        if(!nodes.empty()) result_ramp::sample(cache.peak>0?pressure/cache.peak:0,rgb);
+        const float* rgb=ui::palette.textDim;
+        if(!nodes.empty()) cache.hoses.place=cache.peak>0?pressure/cache.peak:0;
         const float radius=std::max(1.0f,(float)jnum(hose,"id_mm",jnum(jobj(hose,"params"),"id_mm",12.7))*0.5f+2.0f);
         V hub{};for(V e:ends)hub=add(hub,mul(e,1.0f/(float)ends.size()));hub[2]+=45;
         for(V e:ends) {
@@ -255,8 +253,7 @@ void ensure(HydraulicPanel& p) {
     const bool themeChanged =
         !std::equal(cache.colors.begin(), cache.colors.begin()+3, ui::palette.accent) ||
         !std::equal(cache.colors.begin()+3, cache.colors.begin()+6, ui::palette.accent2) ||
-        !std::equal(cache.colors.begin()+6, cache.colors.end(), ui::palette.textDim) ||
-        cache.colorBlind != result_ramp::colorBlind;
+        !std::equal(cache.colors.begin()+6, cache.colors.end(), ui::palette.textDim);
     if (cache.owner != &p || cache.circuit != p.circuitRevision() ||
         cache.layout != p.layoutRevision() || cache.result != p.resultRevision() ||
         cache.selectedIndex != p.selectedComponentIndex() || themeChanged)
@@ -271,7 +268,7 @@ bool active(AppState& st) {
 void collect(AppState& st,simscene::Scene& out) {
     if(!active(st))return;auto& p=*panel(st);ensure(p);
     auto publish=[&](std::uint64_t key,Geometry& g) {
-        if(g.xyz.empty())return;simscene::LitBatch b;b.key=key;b.xyz=&g.xyz;b.nrm=&g.nrm;b.rgb=&g.rgb;b.revision=cache.revision;
+        if(g.xyz.empty())return;simscene::LitBatch b;b.key=key;b.xyz=&g.xyz;b.nrm=&g.nrm;b.rgb=&g.rgb;b.scale=&g.scale;b.revision=cache.revision;
         std::copy(ui::palette.accent2,ui::palette.accent2+4,b.rgba);out.lit.push_back(b);
     };
     publish(0x2000,cache.bodies);publish(0x2001,cache.hoses);

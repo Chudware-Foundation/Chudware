@@ -513,7 +513,7 @@ public:
     // ---- cached sim overlay geometry generation (shared UI/renderer contract) -------------------
     // Monotonically increasing counter, starting at 1, bumped ONLY when the manager's CACHED sim
     // overlay geometry actually changes: the mesh-preview wireframe (meshPreviewSegs_) and the flow
-    // result line bands (flowStreamSegs_ / flowSliceSegs_). Setup indicator geometry is rebuilt per
+    // result lines (flowStream_ / flowSlice_). Setup indicator geometry is rebuilt per
     // frame and is deliberately NOT covered. A consumer that caches GPU buffers can compare this
     // against its last-seen value and re-upload only on a change. Per-SimManager (per-document), so
     // it never resets or goes backwards for the life of one document's manager.
@@ -545,15 +545,15 @@ public:
                           std::vector<float>* arrowTris = nullptr) const;
 
     // ---- flow-result streamline / slice lines (drawn over the model while the Results node is up) ----
-    // One speed-banded line batch: a pointer to the (manager-owned) flat GL_LINES xyz for that band +
-    // its RGBA colour. The pointer stays valid until the next rebuildFlowLines.
-    struct FlowLineBatch { const std::vector<float>* segs; float color[4]; };
+    // One kind of line: pointers to the (manager-owned) flat GL_LINES xyz and, per point, its speed
+    // as a share of flowLinesMaxSpeed(). They stay valid until the next rebuildFlowLines.
+    struct FlowLineBatch { const std::vector<float>* segs; const std::vector<float>* scale; };
     // True when a Flow study's Results node is active and a result with line overlays is loaded.
     bool flowResultLinesActive(AppState& st) const;
-    // The speed-banded streamline + slice batches for the selected flow result (world coords). Honors
-    // the show-streamlines / show-slices toggles. Rebuilt lazily from the cached overlay AICM.
+    // The streamlines and slices of the selected flow result (world coords). Honors the
+    // show-streamlines / show-slices toggles. Rebuilt lazily from the cached overlay AICM.
     void collectFlowResultLines(AppState& st, std::vector<FlowLineBatch>& out);
-    double flowLinesMaxSpeed() const { return flowLinesVmax_; }  // m/s at the top colour band
+    double flowLinesMaxSpeed() const { return flowLinesVmax_; }  // m/s at the top of the colour scale
 
     // Number of studies the active document carries (mirror count after the last refresh, the
     // piping / vessel / duct / hydraulic-circuit records included). Used by the tab-switch hook
@@ -1275,23 +1275,22 @@ private:
     bool   meshPreviewCoarse_ = false;     // true = element-sampled cloud, not the exact boundary
 
     // Flow-result line overlays (streamlines + velocity slices) parsed from the cached overlay AICM
-    // and split into speed bands so drawSegments (flat-colour) can fake a speed colormap. Rebuilt when
-    // the shown study / toggles change. Drawn over the (visible) model while the Results node is up.
-    static constexpr int kFlowBands = 16;
-    std::vector<float> flowStreamSegs_[kFlowBands];  // streamlines per speed band
-    std::vector<float> flowSliceSegs_[kFlowBands];   // slice gridlines per speed band
-    std::string flowLinesBuiltFor_;        // study id the line bands were built for ("" = none)
+    // with the speed of every point. Rebuilt when the shown study / toggles change. Drawn over the
+    // (visible) model while the Results node is up.
+    struct FlowLines { std::vector<float> segs, scale; };
+    FlowLines flowStream_, flowSlice_;
+    std::string flowLinesBuiltFor_;        // study id the lines were built for ("" = none)
     std::string flowLinesFailedFor_;       // study id whose overlay could not be read ("" = none)
     double flowLinesRetryAt_ = 0.0;        // ImGui time of that study's next read attempt
     bool flowShowStreamlines_ = true;      // result-panel toggles
     bool flowShowSlices_ = false;
-    double flowLinesVmax_ = 1.0;           // speed range the bands were built against
+    double flowLinesVmax_ = 1.0;           // m/s: the lines are coloured from 0 to this
     size_t flowSegsTotal_ = 0;             // candidate line segments in the overlay
     size_t flowSegsShown_ = 0;             // retained source field segments (decorative barbs excluded)
     uint32_t flowSegStride_ = 1;           // uniform ingestion stride applied to hit the budget
-    void rebuildFlowLines(AppState& st, Study& s);  // (re)parse the overlay AICM into the band arrays
+    void rebuildFlowLines(AppState& st, Study& s);  // (re)parse the overlay AICM into the lines
 
-    // Bumped by every path that mutates meshPreviewSegs_ / flowStreamSegs_ / flowSliceSegs_.
+    // Bumped by every path that mutates meshPreviewSegs_ / flowStream_ / flowSlice_.
     uint64_t overlayGeneration_ = 1;
     void bumpOverlayGeneration() { ++overlayGeneration_; }
 

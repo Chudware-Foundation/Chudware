@@ -13,6 +13,7 @@ constexpr float kTeeHalf=0.85f;       // tee centre to end, in ODs
 constexpr float kReducerHalf=0.65f;   // reducer half length, in large-end ODs
 constexpr float kBody=0.54f;          // forged body radius: slightly proud of the pipe
 constexpr float kLegShare=0.98f;      // of a leg its two ends may use up
+constexpr float kAtmosphere=101.325f; // kPa, P_ATM in core/piping/solve.cpp
 using json=nlohmann::json;
 float number(const json& j,const char* key,float fallback=0) {
     auto it=j.find(key); return it!=j.end() && it->is_number() ? it->get<float>() : fallback;
@@ -268,7 +269,7 @@ Point clearOfBends(const RunGeometry& r,Point p,float margin) {
     if(at>=low && at<=high) return p;
     return a+direction*(low<high ? std::clamp(at,low,high) : (low+high)*0.5f);
 }
-void appendRun(Soup& mesh,RunGeometry& r,float diameter,int sides) {
+void appendRun(Soup& mesh,RunGeometry& r,float diameter,int sides,int pieces) {
     const auto& path=r.path;
     if(path.size()<2) return;
     const Point startDir=unit(path[1]-path[0]),endDir=unit(path.back()-path[path.size()-2]);
@@ -280,7 +281,15 @@ void appendRun(Soup& mesh,RunGeometry& r,float diameter,int sides) {
     }
     const Point tail=path.back()-endDir*r.trim[1];
     if(length(tail-pts.back())>1e-4f) pts.push_back(tail);
-    tube(mesh,pts,diameter*0.5f,diameter*0.5f,sides,&startDir,&endDir);
+    float whole=0;
+    for(std::size_t i=1;i<pts.size();++i) whole+=length(pts[i]-pts[i-1]);
+    std::vector<Point> rings{pts.front()};
+    for(std::size_t i=1;i<pts.size();++i) {
+        const int steps=1+int((pieces-1)*length(pts[i]-pts[i-1])/whole);
+        for(int s=1;s<steps;++s) rings.push_back(pts[i-1]+(pts[i]-pts[i-1])*(float(s)/steps));
+        rings.push_back(pts[i]);
+    }
+    tube(mesh,rings,diameter*0.5f,diameter*0.5f,sides,&startDir,&endDir);
 }
 void appendRun(Soup& mesh,const std::vector<Point>& path,float od,float bendRadius,std::vector<Point>* rounded) {
     RunGeometry r; r.path=path; r.od=od; r.bendRadius=bendRadius;
@@ -292,6 +301,62 @@ void appendBend(Soup& mesh,const Bend& b,const std::vector<RunGeometry>& runs) {
     const auto &r0=runs[b.run[0]],&r1=runs[b.run[1]];
     const Point in=intoRun(r0,b.end[0])*(-1),out=intoRun(r1,b.end[1]);
     tube(mesh,b.arc,r0.od*0.5f,r1.od*0.5f,kSides,&in,&out);
+}
+void readSolution(RunGeometry& run,const json& solve) {
+    static const json none=json::array();
+    const auto list=[&](const char* key) -> const json& {
+        const auto it=solve.find(key); return it!=solve.end() && it->is_array() ? *it : none;
+    };
+    const json* link=nullptr;
+    for(const auto& l:list("links")) if(text(l,"id")==run.id) { link=&l; break; }
+    run.solved=link!=nullptr;
+    if(!link) return;
+    const float velocity=number(*link,"velocity_ms");
+    run.velocity=std::fabs(velocity);
+    run.gas=text(solve,"network_type")=="gas";
+    const auto fluid=solve.find("fluid");
+    run.column=run.gas || fluid==solve.end() ? 0 : number(*fluid,"rho")*9.80665f*1e-6f;
+    for(int e=0;e<2;++e) {
+        run.pressure[e]=0;
+        for(const auto& n:list("nodes")) if(text(n,"id")==text(*link,e?"to":"from")) run.pressure[e]=number(n,"pressure_kpa");
+    }
+    const int out=velocity>=0 ? 1 : 0;   // the end the fluid flows to
+    // A pump stands at that end, so its head is not in the pipe yet.
+    const float pump=number(*link,"pump_head_m")*1000*run.column;
+    run.pressure[out]-=out ? pump : -pump;
+    // A choked gas leaves the pipe at a higher pressure than that of the node behind it.
+    if(link->contains("exit_pressure_abs_kpa")) run.pressure[out]=number(*link,"exit_pressure_abs_kpa")-kAtmosphere;
+}
+Station stationAt(const std::vector<RunGeometry>& runs,int index,const std::vector<Bend>& bends,Point p) {
+    const RunGeometry& run=runs[index];
+    Station at;
+    float whole=run.trim[0]+run.trim[1],behind=run.trim[0],best=std::numeric_limits<float>::max(); Point q;
+    for(std::size_t k=1;k<run.rounded.size();++k) whole+=length(run.rounded[k]-run.rounded[k-1]);
+    if(whole<=0) return at;
+    for(std::size_t k=1;k<run.rounded.size();++k) {
+        const float d=segmentDistance(p,run.rounded[k-1],run.rounded[k],q);
+        if(d<best) { best=d; at={(behind+length(q-run.rounded[k-1]))/whole,q.z}; }
+        behind+=length(run.rounded[k]-run.rounded[k-1]);
+    }
+    // The run ends in the middle of a bend.
+    for(const auto& b:bends) for(int side=0;side<2;++side) if(b.run[side]==index)
+        for(std::size_t k=1;k<b.arc.size();++k) {
+            const float d=segmentDistance(p,b.arc[k-1],b.arc[k],q);
+            if(d>=best) continue;
+            best=d;
+            const float turned=(k-0.5f)/(b.arc.size()-1),past=side ? 1-turned : turned;
+            const float left=run.trim[b.end[side]]*std::max(0.0f,1-2*past)/whole;
+            at={b.end[side] ? 1-left : left,q.z};
+        }
+    return at;
+}
+float pressureAt(const RunGeometry& run,Station at) {
+    if(run.gas) {
+        const float a=run.pressure[0]+kAtmosphere,b=run.pressure[1]+kAtmosphere;
+        return std::sqrt(std::max(0.0f,a*a+(b*b-a*a)*at.travel))-kAtmosphere;
+    }
+    const float a=run.pressure[0]+run.column*run.path.front().z,b=run.pressure[1]+run.column*run.path.back().z;
+    return a+(b-a)*at.travel-run.column*at.z;
 }
 void appendFitting(Soup& mesh,const FittingGeometry& f) {
     const float d=f.od;

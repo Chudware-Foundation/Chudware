@@ -46,8 +46,11 @@ struct LitBatch {
     const std::vector<float>* xyz = nullptr;
     const std::vector<float>* nrm = nullptr;
     const std::vector<float>* rgb = nullptr;
+    // Per vertex: the place of its value on the result scale, 0..1, drawn in the legend's colour;
+    // below 0 the vertex has no value and shows its rgb.
+    const std::vector<float>* scale = nullptr;
     float rgba[4] = {0.7f, 0.7f, 0.7f, 1.0f};
-    std::uint64_t revision = 0;  // non-zero; changes whenever xyz/nrm/rgb change
+    std::uint64_t revision = 0;  // non-zero; changes whenever xyz/nrm/rgb/scale change
     // Persistent model geometry enlarges the framing radius; transient previews (rubber band,
     // ghost tube/glyph, cursor grid, hover) set this false so the camera never "breathes".
     bool bounds = true;
@@ -94,8 +97,11 @@ bool onPlaneChip(AppState& st, Plane plane);
 }  // namespace ui::simscene
 
 // Producer entry points — same meaning as above, each only called while its panel is open.
+namespace ui { class PipingPanel; }
 namespace ui::pipescene {
 bool active(AppState& st);
+// The values at the ends of the colour scale on the pipes (kPa gauge or m/s). False: no colours.
+bool colorRange(PipingPanel& panel, float& low, float& high);
 void collect(AppState& st, ui::simscene::Scene& out);
 bool toolArmed(AppState& st);
 bool handleViewport(AppState& st, const ui::simscene::ViewportCtx& vp, ImDrawList* dl);

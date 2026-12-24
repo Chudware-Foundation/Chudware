@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "../../core/sim_client.h"
-#include "../../result_ramp.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
 
 namespace ui {
@@ -213,13 +212,9 @@ bool SimManager::flowResultLinesActive(AppState &st) const {
 }
 
 void SimManager::rebuildFlowLines(AppState &st, Study &s) {
-  bool hadGeometry = false;
-  for (int b = 0; b < kFlowBands; ++b) {
-    hadGeometry = hadGeometry || !flowStreamSegs_[b].empty() ||
-                  !flowSliceSegs_[b].empty();
-    flowStreamSegs_[b].clear();
-    flowSliceSegs_[b].clear();
-  }
+  const bool hadGeometry = !flowStream_.segs.empty() || !flowSlice_.segs.empty();
+  flowStream_ = {};
+  flowSlice_ = {};
   flowLinesBuiltFor_.clear();
   flowSegsTotal_ = flowSegsShown_ = 0;
   flowSegStride_ = 1;
@@ -239,14 +234,14 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
   std::string err;
   if (!render::loadAicmFile(s.overlayPath, doc, err))
     return;
-  double vmax = (s.vmaxMps > 1e-6)
-                    ? s.vmaxMps
-                    : ((s.flowSpeed * 1.5 > 1e-6) ? s.flowSpeed * 1.5 : 1.0);
-  flowLinesVmax_ = vmax;
-  auto bandOf = [&](float spd) -> int {
-    int bi = (int)((spd / (float)vmax) * kFlowBands);
-    return bi < 0 ? 0 : (bi >= kFlowBands ? kFlowBands - 1 : bi);
-  };
+  // The scale ends at the highest speed of the field. A solver may report the speed of the incoming
+  // flow instead, which the lines exceed beside the part.
+  double vmax = s.vmaxMps;
+  for (const auto &ls : doc.lines)
+    if (ls.has_scalar && (ls.name == "slices" || ls.name == "streamlines"))
+      for (const float speed : ls.scalar)
+        vmax = std::max(vmax, (double)speed);
+  flowLinesVmax_ = vmax = vmax > 0.0 ? vmax : 1.0;
   // Small arrow heads on the streamlines show which way the fluid moves. They sit at a fixed
   // distance from each other, a fraction of the model's diagonal, whatever the length of the
   // solver's steps, and are offset from line to line so they do not form rows.
@@ -269,7 +264,7 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
   }
   // BOUNDED AT INGESTION. A fine OpenFOAM overlay can carry millions of
   // streamline/slice segments and every one of them is redrawn each frame, so
-  // the cached bands are capped at kFlowSegmentBudget. Count the candidates
+  // the cached lines are capped at kFlowSegmentBudget. Count the candidates
   // first, then keep every flowSegStride_'th segment in traversal order — a
   // uniform thinning of the whole field (not a truncation of the first N
   // lines), deterministic for a given overlay. Direction barbs cost two extra
@@ -303,7 +298,7 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
     const bool isStream = (ls.name == "streamlines");
     if (!isSlice && !isStream)
       continue;
-    std::vector<float> *dst = isSlice ? flowSliceSegs_ : flowStreamSegs_;
+    FlowLines &dst = isSlice ? flowSlice_ : flowStream_;
     float toBarb = 0.0f;    // distance left to the next arrow of this line
     size_t sinceBarb = 0;   // kept segments since the last one
     uint32_t lineNo = 0;
@@ -318,14 +313,14 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
       const bool keep = (candidate++ % flowSegStride_) == 0;
       if (!keep)
         return;
-      float spd = 0.0f;
-      if (ls.has_scalar && c < ls.scalar.size())
-        spd = 0.5f * (ls.scalar[a] + ls.scalar[c]);
-      const int bi = bandOf(spd);
+      const bool known = ls.has_scalar && c < ls.scalar.size();
+      const float from = known ? (float)(ls.scalar[a] / vmax) : -1.0f;  // -1: no speed, drawn grey
+      const float to = known ? (float)(ls.scalar[c] / vmax) : -1.0f;
       const float *pa = &ls.pts[a * 3];
       const float *pc = &ls.pts[c * 3];
-      dst[bi].insert(dst[bi].end(),
-                     {pa[0], pa[1], pa[2], pc[0], pc[1], pc[2]});
+      dst.segs.insert(dst.segs.end(),
+                      {pa[0], pa[1], pa[2], pc[0], pc[1], pc[2]});
+      dst.scale.insert(dst.scale.end(), {from, to});
       ++flowSegsShown_;
       // Barbs are a decorative direction cue, not field data, so they are drawn
       // and paid for out of the budget but never counted as shown segments —
@@ -347,8 +342,9 @@ void SimManager::rebuildFlowLines(AppState &st, Study &s) {
                 pc[0] - d[0] * barbLen + perp[0] * barbLen * 0.5f * sgn,
                 pc[1] - d[1] * barbLen + perp[1] * barbLen * 0.5f * sgn,
                 pc[2] - d[2] * barbLen + perp[2] * barbLen * 0.5f * sgn};
-            dst[bi].insert(dst[bi].end(),
-                           {pc[0], pc[1], pc[2], b[0], b[1], b[2]});
+            dst.segs.insert(dst.segs.end(),
+                            {pc[0], pc[1], pc[2], b[0], b[1], b[2]});
+            dst.scale.insert(dst.scale.end(), {to, to});
           }
         }
       }
@@ -371,24 +367,10 @@ void SimManager::collectFlowResultLines(AppState &st,
     flowLinesFailedFor_ = flowLinesBuiltFor_ == s.id ? std::string() : s.id;
     flowLinesRetryAt_ = ImGui::GetTime() + 1.0;
   }
-  for (int b = 0; b < kFlowBands; ++b) {
-    float rgb[3];
-    result_ramp::sample((b + 0.5f) / kFlowBands, rgb);
-    if (flowShowStreamlines_ && !flowStreamSegs_[b].empty()) {
-      FlowLineBatch fb;
-      fb.segs = &flowStreamSegs_[b];
-      std::copy(rgb, rgb + 3, fb.color);
-      fb.color[3] = 0.95f;
-      out.push_back(fb);
-    }
-    if (flowShowSlices_ && !flowSliceSegs_[b].empty()) {
-      FlowLineBatch fb;
-      fb.segs = &flowSliceSegs_[b];
-      std::copy(rgb, rgb + 3, fb.color);
-      fb.color[3] = 0.5f; // slices a touch fainter than streamlines
-      out.push_back(fb);
-    }
-  }
+  if (flowShowStreamlines_ && !flowStream_.segs.empty())
+    out.push_back({&flowStream_.segs, &flowStream_.scale});
+  if (flowShowSlices_ && !flowSlice_.segs.empty())
+    out.push_back({&flowSlice_.segs, &flowSlice_.scale});
 }
 
 void SimManager::runFlow(AppState &st, Study &s) {

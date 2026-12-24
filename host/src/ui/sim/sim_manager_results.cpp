@@ -156,6 +156,8 @@ bool SimManager::showResultField(AppState &st, const std::string &chunk) {
       studies_[sel_].overlayPath.empty())
     return false;
   st.activeScalarField = chunk;
+  // The velocity is drawn by the slices.
+  if (isFlowFamily(studies_[sel_].type)) flowShowSlices_ = chunk == "velocity";
   applyResultField(st, studies_[sel_]);
   return st.activeScalarField == chunk && st.docMeshHasScalar;
 }
@@ -165,7 +167,10 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     return;
   extreme_ = {};
   // A field this result does not hold is said to be missing. Another field never stands in for it.
-  const bool missing = !st.docMeshFields.empty() &&
+  // The velocity of a flow is shown by its lines, with one scale. The body stays plain: the speed
+  // beside its surface has another range.
+  const bool velocity = isFlowFamily(s.type) && st.activeScalarField == "velocity";
+  const bool missing = !velocity && !st.docMeshFields.empty() &&
       std::find(st.docMeshFields.begin(), st.docMeshFields.end(), st.activeScalarField) ==
           st.docMeshFields.end();
   if (missing) {
@@ -175,7 +180,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     st.docMeshHasScalar = false;
     st.toast(ToastLevel::Warn, name + " is not in this result. Run the study again to get it.");
   }
-  st.colormapOn = !missing;
+  st.colormapOn = !missing && !velocity;
   applyColormapToggle(st);
   probeMeshGeneration_ = st.renderer->meshGeneration();
   // Show the deformed shape at the auto (visible) scale EVERY time the result
@@ -1565,22 +1570,11 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
                              "Which result field colors the model. Switching "
                              "is instant: the same result is re-colored, no "
                              "re-solve."))) {
-        show(arr[idx[cur]].chunk);
-        // Velocity reads on the slice planes; pressure reads on the body. The
-        // body carries only the Cp scalar, so for the velocity view drop the
-        // body colormap (it would otherwise fall back to Cp) and let the
-        // speed-colored slices carry the field.
         if (flow) {
-          if (st.activeScalarField == "velocity") {
-            flowShowSlices_ = true;
-            st.colormapOn = false;
-            st.legendOn = false;
-            if (st.renderer)
-              st.renderer->setColormapMode(false);
-          } else {
-            flowShowSlices_ = false;
-          }
+          showResultField(st, arr[idx[cur]].chunk);
           rebuildFlowLines(st, s);
+        } else {
+          show(arr[idx[cur]].chunk);
         }
       }
     }
@@ -1620,7 +1614,9 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
     if (kit::fieldCheckbox(
             "colormap", "Show colormap", &st.colormapOn,
             kit::FieldOpts()
-                .withDisabled(flow && !hasFlowPlot, "This run has no display field.")
+                .withDisabled(flow && (!hasFlowPlot || st.activeScalarField == "velocity"),
+                              hasFlowPlot ? "The lines show the velocity, not the body."
+                                          : "This run has no display field.")
                 .withTip(
                 flow ? "Color the model by the selected field (Cp or "
                        "temperature; velocity shows on the slices)."
@@ -1646,13 +1642,16 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
                                  "over the model."));
       audit::nameItem(ImGui::GetItemID(), "Show streamlines");
       if (lines) rebuildFlowLines(st, s);
-      if (kit::fieldCheckbox("slices", "Show velocity slices", &flowShowSlices_,
+      const bool slices = kit::fieldCheckbox("slices", "Show velocity slices", &flowShowSlices_,
                              kit::FieldOpts()
                                  .withDisabled(!hasFlowPlot, "This run has no velocity slices.")
                                  .withTip(
-                                 "Velocity cross-section planes (mid-X / mid-Y "
-                                 "/ mid-Z) drawn as a speed-colored grid.")))
-        rebuildFlowLines(st, s);
+                                 "The velocity in the upright plane through the "
+                                 "middle of the model, along the flow. Each short "
+                                 "line points the way the fluid moves; its color "
+                                 "is the speed."));
+      audit::nameItem(ImGui::GetItemID(), "Show velocity slices");
+      if (slices) rebuildFlowLines(st, s);
     }
     if (hasDeform) {
       // Deformation: the presets are the primary control (Auto = the suggested

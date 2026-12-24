@@ -1,5 +1,5 @@
 // Pipe joints: where two or three runs meet, the pipes must stop where the elbow, tee or reducer
-// starts, and the bend must be tangent to both.
+// starts, and the bend must be tangent to both. And the solved pressure at any place along a pipe.
 #include "ui/sim/pipe_geom.h"
 
 #include <algorithm>
@@ -155,6 +155,69 @@ static void boreIsClosed() {
     CHECK(std::fabs(volume / (3.14159265 * 26.25 * 26.25 * length) - 1) < 0.01);
 }
 
+// A solved run r1 from node a to node b.
+static RunGeometry solved(std::vector<Point> path, double pa, double pb, nlohmann::json link, nlohmann::json answer) {
+    link["id"] = "r1"; link["from"] = "a"; link["to"] = "b";
+    answer["links"] = {{{"id", "other"}, {"from", "b"}, {"to", "a"}, {"velocity_ms", 9.0}}, link};
+    answer["nodes"] = {{{"id", "a"}, {"pressure_kpa", pa}}, {{"id", "b"}, {"pressure_kpa", pb}}};
+    RunGeometry r = run("r1", std::move(path));
+    readSolution(r, answer);
+    return r;
+}
+static float pressureNear(RunGeometry r, Point p) {
+    std::vector<RunGeometry> runs{r};
+    Soup m; appendRun(m, runs[0], runs[0].od);
+    return pressureAt(runs[0], stationAt(runs, 0, {}, p));
+}
+static void liquidCarriesItsOwnWeight() {
+    const nlohmann::json water{{"fluid", {{"rho", 1000.0}}}};
+    // Up 1 m and along 1 m, with 10 kPa of friction: the standing water takes 9.807 kPa on the way
+    // up and nothing on the level.
+    const auto r = solved({{0, 0, 0}, {0, 0, 1000}, {1000, 0, 1000}}, 200, 200 - 10 - 9.80665, {{"velocity_ms", 1.5}}, water);
+    CHECK(r.solved && !r.gas && near(r.velocity, 1.5f));
+    CHECK(near(pressureNear(r, {0, 0, 0}), 200));
+    CHECK(near(pressureNear(r, {1000, 0, 1000}), 180.193f));
+    CHECK(near(pressureNear(r, {0, 0, 500}), 200 - 4.903f - 2.5f, 0.1f));
+    CHECK(near(pressureNear(r, {500, 0, 1000}), 200 - 9.807f - 7.5f, 0.1f));
+    // The same pipe flowing the other way.
+    const auto back = solved({{0, 0, 0}, {0, 0, 1000}, {1000, 0, 1000}}, 200, 200 + 10 - 9.80665, {{"velocity_ms", -1.5}}, water);
+    CHECK(near(back.velocity, 1.5f));
+    CHECK(near(pressureNear(back, {0, 0, 500}), 200 - 4.903f + 2.5f, 0.1f));
+    // A pump of 40 m raises the pressure at the end it delivers to, not along the pipe.
+    const auto pumped = solved({{0, 0, 0}, {1000, 0, 0}}, 100, 100 - 20 + 392.266, {{"velocity_ms", 1.0}, {"pump_head_m", 40.0}}, water);
+    CHECK(near(pressureNear(pumped, {500, 0, 0}), 90, 0.1f));
+    CHECK(near(pressureNear(pumped, {1000, 0, 0}), 80, 0.1f));
+}
+static void gasLosesTheSquareOfItsPressure() {
+    const nlohmann::json gas{{"network_type", "gas"}, {"fluid", {{"rho", 5.0}}}};
+    const auto r = solved({{0, 0, 0}, {0, 0, 1000}}, 900 - 101.325, 300 - 101.325, {{"velocity_ms", 20.0}}, gas);
+    CHECK(r.gas);
+    CHECK(near(pressureNear(r, {0, 0, 500}), std::sqrt((900.f * 900.f + 300.f * 300.f) / 2) - 101.325f, 0.1f));
+    // Choked: the gas leaves the pipe at 450 kPa into a node at atmospheric pressure.
+    const auto choked = solved({{0, 0, 0}, {1000, 0, 0}}, 900 - 101.325, 0,
+                               {{"velocity_ms", 300.0}, {"exit_pressure_abs_kpa", 450.0}}, gas);
+    CHECK(near(pressureNear(choked, {1000, 0, 0}), 450 - 101.325f, 0.1f));
+}
+static void placesAlongAJointCountOn() {
+    std::vector<RunGeometry> runs{run("r1", {{0, 0, 0}, {0, 0, 500}}), run("r2", {{0, 0, 500}, {500, 0, 500}})};
+    const auto bends = joinRuns(runs, {});
+    CHECK(bends.size() == 1);
+    Soup m;
+    for (auto& r : runs) appendRun(m, r, r.od);
+    // The elbow belongs half to each run; both reach their end in the middle of it.
+    const Point middle = bends[0].arc[bends[0].arc.size() / 2];
+    CHECK(near(stationAt(runs, 0, bends, {0, 0, 0}).travel, 0));
+    CHECK(near(stationAt(runs, 0, bends, {0, 0, 250}).travel, 0.5f));
+    CHECK(near(stationAt(runs, 0, bends, middle).travel, 1, 0.03f));
+    CHECK(near(stationAt(runs, 1, bends, middle).travel, 0, 0.03f));
+    CHECK(near(stationAt(runs, 1, bends, middle).z, middle.z));
+    CHECK(near(stationAt(runs, 1, bends, {500, 0, 500}).travel, 1));
+    // Dividing the legs changes nothing about the pipe itself.
+    Soup fine; appendRun(fine, runs[0], runs[0].od, 24, 16);
+    CHECK(fine.xyz.size() > 10 * 9 * 24 && closed(fine));
+    CHECK(near(reach(fine, {0, 0, 1}), 500 - runs[0].trim[1]) && near(reach(fine, {1, 0, 0}), 30.15f));
+}
+
 int main() {
     boreIsClosed();
     separateRunsMeetAtTheElbow();
@@ -162,6 +225,9 @@ int main() {
     straightAndFreeEndsAreUntouched();
     teeAndReducerCutTheirPipes();
     fittingsStayOffBends();
+    liquidCarriesItsOwnWeight();
+    gasLosesTheSquareOfItsPressure();
+    placesAlongAJointCountOn();
     std::printf(failures ? "test_pipe_geom: %d failure(s)\n" : "test_pipe_geom OK\n", failures);
     return failures ? 1 : 0;
 }

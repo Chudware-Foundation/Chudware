@@ -12,7 +12,10 @@ struct MeshCache {
     std::vector<Bend> bends;
     std::vector<FittingGeometry> fittings;
     Soup mesh;
-    std::vector<float> rgb, centerline, pressureFraction;
+    std::vector<float> rgb, centerline;
+    std::vector<float> scale;            // per vertex: place on the result scale, below 0 = `rgb`
+    std::vector<Station> stations;       // per vertex
+    float low=0, high=-1;                // the ends of that scale; high < low = nothing is coloured
     std::uint64_t revision=1, lineRevision=1, networkRevision=0;
     const PipingPanel* owner=nullptr;
     const void* solveLinks=nullptr;
@@ -21,7 +24,7 @@ struct MeshCache {
     std::string selectedRun, selectedFitting, hoverRun, hoverFitting;
     std::string lastHoverRun, lastHoverFitting;
     float paletteKey[9]{};
-    bool colorBlind=false;
+    bool gas=false;
     void update(PipingPanel& panel);
     void collect(simscene::Scene& out) const;
 private:

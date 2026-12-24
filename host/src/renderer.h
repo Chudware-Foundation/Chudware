@@ -148,6 +148,8 @@ public:
     bool reuseLastFrame();
     // TIME_ELAPSED queries are opt-in; collecting them is reserved for the visible profiler.
     void setGpuTimersEnabled(bool on) { gpuTimersEnabled_ = on; }
+    // The result colours as a 256x1 texture (result_ramp.h), for whoever else draws solved values.
+    unsigned int resultRamp() { buildLut(); return lutTex_; }
     void setMesh(const Mesh& m);                          // single body, neutral color
     void setMeshes(const std::vector<PartMesh>& parts);   // multi-body, per-part colors
     void setMeshes(std::vector<PartMesh>&& parts);

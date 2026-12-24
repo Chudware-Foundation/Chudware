@@ -42,20 +42,26 @@ const char* kLitVert = R"(#version 330 core
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec3 aColor;
+layout(location=3) in float aScale;
 uniform mat4 uMVP;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec3 vColor;
+out float vScale;
 void main(){
     vWorld = aPos;
     vNormal = aNormal;
     vColor = aColor;
+    vScale = aScale;
     gl_Position = uMVP * vec4(aPos, 1.0);
 })";
 
 const char* kLitFrag = R"(#version 330 core
 uniform vec4 uColor;
 uniform bool uHasColor;
+uniform bool uHasScale;
+uniform bool uShaded;
+uniform sampler2D uRamp;   // 256x1 result ramp
 uniform vec3 uViewDir;
 uniform int uClipCount;
 uniform vec3 uClipN[3];
@@ -63,12 +69,19 @@ uniform float uClipOff[3];
 in vec3 vWorld;
 in vec3 vNormal;
 in vec3 vColor;
+in float vScale;
 out vec4 frag;
 void main(){
     for (int i = 0; i < uClipCount; ++i)
         if (dot(vWorld, uClipN[i]) > uClipOff[i]) discard;
-    vec3 n = normalize(vNormal);
-    float lambert = abs(dot(n, uViewDir));
+    float lambert = uShaded ? abs(dot(normalize(vNormal), uViewDir)) : 1.0;
+    // A result keeps the colours of its legend: the shading of a coloured body (renderer.cpp), and
+    // none at all on a line. The colour is looked up here because it is not linear between vertices.
+    if (uHasScale && vScale >= 0.0) {
+        float at = (clamp(vScale, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+        frag = vec4(texture(uRamp, vec2(at, 0.5)).rgb * min(1.0, 0.70 + 0.36 * lambert), uColor.a);
+        return;
+    }
     float specular = 0.12 * pow(lambert, 28.0);
     vec3 color = uHasColor ? vColor : uColor.rgb;
     frag = vec4(color * (0.28 + 0.72 * lambert) + color * specular, uColor.a);
@@ -187,6 +200,9 @@ void Overlays::ensureCommonProgram() {
         uLitMVP_ = glGetUniformLocation(litProg_, "uMVP");
         uLitColor_ = glGetUniformLocation(litProg_, "uColor");
         uLitHasColor_ = glGetUniformLocation(litProg_, "uHasColor");
+        uLitHasScale_ = glGetUniformLocation(litProg_, "uHasScale");
+        uLitShaded_ = glGetUniformLocation(litProg_, "uShaded");
+        uLitRamp_ = glGetUniformLocation(litProg_, "uRamp");
         uLitViewDir_ = glGetUniformLocation(litProg_, "uViewDir");
         uLitClipCount_ = glGetUniformLocation(litProg_, "uClipCount");
         uLitClipN_ = glGetUniformLocation(litProg_, "uClipN");
@@ -678,44 +694,69 @@ void Overlays::drawSimulationTriangles(const Renderer::CameraXform& cam, uint64_
 
 void Overlays::drawSimulationLitTriangles(
     const Renderer::CameraXform& cam, uint64_t batchKey, const std::vector<float>& xyz,
-    const std::vector<float>& nrm, const std::vector<float>* rgb, const float rgba[4],
+    const std::vector<float>& nrm, const std::vector<float>* rgb, const std::vector<float>* scale,
+    const float rgba[4], unsigned int rampTexture, uint64_t sourceRevision) {
+    if (xyz.size() < 9 || xyz.size() % 9 != 0 || nrm.size() != xyz.size()) return;
+    drawSimulationLit(cam, batchKey, GL_TRIANGLES, xyz, &nrm, rgb, scale, rgba, rampTexture, sourceRevision);
+}
+
+void Overlays::drawSimulationResultSegments(
+    const Renderer::CameraXform& cam, uint64_t batchKey, const std::vector<float>& xyz,
+    const std::vector<float>& scale, float lineWidth, unsigned int rampTexture, uint64_t sourceRevision) {
+    if (xyz.size() < 6 || xyz.size() % 6 != 0) return;
+    static constexpr float kNoValue[4] = {0.62f, 0.64f, 0.66f, 1.0f};
+    glLineWidth(lineWidth * widthScale_);
+    drawSimulationLit(cam, batchKey, GL_LINES, xyz, nullptr, nullptr, &scale, kNoValue, rampTexture, sourceRevision);
+}
+
+void Overlays::drawSimulationLit(
+    const Renderer::CameraXform& cam, uint64_t batchKey, unsigned int primitive,
+    const std::vector<float>& xyz, const std::vector<float>* nrm, const std::vector<float>* rgb,
+    const std::vector<float>* scale, const float rgba[4], unsigned int rampTexture,
     uint64_t sourceRevision) {
-    if (!simulationFrameActive_ || xyz.size() < 9 || xyz.size() % 9 != 0 ||
-        nrm.size() != xyz.size() || (rgb && rgb->size() != xyz.size())) return;
+    if (!simulationFrameActive_ || (rgb && rgb->size() != xyz.size()) ||
+        (scale && scale->size() * 3 != xyz.size())) return;
     SimulationBuf& buf = simulationBufs_[batchKey];
     bool contentChanged = false;
     if (sourceRevision == 0) {
         const bool positionsMatch = updateSourceStamp(buf.positions, xyz);
-        const bool normalsMatch = updateSourceStamp(buf.normals, nrm);
+        const bool normalsMatch = !nrm || updateSourceStamp(buf.normals, *nrm);
         const bool colorsMatch = !rgb || updateSourceStamp(buf.colors, *rgb);
-        contentChanged = !positionsMatch || !normalsMatch || !colorsMatch;
+        const bool scaleMatches = !scale || updateSourceStamp(buf.scale, *scale);
+        contentChanged = !positionsMatch || !normalsMatch || !colorsMatch || !scaleMatches;
     }
     const int vertCount = (int)(xyz.size() / 3);
-    const bool hasColor = rgb != nullptr;
-    const bool needsUpload = !buf.vao || !buf.vbo || !buf.nrmVbo || !buf.lit ||
-                             buf.vertCount != vertCount || buf.hasColor != hasColor ||
+    const bool hasColor = rgb != nullptr, hasScale = scale != nullptr;
+    const bool needsUpload = !buf.vao || !buf.vbo || !buf.lit || buf.primitive != primitive ||
+                             buf.vertCount != vertCount || buf.hasColor != hasColor || buf.hasScale != hasScale ||
                              buf.sourceRevision != sourceRevision || contentChanged;
     if (!buf.vao) glGenVertexArrays(1, &buf.vao);
     if (!buf.vbo) glGenBuffers(1, &buf.vbo);
-    if (!buf.nrmVbo) glGenBuffers(1, &buf.nrmVbo);
+    if (nrm && !buf.nrmVbo) glGenBuffers(1, &buf.nrmVbo);
     if (hasColor && !buf.rgbVbo) glGenBuffers(1, &buf.rgbVbo);
+    if (hasScale && !buf.scaleVbo) glGenBuffers(1, &buf.scaleVbo);
     if (needsUpload) {
         glBindVertexArray(buf.vao);
-        auto upload = [](unsigned int vbo, unsigned int attrib,
-                         const std::vector<float>& values) {
+        auto upload = [](unsigned int vbo, unsigned int attrib, int count,
+                         const std::vector<float>* values) {
+            if (!values) {
+                glDisableVertexAttribArray(attrib);
+                return;
+            }
             glBindBuffer(GL_ARRAY_BUFFER, vbo);
-            glBufferData(GL_ARRAY_BUFFER, values.size() * sizeof(float), values.data(),
+            glBufferData(GL_ARRAY_BUFFER, values->size() * sizeof(float), values->data(),
                          GL_STATIC_DRAW);
             glEnableVertexAttribArray(attrib);
-            glVertexAttribPointer(attrib, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+            glVertexAttribPointer(attrib, count, GL_FLOAT, GL_FALSE, count * sizeof(float), (void*)0);
         };
-        upload(buf.vbo, 0, xyz);
-        upload(buf.nrmVbo, 1, nrm);
-        if (hasColor) upload(buf.rgbVbo, 2, *rgb);
-        else glDisableVertexAttribArray(2);
-        buf.primitive = GL_TRIANGLES;
+        upload(buf.vbo, 0, 3, &xyz);
+        upload(buf.nrmVbo, 1, 3, nrm);
+        upload(buf.rgbVbo, 2, 3, rgb);
+        upload(buf.scaleVbo, 3, 1, scale);
+        buf.primitive = primitive;
         buf.lit = true;
         buf.hasColor = hasColor;
+        buf.hasScale = hasScale;
         buf.vertCount = vertCount;
         buf.sourceRevision = sourceRevision;
     }
@@ -724,6 +765,11 @@ void Overlays::drawSimulationLitTriangles(
     glUniformMatrix4fv(uLitMVP_, 1, GL_FALSE, cam.mvp.m);
     glUniform4fv(uLitColor_, 1, rgba);
     glUniform1i(uLitHasColor_, hasColor ? 1 : 0);
+    glUniform1i(uLitHasScale_, hasScale ? 1 : 0);
+    glUniform1i(uLitShaded_, nrm ? 1 : 0);
+    glUniform1i(uLitRamp_, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, rampTexture);
     glUniform3f(uLitViewDir_, cam.dir.x, cam.dir.y, cam.dir.z);
     glUniform1i(uLitClipCount_, clipCount_);
     if (clipCount_ > 0) {
@@ -742,8 +788,9 @@ void Overlays::drawSimulationLitTriangles(
         glDepthMask(GL_FALSE);
     }
     glBindVertexArray(buf.vao);
-    glDrawArrays(GL_TRIANGLES, 0, buf.vertCount);
+    glDrawArrays(primitive, 0, buf.vertCount);
     glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 }
@@ -759,6 +806,7 @@ void Overlays::endSimulationFrame() {
         if (it->second.vbo) glDeleteBuffers(1, &it->second.vbo);
         if (it->second.nrmVbo) glDeleteBuffers(1, &it->second.nrmVbo);
         if (it->second.rgbVbo) glDeleteBuffers(1, &it->second.rgbVbo);
+        if (it->second.scaleVbo) glDeleteBuffers(1, &it->second.scaleVbo);
         it = simulationBufs_.erase(it);
     }
     simulationFrameActive_ = false;
@@ -770,6 +818,7 @@ void Overlays::clearSimulationBuffers() {
         if (kv.second.vbo) glDeleteBuffers(1, &kv.second.vbo);
         if (kv.second.nrmVbo) glDeleteBuffers(1, &kv.second.nrmVbo);
         if (kv.second.rgbVbo) glDeleteBuffers(1, &kv.second.rgbVbo);
+        if (kv.second.scaleVbo) glDeleteBuffers(1, &kv.second.scaleVbo);
     }
     simulationBufs_.clear();
     simulationGeneration_ = 0;

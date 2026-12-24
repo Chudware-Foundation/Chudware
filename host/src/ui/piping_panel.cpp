@@ -13,8 +13,6 @@
 #include <random>
 #include <utility>
 #include <climits>
-#include <limits>
-#include <unordered_map>
 
 #include "imgui.h"
 
@@ -31,6 +29,7 @@
 #include "sim/pipe_geom.h"
 #include "sim/saved_result.h"
 #include "sim/sim_interaction.h"
+#include "sim/sim_scene.h"
 
 namespace ui {
 
@@ -3093,75 +3092,24 @@ void PipingPanel::drawNetworkLegend(AppState& st) {
         st.leftPaneTab != AppState::LP_Simulation) return;
     ImVec2 clearMin, clearMax;
     if (!ui::viewportClearRect(clearMin, clearMax)) return;
-    const auto& links = jarr(solve_, "links");
-    const auto& nodes = jarr(solve_, "nodes");
-    const void* linkIdentity = links.get_ptr<const json::array_t*>();
-    const void* nodeIdentity = nodes.get_ptr<const json::array_t*>();
-    if (legendRevision_ != networkRevision_ || legendColorBy_ != colorBy_ || legendUs_ != us_ ||
-        legendLinks_ != linkIdentity || legendNodes_ != nodeIdentity) {
-        legendRevision_ = networkRevision_; legendColorBy_ = colorBy_; legendUs_ = us_;
-        legendLinks_ = linkIdentity; legendNodes_ = nodeIdentity;
-        float low = std::numeric_limits<float>::max(), high = -low;
-        bool solved = false;
-        const auto number = [](const json& value, const char* key) {
-            return jhas(value, key) ? value[key].get<float>() : 0.0f;
-        };
-        // Match MeshCache::update in sim/pipe_mesh.cpp: only rendered, solved runs contribute;
-        // pressure uses both endpoint nodes (missing nodes are zero), velocity uses magnitude.
-        std::unordered_map<std::string, float> pressure;
-        for (const auto& node : nodes)
-            pressure.emplace(jstr(node, "id"), number(node, "pressure_kpa"));
-        for (const auto& row : runRows_) {
-            if (jbool(row.native, "suppressed", false)) continue;
-            int pointCount = 0;
-            float previous[3] = {};
-            for (const auto& point : jarr(row.native, "path")) {
-                if (!point.is_array() || point.size() != 3 ||
-                    !point[0].is_number() || !point[1].is_number() || !point[2].is_number()) continue;
-                const float p[3] = {point[0].get<float>(), point[1].get<float>(), point[2].get<float>()};
-                if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) continue;
-                const float dx = p[0] - previous[0], dy = p[1] - previous[1], dz = p[2] - previous[2];
-                if (pointCount == 0 || std::sqrt(dx * dx + dy * dy + dz * dz) > 1e-5f) {
-                    std::copy_n(p, 3, previous);
-                    ++pointCount;
-                }
-            }
-            if (pointCount < 2) continue;
-            for (const auto& link : links) if (jstr(link, "id") == row.id) {
-                solved = true;
-                if (colorBy_ == 1) {
-                    const auto from = pressure.find(jstr(link, "from"));
-                    const auto to = pressure.find(jstr(link, "to"));
-                    const float a = from != pressure.end() ? from->second : 0;
-                    const float b = to != pressure.end() ? to->second : 0;
-                    low = std::min({low, a, b}); high = std::max({high, a, b});
-                } else {
-                    const float velocity = std::fabs(number(link, "velocity_ms"));
-                    low = std::min(low, velocity); high = std::max(high, velocity);
-                }
-                break;
-            }
-        }
-        legendRangeValid_ = solved && std::isfinite(low) && std::isfinite(high) && high >= low;
-        // The range is found in SI (the coloring's own scale) and shown in the display unit; the
-        // conversion is linear, so the colour stops stay where they are.
-        const Q q = colorBy_ == 1 ? Q::Press : Q::Vel;
-        pipeLegendMin_ = (float)toDisp(low, q, us_); pipeLegendMax_ = (float)toDisp(high, q, us_);
-        // The pipes always show the network's answer, also beside an internal CFD result.
-        pipeLegendTitle_ = colorBy_ == 1 ? "Network solve: pressure" : "Network solve: velocity";
-        pipeLegendUnits_ = colorBy_ == 1 ? std::string(unitOf(q, us_)) + " gauge" : std::string(unitOf(q, us_));
-    }
-    if (!legendRangeValid_) return;
+    float low = 0.0f, high = 0.0f;
+    if (!pipescene::colorRange(*this, low, high)) return;
+    // The colours run over SI values and the legend shows the display unit; the conversion is linear,
+    // so the colour stops stay where they are.
+    const Q q = colorBy_ == 1 ? Q::Press : Q::Vel;
+    // The pipes always show the network's answer, also beside an internal CFD result.
+    std::string title = colorBy_ == 1 ? "Network solve: pressure" : "Network solve: velocity";
+    std::string units = std::string(unitOf(q, us_)) + (colorBy_ == 1 ? " gauge" : "");
     // Reuse the shared result legend without claiming the persistent FEA/CFD scalar state.
     const bool previousOn = st.legendOn;
     const float previousMin = st.legendMin, previousMax = st.legendMax;
-    st.legendOn = true; st.legendMin = pipeLegendMin_; st.legendMax = pipeLegendMax_;
-    st.legendTitle.swap(pipeLegendTitle_); st.legendUnits.swap(pipeLegendUnits_);
+    st.legendOn = true; st.legendMin = (float)toDisp(low, q, us_); st.legendMax = (float)toDisp(high, q, us_);
+    st.legendTitle.swap(title); st.legendUnits.swap(units);
     auto* dl = ImGui::GetForegroundDrawList();
     dl->PushClipRect(clearMin, clearMax, true);
     ui::drawLegend(st, dl, clearMin, clearMax, false);
     dl->PopClipRect();
-    st.legendTitle.swap(pipeLegendTitle_); st.legendUnits.swap(pipeLegendUnits_);
+    st.legendTitle.swap(title); st.legendUnits.swap(units);
     st.legendOn = previousOn; st.legendMin = previousMin; st.legendMax = previousMax;
 }
 

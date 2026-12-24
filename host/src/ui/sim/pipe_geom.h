@@ -29,8 +29,10 @@ struct RunGeometry {
     float od=60.3f, bendRadius=90.45f;
     float trim[2]{};   // cut back from path.front() / path.back() to where the joint there begins
     std::size_t first=0, end=0;
-    float pressure0=0, pressure1=0, velocity=0;
-    bool solved=false;
+    bool solved=false, gas=false;
+    float velocity=0;      // m/s, without its direction
+    float pressure[2]{};   // in the pipe at its two ends, kPa gauge
+    float column=0;        // weight of 1 mm of standing liquid, kPa
 };
 struct FittingGeometry {
     std::string id, type, runId;
@@ -59,9 +61,20 @@ float cornerTrim(const RunGeometry& run, std::size_t vertex);
 Point bendMiddle(Point at, Point in, Point out, float trim);
 // Move a point on the run's path clear of its bends and joints, `margin` from each.
 Point clearOfBends(const RunGeometry& run, Point p, float margin);
-void appendRun(Soup& mesh, RunGeometry& run, float diameter, int sides=24);
+// `pieces`: how finely the straight legs are divided, for a value that is not linear along them.
+void appendRun(Soup& mesh, RunGeometry& run, float diameter, int sides=24, int pieces=1);
 void appendRun(Soup& mesh, const std::vector<Point>& path, float od, float bendRadius,
                std::vector<Point>* rounded=nullptr);
 void appendBend(Soup& mesh, const Bend& bend, const std::vector<RunGeometry>& runs);
+// Take this run's part of a sim_piping_solve answer.
+void readSolution(RunGeometry& run, const nlohmann::json& solve);
+// A place on the centreline: the share of the run behind it and its height.
+struct Station { float travel = 0, z = 0; };
+// The place nearest to `p` on runs[run] and on the bends to its neighbours. Call after appendRun(run).
+Station stationAt(const std::vector<RunGeometry>& runs, int run, const std::vector<Bend>& bends, Point p);
+// The solved pressure there. The solver spreads the losses evenly over a run, so a liquid loses head
+// evenly and carries the weight of what stands above it; a gas loses the square of its absolute
+// pressure evenly.
+float pressureAt(const RunGeometry& run, Station at);
 void appendFitting(Soup& mesh, const FittingGeometry& fitting);
 } // namespace ui::pipescene

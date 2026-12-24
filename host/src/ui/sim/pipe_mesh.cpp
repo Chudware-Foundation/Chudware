@@ -1,10 +1,8 @@
 #include "pipe_mesh.h"
 #include "../piping_panel.h"
 #include "../../ui_theme.h"
-#include "../../result_ramp.h"
 #include <algorithm>
 #include <limits>
-#include <unordered_map>
 
 namespace ui::pipescene {
 namespace {
@@ -65,8 +63,10 @@ void MeshCache::seat(FittingGeometry& f) const {
 }
 
 void MeshCache::update(PipingPanel& panel) {
-    bool geometryChanged=owner!=&panel || networkRevision!=panel.networkRevision();
+    const bool isGas=text(panel.solveResult(),"network_type")=="gas";
+    bool geometryChanged=owner!=&panel || networkRevision!=panel.networkRevision() || gas!=isGas;
     if(geometryChanged) {
+        gas=isGas;
         owner=&panel; networkRevision=panel.networkRevision(); runs.clear(); fittings.clear(); bends.clear(); mesh.clear(); centerline.clear();
         hoverRun.clear(); hoverFitting.clear();
         for(const auto& r:array(panel.network(),"runs")) {
@@ -114,7 +114,7 @@ void MeshCache::update(PipingPanel& panel) {
         };
         for(std::size_t i=0;i<runs.size();++i) {
             auto& r=runs[i];
-            r.first=mesh.xyz.size(); appendRun(mesh,r,r.od); trace(r.rounded);
+            r.first=mesh.xyz.size(); appendRun(mesh,r,r.od,24,gas?16:1); trace(r.rounded);   // the pressure of a gas falls in a curve
             for(const auto& b:bends) {
                 if(b.run[0]!=int(i)) continue;
                 trace(b.arc);
@@ -136,22 +136,15 @@ void MeshCache::update(PipingPanel& panel) {
             }
             f.end=mesh.xyz.size();
         }
-        rgb.resize(mesh.xyz.size()); pressureFraction.resize(mesh.xyz.size()/3);
-        auto fractions=[&](std::size_t first,std::size_t end,const RunGeometry& run) {
-            for(std::size_t i=first;i<end;i+=3) {
-                const Point p{mesh.xyz[i],mesh.xyz[i+1],mesh.xyz[i+2]};
-                float dist=std::numeric_limits<float>::max(),travel=0,bestTravel=0;
-                for(std::size_t k=1;k<run.rounded.size();++k) {
-                    Point q; const float d=segmentDistance(p,run.rounded[k-1],run.rounded[k],q);
-                    if(d<dist) { dist=d; bestTravel=travel+length(q-run.rounded[k-1]); }
-                    travel+=length(run.rounded[k]-run.rounded[k-1]);
-                }
-                pressureFraction[i/3]=travel>0?bestTravel/travel:0;
-            }
+        rgb.resize(mesh.xyz.size()); scale.resize(mesh.xyz.size()/3); stations.assign(mesh.xyz.size()/3,{});
+        const auto place=[&](std::size_t first,std::size_t end,int run) {
+            for(std::size_t i=first;i<end;i+=3)
+                stations[i/3]=stationAt(runs,run,bends,{mesh.xyz[i],mesh.xyz[i+1],mesh.xyz[i+2]});
         };
-        for(const auto& r:runs) fractions(r.first,r.end,r);
-        for(const auto& f:fittings)
-            for(const auto& r:runs) if(r.id==f.runId) { fractions(f.first,f.end,r); break; }
+        for(int i=0;i<int(runs.size());++i) {
+            place(runs[i].first,runs[i].end,i);
+            for(const auto& f:fittings) if(f.runId==runs[i].id) place(f.first,f.end,i);
+        }
         ++revision; ++lineRevision;
     }
     const auto& links=array(panel.solveResult(),"links"); const auto& nodes=array(panel.solveResult(),"nodes");
@@ -160,47 +153,33 @@ void MeshCache::update(PipingPanel& panel) {
     const bool solveChanged=geometryChanged || solveLinks!=linkIdentity || solveNodes!=nodeIdentity;
     if(solveChanged) {
         solveLinks=linkIdentity; solveNodes=nodeIdentity;
-        std::unordered_map<std::string,float> pressure;
-        for(const auto& n:nodes) pressure.emplace(text(n,"id"),number(n,"pressure_kpa"));
-        for(auto& r:runs) {
-            r.solved=false;
-            for(const auto& l:links) if(text(l,"id")==r.id) {
-                r.velocity=std::fabs(number(l,"velocity_ms"));
-                auto a=pressure.find(text(l,"from")),b=pressure.find(text(l,"to"));
-                r.pressure0=a!=pressure.end()?a->second:0; r.pressure1=b!=pressure.end()?b->second:0;
-                r.solved=true; break;
-            }
-        }
+        for(auto& r:runs) readSolution(r,panel.solveResult());
     }
     const auto& pal=ui::palette;
     const float* roles[]={pal.partDefault,pal.selectionHighlight,pal.hoverHighlight};
     bool paletteChanged=false;
     for(int r=0;r<3;++r) for(int c=0;c<3;++c) if(paletteKey[r*3+c]!=roles[r][c]) { paletteKey[r*3+c]=roles[r][c]; paletteChanged=true; }
-    if(colorBlind!=result_ramp::colorBlind) { colorBlind=result_ramp::colorBlind; paletteChanged=true; }
     const std::string sr=panel.selectedRunId(); const auto& sf=panel.selectedFittingId();
     // Hover changes are tracked against the last colours, without re-tessellating the network.
     bool colorsChanged=geometryChanged || solveChanged || paletteChanged || colorBy!=panel.colorBy() || selectedRun!=sr || selectedFitting!=sf || lastHoverRun!=hoverRun || lastHoverFitting!=hoverFitting;
     if(!colorsChanged) return;
     colorBy=panel.colorBy(); selectedRun=sr; selectedFitting=sf; lastHoverRun=hoverRun; lastHoverFitting=hoverFitting;
-    float low=std::numeric_limits<float>::max(),high=-low;
-    for(const auto& r:runs) if(r.solved) {
-        if(colorBy==1) { low=std::min({low,r.pressure0,r.pressure1}); high=std::max({high,r.pressure0,r.pressure1}); }
-        else { low=std::min(low,r.velocity); high=std::max(high,r.velocity); }
+    const auto valueAt=[&](const RunGeometry& r,std::size_t i) {
+        return colorBy==1 ? pressureAt(r,stations[i/3]) : r.velocity;
+    };
+    low=std::numeric_limits<float>::max(); high=-low;
+    if(colorBy>0) for(const auto& r:runs) if(r.solved) for(std::size_t i=r.first;i<r.end;i+=3) {
+        const float value=valueAt(r,i); low=std::min(low,value); high=std::max(high,value);
     }
     // The highlight orange is also a colour of the result ramp, so a coloured network keeps its
     // values and shows only the hover.
-    const float* selection=colorBy>0 && low<=high ? nullptr : pal.selectionHighlight;
+    const float* selection=low<=high ? nullptr : pal.selectionHighlight;
     auto colour=[&](std::size_t first,std::size_t end,const RunGeometry* run,const float* highlight) {
-        float c[3];
+        const bool value=!highlight && colorBy>0 && run && run->solved;
         for(std::size_t i=first;i<end;i+=3) {
-            std::copy_n(highlight?highlight:pal.partDefault,3,c);
-            if(!highlight && colorBy>0 && run && run->solved) {
-                float value=run->velocity;
-                if(colorBy==1)
-                    value=run->pressure0+(run->pressure1-run->pressure0)*pressureFraction[i/3];
-                result_ramp::sample(high>low ? (value-low)/(high-low) : 0.5f,c);
-            }
-            std::copy_n(c,3,rgb.begin()+i);
+            std::copy_n(highlight?highlight:pal.partDefault,3,rgb.begin()+i);
+            // One value everywhere has no place between the ends: the legend shows it in the lowest colour.
+            scale[i/3]=!value ? -1 : high>low ? std::clamp((valueAt(*run,i)-low)/(high-low),0.0f,1.0f) : 0;
         }
     };
     for(const auto& r:runs) colour(r.first,r.end,&r,r.id==hoverRun ? pal.hoverHighlight : r.id==selectedRun ? selection : nullptr);
@@ -211,7 +190,7 @@ void MeshCache::update(PipingPanel& panel) {
             const float* c=f.id==hoverFitting?pal.hoverHighlight:selection;
             for(std::size_t i=r->first;i<r->end;i+=3) {
                 const Point p{mesh.xyz[i],mesh.xyz[i+1],mesh.xyz[i+2]};
-                if(length(p-f.origin)<r->bendRadius*0.8f+r->od*0.5f) std::copy_n(c,3,rgb.begin()+i);
+                if(length(p-f.origin)<r->bendRadius*0.8f+r->od*0.5f) { std::copy_n(c,3,rgb.begin()+i); scale[i/3]=-1; }
             }
         }
     }
@@ -219,7 +198,7 @@ void MeshCache::update(PipingPanel& panel) {
 }
 void MeshCache::collect(simscene::Scene& out) const {
     if(!mesh.xyz.empty()) {
-        simscene::LitBatch b; b.key=0x1000; b.xyz=&mesh.xyz; b.nrm=&mesh.nrm; b.rgb=&rgb; b.revision=revision;
+        simscene::LitBatch b; b.key=0x1000; b.xyz=&mesh.xyz; b.nrm=&mesh.nrm; b.rgb=&rgb; b.scale=&scale; b.revision=revision;
         std::copy_n(ui::palette.partDefault,4,b.rgba); b.rgba[3]=1; out.lit.push_back(b);
     }
     if(!centerline.empty()) {
