@@ -761,6 +761,52 @@ export function onlyCadCommands(script: string, mounted: ReadonlySet<string>): b
   return ran;
 }
 
+// CAD commands spell a flag with hyphens (`--job-id`) for an argument every guide and
+// error names with underscores (`job_id`); the runtime refuses `--job_id` as unknown. Spell
+// such a flag its way. `argumentsOf` gives a CAD command's argument names. Quoted text,
+// heredoc bodies, other programs and unknown flags stay as they were.
+export function hyphenatedFlags(script: string, argumentsOf: (command: string) => ReadonlySet<string> | undefined): string {
+  let out = "", quote = "", command: ReadonlySet<string> | undefined, named = false;
+  let heredocs: string[] = [];
+  for (let i = 0; i < script.length;) {
+    const char = script[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') { out += script.slice(i, i + 2); i += 2; continue; }
+      if (char === quote) quote = "";
+      out += char; i++;
+      continue;
+    }
+    if (char === "\n") {
+      out += char; i++;
+      for (const end of heredocs) {
+        while (i < script.length) {
+          const stop = script.indexOf("\n", i);
+          const line = script.slice(i, stop < 0 ? script.length : stop + 1);
+          out += line; i += line.length;
+          if (line.trim() === end) break;
+        }
+      }
+      heredocs = []; named = false; command = undefined;
+      continue;
+    }
+    if (";&|()`".includes(char)) { named = false; command = undefined; out += char; i++; continue; }
+    if (char === " " || char === "\t" || char === "\r") { out += char; i++; continue; }
+    const heredoc = /^<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/.exec(script.slice(i, i + 80));
+    if (heredoc) { heredocs.push(heredoc[2]); out += heredoc[0]; i += heredoc[0].length; continue; }
+    // One word: plain characters up to the next space, separator or quote.
+    const word = /^(?:\\[\s\S]|[^\s;&|()`'"\\])+/.exec(script.slice(i))?.[0] ?? "";
+    if (!word) { quote = char === "'" || char === '"' ? char : ""; out += char; i++; continue; }
+    const starts = i === 0 || /[\s;&|()`]/.test(script[i - 1]);
+    const flag = starts && command ? /^--([A-Za-z]\w*)/.exec(word)?.[1] : undefined;
+    if (flag?.includes("_") && command?.has(flag)) {
+      out += `--${flag.replaceAll("_", "-")}` + word.slice(flag.length + 2);
+    } else out += word;
+    if (starts && !named && !/^[A-Za-z_]\w*=/.test(word)) { named = true; command = argumentsOf(word); }
+    i += word.length;
+  }
+  return out;
+}
+
 export default async function cadExtension(pi: ExtensionAPI) {
   if (helperOnly) {
     pi.on("session_start", async () => { await pi.setActiveTools([]); });
@@ -914,6 +960,10 @@ export default async function cadExtension(pi: ExtensionAPI) {
     if (event.toolName === "eval" && event.input.timeout === undefined) {
       return { input: { ...event.input, timeout: 120 } };
     }
+    if (event.toolName === "bash" && typeof event.input.command === "string") {
+      const command = hyphenatedFlags(event.input.command, name => registered.get(name)?.arguments);
+      if (command !== event.input.command) return { input: { ...event.input, command } };
+    }
   });
   // OMP's Eval description renders the live bridge names, including mounted
   // tool commands. A mount would therefore rewrite the provider tool array even
@@ -976,7 +1026,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
   let disposeAdmission: (() => void) | undefined;
   let refreshTools: ((fresh?: boolean) => Promise<void>) | undefined;
   let disposeRefresh: (() => void) | undefined;
-  const registered = new Map<string, { signature: string; loadMode: "essential" | "discoverable" }>();
+  const registered = new Map<string, { signature: string; loadMode: "essential" | "discoverable"; arguments: ReadonlySet<string> }>();
   // The bridge retains the runtime's original presentation across newly
   // created root and child factories. An enabled descriptor can otherwise say
   // "essential" even though it was first registered as a discoverable device.
@@ -1055,7 +1105,8 @@ export default async function cadExtension(pi: ExtensionAPI) {
         }
       },
     });
-    registered.set(tool.name, { signature, loadMode });
+    registered.set(tool.name, { signature, loadMode,
+      arguments: new Set(Object.keys((tool.input_schema as { properties?: object }).properties ?? {})) });
   }
   // A non-forced OMP update preserves its base prompt and announces mount
   // deltas. If that base already advertises a CAD tool that is now unavailable,

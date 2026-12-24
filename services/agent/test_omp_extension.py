@@ -806,21 +806,55 @@ _CAD_COMMANDS = {
 }
 
 
-def test_only_plain_cad_commands_pass_the_restricted_shell(tmp_path):
+def _run_shell_helpers(tmp_path, code):
+    """The JSON that `code` prints, run beside the extension's exported shell helpers."""
     binary = os.environ.get("CHUDWARE_OMP_BIN") or shutil.which("bun")
     if not binary:
         pytest.skip("needs the runtime (CHUDWARE_OMP_BIN) or bun to run the extension's code")
     source = Path(__file__).with_name("omp_extension.ts").read_text(encoding="utf-8")
     start = source.index("export function onlyCadCommands")
     script = tmp_path / "check.ts"
-    script.write_text(source[start:source.index("export default async function", start)] +
-                      f"const cases = {json.dumps([_CAD_COMMANDS[True], _CAD_COMMANDS[False]])};\n"
-                      "const mounted = new Set(['measure', 'add_features']);\n"
-                      "console.log(JSON.stringify(cases.map(list => list.map(item => onlyCadCommands(item, mounted)))));\n",
+    script.write_text(source[start:source.index("export default async function", start)] + code,
                       encoding="utf-8")
     done = subprocess.run([binary, "run", str(script)], cwd=tmp_path, env={**os.environ, "BUN_BE_BUN": "1"},
                           capture_output=True, encoding="utf-8", timeout=60, check=True)
-    accepted, refused = json.loads(done.stdout)
+    return json.loads(done.stdout)
+
+
+# What the agent typed, and what reaches the runtime. None: unchanged.
+_FLAG_SPELLINGS = [
+    ("sim_cancel --job_id cw_ab12", "sim_cancel --job-id cw_ab12"),
+    ("sim_cancel --job_id=cw_ab12", "sim_cancel --job-id=cw_ab12"),
+    ("A=1 sim_cancel --job_id x; sim_cancel --job_id y && sim_cancel --job_id z | tail -1",
+     "A=1 sim_cancel --job-id x; sim_cancel --job-id y && sim_cancel --job-id z | tail -1"),
+    ("sim_cancel \\\n  --job_id x", "sim_cancel \\\n  --job-id x"),
+    ("measure --doc_id 'a --job_id b' --label \"--doc_id \\\" --doc_id\" --doc_id c",
+     "measure --doc-id 'a --job_id b' --label \"--doc_id \\\" --doc_id\" --doc-id c"),
+    ("measure --doc_id d <<'EOF'\nmeasure --doc_id d\nEOF\nmeasure --doc_id e",
+     "measure --doc-id d <<'EOF'\nmeasure --doc_id d\nEOF\nmeasure --doc-id e"),
+    ("sim_cancel --job-id x", None),
+    ("sim_cancel --job_ref x", None),        # not an argument of this tool
+    ("python run.py --job_id x", None),      # another program
+    ("echo sim_cancel --job_id x", None),
+    ("sim_cancel x--job_id y", None),
+    ("cat <<EOF\nsim_cancel --job_id x\nEOF", None),
+    ("sim_cancel 'unfinished --job_id x", None),
+    ("", None),
+]
+
+
+def test_cad_command_flags_take_underscores_or_hyphens(tmp_path):
+    result = _run_shell_helpers(tmp_path, f"const cases = {json.dumps([typed for typed, _ in _FLAG_SPELLINGS])};\n"
+        "const tools = new Map([['sim_cancel', new Set(['job_id'])], ['measure', new Set(['doc_id', 'label'])]]);\n"
+        "console.log(JSON.stringify(cases.map(item => hyphenatedFlags(item, name => tools.get(name)))));\n")
+    assert result == [typed if sent is None else sent for typed, sent in _FLAG_SPELLINGS]
+
+
+def test_only_plain_cad_commands_pass_the_restricted_shell(tmp_path):
+    accepted, refused = _run_shell_helpers(
+        tmp_path, f"const cases = {json.dumps([_CAD_COMMANDS[True], _CAD_COMMANDS[False]])};\n"
+        "const mounted = new Set(['measure', 'add_features']);\n"
+        "console.log(JSON.stringify(cases.map(list => list.map(item => onlyCadCommands(item, mounted)))));\n")
     assert [c for c, ok in zip(_CAD_COMMANDS[True], accepted) if not ok] == []
     assert [c for c, ok in zip(_CAD_COMMANDS[False], refused) if ok] == []
 
