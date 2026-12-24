@@ -1109,8 +1109,9 @@ def _doc(doc_id: Optional[str]) -> str:
 # this agent touched since its last call) rides in the reply as a JSON key, never as prose
 # after the JSON: trailing text breaks every json.loads of a tool reply (error paths, wait_job,
 # the sketch guard). Daemon mode only; the legacy engine has no shared documents.
-_FOREIGN_EDITS_HINT = ("another client edited these parts since your last call — re-check "
-                       "their current state before overwriting")
+_FOREIGN_EDITS_HINT = ("someone else (the user in the app, or another chat or agent) edited "
+                       "these parts since your last call — re-check their current state before "
+                       "overwriting")
 
 # A reply longer than this many characters is saved whole under <CACHE>/results and replaced
 # by an envelope that keeps every small field. The host trims what the model sees (46 KB) and

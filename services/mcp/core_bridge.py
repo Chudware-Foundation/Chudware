@@ -413,6 +413,9 @@ def _agent_call() -> bool:
 # key so task names reused by another session cannot share documents or notes.
 CURRENT_AGENT: ContextVar[object] = ContextVar("cad_current_agent", default=None)
 _FOREIGN_EDITS_PENDING: dict[object, list] = {}
+# The newest foreign revision each agent was told about, per document. The daemon repeats a
+# record on every call until a reply carries a revision (a render or a measurement has none).
+_FOREIGN_EDITS_TOLD: dict[object, dict] = {}
 _FOREIGN_EDITS_LOCK = threading.Lock()
 # A hold that outlasts this is not a preview finishing: the user has a feature form
 # open, which renews its hold every second until they accept or cancel it.
@@ -432,6 +435,19 @@ def _take_resolution_row(doc_id: str):
     return rows.get(str(doc_id))
 
 
+def _buffer_foreign_edits(edits: list) -> None:
+    """Keep the records the calling agent has not been told about yet."""
+    agent = CURRENT_AGENT.get()
+    with _FOREIGN_EDITS_LOCK:
+        told = _FOREIGN_EDITS_TOLD.setdefault(agent, {})
+        for edit in edits:
+            if isinstance(edit, dict) and edit.get("revision") is not None:
+                if told.get(edit.get("doc_id")) == edit["revision"]:
+                    continue
+                told[edit.get("doc_id")] = edit["revision"]
+            _FOREIGN_EDITS_PENDING.setdefault(agent, []).append(edit)
+
+
 def consume_foreign_edits() -> list:
     """Drain only the calling agent's buffered foreign-edit records."""
     with _FOREIGN_EDITS_LOCK:
@@ -442,9 +458,10 @@ def release_run_state(run_id, open_ids=None) -> None:
     """Release completed run notifications and stale internal-document marks."""
     from services.agent.request_context import owner_key
     with _FOREIGN_EDITS_LOCK:
-        for key in list(_FOREIGN_EDITS_PENDING):
-            if isinstance(key, tuple) and key and key[0] == run_id:
-                _FOREIGN_EDITS_PENDING.pop(key, None)
+        for buffer in (_FOREIGN_EDITS_PENDING, _FOREIGN_EDITS_TOLD):
+            for key in list(buffer):
+                if isinstance(key, tuple) and key and key[0] == run_id:
+                    buffer.pop(key, None)
     if open_ids is not None:
         owner = owner_key()
         with _INTERNAL_DOCS_LOCK:
@@ -468,8 +485,7 @@ def _call_via_daemon(method: str, params: Optional[dict]) -> dict:
         if isinstance(result, dict):
             fe = result.pop("_foreign_edits", None)
             if isinstance(fe, list) and fe:
-                with _FOREIGN_EDITS_LOCK:
-                    _FOREIGN_EDITS_PENDING.setdefault(CURRENT_AGENT.get(), []).extend(fe)
+                _buffer_foreign_edits(fe)
         if not (isinstance(result, dict) and result.pop("_is_error", False)):
             return result if isinstance(result, dict) else {"result": result}
         code = str(result.get("code", ""))

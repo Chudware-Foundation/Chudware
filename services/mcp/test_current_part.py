@@ -19,6 +19,8 @@ Run: python3 -m pytest services/mcp/test_current_part.py -q
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from services.mcp import cad_common
@@ -517,3 +519,38 @@ def test_foreign_edit_notes_are_consumed_only_by_receiving_agent(monkeypatch):
         assert "a-part" in note and "b-part" not in note
         assert "\nnote:" not in cad_common._dumps({"ok": True})
     assert bridge.consume_foreign_edits() == []
+
+
+def test_one_foreign_edit_is_reported_once(monkeypatch):
+    """One measure_part reply listed the same edit three times, and so did the next ones."""
+    from services.mcp import daemon_bridge
+
+    bridge = cad_common.cb
+    monkeypatch.setattr(bridge, "_FOREIGN_EDITS_PENDING", {})
+    monkeypatch.setattr(bridge, "_FOREIGN_EDITS_TOLD", {})
+    revision = 20
+
+    class FakeClient:
+        def call(self, method, params):
+            # A reply without a revision leaves the daemon's last-seen mark where it was.
+            return {"ok": True, "_foreign_edits": [{
+                "doc_id": params["doc_id"], "revision": revision,
+                "source_kind": "agent", "method": "doc_apply_ops"}]}
+
+    def reported(*docs):
+        for doc in docs:
+            bridge._call_via_daemon("doc_measure", {"doc_id": doc})
+        reply = json.loads(cad_common._dumps({"ok": True}))
+        return [(row["doc_id"], row["revision"]) for row in reply.get("foreign_edits", [])]
+
+    monkeypatch.setattr(daemon_bridge, "client", lambda: FakeClient())
+    with cad_common.agent_doc_context("A", scope="run-a"):
+        assert reported("eye", "eye", "rail", "eye") == [("eye", 20), ("rail", 20)]
+        assert reported("eye", "rail") == []
+        revision = 21
+        assert reported("eye") == [("eye", 21)]
+    with cad_common.agent_doc_context("B", scope="run-a"):
+        assert reported("eye") == [("eye", 21)]
+    assert len(bridge._FOREIGN_EDITS_TOLD) == 2
+    bridge.release_run_state("run-a")
+    assert bridge._FOREIGN_EDITS_TOLD == {}
