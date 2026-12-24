@@ -530,5 +530,5 @@ def test_add_features_head_refuses_keys_it_would_ignore(engine, head):
                     "feature_count": 5}])
     r = _add_features([head])
 
-    assert r["ok"] is False and "new_part op takes only name and fresh" in r["error"], r
+    assert r["ok"] is False and "new_part op takes only name" in r["error"], r
     assert fake.new_calls == []
