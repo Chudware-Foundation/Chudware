@@ -589,11 +589,15 @@ static void refuse_stray_edit_feature_keys(const json& op, const json& feature) 
 // A params list replaces the whole list (patch semantics), so a sketch edit that sent
 // one constraint silently deleted every other one (live 2026-12-17: the sketch lost its
 // constraints and the part went empty). Dropping existing sketch entities or constraints
-// therefore needs `replace: true`; the error names the ids and the per-item ops.
+// therefore needs `replace: true`; the error names the ids and the per-item ops. Sending
+// both lists rewrites the sketch: the constraints auto-define measured from the old
+// coordinates (`auto: true`) go with it and are not held against the edit.
 static void refuse_silent_sketch_list_drop(const json& feature, const json& params, bool replace) {
     if (replace || feature.value("type", std::string()) != "sketch") return;
     if (!feature.contains("params") || !feature["params"].is_object()) return;
     const json& current = feature["params"];
+    const auto sent = [&](const char* list) { return params.contains(list) && params[list].is_array(); };
+    const bool rewrites = sent("entities") && sent("constraints");
     std::string msg;
     for (const char* list : {"entities", "constraints"}) {
         if (!params.contains(list) || !current.contains(list) || !current[list].is_array()) continue;
@@ -607,7 +611,8 @@ static void refuse_silent_sketch_list_drop(const json& feature, const json& para
         std::vector<std::string> dropped;
         for (const json& item : current[list])
             if (item.is_object() && item.contains("id") && item["id"].is_string() &&
-                !kept.count(item["id"].get<std::string>()))
+                !kept.count(item["id"].get<std::string>()) &&
+                !(rewrites && item.value("auto", false)))
                 dropped.push_back(item["id"].get<std::string>());
         if (dropped.empty()) continue;
         std::string ids;

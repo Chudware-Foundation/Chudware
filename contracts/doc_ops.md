@@ -1399,3 +1399,10 @@ default 0), the turn in which the step plays (doc_schema.md "Exploded view steps
 `asm_explode_auto` writes the automatic plan with its stages. Its `scale` now scales the free
 room left between parts instead of every distance, so a small value no longer leaves parts inside
 each other.
+
+## 48. Rewriting a sketch through `edit_feature` (append-only, 2026-12-23)
+
+Amends section 41. When `params.entities` and `params.constraints` are both lists, a dropped
+constraint with `auto: true` (one that `sketch_fully_define` made) does not count as a silent drop.
+Dropped entities and dropped constraints without `auto: true` still need `replace: true`, and so
+does a `params.constraints` list sent alone.

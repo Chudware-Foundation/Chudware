@@ -2024,6 +2024,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     naming them): change one item with sketch_add_constraint / sketch_set_dim
                     / sketch_delete_constraint (or the sketch_*_entity ops), send the complete
                     list, or add "replace": true to the op to rewrite the list on purpose.
+                    Sending both lists rewrites the sketch: auto:true constraints then drop
+                    without the flag.
                     params.constraints defaults to [] on creation only. refs.plane accepts
                     XY/XZ/YZ/top/front/right -> plane.top/plane.front/plane.right.
                     NEW sketches and sketch_add_entity batches finish with sketch_fully_define

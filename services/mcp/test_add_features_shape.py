@@ -5379,6 +5379,46 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
 
 
 @enginetest
+def test_a_sketch_rewrite_may_drop_automatic_constraints():
+    """An edit with complete new entities and constraints was refused for the auto dimensions
+    of the old outline, which the caller had never written."""
+    from services.agent.agent_turn import _bind_tool
+    add = _bind_tool("add_features")
+    doc = _cb.call("doc_new", {"name": "sketch_rewrite"})["doc_id"]
+
+    def outline(width):
+        points = [[0, 0], [width, 0], [width, 5], [0, 5]]
+        return [{"id": f"e{i + 1}", "type": "line", "p1": points[i], "p2": points[(i + 1) % 4]}
+                for i in range(4)]
+
+    def constraints():
+        return _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0]["params"]["constraints"]
+
+    try:
+        first = json.loads(add(doc_id=doc, ops=[
+            {"type": "sketch", "refs": {"plane": "plane.top"},
+             "params": {"entities": outline(10), "constraints": []}},
+            {"type": "extrude", "refs": {"profile": "$0"}, "params": {"depth": 2}}]))
+        assert first["ok"] and first["volume_mm3"] == pytest.approx(100), first
+        assert all(c["auto"] for c in constraints())
+        mine = [{"id": "c90", "type": "horizontal", "refs": ["e1"]}]
+        # Constraints alone keep the guard: that edit once emptied a part.
+        alone = json.loads(add(doc_id=doc, ops=[
+            {"op": "edit_feature", "id": "f1", "params": {"constraints": mine}}]))
+        assert not alone["ok"] and alone["detail"]["reason"] == "sketch_list_drop", alone
+        rewrite = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": "f1", "params": {
+            "entities": outline(14), "constraints": mine}}]))
+        assert rewrite["ok"] and rewrite["volume_mm3"] == pytest.approx(140), rewrite
+        assert [c["type"] for c in constraints() if not c.get("auto")] == ["horizontal"]
+        # What the caller wrote is still protected.
+        lost = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": "f1", "params": {
+            "entities": outline(12), "constraints": []}}]))
+        assert not lost["ok"] and lost["detail"]["reason"] == "sketch_list_drop", lost
+    finally:
+        _cb.call("doc_close", {"doc_id": doc})
+
+
+@enginetest
 @pytest.mark.parametrize("axis", [
     {"kind": "edge", "sketch": "$0", "entity": "e5"},
     {"kind": "sketch_entity", "sketch": "$0", "entity": "e5"},
