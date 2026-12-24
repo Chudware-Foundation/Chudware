@@ -13,6 +13,48 @@ from contextlib import contextmanager
 from typing import Any, BinaryIO, Iterator
 
 
+def _replace_within_folder(source: Any, target: Any) -> bool:
+    """Replace *target* by *source* beside it where Windows refuses ``os.replace``.
+
+    The Python side of ``renameWithinFolder`` in core/util/platform_paths.cpp, which says why.
+    """
+    source, target = os.path.abspath(os.fsdecode(source)), os.path.abspath(os.fsdecode(target))
+    folder, name = os.path.split(target)
+    if os.path.dirname(source) != folder:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    set_information = ctypes.WinDLL("ntdll").NtSetInformationFile
+    set_information.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.LPVOID,
+                                wintypes.ULONG, ctypes.c_int]
+    set_information.restype = ctypes.c_long
+
+    encoded = name.encode("utf-16-le", "surrogatepass")
+
+    class RenameInfo(ctypes.Structure):  # FILE_RENAME_INFORMATION_EX
+        _fields_ = [("flags", wintypes.DWORD), ("root", wintypes.HANDLE),
+                    ("name_bytes", wintypes.DWORD), ("name", ctypes.c_byte * (len(encoded) + 2))]
+
+    # DELETE | SYNCHRONIZE; FILE_SHARE_READ | WRITE | DELETE; OPEN_EXISTING.
+    handle = create(source, 0x00110000, 0x7, None, 3, 0x80, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        return False
+    try:
+        # Replace if it exists, with POSIX semantics. 65 is FileRenameInformationEx.
+        info = RenameInfo(0x3, None, len(encoded))
+        ctypes.memmove(info.name, encoded, len(encoded))
+        status = (ctypes.c_void_p * 2)()
+        return set_information(handle, status, ctypes.byref(info), ctypes.sizeof(info), 65) >= 0
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
 def replace(source: Any, target: Any) -> None:
     """``os.replace`` that outlasts a reader: Windows refuses to replace an open file."""
     deadline = time.monotonic() + 3.0
@@ -21,7 +63,11 @@ def replace(source: Any, target: Any) -> None:
             os.replace(source, target)
             return
         except PermissionError:
-            if os.name != "nt" or time.monotonic() >= deadline:
+            if os.name != "nt":
+                raise
+            if _replace_within_folder(source, target):
+                return
+            if time.monotonic() >= deadline:
                 raise
             time.sleep(0.01)
 

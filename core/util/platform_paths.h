@@ -61,10 +61,10 @@ bool processAlive(long pid);
 // empty in the browser).
 std::filesystem::path developerSourceRoot();
 
-// rename(from, to) over an existing file. Windows refuses while any process has `to`
-// open, so there it retries for up to three seconds; readers of these small shared
-// files (config.json, conversations) are gone within milliseconds. The old file stays
-// in place on failure.
+// rename(from, to) over an existing file. A plain Windows rename is refused while any
+// process has `to` open, or holds the folder without sharing write. Between two names in
+// one folder, both are worked around; only an open that does not share delete still blocks,
+// and that is retried for a few seconds. The old file stays in place on failure.
 bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
                  std::error_code& ec);
 

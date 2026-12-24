@@ -18,6 +18,13 @@
 #include "util/platform_paths.h"
 #include "util/portable_ref.h"
 
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
 using nlohmann::json;
 namespace fs = std::filesystem;
 namespace doc = chudware::doc;
@@ -285,6 +292,35 @@ TEST_CASE("a path is written in the disk's letter case on Windows") {
     lower[0] = static_cast<wchar_t>(std::towlower(lower[0]));
     CHECK(chudware::platform::onDiskSpelling(fs::path(lower)).native()[0] == spelled.native()[0]);
     CHECK(std::iswupper(spelled.native()[0]));
+}
+
+TEST_CASE("a file is replaced while another process holds it or its folder open") {
+    // Each of these refused every settings save for as long as the handle stayed open.
+    TempRoot t("replace");
+    const auto target = t.dir / "config.json", staged = t.dir / "config.json.tmp";
+    const auto write = [](const fs::path& path, const char* text) {
+        std::ofstream(path, std::ios::trunc) << text;
+    };
+    const auto replacedWhileHeld = [&](const fs::path& held, DWORD access, DWORD share) {
+        write(target, "old");
+        write(staged, "new");
+        const HANDLE handle = ::CreateFileW(held.c_str(), access, share, nullptr, OPEN_EXISTING,
+                                            FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        REQUIRE(handle != INVALID_HANDLE_VALUE);
+        std::error_code plain, ec;
+        fs::rename(staged, target, plain);
+        CHECK(plain);  // the plain rename is what fails
+        const bool replaced = chudware::platform::replaceFile(staged, target, ec);
+        ::CloseHandle(handle);
+        std::string text;
+        std::ifstream(target) >> text;
+        return replaced && !ec && text == "new" && !fs::exists(staged);
+    };
+    const DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    CHECK(replacedWhileHeld(t.dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ));
+    CHECK(replacedWhileHeld(t.dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_DELETE));
+    CHECK(replacedWhileHeld(target, FILE_READ_ATTRIBUTES, all));
+    CHECK(replacedWhileHeld(target, GENERIC_READ, all));
 }
 #endif
 

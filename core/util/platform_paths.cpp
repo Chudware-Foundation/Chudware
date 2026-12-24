@@ -233,12 +233,58 @@ bool packagedApp() {
 #endif
 }
 
+#if defined(_WIN32)
+namespace {
+// Rename `from` to `to` in the same folder where a plain rename is refused. POSIX semantics
+// replace a file that others hold open, as long as they share delete. A bare name keeps
+// Windows from opening the folder for writing, which fails while anyone holds the folder
+// without sharing write; only the NT call reads a bare name as "in the same folder".
+bool renameWithinFolder(const std::filesystem::path& from, const std::filesystem::path& to) {
+    if (from.parent_path() != to.parent_path()) return false;
+    struct IoStatus {
+        void* status;
+        ULONG_PTR information;
+    };
+    using SetInformationFile = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+    static const auto setInformationFile = reinterpret_cast<SetInformationFile>(
+        reinterpret_cast<void*>(
+            ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile")));
+    if (!setInformationFile) return false;
+    struct RenameInfo {  // FILE_RENAME_INFORMATION_EX
+        DWORD flags;
+        HANDLE root;
+        DWORD nameBytes;
+        wchar_t name[MAX_PATH];
+    } info{};
+    const std::wstring name = to.filename().native();
+    if (name.empty() || name.size() >= MAX_PATH) return false;
+    info.flags = 0x3;  // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+    info.nameBytes = static_cast<DWORD>(name.size() * sizeof(wchar_t));
+    std::memcpy(info.name, name.data(), info.nameBytes);
+    const HANDLE file = ::CreateFileW(from.c_str(), DELETE | SYNCHRONIZE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    IoStatus io{};
+    constexpr int kFileRenameInformationEx = 65;
+    const LONG status =
+        setInformationFile(file, &io, &info, sizeof(info), kFileRenameInformationEx);
+    ::CloseHandle(file);
+    return status >= 0;
+}
+}  // namespace
+#endif
+
 bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
                  std::error_code& ec) {
     std::filesystem::rename(from, to, ec);
 #if defined(_WIN32)
     for (int i = 0; i < 300 && (ec.value() == ERROR_ACCESS_DENIED ||
                                 ec.value() == ERROR_SHARING_VIOLATION); ++i) {
+        if (renameWithinFolder(from, to)) {
+            ec.clear();
+            break;
+        }
         ::Sleep(10);
         std::filesystem::rename(from, to, ec);
     }

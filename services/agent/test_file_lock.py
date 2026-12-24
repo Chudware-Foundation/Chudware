@@ -58,6 +58,37 @@ def test_replace_waits_for_a_reader_to_finish(tmp_path):
     assert file_lock.read_text(target) == "new"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to replace a held file")
+@pytest.mark.parametrize("held, access, share", [
+    ("folder", 0x1, 0x1),  # FILE_LIST_DIRECTORY, sharing read only
+    ("folder", 0x1, 0x5),
+    ("file", 0x80, 0x7),  # FILE_READ_ATTRIBUTES, sharing everything
+    ("file", 0x80000000, 0x7),
+])
+def test_replace_works_while_the_file_or_folder_stays_held(tmp_path, held, access, share):
+    import ctypes
+    from ctypes import wintypes
+
+    target, fresh = tmp_path / "config.json", tmp_path / "config.json.tmp"
+    target.write_text("old", encoding="utf-8")
+    fresh.write_text("new", encoding="utf-8")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    path = tmp_path if held == "folder" else target
+    # OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS, which opening a folder needs.
+    handle = wintypes.HANDLE(kernel.CreateFileW(str(path), wintypes.DWORD(access), share, None,
+                                                3, 0x02000000, None))
+    assert handle.value != ctypes.c_void_p(-1).value
+    try:
+        with pytest.raises(PermissionError):
+            os.replace(fresh, target)
+        file_lock.replace(fresh, target)
+    finally:
+        kernel.CloseHandle(handle)
+    assert target.read_text(encoding="utf-8") == "new"
+    assert not fresh.exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows' own LK_LOCK gives up")
 def test_every_record_lock_outwaits_a_slow_holder(tmp_path, monkeypatch):
     """LK_LOCK fails after about nine seconds, which lost the waiting process's write."""

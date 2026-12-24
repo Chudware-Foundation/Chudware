@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -909,7 +910,16 @@ std::string takeConfigCorruptionWarning() {
 }
 
 
-static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
+// On failure `why`, when given, says what stopped the save.
+static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch,
+                            std::string* why = nullptr) {
+    const auto failed = [why](const std::string& what, const std::error_code& cause = {}) {
+        std::string reason = cause ? what + ": " + cause.message() : what;
+        while (!reason.empty() && (reason.back() == '.' || reason.back() == ' ')) reason.pop_back();
+        std::fprintf(stderr, "[chudware] settings not saved: %s\n", reason.c_str());
+        if (why) *why = reason;
+        return false;
+    };
     const std::string path = configPath();
     // However this returns, readConfigFile looks at the file again on its next call.
     struct MarkWritten {
@@ -931,7 +941,8 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
             try {
                 nlohmann::json old;
                 in >> old;
-                if (in.bad()) return false;  // I/O failure is not a parse failure.
+                // I/O failure is not a parse failure.
+                if (in.bad()) return failed(path + " could not be read");
                 if (old.is_object()) {
                     stored = std::move(old);
                     j = chudware::config_secrets::reveal(stored);
@@ -939,18 +950,20 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
             } catch (const nlohmann::json::parse_error&) {
                 corrupt = true;
             } catch (...) {
-                return false;
+                return failed(path + " could not be read");
             }
         } else {
             // Missing config is a first run; an existing but unreadable one must
             // never be treated as empty and replaced by a partial settings patch.
-            if (std::filesystem::exists(path, ec) || ec) return false;
+            if (std::filesystem::exists(path, ec) || ec)
+                return failed(path + " could not be opened", ec);
         }
     }
     try {
         patch(j);
     } catch (...) {
-        return false;  // a throwing patch must not leave a partial write behind
+        // a throwing patch must not leave a partial write behind
+        return failed(path + " has a value of the wrong type");
     }
     if (corrupt) {
         // Preserve unknown (possibly recoverable) credentials and other keys before
@@ -963,15 +976,10 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
             if (ec) break;
             backup = stem + "-" + std::to_string(i);
         }
-        if (ec) {
-            std::fprintf(stderr, "[chudware] cannot check config backup: %s\n", ec.message().c_str());
-            return false;
-        }
+        if (ec) return failed("the damaged settings file could not be backed up", ec);
         std::filesystem::rename(path, backup, ec);
-        if (ec) {
-            std::fprintf(stderr, "[chudware] cannot back up corrupt config: %s\n", ec.message().c_str());
-            return false;  // fail closed; do not overwrite the only copy
-        }
+        // fail closed; do not overwrite the only copy
+        if (ec) return failed("the damaged settings file could not be backed up", ec);
         std::fprintf(stderr, "[chudware] corrupt settings file moved to %s\n", backup.c_str());
         {
             std::lock_guard<std::mutex> guard(g_configWarningMutex);
@@ -995,36 +1003,52 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
         );
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
         const int tmpFd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (tmpFd < 0) return false;
+        if (tmpFd < 0)
+            return failed(tmp + " could not be created", {errno, std::generic_category()});
         size_t written = 0;
         while (written < data.size()) {
             const ssize_t n = ::write(tmpFd, data.data() + written, data.size() - written);
-            if (n <= 0) { ::close(tmpFd); std::filesystem::remove(tmp, ec); return false; }
+            if (n <= 0) {
+                const std::error_code cause(errno, std::generic_category());
+                ::close(tmpFd);
+                std::filesystem::remove(tmp, ec);
+                return failed(tmp + " could not be written", cause);
+            }
             written += static_cast<size_t>(n);
         }
         if (::fsync(tmpFd) != 0 || ::close(tmpFd) != 0) {
+            const std::error_code cause(errno, std::generic_category());
             std::filesystem::remove(tmp, ec);
-            return false;
+            return failed(tmp + " could not be written", cause);
         }
 #else
         {
             std::ofstream out(tmp, std::ios::trunc);
-            if (!out) return false;
+            const auto cause = [] {
+#if defined(_WIN32)
+                return std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+#else
+                return std::error_code(errno, std::generic_category());
+#endif
+            };
+            if (!out) return failed(tmp + " could not be created", cause());
             out << data;
-            if (!out) return false;
+            out.close();  // a full disk shows only once the buffer is written out
+            if (!out) return failed(tmp + " could not be written", cause());
         }
 #endif
         chudware::platform::replaceFile(tmp, path, ec);
         if (ec) {
+            const std::error_code cause = ec;
             std::filesystem::remove(tmp, ec);  // don't leave a stray tmp behind
-            return false;
+            return failed(path + " could not be replaced", cause);
         }
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
         (void)::chmod(path.c_str(), 0600);
 #endif
         appstatePersistSync();  // WASM: flush IDBFS; no-op on desktop
-    } catch (...) {
-        return false;
+    } catch (const std::exception& e) {
+        return failed(e.what());
     }
     return true;
 }
@@ -1136,13 +1160,15 @@ private:
             dirty_ = false;
             writing_ = true;
             lock.unlock();
+            std::string why;
             const bool ok = writeConfigJson([&](nlohmann::json& live) {
                 mergeConfigChanges(live, inFlightBefore_, inFlightAfter_);
-            });
+            }, &why);
             if (!ok) {
                 std::lock_guard<std::mutex> warningLock(g_configWarningMutex);
-                g_configCorruptionWarning = "Settings could not be saved. Check the settings "
-                                            "directory's permissions and available disk space.";
+                g_configCorruptionWarning = "Settings could not be saved: " + why +
+                                            ". Chudware tries again with your next change and "
+                                            "when it closes.";
             }
             lock.lock();
             if (!ok) {
