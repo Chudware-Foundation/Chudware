@@ -49,7 +49,7 @@ using FaceFocus = std::vector<char>;
 // of them was there before the operation.
 FaceFocus changed_faces(const TopoDS_Shape& result, const TopoDS_Shape& source);
 
-// BOPAlgo_CheckerSI with two changes, neither of which changes what it looks for.
+// BOPAlgo_CheckerSI with three changes, none of which changes what it looks for.
 //
 // The per-face pass: OCCT checks a B-spline face against itself by meshing it and walking
 // from every pair of touching mesh triangles. Where a boundary row of poles collapses to one
@@ -66,6 +66,9 @@ FaceFocus changed_faces(const TopoDS_Shape& result, const TopoDS_Shape& source);
 // reversed surfaces (the same point set; pcurves turned with them, and every edge keeps its
 // use in the shell). By default that is each patch with a collapsed row, reversed in U: a
 // 1.5 mm corner patch against the fillet it runs into took 62 s on OCCT 7.9.3 and 0.2 s so.
+//
+// The pairs: OCCT intersects every two sub-shapes whose boxes overlap. Those whose convex hulls
+// are further apart than their tolerances reach are left out.
 class SelfIntersectionChecker : public BOPAlgo_CheckerSI {
 public:
     // Replaces the default choice. One entry per face of the argument, in

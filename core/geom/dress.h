@@ -113,6 +113,8 @@ struct FilletResult {
     // the isolated worker on the exact BinTools copy returned), so callers need not
     // re-run that whole-body check.
     bool document_validated = false;
+    // For op_provenance_record; empty unless the operation history was being recorded.
+    std::string provenance;
 };
 
 // On the requested-radius fast path exactly one build is attempted. Otherwise a

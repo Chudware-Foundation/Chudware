@@ -70,6 +70,15 @@ FilletRunoffPlan fillet_runoff_plan(const TopoDS_Shape& shape,
                                     const TopTools_IndexedDataMapOfShapeListOfShape& edge_faces,
                                     double radius);
 
+// The radii up to `largest` (ascending, mm) at which a constant blend of `edges` would use up a
+// face it rolls on: where it reaches another edge of the face, meets the blend of one that is
+// selected too, closes over a round edge's own centre, or takes the last of a side between two
+// corners. Only a guide to where a blend stops building: the kernel decides, and edges that are
+// neither straight nor round are left out.
+std::vector<double> fillet_size_limits(
+    const std::vector<TopoDS_Edge>& edges,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edge_faces, double largest);
+
 struct FilletRunoff {
     TopoDS_Shape extended;           // `shape` with skirts, same-domain faces merged
     std::vector<TopoDS_Shape> trim;  // per support: the region the blend may not keep

@@ -1,5 +1,6 @@
 #include "geom/self_check.h"
 #include "geom/body_parts.h"
+#include "geom/hull_gap.h"
 #include "util/process_isolation.h"
 #include "util/thread_pool.h"
 
@@ -50,6 +51,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Iterator.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax2d.hxx>
 #include <gp_Torus.hxx>
 #include <gp_Trsf2d.hxx>
@@ -297,12 +299,12 @@ struct FaceSelfCheck {
     }
 };
 
-// OCCT's pairs of sub-shapes with overlapping boxes, less those in which neither one is in
-// `focus`.
-class FocusIterator : public BOPDS_IteratorSI {
+// OCCT's pairs of sub-shapes with overlapping boxes, less those that cannot interfere because
+// their convex hulls are apart, and those in which neither one is in `focus` (if given).
+class NearbyPairs : public BOPDS_IteratorSI {
 public:
-    FocusIterator(const Handle(NCollection_BaseAllocator)& allocator,
-                  const TopTools_MapOfShape& focus)
+    NearbyPairs(const Handle(NCollection_BaseAllocator)& allocator,
+                const TopTools_MapOfShape* focus)
         : BOPDS_IteratorSI(allocator), focus_(focus) {}
 
 protected:
@@ -310,22 +312,81 @@ protected:
                    const Standard_Real fuzzy) override {
         BOPDS_IteratorSI::Intersect(context, obb, fuzzy);
         const int count = myDS->NbSourceShapes();
-        std::vector<char> focused(static_cast<std::size_t>(count), 0);
-        for (int i = 0; i < count; ++i) focused[i] = focus_.Contains(myDS->Shape(i));
-        const auto in_focus = [&](int i) { return i >= 0 && i < count && focused[i]; };
+        reaches_.assign(static_cast<std::size_t>(count), {});
+        std::vector<char> focused(static_cast<std::size_t>(count), 1);
+        for (int i = 0; focus_ && i < count; ++i) focused[i] = focus_->Contains(myDS->Shape(i));
         for (int k = 0; k < myLists.Length(); ++k) {
             BOPDS_VectorOfPair kept(256, myAllocator);
             for (BOPDS_VectorOfPair::Iterator it(myLists(k)); it.More(); it.Next()) {
                 Standard_Integer a = 0, b = 0;
                 it.Value().Indices(a, b);
-                if (in_focus(a) || in_focus(b)) kept.Append(it.Value());
+                if (a >= 0 && b >= 0 && a < count && b < count &&
+                    ((!focused[a] && !focused[b]) || apart(a, b, fuzzy)))
+                    continue;
+                kept.Append(it.Value());
             }
             myLists(k) = kept;
         }
     }
 
 private:
-    const TopTools_MapOfShape& focus_;
+    struct Reach {
+        bool made = false;
+        Hull hull;
+        double tolerance = 0.0;  // the largest of the sub-shape's and its parts'
+    };
+
+    const Reach& reach(int i) {
+        Reach& out = reaches_[static_cast<std::size_t>(i)];
+        if (out.made) return out;
+        out.made = true;
+        const BOPDS_ShapeInfo& info = myDS->ShapeInfo(i);
+        const TopoDS_Shape& shape = info.Shape();
+        const auto take = [&](const TopoDS_Shape& part, Hull& into) {
+            const int at = myDS->Index(part);
+            if (at < 0) return false;
+            const Reach& own = reach(at);
+            into.add(own.hull);
+            out.tolerance = std::max(out.tolerance, own.tolerance);
+            return true;
+        };
+        bool complete = true;
+        if (info.ShapeType() == TopAbs_VERTEX) {
+            const TopoDS_Vertex& vertex = TopoDS::Vertex(shape);
+            out.tolerance = BRep_Tool::Tolerance(vertex);
+            out.hull.add(BRep_Tool::Pnt(vertex).XYZ());
+        } else if (info.ShapeType() == TopAbs_EDGE) {
+            const TopoDS_Edge& edge = TopoDS::Edge(shape);
+            out.tolerance = BRep_Tool::Tolerance(edge);
+            out.hull.add_edge(edge, {info.Box()});
+            for (TopExp_Explorer end(edge, TopAbs_VERTEX); end.More(); end.Next())
+                complete = take(end.Current(), out.hull) && complete;
+        } else if (info.ShapeType() == TopAbs_FACE) {
+            const TopoDS_Face& face = TopoDS::Face(shape);
+            out.tolerance = BRep_Tool::Tolerance(face);
+            Hull edges;
+            for (TopExp_Explorer edge(face, TopAbs_EDGE); edge.More(); edge.Next())
+                complete = take(edge.Current(), edges) && complete;
+            out.hull.add_face(face, edges, 0.0, info.Box());
+            out.hull.remove_repeated();
+        } else {
+            complete = false;
+        }
+        if (!complete) out.hull = Hull();
+        return out;
+    }
+
+    // Each may reach past its hull by its tolerance, and interferes within its tolerance.
+    bool apart(int a, int b, double fuzzy) {
+        const Reach &one = reach(a), &other = reach(b);
+        if (!one.hull.known() || !other.hull.known()) return false;
+        const double enough =
+            2.0 * (one.tolerance + other.tolerance) + fuzzy + Precision::Confusion();
+        return hull_gap(one.hull, other.hull, enough).at_least >= enough;
+    }
+
+    const TopTools_MapOfShape* focus_;
+    std::vector<Reach> reaches_;
 };
 
 }  // namespace
@@ -341,13 +402,13 @@ FaceFocus changed_faces(const TopoDS_Shape& result, const TopoDS_Shape& source) 
 
 void SelfIntersectionChecker::Init(const Message_ProgressRange& range) {
     BOPAlgo_CheckerSI::Init(range);
-    if (!focused_ || HasErrors() || myDS == nullptr) return;
-    FocusIterator* focused = new FocusIterator(myAllocator, focus_);
-    focused->SetDS(myDS);
-    focused->Prepare(myContext, myUseOBB, myFuzzyValue);
-    focused->UpdateByLevelOfCheck(myLevelOfCheck);
+    if (HasErrors() || myDS == nullptr) return;
+    NearbyPairs* pairs = new NearbyPairs(myAllocator, focused_ ? &focus_ : nullptr);
+    pairs->SetDS(myDS);
+    pairs->Prepare(myContext, myUseOBB, myFuzzyValue);
+    pairs->UpdateByLevelOfCheck(myLevelOfCheck);
     delete myIterator;
-    myIterator = focused;
+    myIterator = pairs;
 }
 
 // BOPAlgo_CheckerSI::Perform (unchanged from OCCT 7.9.1 through 7.9.3) with the face pass replaced.

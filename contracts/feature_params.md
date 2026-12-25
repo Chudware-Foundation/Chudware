@@ -1345,3 +1345,18 @@ Amends "Cut targets and cut warnings". On `mode:"add"`/`"boss"`, `body` names th
 solid joins, with the same spellings and the same refusal of an unknown or consumed id. Other
 bodies it touches stay separate, and the feature carries a `warning` naming them. A new solid that
 does not touch the named body is refused. `body` with `mode:"new"` or `merge:false` is refused.
+
+## `fillet`: order of the correction search (append-only, 2026-12-24)
+
+Amends "`fillet` — deterministic search". Once a constant radius below the request has built, the
+search first tries the sizes on either side of up to four radii at which a selected edge's faces
+run out of room (another edge, the blend of another selected edge, a side between two corners, the
+centre of a round edge). They are steps of the same halving search, which then continues with what
+is left. The rules above stay as they are: every size is built and checked, `tolerance_mm` and the
+limit of 72 probes are unchanged, and the result does not depend on the machine or its load.
+
+- `probes` is lower than before for the same fillet.
+- Where every size up to the limit builds and none above it does, `effective` is the same as
+  before. Where sizes in between fail too, it can be another verified size below the request.
+- The rebuild that follows a literal correction can reuse the verified result of the search
+  instead of building it again. It reports the one probe that found it.

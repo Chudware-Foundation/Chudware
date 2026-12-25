@@ -482,6 +482,8 @@ struct CompileCache {
     // previous compile's result, already measured, and its own result shares most faces
     // with it. Memory only, never persisted.
     document_detail::VolumeMemo::Known volumes;
+    // The fillets whose radius the last compile corrected. Memory only, never persisted.
+    std::vector<document_detail::CorrectedFillet> corrected_fillets;
 };
 
 namespace {
@@ -1281,7 +1283,8 @@ DocumentCompiler::DocumentCompiler(const json& document, const json& environment
                                    std::map<std::string, std::string> stopped_features)
     : stopped(std::move(stopped_features)), doc(document), env_json(environment),
       cache(std::move(lent)), env(parse_env(environment)),
-      volumes(cache ? &cache->volumes : nullptr) {}
+      volumes(cache ? &cache->volumes : nullptr),
+      known_fillets(cache ? cache->corrected_fillets : std::vector<CorrectedFillet>()) {}
 
 std::optional<CompileResult> DocumentCompiler::prepare(::geom::DisplayQuality quality,
                                                        bool with_display, bool with_owners) {
@@ -2750,6 +2753,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         cache->chain = std::move(chain);
         cache->snaps = std::move(new_snaps);
         cache->volumes = volumes.take();
+        cache->corrected_fillets = std::move(corrected_fillets);
         if (!truncated && bc) {
             // Rebase slices on this result so a few surviving bodies do not pin
             // an older, much larger AICM packet.

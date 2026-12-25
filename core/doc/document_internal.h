@@ -4,6 +4,7 @@
 // callers remain in document.h.
 #include "doc/build_watch.h"
 #include "doc/document.h"
+#include "geom/dress.h"
 #include "geom/exact_volume.h"
 #include "geom/plane.h"
 #include "geom/sheetmetal.h"
@@ -205,6 +206,14 @@ private:
     const Known* prior_;
 };
 
+// A picked fillet built at another radius than asked for. The document takes that radius as its
+// own and compiles again, which asks for this result.
+struct CorrectedFillet {
+    TopoDS_Shape body;
+    std::vector<TopoDS_Edge> edges;
+    ::geom::FilletResult result;
+};
+
 // The lifetime of this state is exactly one compile_document call, including
 // any restored prefix. Each feature updates the same maps and status record.
 // It owns its inputs, because an abandoned build outlives that call (build_watch.h).
@@ -299,6 +308,9 @@ private:
     ImportCache import_cache;
     // A volume belongs to its shape, so any earlier compile can supply it.
     VolumeMemo volumes;
+    // From the previous compile, and for the next one.
+    const std::vector<CorrectedFillet> known_fillets;
+    std::vector<CorrectedFillet> corrected_fillets;
     TopTools_MapOfShape valid_bodies;  // known to pass BRepCheck, see geom::unify_same_domain
     NCollection_DataMap<TopoDS_Shape, TopoDS_Shape> valid_given;  // see CompileResult::valid_given
 
@@ -315,6 +327,10 @@ private:
     };
     using SeedTool = std::pair<TopoDS_Shape, std::string>;
 
+    // What the previous compile's search built with this radius on these edges.
+    std::optional<::geom::FilletResult> known_fillet(const TopoDS_Shape& body,
+                                                     const std::vector<TopoDS_Edge>& edges,
+                                                     double radius) const;
     void record_tool(const std::string& fid, const char* role, const TopoDS_Shape& shp);
     std::map<std::string, SheetBase>::iterator sheet_base(const std::string& body,
             std::set<std::string>* history = nullptr);

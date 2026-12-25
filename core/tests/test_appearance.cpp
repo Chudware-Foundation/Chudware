@@ -1612,6 +1612,38 @@ TEST_CASE("persisted build state: an inadmissible cache entry is a reported skip
     REQUIRE(doc_close(opened.at("doc_id").get<std::string>()));
 }
 
+TEST_CASE("a corrected fillet is not built again at the radius the search found") {
+    using namespace chudware::doc;
+    const auto part = [](double radius) {
+        return json{{"features", json::array({
+            json{{"id", "stock"}, {"type", "box"}, {"length", 40.0}, {"width", 30.0}, {"height", 20.0}},
+            json{{"id", "round"}, {"type", "fillet"}, {"body", "stock"}, {"radius", radius},
+                 {"edges", {{"of", "edge"}, {"parallel", "z"}}}}})}};
+    };
+    auto cache = make_compile_cache();
+    const CompileResult searched = compile_document(part(100.0), json::object(), cache.get());
+    REQUIRE(searched.ok);
+    const json report = searched.statuses.back().data.at("fillet");
+    const double effective = report.at("effective").at("radius").get<double>();
+    REQUIRE(report.at("adjustment") == "upper");
+
+    const CompileResult again = compile_document(part(effective), json::object(), cache.get());
+    REQUIRE(again.ok);
+    CHECK(again.shapes.at(0).IsSame(searched.shapes.at(0)));
+    CHECK(again.owner_map == searched.owner_map);
+    const CompileResult afresh = compile_document(part(effective), json::object());
+    REQUIRE(afresh.ok);
+    CHECK_FALSE(afresh.shapes.at(0).IsSame(searched.shapes.at(0)));
+    CHECK(again.owner_map == afresh.owner_map);
+    CHECK(again.volume == afresh.volume);
+    CHECK(again.statuses.back().data == afresh.statuses.back().data);
+    CHECK(again.statuses.back().warning == afresh.statuses.back().warning);
+
+    const CompileResult other = compile_document(part(effective * 0.5), json::object(), cache.get());
+    REQUIRE(other.ok);
+    CHECK_FALSE(other.shapes.at(0).IsSame(searched.shapes.at(0)));
+}
+
 TEST_CASE("failed cold open exposes no standalone tools and preserves its authored archive") {
     using namespace chudware::doc;
     const json tree = boolean_tool_tree(true);

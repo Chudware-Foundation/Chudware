@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -133,6 +134,7 @@ extern char** environ;
 #include "geom/booleans.h"
 #include "geom/exact_volume.h"
 #include "geom/dress.h"
+#include "geom/fillet_runoff.h"
 #include "geom/op_history.h"
 #include "geom/self_check.h"
 #include "geom/curves.h"
@@ -1573,6 +1575,89 @@ TEST_CASE("fillet correction retains all vertical edges and sound geometry") {
     const double expected = 40.0 * 30.0 * 20.0 -
         (4.0 - PI) * rounded.effective_radius * rounded.effective_radius * 20.0;
     CHECK(solid_volume(rounded.shape) == doctest::Approx(expected).epsilon(1e-4));
+}
+
+TEST_CASE("a fillet's likely limits are the sizes of the faces it rolls on") {
+    const auto limits = [](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges) {
+        TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+        TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+        std::vector<double> out = geom::fillet_size_limits(edges, edge_faces, 100.0);
+        CHECK(std::is_sorted(out.begin(), out.end()));
+        for (double& limit : out) limit = std::round(limit * 1e6) / 1e6;
+        return out;
+    };
+    const auto has = [](const std::vector<double>& all, double limit) {
+        return std::any_of(all.begin(), all.end(),
+                           [&](double one) { return std::abs(one - limit) < 1e-5; });
+    };
+    // Blends on both sides of a face share its width; one alone has all of it.
+    const TopoDS_Shape box = geom::make_box(40, 30, 20);
+    const std::vector<TopoDS_Edge> upright{
+        edge_between(box, gp_Pnt(40, 30, 0), gp_Pnt(40, 30, 20)),
+        edge_between(box, gp_Pnt(40, 0, 0), gp_Pnt(40, 0, 20))};
+    for (const TopoDS_Edge& edge : upright) REQUIRE_FALSE(edge.IsNull());
+    CHECK(has(limits(box, upright), 15.0));
+    CHECK(has(limits(box, upright), 40.0));
+    CHECK_FALSE(has(limits(box, {upright.front()}), 15.0));
+    CHECK(has(limits(box, {upright.front()}), 30.0));
+
+    // The side a 3 mm chamfer leaves between two blended ones: it is 3 sqrt(2) long, and each
+    // blend takes tan(22.5 deg) of its radius.
+    BRepBuilderAPI_MakePolygon outline;
+    for (const gp_Pnt& p : {gp_Pnt(0, 0, 0), gp_Pnt(40, 0, 0), gp_Pnt(40, 27, 0), gp_Pnt(37, 30, 0),
+                            gp_Pnt(0, 30, 0)})
+        outline.Add(p);
+    outline.Close();
+    const TopoDS_Shape prism =
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(0, 0, 25));
+    std::vector<TopoDS_Edge> top;
+    for (TopExp_Explorer ex(prism, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        const BRepAdaptor_Curve curve(edge);
+        if (std::abs(curve.Value(curve.FirstParameter()).Z() - 25) < 1e-9 &&
+            std::abs(curve.Value(curve.LastParameter()).Z() - 25) < 1e-9 &&
+            std::none_of(top.begin(), top.end(), [&](const auto& e) { return e.IsSame(edge); }))
+            top.push_back(edge);
+    }
+    REQUIRE(top.size() == 5);
+    const double side = 3.0 * std::sqrt(2.0) / (2.0 * std::tan(PI / 8.0));
+    CHECK(has(limits(prism, top), side));
+    const auto rounded = geom::fillet_edges(prism, 12.0, top);
+    REQUIRE_MESSAGE(rounded.failure == geom::FilletFailure::none, rounded.reason);
+    CHECK(rounded.effective_radius < side);
+    CHECK(rounded.effective_radius > side - 2.0 * rounded.tolerance_mm);
+    CHECK(rounded.probes < 12);
+
+    // Two pins 12 mm apart on a disc: half the gap, the gap, and their own radius.
+    const auto pin = [](double x, double radius, double bottom, double height) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 0, bottom), gp_Dir(0, 0, 1)), radius, height)
+            .Shape();
+    };
+    const TopoDS_Shape pins =
+        geom::fuse(geom::fuse(pin(0, 30, -5, 10), pin(-6, 4, 0, 20)), pin(6, 4, 0, 20));
+    std::vector<TopoDS_Edge> feet;
+    for (TopExp_Explorer ex(pins, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        const BRepAdaptor_Curve curve(edge);
+        if (curve.GetType() == GeomAbs_Circle && curve.Circle().Radius() < 5 &&
+            curve.Circle().Location().Z() < 6 &&
+            std::none_of(feet.begin(), feet.end(), [&](const auto& e) { return e.IsSame(edge); }))
+            feet.push_back(edge);
+    }
+    REQUIRE(feet.size() == 2);
+    const std::vector<double> between = limits(pins, feet);
+    CHECK(has(between, 2.0));
+    CHECK(has(between, 4.0));
+    CHECK(has(between, 20.0));  // to the disc's edge
+}
+
+TEST_CASE("a corrected fillet ends one step below its limit in a few attempts") {
+    const TopoDS_Shape box = geom::make_box(40, 30, 20);
+    const auto rounded = geom::fillet_edges(box, 100.0, Eigen::Vector3d(0, 0, 1));
+    REQUIRE_MESSAGE(rounded.failure == geom::FilletFailure::none, rounded.reason);
+    CHECK(rounded.effective_radius < 15.0);
+    CHECK(rounded.effective_radius >= 15.0 - 2.0 * rounded.tolerance_mm);
+    CHECK(rounded.probes <= 10);
 }
 
 TEST_CASE("oversize fillet clamps multiple spline edges") {
@@ -3418,6 +3503,50 @@ TopoDS_Shape read_fixture(const char* name) {
 }
 
 }  // namespace
+
+TEST_CASE("leaving out bodies that are apart does not change the self-intersection check") {
+    std::mt19937 random(20261224);
+    const auto between = [&](double low, double high) {
+        return std::uniform_real_distribution<double>(low, high)(random);
+    };
+    int interfering = 0, clear = 0;
+    for (int round = 0; round < 60; ++round) {
+        TopoDS_Compound group;
+        BRep_Builder builder;
+        builder.MakeCompound(group);
+        for (int i = 0; i < 4; ++i) {
+            const double r = between(2, 5);
+            TopoDS_Shape body;
+            switch (random() % 5) {
+                case 0: body = BRepPrimAPI_MakeBox(r, between(2, 8), between(2, 8)).Shape(); break;
+                case 1: body = BRepPrimAPI_MakeCylinder(r, between(2, 8)).Shape(); break;
+                case 2: body = BRepPrimAPI_MakeCone(r, 0.5 * r, between(2, 8)).Shape(); break;
+                case 3: body = BRepPrimAPI_MakeSphere(r).Shape(); break;
+                default: body = BRepPrimAPI_MakeTorus(r, 0.3 * r).Shape();
+            }
+            if (round % 3 == 0) {  // a loose corner reaches as far as its tolerance says
+                TopExp_Explorer corner(body, TopAbs_VERTEX);
+                if (corner.More()) builder.UpdateVertex(TopoDS::Vertex(corner.Current()), 1.0);
+            }
+            gp_Trsf turn, move;
+            turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0),
+                                    gp_Dir(between(-1, 1), between(-1, 1), between(0.1, 1))),
+                             round % 2 ? between(0, 6) : 0.0);
+            move.SetTranslation(gp_Vec(between(0, 14), between(0, 14), between(0, 14)));
+            builder.Add(group, BRepBuilderAPI_Transform(body, move * turn, Standard_True).Shape());
+        }
+        CAPTURE(round);
+        const auto stock = self_check<BOPAlgo_CheckerSI>(group, std::chrono::seconds(60));
+        const auto own = self_check<geom::SelfIntersectionChecker>(group, std::chrono::seconds(60));
+        REQUIRE_FALSE(stock.broke);
+        CHECK(own.errors == stock.errors);
+        CHECK(own.face_self == stock.face_self);
+        CHECK(own.other == stock.other);
+        ++(stock.other ? interfering : clear);
+    }
+    CHECK(interfering > 10);
+    CHECK(clear > 5);
+}
 
 TEST_CASE("self-intersection check clears a fillet corner patch with a collapsed pole row") {
     const TopoDS_Face patch = collapsed_row_corner_patch();

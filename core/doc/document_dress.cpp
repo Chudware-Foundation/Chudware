@@ -570,6 +570,27 @@ static json chamfer_reference_faces(const TopoDS_Shape& body, const TopoDS_Shape
     return rows;
 }
 
+std::optional<::geom::FilletResult> DocumentCompiler::known_fillet(
+    const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius) const {
+    for (const CorrectedFillet& known : known_fillets) {
+        if (known.result.effective_radius != radius || !known.body.IsEqual(body) ||
+            !std::equal(known.edges.begin(), known.edges.end(), edges.begin(), edges.end(),
+                        [](const TopoDS_Edge& a, const TopoDS_Edge& b) { return a.IsEqual(b); }))
+            continue;
+        if (::geom::op_history_recording()) {
+            if (known.result.provenance.empty()) continue;
+            ::geom::op_provenance_record(body, known.result.shape, known.result.provenance);
+        }
+        // As a fillet that builds at once reports itself.
+        ::geom::FilletResult result = known.result;
+        result.requested_radius = radius;
+        result.probes = 1;
+        result.tolerance_mm = 0.0;
+        return result;
+    }
+    return std::nullopt;
+}
+
 void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::string& id,
                                                const std::string& type, FeatureStatus& st,
                                                const ::geom::OpHistoryScope& history) {
@@ -892,7 +913,8 @@ void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::stri
             validate = {::geom::FilletValidationPolicy::document_solid,
                         &validate_fillet_solid};
         const bool exact = feat.value("exact", false);
-        fillet_result = picked
+        if (picked && !radius2) fillet_result = known_fillet(body, *picked, blend_size);
+        if (!fillet_result) fillet_result = picked
             ? ::geom::fillet_edges(body, blend_size, *picked, radius2, validate, exact)
             : ::geom::fillet_edges(body, blend_size, dir, radius2, validate, exact);
         const auto& result = *fillet_result;
@@ -1065,6 +1087,7 @@ void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::stri
                 std::snprintf(buf, sizeof(buf),
                     "fillet radius adjusted from %.12g mm to %.12g mm",
                     result.requested_radius, result.effective_radius);
+                if (picked && cache) corrected_fillets.push_back({body, *picked, result});
             }
             st.warning = buf;
         }

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
+#include <optional>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -12,6 +14,7 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <gp_Trsf.hxx>
 #include <BRep_Builder.hxx>
@@ -27,9 +30,11 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
@@ -38,6 +43,7 @@
 
 #include "geom/booleans.h"
 #include "geom/edge_analysis.h"
+#include "geom/hull_gap.h"
 
 namespace geom {
 namespace {
@@ -191,6 +197,131 @@ bool within_reach(const TopoDS_Edge& rim, const std::vector<TopoDS_Edge>& border
 }
 
 }  // namespace
+
+std::vector<double> fillet_size_limits(
+    const std::vector<TopoDS_Edge>& edges,
+    const TopTools_IndexedDataMapOfShapeListOfShape& edge_faces, double largest) try {
+    constexpr int kMaxGaps = 100000;  // measured; about 0.1 s
+    struct Rim {
+        Hull hull;
+        Bnd_Box box;
+        std::optional<gp_Circ> circle;
+        double foot = 0.0;  // how far a blend of radius 1 reaches over each face, if selected
+    };
+    std::map<int, Rim> rims;  // by index in `edge_faces`
+    const auto rim = [&](int index) -> Rim& {
+        const auto [at, made] = rims.try_emplace(index);
+        if (made) {
+            const TopoDS_Edge& edge = TopoDS::Edge(edge_faces.FindKey(index));
+            at->second.hull.add_edge(edge, {Bnd_Box()});  // no box: unknown if neither kind
+            BRepBndLib::Add(edge, at->second.box);
+            const BRepAdaptor_Curve curve(edge);
+            if (curve.GetType() == GeomAbs_Circle) at->second.circle = curve.Circle();
+        }
+        return at->second;
+    };
+    std::vector<int> selected;
+    for (const TopoDS_Edge& edge : edges) {
+        const int index = edge_faces.FindIndex(edge);
+        if (!index || BRep_Tool::Degenerated(edge) || edge_faces(index).Extent() != 2) continue;
+        gp_Vec a, b;
+        if (!outward_normal(edge, TopoDS::Face(edge_faces(index).First()), 0.5, a) ||
+            !outward_normal(edge, TopoDS::Face(edge_faces(index).Last()), 0.5, b))
+            continue;
+        const double foot = std::tan(0.5 * a.Angle(b));
+        if (!(foot > kPerpendicular) || !(foot < 1.0 / kPerpendicular)) continue;
+        rim(index).foot = foot;
+        selected.push_back(index);
+    }
+    std::vector<double> limits;
+    const auto limit = [&](double room, double foot) {
+        // Just short of the limit, where a blend still builds.
+        const double radius = room / foot * (1.0 - 1e-9);
+        if (room > Precision::Confusion() && radius <= largest) limits.push_back(radius);
+    };
+    int gaps = 0;
+    for (const int index : selected) {
+        const Rim& own = rim(index);
+        if (own.circle) limit(own.circle->Radius(), own.foot);
+        for (const TopoDS_Shape& face : edge_faces(index)) {
+            for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+                const int next = edge_faces.FindIndex(ex.Current());
+                if (!next || next == index || BRep_Tool::Degenerated(TopoDS::Edge(ex.Current())))
+                    continue;
+                const Rim& other = rim(next);
+                if (own.box.IsVoid() || other.box.IsVoid() ||
+                    own.box.Distance(other.box) > largest * (own.foot + other.foot))
+                    continue;
+                if (++gaps > kMaxGaps) return {};
+                double room = 0.0;
+                if (own.hull.known() && !own.hull.loose() && other.hull.known() &&
+                    !other.hull.loose())
+                    room = hull_gap(own.hull, other.hull).at_least;
+                if (own.circle && other.circle)  // one inside the other
+                    room = std::max(room, std::abs(own.circle->Radius() - other.circle->Radius()) -
+                                              own.circle->Location().Distance(
+                                                  other.circle->Location()));
+                limit(room, own.foot);
+                if (other.foot > 0.0) limit(room, own.foot + other.foot);
+            }
+        }
+    }
+    // The sides of flat faces, which the blends at their ends shorten.
+    TopTools_MapOfShape faces;
+    for (const int index : selected) {
+        for (const TopoDS_Shape& of : edge_faces(index)) {
+            const TopoDS_Face face = TopoDS::Face(of.Oriented(TopAbs_FORWARD));
+            const BRepAdaptor_Surface surface(face, Standard_False);
+            if (!faces.Add(face) || surface.GetType() != GeomAbs_Plane) continue;
+            const gp_Ax3 at = surface.Plane().Position();
+            const gp_Vec normal = gp_Vec(at.XDirection()).Crossed(gp_Vec(at.YDirection()));
+            for (TopExp_Explorer wire(face, TopAbs_WIRE); wire.More(); wire.Next()) {
+                struct Side {
+                    gp_Vec along;  // null unless straight
+                    double foot = 0.0;
+                };
+                std::vector<Side> sides;
+                for (BRepTools_WireExplorer ex(TopoDS::Wire(wire.Current()), face); ex.More();
+                     ex.Next()) {
+                    Side& side = sides.emplace_back();
+                    if (const int own = edge_faces.FindIndex(ex.Current()))
+                        side.foot = rim(own).foot;
+                    if (BRep_Tool::Degenerated(ex.Current())) continue;
+                    const BRepAdaptor_Curve curve(ex.Current());
+                    if (curve.GetType() != GeomAbs_Line) continue;
+                    side.along = gp_Vec(curve.Value(curve.FirstParameter()),
+                                        curve.Value(curve.LastParameter()));
+                    if (ex.Current().Orientation() == TopAbs_REVERSED) side.along.Reverse();
+                }
+                // How much of `side` a blend of radius 1 takes at its corner with `next`.
+                const auto taken = [&](const Side& side, const Side& next, double turn) {
+                    return (next.foot - side.foot * std::cos(turn)) / std::sin(turn);
+                };
+                const std::size_t count = sides.size();
+                for (std::size_t i = 0; count > 2 && i < count; ++i) {
+                    const Side &before = sides[(i + count - 1) % count], &side = sides[i],
+                               &after = sides[(i + 1) % count];
+                    if (before.along.Magnitude() < Precision::Confusion() ||
+                        side.along.Magnitude() < Precision::Confusion() ||
+                        after.along.Magnitude() < Precision::Confusion())
+                        continue;
+                    const double first = before.along.AngleWithRef(side.along, normal),
+                                 last = side.along.AngleWithRef(after.along, normal);
+                    if (std::abs(std::sin(first)) < kPerpendicular ||
+                        std::abs(std::sin(last)) < kPerpendicular)
+                        continue;
+                    const double both = taken(side, before, first) + taken(side, after, last);
+                    if (both > kPerpendicular) limit(side.along.Magnitude(), both);
+                }
+            }
+        }
+    }
+    std::sort(limits.begin(), limits.end());
+    limits.erase(std::unique(limits.begin(), limits.end()), limits.end());
+    return limits;
+} catch (const Standard_Failure&) {
+    return {};
+}
 
 FilletRunoffPlan fillet_runoff_plan(const TopoDS_Shape& shape,
                                     const std::vector<TopoDS_Edge>& edges,

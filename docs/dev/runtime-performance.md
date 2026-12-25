@@ -410,6 +410,43 @@ alternating runs of eight edits on a 22-thread Windows laptop that was also runn
 
 The first fillet after a minute without one still waits for its helper to start.
 
+### Fillets larger than the part has room for
+
+A radius that cannot be built is corrected to the largest one that can. That took 16 to 20 attempts,
+each built in the helper process. The failures are quick. The successes are not, and the closer to
+the limit, the slower: the self-intersection check alone was about 60 % of their time.
+
+* The check intersected every pair of faces and edges whose boxes overlap, and next to a rounded
+  rim nearly all do. `NearbyPairs` drops the pairs whose convex hulls (`geom::Hull`) are further
+  apart than their tolerances. This helps every fillet that is checked.
+* The search halved its way to the limit. That is nearly always where a face runs out of room, so
+  `fillet_size_limits` reads those radii off the part, and the search first tries the two steps
+  around them. A right guess ends it; a wrong one still narrows it. The steps are the same as
+  before, and so is the radius found.
+* The corrected radius is written into the document, which then compiles again. That compile now
+  takes the fillet the search built (`known_fillet`) instead of building and checking it again.
+
+Milliseconds until the reply, medians of five alternating runs on a 22-thread Windows laptop that
+was also busy with other work:
+
+| Part | Asked → built, mm | Attempts | Before | After |
+|---|---|---:|---:|---:|
+| 100 x 70 x 30 box, all edges | 25 → 15 | 18 → 6 | 3729 | 1233 |
+| The same, 4 upright edges | 50 → 35 | 20 → 6 | 1489 | 423 |
+| The same, top outline | 45 → 30 | 20 → 6 | 1482 | 422 |
+| L-shaped bracket, all edges | 12 → 5 | 20 → 9 | 4919 | 1414 |
+| Block with a pocket, all edges | 8 → 5 | 17 → 6 | 7299 | 1443 |
+| Plate with 12 bosses, round edges | 5 → 2 | 17 → 7 | 4643 | 1028 |
+| Plate with 6 bosses, all edges | 4 → 2 | 18 → 7 | 5771 | 939 |
+| Plate with 36 holes, top | 3 → 2 | 16 → 6 | 11299 | 1058 |
+| Plate with 16 holes, round edges | 5 → 2 | 17 → 7 | 7071 | 871 |
+
+220 random parts, 145 of which needed a correction, gave the same radii, volumes, messages and face
+owners, but for one: there some radii below the limit fail too, and the search now ends at 10.9996 mm
+instead of 10.972 mm for 11 mm asked. They took 41 % fewer attempts. Limits set by something else,
+such as a slanted pocket that meets the outline at a corner, still take the full search and a few
+attempts more than before.
+
 ### Clash checks in large assemblies
 
 Without a clearance threshold, as in the app's own dialog, a clash check reports the exact gap of

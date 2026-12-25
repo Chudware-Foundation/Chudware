@@ -2594,7 +2594,8 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
         result.failure = FilletFailure::none;
         result.reason.clear();
         result.document_validated = validate.policy == FilletValidationPolicy::document_solid;
-        if (op_history_recording()) op_provenance_record(shape, result.shape, best.provenance);
+        result.provenance = std::move(best.provenance);
+        if (op_history_recording()) op_provenance_record(shape, result.shape, result.provenance);
         return result;
     };
 
@@ -2958,23 +2959,61 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
                 if (rejected > current() && rejected < bad) bad = rejected;
             }
         }
-        if (goal > current()) {
-            while (!terminal) {
-                const double good = current();
-                const double next = std::min(bad, std::max(good * 2.0, good + result.tolerance_mm));
-                if (!(next > good) || next >= bad) break;
-                if (!try_axis(next)) {
-                    bad = next;
-                    break;
+        // The search's fixed steps from the best size so far towards the rejected one, for any
+        // rule of which sizes build. Returns the last size that does and the first that does not.
+        const auto walk = [&, start = current(), end = bad](const auto& builds) {
+            double inside = start, outside = end;
+            if (goal > start) {
+                while (!terminal) {
+                    const double next = std::min(
+                        outside, std::max(inside * 2.0, inside + result.tolerance_mm));
+                    if (!(next > inside) || next >= outside) break;
+                    if (!builds(next)) {
+                        outside = next;
+                        break;
+                    }
+                    inside = next;
                 }
             }
+            while (!terminal && std::abs(outside - inside) > result.tolerance_mm) {
+                const double mid = inside + (outside - inside) * 0.5;
+                if (mid == inside || mid == outside) break;
+                (builds(mid) ? inside : outside) = mid;
+            }
+            return std::pair(inside, outside);
+        };
+        if (requested2 || goal < current()) {
+            walk(try_axis);
+            return;
         }
-        while (!terminal && std::abs(bad - current()) > result.tolerance_mm) {
-            const double good = current();
-            const double mid = good + (bad - good) * 0.5;
-            if (mid == good || mid == bad) break;
-            if (!try_axis(mid)) bad = mid;
+        // A blend mostly stops building where it runs out of face. So first try the two steps
+        // that enclose such a size: when they do enclose the limit, the walk is over. A step on
+        // the far side of a tried one is taken to go the same way.
+        double good = current();
+        int guesses = 4;
+        for (const double limit : fillet_size_limits(edges, selection.edge_faces, bad)) {
+            if (limit <= good) continue;
+            if (limit > bad || guesses-- == 0) break;
+            const auto [below, above] = walk(
+                [&](double radius) { return radius <= good || (radius < bad && radius < limit); });
+            if (above < bad) {
+                if (try_axis(above)) {
+                    good = above;
+                    continue;
+                }
+                if (terminal) return;
+                bad = above;
+            }
+            if (below > good) (try_axis(below) ? good : bad) = below;
+            if (terminal) return;
         }
+        walk([&](double radius) {
+            if (radius <= good) return true;
+            if (radius >= bad) return false;
+            const bool built = try_axis(radius);
+            (built ? good : bad) = radius;
+            return built;
+        });
     };
     refine(false, requested);
     if (requested2 && requested != *requested2 && !terminal) {
