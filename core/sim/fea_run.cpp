@@ -5811,6 +5811,7 @@ static nlohmann::json fea_run_static_impl(
                                    : 0.0,
                                4)},
                      {"max_contact_pressure_mpa", round_nd(g.max_contact_pressure_mpa, 4)},
+                     {"peak_pressure_loss", round_nd(g.peak_pressure_loss, 4)},
                      {"max_penetration_mm", round_nd(g.max_penetration_mm, 6)}});
             if (contact_report.friction.empty()) continue;
             const std::array<int, 2> bodies = group_bodies(g.group);
@@ -6498,6 +6499,24 @@ static nlohmann::json fea_run_static_impl(
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
             out["warnings"].push_back(text);
+        } else if (nodes_per_elem == 10) {  // linear elements are a draft and give no figure to settle
+            constexpr double kSettled = 0.05;
+            const double size = contact_interface_size > 0.0 ? contact_interface_size : contact_set.interface_h_mm;
+            for (const FeaContactGroup& g : contact_report.groups) {
+                if (g.peak_pressure_loss <= kSettled || g.contact_force_n < 0.01 * pushed) continue;
+                const std::array<int, 2> bodies = group_bodies(g.group);
+                char text[400];
+                std::snprintf(text, sizeof(text),
+                    "contact_pressure_coarse: the peak contact pressure between body %d and body %d can "
+                    "read about %.0f %% low, because the elements are large for this contact. Set "
+                    "contact.interface_size_mm to about %.2g mm and compare. If it keeps rising, it sits "
+                    "on an edge and has no fixed value",
+                    bodies[0], bodies[1], 100.0 * g.peak_pressure_loss,
+                    size * std::sqrt(kSettled / g.peak_pressure_loss));
+                if (!out.contains("warnings") || !out["warnings"].is_array())
+                    out["warnings"] = json::array();
+                out["warnings"].push_back(text);
+            }
         }
     }
     // Plasticity rides beside them for the same reason: summary.max_von_mises_mpa is

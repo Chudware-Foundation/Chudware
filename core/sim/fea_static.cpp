@@ -4500,24 +4500,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // Hand-built springs may give no area for node b.
             if (patch > 0.0 && (g.contact_area_mm2 == 0.0 || patch < g.contact_area_mm2))
                 g.contact_area_mm2 = patch;
-            std::vector<std::pair<double, const std::pair<const int, NodeLoad>*>> by_x;
+            using Entry = std::pair<double, const std::pair<const int, NodeLoad>*>;
+            std::vector<Entry> by_x;
             for (const auto& entry : loads)
                 by_x.emplace_back(points[static_cast<std::size_t>(entry.first) * 3], &entry);
-            std::sort(by_x.begin(), by_x.end());
-            double& peak = g.max_contact_pressure_mpa;
-            if (patch > 0.0) peak = std::max(peak, pressed / patch);
-            for (const auto& [x, at] : by_x) {
-                if (!at->second.active) continue;
-                const double* pi = &points[static_cast<std::size_t>(at->first) * 3];
-                const double radius = 1.5 * at->second.h;
+            // Nodes at the same x stay in node order, so equal runs add up the same way.
+            std::stable_sort(by_x.begin(), by_x.end(),
+                             [](const Entry& a, const Entry& b) { return a.first < b.first; });
+            const auto pressure = [&](const Entry& centre, double radius) {
+                const NodeLoad& own = centre.second->second;
+                if (!(radius > 0.0))  // hand-built springs carry no element size
+                    return own.area > 0.0 ? own.force / own.area : 0.0;
+                const double* pi = &points[static_cast<std::size_t>(centre.second->first) * 3];
                 double force = 0.0, area = 0.0;
-                if (!(radius > 0.0)) {  // hand-built springs carry no element size
-                    force = at->second.force;
-                    area = at->second.area;
-                }
-                for (auto it = std::lower_bound(by_x.begin(), by_x.end(),
-                                                std::make_pair(x - radius, decltype(at)(nullptr)));
-                     radius > 0.0 && it != by_x.end() && it->first <= x + radius; ++it) {
+                for (auto it = std::lower_bound(by_x.begin(), by_x.end(), centre.first - radius,
+                                                [](const Entry& e, double x) { return e.first < x; });
+                     it != by_x.end() && it->first <= centre.first + radius; ++it) {
                     const double* pj = &points[static_cast<std::size_t>(it->second->first) * 3];
                     const double weight =
                         1.0 - std::hypot(pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]) / radius;
@@ -4525,8 +4523,21 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     force += weight * it->second->second.force;
                     area += weight * it->second->second.area;
                 }
-                if (area > 0.0) peak = std::max(peak, force / area);
+                return area > 0.0 ? force / area : 0.0;
+            };
+            const Entry* top = nullptr;
+            double highest = 0.0;
+            for (const Entry& at : by_x) {
+                if (!at.second->second.active) continue;
+                const double p = pressure(at, 1.5 * at.second->second.h);
+                if (p > highest) highest = p, top = &at;
             }
+            const double mean = patch > 0.0 ? pressed / patch : 0.0;
+            if (std::max(highest, mean) <= g.max_contact_pressure_mpa) continue;
+            g.max_contact_pressure_mpa = std::max(highest, mean);
+            // A round peak loses in proportion to the area averaged, so twice the area shows the loss.
+            g.peak_pressure_loss =
+                top ? std::max(0.0, 1.0 - pressure(*top, 1.5 * std::sqrt(2.0) * top->second->second.h) / highest) : 0.0;
         }
         if (frictional) {
             std::map<int, std::vector<SlidePoint>> slide;

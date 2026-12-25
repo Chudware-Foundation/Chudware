@@ -4691,6 +4691,12 @@ largest movement divided by the diagonal of the mesh.
 whole push was booked on the nearest node, and the value could read more than 50 % high where the two
 faces have different element sizes. The field, its unit and every other contact field are unchanged.
 
+`contact.pairs[].peak_pressure_loss` (2026-12-24, additive) is the share by which the peak falls when
+it is averaged over twice the area. On a round contact that is about what `max_contact_pressure_mpa`
+itself lacks. With quadratic elements a value above 0.05 adds a `warnings` entry that starts with
+`contact_pressure_coarse:` and gives the `contact.interface_size_mm` to try. A contact that already
+has `contact_edge_peak:` does not get it.
+
 ## Dimensions without a model edge follow the model or are marked (2026-12-23, additive)
 
 - An automatic overall size (`linear_dim` with `auto`) is the width or height of its view each time

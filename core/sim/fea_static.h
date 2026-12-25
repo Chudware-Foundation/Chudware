@@ -394,6 +394,9 @@ struct FeaContactGroup {
     double contact_force_n = 0.0;
     double contact_area_mm2 = 0.0;
     double max_contact_pressure_mpa = 0.0;
+    // How much lower the peak reads when averaged over twice the area, as a share of it. On a
+    // round contact that is about what the reported peak itself lacks.
+    double peak_pressure_loss = 0.0;
     double max_penetration_mm = 0.0;
     // Friction only (FeaContactReport::friction). `friction_force_n` is the resultant A puts on B,
     // `friction_limit_n` the sum of friction x push over the touching pairs, and `sliding_share`

@@ -611,6 +611,18 @@ not settle, one more reason that it gives no safety factor. Until December 2026 
 push on one node: finer unequal tet4 meshes read 44 and 56 % high, and the coarse unequal tet10 meshes
 looked better (+6 and +7 %) only because two errors cancelled. The solved movement and stress were not affected.
 
+A contact that is small for the mesh reads far lower, so the result now says by how much. It averages the
+peak over twice the area as well: on a round contact the fall is about what the peak itself lacks
+(`peak_pressure_loss`). In 10 more tet10 cases, on balls and on cylinders, it was within 8 points of the
+real gap. Above 5 % the result carries the warning `contact_pressure_coarse` with an element size to try.
+The same dome as a CAD part, through the mesher and the tool, contact radius 2 mm, exact peak 1399 MPa:
+
+| Elements at the contact | Peak | Real gap | Gap reported |
+|---|---|---|---|
+| Default | 726 MPa | 48 % | 44 %, with the warning |
+| 1.4 mm | 1206 MPa | 14 % | 10 %, with the warning, which says 1.0 mm |
+| 1.0 mm | 1283 MPa | 8 % | 4 %, no warning |
+
 **Friction against exact solutions.** All of these have `ν = 0`, where the exact answers hold for two
 elastic bodies. `μP` is the most friction the faces can give.
 
@@ -1459,7 +1471,7 @@ How far each solver can be relied on today:
 | Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14, one column benchmark | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
-| Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it; refine until it settles |
+| Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact read between a third and twice the exact value on coarse or unequal meshes |
 | Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |
 | Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |

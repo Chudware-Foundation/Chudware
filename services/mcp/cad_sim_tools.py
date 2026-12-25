@@ -7670,7 +7670,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            unsupported_fraction, unsupported_along_load, note},
            pairs:[{bodies:[i,j], candidate_pairs, active_pairs, contact_force_n,
               force_vector_n:[x,y,z], contact_area_mm2, mean_contact_pressure_mpa,
-              max_contact_pressure_mpa, max_penetration_mm,
+              max_contact_pressure_mpa, peak_pressure_loss, max_penetration_mm,
               friction:{bodies:[i,j] (solid ordinals), coefficient, state, force_n,
                  force_vector_n, limit_n, used, slip_safety_factor, sticking_pairs,
                  sliding_pairs, max_slip_mm}}],
@@ -7682,6 +7682,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bolt the part if it must not move. contact.second_method is true when the usual search
         for the touching points circled or left some out, and an energy method found them;
         the result is as good as any other.
+        max_contact_pressure_mpa is an average over 1.5 elements, so it reads low where the
+        contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %);
+        above 0.05 a contact_pressure_coarse warning gives the interface_size_mm to try.
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
         0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in
         its hole), a contact_edge_peak warning says the peak

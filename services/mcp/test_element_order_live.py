@@ -98,6 +98,36 @@ def test_default_elements_match_theory(tools, tmp_path, section, case, contact):
         assert stress[middle].max() == pytest.approx(exact, rel=0.05)
 
 
+def test_a_contact_too_small_for_the_mesh_says_how_far_its_pressure_is_off(tools):
+    """A dome of radius 100 mm on a block, against Hertz: contact radius 2 mm, peak 1399 MPa."""
+    modulus = 200000 / (2 * (1 - 0.3**2))
+    force = 4 * modulus * 2**3 / (3 * 100)
+    exact = 3 * force / (2 * math.pi * 2**2)
+    doc = json.loads(tools["new_part"](name="Dome"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "sphere", "name": "Ball", "at": [0, 0, 110], "params": {"radius": 100}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Trim", "merge": False, "centered": False,
+            "at": [0, 0, 9], "params": {"radius": 10, "height": 11}}},
+        {"op": "add_feature", "feature": {
+            "type": "boolean", "name": "Dome", "params": {"op": "common", "a": "$0", "b": "$1"}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Block", "merge": False, "centered": False,
+            "at": [0, 0, 0], "params": {"radius": 10, "height": 10}}}]))
+    assert built.get("ok"), built
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=["bottom"], load=[{"face": "top", "force": [0, 0, -force]}], doc_id=doc,
+        material={"E_mpa": 200000, "nu": 0.3, "yield_mpa": 5000}, max_gap_mm=0.1)))
+    assert out.get("ok"), out
+    pair = out["contact"]["pairs"][0]
+    missing = 1 - pair["max_contact_pressure_mpa"] / exact
+    assert missing > 0.3, "the default mesh now resolves this contact: use a smaller one here"
+    assert pair["peak_pressure_loss"] == pytest.approx(missing, abs=0.12)
+    warning = [w for w in out["warnings"] if w.startswith("contact_pressure_coarse:")]
+    assert len(warning) == 1 and "body 1 and body 2" in warning[0], out["warnings"]
+
+
 def test_linear_elements_give_no_safety_factor(tools, tmp_path):
     out = _solve(tools, "square", "bend", True, tmp_path / "r.vtu", mesh_order=1)
     assert "not for a safety factor" in out["summary"]["draft"]

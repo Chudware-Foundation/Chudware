@@ -773,9 +773,9 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
                                                     set.springs, opt, rep);
             REQUIRE_MESSAGE(r.ok, r.error);
             std::printf("[hertz] %-5s %2d on %-2d h=%.3f active %d  peak %.0f MPa (exact %.0f, %+.1f%%)  "
-                        "area %.2f mm2 (exact %.2f)  penetration %.2e mm (approach %.2e)  balance %.4f\n",
+                        "loss %.1f%%  area %.2f mm2 (exact %.2f)  penetration %.2e mm (approach %.2e)  balance %.4f\n",
                         name(npe), n, k, set.interface_h_mm, rep.active_pairs, rep.groups[0].max_contact_pressure_mpa,
-                        p0, 100 * (rep.groups[0].max_contact_pressure_mpa / p0 - 1),
+                        p0, 100 * (rep.groups[0].max_contact_pressure_mpa / p0 - 1), 100 * rep.groups[0].peak_pressure_loss,
                         rep.groups[0].contact_area_mm2, kPi * a * a, rep.groups[0].max_penetration_mm, a * a / R,
                         rep.groups[0].contact_force_n / force);
             CHECK(rep.groups[0].contact_force_n == doctest::Approx(force).epsilon(1e-3));
@@ -783,6 +783,9 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
             // whole of a push was booked on the nearest node instead of the nodes that carry it.
             CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (n == k ? 0.12 : 0.20));
             CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < 0.35);
+            // The reported loss tells how far quadratic elements read low.
+            if (npe == 10)
+                CHECK(std::abs(1 - rep.groups[0].max_contact_pressure_mpa / p0 - rep.groups[0].peak_pressure_loss) < 0.06);
         }
 }
 
