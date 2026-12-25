@@ -427,6 +427,27 @@ bool startsServerFrom(const Target& t, const std::string& program) {
     if (t.openCode) return command.is_array() && !command.empty() && command[0] == program;
     return command == program;
 }
+
+// Claude Desktop's config files: the plain install's, and those of Microsoft Store builds,
+// which never read %APPDATA%/Claude (the same places as services/installer/register_mcp.py).
+std::vector<Target> claudeDesktopTargets(const fs::path& home) {
+    const char* name = "claude_desktop_config.json";
+    const std::string roaming = envOr("APPDATA"), local = envOr("LOCALAPPDATA");
+    const fs::path appData = roaming.empty() ? home / "AppData" / "Roaming" : toPath(roaming);
+    const fs::path localData = local.empty() ? home / "AppData" / "Local" : toPath(local);
+    std::vector<Target> out{{appData / "Claude" / name}};
+    std::error_code ec;
+    for (fs::directory_iterator it(localData / "Claude-Data", ec), end; !ec && it != end;
+         it.increment(ec))
+        if (toUtf8(it->path().filename()).rfind("claude_", 0) == 0)
+            out.push_back({it->path() / name});
+    ec.clear();
+    for (fs::directory_iterator it(localData / "Packages", ec), end; !ec && it != end;
+         it.increment(ec))
+        if (toUtf8(it->path().filename()).rfind("Claude_", 0) == 0)
+            out.push_back({it->path() / "LocalCache" / "Roaming" / "Claude" / name});
+    return out;
+}
 #endif
 
 }  // namespace
@@ -450,6 +471,14 @@ void updateMovedServer(const ServerSpec& spec, const std::string& exeDir,
             std::string err;
             if (startsServerFrom(t, old)) connectTarget(t, spec, err);
         }
+    }
+    // Settings does not manage Claude Desktop's entry, so only its command changes.
+    for (const Target& t : claudeDesktopTargets(toPath(home))) {
+        Json cfg;
+        std::string err;
+        if (!startsServerFrom(t, old) || !loadJson(t.path, cfg, err)) continue;
+        cfg[t.key][kServer]["command"] = spec.command;
+        writeText(t.path, cfg.dump(2) + "\n", err);
     }
 #else
     (void)spec;
