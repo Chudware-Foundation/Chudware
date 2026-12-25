@@ -2476,6 +2476,12 @@ static void drawToolCallRowImpl(AppState& st, ActivityItem& a, const ui::Fonts& 
             metaS = meta;
         }
     }
+    // A running call shows its time ticking: over a long one, nothing else on the row changes.
+    const bool runningCall = groupN == 1 && a.status == "running";
+    if (runningCall && a.startedTs > 0.0) {
+        const double elapsed = chatNowEpoch() - a.startedTs;
+        if (elapsed >= 3.0) metaS = ui::kit::fmtDuration(elapsed);
+    }
     // META trailer: when the call ran + what its completion read from the prompt cache. A grouped
     // row shows its LAST member's stamp (the most recent call in the fold).
     double metaTs = parts.ts;
@@ -2563,8 +2569,10 @@ static void drawToolCallRowImpl(AppState& st, ActivityItem& a, const ui::Fonts& 
     // ---- the target — "what it acts on" — on the SAME line, dim, elided with the full text on
     // hover. A fold's members' targets are joined here too: one line, not one line per member,
     // and each distinct target once — two reads of the same place used to print "docs, docs".
+    // A running call's line is its progress, too long for what the title leaves: it goes below.
     std::string tgt, tgtTip;
-    if (groupN == 1) {
+    if (runningCall) {
+    } else if (groupN == 1) {
         tgt = tgtTip = ui::humanTarget(a.reason);
     } else {
         std::vector<std::string> seen;
@@ -2632,6 +2640,15 @@ static void drawToolCallRowImpl(AppState& st, ActivityItem& a, const ui::Fonts& 
                 ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", errTip.c_str());
         }
+        ImGui::PopStyleColor();
+        ImGui::Unindent(ind);
+    }
+
+    if (runningCall && !a.reason.empty()) {
+        const float ind = titleX - ImGui::GetCursorStartPos().x;
+        ImGui::Indent(ind);
+        ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
+        ImGui::TextWrapped("%s", a.reason.c_str());
         ImGui::PopStyleColor();
         ImGui::Unindent(ind);
     }

@@ -502,6 +502,14 @@ Eval's start (`status` phase `tool`) creates its running row, which its final `a
 updates in place, so bridged calls nest under it while it runs.
 Copy/export still lists every row. `CHUDWARE_SHOT=toolnest` renders the nesting headlessly.
 
+A running row shows its time ticking. A host tool that can hold the turn calls its host-supplied
+`progress` with `{"progress_text": <one line>}`; `omp_events._tool_progress` maps it to the
+`status` field `progress`, and `feed.cpp` gives the call a running row with that line under its
+title. `wait_job` reports the job's kind, age and stage this way, at most every 5 s because each
+line is saved with the chat, and never a percentage. Calls run in parallel, so each call's end is
+followed by a `status` naming a call still running, or "Working" when none is. A wait issued from
+inside an Eval or a `bash` command has no update channel of its own: only its owner's time ticks.
+
 Tool rows use the runtime's reported latency, including explicit zero. When absent,
 the mapper measures elapsed time between the first execution start and terminal frame
 for the same call ID on a monotonic clock. This includes event handling delays. Streamed

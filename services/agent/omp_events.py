@@ -181,6 +181,11 @@ class RpcFrameState:
     def terminal_seen(self, call_id: str) -> bool:
         return bool(call_id) and call_id in self._terminals
 
+    def running_tool(self) -> str:
+        """Name of the newest call still executing, or blank."""
+        return next(
+            (call["tool_name"] or "tool" for call in reversed(self._calls.values())
+             if "started_ns" in call), "")
 
 
 def _cap(value: Any, limit: int) -> str:
@@ -582,9 +587,26 @@ def _tool_progress(
         "partial_result",
         limit=_MAX_LABEL,
     )
+    # A host tool reports how far it is as ``{"progress_text": ...}``. Other structured
+    # updates (a shell's streamed output) are not a status line.
+    partial = data.get("partialResult")
+    details = partial.get("details") if isinstance(partial, Mapping) else None
+    progress = (
+        _str(details, "progress_text", limit=_MAX_LABEL) if isinstance(details, Mapping) else ""
+    )
     if not text:
-        text = "Running " + tool
-    return _status(link, "tool", text, tool_name=tool, tool_call_id=call_id)
+        text = progress or "Running " + tool
+    return _status(link, "tool", text, tool_name=tool, tool_call_id=call_id, progress=progress)
+
+
+def _after_tool_end(link: Mapping[str, Any], state: RpcFrameState) -> tuple[str, dict[str, Any]]:
+    """The status line once a call ended: calls run in parallel, so name one still open.
+
+    Text only: the link is the ended call's, so a call id here would place the open call's
+    row under the wrong parent.
+    """
+    tool = state.running_tool()
+    return _status(link, "tool", "Running " + tool if tool else "Working")
 
 
 def _result_text(result: Any) -> str:
@@ -2105,6 +2127,8 @@ def map_rpc_frame(
                 plan = _todo_phases(data, ctx, event, call_id)
                 if plan is not None:
                     mapped.append(plan)
+            if state is not None and saved and "elapsed_ms" in saved:
+                mapped.append(_after_tool_end(_link(data, ctx, "status"), state))
             return mapped
         if state is not None and event in tool_start:
             state.remember(call_id, data, executing=True)

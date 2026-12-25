@@ -201,6 +201,37 @@ class OmpEventMapperTests(unittest.TestCase):
                 row = event("tool_execution_end", key, **{key: value})[0][1]
                 self.assertEqual(row["latency_ms"], value)
 
+    def test_status_line_moves_to_the_call_still_running(self):
+        """A quick call ending beside a long wait must not leave its own name on screen."""
+        state = RpcFrameState()
+
+        def event(kind, call, tool):
+            return map_rpc_frame({"type": kind, "toolName": tool, "toolCallId": call}, CTX, state)
+
+        event("tool_execution_start", "w", "wait_job")
+        event("tool_execution_start", "e", "eval")
+        [(ended, _), (kind, status)] = event("tool_execution_end", "e", "eval")
+        self.assertEqual((ended, kind), ("agent.tool_call", "status"))
+        self.assertEqual((status["phase"], status["text"]), ("tool", "Running wait_job"))
+        # The link is the ended call's: a call id would hang the wait's row under it.
+        self.assertNotIn("tool_call_id", status)
+        self.assertEqual(event("tool_execution_end", "w", "wait_job")[1][1]["text"], "Working")
+
+    def test_host_tool_progress_is_a_status_and_streamed_output_is_not(self):
+        from services.agent.omp_tools import host_tool_result
+
+        def update(payload):
+            return one({"type": "tool_execution_update", "toolCallId": "w1",
+                        "toolName": "wait_job", "partialResult": host_tool_result(payload)})
+
+        kind, status = update({"progress_text": "Strength study · meshing"})
+        self.assertEqual(
+            (kind, status["text"], status["progress"], status["tool_name"], status["tool_call_id"]),
+            ("status", "Strength study · meshing", "Strength study · meshing", "wait_job", "w1"))
+        _kind, status = update({"stdout": "raw output"})
+        self.assertEqual(status["text"], "Running wait_job")
+        self.assertNotIn("progress", status)
+
     def test_host_tool_complete_and_cancel_use_final_tool_card(self):
         kind, complete = one(
             {
@@ -664,7 +695,7 @@ class OmpEventMapperTests(unittest.TestCase):
             ),
             [],
         )
-        [(kind, tool_call)] = mapped(
+        [(kind, tool_call), (_, after)] = mapped(
             nested(
                 {
                     "type": "tool_execution_end",
@@ -683,6 +714,7 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertEqual(
             (tool_call["subagent_id"], tool_call["parent_id"]), ("CubeBuilder", "toolu_task_1")
         )
+        self.assertEqual(after["text"], "Working")
 
         [(kind, progress)] = mapped(
             {
@@ -1522,7 +1554,10 @@ class OmpEventMapperTests(unittest.TestCase):
             },
         ]
         mapped = [row for frame in frames for row in map_rpc_frame(frame, CTX, state)]
-        self.assertEqual([kind for kind, _ in mapped], ["status"] * 3 + ["agent.tool_call"] * 2)
+        self.assertEqual([kind for kind, _ in mapped],
+                         ["status"] * 3 + ["agent.tool_call", "status"] * 2)
+        self.assertEqual([mapped[4][1]["text"], mapped[6][1]["text"]],
+                         ["Running web_search", "Working"])
         self.assertEqual(mapped[0][1]["id"], "read-1")
         self.assertEqual(mapped[0][1]["parent_id"], "assistant-1")
         read_result, search_result = (row for kind, row in mapped if kind == "agent.tool_call")

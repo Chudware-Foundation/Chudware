@@ -1370,7 +1370,9 @@ bool steerStatusEndFrame(AppState& st, int dw, int dh, const char* screenshotPat
 //   02 agent open  — the card's calls in arrival order, its Eval collapsed to a summary;
 //   03 eval open   — that Eval's 50 latest bridged calls under "10 earlier calls · 1 failed";
 //   04 retry       — owners closed, the run live again with a second sub-agent (Scout) asleep
-//                    between provider retries: "waiting on provider retry" beside its totals.
+//                    between provider retries: "waiting on provider retry" beside its totals;
+//   05 wait        — Main waits on a background job: its row says which job, how long and what
+//                    the job is doing, and its time ticks.
 // Every sub-agent card's second line is its own requests / context / spend / model, from the
 // progress frames (services/agent/omp_events.py::_subagent_usage).
 // The images the agent was shown are part of the same captures: a render under the Main call that
@@ -1759,11 +1761,57 @@ void toolNestTick(AppState& st) {
                            {{"retrying", use.retrying}, {"attempt", use.retryAttempt},
                             {"requests", use.requests}}))
             return;
-        P.report["ok"] = true;
-        P.done = true;
-        P.capture = P.dir + "/toolnest_04_retry.png";
+        P.queued = P.dir + "/toolnest_04_retry.png";
+        P.step = 6;
         return;
     }
+    case 6: {
+        // A wait on a long solve, as live: its start, a quick Eval beside it that ends first, then
+        // the wait's own progress. The final row replaces the running one, progress included.
+        ChatMsg& A = st.chat.back();
+        ::feedTurnActivity(A, "sub_run", {{"id", "Scout"}, {"status", "done"}});
+        ChatMsg settled;
+        for (ChatMsg* m : {&settled, &A}) {
+            m->running = true;
+            ::feedTurnActivity(*m, "status", {{"phase", "tool"}, {"text", "Running wait_job"},
+                                              {"tool_name", "wait_job"}, {"tool_call_id", "m-wait"}});
+            ::feedTurnActivity(*m, "agent.tool_call",
+                               {{"tool_name", "eval"}, {"id", "m-quick"}, {"ok", true},
+                                {"target", "read both studies"}, {"latency_ms", 60000}});
+            ::feedTurnActivity(*m, "status", {{"phase", "tool"}, {"text", "Running wait_job"}});
+            ::feedTurnActivity(*m, "status", {
+                {"phase", "tool"}, {"tool_name", "wait_job"}, {"tool_call_id", "m-wait"},
+                {"text", "Strength study \xC2\xB7 9 min so far \xC2\xB7 meshing, 104,730 elements"},
+                {"progress", "Strength study \xC2\xB7 9 min so far \xC2\xB7 meshing, 104,730 elements"}});
+        }
+        ::feedTurnActivity(settled, "agent.tool_call", {{"tool_name", "wait_job"}, {"id", "m-wait"},
+                                                        {"ok", true}, {"latency_ms", 144000}});
+        const auto waitOf = [](ChatMsg& m) -> ActivityItem* {
+            for (ActivityItem& a : m.activity)
+                if (a.rowKind == 3 && a.stage == "tool:m-wait") return &a;
+            return nullptr;
+        };
+        ActivityItem* live = waitOf(A);
+        const ActivityItem* over = waitOf(settled);
+        if (!toolNestCheck("a_wait_shows_its_job_while_it_runs",
+                           live && live->status == "running" &&
+                               live->reason.find("meshing, 104,730 elements") != std::string::npos &&
+                               A.liveStatus == "Running wait_job" && over &&
+                               over->status == "done" && over->reason.empty(),
+                           {{"live", live ? live->reason : ""}, {"label", A.liveStatus},
+                            {"after", over ? over->status + "|" + over->reason : ""}}))
+            return;
+        live->startedTs -= 144.0;
+        A.uiCachedH = -1.0f;
+        P.settle = 14;
+        P.step = 7;
+        return;
+    }
+    case 7:
+        P.report["ok"] = true;
+        P.done = true;
+        P.capture = P.dir + "/toolnest_05_wait.png";
+        return;
     default:
         return;
     }

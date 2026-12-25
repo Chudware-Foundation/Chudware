@@ -262,6 +262,38 @@ def test_a_user_message_wakes_the_wait_but_never_the_job(tools, running_job):
                                          poll_s=0.5))["status"] == "done"
 
 
+def test_wait_job_reports_progress_without_repeating_itself(tools, running_job):
+    jid, _ = running_job
+    lines = []
+    result = json.loads(tools["wait_job"](job_id=jid, timeout_s=1.2, poll_s=0.5,
+                                          progress=lines.append))
+    assert result["still_running"] is True
+    assert lines == [{"progress_text": "Test"}]
+
+
+@pytest.mark.parametrize("snapshot, line", [
+    ({"kind": "fea_static", "elapsed_s": 540.0,
+      "progress": {"phase": "mesh_background_probe", "elements": 104730}},
+     "Strength study · 9 min so far · meshing, 104,730 elements"),
+    ({"kind": "fea_static", "elapsed_s": 12.0, "progress": {"phase": "starting"}},
+     "Strength study"),
+    ({"kind": "fea_modal", "elapsed_s": 61.0, "progress": {"phase": "solve", "elements": None}},
+     "Vibration study · 1 min so far · solving"),
+    ({"kind": "fea_frequency_response", "progress": {"phase": "solve.complete", "elements": 9}},
+     "Frequency response study · reading results"),
+    ({"kind": "fea_contact", "progress": {"phase": "solve.contact", "elements": 133433,
+                                          "stalled": True, "last_advance_s": 300.0}},
+     "Contact study · solving, 133,433 elements · no progress for 5 min"),
+    ({"kind": "add_features", "progress": {},
+      "rebuild": [{"feature_index": 3, "feature_count": 41}]},
+     "Part rebuild · feature 3 of 41"),
+    ({"kind": None}, "Background job"),
+])
+def test_job_progress_line(snapshot, line):
+    from services.mcp.cad_doc_tools import _job_progress_text
+    assert _job_progress_text(snapshot) == line
+
+
 def test_wait_job_unknown_id_does_not_wait(tools):
     start = time.monotonic()
     unknown = json.loads(tools["wait_job"](job_id="job-unknown", timeout_s=900))
