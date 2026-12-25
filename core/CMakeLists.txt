@@ -140,6 +140,11 @@ endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PinnedGitSource.cmake")
 
 # --- Eigen (header-only linear algebra; replaces numpy/scipy.linalg) ---------
+# Eigen threads its matrix products only in files built with OpenMP, and here not all are. The linker
+# keeps one version of each product, and the threaded caller then shares one scratch buffer between
+# threads: results are wrong by 0.1 % without any error. So Eigen starts no threads anywhere,
+# Polyhedral-FEA included. The solvers thread their own loops.
+add_compile_definitions(EIGEN_DONT_PARALLELIZE)
 # Primary tag identity: https://gitlab.com/api/v4/projects/libeigen%2Feigen/repository/tags/3.4.0
 chudware_populate_pinned_git(eigen https://gitlab.com/libeigen/eigen.git
   3147391d946bb4b6c68edd901f2add6ac1f31f8c)
