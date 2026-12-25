@@ -1886,7 +1886,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
-                                       "bolts", "welds", "contact"});
+                                       "bolts", "welds", "contact", "plasticity"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -2005,6 +2005,7 @@ void SimManager::drainSimClientJob(AppState &st) {
                     " \xc2\xb7 ";
         const std::string noFos = loosenote::noSafetyFactor(sm);
         s.summary += !noFos.empty()          ? "min FoS " + noFos
+                     : yieldedShare(s) > 0.0 ? kit::fmtValue(100.0 * yieldedShare(s), 3) + " % of the part yields"
                      : !draftNote(s).empty() ? std::string("coarse mesh, no safety factor")
                                              : "min FoS " + fosText(sm.value("min_fos", 0.0)) +
                                                    rest("min_fos", fosText);

@@ -241,6 +241,9 @@ struct FeaStaticResult {
     // over GAUSS POINTS, not over this averaged field, so it is the real maximum
     // of the state variable rather than a smoothed one.
     std::vector<double> equivalent_plastic_strain;
+    // Movement that stays once the load is taken off (n*3, mm), empty unless
+    // FeaPlasticReport::permanent_disp_mm is known.
+    std::vector<double> permanent_displacement;
 };
 
 // Shared evidence serialization for both native static result entry points.
@@ -264,7 +267,7 @@ void fea_factor_cache_clear();
 //   E_mpa, nu      : isotropic material (Young's modulus MPa, Poisson ratio)
 //   yield_mpa      : yield strength for the factor-of-safety summary
 //   fixed_nodes    : node indices held at zero displacement (all 3 DOFs)
-//   roller_dofs    : (fea_static_solve only) extra single DOFs held at zero, as flat
+//   roller_dofs    : (not with contact) extra single DOFs held at zero, as flat
 //                    indices node*3 + axis — a roller / symmetry-plane support that
 //                    lets the node slide along the other axes. Default empty.
 //   nodal_forces   : n*3 flat applied nodal force vector (N); same length as points
@@ -497,7 +500,7 @@ struct FeaContactOptions {
 //
 // integrated by radial return at every Gauss point with the consistent (algorithmic)
 // tangent, under an incremental Newton-Raphson load-stepping loop. hardening_mpa is
-// a TANGENT MODULUS in MPa (0 = perfectly plastic, i.e. a flat yield plateau); it is
+// the rise of stress per plastic strain in MPa (0 = perfectly plastic, a flat plateau); it is
 // H in the bilinear law, not the ratio H/E.
 //
 // Validity: SMALL strain. The mesh is never updated, so the answer is a
@@ -508,7 +511,7 @@ struct FeaPlasticity {
     // Initial yield stress (MPa). 0 means "use the study's yield_mpa". This scalar
     // override is ignored when FeaMaterials supplies per-element yield strengths.
     double yield_mpa = 0.0;
-    // Linear isotropic hardening tangent modulus H (MPa). 0 = perfectly plastic.
+    // Linear isotropic hardening H, stress per plastic strain (MPa). 0 = perfectly plastic.
     double hardening_mpa = 0.0;
     // Equal load increments the full load is applied in. A non-converging increment
     // is retried at half the step (down to 1/32 of the requested increment), so this
@@ -539,6 +542,13 @@ struct FeaPlasticReport {
     double plastic_volume_mm3 = 0.0;
     double plastic_fraction = 0.0;
     int yielded_nodes = 0;
+    // The largest movement that stays once the whole load is taken off (mm): the movement under
+    // load less that of the same part had it stayed elastic. Negative when it is not known: with
+    // contact, which need not open the way it closed, and on a refusal.
+    double permanent_disp_mm = -1.0;
+    // false when taking the load off would make the metal yield again the other way. The
+    // permanent movement is then an estimate.
+    bool unloads_elastically = true;
 };
 
 // nodes_per_elem==4 uses the analytical tet4 strain-displacement operator UNCHANGED
@@ -612,6 +622,6 @@ FeaStaticResult fea_static_solve_plastic(
     const std::vector<ContactSpring>& contact_springs, const FeaContactOptions& options,
     const FeaPlasticity& plasticity, FeaContactReport& contact_report,
     FeaPlasticReport& plastic_report, const SimCancelToken& cancel_token = {},
-    const FeaMaterials& materials = {});
+    const FeaMaterials& materials = {}, const std::vector<int>& roller_dofs = {});
 
 }  // namespace chudware::sim

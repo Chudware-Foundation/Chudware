@@ -222,6 +222,46 @@ def test_outside_pressure_that_crushes_a_tube(tools):
     assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
 
 
+def test_hollow_sphere_that_yields(tools, tmp_path):
+    """R. Hill, The Mathematical Theory of Plasticity (1950), chapter V: a hollow sphere under inner
+    pressure that yields from the bore out to a radius c. One octant between three symmetry planes."""
+    a, b, c, big = 20.0, 40.0, 27.0, 200.0
+
+    def ball(name, radius, mode="new"):
+        return {"op": "add_feature", "feature": {"type": "sphere", "name": name, "mode": mode,
+                                                 "at": [0, 0, 0], "params": {"radius": radius}}}
+
+    doc = _part(tools, "e2e yields", ball("Ball", b), ball("Bore", a, "cut"),
+                *(_box(f"Cut{axis}", [big if axis == other else 2 * big for other in range(3)],
+                       (-big, -big, -big), "cut") for axis in range(3)))
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face"}})["matches"]
+    bore = [f for f in faces if f.get("surf") == "sphere" and abs(f["radius"] - a) < 1e-6]
+    assert len(bore) == 1, faces
+    pressure = 2 * YIELD * (math.log(c / a) + (1 - (c / b) ** 3) / 3)
+    vtu = tmp_path / "sphere.vtu"
+    out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=CORNER,
+               loads=[{"face": bore[0], "pressure": pressure}], plasticity={"tol": 1e-4},
+               vtu_path=str(vtu))
+    # The bore moves by what the yielded shell and the elastic one around it let it move. Had the
+    # sphere stayed elastic it would have moved as Lame says; the difference is what stays.
+    outside = (1 - NU) * YIELD * c**3 / (E * b**2)
+    stays_outside = outside - 1.5 * (1 - NU) * pressure * a**3 * b / (E * (b**3 - a**3))
+    points, moved = _field(vtu, "displacement")
+    _, left = _field(vtu, "permanent_displacement")
+    radius = np.linalg.norm(points, axis=1)
+    rim = np.abs(radius - b) < 1e-3
+    assert rim.sum() > 20
+    for field, exact, within in ((moved, outside, 0.01), (left, stays_outside, 0.05)):
+        radial = np.sum(field.reshape(-1, 3) * points, axis=1) / radius
+        assert radial[rim] == pytest.approx(exact, rel=within)
+    law = out["plasticity"]
+    assert law["plastic_volume_mm3"] == pytest.approx(math.pi / 6 * (c**3 - a**3), rel=0.1)
+    assert law["unloads_elastically"] is True
+    assert law["permanent_disp_mm"] > stays_outside
+    assert out["summary"]["max_von_mises_mpa"] <= YIELD * 1.0001
+    assert any(w.startswith("yielded:") for w in out["warnings"])
+
+
 def test_heat_through_a_tube_wall(tools, tmp_path):
     """T falls with the logarithm of the radius; the flux is highest at the bore, k dT / (a ln(b/a))."""
     a, b, k = 20.0, 40.0, 50.0

@@ -108,7 +108,7 @@ void SimManager::applyResultField(AppState &st, Study &s) {
     });
   };
   if (isStaticFamily(s.type) &&
-      (!supports(kStaticFields) ||
+      (!supports(kStaticFields) || !hasYieldField(s, st.activeScalarField) ||
        (lowIsBad(st.activeScalarField) &&
         (!draftNote(s).empty() || !loosenote::noSafetyFactor(s.resultSummary).empty()))))
     st.activeScalarField = "von_mises";
@@ -1064,7 +1064,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       : (s.criterion == FailureCriterion::MaxNormal) ? "max normal"
                                                      : "von Mises";
   const double fos = isStatic ? num(fosKey, num("min_fos", 0.0)) : 0.0;
-  const bool fosFail = isStatic && fos > 0.0 && fos < 1.0;
+  const double yielded = isStatic ? yieldedShare(s) : 0.0;
+  const bool fosFail = isStatic && !(yielded > 0.0) && fos > 0.0 && fos < 1.0;
   // von Mises FoS < 1 <=> the peak von Mises stress exceeds the material yield.
   const bool vmExceeds = isStatic && num("min_fos", 99.0) < 1.0;
   // A headline value that is not the part's own stays, marked, with the value elsewhere.
@@ -1121,6 +1122,21 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (!draft.empty()) {
         chips.push_back({"Coarse mesh", "", kit::Tone::Warn});
         verdict = "No safety factor from this mesh.";  // the warning below says why
+      } else if (yielded > 0.0) {
+        status = kit::Status::Retry;
+        chips.push_back({"Yields", kit::fmtValue(100.0 * yielded, 3) + " % of the part", kit::Tone::Warn,
+                         "Stress in yielded metal hardly rises any more, so a factor of safety would say "
+                         "nothing about how close the part is to collapse. Raise the load until the study "
+                         "refuses it to find that."});
+        if (double stays = 0.0; finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays)) {
+          const bool sure = s.advResult["plasticity"].value("unloads_elastically", true);
+          chips.push_back({"Stays deformed", (sure ? "" : "about ") + kit::fmtQuantity(stays * u.lenFromMm, lenU, 3),
+                           kit::Tone::Warn,
+                           sure ? "The largest movement that is left once the load is gone."
+                                : "The largest movement that is left once the load is gone. An estimate: the "
+                                  "metal yields again as the load comes off."});
+        }
+        verdict = "Carries this load, but part of it yields.";
       } else if (fos > 0.0) {
         chips.push_back({fosLoose ? std::string("Min FoS, ") + fosWords.where : "Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
@@ -1300,7 +1316,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   // ---- 2. warnings, inline under the headline (a yielding part is already
   // the verdict + red chip; only a von Mises exceedance under another
   // criterion needs its own line)
-  if (vmExceeds && !fosFail && !loosenote::affected(sm, "min_fos"))
+  if (vmExceeds && !fosFail && !(yielded > 0.0) && !loosenote::affected(sm, "min_fos"))
     kit::inlineStatus("Peak von Mises stress exceeds the material yield "
                       "strength.",
                       kit::Tone::Warn);
@@ -1555,6 +1571,7 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       std::vector<const char *> labels;
       for (int i = 0; i < n; ++i)
         if (flow ? flowFieldPresent(s.flowFields, arr[i].chunk)
+                 : !hasYieldField(s, arr[i].chunk) ? false
                  : (draftNote(s).empty() && loosenote::noSafetyFactor(s.resultSummary).empty()) ||
                        !lowIsBad(arr[i].chunk)) {
           idx.push_back(i);

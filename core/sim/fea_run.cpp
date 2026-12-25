@@ -493,9 +493,11 @@ bool write_result_vtu(const nlohmann::json& study, const std::vector<double>& po
     };
     std::vector<VtuPointField> fields;
     {
-        std::vector<double> disp = nodal("displacement");
-        if (disp.size() == n_nodes * 3)
-            fields.push_back(VtuPointField{"displacement", 3, std::move(disp)});
+        for (const char* vector : {"displacement", "permanent_displacement"}) {
+            std::vector<double> disp = nodal(vector);
+            if (disp.size() == n_nodes * 3)
+                fields.push_back(VtuPointField{vector, 3, std::move(disp)});
+        }
     }
     // von_mises is the node-averaged nodal field the summary reduces; summary_node
     // is the 1/0 mask that reduction uses (0 = inside the ideal-fixture ring the
@@ -4135,9 +4137,9 @@ static nlohmann::json fea_run_static_impl(
                                   "finite and > 0 (omit it to use material.yield_mpa)"}};
         if (!std::isfinite(pl_hard) || pl_hard < 0.0)
             return json{{"ok", false},
-                        {"error", "fea_static: material.plasticity.hardening_mpa is a "
-                                  "TANGENT MODULUS in MPa (not a ratio of E) and must "
-                                  "be finite and >= 0; 0 means perfectly plastic"}};
+                        {"error", "fea_static: material.plasticity.hardening_mpa is the "
+                                  "rise of stress per plastic strain in MPa (not a ratio of E) and "
+                                  "must be finite and >= 0; 0 means perfectly plastic"}};
         if (pl_hard >= E_input)
             return json{{"ok", false},
                         {"error", "fea_static: material.plasticity.hardening_mpa (" +
@@ -4383,13 +4385,11 @@ static nlohmann::json fea_run_static_impl(
                                                   "1 (y), 2 (z)"}};
                     held[d] = true;
                 }
-                if (plastic_enabled || contact_declared)
+                if (contact_declared)
                     return json{{"ok", false},
                                 {"error", "fea_static: fixture " + label +
                                               " holds only some axes (dofs); roller / "
-                                              "symmetry supports are supported by the "
-                                              "linear static solve only, not with contact "
-                                              "or plasticity"}};
+                                              "symmetry supports do not work with contact"}};
             }
             std::vector<int> node_ids =
                 boundary_faceset_membership(fx, points, tets, nodes_per_elem);
@@ -5694,7 +5694,7 @@ static nlohmann::json fea_run_static_impl(
                   contact_enabled ? contact_set.springs
                                   : std::vector<chudware::sim::ContactSpring>{},
                   contact_solver_opts, plasticity, contact_report, plastic_report,
-                  job.token(), element_materials)
+                  job.token(), element_materials, roller_dofs)
             : !bolts.empty()
             ? solve_bolted(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                            nodes_per_elem, bond_springs, contact_set.springs,
@@ -6039,6 +6039,7 @@ static nlohmann::json fea_run_static_impl(
     // The plastic block is EVIDENCE on the same terms the contact block is: a
     // collapse refusal is only actionable WITH the load fraction it reached and how
     // far the material got, so it rides on the refusal too.
+    const bool stays_known = plastic_report.permanent_disp_mm >= 0.0;
     auto plasticity_json = [&]() {
         return json{
             {"enabled", true},
@@ -6054,7 +6055,9 @@ static nlohmann::json fea_run_static_impl(
              round_nd(plastic_report.max_equivalent_plastic_strain, 8)},
             {"plastic_volume_mm3", round_nd(plastic_report.plastic_volume_mm3, 6)},
             {"plastic_fraction", round_nd(plastic_report.plastic_fraction, 6)},
-            {"yielded_nodes", plastic_report.yielded_nodes}};
+            {"yielded_nodes", plastic_report.yielded_nodes},
+            {"permanent_disp_mm", stays_known ? json(plastic_report.permanent_disp_mm) : json()},
+            {"unloads_elastically", stays_known ? json(plastic_report.unloads_elastically) : json()}};
     };
     chudware::prof::phases::add("solve", std::chrono::duration<double, std::milli>(
                                           std::chrono::steady_clock::now() - t_solve0).count());
@@ -6586,6 +6589,7 @@ static nlohmann::json fea_run_static_impl(
         out["plasticity"] = plasticity_json();
         if (static_cast<int>(r.equivalent_plastic_strain.size()) == r.n_nodes)
             out["equivalent_plastic_strain"] = r.equivalent_plastic_strain;
+        if (stays_known) out["permanent_displacement"] = r.permanent_displacement;
     }
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
@@ -6798,6 +6802,24 @@ static nlohmann::json fea_run_static_impl(
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
         out["warnings"].push_back(excluded_peak_warning);
+    }
+    if (plastic_report.max_equivalent_plastic_strain > 0.0) {
+        char text[640], stays[200] = "";
+        if (stays_known)
+            std::snprintf(stays, sizeof stays, "It stays deformed by %s %.3g mm once the load is gone%s. ",
+                          plastic_report.unloads_elastically ? "up to" : "roughly",
+                          plastic_report.permanent_disp_mm,
+                          plastic_report.unloads_elastically
+                              ? "" : " (an estimate, because the metal yields again as the load comes off)");
+        std::snprintf(text, sizeof text,
+                      "yielded: the part carries this load, but %.3g %% of it yields. %sThe factor of safety "
+                      "compares the stress with the yield strength, which yielded metal hardly exceeds, so it "
+                      "does not say how close the part is to collapse. To find that, raise the load until the "
+                      "study refuses it.",
+                      100.0 * plastic_report.plastic_fraction, stays);
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        out["warnings"].push_back(text);
     }
     // ── Is the plastic strain still a SMALL strain? ──────────────────────────
     // The law is small-strain J2 on an undeformed mesh: strains add, the geometry

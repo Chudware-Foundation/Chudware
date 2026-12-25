@@ -420,9 +420,18 @@ The law holds at the integration points. The surface value is extrapolated from 
 same limit is applied to it again. Before December 2026 it was not: a bent bar with a yield stress of
 250 MPa and no hardening showed 318 MPa at its surface, though the solved movement was right.
 
-**Checked by.** [C++] `plasticity: simple shear matches the exact J2 hardening solution`
-[C++] `plastic: the stress shown at the surface of a bent bar stays on the yield limit`
-[algebra] `test_radial_return_lands_on_the_yield_surface`
+**What stays when the load is gone.** Taking the load off is adding the opposite load. While no point
+yields on the way back, the part answers that like an elastic one, and there is one such answer (P3). So the
+movement that stays is the movement under load less the movement of the same part had it never yielded.
+The solver forms the stress that is left and compares it with the yield limit. Where it is beyond, the
+metal yields again on the way back and the result says that its value is an estimate. Real metal
+often yields earlier on the way back than going in, which the model leaves out.
+
+**Checked by.** [C++] `plasticity: simple shear matches the exact J2 hardening solution`,
+`plastic: the stress shown at the surface of a bent bar stays on the yield limit`,
+`plastic: a hollow sphere yields under pressure as the exact solution says`,
+`plastic: a weak body yields beside a strong one`
+[algebra] `test_radial_return_lands_on_the_yield_surface`. Measured in [section 4](#yielding).
 
 ### P16. A settled contact solution is the right one for its springs
 
@@ -987,6 +996,40 @@ The tube with the 1 mm wall:
 | Stated | 39 % | 13 % | 14 % |
 
 To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`.
+
+### Yielding
+
+A hollow sphere under inner pressure, bore 20 and outside 40 mm, yields from the bore outwards. How far, the
+stress, the movement and the pressure that bursts it are known exactly (Hill, 1950). One eighth of it between
+three symmetry planes, steel that yields at 250 MPa:
+
+| Elements through the wall | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| Movement, largest error | 1.6 % | 0.5 % | 0.12 % | 0.12 % |
+| Stress, largest error, of the yield stress | 12 % | 5 % | 5 % | 2 % |
+| Bursting pressure over the exact one | 1.001 | 1.000 | 0.998 | 1.000 |
+
+The stress is worst where yielded and elastic metal meet, because it has a kink there. A sphere that hardens has the same
+errors. The movement that stays after unloading was within 1 % of the exact one on 5 elements.
+
+The same sphere and a long tube as CAD parts through `run_fea_static`, on the mesh that the engine picks:
+
+| | Theory | Chudware |
+|---|---|---|
+| Sphere yields to radius 27, 30, 34: outside moves | 0.01076, 0.01477, 0.02149 mm | −0.14, −0.25, −0.25 % |
+| Sphere: yielded volume, of the whole | 20.9, 33.9, 55.9 % | 21.4, 34.1, 55.5 % |
+| Sphere bursts at | 2Y ln(b/a) = 346.6 MPa | 346.9 (+0.1 %) |
+| Tube 20/40 between end planes bursts at | (2Y/√3) ln(b/a) = 200.1 MPa | 199.9 (−0.1 %) |
+
+**Two faults that this found, fixed in December 2026.** With a material per body, only the yield strength of the first
+material decided whether anything yields. A bar with one strong and one weak half, just above the
+strength of the weak one, came back as unyielded with 276 MPa in metal that yields at 100, or right, depending on
+which half was listed first. And symmetry planes were refused.
+
+A part that yields shows a factor of safety near 1 however close it is to collapse, because its stress
+cannot rise. The app now shows how much of it yields and what stays instead, and the result warns.
+
+To run it again: `test_fea_plastic`, `test_end_to_end_theory_live.py`.
 
 ### Fillets on stepped shafts
 
@@ -1637,7 +1680,7 @@ How far each solver can be relied on today:
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
-| Plasticity | P15, bar and shear exact solutions | With care; check load increments |
+| Yielding | P15; exact bar, shear and hollow sphere with its bursting pressure, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact read between a third and twice the exact value on coarse or unequal meshes |
 | Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |

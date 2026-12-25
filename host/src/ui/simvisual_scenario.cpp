@@ -792,6 +792,40 @@ State::Step flowPictures(AppState& st, int step) {
     }
 }
 
+// ---- a part that yields ----
+
+// Where it yields and what stays once the load is gone, each with the solver's own number.
+State::Step yieldPictures(AppState& st, int step) {
+    using Step = State::Step;
+    SimManager& sm = *st.simManager;
+    const json law = sm.activeStudyResult().value("plasticity", json::object());
+    const double left = law.value("permanent_disp_mm", 0.0);
+    switch (step) {
+    case 0:
+        if (!sm.showResultField(st, "plastic_strain")) problem("the plastic strain cannot be shown");
+        g.settle = 25;
+        return Step::Next;
+    case 1: capture("yielding_strain"); return Step::Next;
+    case 2: {
+        // The picture holds node averages, which stay below the highest single value.
+        const double most = law.value("max_equivalent_plastic_strain", 0.0);
+        const json strain = {{"ok", st.legendMax > 0.0 && st.legendMax <= most * 1.0001}, {"shown", st.legendMax},
+                             {"solved", most}};
+        record("plastic_strain", strain, "the plastic strain shown is not what was solved");
+        if (!sm.showResultField(st, "permanent_disp")) problem("the movement that stays cannot be shown");
+        g.settle = 25;
+        return Step::Next;
+    }
+    case 3: capture("yielding_stays"); return Step::Next;
+    default:
+        record("stays", {{"ok", left > 0.0 && std::fabs(st.legendMax / left - 1.0) < 0.01}, {"shown", st.legendMax},
+                         {"solved", left}},
+               "the movement that stays is not what was solved");
+        sm.showResultField(st, "von_mises");
+        return Step::Done;
+    }
+}
+
 // ---- parts that touch ----
 
 constexpr double kWeldLeg = 5.0;  // mm
@@ -1335,6 +1369,14 @@ void buildStates() {
         return true;
     }});
     s.push_back({"static", nullptr, bracket, true});
+    // The same bracket pushed far enough that part of the wall yields.
+    s.push_back({"yielding", "sim_new_static", [bracket](AppState& st, json& d) {
+        bracket(st, d);
+        d["loads"] = json::array({force(wallTop(st), 10000, 0, 0)});
+        d["material"] = {{"name", "Test steel"}, {"E_mpa", 210000.0}, {"nu", 0.3}, {"density_g_cm3", 7.85},
+                         {"yield_mpa", 250.0}, {"plasticity", {{"enabled", true}}}};
+        return true;
+    }, true, 900, nullptr, yieldPictures});
     s.push_back({"static_load_selected", "sim_new_static", bracket, false, 60, "@Loads"});
     s.push_back({"static_remote", "sim_new_static", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), roller(bottom(st))});

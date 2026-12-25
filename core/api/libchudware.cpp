@@ -2312,7 +2312,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                      chudware::sim::node_yield_mpa(
                                                          res, mesh->tets, mesh->nodes_per_elem,
                                                          mesh->points.size() / 3, yield_mpa),
-                                                     summary, why);
+                                                     summary, why,
+                                                     flat_values<double>(field_or_empty(
+                                                         res, "equivalent_plastic_strain")),
+                                                     flat_values<double>(field_or_empty(
+                                                         res, "permanent_displacement")));
                     if (!ov.empty()) res["overlay_aicm"] = ov;
                     else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
                 }

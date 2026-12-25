@@ -3,8 +3,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -32,4 +34,29 @@ inline nlohmann::json quadratic(nlohmann::json study) {
   study["tets"] = std::move(tets);
   study["nodes_per_elem"] = 10;
   return study;
+}
+
+// Adds the force of a pressure on one six-node triangle to its nodes, by the six-point rule of
+// degree 4. The corners go round anticlockwise seen from the side the pressure pushes from.
+inline void add_pressure(const std::vector<double>& points, const std::array<int, 6>& nodes, double mpa,
+                         std::vector<double>& forces) {
+  constexpr double a = 0.445948490915965, b = 0.091576213509771;
+  constexpr double wa = 0.5 * 0.223381589678011, wb = 0.5 * 0.109951743655322;
+  constexpr double rule[6][3] = {{a, a, wa}, {1 - 2 * a, a, wa}, {a, 1 - 2 * a, wa},
+                                 {b, b, wb}, {1 - 2 * b, b, wb}, {b, 1 - 2 * b, wb}};
+  for (const auto& [r, s, w] : rule) {
+    const double t = 1 - r - s;
+    const double n[6] = {t * (2 * t - 1), r * (2 * r - 1), s * (2 * s - 1), 4 * t * r, 4 * r * s, 4 * s * t};
+    const double nr[6] = {1 - 4 * t, 4 * r - 1, 0, 4 * (t - r), 4 * s, -4 * s};
+    const double ns[6] = {1 - 4 * t, 0, 4 * s - 1, -4 * r, 4 * r, 4 * (t - s)};
+    double x[3] = {}, y[3] = {};
+    for (int i = 0; i < 6; ++i)
+      for (int d = 0; d < 3; ++d) {
+        x[d] += nr[i] * points[3 * nodes[i] + d];
+        y[d] += ns[i] * points[3 * nodes[i] + d];
+      }
+    const double out[3] = {x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+    for (int i = 0; i < 6; ++i)
+      for (int d = 0; d < 3; ++d) forces[3 * nodes[i] + d] -= mpa * w * n[i] * out[d];
+  }
 }

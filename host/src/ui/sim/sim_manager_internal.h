@@ -453,6 +453,24 @@ inline std::string draftNote(const Study &s) {
   return it != s.resultSummary.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
+// Share of the part's volume that yields in a static study with yielding, 0 if none does.
+inline double yieldedShare(const Study &s) {
+  if (!s.advResult.is_object() || !s.advResult.contains("plasticity")) return 0.0;
+  const nlohmann::json &p = s.advResult["plasticity"];
+  double strain = 0.0, share = 0.0;
+  if (!finiteNumber(p, "max_equivalent_plastic_strain", strain) || !(strain > 0.0)) return 0.0;
+  return finiteNumber(p, "plastic_fraction", share) ? share : 0.0;
+}
+
+// Whether a static result has this field. All have the others.
+inline bool hasYieldField(const Study &s, const std::string &chunk) {
+  double stays = 0.0;
+  if (chunk == "plastic_strain") return yieldedShare(s) > 0.0;
+  if (chunk == "permanent_disp")
+    return yieldedShare(s) > 0.0 && finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays);
+  return true;
+}
+
 // Named scalar fields a STATIC study's overlay carries (must match
 // core/sim/overlay.cpp chunk names). kind: 0 = stress, 1 = length, 2 =
 // dimensionless. The host switches between these with NO re-solve by re-loading
@@ -480,6 +498,9 @@ inline const ResultField kStaticFields[] = {
     {"fos", "Factor of safety (von Mises)", 2},
     {"fos_tresca", "Factor of safety (Tresca)", 2},
     {"fos_rankine", "Factor of safety (max normal)", 2},
+    // Only in the result of a part that may yield.
+    {"plastic_strain", "Plastic strain", 2},
+    {"permanent_disp", "Movement left after unloading", 1},
 };
 inline const int kNStaticFields =
     (int)(sizeof(kStaticFields) / sizeof(kStaticFields[0]));

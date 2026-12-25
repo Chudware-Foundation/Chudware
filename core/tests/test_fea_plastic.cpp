@@ -9,7 +9,7 @@
 // elastic-plastic law the edge yields, the patch GROWS until the load fits inside the
 // flow stress, and the reported pressure lands at the material's own limit.
 //
-// Four things are pinned here, each of them a statement the closed form can check:
+// Six things are pinned here, each of them a statement the closed form can check:
 //   (a) a bar loaded past yield with linear hardening reproduces the BILINEAR law:
 //       the stress is F/A (equilibrium, which plasticity may not break) and the
 //       equivalent plastic strain is (F/A - Y)/H,
@@ -19,7 +19,10 @@
 //   (c) pin-on-edge contact, elastic versus plastic on the SAME mesh and load: the
 //       plastic contact patch grows and the mean pressure falls to about yield,
 //   (d) plasticity is path-dependent, so a converged run must be increment-count
-//       stable: 4 increments and 16 increments have to agree.
+//       stable: 4 increments and 16 increments have to agree,
+//   (e) a hollow sphere held by symmetry planes, with and without hardening, against the
+//       exact movement, stress, yielded volume and bursting pressure,
+//   (f) with a material per body, each body yields at its own strength.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -27,6 +30,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -494,4 +498,203 @@ TEST_CASE("plastic: a converged run is stable in the load-increment count") {
     // these numbers by tens of percent.
     CHECK(coarse.first == doctest::Approx(fine.first).epsilon(1e-3));
     CHECK(coarse.second == doctest::Approx(fine.second).epsilon(1e-3));
+}
+
+// ── (e) A hollow sphere under inner pressure, against the exact solution ────────
+//
+// R. Hill, The Mathematical Theory of Plasticity, 1950, chapter V. It yields from the bore out to
+// a radius c. By symmetry the von Mises stress is q = hoop minus radial stress, balance gives
+// d(radial)/dr = 2q/r, and the plastic flow keeps its volume, so everything follows from c:
+//   (1-nu) q/E + p/2 = (1-nu) Y c^3 / (E r^3)      p: plastic strain, q = Y + H p, inside c
+//   q = Y (c/r)^3                                  outside c
+// One octant is meshed. Its three flat cuts are symmetry planes, each held only square to itself.
+namespace {
+struct SphereOctant {
+    std::vector<double> points, forces;  // forces of 1 MPa in the bore
+    std::vector<int> tets, rollers;
+};
+
+SphereOctant sphere_octant(double bore, double outside, int around, int through) {
+    SphereOctant s;
+    const int n = 2 * around, nr = 2 * through;
+    std::map<std::array<int, 3>, int> ids;  // steps of half an element: two along the octant, one out
+    const auto node = [&](const std::array<int, 3>& at) {
+        const auto [found, fresh] = ids.emplace(at, static_cast<int>(ids.size()));
+        if (fresh) {
+            const double x[3] = {double(at[0]), double(at[1]), double(n - at[0] - at[1])};
+            const double r = bore * std::pow(outside / bore, double(at[2]) / nr);
+            for (int d = 0; d < 3; ++d) {
+                s.points.push_back(r * x[d] / std::hypot(x[0], x[1], x[2]));
+                if (x[d] == 0.0) s.rollers.push_back(3 * found->second + d);
+            }
+        }
+        return found->second;
+    };
+    const auto middle = [](const std::array<int, 3>& p, const std::array<int, 3>& q) {
+        return std::array<int, 3>{(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2};
+    };
+    constexpr int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+    std::vector<std::array<int, 6>> inside;
+    const auto wedge = [&](std::array<std::array<int, 3>, 3> base, bool turned) {
+        for (int k = 0; k < nr; k += 2) {
+            std::array<std::array<int, 3>, 6> c;
+            for (int v = 0; v < 3; ++v) {
+                c[v] = c[v + 3] = base[v];
+                c[v][2] = k;
+                c[v + 3][2] = k + 2;
+            }
+            // Corners in one order everywhere, so that neighbours split a shared side the same way.
+            for (std::array<int, 4> tet : {std::array<int, 4>{0, 1, 2, 5}, {0, 1, 5, 4}, {0, 4, 5, 3}}) {
+                if (turned) std::swap(tet[0], tet[1]);
+                for (int v : tet) s.tets.push_back(node(c[v]));
+                for (const auto& e : edges) s.tets.push_back(node(middle(c[tet[e[0]]], c[tet[e[1]]])));
+            }
+            if (k == 0) {
+                if (!turned) std::swap(c[0], c[1]);  // seen from the bore
+                inside.push_back({node(c[0]), node(c[1]), node(c[2]), node(middle(c[0], c[1])),
+                                  node(middle(c[1], c[2])), node(middle(c[2], c[0]))});
+            }
+        }
+    };
+    for (int i = 0; i < n; i += 2)
+        for (int j = 0; i + j < n; j += 2) {
+            wedge({{{i, j, 0}, {i + 2, j, 0}, {i, j + 2, 0}}}, false);
+            if (i + j + 2 < n) wedge({{{i + 2, j, 0}, {i, j + 2, 0}, {i + 2, j + 2, 0}}}, true);
+        }
+    s.forces.assign(s.points.size(), 0.0);
+    for (const auto& face : inside) add_pressure(s.points, face, 1.0, s.forces);
+    return s;
+}
+}  // namespace
+
+TEST_CASE("plastic: a hollow sphere yields under pressure as the exact solution says") {
+    const double a = 20.0, b = 40.0;
+    const SphereOctant s = sphere_octant(a, b, 6, 5);
+    double pushed[3] = {};
+    for (std::size_t i = 0; i < s.forces.size(); ++i) pushed[i % 3] += s.forces[i];
+    for (double f : pushed) REQUIRE(f == doctest::Approx(M_PI * a * a / 4).epsilon(1e-3));
+    const auto solve = [&](double pressure, double hardening, FeaPlasticReport& report) {
+        FeaPlasticity pl;
+        pl.enabled = true;
+        pl.yield_mpa = kYield;
+        pl.hardening_mpa = hardening;
+        pl.tol = 1e-6;
+        std::vector<double> forces = s.forces;
+        for (double& f : forces) f *= pressure;
+        FeaContactReport contact;
+        return fea_static_solve_plastic(s.points, s.tets, kE, kNu, kYield, {}, forces, 10, {}, {},
+                                        FeaContactOptions{}, pl, contact, report, {}, {}, s.rollers);
+    };
+    for (const auto [hardening, c] : {std::pair{0.0, 27.0}, {20000.0, 30.0}, {0.0, 34.0}}) {
+        CAPTURE(hardening);
+        CAPTURE(c);
+        const auto strain = [&](double r) {
+            return r >= c ? 0.0 : (1 - kNu) * kYield / kE * (std::pow(c / r, 3) - 1) / (0.5 + (1 - kNu) * hardening / kE);
+        };
+        const auto stress = [&](double r) {
+            return r >= c ? kYield * std::pow(c / r, 3) : kYield + hardening * strain(r);
+        };
+        // Radial stress at r, from none outside.
+        const auto radial = [&](double r) {
+            constexpr int steps = 2000;
+            double sum = 0.0;
+            for (int i = 0; i < steps; ++i) {
+                const double x = r + (b - r) * (i + 0.5) / steps;
+                sum += 2 * stress(x) / x * (b - r) / steps;
+            }
+            return -sum;
+        };
+        FeaPlasticReport report;
+        const FeaStaticResult r = solve(-radial(a), hardening, report);
+        REQUIRE(r.permanent_displacement.size() == s.points.size());
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(report.converged);
+        const double p = -radial(a);
+        double moved = 0.0, off = 0.0, crossed = 0.0, left = 0.0, stays = 0.0;
+        for (std::size_t i = 0; i < s.points.size() / 3; ++i) {
+            const double* x = &s.points[3 * i];
+            const double* u = &r.displacement[3 * i];
+            const double at = std::hypot(x[0], x[1], x[2]);
+            const double hoop_strain = ((1 - kNu) * stress(at) + (1 - 2 * kNu) * radial(at)) / kE + strain(at) / 2;
+            const double out = (u[0] * x[0] + u[1] * x[1] + u[2] * x[2]) / at;
+            moved = std::max(moved, std::abs(out / (hoop_strain * at) - 1));
+            // Lamé's elastic sphere under the same pressure, taken off again.
+            const double elastic = p * a * a * a / (kE * (b * b * b - a * a * a)) *
+                                   ((1 - 2 * kNu) * at + (1 + kNu) * b * b * b / (2 * at * at));
+            const double* u0 = &r.permanent_displacement[3 * i];
+            stays = std::max(stays, hoop_strain * at - elastic);
+            left = std::max(left, std::abs((u0[0] * x[0] + u0[1] * x[1] + u0[2] * x[2]) / at -
+                                           (hoop_strain * at - elastic)));
+            off = std::max(off, std::abs(r.von_mises[i] - stress(at)) / kYield);
+            for (int d = 0; d < 3; ++d)
+                if (x[d] == 0.0) crossed = std::max(crossed, std::abs(u[d]));
+        }
+        const double volume = M_PI / 6 * (c * c * c - a * a * a);
+        std::printf("sphere, H %g, yields to r %g: movement within %.2f%%, stress within %.1f%% of yield, yielded "
+                    "%.0f of %.0f mm3, strain at the bore %.5f of %.5f, stays deformed %.5f of %.5f mm%s\n",
+                    hardening, c, 100 * moved, 100 * off, report.plastic_volume_mm3, volume,
+                    report.max_equivalent_plastic_strain, strain(a), report.permanent_disp_mm, stays,
+                    report.unloads_elastically ? "" : ", yields again");
+        CHECK(report.permanent_disp_mm == doctest::Approx(stays).epsilon(0.03));
+        CHECK(left < 0.03 * stays);
+        // The bore turns round from its yield limit by the elastic stress of the same pressure.
+        CHECK(report.unloads_elastically == (1.5 * p * b * b * b / (b * b * b - a * a * a) < 2 * stress(a)));
+        CHECK(moved < 0.01);
+        CHECK(off < 0.08);
+        CHECK(report.plastic_volume_mm3 == doctest::Approx(volume).epsilon(0.1));
+        CHECK(report.max_equivalent_plastic_strain == doctest::Approx(strain(a)).epsilon(0.15));
+        CHECK(crossed == 0.0);
+        // Each flat cut carries the pressure on the bore's shadow.
+        for (int d = 0; d < 3; ++d)
+            CHECK(std::abs(r.reaction_force_n[d]) == doctest::Approx(p * pushed[d]).epsilon(1e-4));
+    }
+    // Without hardening it bursts at 2 Y ln(b/a), and says so instead of answering.
+    const double limit = 2 * kYield * std::log(b / a);
+    FeaPlasticReport report;
+    CHECK(solve(0.98 * limit, 0.0, report).ok);
+    const FeaStaticResult burst = solve(1.2 * limit, 0.0, report);
+    CHECK_FALSE(burst.ok);
+    CHECK(burst.error.find("collapse") != std::string::npos);
+    std::printf("sphere: collapses at %.4f of the exact limit\n", 1.2 * report.load_fraction);
+    CHECK(1.2 * report.load_fraction == doctest::Approx(1.0).epsilon(0.02));
+}
+
+// ── (f) Two materials: the weak half yields, whichever of them is listed first ──
+TEST_CASE("plastic: a weak body yields beside a strong one") {
+    const double L = 24.0, side = 2.0, pull = 150.0, weak = 100.0, H = 2000.0;
+    const Bar b = make_bar(pull * side * side, L, side);
+    for (const bool weak_first : {false, true}) {
+        CAPTURE(weak_first);
+        chudware::sim::FeaMaterials materials;
+        materials.materials = {{kE, kNu, weak_first ? weak : 500.0}, {kE, kNu, weak_first ? 500.0 : weak}};
+        for (std::size_t e = 0; e < b.mesh.tets.size(); e += 4) {
+            double x = 0.0;
+            for (int j = 0; j < 4; ++j) x += b.mesh.points[3 * static_cast<std::size_t>(b.mesh.tets[e + j])] / 4;
+            const bool is_weak = x > L / 2;
+            materials.elem_material.push_back(is_weak == weak_first ? 0 : 1);
+        }
+        FeaPlasticity pl;
+        pl.enabled = true;
+        pl.hardening_mpa = H;
+        pl.tol = 1e-6;
+        FeaContactReport contact;
+        FeaPlasticReport report;
+        const FeaStaticResult r = fea_static_solve_plastic(b.mesh.points, b.mesh.tets, kE, kNu, kYield, b.fixed,
+                                                           b.forces, 4, {}, {}, FeaContactOptions{}, pl, contact,
+                                                           report, {}, materials);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        double end = 0.0, middle = 0.0;
+        int at_end = 0, at_middle = 0;
+        for (std::size_t i = 0; i < r.displacement.size(); i += 3) {
+            const double x = b.mesh.points[i];
+            if (std::abs(x - L) < 1e-9) end += r.displacement[i], ++at_end;
+            if (std::abs(x - 0.75 * L) < 1e-9) middle += r.displacement[i], ++at_middle;
+        }
+        REQUIRE(at_middle > 0);
+        const double strain = (end / at_end - middle / at_middle) / (0.25 * L);
+        std::printf("two materials: strain in the weak half %.5f of %.5f, %.0f%% of the bar yields\n", strain,
+                    pull / kE + (pull - weak) / H, 100 * report.plastic_fraction);
+        CHECK(strain == doctest::Approx(pull / kE + (pull - weak) / H).epsilon(0.01));
+        CHECK(report.plastic_fraction == doctest::Approx(0.5).epsilon(0.05));
+    }
 }

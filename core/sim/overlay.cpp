@@ -504,7 +504,8 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& principal3,
                            const std::vector<double>& max_shear,
                            const std::vector<double>& yield_mpa, const nlohmann::json& summary,
-                           std::string& why) {
+                           std::string& why, const std::vector<double>& plastic_strain,
+                           const std::vector<double>& permanent) {
     (void)step_path;
     // Rounded summaries must never define exact contour ranges. A null safety factor means the
     // solver gives none, and so does `draft`, so there is none to draw either.
@@ -593,6 +594,19 @@ std::string static_overlay(const std::string& step_path,
                 return {};
         }
 
+        if (!plastic_strain.empty()) {
+            std::vector<double> strain;
+            if (!map_to_surface_direct(fs.surf_to_vol, plastic_strain, vol_nodes, 1, strain) ||
+                !append_scalar(chunks, "plastic_strain", strain, true))
+                return {};
+        }
+        if (!permanent.empty()) {
+            std::vector<double> stays, size(m);
+            if (!map_to_surface_direct(fs.surf_to_vol, permanent, vol_nodes, 3, stays)) return {};
+            for (size_t i = 0; i < m; ++i)
+                size[i] = std::hypot(stays[3 * i], stays[3 * i + 1], stays[3 * i + 2]);
+            if (!append_scalar(chunks, "permanent_disp", size, true)) return {};
+        }
         // Derived criteria exist only when both principal fields exist. Empty
         // optional inputs must not become fabricated all-zero contour fields.
         if (!p1_s.empty() && !p3_s.empty()) {

@@ -634,12 +634,13 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "smaller than that floor to resolve a feature; it costs elements and "
             "memory, so pair it with a coarse mesh_size_mm. "
             'plasticity={"hardening_mpa": 1200} switches the material to small-strain '
-            "J2 (yield_mpa defaults to the material's own; hardening_mpa is a TANGENT "
-            "MODULUS in MPa, 0 = perfectly plastic): use it when an elastic peak sits "
+            "J2 (yield_mpa defaults to the material's own; hardening_mpa is the rise "
+            "of stress per plastic strain in MPa, 0 = perfectly plastic): use it when an elastic peak sits "
             "well above yield in a small region, because a linear-elastic solve cannot "
             "redistribute and reports a stress the material could never carry. Past "
             "the part's limit load it REFUSES as a collapse mechanism naming the load "
-            "fraction carried; over 5 % plastic strain it warns (small strain, no mesh "
+            "fraction carried. Report plasticity.permanent_disp_mm (movement left once the "
+            "load is gone), never min_fos, for a part that yields. Over 5 % plastic strain it warns (small strain, no mesh "
             "update). Not accepted by modal/buckling/thermal/fatigue or adaptive runs."
         ),
         "timeout_s": _FEA_TIMEOUT_S,

@@ -1,5 +1,6 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "quadratic_mesh.h"
 #include "sim/fea_buckling.h"
 
 #include <algorithm>
@@ -112,31 +113,6 @@ struct Tube {
     std::vector<chudware::sim::FeaPressureFacet> outside;
 };
 
-// Force of the pressure on each node of the facets, by the six-point rule of degree 4.
-void add_pressure(const std::vector<double>& points,
-                  const std::vector<chudware::sim::FeaPressureFacet>& facets, std::vector<double>& forces) {
-    constexpr double a = 0.445948490915965, b = 0.091576213509771;
-    constexpr double wa = 0.5 * 0.223381589678011, wb = 0.5 * 0.109951743655322;
-    constexpr double rule[6][3] = {{a, a, wa}, {1 - 2 * a, a, wa}, {a, 1 - 2 * a, wa},
-                                   {b, b, wb}, {1 - 2 * b, b, wb}, {b, 1 - 2 * b, wb}};
-    for (const auto& facet : facets)
-        for (const auto& [r, s, w] : rule) {
-            const double t = 1 - r - s;
-            const double n[6] = {t * (2 * t - 1), r * (2 * r - 1), s * (2 * s - 1), 4 * t * r, 4 * r * s, 4 * s * t};
-            const double nr[6] = {1 - 4 * t, 4 * r - 1, 0, 4 * (t - r), 4 * s, -4 * s};
-            const double ns[6] = {1 - 4 * t, 0, 4 * s - 1, -4 * r, 4 * r, 4 * (t - s)};
-            double x[3] = {}, y[3] = {};
-            for (int i = 0; i < 6; ++i)
-                for (int d = 0; d < 3; ++d) {
-                    x[d] += nr[i] * points[3 * facet.nodes[i] + d];
-                    y[d] += ns[i] * points[3 * facet.nodes[i] + d];
-                }
-            const double out[3] = {x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
-            for (int i = 0; i < 6; ++i)
-                for (int d = 0; d < 3; ++d) forces[3 * facet.nodes[i] + d] -= facet.mpa * w * n[i] * out[d];
-        }
-}
-
 // A round tube of middle radius R, both ends held, 1 MPa on its outside. All nodes lie on the
 // true cylinders, the ones between the corners too.
 Tube tube(double R, double wall, double length, int around, int along) {
@@ -177,7 +153,7 @@ Tube tube(double R, double wall, double length, int around, int along) {
             }
         }
     t.forces.assign(t.points.size(), 0.0);
-    add_pressure(t.points, t.outside, t.forces);
+    for (const auto& facet : t.outside) add_pressure(t.points, facet.nodes, facet.mpa, t.forces);
     return t;
 }
 
@@ -244,7 +220,7 @@ TEST_CASE("buckling: pressure on the end of a column does not hold it up") {
         }
     }
     REQUIRE(end.size() == 18);
-    add_pressure(c.points, end, c.forces);
+    for (const auto& facet : end) add_pressure(c.points, facet.nodes, facet.mpa, c.forces);
     const auto r = chudware::sim::fea_buckling_solve(c.points, c.tets, 200000.0, 0.3, c.fixed, c.forces, 2, 10, 1e4, {}, end);
     INFO(r.error);
     REQUIRE(r.ok);

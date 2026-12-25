@@ -4922,3 +4922,25 @@ pivots of `LDLT(K_G + epsilon K)` are always counted.
   one found. The pivot count remains for when a factorization fails or the modes do not converge.
 - `run_fea_buckling` has no default `size_mm` any more: without one the engine picks the element size,
   as in the other studies. Before, it was 8 mm whatever the part.
+
+## Yielding: symmetry planes, what stays, a material per body (2026-12-25, additive)
+
+This supersedes, for `material.plasticity`, the refusal of `dofs` in "Roller and symmetry fixtures in
+static solves", and adds to section 24. Contact, modal and buckling studies still refuse `dofs`.
+
+- `dofs` works with `material.plasticity`, so a quarter or an eighth of a symmetric part can yield.
+- `plasticity.permanent_disp_mm` is the largest movement that is left once the whole load is taken off,
+  and the nodal `permanent_displacement[]` (`n*3`, mm, also in the `.vtu`) its field: the movement under
+  load less the movement of the same part had it stayed elastic. Null with contact and on a refusal.
+- `plasticity.unloads_elastically` is false when the stress that is left exceeds the yield limit
+  somewhere. The metal then yields again as the load comes off, and the two above are estimates.
+- A `warnings` entry starts with `yielded:` whenever part of the volume yields. `summary.min_fos` is
+  unchanged, but near 1 for any such part, however close it is to collapse.
+- The static overlay adds the scalars `plastic_strain` and `permanent_disp` (mm).
+- `hardening_mpa` is the slope of stress against plastic strain, as the law in section 24 says. The
+  comment there calls it a tangent modulus, the slope against total strain; for steel they differ by
+  less than 1 %.
+- With a material per body, each body yields at its own strength. Before, only the strength of the first
+  material decided whether anything yields: the answer depended on the order of the bodies.
+- A load step without contact that has stopped getting closer to balance ends early. The load fraction
+  of a refusal is unchanged.

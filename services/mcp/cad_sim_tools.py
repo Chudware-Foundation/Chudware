@@ -1715,7 +1715,7 @@ def _norm_plasticity(plasticity, mat: dict) -> Optional[dict]:
         raise ValueError(
             f"plasticity has unsupported keys {unknown!r}; refusing to ignore them. "
             "Supported: yield_mpa (MPa, defaults to material.yield_mpa), "
-            "hardening_mpa (post-yield TANGENT MODULUS in MPa, 0 = perfectly "
+            "hardening_mpa (rise of stress per plastic strain in MPa, 0 = perfectly "
             "plastic), max_increments (load steps, default 10), tol (relative "
             "residual, default 1e-3)."
         )
@@ -1732,7 +1732,7 @@ def _norm_plasticity(plasticity, mat: dict) -> Optional[dict]:
     )
     if hardening < 0.0:
         raise ValueError(
-            "plasticity.hardening_mpa is a post-yield TANGENT MODULUS in MPa and must "
+            "plasticity.hardening_mpa is the rise of stress per plastic strain in MPa and must "
             "be >= 0; 0 means perfectly plastic (a flat yield plateau). It is not a "
             "ratio of E — for structural steel it is about 1000-2000 MPa."
         )
@@ -5120,7 +5120,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    {yield_mpa, hardening_mpa, max_increments, tol}. Omitted = the
                    linear-elastic solve this tool has always done.
                      yield_mpa      initial yield (MPa); omitted uses material.yield_mpa
-                     hardening_mpa  post-yield TANGENT MODULUS in MPa — NOT a ratio of
+                     hardening_mpa  rise of stress per PLASTIC strain, in MPa — NOT a ratio of
                                     E. 0 = perfectly plastic (a flat plateau, so the
                                     part has no reserve past its plastic hinge);
                                     structural steel is about 1000-2000 MPa
@@ -5143,8 +5143,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    hardening_mpa, tol, requested_increments, increments,
                    newton_iterations_total, converged, load_fraction,
                    max_equivalent_plastic_strain, plastic_volume_mm3,
-                   plastic_fraction, yielded_nodes}, plus the nodal field
-                   "equivalent_plastic_strain" (also written into any vtu_path).
+                   plastic_fraction, yielded_nodes, permanent_disp_mm,
+                   unloads_elastically}, plus the nodal fields
+                   "equivalent_plastic_strain" and "permanent_displacement" (also
+                   written into any vtu_path).
+                   permanent_disp_mm is the largest movement that is left once the
+                   whole load is taken off; with unloads_elastically false the metal
+                   yields again on the way back and it is an estimate. Report it, not
+                   min_fos: yielded metal hardly exceeds its yield strength, so min_fos
+                   near 1 says nothing about how close the part is to collapse. Raise
+                   the load until it is refused to find the collapse load. The warning
+                   that starts with "yielded:" says this with the numbers.
                    REFUSALS, both of them physics and not preference: a load past the
                    part's LIMIT LOAD is refused as a collapse mechanism naming the
                    load_fraction it did carry (there is no equilibrium to report, and a
@@ -7560,7 +7569,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    pair it with a coarse mesh_size_mm.
         plasticity : opt-in SMALL-STRAIN J2 elastic-plastic material, same dict as
                    run_fea_static ({yield_mpa, hardening_mpa, max_increments, tol};
-                   hardening_mpa is a TANGENT MODULUS in MPa, 0 = perfectly plastic).
+                   hardening_mpa is the rise of stress per plastic strain in MPa, 0 =
+                   perfectly plastic). permanent_disp_mm is null here: a contact need not
+                   open the way it closed.
                    THIS IS THE ANSWER TO A BEARING EDGE. A frictionless linear-elastic
                    contact cannot redistribute: whatever arc the geometry closes takes
                    the whole load at whatever pressure that implies, and on a sharp

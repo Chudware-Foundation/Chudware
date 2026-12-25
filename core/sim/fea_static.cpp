@@ -2189,7 +2189,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         if (!std::isfinite(plastic_hardening) || plastic_hardening < 0.0) {
             res.error =
-                "fea_static: plasticity hardening_mpa is a tangent modulus in MPa and "
+                "fea_static: plasticity hardening_mpa is the rise of stress per plastic strain in MPa and "
                 "must be finite and >= 0 (0 = perfectly plastic)";
             return res;
         }
@@ -2581,7 +2581,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                           k * c[i][static_cast<std::size_t>(di)] *
                                               c[j][static_cast<std::size_t>(dj)]);
             }
-        if (!roller_dofs.empty()) {
+        const auto hold_rollers = [&] {
+            if (roller_dofs.empty()) return;
             std::vector<char> held(static_cast<std::size_t>(n_free), 0);
             for (int d = 0; d < n_dof; ++d)
                 if (roller[d] && reduced[d] >= 0) held[static_cast<std::size_t>(reduced[d])] = 1;
@@ -2596,7 +2597,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (held[static_cast<std::size_t>(it.row())] ||
                         held[static_cast<std::size_t>(it.col())])
                         it.valueRef() = it.row() == it.col() ? diag : 0.0;
-        }
+        };
+        hold_rollers();
         prof.note("Kff %dx%d  nnz=%lld  (~%.1f MB compressed)", n_free, n_free,
                   static_cast<long long>(Kff.nonZeros()),
                   static_cast<double>(Kff.nonZeros()) * (sizeof(double) + sizeof(int)) / 1.048576e6);
@@ -3016,6 +3018,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     }
                 }
             }
+            bool stays_elastic = false;  // only while the elastic predictor below runs
             const std::size_t knnz = static_cast<std::size_t>(Kff.nonZeros());
             auto solver = make_solver(requested_solver_kind());
             const bool symbolic_ok = solver->analyze(Kff);
@@ -3078,7 +3081,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 double ep_scratch[6];
                 for (int e = 0; e < n_tets; ++e) {
                     const auto& material = element_material(e);
-                    const double element_yield = heterogeneous ? material.yield_mpa : plastic_yield;
+                    const double element_yield = stays_elastic   ? std::numeric_limits<double>::infinity()
+                                                 : heterogeneous ? material.yield_mpa
+                                                                 : plastic_yield;
                     const int* tn = &tets[static_cast<std::size_t>(e) * stride];
                     for (int j = 0; j < stride; ++j) {
                         ep[static_cast<std::size_t>(j)] = node_pt(tn[j]);
@@ -3308,7 +3313,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     return std::numeric_limits<double>::quiet_NaN();
                 double n2 = 0.0;
                 for (int d = 0; d < n_dof; ++d) {
-                    if (reduced[d] < 0) continue;
+                    if (reduced[d] < 0 || roller[d]) continue;
                     const double v = target * nodal_forces[static_cast<std::size_t>(d)] -
                                      f_int[static_cast<std::size_t>(d)];
                     n2 += v * v;
@@ -3325,6 +3330,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 active_prev.clear();
                 mech_error.clear();
                 bool have_prev = false;
+                double best = std::numeric_limits<double>::infinity();
+                int best_at = 0;
                 for (int it = 1; it <= kPlasticNewtonMax; ++it) {
                     if (cancelled()) return Inc::Fatal;
                     last_newton_iters = it;
@@ -3340,11 +3347,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             "element during the plastic Newton loop";
                         return Inc::Fatal;
                     }
+                    hold_rollers();
                     for (int d = 0; d < n_dof; ++d)
                         if (reduced[d] >= 0)
                             rhs(reduced[d]) =
-                                target * nodal_forces[static_cast<std::size_t>(d)] -
-                                f_int[static_cast<std::size_t>(d)];
+                                roller[d] ? 0.0
+                                          : target * nodal_forces[static_cast<std::size_t>(d)] -
+                                                f_int[static_cast<std::size_t>(d)];
                     const double rnorm = rhs.norm();
                     int n_active_now = 0;
                     for (char c : contact_active) n_active_now += c ? 1 : 0;
@@ -3353,6 +3362,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                               target, it, rnorm, plastic_tol * f_ref, flip_force,
                               n_active_now, used_seed ? " [travel seed]" : "");
                     if (!std::isfinite(rnorm)) return Inc::Stalled;
+                    // Past the collapse load the residual only grows, and the iterations left are
+                    // wasted. Not with contact, where a pair that closes raises it on the way to
+                    // the solution.
+                    if (rnorm < best) {
+                        best = rnorm;
+                        best_at = it;
+                    }
+                    if (!contact_mode && (it - best_at >= 12 || (it > 1 && rnorm > f_ref)))
+                        return Inc::Stalled;
                     if (rnorm <= plastic_tol * f_ref &&
                         flip_force <= plastic_tol * f_ref) {
                         // Converged. If the set that carried it is the travel seed
@@ -3412,15 +3430,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 return Inc::Stalled;
             };
 
-            // The largest trial equivalent stress anywhere in the model at `u` — the
-            // number that says whether the yield surface has been reached at all.
-            auto max_trial_q = [&](const std::vector<double>& u) -> double {
-                double qmax = 0.0;
+            // The largest trial equivalent stress anywhere in the model at `u`, over the yield
+            // limit of its own material there. Above 1 the metal yields.
+            auto most_yield_used = [&](const std::vector<double>& u) -> double {
+                double most = 0.0;
                 std::array<Eigen::Vector3d, 10> ep;
                 Eigen::Matrix<double, 6, 30> B;
                 Eigen::Matrix<double, 30, 1> ue;
                 for (int e = 0; e < n_tets; ++e) {
                     const int* tn = &tets[static_cast<std::size_t>(e) * stride];
+                    const double own_yield = heterogeneous ? element_material(e).yield_mpa : plastic_yield;
                     for (int j = 0; j < stride; ++j) {
                         ep[static_cast<std::size_t>(j)] = node_pt(tn[j]);
                         for (int k = 0; k < 3; ++k)
@@ -3435,17 +3454,18 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         const double dd = (s(0) - p) * (s(0) - p) + (s(1) - p) * (s(1) - p) +
                                           (s(2) - p) * (s(2) - p) +
                                           2.0 * (s(3) * s(3) + s(4) * s(4) + s(5) * s(5));
-                        qmax = std::max(qmax, std::sqrt(1.5 * dd));
+                        const double hardened =
+                            plastic_hardening * eq_plastic[static_cast<std::size_t>(e) * plastic_ngp + g];
+                        most = std::max(most, std::sqrt(1.5 * dd) / (own_yield + hardened));
                     }
                 }
-                return qmax;
+                return most;
             };
 
             // ── Phase 0: the elastic predictor ───────────────────────────────
-            const double requested_yield = plastic_yield;
-            plastic_yield = std::numeric_limits<double>::infinity();
+            stays_elastic = true;
             Inc pre = run_increment(1.0);
-            plastic_yield = requested_yield;
+            stays_elastic = false;
             if (pre == Inc::Fatal) return res;
             if (pre == Inc::Separated) {
                 res.error = mech_error;
@@ -3479,15 +3499,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 return res;
             }
-            const double q_elastic_max = max_trial_q(u_cur);
-            prof.note("plastic: elastic predictor peak equivalent stress %.4f MPa vs "
-                      "yield %.4f MPa (%d Newton iteration(s))",
-                      q_elastic_max, plastic_yield, newton_total);
+            const double yield_used = most_yield_used(u_cur);
+            prof.note("plastic: elastic predictor peak equivalent stress %.4f of the yield "
+                      "stress (%d Newton iteration(s))",
+                      yield_used, newton_total);
 
+            const std::vector<double> u_elastic = u_cur;
             double lambda = 0.0;
             int increments_done = 0;
             bool full_load = false, contact_settled = true;
-            if (q_elastic_max <= plastic_yield) {
+            if (yield_used <= 1.0) {
                 // The load never reaches the yield surface: the elastic answer IS the
                 // answer, with an empty plastic state. No ladder, no state to commit.
                 u_committed = u_cur;
@@ -3495,12 +3516,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 lambda = 1.0;
                 increments_done = 1;
                 full_load = true;
-                prof.note("plastic: wholly elastic (peak %.4f MPa < yield %.4f MPa) — "
-                          "one increment, no plastic strain",
-                          q_elastic_max, plastic_yield);
+                prof.note("plastic: wholly elastic — one increment, no plastic strain");
             } else {
                 const double lambda1 = std::min(
-                    1.0, std::max(1e-6, 0.95 * plastic_yield / q_elastic_max));
+                    1.0, std::max(1e-6, 0.95 / yield_used));
                 // Start the ladder from the elastic predictor's own contact set: it is
                 // the set at full load, which is the widest the path ever needs, and
                 // seeding with it keeps the first increment out of the marginal regime.
@@ -3633,6 +3652,20 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     uf(reduced[d]) = u_committed[static_cast<std::size_t>(d)];
             solved = true;
             res.solver = solver_label;
+            // Taking the load off adds the elastic answer to the same load turned round, as long
+            // as the stress that is left stays within the yield limit.
+            if (!contact_mode && plastic_report) {
+                res.permanent_displacement.resize(static_cast<std::size_t>(n_dof));
+                for (std::size_t d = 0; d < u_committed.size(); ++d)
+                    res.permanent_displacement[d] = u_committed[d] - u_elastic[d];
+                double most = 0.0;
+                for (std::size_t d = 0; d < u_committed.size(); d += 3)
+                    most = std::max(most, std::hypot(res.permanent_displacement[d],
+                                                     res.permanent_displacement[d + 1],
+                                                     res.permanent_displacement[d + 2]));
+                plastic_report->permanent_disp_mm = most;
+                plastic_report->unloads_elastically = most_yield_used(res.permanent_displacement) <= 1.0 + 1e-6;
+            }
         } else if (contact_mode) {
             // ── Unilateral contact ───────────────────────────────────────────
             // Kff (elements + bond ties) is the CACHED part: an iteration only rebuilds
@@ -5185,7 +5218,7 @@ FeaStaticResult fea_static_solve_plastic(
     const std::vector<ContactSpring>& contact_springs, const FeaContactOptions& options,
     const FeaPlasticity& plasticity, FeaContactReport& contact_report,
     FeaPlasticReport& plastic_report, const SimCancelToken& cancel_token,
-    const FeaMaterials& materials) {
+    const FeaMaterials& materials, const std::vector<int>& roller_dofs) {
     contact_report = FeaContactReport{};
     plastic_report = FeaPlasticReport{};
     if (!plasticity.enabled) {
@@ -5200,7 +5233,7 @@ FeaStaticResult fea_static_solve_plastic(
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, contact_springs, options,
                       &contact_report, &plasticity, &plastic_report, cancel_token, materials,
-                      {});
+                      roller_dofs);
 }
 
 }  // namespace chudware::sim

@@ -266,7 +266,8 @@ def _make_disposable() -> None:
 _FIELD_ARRAYS = frozenset((
     "displacement", "disp_magnitude", "von_mises", "principal1", "principal3", "max_shear",
     "stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz", "summary_node", "element_von_mises",
-    "factor_of_safety", "element_factor_of_safety", "material_id"))
+    "factor_of_safety", "element_factor_of_safety", "material_id", "equivalent_plastic_strain",
+    "permanent_displacement"))
 
 
 def _omit_field_arrays(result: dict, _depth: int = 0) -> None:
