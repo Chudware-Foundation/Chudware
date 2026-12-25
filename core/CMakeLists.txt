@@ -1492,6 +1492,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/booleans.cpp
     geom/exact_volume.cpp
     geom/body_parts.cpp
+    geom/widened_outline.cpp
     geom/op_history.cpp
     util/process_isolation.cpp
     geom/blend_sweep.cpp
