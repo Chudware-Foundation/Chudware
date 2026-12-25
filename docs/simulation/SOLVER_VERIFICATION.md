@@ -382,13 +382,23 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
    smallest. Then `φᵀGφ ≥ μ₁ φᵀKφ`, with equality for its shape.
 3. So `φᵀ(K + sG)φ ≥ (1 + s μ₁) φᵀKφ`. For `μ₁ < 0` this is positive exactly while
    `s < −1/μ₁`. That is the reported factor. If `μ₁ ≥ 0`, no load of that sign buckles it.
-4. T7 on `G + εK` counts every `μ < −ε`, so the solver knows how many modes lie below its
-   search limit and does not depend on the iteration finding them by luck. ∎
+4. So `K + sG` is positive definite exactly while no mode lies at or below `s`, and a Cholesky
+   factorization exists exactly for positive definite matrices. The solver makes one just below the
+   reported factor. It succeeds, so there is no lower mode, and nothing depends on the iteration
+   having found the lowest one by luck. ∎
+
+**Pressure.** The pressure of a fluid stays square to the wall as the wall moves, which adds a term to
+`G`. Only its symmetric part is used. Where the edge of the loaded face is held, there is no other
+part. Elsewhere, `φᵀ(K + sG)φ > 0` for all `φ` still rules out a second resting position. A solid that
+presses keeps its direction instead, and has no such term. The part is solved both ways, and the lower
+factor is reported.
 
 **Limit.** This is the perfect part. Real ones have dents and eccentricity and buckle earlier,
 thin shells sometimes at a fraction of this load. Use a design-code knockdown factor.
 
-**Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`
+**Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`,
+`buckling: a tube under outside pressure fails at von Mises' load`,
+`buckling: pressure on the end of a column does not hold it up`. Measured in [section 4](#buckling).
 
 ### P15. The yielding law is solved exactly at each point
 
@@ -729,6 +739,7 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Twisted round shaft | Tr/J | 5 % |
 | Natural frequencies of a clamped bar | Slender beam (Euler-Bernoulli) | 2 % |
 | Buckling of a clamped column | Euler | 2 % |
+| Tube crushed by outside pressure | von Mises, 1914 | between his value and the most that clamped ends can add |
 | Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80 |
 | Fatigue, zero to full load | Goodman by hand | 0.5 % |
 | Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
@@ -769,6 +780,9 @@ Found in the second round, and fixed:
 | Fatigue | A load cycled −1 to 0 got no mean-stress penalty, though it is the same cycle as 0 to 1 |
 | Fatigue | A part that yields on the first load could still get an infinite life. A36 steel between 140 and 260 MPa showed a safety factor of 1.67, though it yields at 250. The highest stress is now checked against yield, and such a part gets no life |
 | Buckling | A stocky part got only its buckling factor, although it yields long before. The result now also gives the load factor at which it yields, and says which comes first |
+| Buckling | The pressure on a wall kept its direction while the wall moved. A long tube under outside pressure then stood up to a third more than it really does |
+| Buckling | A tube pressed evenly from all sides was refused, or got a "critical load" in newtons that was only the unevenness of the mesh. It now gets a critical pressure |
+| Buckling | From the Copilot, the mesh was 8 mm whatever the part. A tube with a 1 mm wall read a quarter too strong or more, without a warning. The size now suits the part, and the result states how much too high it reads |
 | Large models, Linux | A factor past 2³¹ entries (about 1.4 million unknowns in a solid) crashed the program |
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
 | Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment, while a cube read 61 to 66 % high. The set-up has since been replaced; see [Airflow](#airflow) |
@@ -934,6 +948,45 @@ difference belong to it. Where the part is too thin behind a fixed face to read 
 a warning, with both numbers and the place.
 
 To run it again: `ctest -R fixed_face_stress`.
+
+### Buckling
+
+CAD parts in steel through `run_fea_buckling`, on the element size that the engine picks:
+
+| Part | Theory | Chudware | Stated mesh error |
+|---|---|---|---|
+| Column 20 × 10, 200 mm, one end free | Euler: 20.56 kN | 20.65 (+0.4 %) | 0.1 % |
+| Sheet 200 wide, 2 thick, 100 mm high, one end free | 6.58 kN as a beam, 7.23 as a plate | 7.09 | 0.1 % |
+| Tube, middle radius 25, wall 2, 800 mm, both ends held, outside pressure | von Mises: 28.31 to 28.44 MPa | 28.30 (−0.1 %) | 0.3 % |
+| The same, 400 mm | 29.22 to 31.23 MPa | 30.92 | 0.3 % |
+| The same, 300 mm, wall 3 | 100.8 to 110.2 MPa | 107.9 | 0.7 % |
+| The same, 400 mm, one end held | Long ring, 3EI/R³: 28.13 MPa | 28.05 (−0.3 %) | 0.3 % |
+| The same, 100 mm, both ends held, wall 1 | 14.75 to 22.70 MPa | 21.75 | 0.1 % |
+
+The first value of von Mises is for ends that stay round but may tilt. The second is the most that clamped
+ends can add. With pressure that keeps its direction, as before December 2026, the 400 mm tubes would have
+read 34.5 and 37.7 MPa.
+
+**A thin beam that tips sideways**, 30 high and 3 thick, held at one end, force at the other, against
+Timoshenko's 4.013 √(EI·GJ)/L²:
+
+| Length | 150 | 300 | 600 | 1200 mm |
+|---|---|---|---|---|
+| Chudware is higher by | 11.7 % | 5.9 % | 3.3 % | 1.9 % |
+
+The formula lets the held end warp and contract, and leaves out the bending before the beam tips. The second makes 1.2 %
+at any length. The rest falls with the length, as the effect of one held end must.
+
+**A coarse mesh reads too high,** which is the unsafe side. The result estimates by how much, from the jumps
+of the stress between elements, and warns above 3 %. The estimate is itself too low on a very coarse mesh.
+The tube with the 1 mm wall:
+
+| Elements round the tube | 16 | 24 | 32 |
+|---|---|---|---|
+| Too high by | 73 % | 25 % | 11 % |
+| Stated | 39 % | 13 % | 14 % |
+
+To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`.
 
 ### Fillets on stepped shafts
 
@@ -1583,7 +1636,7 @@ How far each solver can be relied on today:
 | Modal | P13, exact orders, CalculiX | Design work; coarse meshes read high |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
-| Linear buckling | P14, one column benchmark | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
+| Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact read between a third and twice the exact value on coarse or unequal meshes |

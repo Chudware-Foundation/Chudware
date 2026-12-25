@@ -193,6 +193,35 @@ def test_buckling_load_of_a_clamped_column(tools):
     assert out["critical_load_factor"] == pytest.approx(exact / 1000, rel=0.02)
 
 
+def test_outside_pressure_that_crushes_a_tube(tools):
+    """R. von Mises (1914), for a tube of middle radius r whose ends stay round, the lowest over the
+    number of waves n round it. It lets the ends tilt; clamping them stiffens the lengthwise half-wave,
+    the first term, by at most (4.73 / pi)^4. The pressure is that of a fluid: it turns with the wall."""
+    r, wall, length = 25.0, 3.0, 300.0
+    doc = _part(tools, "e2e crushed", _rod("Tube", r + wall / 2, length),
+                _rod("Bore", r - wall / 2, length + 2, z=-1, mode="cut"))
+
+    def crushes(n, ends):
+        a = (n * length / (math.pi * r)) ** 2
+        return (ends * E * wall / r / ((n * n - 1) * (1 + a) ** 2)
+                + E * (wall / r) ** 3 / (12 * (1 - NU**2)) * (n * n - 1 + (2 * n * n - 1 - NU) / (1 + a)))
+
+    study = dict(doc_id=doc, material=STEEL, fixtures=["bottom", "top"], n_modes=1,
+                 load=[{"face": _round_face(doc, r + wall / 2), "pressure": 10.0}])
+    out = _run(tools, "run_fea_buckling", **study)
+    low, high = (min(crushes(n, ends) for n in range(2, 12)) for ends in (1.0, (4.73 / math.pi) ** 4))
+    assert low < out["critical_pressure_mpa"] < high
+    assert out["critical_pressure_mpa"] == pytest.approx(10.0 * out["critical_load_factor"])
+    assert out["pressure_direction"] == "turns_with_surface"
+    assert out["critical_load_n"] is None  # the pressure pushes from all sides, so no force describes it
+    assert out["mesh_error_percent"] < 3.0
+    assert not any("mesh_too_coarse" in w for w in out.get("warnings") or [])
+
+    coarse = _run(tools, "run_fea_buckling", **study, size_mm=20.0)
+    assert coarse["critical_pressure_mpa"] > 1.02 * out["critical_pressure_mpa"]
+    assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
+
+
 def test_heat_through_a_tube_wall(tools, tmp_path):
     """T falls with the logarithm of the radius; the flux is highest at the bore, k dT / (a ln(b/a))."""
     a, b, k = 20.0, 40.0, 50.0

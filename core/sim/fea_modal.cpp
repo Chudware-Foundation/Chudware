@@ -183,7 +183,7 @@ bool solve_shifted(Op& op, Spectra::SparseSymMatProd<double>& metric, int modes,
 
 template <class Inverse>
 bool solve_buckling_reciprocal(Inverse& inverse, const Eigen::SparseMatrix<double>& K,
-                               const Eigen::SparseMatrix<double>& KG, int modes,
+                               const Eigen::SparseMatrix<double>& KG, int modes, int restarts,
                                Eigen::VectorXd& values, Eigen::MatrixXd& vectors) {
     // K_G phi = mu K phi, lambda = -1/mu. The zero-shift K inverse uses the
     // modal factor ladder, but the bounded reciprocal spectrum avoids the
@@ -196,7 +196,7 @@ bool solve_buckling_reciprocal(Inverse& inverse, const Eigen::SparseMatrix<doubl
                             Spectra::GEigsMode::Cholesky>
         eigs(geometric, inverse, modes, ncv);
     eigs.init();
-    eigs.compute(Spectra::SortRule::SmallestAlge, 1000, 1e-10,
+    eigs.compute(Spectra::SortRule::SmallestAlge, restarts, 1e-10,
                  Spectra::SortRule::SmallestAlge);
     if (eigs.info() != Spectra::CompInfo::Successful) return false;
     values = eigs.eigenvalues();
@@ -354,25 +354,25 @@ Eigen::Matrix<double, 10, 10> tet10_mass_consistent(
 bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
                       const Eigen::SparseMatrix<double>& M, int n_modes,
                       double sigma, bool buckling,
-                      Eigen::VectorXd& values, Eigen::MatrixXd& vectors) {
+                      Eigen::VectorXd& values, Eigen::MatrixXd& vectors, int restarts) {
     cap_solver_threads_for_host();
     Spectra::SparseSymMatProd<double> metric(buckling ? K : M);
     auto solve = [&](auto& op) {
         return buckling
-            ? solve_buckling_reciprocal(op, K, M, n_modes, values, vectors)
+            ? solve_buckling_reciprocal(op, K, M, n_modes, restarts, values, vectors)
             : solve_shifted(op, metric, n_modes, sigma, values, vectors);
     };
 #ifdef CHUDWARE_WITH_CHOLMOD
     try {
         CholmodShiftInvert op(K, M);
-        if (solve(op)) return true;
+        return solve(op);
     } catch (const FactorOutOfMemory&) {
         throw;
     } catch (const std::exception&) {}
 #else
     try {
         SupernodalShiftInvert op(K, M);
-        if (solve(op)) return true;
+        return solve(op);
     } catch (const std::exception&) {}
 #endif
     try {

@@ -170,15 +170,19 @@ run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the 
   short enough to resolve each pulse and reduce it until the peak converges. Requesting
   more frames alone does not refine the time steps.
 
-run_fea_buckling(fixtures, load, material, n_modes, size_mm=8, vtu_path=None,
+run_fea_buckling(fixtures, load, material, n_modes, size_mm=None, vtu_path=None,
   max_load_factor=10000) — engine
   linear eigenvalue BUCKLING on the real CAD tet10 mesh, with static face/load syntax.
   modes contain load_factor and participation; critical_load_factor<1 buckles below the
   reference load. Read critical_load_n, mesh_quality and provenance.solver="engine".
   yield_load_factor is the multiple at which the part yields; when it is the lower one it is the limit,
   because a buckling factor holds only for an elastic part.
-  No mode below max_load_factor is refused, not infinite strength. Refine size_mm
-  for convergence; VTU carries mode shapes.
+  Outside pressure on a tube or tank works too: the forces balance, so critical_load_n is null and
+  critical_pressure_mpa is the answer. pressure_direction says whether pressure that turns with the
+  wall, like a fluid's, or pressure with a fixed direction buckles it first; the lower one is given.
+  Leave size_mm out and the engine picks it. A coarse mesh reads too high: mesh_error_percent
+  estimates by how much, and above 3 % the warning mesh_too_coarse asks for smaller elements.
+  No mode below max_load_factor is refused, not infinite strength. VTU carries mode shapes.
 
 run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_mm,
   mesh_order, friction, friction_pairs) — UNILATERAL CONTACT FEA on the document's own meshed

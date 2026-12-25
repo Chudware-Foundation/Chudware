@@ -208,7 +208,9 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study);
 // Combined linear buckling on the static study's real mesh, elastic material,
 // fixtures and reference force/pressure loads. STEP defaults to tet10.
 // Returns modes[{load_factor,participation:{x,y,z}}], critical_load_factor,
-// critical_load_n (= factor * magnitude of the reference applied resultant),
+// critical_load_n (= factor * magnitude of the reference applied resultant, null when the loads
+// balance each other), critical_pressure_mpa when one pressure is the only load, pressure_direction,
+// mesh_error_percent (how much too high the first factor reads because of the mesh, an estimate),
 // full max-component-normalized mode_shapes, mesh_quality and engine provenance.
 // Participation is the axis share of squared nodal shape, not effective mass.
 // study.vtu_path writes mode_1, mode_2, ... 3-vector point fields.

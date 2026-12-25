@@ -1886,12 +1886,28 @@ double accumulate_face_weights(const std::vector<double>& points, const std::vec
                                int nodes_per_elem, const std::unordered_set<int>& node_set,
                                std::vector<double>& node_w, std::vector<double>& node_nw,
                                std::string& fold_detail,
-                               const FacesetFacetGroups& groups = {}) {
+                               const FacesetFacetGroups& groups = {},
+                               std::vector<FeaPressureFacet>* facets = nullptr) {
     const bool tet10 = (nodes_per_elem == 10);
     return visit_selected_boundary_faces<false>(
         points, tets, nodes_per_elem, node_set, fold_detail,
         [&](const BoundaryFacet& facet) {
             if (tet10) {
+                if (facets) {
+                    FeaPressureFacet face;
+                    std::copy_n(facet.nodes.begin(), 6, face.nodes.begin());
+                    Eigen::Vector3d x[3], out = Eigen::Vector3d::Zero();
+                    for (int i = 0; i < 3; ++i)
+                        x[i] = Eigen::Map<const Eigen::Vector3d>(
+                            &points[static_cast<size_t>(facet.nodes[static_cast<size_t>(i)]) * 3]);
+                    for (const auto& normal : facet.normal_weights)
+                        out += Eigen::Map<const Eigen::Vector3d>(normal);
+                    if ((x[1] - x[0]).cross(x[2] - x[0]).dot(out) < 0.0) {
+                        std::swap(face.nodes[1], face.nodes[2]);
+                        std::swap(face.nodes[3], face.nodes[5]);
+                    }
+                    facets->push_back(face);
+                }
                 for (int i = 0; i < 6; ++i) {
                     const size_t node = static_cast<size_t>(facet.nodes[static_cast<size_t>(i)]);
                     node_w[node] += facet.weights[i];
@@ -3160,6 +3176,7 @@ std::optional<PointLoadCandidates> point_load_candidates(
 struct PressureReport {
     json patches = json::array();
     std::vector<std::string> warnings;
+    std::vector<FeaPressureFacet> facets;  // of quadratic elements
 
     void record(std::size_t index, const json& faces, double area,
                 const std::array<double, 3>& force) {
@@ -3255,6 +3272,7 @@ json deposit_mechanical_load_list(
             // complete boundary face (>= 3 nodes) — oracle-style studies carry hundreds of
             // single-node loads, and zero-filling 4*n_nodes doubles per load was real time.
             std::vector<double> node_w, node_nw;
+            std::vector<FeaPressureFacet> facets;
             double loaded_area = 0.0;
             if (node_set.size() >= 3) {
                 node_w.assign(static_cast<size_t>(n_nodes), 0.0);
@@ -3262,7 +3280,7 @@ json deposit_mechanical_load_list(
                 std::string fold_detail;
                 loaded_area = accumulate_face_weights(points, tets, nodes_per_elem,
                                                       node_set, node_w, node_nw,
-                                                      fold_detail, groups);
+                                                      fold_detail, groups, &facets);
                 if (!std::isfinite(loaded_area))
                     return json{{"ok", false},
                                 {"error", ctx + ": invalid or folded quadratic "
@@ -3371,7 +3389,11 @@ json deposit_mechanical_load_list(
                             nodal_forces[nid * 3 + c] -= traction;
                             resultant[c] -= traction;
                         }
-                    if (report) report->record(load_ordinal, faces, loaded_area, resultant);
+                    if (report) {
+                        report->record(load_ordinal, faces, loaded_area, resultant);
+                        for (FeaPressureFacet& facet : facets) facet.mpa = pressure;
+                        report->facets.insert(report->facets.end(), facets.begin(), facets.end());
+                    }
                     notes.push_back("Pressure on loaded area " + std::to_string(loaded_area) +
                                     " mm2 (work-consistent, +p acts inward)");
                 } else {
@@ -7341,6 +7363,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
         std::vector<int> fixed_nodes;
         std::vector<double> nodal_forces;
+        PressureReport pressure;
         {
             chudware::prof::phases::PhaseScope phase("setup");
             std::unordered_set<int> fixed;
@@ -7355,10 +7378,15 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             fixed_nodes.assign(fixed.begin(), fixed.end());
             std::sort(fixed_nodes.begin(), fixed_nodes.end());
             if (json failure = resolve_mechanical_loads(
-                    study, points, tets, nodes_per_elem, nodal_forces, notes);
+                    study, points, tets, nodes_per_elem, nodal_forces, notes, nullptr, &pressure);
                 !failure.is_null())
                 return fail(failure["error"].get<std::string>());
         }
+        const auto warn = [&](std::string text) {
+            if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+            out["warnings"].push_back(std::move(text));
+        };
+        for (std::string& text : pressure.warnings) warn(std::move(text));
         std::array<long double, 3> resultant{};
         long double force_scale = 0.0L;
         for (std::size_t i = 0; i < nodal_forces.size(); ++i) {
@@ -7374,17 +7402,20 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         out["reference_resultant_n"] = json::array(
             {static_cast<double>(resultant[0]), static_cast<double>(resultant[1]),
              static_cast<double>(resultant[2])});
+        // Loads that balance each other, like the pressure round a tube, have no force that
+        // describes them: what is left of their sum is the unevenness of the mesh.
+        const bool balanced = reference_load_n < 0.01 * static_cast<double>(force_scale);
+        if (balanced)
+            notes.push_back("The loads balance each other, so no single force describes them. Multiply each "
+                            "load by the load factor.");
         out["solver_notes"] = notes;
-        if (reference_load_n <=
-            64 * std::numeric_limits<double>::epsilon() * force_scale)
-            return fail("fea_buckling: reference applied resultant is zero; "
-                        "scalar critical load is undefined for self-equilibrated loads");
+        if (!(force_scale > 0.0L)) return fail("fea_buckling: the reference load is zero");
         if (job.cancelled()) return fail("fea_buckling: cancelled");
         FeaBucklingResult result = [&] {
             chudware::prof::phases::PhaseScope phase("solve");
             return fea_buckling_solve(points, tets, E_mpa, nu, fixed_nodes,
                                       nodal_forces, n_modes, nodes_per_elem,
-                                      max_load_factor, job.token());
+                                      max_load_factor, job.token(), pressure.facets);
         }();
         if (!result.ok) return fail(result.error);
         // The reference load may be any size, so judge the movement at the critical load.
@@ -7453,15 +7484,35 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                               "elastic, so the part carries less than that. Check its strength with a "
                               "static study.",
                               yields_at, result.load_factors.front());
-                if (!out.contains("warnings") || !out["warnings"].is_array())
-                    out["warnings"] = json::array();
-                out["warnings"].push_back(text);
+                warn(text);
             }
         }
         out["modes"] = std::move(modes);
         out["critical_load_factor"] = result.load_factors.front();
+        // On thin walls a coarse mesh can read a quarter too high, which is the unsafe side.
+        out["mesh_error_percent"] = round_nd(100.0 * result.mesh_error, 2);
+        if (!(result.mesh_error <= 0.03)) {
+            char text[320];
+            std::snprintf(text, sizeof text,
+                          "mesh_too_coarse: on this mesh the buckling load reads about %.0f%% too high, "
+                          "perhaps more. Use smaller elements, or leave the element size to Chudware, "
+                          "before you rely on it.",
+                          100.0 * result.mesh_error);
+            warn(text);
+        }
         if (!loose_at.no_verdict.empty()) out["fos_note"] = loose_at.no_verdict;
-        out["critical_load_n"] = critical_load_n;
+        if (!balanced) out["critical_load_n"] = critical_load_n;
+        if (!pressure.facets.empty()) {
+            out["pressure_direction"] = result.pressure_turns ? "turns_with_surface" : "fixed";
+            const double mpa = pressure.facets.front().mpa;
+            const bool only = std::all_of(study["loads"].begin(), study["loads"].end(), [&](const json& load) {
+                return load.value("type", "") == "pressure" && load.value("magnitude", 0.0) == mpa;
+            });
+            if (only) {
+                out["reference_pressure_mpa"] = mpa;
+                out["critical_pressure_mpa"] = mpa * result.load_factors.front();
+            }
+        }
         out["load_factors"] = std::move(result.load_factors);
         out["mode_shapes"] = std::move(result.mode_shapes);
         out["n_modes"] = result.n_modes;

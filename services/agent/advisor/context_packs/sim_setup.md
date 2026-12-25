@@ -13,7 +13,7 @@
 2. Anchor before solving, or record `no anchor`. Force is N, pressure MPa, geometry
    mm. Never turn pressure into force without measured area.
 3. Static/fatigue/buckling need mounted faces and non-zero force N or pressure MPa.
-   Buckling uses real tet10 (size_mm=8); max_load_factor=10000 bounds its search.
+   Buckling uses real tet10 at a size the engine picks; max_load_factor=10000 bounds its search.
    No mode below that ceiling is a refusal, not infinite strength.
    Modal takes no load; `fixtures=[]` is intentional free-free with six rigid modes.
 4. Steady and transient thermal use the real mesh with °C temperature faces,

@@ -1785,6 +1785,11 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                       "so yielding sets the limit.";
           }
         }
+        if (double tooHigh = 0.0; finiteNumber(res, "mesh_error_percent", tooHigh))
+          chips.push_back({"Mesh error", "about +" + kit::fmtValue(tooHigh, 2) + " %",
+                           tooHigh > 3.0 ? kit::Tone::Warn : kit::Tone::Neutral,
+                           "How much too high the first load factor reads because of the mesh. An "
+                           "estimate; smaller elements lower it."});
         if (const std::string noVerdict = loosenote::noSafetyFactor(res); !noVerdict.empty()) {
           status = kit::Status::Failed;
           chips[0].tone = kit::Tone::Warn;
@@ -1832,8 +1837,12 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
   if (s.type == StudyType::Buckling && haveRes) {
     if (res.contains("modes") && res["modes"].is_array()) {
       const auto &modes = res["modes"];
-      double P = 0.0;
-      finiteNumber(res, "reference_load_n", P);
+      // The load at factor 1: one pressure when that is all there is, else the force the loads add up
+      // to. Loads that balance each other, like the pressure round a closed tank, have neither.
+      double reference = 0.0;
+      const bool isPressure = finiteNumber(res, "reference_pressure_mpa", reference);
+      const bool hasReference = isPressure || (finiteNumber(res, "critical_load_n", reference) &&
+                                               finiteNumber(res, "reference_load_n", reference));
       // Shape shares go in the mode-name tooltip; build every string first so
       // the rows' tooltip pointers stay valid through the table call.
       std::vector<std::string> tips(modes.size());
@@ -1855,13 +1864,24 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         r.metric = "Mode " + std::to_string(i + 1);
         r.values = {{kit::fmtValue(factor, 4),
                      factor > 0.0 && factor < 1.0 ? kit::Tone::Err
-                                                  : kit::Tone::Neutral},
-                    {kit::fmtQuantity(factor * P * u.forceFromN, forceU)}};
+                                                  : kit::Tone::Neutral}};
+        if (hasReference)
+          r.values.push_back({isPressure
+                                  ? kit::fmtQuantity(factor * reference * u.stressFromMpa, kit::unitText(u.stress))
+                                  : kit::fmtQuantity(factor * reference * u.forceFromN, forceU)});
         r.tooltip = tips[i].empty() ? nullptr : tips[i].c_str();
         rows.push_back(std::move(r));
       }
       if (kit::cardBegin("buckling", "Buckling load factors", "study_buckling")) {
-        kit::metricTable("modes", {"Load factor", "Critical load"}, rows, "Mode");
+        std::vector<const char *> columns = {"Load factor"};
+        if (hasReference)
+          columns.push_back(isPressure ? "Critical pressure" : "Critical load");
+        kit::metricTable("modes", columns, rows, "Mode");
+        if (const auto turns = res.value("pressure_direction", std::string()); !turns.empty())
+          kit::dimText(turns == "fixed"
+                           ? "The part buckles first under pressure that keeps its direction."
+                           : "The part buckles first under pressure that stays square to the wall as it "
+                             "moves, like that of a fluid.");
         kit::dimText("Hover a mode for its directional shape shares (not "
                      "effective modal mass).");
       }

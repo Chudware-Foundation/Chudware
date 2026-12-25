@@ -2,6 +2,8 @@
 #include "sim/fea_eigen.h"
 #include "sim/fea_element.h"
 #include "sim/fea_static.h"
+#include "sim/solver_threads.h"
+#include "sim/supernodal_llt.h"
 
 #include <Eigen/Dense>
 #include <Eigen/SparseCholesky>
@@ -10,14 +12,56 @@
 #include <cmath>
 #include <exception>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace chudware::sim {
+namespace {
+// Minus the change of a face's pressure forces with the movement of its nodes, symmetric part.
+//
+// The force on node i is -p * integral(N_i x,r cross x,s), so moving node j by u changes it by
+// -p * integral(N_i (N_j,r u cross x,s + N_j,s x,r cross u)). The part that is left out acts only at
+// the rim of the loaded surface, where the pressure ends: it does no work on a closed surface or
+// where the rim is held.
+Eigen::Matrix<double, 18, 18> pressure_stiffness(const FeaPressureFacet& facet,
+                                                 const std::vector<double>& points) {
+    const auto cross = [](const Eigen::Vector3d& v) {
+        Eigen::Matrix3d m;
+        m << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
+        return m;
+    };
+    // Six points, exact to degree 4, the degree of N_i N_j,r x,s on a curved face.
+    constexpr double a = 0.445948490915965, b = 0.091576213509771;
+    constexpr double wa = 0.5 * 0.223381589678011, wb = 0.5 * 0.109951743655322;
+    constexpr double rule[6][3] = {{a, a, wa}, {1 - 2 * a, a, wa}, {a, 1 - 2 * a, wa},
+                                   {b, b, wb}, {1 - 2 * b, b, wb}, {b, 1 - 2 * b, wb}};
+    Eigen::Matrix<double, 18, 18> change = Eigen::Matrix<double, 18, 18>::Zero();
+    for (const auto& [r, s, weight] : rule) {
+        const double t = 1 - r - s;
+        const double n[6] = {t * (2 * t - 1), r * (2 * r - 1), s * (2 * s - 1), 4 * t * r, 4 * r * s, 4 * s * t};
+        const double nr[6] = {1 - 4 * t, 4 * r - 1, 0, 4 * (t - r), 4 * s, -4 * s};
+        const double ns[6] = {1 - 4 * t, 0, 4 * s - 1, -4 * r, 4 * r, 4 * (t - s)};
+        Eigen::Vector3d xr = Eigen::Vector3d::Zero(), xs = xr;
+        for (int i = 0; i < 6; ++i) {
+            const Eigen::Map<const Eigen::Vector3d> x(&points[3 * static_cast<std::size_t>(facet.nodes[i])]);
+            xr += nr[i] * x;
+            xs += ns[i] * x;
+        }
+        for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 6; ++j)
+                change.block<3, 3>(3 * i, 3 * j) +=
+                    weight * facet.mpa * n[i] * (ns[j] * cross(xr) - nr[j] * cross(xs));
+    }
+    return 0.5 * (change + change.transpose());
+}
+}
+
 FeaBucklingResult fea_buckling_solve(
     const std::vector<double>& points, const std::vector<int>& tets,
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const std::vector<double>& nodal_forces, int n_modes,
-    int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token) {
+    int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token,
+    const std::vector<FeaPressureFacet>& pressure) {
     FeaBucklingResult result;
     auto refuse = [&](const std::string& error) {
         result.ok = false;
@@ -122,55 +166,123 @@ FeaBucklingResult fea_buckling_solve(
         K.makeCompressed(); KG.makeCompressed();
         const double kd = K.norm(), gd = KG.norm();
         if (!(gd > 0.0) || !std::isfinite(kd/gd)) return refuse("zero geometric stiffness");
-        // Sylvester inertia gives the count of mu < -epsilon without chasing
-        // a cluster of tensile modes near zero. This is a decision on the FULL
-        // assembled pencil, not a filter on local stresses or load directions.
-        // This is the caller's engineering search ceiling, not a stress filter.
-        const double zero_tolerance = 1.0/max_load_factor;
-        int solve_modes = 0;
-        {
-            const Eigen::SparseMatrix<double> shifted = KG + zero_tolerance*K;
-            Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> inertia(shifted);
-            if (inertia.info() != Eigen::Success || !inertia.vectorD().allFinite())
-                return refuse("geometric pencil inertia factorization failed");
-            const int negative = static_cast<int>(
-                (inertia.vectorD().array() < 0.0).count());
-            if (negative == 0) {
+        // K + s KG is positive definite exactly while no mode lies at or below load s, and only then
+        // does its Cholesky factorization succeed (SOLVER_VERIFICATION.md, P14).
+        const auto stable_at = [&](const Eigen::SparseMatrix<double>& KG, double load) {
+            const Eigen::SparseMatrix<double> shifted = K + load * KG;
+            cap_solver_threads_for_host();
+            SupernodalLLT cholesky;
+            return cholesky.analyze(shifted) && cholesky.factorize(shifted);
+        };
+        struct Modes {
+            std::vector<double> factors, shapes;
+            std::string refusal;       // nothing can be said
+            std::string none;          // no mode below the search limit
+        };
+        const auto lowest_modes = [&](const Eigen::SparseMatrix<double>& KG) {
+            Modes found;
+            const auto refuse = [&](const std::string& error) {
+                found.refusal = error;
+                return found;
+            };
+            // The same question answered by counting the negative pivots, for when the factorization
+            // above does not succeed: it may also have run out of memory. -1 when there is no answer.
+            const auto modes_below = [&](double load) {
+                const Eigen::SparseMatrix<double> shifted = KG + (1.0 / load) * K;
+                Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(shifted);
+                if (pivots.info() != Eigen::Success || !pivots.vectorD().allFinite()) return -1;
+                return static_cast<int>((pivots.vectorD().array() < 0.0).count());
+            };
+            // This is the caller's engineering search ceiling, not a stress filter.
+            const double zero_tolerance = 1.0 / max_load_factor;
+            const auto none = [&] {
                 std::ostringstream reason;
-                reason << std::setprecision(17)
-                       << "no buckling mode below load factor " << max_load_factor
+                reason << std::setprecision(17) << "no buckling mode below load factor " << max_load_factor
                        << "; reciprocal eigenvalue cutoff epsilon=" << zero_tolerance;
-                return refuse(reason.str());
+                found.none = reason.str();
+                return found;
+            };
+            if (stable_at(KG, max_load_factor)) return none();
+            // Solve the reciprocal pencil K_G phi = mu K phi. Its most negative
+            // eigenvalues are the LOWEST positive load factors lambda=-1/mu. Unlike
+            // the shifted buckling transform, it stays bounded near a tensile state.
+            Eigen::VectorXd values;
+            Eigen::MatrixXd vectors;
+            if (cancelled()) return refuse("cancelled");
+            if (!fea_shift_invert(K, KG, n_modes, 0.0, true, values, vectors, 50)) {
+                // Fewer modes than asked for: the next ones crowd together at mu = 0 and never converge.
+                const int count = modes_below(max_load_factor);
+                if (count < 0) return refuse("geometric pencil inertia factorization failed");
+                if (count == 0) return none();
+                if (cancelled()) return refuse("cancelled");
+                if (!fea_shift_invert(K, KG, std::min(n_modes, count), 0.0, true, values, vectors))
+                    return refuse("buckling eigenproblem did not converge");
             }
-            solve_modes = std::min(n_modes, negative);
+            for (int m = 0; m < values.size(); ++m) {
+                if (!(values(m) < -zero_tolerance)) continue;
+                const double factor = -1.0/values(m);
+                if (!std::isfinite(factor)) return refuse("non-finite buckling load factor");
+                const Eigen::VectorXd ku = K * vectors.col(m);
+                const Eigen::VectorXd gu = KG * vectors.col(m);
+                const double residual = (ku + factor*gu).norm() /
+                    std::max(ku.norm() + factor*gu.norm(), 1e-30);
+                if (!std::isfinite(residual) || residual > 1e-5)
+                    return refuse("buckling eigenpair residual exceeds tolerance");
+                const double scale = vectors.col(m).cwiseAbs().maxCoeff();
+                if (!(scale > 0.0)) return refuse("zero buckling mode");
+                found.factors.push_back(factor);
+                for (int d = 0; d < ndof; ++d)
+                    found.shapes.push_back(reduced[d] < 0 ? 0.0 : vectors(reduced[d],m)/scale);
+            }
+            // The iteration finds the lowest modes only as a rule, so prove that it did.
+            if (!found.factors.empty()) {
+                const double below = 0.999 * found.factors.front();
+                if (!stable_at(KG, below) && modes_below(below) != 0)
+                    return refuse("there is a lower buckling mode than the ones found, so no load factor "
+                                  "can be given");
+            }
+            if (found.factors.empty())
+                found.none = "no compressive load factor; minimum reciprocal eigenvalue " +
+                             std::to_string(values.minCoeff());
+            return found;
+        };
+        Modes modes;
+        if (!pressure.empty()) {
+            // Pressure on a wall that moves. A fluid turns with the wall, which lowers the load of a
+            // long tube by a quarter. On the end of a column the same term would hold the column up,
+            // which nothing that presses on it does. So the lower of the two answers counts.
+            for (const FeaPressureFacet& facet : pressure) {
+                const auto turn = pressure_stiffness(facet, points);
+                for (int a = 0; a < 18; ++a)
+                    for (int b = 0; b < 18; ++b) {
+                        const int ra = reduced[3 * facet.nodes[a / 3] + a % 3];
+                        const int rb = reduced[3 * facet.nodes[b / 3] + b % 3];
+                        if (ra >= 0 && rb >= 0) gt.emplace_back(ra, rb, turn(a, b));
+                    }
+            }
+            Eigen::SparseMatrix<double> turned(nfree, nfree);
+            turned.setFromTriplets(gt.begin(), gt.end());
+            turned += KG;
+            turned.makeCompressed();
+            modes = lowest_modes(turned);
+            if (!modes.refusal.empty()) return refuse(modes.refusal);
+            result.pressure_turns =
+                !modes.factors.empty() && stable_at(KG, 0.999 * modes.factors.front());
         }
-        // Solve the reciprocal pencil K_G phi = mu K phi. Its most negative
-        // eigenvalues are the LOWEST positive load factors lambda=-1/mu. Unlike
-        // the shifted buckling transform, it stays bounded near a tensile state.
-        Eigen::VectorXd values;
-        Eigen::MatrixXd vectors;
-        if (cancelled()) return refuse("cancelled");
-        if (!fea_shift_invert(K, KG, solve_modes, 0.0, true, values, vectors))
-            return refuse("buckling eigenproblem did not converge");
-        for (int m = 0; m < values.size(); ++m) {
-            if (!(values(m) < -zero_tolerance)) continue;
-            const double factor = -1.0/values(m);
-            if (!std::isfinite(factor)) return refuse("non-finite buckling load factor");
-            const Eigen::VectorXd ku = K * vectors.col(m);
-            const Eigen::VectorXd gu = KG * vectors.col(m);
-            const double residual = (ku + factor*gu).norm() /
-                std::max(ku.norm() + factor*gu.norm(), 1e-30);
-            if (!std::isfinite(residual) || residual > 1e-5)
-                return refuse("buckling eigenpair residual exceeds tolerance");
-            const double scale = vectors.col(m).cwiseAbs().maxCoeff();
-            if (!(scale > 0.0)) return refuse("zero buckling mode");
-            result.load_factors.push_back(factor);
-            for (int d = 0; d < ndof; ++d)
-                result.mode_shapes.push_back(reduced[d] < 0 ? 0.0 : vectors(reduced[d],m)/scale);
+        if (!result.pressure_turns) {
+            Modes fixed_direction = lowest_modes(KG);
+            if (!fixed_direction.refusal.empty()) return refuse(fixed_direction.refusal);
+            // Not lower after all when the test above ran out of memory.
+            result.pressure_turns = !modes.factors.empty() &&
+                                    (fixed_direction.factors.empty() ||
+                                     modes.factors.front() < fixed_direction.factors.front());
+            if (!result.pressure_turns) modes = std::move(fixed_direction);
         }
-        if (result.load_factors.empty())
-            return refuse("no compressive load factor; minimum reciprocal eigenvalue " +
-                          std::to_string(values.minCoeff()));
+        if (modes.factors.empty()) return refuse(modes.none);
+        result.load_factors = std::move(modes.factors);
+        result.mode_shapes = std::move(modes.shapes);
+        result.mesh_error = npe == 10 ? fea_mesh_energy_error(points, tets, E_mpa, nu, result.mode_shapes.data())
+                                      : std::numeric_limits<double>::quiet_NaN();
         result.n_modes = static_cast<int>(result.load_factors.size());
         result.reference_displacement = reference.displacement;
         result.reference_von_mises = reference.von_mises;

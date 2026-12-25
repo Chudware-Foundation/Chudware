@@ -4901,3 +4901,24 @@ into the part from outside those rings. The larger stress and the lower safety f
 - The `warnings` entry `peak excluded near fixtures` now comes only where no line behind the fixed face
   could be read, because the part is too thin there. It comes from 5 % difference on, before from 25 %.
 - Nothing changes for linear elements, for `material.plasticity`, and for a study without fixed nodes.
+
+## Buckling under pressure, and the error of its mesh (2026-12-25, additive)
+
+This supersedes two statements of section 27: that a zero resultant is refused, and that the negative
+pivots of `LDLT(K_G + epsilon K)` are always counted.
+
+- Loads that balance each other are accepted. Below 1 % of the summed nodal forces the resultant is
+  only the unevenness of the mesh, so `critical_load_n` is null and `solver_notes` says why.
+  `critical_load_factor` holds as before. A reference load of zero is still refused.
+- `reference_pressure_mpa` and `critical_pressure_mpa` are there when every load is the same pressure.
+- `pressure_direction`, with any pressure load on quadratic elements: `turns_with_surface` when the part
+  buckles first under pressure that stays square to the wall as it moves, like a fluid's, `fixed` when
+  it buckles first under pressure that keeps its direction. The factors and shapes are those of that one.
+  Before, the direction was always fixed, which reads up to a third too high for a long tube.
+- `mesh_error_percent` estimates how much too high the first factor reads because of the mesh. Above
+  3 % a warning starts with `mesh_too_coarse:`.
+- A Cholesky factorization of `K + s K_G` succeeds exactly while no mode lies at or below the load
+  factor `s`. It decides that there is no mode below `max_load_factor`, and that none lies below the first
+  one found. The pivot count remains for when a factorization fails or the modes do not converge.
+- `run_fea_buckling` has no default `size_mm` any more: without one the engine picks the element size,
+  as in the other studies. Before, it was 8 mm whatever the part.

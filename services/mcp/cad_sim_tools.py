@@ -7316,7 +7316,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         material: Optional[Union[str, dict]] = None,
         n_modes: int = 4,
         doc_id: Optional[str] = None,
-        size_mm: float = 8.0,
+        size_mm: Optional[float] = None,
         vtu_path: Optional[str] = None,
         max_load_factor: float = 1e4,
     ) -> str:
@@ -7327,7 +7327,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                load dialect, including magnitude/direction and plural faces.
         material : named material or explicit elastic material dict.
         n_modes : number of positive buckling modes, lowest load factor first.
-        size_mm : target quadratic-tetrahedron size in mm (default 8).
+        size_mm : target quadratic-tetrahedron size in mm. Leave it out and the engine picks one
+                  that suits the part, thin walls included.
         vtu_path : optional .vtu path containing normalized mode shapes. A relative path
                    is project-root relative.
         max_load_factor : finite positive search ceiling (default 10000). A critical
@@ -7337,19 +7338,25 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Each modes entry has load_factor and directional participation {x,y,z}
         (normalized squared shape components, not effective mass fractions).
         critical_load_factor scales the reference load; critical_load_n reports
-        its critical magnitude.
+        its critical magnitude. It is null when the loads balance each other, like the pressure
+        round a tube. With one pressure as the only load, critical_pressure_mpa is the answer.
+        The part is solved with pressure that turns with the wall as it moves, like a fluid's, and
+        with pressure that keeps its direction; pressure_direction names the lower one, which is given.
         A factor below one predicts instability below the applied reference load.
         yield_load_factor is the multiple of the load at which the part yields. When it is the
         lower of the two, it is the limit: a buckling factor holds only for an elastic part.
         The engine refuses when no positive mode is below max_load_factor, including
         non-compressive prestress. This is linear elastic buckling, not nonlinear collapse.
-        Read mesh_quality and provenance, and refine before relying on a margin.
+        A coarse mesh reads too high, the unsafe side. mesh_error_percent estimates by how much. Above
+        3 % the warning mesh_too_coarse comes: then use smaller elements before relying on a margin.
+        Read mesh_quality and provenance too.
         """
         try:
             n_modes = _positive_int(n_modes, "n_modes")
-            size_mm = _finite_float(size_mm, "size_mm")
-            if size_mm <= 0.0:
-                raise ValueError("size_mm must be > 0")
+            if size_mm is not None:
+                size_mm = _finite_float(size_mm, "size_mm")
+                if size_mm <= 0.0:
+                    raise ValueError("size_mm must be > 0")
             max_load_factor = _finite_float(max_load_factor, "max_load_factor")
             if max_load_factor <= 0.0:
                 raise ValueError("max_load_factor must be > 0")

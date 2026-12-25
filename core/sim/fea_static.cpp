@@ -954,6 +954,55 @@ bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* ep, int g,
     return true;
 }
 
+double fea_mesh_energy_error(const std::vector<double>& points, const std::vector<int>& tets,
+                             double E_mpa, double nu, const double* u) {
+    using Six = Eigen::Matrix<double, 6, 1>;
+    const double mu = E_mpa / (2.0 * (1.0 + nu));
+    const Eigen::Matrix<double, 6, 6> C = elasticity(2.0 * mu * nu / (1.0 - 2.0 * nu), mu), compliance = C.inverse();
+    const std::size_t count = tets.size() / 10, nodes = points.size() / 3;
+    std::vector<std::array<Six, 4>> stress(count);
+    std::vector<std::array<double, 4>> weight(count);
+    std::vector<Six> mean(nodes, Six::Zero());
+    std::vector<double> share(nodes, 0.0);
+    for (std::size_t e = 0; e < count; ++e) {
+        const int* el = &tets[e * 10];
+        Eigen::Vector3d x[10];
+        Eigen::Matrix<double, 30, 1> ue;
+        for (int j = 0; j < 10; ++j) {
+            x[j] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(el[j])]);
+            ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(u + 3 * static_cast<std::size_t>(el[j]));
+        }
+        Six sum = Six::Zero();
+        double volume = 0.0;
+        for (int g = 0; g < 4; ++g) {
+            Eigen::Matrix<double, 6, 30> B;
+            if (!fea_element_gauss_b(10, x, g, B, weight[e][g])) return std::numeric_limits<double>::quiet_NaN();
+            sum += stress[e][g] = C * (B * ue);
+            volume += weight[e][g];
+        }
+        for (int k = 0; k < 4; ++k) {
+            const auto node = static_cast<std::size_t>(el[k]);
+            mean[node] += volume * TET10_EXTRAP_SCALE * (stress[e][TET10_GP_AT_CORNER[k]] - TET10_EXTRAP_B * sum);
+            share[node] += volume;
+        }
+    }
+    double error = 0.0, energy = 0.0;
+    for (std::size_t e = 0; e < count; ++e) {
+        Six at[4], sum = Six::Zero();
+        for (int k = 0; k < 4; ++k) {
+            const auto node = static_cast<std::size_t>(tets[e * 10 + static_cast<std::size_t>(k)]);
+            sum += at[k] = mean[node] / share[node];
+        }
+        for (int k = 0; k < 4; ++k) {  // each point lies at 1-3b from its corner and b from the others
+            const int g = TET10_GP_AT_CORNER[k];
+            const Six gap = at[k] / TET10_EXTRAP_SCALE + TET10_EXTRAP_B * sum - stress[e][g];
+            error += weight[e][g] * gap.dot(compliance * gap);
+            energy += weight[e][g] * stress[e][g].dot(compliance * stress[e][g]);
+        }
+    }
+    return error / energy;
+}
+
 namespace {
 
 // The Voigt deviatoric projector, as the operator that turns an ENGINEERING strain

@@ -529,13 +529,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "run_fea_buckling": {
         "prompt_note": (
-            "Engine linear buckling on the real CAD tet10 mesh, size_mm=8 by default. "
+            "Engine linear buckling on the real CAD tet10 mesh. Leave size_mm out: the engine picks it. "
             "Use the static fixtures/load/material dialect: face forces in N or pressures "
             "in MPa, including multiple loads. Read modes[].load_factor/participation, "
-            "critical_load_factor, critical_load_n, mesh_quality and provenance.solver='engine'. "
+            "critical_load_factor, critical_load_n (null for balanced loads such as pressure round a "
+            "tube; read critical_pressure_mpa), mesh_quality and provenance.solver='engine'. "
             "A factor below 1 predicts buckling below the reference load. max_load_factor "
             "(default10000) is the search ceiling; no mode below it is refused, not a PASS "
-            "or infinite strength. Refine size_mm for convergence; vtu_path exports mode "
+            "or infinite strength. mesh_error_percent says how much too high the load reads; "
+            "with the warning mesh_too_coarse use a smaller size_mm. vtu_path exports mode "
             "shapes. Linear elastic instability is not nonlinear collapse strength."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
