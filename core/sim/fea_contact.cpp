@@ -1113,7 +1113,102 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
         resolution.reason = text;
         resolution.resolved = false;
         resolution.pressure_reliable = false;
+        resolution.few_points = true;
     }
+}
+
+double fea_contact_point_error_mm(const ContactCandidateSet& candidates, int held,
+                                  const std::vector<double>& points,
+                                  const std::vector<double>& displacement, double modulus_mpa,
+                                  double nu, const std::array<double, 2>& yield_mpa) {
+    constexpr double kUnknown = std::numeric_limits<double>::infinity();
+    const auto point = [&](int node) {
+        return Eigen::Vector3d(Eigen::Map<const Eigen::Vector3d>(&points[static_cast<size_t>(node) * 3]));
+    };
+    struct Near { Eigen::Vector3d at, normal; double gap, push, clearance; };
+    const auto look = [&](const ContactSpring& s) {
+        Near out{s.at ? Eigen::Vector3d((*s.at)[0], (*s.at)[1], (*s.at)[2]) : point(s.a),
+                 Eigen::Vector3d(s.normal[0], s.normal[1], s.normal[2]), s.gap0_mm, 0.0, s.gap0_mm};
+        const auto move = [&](int node, double weight) {
+            out.gap += weight * out.normal.dot(Eigen::Map<const Eigen::Vector3d>(&displacement[static_cast<size_t>(node) * 3]));
+        };
+        if (s.opening.empty()) { move(s.b, 1.0); move(s.a, -1.0); }
+        for (const auto& [node, weight] : s.opening) move(node, weight);
+        out.push = std::max(0.0, -s.k * out.gap);
+        return out;
+    };
+    struct Place { int group; Eigen::Vector3d at; double reach, push = 0.0; std::vector<Near> touching; };
+    std::vector<Place> places;
+    std::vector<Near> near;
+    near.reserve(candidates.springs.size());
+    for (const ContactSpring& s : candidates.springs) {
+        near.push_back(look(s));
+        if (!(near.back().push > 0.0)) continue;
+        const auto& sides = candidates.group_components.at(static_cast<size_t>(s.group));
+        if (sides[0] != held && sides[1] != held) return kUnknown;
+        auto place = std::find_if(places.begin(), places.end(), [&](const Place& p) {
+            return p.group == s.group && (p.at - near.back().at).norm() <= p.reach;
+        });
+        if (place == places.end())
+            place = places.insert(places.end(), {s.group, near.back().at, 2.0 * s.h_mm, 0.0, {}});
+        place->push += near.back().push;
+        place->touching.push_back(near.back());
+    }
+    if (places.empty() || !(modulus_mpa > 0.0) || !(yield_mpa[0] > 0.0)) return kUnknown;
+    Eigen::Vector3d low = Eigen::Vector3d::Constant(kUnknown), high = -low;
+    for (size_t i = 0; i < candidates.component.size(); ++i)
+        if (candidates.component[i] == held) {
+            low = low.cwiseMin(point(static_cast<int>(i)));
+            high = high.cwiseMax(point(static_cast<int>(i)));
+        }
+    const Eigen::Vector3d middle = 0.5 * (low + high);
+    const double size = std::max(0.5 * (high - low).norm(), 1e-9);
+
+    const auto rows = static_cast<Eigen::Index>(places.size());
+    Eigen::MatrixXd opens(rows, 6);
+    Eigen::VectorXd off(rows);
+    for (Eigen::Index r = 0; r < rows; ++r) {
+        const Place& place = places[static_cast<size_t>(r)];
+        const double pi = std::acos(-1.0);
+        const double stiffness = modulus_mpa / (1.0 - nu * nu);  // two equal faces: 2 E*
+        const double squash = std::sqrt(3.0 * pi * yield_mpa[1] * place.push) / stiffness;
+        const double radius = std::sqrt(place.push / (3.0 * pi * yield_mpa[0]));
+        double slope = 0.0;
+        bool beside = false;
+        for (size_t p = 0; p < near.size(); ++p) {
+            if (candidates.springs[p].group != place.group || near[p].push > 0.0) continue;
+            const double away = (near[p].at - place.at).norm();
+            if (away > place.reach || away < 0.25 * place.reach) continue;
+            beside = true;
+            slope = std::max(slope, near[p].gap / away);
+        }
+        if (!beside) slope = 1.0;  // the faces part too fast for the search to have seen it
+        double cosine = 1.0, clearance = 0.0;
+        Eigen::Vector3d normal = Eigen::Vector3d::Zero();
+        for (const Near& a : place.touching) {
+            normal += a.push * a.normal;
+            clearance = std::max(clearance, a.clearance);
+            for (const Near& b : place.touching) cosine = std::min(cosine, a.normal.dot(b.normal));
+        }
+        const double half = std::sqrt(std::max(0.5 * (1.0 + cosine), 1e-6));  // cosine of half the angle
+        off(r) = squash + slope * radius + (1.0 / half - 1.0) * clearance;
+        normal.normalize();
+        opens.row(r) << normal.transpose(), ((place.at - middle) / size).cross(normal).transpose();
+    }
+    // The smallest rigid motion for an error at each place alone, added up at every corner of the part.
+    Eigen::JacobiSVD<Eigen::MatrixXd> svd(opens, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    svd.setThreshold(1e-3);
+    const Eigen::MatrixXd motions = svd.solve(Eigen::MatrixXd::Identity(rows, rows));
+    double worst = 0.0;
+    for (int corner = 0; corner < 8; ++corner) {
+        const Eigen::Vector3d x((corner & 1) ? high.x() : low.x(), (corner & 2) ? high.y() : low.y(),
+                                (corner & 4) ? high.z() : low.z());
+        double sum = 0.0;
+        for (Eigen::Index r = 0; r < rows; ++r)
+            sum += off(r) * (motions.col(r).head<3>() + motions.col(r).tail<3>().cross((x - middle) / size)).norm();
+        worst = std::max(worst, sum);
+    }
+    return std::isfinite(worst) ? worst : kUnknown;
 }
 
 void fea_contact_resolution_load_path(ContactResolution& resolution,

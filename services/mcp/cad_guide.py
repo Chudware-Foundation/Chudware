@@ -253,6 +253,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   can make movement and stress far too low.
   A contact_pressure_coarse warning says how much too low the peak contact pressure of a small
   contact (a ball, a roller) can read: solve again with the interface_size_mm it gives.
+  With a contact_few_points warning only the largest movement and the forces hold; pressures and
+  safety factors are null. contact.movement_error_percent says how good the movement is.
   A free_motion warning gives how far a part can still spin or swing where it touches; that
   motion is left out of the movement shown (contact.free_motion_mm).
   mesh_order defaults to 2 (quadratic elements), as in every other study. 1 (linear) is for

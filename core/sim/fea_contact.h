@@ -330,6 +330,8 @@ struct ContactResolution {
     bool resolved = true;
     // force/area is a pressure only when a load-carrying patch of pairs exists.
     bool pressure_reliable = false;
+    // Unresolved only because the load crossed at fewer than min_active_nodes nodes.
+    bool few_points = false;
     std::string reason;            // empty while resolved
     // ── Load path: does the load actually TRAVEL through this interface? ────────
     // A resolved, well-seated patch can still be an answer to nothing. On the live
@@ -354,6 +356,8 @@ struct ContactResolution {
 
 inline constexpr double kContactMaxHOverGap = 4.0;
 inline constexpr int kContactMinNodes = 6;
+// Fewer nodes than that still give the movement when their error stays below this share of it.
+inline constexpr double kMaxPointError = 0.05;
 // Stiffness of touching faces per unit of area, in E/h of the coarser of the two elements. The parts
 // then overlap by a tenth of what an element squashes. A third of it read the stress under a round
 // contact 4 % low, three times as much took more rounds and changed it by 1 %
@@ -449,6 +453,20 @@ ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates);
 void fea_contact_resolution_after_solve(ContactResolution& resolution,
                                         int active_nodes, double contact_force_n,
                                         double contact_area_mm2);
+
+// Parts that touch at a few points of the mesh give no pressure, but where they touch still sets how
+// far the held part moves. This is how far off that movement can be, in mm at the part's farthest
+// corner, for the one component `held` that only contact holds. Each touching place can be off by
+//   * the squash of a real contact there, at most what lets the pressure reach 3 times the yield
+//     strength, which is as hard as metal can be pressed,
+//   * how deep that contact has to sink in, from the gaps beside it, and
+//   * the angle between two touching mesh points, where the round face between them comes closer.
+// The rigid motion of the part turns these into movement, all in the worst direction.
+// `yield_mpa` is the range over the materials and `modulus_mpa` the softest. Infinity when it cannot tell.
+double fea_contact_point_error_mm(const ContactCandidateSet& candidates, int held,
+                                  const std::vector<double>& points,
+                                  const std::vector<double>& displacement, double modulus_mpa,
+                                  double nu, const std::array<double, 2>& yield_mpa);
 
 // Fold the LOAD PATH into the judgement — call this after
 // fea_contact_resolution_after_solve, which owns the patch clause.

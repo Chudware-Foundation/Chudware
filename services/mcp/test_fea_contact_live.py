@@ -422,6 +422,20 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
         assert measured["gap_fallback_nodes"] == 0, (size, measured)
         assert out.get("ok"), (size, json.dumps(out))
         assert 0.33 < out["summary"]["max_disp_mm"] < 0.42, (size, out["summary"])
+    # Under a light load a few points of the mesh touch. The movement by the play stands, 0.333 mm to the
+    # side and 0.133 mm up at the rim. What depends on the points themselves is not given.
+    light = solve(1.5, force=10.0, material="steel")
+    assert light.get("ok"), json.dumps(light)
+    contact = light["contact"]
+    assert contact["resolution"]["mode"] == "movement_only", contact["resolution"]
+    assert contact["resolution"]["active_nodes"] < 6, contact["resolution"]
+    assert 0.0 < contact["movement_error_percent"] <= 5.0, contact
+    assert light["summary"]["max_disp_mm"] == pytest.approx(0.359, rel=0.02), light["summary"]
+    assert contact["mean_contact_pressure_mpa"] is None, contact
+    assert contact["pairs"][0]["max_contact_pressure_mpa"] is None, contact["pairs"]
+    assert light["summary"].get("min_fos") is None, light["summary"]
+    assert "too few points" in light["summary"]["fos_note"], light["summary"]
+    assert any("contact_few_points" in text for text in light["warnings"]), light["warnings"]
     closed = run(3.0, closed_fit=True)
     assert closed["contact"]["resolution"]["mode"] == "closed_fit", closed["contact"]
     assert "leaves out the clearance" in closed["summary"]["contact_resolution_note"], closed["summary"]
