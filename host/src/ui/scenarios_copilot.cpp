@@ -2418,9 +2418,11 @@ bool composerSpellEndFrame(AppState& st, int dw, int dh, const char* screenshotP
 
 // CHUDWARE_SHOT=composer_row: the row above the prompt. Speed and context readouts, the context
 // popover, and plan mode through /plan: on, off by its chip, queued during a run, per conversation.
+// And the task list docked above it, which must hold still while its running time counts.
 static struct ComposerRowShot {
     bool init = false, want = false, done = false, failed = false;
-    int step = 0, settle = 0, planConv = -1;
+    int step = 0, settle = 0, planConv = -1, timerTick = 0;
+    float listTop = 0.0f, uiScale = 1.0f;
     double started = 0;
     std::string capture;
     ImVec2 mouse{-FLT_MAX, -FLT_MAX};
@@ -2553,6 +2555,12 @@ void composerRowTick(AppState& st) {
             job.running = true;
             ChatMsg live;
             live.running = true;
+            live.ts = chatNowEpoch() - 10.0;
+            live.planState.present = live.planState.fromEvent = true;
+            live.planState.shape = "checklist";
+            live.planState.items = {{"a", "Build the bracket", "", "running", "", "", ""},
+                                    {"b", "Check the holes", "", "pending", "", "", ""},
+                                    {"c", "Make the drawing", "", "pending", "", "", ""}};
             st.chat.push_back(std::move(live));
             ui::submitTurn(st, "/plan a wall bracket");
             composerRowCheck("plan_request_waits_for_the_run",
@@ -2562,8 +2570,40 @@ void composerRowTick(AppState& st) {
             st.queuedPromptDrafts.clear();
         }
         next(7, "04_running");
+        P.settle = 40;
+        // At 100% the card's padding is whole pixels, and a time that only just fits never wraps.
+        P.uiScale = st.settings.uiScale;
+        st.settings.uiScale = 1.25f;
         break;
-    case 7:
+    case 7: {
+        // Every tenth from 10.0 s to 59.9 s, because the digits differ in width. A running time
+        // that wraps makes its header taller and pushes the list down inside the card.
+        const nlohmann::json *list = nullptr, *card = nullptr;
+        const auto& windows = ui::audit::observedWindows();
+        for (const auto& w : windows)
+            if (w["window"].get<std::string>().find("##agent_overview_body") != std::string::npos)
+                list = &w;
+        for (const auto& w : windows)
+            if (list && w["window"] == (*list)["parent"]) card = &w;
+        if (!card) {
+            composerRowCheck("task_list_docked_during_a_run", false);
+            next(8, "05_task_timer");
+            break;
+        }
+        const float top = (*list)["rect"][1].get<float>() - (*card)["rect"][1].get<float>();
+        if (P.timerTick == 0) P.listTop = top;
+        const bool moved = std::fabs(top - P.listTop) > 0.5f;
+        if (moved || P.timerTick == 500) {
+            composerRowCheck("task_list_holds_still_while_the_time_counts", !moved,
+                             {{"ticks", P.timerTick}, {"first", P.listTop}, {"now", top}});
+            next(8, "05_task_timer");
+            break;
+        }
+        st.chat.back().ts = chatNowEpoch() - (10.02 + 0.1 * P.timerTick++);
+        break;
+    }
+    case 8:
+        st.settings.uiScale = P.uiScale;
         st.activeRun()->running = false;
         st.chat.pop_back();
         ui::submitTurn(st, "/plan");
@@ -2582,7 +2622,7 @@ void composerRowTick(AppState& st) {
             composerRowCheck("speed_survives_a_reload", samples == 2, {{"samples", samples}});
         }
         P.done = true;
-        P.capture = "scratch/composer_row_shots/05_final.png";
+        P.capture = "scratch/composer_row_shots/06_final.png";
         break;
     }
 }
