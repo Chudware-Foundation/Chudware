@@ -830,6 +830,9 @@ def start_background() -> threading.Thread | None:
     # import held back the first reply of every start (20 s in the Store version).
     if PRELOAD_REGISTRY and (_copilot_missing() or _missing()):
         import services.mcp.server  # noqa: F401
+        from services.net import tls
+
+        tls.client_context()  # loads the libraries that check the downloads' certificates
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)
     thread.start()

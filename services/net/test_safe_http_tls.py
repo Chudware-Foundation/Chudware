@@ -151,7 +151,7 @@ def tls_fixture(request, monkeypatch, tls_pki):
     monkeypatch.setattr(http, "_connect", connect)
     monkeypatch.setattr(http, "_cell_mode", lambda: False)
     # Substitute only the trust store, not TLS: wrap_socket performs a real verified handshake.
-    monkeypatch.setattr(http.ssl, "create_default_context", lambda: client_context)
+    monkeypatch.setattr(http.tls, "client_context", lambda: client_context)
     try:
         yield SimpleNamespace(url=f"https://public.fixture:{server.server_port}",
                               port=server.server_port, seen=seen, server_names=server_names,

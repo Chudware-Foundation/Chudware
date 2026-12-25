@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from services.net import tls
 from services.outside_env import outside_env
 
 from .model import AttentionItem
@@ -225,7 +226,7 @@ class _ResolvedHTTPHandler(urllib.request.HTTPHandler):
 
 class _ResolvedHTTPSHandler(urllib.request.HTTPSHandler):
     def __init__(self, target: _ResolvedTarget) -> None:
-        super().__init__()
+        super().__init__(context=tls.client_context())
         self._target = target
 
     def https_open(self, request: urllib.request.Request) -> Any:

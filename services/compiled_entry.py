@@ -157,7 +157,9 @@ def main() -> None:
         raise SystemExit(run(arguments))
     _prune_stale_extractions()
     from services.installer import tool_setup
+    from services.net import tls
 
+    tls.install()
     if packaged():
         # An MCP client starts this process itself, so PATH may not name the tools yet.
         tool_setup.expose()

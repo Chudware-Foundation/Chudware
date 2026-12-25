@@ -152,6 +152,7 @@ programs, separately installed models or browser-incompatible features are provi
 | qrcode | 7.x or later | BSD | PyPI | `requirements.txt` comment states MIT; PyPI metadata states BSD |
 | lib3mf | 2.5.x | BSD-2-Clause | PyPI (BSD) | |
 | pyyaml | 6.0.3 | MIT | metadata | |
+| truststore | 0.10.5 | MIT | metadata | Used on Windows |
 | playwright | 1.61.0 | Apache-2.0 | metadata | Its Chromium build is downloaded at runtime into Playwright's cache (`playwright install chromium`); Chromium is BSD-3-Clause plus its bundled third-party licenses |
 | PyJWT | 2.15.0 | MIT | metadata | |
 | cryptography | 50.0.0 | Apache-2.0 OR BSD-3-Clause | metadata | |

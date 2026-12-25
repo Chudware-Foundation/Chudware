@@ -18,7 +18,6 @@ import json
 import logging
 import select
 import socket
-import ssl
 import struct
 import time
 import uuid
@@ -26,6 +25,9 @@ from typing import Any, Callable
 from urllib.parse import urlencode
 from urllib.request import urlopen
 import urllib.error
+
+from services.net import tls
+
 from .base import Provider
 from . import sub_auth
 
@@ -736,7 +738,7 @@ def run_cursor_agent(
         host = base.split("/", 1)[0]
     port = 443
 
-    ctx = ssl.create_default_context()
+    ctx = tls.client_context()
     ctx.set_alpn_protocols(["h2"])
     raw = socket.create_connection((host, port), timeout=min(30.0, timeout_s))
     try:
