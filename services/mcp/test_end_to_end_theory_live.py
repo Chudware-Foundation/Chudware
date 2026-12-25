@@ -24,7 +24,7 @@ if _ROOT not in sys.path:
 
 from services.mcp import core_bridge as cb  # noqa: E402
 from services.mcp.cad_tools import register_cad_tools  # noqa: E402
-from services.mcp.test_fea_contact_live import _CaptureMCP  # noqa: E402
+from services.mcp.test_fea_contact_live import _CaptureMCP, _contact_result  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not cb.available(),
@@ -274,6 +274,41 @@ def test_heat_through_a_tube_wall(tools, tmp_path):
     points, heat = _field(tmp_path / "h.vtu", "temperature")
     radius = np.hypot(points[:, 0], points[:, 1])
     assert np.abs(heat - (100 - 80 * np.log(radius / a) / math.log(b / a))).max() < 0.8
+
+
+@pytest.mark.parametrize("joint", [{}, {"interfaces": {"contact": [[1, 2]]}}], ids=["welded", "resting"])
+def test_a_roller_carries_its_share_with_a_block_resting_on_the_beam(tools, joint):
+    """Clamped at one end, on a roller at the other, loaded in the middle: 7 P L^3 / (768 E I)."""
+    doc = _part(tools, f"e2e propped {len(joint)}", _box("Beam", (100, 10, 5), (0, 0, 0)),
+                _box("Block", (4, 10, 4), (48, 0, 5)))
+    out = _contact_result(tools, _run(
+        tools, "run_fea_static", doc_id=doc, material=STEEL, **joint,
+        fixtures=["-x", {"face": "+x", "dofs": [2]}], loads=[{"face": "+z", "force": [0, 0, -100]}]))
+    assert out["summary"]["max_disp_mm"] == pytest.approx(
+        7 * 100 * 100**3 / (768 * E * 10 * 5**3 / 12), rel=0.06)
+
+
+def test_a_quarter_of_a_ball_on_a_block_matches_hertz(tools):
+    """Two symmetry planes through both parts. Ball radius 100 mm, contact radius 2 mm."""
+    force = 4 * E / (2 * (1 - NU**2)) * 2**3 / (3 * 100)
+    cuts = [_box("CutX", (40, 80, 60), (-40, -40, -10), "cut"), _box("CutY", (80, 40, 60), (-40, -40, -10), "cut")]
+    ball = {"op": "add_feature", "feature": {
+        "type": "sphere", "name": "Ball", "at": [0, 0, 110], "params": {"radius": 100}}}
+    dome = {"op": "add_feature", "feature": {
+        "type": "boolean", "name": "Dome", "params": {"op": "common", "a": "$0", "b": "$1"}}}
+    doc = _part(tools, "e2e quarter ball", ball, _rod("Trim", 10, 11, z=9), dome, *cuts, _rod("Block", 10, 10), *cuts)
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face"}})["matches"]
+    planes = [_roller(f, axis) for f in faces for axis in (0, 1)
+              if f.get("surf") == "plane" and f["normal"][axis] < -0.999]
+    assert len(planes) == 4, faces
+    out = _contact_result(tools, _run(
+        tools, "run_fea_contact", doc_id=doc, material={**STEEL, "yield_mpa": 5000.0}, max_gap_mm=0.1,
+        interface_size_mm=0.5, fixtures=["bottom", *planes], load=[{"face": "top", "force": [0, 0, -force / 4]}]))
+    assert out.get("ok"), out
+    pair = out["contact"]["pairs"][0]
+    assert pair["contact_force_n"] == pytest.approx(force / 4, rel=1e-3)
+    assert pair["contact_area_mm2"] == pytest.approx(math.pi, rel=0.06)
+    assert pair["max_contact_pressure_mpa"] == pytest.approx(3 * force / (2 * math.pi * 2**2), rel=0.08)
 
 
 def test_fatigue_equivalent_stress(tools):

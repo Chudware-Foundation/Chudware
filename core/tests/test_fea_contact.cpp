@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 #include "environment_test_support.h"
+#include "quadratic_mesh.h"
 #include "util/resource_governor.h"
 
 #include "sim/fea_contact.h"
@@ -3386,5 +3387,270 @@ TEST_CASE("friction: a bolted joint slides when friction is used up, and the bol
     const auto refused = twice.run(1500, 0);
     CHECK(refused["ok"] == false);
     CHECK_MESSAGE(says(error_of(refused), "not both"), error_of(refused));
+}
+
+// ── Symmetry planes and rollers beside parts that touch ──
+namespace {
+
+// The mesh and its mirror image across the plane where coordinate `axis` is 0, as one piece.
+Mesh mirrored(const Mesh& m, int axis) {
+    Mesh out = m;
+    std::vector<int> image(m.points.size() / 3);
+    for (std::size_t i = 0; i < image.size(); ++i) {
+        std::array<double, 3> p{m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]};
+        image[i] = static_cast<int>(p[axis] == 0.0 ? i : out.points.size() / 3);
+        if (p[axis] == 0.0) continue;
+        p[axis] = -p[axis];
+        out.points.insert(out.points.end(), p.begin(), p.end());
+    }
+    for (std::size_t e = 0; e < m.tets.size(); e += 4)  // two corners swapped: a mirror turns them round
+        for (int v : {1, 0, 2, 3}) out.tets.push_back(image[m.tets[e + v]]);
+    return out;
+}
+
+// A thin plate on a block, both cut by the planes x = 0 and y = 0, pushed in the middle. The
+// plate bends and its rim lifts off. Few enough elements for the contact stiffness, which goes by
+// the size of at most 2000 of them, to be the same in the cut and the whole mesh.
+struct Cut {
+    double gap = 0.0, friction = 0.0, side = 0.0, down = 3000.0, yield = 0.0, reach = 1.5;
+    int planes = 2;  // 2: a quarter of the part, cut at x = 0 and y = 0. 1: a half, cut at y = 0
+    int nodes = 4;
+
+    nlohmann::json study(bool whole) const {
+        Mesh m;
+        for (const double x0 : planes == 2 ? std::vector<double>{0.0} : std::vector<double>{0.0, -6.0}) {
+            Mesh part;
+            add_box(part, 4, 4, 2, 0.0, 0.0, 0.0, 6.0, 6.0, 6.0);
+            add_box(part, 4, 4, 1, 0.0, 0.0, 6.0 + gap, 6.0, 6.0, 1.5);
+            m = x0 < 0.0 ? mirrored(part, 0) : part;
+        }
+        if (whole && planes == 2) m = mirrored(m, 0);
+        if (whole) m = mirrored(m, 1);
+        nlohmann::json out = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4}};
+        if (nodes == 10) out = ::quadratic(out);
+        const std::vector<double> points = out["points"];
+        const auto where = [&](auto&& wanted) {
+            nlohmann::json samples = nlohmann::json::array();
+            for (std::size_t i = 0; i < points.size(); i += 3)
+                if (wanted(points[i], points[i + 1], points[i + 2]))
+                    samples.push_back({points[i], points[i + 1], points[i + 2]});
+            return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+        };
+        const double share = whole ? 1.0 : planes == 2 ? 0.25 : 0.5, top = 7.5 + gap, r = reach + 1e-6;
+        out["material"] = {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", yield > 0.0 ? yield : 1e6}};
+        out["fixtures"] = nlohmann::json::array({where([](double, double, double z) { return z == 0.0; })});
+        out["loads"] = nlohmann::json::array({{{"faces", where([&](double x, double y, double z) {
+                                                    return z == top && std::abs(x) < r && std::abs(y) < r;
+                                                })},
+                                               {"type", "force"},
+                                               {"vector", {share * side, 0.0, -share * down}}}});
+        out["contact"] = {{"max_gap_mm", 0.1}, {"max_iterations", 60}};
+        if (friction > 0.0) out["contact"]["friction"] = friction;
+        if (yield > 0.0) out["material"]["plasticity"] = {{"enabled", true}, {"hardening_mpa", 2000.0}};
+        for (int axis = 0; axis < 2 && !whole; ++axis) {
+            if (axis == 0 && planes == 1) continue;
+            auto plane = where([&](double x, double y, double) { return (axis == 0 ? x : y) == 0.0; });
+            plane["dofs"] = nlohmann::json::array({axis});
+            out["fixtures"].push_back(plane);
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("contact: a part cut at its symmetry planes answers like the whole part") {
+    std::vector<Cut> cases(7);
+    cases[1].friction = 0.2;
+    cases[2].gap = 0.01;
+    cases[3].planes = 1;
+    cases[3].friction = 0.3;
+    cases[3].side = 400.0;
+    cases[4].planes = 1;
+    cases[4].reach = 6.0;
+    cases[5].yield = 250.0;
+    cases[6].nodes = 10;
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        CAPTURE(i);
+        const Cut& c = cases[i];
+        const auto cut_study = c.study(false), whole_study = c.study(true);
+        const auto cut = chudware::sim::fea_run_static(cut_study), whole = chudware::sim::fea_run_static(whole_study);
+        INFO("cut: " << error_of(cut) << "  whole: " << error_of(whole));
+        REQUIRE(cut["ok"] == true);
+        REQUIRE(whole["ok"] == true);
+        // Where the two bodies touch, the point of the block comes first in both meshes.
+        std::map<std::array<long long, 3>, std::vector<std::size_t>> at, met;
+        const std::vector<double> all = whole_study["points"], own = cut_study["points"];
+        const auto key = [](const std::vector<double>& p, std::size_t n) {
+            return std::array{std::llround(p[n * 3] * 1e6), std::llround(p[n * 3 + 1] * 1e6),
+                              std::llround(p[n * 3 + 2] * 1e6)};
+        };
+        for (std::size_t n = 0; n < all.size() / 3; ++n) at[key(all, n)].push_back(n);
+        const std::vector<double> u = cut["displacement"], v = whole["displacement"];
+        double off = 0.0, most = 0.0;
+        for (std::size_t n = 0; n < own.size() / 3; ++n) {
+            auto& before = met[key(own, n)];
+            const std::size_t same = at.at(key(own, n)).at(before.size());
+            before.push_back(n);
+            for (int d = 0; d < 3; ++d) {
+                most = std::max(most, std::abs(u[n * 3 + d]));
+                off = std::max(off, std::abs(u[n * 3 + d] - v[same * 3 + d]));
+            }
+        }
+        MESSAGE("case " << i << ": differs by at most " << off / most << " of the largest movement");
+        CHECK(off < 1e-3 * most);
+        const double parts = c.planes == 2 ? 4.0 : 2.0;
+        const auto& a = cut["contact"]["pairs"][0];
+        const auto& b = whole["contact"]["pairs"][0];
+        CHECK(parts * a["contact_force_n"].get<double>() == doctest::Approx(c.down).epsilon(2e-3));
+        CHECK(parts * a["contact_area_mm2"].get<double>() ==
+              doctest::Approx(b["contact_area_mm2"].get<double>()).epsilon(1e-3));
+        if (c.reach < 6.0) CHECK(b["contact_area_mm2"].get<double>() < 0.9 * 144.0);
+        CHECK(cut["reactions"]["equilibrium_error_pct"].get<double>() < 0.01);
+        if (c.side > 0.0)
+            CHECK(parts * std::abs(a["friction"]["force_vector_n"][0].get<double>()) ==
+                  doctest::Approx(c.side).epsilon(2e-3));
+    }
+}
+
+TEST_CASE("contact: a symmetry plane or roller holds what it says and no more") {
+    const auto refusal = [](const nlohmann::json& study) {
+        const auto out = chudware::sim::fea_run_static(study);
+        CHECK(out["ok"] == false);
+        return error_of(out);
+    };
+    Cut lifts;
+    lifts.down = -100.0;
+    CHECK_MESSAGE(says(refusal(lifts.study(false)), "contact separated"), refusal(lifts.study(false)));
+    // Pushed sideways without friction the plate slides away: the plane y = 0 does not stop it.
+    Cut slides;
+    slides.planes = 1;
+    slides.side = 1500.0;
+    const std::string why = refusal(slides.study(false));
+    CHECK_MESSAGE(says(why, "without friction the body slides"), why);
+    CHECK(refusal(slides.study(true)) == why);
+    // Planes alone can hold the block below. Without the one under it, it can move down.
+    Cut c;
+    auto rollers = c.study(false);
+    rollers["fixtures"][0]["dofs"] = {2};
+    const auto held = chudware::sim::fea_run_static(rollers);
+    INFO(error_of(held));
+    REQUIRE(held["ok"] == true);
+    CHECK(held["contact"]["pairs"][0]["contact_force_n"].get<double>() == doctest::Approx(750.0).epsilon(2e-3));
+    rollers["fixtures"].erase(0);
+    CHECK_MESSAGE(says(refusal(rollers), "rigid-body modes free"), refusal(rollers));
+    // One roller on both of the faces that press on each other would carry the load past them.
+    auto across = c.study(false);
+    auto joint = across["fixtures"][0];
+    joint["points"] = nlohmann::json::array();
+    const std::vector<double> points = across["points"];
+    for (std::size_t i = 0; i < points.size(); i += 3)
+        if (points[i + 2] == 6.0) joint["points"].push_back({points[i], points[i + 1], points[i + 2]});
+    joint["dofs"] = {2};
+    across["fixtures"].push_back(joint);
+    CHECK_MESSAGE(says(refusal(across), "holds both faces where body 1 and body 2 touch"), refusal(across));
+}
+
+TEST_CASE("contact: a symmetry plane may pass beside a bolt but not through it") {
+    // Two 36 x 18 mm plates of 8 mm with bolts through holes at x = -9 and x = 9, or the piece x > 0
+    // with one of them. Pulled apart evenly, both give the bolt the same force.
+    const auto joint = [](double from, bool cut) {
+        Mesh m;
+        for (const double z : {0.0, 8.0}) {
+            const int nx = cut ? 12 : 24;
+            Mesh plate;
+            add_box(plate, nx, 12, 2, from, 0.0, z, cut ? 18.0 : 36.0, 18.0, 8.0);
+            const int base = static_cast<int>(m.points.size() / 3);
+            std::vector<int> tets;
+            for (std::size_t e = 0; e < plate.tets.size(); e += 24) {  // one cell
+                double x = 0.0, y = 0.0;
+                for (int v = 0; v < 24; ++v) {
+                    x = std::max(x, std::abs(plate.points[plate.tets[e + v] * 3]));
+                    y = std::max(y, plate.points[plate.tets[e + v] * 3 + 1]);
+                }
+                const bool hole = x > 6.1 && x < 12.1 && y > 6.1 && y < 12.1;
+                for (int v = 0; v < 24 && !hole; ++v) tets.push_back(base + plate.tets[e + v]);
+            }
+            m.points.insert(m.points.end(), plate.points.begin(), plate.points.end());
+            m.tets.insert(m.tets.end(), tets.begin(), tets.end());
+        }
+        const auto where = [&](auto&& wanted) {
+            nlohmann::json samples = nlohmann::json::array();
+            for (std::size_t i = 0; i < m.points.size(); i += 3)
+                if (wanted(m.points[i], m.points[i + 1], m.points[i + 2]))
+                    samples.push_back({m.points[i], m.points[i + 1], m.points[i + 2]});
+            return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+        };
+        const auto rim = [](double y) { return y < 1.6 || y > 16.4; };
+        nlohmann::json study = {
+            {"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+            {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 640.0}}},
+            {"fixtures", nlohmann::json::array({where([&](double, double y, double z) { return z == 0.0 && rim(y); })})},
+            {"loads", nlohmann::json::array({{{"faces", where([&](double, double y, double z) {
+                                                   return z == 16.0 && rim(y);
+                                               })},
+                                              {"type", "force"}, {"vector", {0, 0, cut ? 3000.0 : 6000.0}}}})},
+            {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
+            {"bolts", nlohmann::json::array()}};
+        for (const double x : cut ? std::vector<double>{9.0} : std::vector<double>{-9.0, 9.0})
+            study["bolts"].push_back({{"head", {x, 9, 16}}, {"nut", {x, 9, 0}}, {"size", "M6"}, {"grade", "8.8"},
+                                      {"preload_n", 8000}});
+        if (cut) {
+            auto plane = where([&](double x, double, double) { return x == from; });
+            plane["dofs"] = {0};
+            study["fixtures"].push_back(plane);
+        }
+        return chudware::sim::fea_run_static(study);
+    };
+    const auto whole = joint(-18.0, false), half = joint(0.0, true);
+    INFO(error_of(whole) << error_of(half));
+    REQUIRE(whole["ok"] == true);
+    REQUIRE(half["ok"] == true);
+    const auto bolt = [](const nlohmann::json& out) { return out["bolts"]["bolts"].back()["bolt_force_n"].get<double>(); };
+    CHECK(bolt(whole) > 8050.0);
+    CHECK(bolt(half) == doctest::Approx(bolt(whole)).epsilon(2e-3));
+
+    const auto through = joint(9.0, true);  // along the axis of the bolt
+    CHECK(through["ok"] == false);
+    CHECK_MESSAGE(error_of(through).find("bolt 1 lies on a symmetry plane") != std::string::npos, error_of(through));
+}
+
+TEST_CASE("contact: a roller counts in a study with resting parts") {
+    // A bar held at x = 0 and carried by a roller at x = 60, with a block resting on its middle. The
+    // roller was left out here: the bar bent as if nothing carried its far end.
+    Mesh m;
+    add_box(m, 24, 4, 2, 0.0, 0.0, 0.0, 60.0, 8.0, 4.0);
+    add_box(m, 4, 4, 2, 25.0, 0.0, 4.0, 10.0, 8.0, 4.0);
+    const auto mesh = quadratic({{"points", m.points}, {"tets", m.tets}});
+    const std::vector<double> points = mesh["points"];
+    const auto where = [&](auto&& wanted) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (std::size_t i = 0; i < points.size(); i += 3)
+            if (wanted(points[i], points[i + 2]))
+                samples.push_back({points[i], points[i + 1], points[i + 2]});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    nlohmann::json study = {
+        {"points", points}, {"tets", mesh["tets"]}, {"nodes_per_elem", 10},
+        {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+        {"fixtures", nlohmann::json::array({where([](double x, double) { return x == 0.0; })})},
+        {"loads", nlohmann::json::array({{{"faces", where([](double, double z) { return z == 8.0; })},
+                                          {"type", "force"}, {"vector", {0.0, 0.0, -100.0}}}})},
+        {"contact", {{"max_gap_mm", 0.1}, {"max_iterations", 60}}}};
+    const auto alone = chudware::sim::fea_run_static(study);
+    INFO(error_of(alone));
+    REQUIRE(alone["ok"] == true);
+    auto end = where([](double x, double) { return x == 60.0; });
+    end["dofs"] = {2};
+    study["fixtures"].push_back(end);
+    const auto carried = chudware::sim::fea_run_static(study);
+    INFO(error_of(carried));
+    REQUIRE(carried["ok"] == true);
+    // Beam theory, load in the middle: 5 F L^3 / 48 E I at the end of the free bar; the carried
+    // one moves most at 0.447 L from the roller, by F L^3 / (48 sqrt(5) E I).
+    const double EI = kE * 8.0 * 64.0 / 12.0, L3 = 60.0 * 60.0 * 60.0;
+    CHECK(alone["summary"]["max_disp_mm"].get<double>() == doctest::Approx(5 * 100.0 * L3 / (48 * EI)).epsilon(0.05));
+    CHECK(carried["summary"]["max_disp_mm"].get<double>() ==
+          doctest::Approx(100.0 * L3 / (48 * std::sqrt(5.0) * EI)).epsilon(0.1));
 }
 #endif

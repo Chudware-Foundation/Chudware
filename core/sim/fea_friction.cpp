@@ -131,6 +131,9 @@ FrictionSolution solve_friction(FrictionProblem& problem) {
             n(p) = pair(p).k * std::max(0.0, -(pair(p).gap0 + m.gap(p)));
         return n;
     };
+    const auto leave_out_held = [&](VectorXd& force) {
+        for (int at : problem.held) force(at) = 0.0;
+    };
     // What is left of the load with the pushes of this state and friction limited by `limits`.
     const auto left_over = [&](const VectorXd& elastic, const Motion& m, const VectorXd& push,
                                const VectorXd& limits) {
@@ -140,6 +143,7 @@ FrictionSolution solve_friction(FrictionProblem& problem) {
                                    push(p) * pair(p).normal;
             if (!force.isZero(0.0)) take_off(pair(p), force, left);
         }
+        leave_out_held(left);
         return left;
     };
 
@@ -158,6 +162,7 @@ FrictionSolution solve_friction(FrictionProblem& problem) {
             blocks[static_cast<std::size_t>(p)] = Matrix3d::Identity() * pair(p).k * (on ? 1.0 : kTie);
             if (on) take_off(pair(p), pair(p).k * pair(p).gap0 * pair(p).normal, rhs);
         }
+        leave_out_held(rhs);
         ++out.passes;
         if (problem.next_pass && !problem.next_pass(out.passes)) return stop(FrictionSolution::End::Cancelled);
         if (!problem.solve(blocks, rhs, u)) return stop(FrictionSolution::End::SolverFailed);

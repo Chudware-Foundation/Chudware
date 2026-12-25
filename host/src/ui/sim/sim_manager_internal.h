@@ -1276,7 +1276,7 @@ struct SetupTool {
 };
 
 // Only what the study's solver reads. Modal, frequency response and buckling refuse roller
-// supports, and the engine takes no rollers with contact; flow and motion take no face conditions.
+// supports; flow and motion take no face conditions.
 inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   static const SetupTool kFixture = {"fixture", "Fixture", "Clamp faces in place."};
   static const SetupTool kRoller = {"roller", "Roller",
@@ -1290,7 +1290,7 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   case StudyType::Fatigue:
     return {kFixture, kRoller, kForce, kPressure};
   case StudyType::Contact:
-    return {kFixture, kForce, kPressure,
+    return {kFixture, kRoller, kForce, kPressure,
             {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},
             {"weld", "Weld", "Join two parts along the line where they meet."}};
   case StudyType::Buckling:

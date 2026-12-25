@@ -464,12 +464,16 @@ bool idle(AppState& st) {
 
 // ---- the legend ----
 
-// "×10⁻³ m/s" -> 1e-3 and "m/s"; any other unit -> 1 and the unit itself.
+// "×10⁻³ m/s" -> 1e-3 and "m/s"; "µm" -> 1e-3 and "mm"; any other unit -> 1 and the unit itself.
 double legendMultiplier(const std::string& unit, std::string& rest) {
     static const std::string kTimesTen = "\xc3\x97" "10", kMinus = "\xe2\x81\xbb";
     static const char* const kDigits[] = {"\xe2\x81\xb0", "\xc2\xb9", "\xc2\xb2", "\xc2\xb3", "\xe2\x81\xb4",
                                           "\xe2\x81\xb5", "\xe2\x81\xb6", "\xe2\x81\xb7", "\xe2\x81\xb8", "\xe2\x81\xb9"};
     rest = unit;
+    if (rest == "\xc2\xb5m") {  // what the legend makes of a small number of mm
+        rest = "mm";
+        return 1e-3;
+    }
     if (rest.rfind(kTimesTen, 0) != 0) return 1.0;
     rest.erase(0, kTimesTen.size());
     const bool minus = rest.rfind(kMinus, 0) == 0;
@@ -1464,9 +1468,10 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, contactPictures});
-    // The same blocks in a contact study: friction alone keeps one from sliding, two welds hold the other.
+    // The same blocks in a contact study, with the plate on rollers: friction alone keeps one from sliding,
+    // two welds hold the other.
     s.push_back({"contact", "sim_new_contact", [](AppState& st, json& d) {
-        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), roller(bottom(st))});
         d["contact"]["friction"] = kFriction;
         d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 15, 21}), kSidePush, 0, -400),
                                   force(flat(st, {0, 0, 1}, {0, -15, 21}), 300, 0, -200)});

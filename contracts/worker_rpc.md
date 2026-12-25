@@ -4944,3 +4944,20 @@ static solves", and adds to section 24. Contact, modal and buckling studies stil
   material decided whether anything yields: the answer depended on the order of the bodies.
 - A load step without contact that has stopped getting closer to balance ends early. The load fraction
   of a refusal is unchanged.
+
+## Symmetry planes and rollers beside parts that touch (2026-12-25, additive)
+
+This supersedes the refusal of `dofs` with contact in "Roller and symmetry fixtures in static solves" and
+in "Yielding: symmetry planes, what stays, a material per body". Modal and buckling studies still refuse it.
+
+- `dofs` works with `study.contact`, `study.interfaces`, `bolts`, `welds` and friction. Before, a study
+  whose resting parts came from `study.interfaces` accepted a roller and left it out of the solve without a
+  word. Such results are wrong where the roller carries load.
+- A flat face whose points are all held along its own normal is a symmetry plane. The contact search takes it as
+  a cut and not as a surface, and a touching point on it belongs half to the piece behind, so a cut
+  model answers like the whole part. Forces, areas and pair counts are those of the piece.
+- A body that rollers hold in every shift and turn is anchored. Any other needs its contact, and
+  `contact.held_by_contact_only` names it. The statics check for tipping counts what the rollers take, so
+  bodies on rollers are checked now. `load_path.unsupported_fraction` leaves out the held directions.
+- A roller that holds both faces of a joint in the direction they press on each other is refused: `a roller or
+  symmetry fixture (dofs) holds both faces where body A and body B touch`.

@@ -307,7 +307,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              const std::vector<ContactSpring>& contact_springs, FeaContactOptions options,
                              const std::vector<BoltSpec>& specs, std::vector<FeaBolt> bolts, double friction,
                              FeaContactReport& tightened, FeaContactReport& loaded, json& report,
-                             const SimCancelToken& cancel_token, const FeaMaterials& materials) {
+                             const SimCancelToken& cancel_token, const FeaMaterials& materials,
+                             const std::vector<int>& roller_dofs) {
     options.tangential_stabilization = 1.0;  // clamped faces grip; the need for it is checked below
     // With contact.friction they stick and slide as the friction law says instead.
     const bool solved_friction = std::any_of(contact_springs.begin(), contact_springs.end(),
@@ -329,7 +330,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     }
     const auto solve = [&](const std::vector<double>& forces, FeaContactReport& state) {
         return fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces, nodes_per_elem,
-                                        bond_springs, contact_springs, options, state, cancel_token, materials, bolts);
+                                        bond_springs, contact_springs, options, state, cancel_token, materials, bolts,
+                                        roller_dofs);
     };
     FeaStaticResult first = solve(std::vector<double>(nodal_forces.size(), 0.0), tightened);
     loaded = tightened;

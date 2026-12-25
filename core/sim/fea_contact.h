@@ -104,6 +104,10 @@ struct ContactCandidateOptions {
     // default tied to the element size let the mesh pick the answer.
     bool closed_fit = false;
     double closed_fit_gap_mm = -1.0;
+    // Directions held at single nodes, as node * 3 + axis. A flat face held straight across is a
+    // symmetry plane: the part goes on behind it. It is then no surface, its rim no edge, and a
+    // point on it belongs half to the part behind.
+    std::vector<int> roller_dofs;
     // Spacing (mm) of ContactCandidateSet::interface_points. 0 = none.
     double interface_sample_mm = 0.0;
 };

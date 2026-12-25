@@ -2656,16 +2656,57 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (int j = 1; j < stride; ++j) uf_unite(base_parent, tn[0], tn[j]);
         }
         for (const BondSpring& s : bond_springs) uf_unite(base_parent, s.a, s.b);
+        // The equation of a held direction says that nothing moves there. Touching points may
+        // not add to it.
+        const auto add_touching = [&](int row, int col, int i, int j, double v) {
+            if (!roller[static_cast<std::size_t>(row) * 3 + i] && !roller[static_cast<std::size_t>(col) * 3 + j])
+                add_entry(bp, kval, row, col, i, j, v);
+        };
         // A bolt still being tightened holds nothing by itself: only the contact it closes does.
         for (const FeaBolt& b : bolts)
             if (b.k_axial > 0.0)
                 for (int nid : b.nodes) uf_unite(base_parent, b.nodes.front(), nid);
+        // What the directions held by rollers and symmetry planes stop a body from doing when it moves
+        // as one piece: three shifts and three turns about the middle of the model.
+        using Rigid = Eigen::Matrix<double, 6, 6>;
+        std::map<int, Rigid> roller_hold;
+        const auto roller_row = [](int d, const Eigen::Vector3d& arm) {
+            Eigen::Matrix<double, 6, 1> row = Eigen::Matrix<double, 6, 1>::Zero();
+            row(d % 3) = 1.0;
+            row.tail<3>() = arm.cross(Eigen::Vector3d::Unit(d % 3));
+            return row;
+        };
+        if (contact_mode && !roller_dofs.empty()) {
+            Eigen::Vector3d low = node_pt(tets.front()), high = low;
+            for (int nid : tets) {
+                low = low.cwiseMin(node_pt(nid));
+                high = high.cwiseMax(node_pt(nid));
+            }
+            for (int d : roller_dofs) {
+                const auto row = roller_row(d, (node_pt(d / 3) - 0.5 * (low + high)) / (high - low).norm());
+                roller_hold.try_emplace(uf_find(base_parent, d / 3), Rigid::Zero()).first->second +=
+                    row * row.transpose();
+            }
+        }
+        // The bodies that supports hold, where `parent` joins those that move together. A roller
+        // holds a body only together with others that stop every shift and turn.
+        const auto anchored_roots = [&](std::vector<int>& parent) {
+            std::set<int> anchored;
+            for (int nid : fixed_nodes) anchored.insert(uf_find(parent, nid));
+            std::map<int, Rigid> together;
+            for (const auto& [root, hold] : roller_hold)
+                together.try_emplace(uf_find(parent, root), Rigid::Zero()).first->second += hold;
+            for (const auto& [root, hold] : together)
+                if (Eigen::SelfAdjointEigenSolver<Rigid>(hold, Eigen::EigenvaluesOnly).eigenvalues()(0) >
+                    1e-10 * hold.trace())
+                    anchored.insert(root);
+            return anchored;
+        };
         // A clearance body's first iterate must travel WITH its load, not be
         // pulled towards every side of an enclosing bore at once. Sum loads over
         // element+bond components so a pressed sleeve and its plate are one support.
         std::set<int> fixed_roots;
-        if (contact_mode)
-            for (int nid : fixed_nodes) fixed_roots.insert(uf_find(base_parent, nid));
+        if (contact_mode) fixed_roots = anchored_roots(base_parent);
         std::map<int, Eigen::Vector3d> component_force;
         if (contact_mode)
             for (int i = 0; i < n_nodes; ++i) {
@@ -2676,6 +2717,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (int c = 0; c < 3; ++c)
                     it->second[c] += nodal_forces[static_cast<std::size_t>(i) * 3 + c];
             }
+        for (const auto& [root, hold] : roller_hold)
+            if (const auto it = component_force.find(root); it != component_force.end())
+                for (int c = 0; c < 3; ++c)
+                    if (hold(c, c) > 0.0) it->second[c] = 0.0;  // the roller takes it
         std::vector<char> load_closing(static_cast<std::size_t>(n_pairs), 0);
         std::vector<char> load_directed(static_cast<std::size_t>(n_pairs), 0);
         for (int p = 0; p < n_pairs; ++p) {
@@ -2701,8 +2746,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (next[static_cast<std::size_t>(p)])
                     uf_unite(parent, pairs[static_cast<std::size_t>(p)].a,
                              pairs[static_cast<std::size_t>(p)].b);
-            std::set<int> anchored;
-            for (int nid : fixed_nodes) anchored.insert(uf_find(parent, nid));
+            const std::set<int> anchored = anchored_roots(parent);
             bool retained = false;
             for (int p = 0; p < n_pairs; ++p) {
                 const auto at = static_cast<std::size_t>(p);
@@ -2721,8 +2765,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (contact_active[static_cast<std::size_t>(p)])
                     uf_unite(parent, pairs[static_cast<std::size_t>(p)].a,
                              pairs[static_cast<std::size_t>(p)].b);
-            std::set<int> anchored;
-            for (int nid : fixed_nodes) anchored.insert(uf_find(parent, nid));
+            const std::set<int> anchored = anchored_roots(parent);
             for (int i = 0; i < n_nodes; ++i) {
                 if (!meshed[static_cast<std::size_t>(i)]) continue;
                 if (!anchored.count(uf_find(parent, i))) return false;
@@ -2747,8 +2790,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (contact_active[static_cast<std::size_t>(p)])
                     uf_unite(parent, pairs[static_cast<std::size_t>(p)].a,
                              pairs[static_cast<std::size_t>(p)].b);
-            std::set<int> anchored;
-            for (int nid : fixed_nodes) anchored.insert(uf_find(parent, nid));
+            const std::set<int> anchored = anchored_roots(parent);
             std::set<int> floating;
             for (int i = 0; i < n_nodes; ++i) {
                 if (!meshed[static_cast<std::size_t>(i)]) continue;
@@ -2831,8 +2873,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // together. A study may leave up to 10 % of its load sideways, so the pushes lean as
             // far as the forces alone need. Any further lean would hold a moment like friction.
             std::vector<int> group_parent = base_parent;
-            std::set<int> held = fixed_roots;
-            for (int d : roller_dofs) held.insert(uf_find(base_parent, d / 3));
+            const std::set<int>& held = fixed_roots;
             int alone = -1;  // when set, the one part that may move
             const auto is_free = [&](int node) {
                 const int root = uf_find(base_parent, node);
@@ -2859,6 +2900,27 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         it->second.high = it->second.high.cwiseMax(x);
                     }
                 const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
+                // A roller pushes and pulls, so what its directions can balance is no question. They
+                // are taken out of the load and out of every push.
+                std::map<int, Rigid> unheld;  // by first row
+                for (int d : roller_dofs)
+                    if (const auto it = parts.find(uf_find(base_parent, d / 3)); it != parts.end()) {
+                        const Part& part = it->second;
+                        const auto row = roller_row(d, (node_pt(d / 3) - 0.5 * (part.low + part.high)) /
+                                                           std::max(0.5 * (part.high - part.low).norm(), 1e-9));
+                        unheld.try_emplace(part.row, Rigid::Zero()).first->second += row * row.transpose();
+                    }
+                for (auto& [row, hold] : unheld) {
+                    const Eigen::SelfAdjointEigenSolver<Rigid> ways(hold);
+                    hold.setIdentity();
+                    for (int i = 0; i < 6; ++i)
+                        if (ways.eigenvalues()(i) > 1e-8 * ways.eigenvalues()(5))
+                            hold -= ways.eigenvectors().col(i) * ways.eigenvectors().col(i).transpose();
+                }
+                const auto leave_out_held = [&](auto&& to) {
+                    for (const auto& [row, free] : unheld)
+                        to.template segment<6>(row) = (free * to.template segment<6>(row)).eval();
+                };
                 // Friction leans a push by up to its coefficient, any way round. The ways
                 // tried lie just outside that cone, so a load it could hold is never refused.
                 const int ways_round = frictional ? 32 : 4;
@@ -2891,6 +2953,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 if (!(total > 0.0)) return;
                 load /= total;
+                leave_out_held(load);
+                if (!(load.norm() > 1e-6)) return;
                 double tipping = 0.0;
                 bool squeezed = false, settled = true;
                 const std::vector<double> leans =
@@ -2914,6 +2978,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             const Eigen::Index at = p * ways_round + w;
                             add_force(push.col(at), cp.a, cp.support_at, -way);
                             add_force(push.col(at), cp.b, cp.support_at, way);
+                            leave_out_held(push.col(at));
                             push(rows, at) = 1e-4 / load.norm();
                             const double length = push.col(at).norm();
                             if (length > 0.0) push.col(at) /= length;
@@ -3837,6 +3902,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 problem.touching = contact_active;
                 problem.max_passes = std::max(200, 8 * max_it);
                 problem.load_size = applied.norm() + clamp;
+                for (int d : roller_dofs)
+                    if (reduced[d] >= 0) problem.held.push_back(reduced[d]);
                 problem.travel_tolerance = tol_g;
                 Eigen::Vector3d low = node_pt(tets.front()), high = low;
                 for (int nid : tets) {
@@ -3885,7 +3952,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             for (const auto& [col, wc] : pairs[p].opening)
                                 for (int i = 0; i < 3; ++i)
                                     for (int j = 0; j < 3; ++j)
-                                        add_entry(bp, kval, row, col, i, j, wr * wc * blocks[p](i, j));
+                                        add_touching(row, col, i, j, wr * wc * blocks[p](i, j));
                     return solve_iteration(rhs, out) && out.allFinite();
                 };
                 problem.next_pass = [&](int pass) {
@@ -3988,12 +4055,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             if (kij == 0.0) continue;
                             for (const auto& [row, wr] : cp.opening)
                                 for (const auto& [col, wc] : cp.opening)
-                                    add_entry(bp, kval, row, col, i, j, wr * wc * kij);
+                                    add_touching(row, col, i, j, wr * wc * kij);
                         }
                         const double gap_force = cp.k * cp.gap0 * cp.n[i];
                         for (const auto& [node, weight] : cp.opening) {
                             const int row = reduced[node * 3 + i];
-                            if (row >= 0) ffc(row) -= weight * gap_force;
+                            if (row >= 0 && !roller[static_cast<std::size_t>(node) * 3 + i])
+                                ffc(row) -= weight * gap_force;
                         }
                     }
                 }
@@ -4092,7 +4160,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             const double kij = normal * cp.n[i] * cp.n[j] + (i == j ? all_ways : 0.0);
                             for (const auto& [row, wr] : cp.opening)
                                 for (const auto& [col, wc] : cp.opening)
-                                    add_entry(bp, kval, row, col, i, j, wr * wc * kij);
+                                    add_touching(row, col, i, j, wr * wc * kij);
                         }
                 };
                 const auto pull = [&](Eigen::VectorXd& to, const ContactPair& cp,
@@ -4100,7 +4168,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     for (const auto& [node, weight] : cp.opening)
                         for (int i = 0; i < 3; ++i) {
                             const int row = reduced[node * 3 + i];
-                            if (row >= 0) to(row) += weight * force[static_cast<std::size_t>(i)];
+                            if (row >= 0 && !roller[static_cast<std::size_t>(node) * 3 + i])
+                                to(row) += weight * force[static_cast<std::size_t>(i)];
                         }
                 };
                 const auto spread = [&](const Eigen::VectorXd& x) {
@@ -4216,9 +4285,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (set_stable && bolts.empty()) {
                 struct Part { int row; Eigen::Vector3d low, high; std::vector<int> nodes; };
                 std::map<int, Part> parts;
-                std::set<int> held;
-                for (int nid : fixed_nodes) held.insert(uf_find(base_parent, nid));
-                for (int d : roller_dofs) held.insert(uf_find(base_parent, d / 3));
+                const std::set<int>& held = fixed_roots;
                 for (int i = 0; i < n_nodes; ++i) {
                     if (!meshed[static_cast<std::size_t>(i)]) continue;
                     const int root = uf_find(base_parent, i);
@@ -4238,6 +4305,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
                 if (rows > 0 && rows <= 600) {
                     Eigen::MatrixXd hold = Eigen::MatrixXd::Zero(rows, rows);
+                    for (int d : roller_dofs)
+                        if (const auto it = parts.find(uf_find(base_parent, d / 3)); it != parts.end()) {
+                            const auto row = roller_row(d, arm(it->second, node_pt(d / 3)));
+                            hold.block<6, 6>(it->second.row, it->second.row) +=
+                                row * row.transpose() / static_cast<double>(roller_dofs.size());
+                        }
                     for (int p = 0; p < n_pairs; ++p) {
                         if (!contact_active[static_cast<std::size_t>(p)]) continue;
                         const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
@@ -4302,7 +4375,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                 const Eigen::Vector3d moved = free.segment<3>(part.row) +
                                     free.segment<3>(part.row + 3).cross(arm(part, node_pt(node)));
                                 largest = std::max(largest, moved.norm());
-                                for (int d = 0; d < 3; ++d) uf(reduced[node * 3 + d]) -= moved(d);
+                                for (int d = 0; d < 3; ++d)
+                                    if (!roller[static_cast<std::size_t>(node) * 3 + d])
+                                        uf(reduced[node * 3 + d]) -= moved(d);
                             }
                         if (contact_report && std::isfinite(largest))
                             contact_report->free_motion_mm = largest;
@@ -5181,7 +5256,8 @@ FeaStaticResult fea_static_solve_contact(
     const std::vector<BondSpring>& bond_springs,
     const std::vector<ContactSpring>& contact_springs, const FeaContactOptions& options,
     FeaContactReport& report, const SimCancelToken& cancel_token,
-    const FeaMaterials& materials, const std::vector<FeaBolt>& bolts) {
+    const FeaMaterials& materials, const std::vector<FeaBolt>& bolts,
+    const std::vector<int>& roller_dofs) {
     report = FeaContactReport{};
     if (contact_springs.empty()) {
         FeaStaticResult res;
@@ -5207,7 +5283,7 @@ FeaStaticResult fea_static_solve_contact(
     }
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
-                      nullptr, nullptr, cancel_token, materials, {}, bolts);
+                      nullptr, nullptr, cancel_token, materials, roller_dofs, bolts);
 }
 
 FeaStaticResult fea_static_solve_plastic(

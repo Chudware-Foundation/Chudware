@@ -489,6 +489,16 @@ the face each. The peak is averaged over 1.5 element sizes, because a single nod
 noise at the mesh scale. One node pushes against a point between the nodes of the other face, and the
 report shares the push over those nodes exactly as the solve did. Section 4 compares it with Hertz's exact solution for a sphere.
 
+**Symmetry planes.** Take parts, supports and loads that are their own mirror image across a plane.
+1. The mirror image of the answer is an answer too, and there is only one (step 2). So the answer is its
+   own mirror image: points on the plane stay on it, and nothing slides across it.
+2. The energy of the whole is then twice that of one side, if a spring whose point lies on the plane counts
+   half for each side. The smallest energy of one side, held in its plane, is therefore the same answer. ∎
+
+The solver takes a flat face that is held along its own normal as such a plane: it is a cut and not a
+surface that can touch something, and springs on it have half their stiffness. With friction step 1 fails,
+because there may be several answers. The cut model then gives one that is symmetric.
+
 **With friction.** `contact.friction` adds Coulomb's law at every contact spring. A pair that touches
 sticks: its side force grows by `κ` per millimetre of sideways movement. The force never exceeds `μN`,
 friction coefficient times push. Once it is there the pair slides, and the force stays at `μN`
@@ -530,6 +540,9 @@ pushed straight along a flat face that is side load ÷ `μN`. The slip safety fa
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
 [C++] `contact: a ring turns on its pin unless the load passes through the pin`
 [C++] `contact: the made-up sideways stiffness does not move the stress of a quadratic pin`
+[C++] `contact: a part cut at its symmetry planes answers like the whole part`
+[C++] `contact: a symmetry plane may pass beside a bolt but not through it`
+[C++] `contact: a roller counts in a study with resting parts`
 [C++] `friction: a block carries a side load up to friction times the push, and not beyond`
 [C++] `friction: partial slip under a pulled ball matches Cattaneo and Mindlin`
 [C++] `friction: a slanted load that grows in proportion slides nowhere below the limit`

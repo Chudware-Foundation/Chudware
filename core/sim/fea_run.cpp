@@ -4385,21 +4385,18 @@ static nlohmann::json fea_run_static_impl(
                                                   "1 (y), 2 (z)"}};
                     held[d] = true;
                 }
-                if (contact_declared)
-                    return json{{"ok", false},
-                                {"error", "fea_static: fixture " + label +
-                                              " holds only some axes (dofs); roller / "
-                                              "symmetry supports do not work with contact"}};
             }
             std::vector<int> node_ids =
                 boundary_faceset_membership(fx, points, tets, nodes_per_elem);
-            if (contact_declared) fixture_selections.push_back(node_ids);
+            const bool rolls = !(held[0] && held[1] && held[2]);
+            // Rollers have a check of their own, once the touching points are known.
+            if (contact_declared) fixture_selections.push_back(rolls ? std::vector<int>{} : node_ids);
             if (node_ids.empty())
                 return json{{"ok", false},
                             {"error", "fea_static: fixture faces resolved to 0 mesh nodes "
                                       "(tol=" +
                                           std::to_string(tol) + " mm)"}};
-            if (!(held[0] && held[1] && held[2])) {
+            if (rolls) {
                 for (int nid : node_ids) {
                     roller_nodes.push_back(nid);
                     for (int d = 0; d < 3; ++d)
@@ -4415,6 +4412,8 @@ static nlohmann::json fea_run_static_impl(
         }
     }
     std::sort(fixed_nodes.begin(), fixed_nodes.end());
+    std::sort(roller_dofs.begin(), roller_dofs.end());
+    const std::vector<int> all_roller_dofs = roller_dofs;
     if (!roller_dofs.empty()) {
         // A DOF a full fixture already holds needs no second constraint.
         std::vector<int> kept;
@@ -4709,6 +4708,38 @@ static nlohmann::json fea_run_static_impl(
             if (per_body_material) contact_opts.pair_modulus = pair_modulus;
             contact_set = fea_contact_candidates(points, tets, nodes_per_elem, E_mpa,
                                                  contact_opts);
+            if (!all_roller_dofs.empty() && contact_set.error.empty()) {
+                // Rollers may run through a joint, as a symmetry plane does. Holding both of its faces
+                // in the direction they press would carry the load past the joint.
+                const auto rolls = [&](int node, std::size_t axis) {
+                    return std::binary_search(all_roller_dofs.begin(), all_roller_dofs.end(),
+                                              node * 3 + static_cast<int>(axis));
+                };
+                int across = 0;
+                std::array<int, 2> bodies{};
+                for (const ContactSpring& s : contact_set.springs)
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        if (std::abs(s.normal[axis]) > 0.5 && rolls(s.a, axis) && rolls(s.b, axis)) {
+                            ++across;
+                            const auto body = [&](int node) {
+                                return contact_opts.node_body_ordinal
+                                           ? contact_opts.node_body_ordinal(node)
+                                           : contact_set.component[static_cast<std::size_t>(node)] + 1;
+                            };
+                            bodies = {std::min(body(s.a), body(s.b)), std::max(body(s.a), body(s.b))};
+                        }
+                if (across > 0)
+                    return json{{"ok", false},
+                                {"error", "fea_static: a roller or symmetry fixture (dofs) holds both faces where "
+                                          "body " + std::to_string(bodies[0]) + " and body " +
+                                              std::to_string(bodies[1]) + " touch, in the direction they press "
+                                              "on each other (" + std::to_string(across) + " points). The load would "
+                                              "go into the fixture and not through the joint. Put it on a face that "
+                                              "does not touch the other body."},
+                                {"notes", notes}};
+                contact_opts.roller_dofs = all_roller_dofs;
+                contact_set = fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, contact_opts);
+            }
             contact_opts.gap_probe = nullptr;  // consumed; nothing below reads it
             if (contact_set.gap_beyond_max_pairs > 0)
                 notes.push_back(
@@ -5055,6 +5086,17 @@ static nlohmann::json fea_run_static_impl(
             for (int nid : fixed_nodes) bond_anchored.insert(sfind(nid));
             std::vector<int> pre_contact_root(static_cast<size_t>(n_nodes_i));
             for (int i = 0; i < n_nodes_i; ++i) pre_contact_root[static_cast<size_t>(i)] = sfind(i);
+            // Rollers and symmetry planes can hold a body alone, if they stop every shift and turn.
+            std::set<int> on_rollers;
+            for (int nid : roller_nodes) on_rollers.insert(sfind(nid));
+            for (int root : on_rollers) {
+                std::vector<std::uint8_t> own(points.size() / 3, 0), stops(points.size(), 0);
+                for (std::size_t i = 0; i < own.size(); ++i)
+                    own[i] = referenced[i] && pre_contact_root[i] == root;
+                for (int d : roller_dofs)
+                    if (own[static_cast<std::size_t>(d / 3)]) stops[static_cast<std::size_t>(d)] = 1;
+                if (rigid_body_rank_points(points, own, stops) == 6) bond_anchored.insert(root);
+            }
             for (const ContactSpring& s : contact_set.springs) {
                 const int a = sfind(s.a), b = sfind(s.b);
                 if (a != b)
@@ -5063,6 +5105,7 @@ static nlohmann::json fea_run_static_impl(
             if (!contact_set.springs.empty()) {
                 std::unordered_set<int> now_anchored;
                 for (int nid : fixed_nodes) now_anchored.insert(sfind(nid));
+                for (int nid : roller_nodes) now_anchored.insert(sfind(nid));
                 std::set<int> only;
                 for (int i = 0; i < n_nodes_i; ++i) {
                     const int comp_id = i < static_cast<int>(contact_set.component.size())
@@ -5253,6 +5296,17 @@ static nlohmann::json fea_run_static_impl(
         bolts.emplace_back();
         if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
             return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
+        const Eigen::Vector3d along =
+            (Eigen::Vector3d::Map(spec.head.data()) - Eigen::Vector3d::Map(spec.nut.data())).normalized();
+        for (int node : bolts.back().seat_nodes)
+            for (int d = 0; d < 3; ++d)
+                if (std::abs(along[d]) < 0.5 &&
+                    std::binary_search(all_roller_dofs.begin(), all_roller_dofs.end(), node * 3 + d))
+                    return json{{"ok", false},
+                                {"error", "fea_static: bolt " + std::to_string(bolts.size()) + " lies on a symmetry "
+                                          "plane or roller, so only a piece of it is in the model while its whole "
+                                          "clamp force would act. Cut the part between the bolts, or model it whole."},
+                                {"notes", notes}};
         // The study has no ultimate strength, but a material from the library has one there.
         std::map<size_t, double> of_body;
         for (int node : bolts.back().seat_nodes) {
@@ -5286,6 +5340,9 @@ static nlohmann::json fea_run_static_impl(
             if (a >= 0) bonded_component[a] = true;
             if (b >= 0) bonded_component[b] = true;
         }
+        for (int d : roller_dofs)  // the roller takes this part of the load
+            if (const int component = contact_set.component[static_cast<std::size_t>(d / 3)]; component >= 0)
+                component_loads[component][static_cast<std::size_t>(d % 3)] = 0.0;
         for (int component : held_by_contact_only) {
             // A floating bonded cluster must be tested as a whole, not as each
             // constituent solid. Leave that case to the existing full solve.
@@ -5700,13 +5757,13 @@ static nlohmann::json fea_run_static_impl(
                            nodes_per_elem, bond_springs, contact_set.springs,
                            contact_solver_opts, bolt_specs, bolts, bolt_friction,
                            tightened_report, contact_report, bolt_report, job.token(),
-                           element_materials)
+                           element_materials, roller_dofs)
             : (contact_enabled
                    ? fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa,
                                               fixed_nodes, nodal_forces, nodes_per_elem,
                                               bond_springs, contact_set.springs,
                                               contact_solver_opts, contact_report,
-                                              job.token(), element_materials)
+                                              job.token(), element_materials, {}, roller_dofs)
                    : fea_static_solve(points, tets, E_mpa, nu, yield_mpa, fixed_nodes,
                                       nodal_forces, nodes_per_elem, bond_springs,
                                       job.token(), element_materials, roller_dofs));
@@ -5919,8 +5976,8 @@ static nlohmann::json fea_run_static_impl(
         if (bolts.empty() && (weld_specs.empty() || !held.empty())) {
             // What the contact normals leave unbalanced on each contact-held part, as a share of
             // the force that part carries, so parts can neither cancel nor hide each other.
-            // Bodies bonded together are one part. A roller also carries load, so a part on
-            // rollers is not judged.
+            // Bodies bonded together are one part. A roller carries what it holds, so a part on
+            // rollers is judged in the directions that stay free.
             std::vector<int> part(static_cast<size_t>(contact_set.n_components));
             std::iota(part.begin(), part.end(), 0);
             const auto part_of = [&](int component) {
@@ -5933,8 +5990,8 @@ static nlohmann::json fea_run_static_impl(
             };
             for (const BondSpring& s : bond_springs)
                 part[static_cast<size_t>(part_of(component_at(s.a)))] = part_of(component_at(s.b));
-            std::unordered_set<int> on_roller;
-            for (int nid : roller_nodes) on_roller.insert(part_of(component_at(nid)));
+            std::map<int, std::array<bool, 3>> on_roller;
+            for (int d : roller_dofs) on_roller[part_of(component_at(d / 3))][static_cast<size_t>(d % 3)] = true;
             struct Forces {
                 std::array<double, 3> left{}, load{};
                 double loads = 0.0, pushes = 0.0;  // magnitudes, so opposed forces do not cancel
@@ -5969,12 +6026,15 @@ static nlohmann::json fea_run_static_impl(
                     f.pushes += g.contact_force_n;
                 }
             }
+            for (const auto& [id, axes] : on_roller)
+                if (const auto it = parts.find(id); it != parts.end())
+                    for (size_t d = 0; d < 3; ++d)
+                        if (axes[d]) it->second.left[d] = it->second.load[d] = 0.0;
             ContactUnsupported unsupported;
             for (const auto& [id, f] : parts) {
                 // A part between two others carries the force one passes to the other.
                 const double carried = std::max(f.loads, 0.5 * f.pushes);
-                if (on_roller.count(id) != 0 || !(loads > kLoadPathMinAppliedN) ||
-                    carried < kMinJudgedShare * loads)
+                if (!(loads > kLoadPathMinAppliedN) || carried < kMinJudgedShare * loads)
                     continue;
                 unsupported.total = std::max(
                     unsupported.total, std::hypot(f.left[0], f.left[1], f.left[2]) / carried);

@@ -44,6 +44,7 @@ struct FrictionPair {
 
 struct FrictionProblem {
     Eigen::VectorXd load;
+    std::vector<int> held;       // equations that say "does not move": they carry any force
     std::vector<FrictionPair> pairs;
     std::vector<char> touching;  // the first guess; not used with a `start`
     Eigen::VectorXd start;       // empty: at rest. Otherwise a solved state the load moves on from

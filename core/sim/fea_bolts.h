@@ -60,6 +60,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              const std::vector<ContactSpring>& contact_springs, FeaContactOptions options,
                              const std::vector<BoltSpec>& specs, std::vector<FeaBolt> bolts, double friction,
                              FeaContactReport& tightened, FeaContactReport& loaded, nlohmann::json& report,
-                             const SimCancelToken& cancel_token = {}, const FeaMaterials& materials = {});
+                             const SimCancelToken& cancel_token = {}, const FeaMaterials& materials = {},
+                             const std::vector<int>& roller_dofs = {});
 
 }  // namespace chudware::sim

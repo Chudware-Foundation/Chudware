@@ -267,7 +267,7 @@ void fea_factor_cache_clear();
 //   E_mpa, nu      : isotropic material (Young's modulus MPa, Poisson ratio)
 //   yield_mpa      : yield strength for the factor-of-safety summary
 //   fixed_nodes    : node indices held at zero displacement (all 3 DOFs)
-//   roller_dofs    : (not with contact) extra single DOFs held at zero, as flat
+//   roller_dofs    : extra single DOFs held at zero, as flat
 //                    indices node*3 + axis — a roller / symmetry-plane support that
 //                    lets the node slide along the other axes. Default empty.
 //   nodal_forces   : n*3 flat applied nodal force vector (N); same length as points
@@ -598,7 +598,8 @@ FeaStaticResult fea_static_solve_contact(
     const std::vector<BondSpring>& bond_springs,
     const std::vector<ContactSpring>& contact_springs, const FeaContactOptions& options,
     FeaContactReport& report, const SimCancelToken& cancel_token = {},
-    const FeaMaterials& materials = {}, const std::vector<FeaBolt>& bolts = {});
+    const FeaMaterials& materials = {}, const std::vector<FeaBolt>& bolts = {},
+    const std::vector<int>& roller_dofs = {});
 
 // Same kernel with the J2 material law switched on: radial return at every Gauss
 // point, a consistent tangent, and an incremental Newton-Raphson load-stepping loop

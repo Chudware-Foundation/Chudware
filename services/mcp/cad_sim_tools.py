@@ -7500,6 +7500,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect
                    (["bottom"], [{"of":"face","side":"bottom","pick":"largest"}], face SIDs).
+                   {"face": q, "dofs": [0]} is a roller or symmetry plane as there. A cut
+                   through parts that touch needs its face on every part. Load, contact and
+                   friction forces are then those of the piece that is modelled. A roller on
+                   both faces of a joint is refused. Do not cut through a bolt.
         load     : ONE face query plus a force (N, world XYZ) or pressure (MPa), e.g.
                    {"face":"top","force":[0,0,-500]}; a list is accepted.
         material : a registry name ("steel","aluminum",...) or an explicit property dict.

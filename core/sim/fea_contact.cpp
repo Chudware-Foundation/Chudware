@@ -377,6 +377,10 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     std::vector<int> node_surface_faces(static_cast<std::size_t>(n_nodes), 0);
     std::vector<std::array<int, 3>> facets;
     std::vector<std::vector<int>> node_facets(static_cast<std::size_t>(n_nodes));
+    std::vector<std::array<bool, 3>> rolls(options.roller_dofs.empty() ? 0 : static_cast<std::size_t>(n_nodes));
+    std::vector<std::array<bool, 3>> cut = rolls;  // node on a symmetry plane across this axis
+    for (int d : options.roller_dofs)
+        if (d >= 0 && d < 3 * n_nodes) rolls[static_cast<std::size_t>(d / 3)][static_cast<std::size_t>(d % 3)] = true;
     for (int e = 0; e < n_el; ++e) {
         const int* el = &tets[static_cast<std::size_t>(e) * stride];
         for (int f = 0; f < n_faces; ++f) {
@@ -423,6 +427,15 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 for (int i = 0; i < 3; ++i) fn[3 + i] = el[kTetFaceMids[f][i]];
                 n_fn = 6;
             }
+            bool symmetry = false;
+            for (std::size_t c = 0; c < 3 && !rolls.empty(); ++c) {
+                if (std::abs(normal[c]) < 1.0 - 1e-6 ||
+                    !std::all_of(fn, fn + n_fn, [&](int node) { return rolls[static_cast<std::size_t>(node)][c]; }))
+                    continue;
+                symmetry = true;
+                for (int i = 0; i < n_fn; ++i) cut[static_cast<std::size_t>(fn[i])][c] = true;
+            }
+            if (symmetry) continue;
             for (int t = 1; t < fk - 1; ++t) {
                 for (int i = 0; i < n_fn; ++i)
                     node_facets[static_cast<std::size_t>(fn[i])].push_back(
@@ -679,6 +692,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 return out;
             }
             s.k = pair_E * out.char_len_mm * (bonded ? 1.0 : options.penalty_scale);
+            if (!cut.empty())
+                for (bool halved : cut[static_cast<std::size_t>(i)]) s.k *= halved ? 0.5 : 1.0;
             s.gap0_mm = gap_used;
             for (int c = 0; c < 3; ++c)
                 s.normal[static_cast<std::size_t>(c)] = flip ? -dir.n[c] : dir.n[c];

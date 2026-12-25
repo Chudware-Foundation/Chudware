@@ -18,7 +18,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
              A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
              world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and
              floating in z needs a third dofs fixture to stop rigid motion (refused if not).
-             dofs is a static feature: contact, modal and buckling refuse it.
+             dofs works in static studies, with contact and plasticity too: a cut through parts
+             that touch holds all of them. Modal and buckling refuse it. A cut model reports the
+             forces of the piece that is modelled: a quarter model, a quarter of them.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face

@@ -86,9 +86,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // touch along a line are meshed each on its own.
 // /28: the peak stress and safety factor count the stress at fixed faces.
 // /29: each material yields at its own strength, and a part that yields says what stays deformed.
+// /30: rollers and symmetry planes hold in studies with resting parts, which left them out before.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/29";
+constexpr const char* kCacheSchema = "chudware-simcache/30";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
