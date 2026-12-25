@@ -4876,3 +4876,11 @@ finished, a message returns `ok:false, steered:false` with the runtime's `reason
 - A limit of `vibration_spec` that such an input holds only because resonances are missing has
   `passed: false` and a `reason`. A limit that is exceeded has no `reason`, as before.
 - `random.psd_top_hz` (additive) is the highest frequency of `psd_breakpoints`.
+
+## Mesh compared with the CAD part, both ways (2026-12-24)
+
+`mesh_quality.shape` also measures from the mesh to the CAD part: every corner node of the mesh
+boundary against the nearest CAD face, with no allowance for sag. Before, only the part was
+measured against the mesh, and a dent in the wall of a small hole passed as the sag of a straight
+element. Such a dent counts in `face_mm` and `max_departure_mm`, and so in `matches_cad` and
+`warning`. The fields are the same.

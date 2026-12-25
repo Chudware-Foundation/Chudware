@@ -849,6 +849,17 @@ A quarter tube, bore 20 mm, outside 40 mm, 30 mm high, default mesh:
 **What it still cannot hold.** A solid that CAD itself reports as damaged, and bodies that touch along a
 line only and are not declared as contact, such as a pin resting in a wider bore. Both use the grid.
 
+Small holes in a plate can get a dented wall at the default size. The result then has the `mesh_shape`
+warning. A 100 × 50 × 5 mm steel plate with one hole, pulled with 10 MPa, von Mises stress at the hole:
+
+| Hole | Element size | Theory | Result | Deepest dent |
+|---|---|---|---|---|
+| 10 mm | Default, 3.3 mm | 31.4 MPa | 32.0 MPa | 0 |
+| 4 mm | Default, 3.3 mm | 30.2 MPa | 30.3 MPa | 0 |
+| 2 mm | Default, 3.3 mm | 30.0 MPa | 33.5 MPa, in the wrong place | 0.24 mm, warned |
+| 2 mm | 2 mm | 30.0 MPa | 29.4 MPa | 0 |
+| 1 mm | Default, 3.3 mm | 30.0 MPa | 35.0 MPa | 0.12 mm, warned |
+
 To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` for the table.
 
 ### Sharp inner corners

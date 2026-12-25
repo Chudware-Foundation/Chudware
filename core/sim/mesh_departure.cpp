@@ -213,6 +213,7 @@ CadDeparture measure_cad_departure(const pg::CadModel &cad, const pg::CadTopolog
     std::sort(list->begin(), list->end());
     list->erase(std::unique(list->begin(), list->end()), list->end());
   }
+  const std::vector<std::array<int, 3>> skin_nodes = nodes;
   const NearestTree on_node(points, std::move(nodes)), on_side(points, std::move(sides)),
       on_skin(points, std::move(skin));
 
@@ -277,6 +278,15 @@ CadDeparture measure_cad_departure(const pg::CadModel &cad, const pg::CadTopolog
           off = std::min(off, d - sag);
       }
     record(off, samples.points[i], "face", out.face_mm);
+  }
+
+  // The other way round: every corner node of the mesh's skin belongs on the part. A dent
+  // in the wall of a small hole is no longer than the sag allowed above, so only the nodes
+  // at its bottom give it away. They get no such allowance.
+  for (const auto &node : skin_nodes) {
+    const Vec &p = points[node[0]];
+    if (const auto foot = pg::project_point_on_surface(cad, p))
+      record(foot->distance, p, "face", out.face_mm);
   }
   return out;
 }

@@ -189,6 +189,57 @@ TEST_CASE("shape check: a curved part is allowed the sag of its element sides an
         CHECK(dented.max_mm > 0.3 * pull);
         CHECK(dented.max_mm < 1.1 * pull);
         CHECK(std::abs(dented.point[2]) < mesh.char_len_mm);
+        // One node in the middle of the wall pulled in by less than the sag the sides are
+        // allowed. The sides still pass, the node itself does not belong there.
+        MeshOut wall = round_bar(around, layers);
+        const double shallow = 0.03 * wall.char_len_mm;
+        const std::size_t node =
+            3 * static_cast<std::size_t>((layers / 2) * (1 + 2 * around) + 1 + around + around / 3);
+        wall.points[node] *= (10.0 - shallow) / 10.0;
+        wall.points[node + 1] *= (10.0 - shallow) / 10.0;
+        const CadDeparture dent = measure_cad_departure(cad, topology, wall);
+        CHECK(dent.reportable());
+        CHECK(dent.what == "face");
+        CHECK(dent.max_mm == doctest::Approx(shallow).epsilon(1e-6));
+        CHECK(dent.point[2] == doctest::Approx(20.0));
+    }
+}
+
+TEST_CASE("shape check: a dent in the wall of a small hole is reported") {
+    for (const double radius : {1.0, 2.0}) {
+        const TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(-50, -25, 0), 100, 50, 5).Shape();
+        const TopoDS_Shape pin =
+            BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -1), gp_Dir(0, 0, 1)), radius, 7).Shape();
+        const Part part(BRepAlgoAPI_Cut(plate, pin).Shape(), "small_hole");
+        MeshOptions options;
+        options.order = 2;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO("radius " << radius << " " << mesh.error);
+        REQUIRE(mesh.ok);
+        REQUIRE(mesh.departure.measured);
+        // The hole's own boundary nodes: corners of a face that one element has alone, between
+        // the two flat sides of the plate. Each belongs on the wall.
+        std::map<std::array<int, 3>, int> uses;
+        for (std::size_t e = 0; e + 10 <= mesh.tets.size(); e += 10)
+            for (const auto& f : {std::array{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}}) {
+                std::array<int, 3> key{mesh.tets[e + f[0]], mesh.tets[e + f[1]], mesh.tets[e + f[2]]};
+                std::sort(key.begin(), key.end());
+                ++uses[key];
+            }
+        double worst = 0.0;
+        int seen = 0;
+        for (const auto& [face, count] : uses)
+            for (const int n : face) {
+                const double *p = &mesh.points[3 * static_cast<std::size_t>(n)];
+                const double r = std::hypot(p[0], p[1]);
+                if (count != 1 || r > 3.0 * radius || p[2] < 1e-6 || p[2] > 5.0 - 1e-6) continue;
+                worst = std::max(worst, std::abs(r - radius));
+                ++seen;
+            }
+        INFO("deepest dent " << worst << " mm, reported " << mesh.departure.max_mm);
+        CHECK(seen > 0);
+        CHECK(mesh.departure.max_mm >= worst - 1e-6);
+        CHECK(mesh.departure.reportable() == (mesh.departure.max_mm > mesh.departure.limit_mm));
     }
 }
 
