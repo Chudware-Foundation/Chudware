@@ -482,20 +482,22 @@ def test_edit_reply_does_not_wait_for_a_subscriber_that_is_not_reading(scratch_d
             "params": {"length": 5, "width": 5, "height": 5, "at": [20 * index, 0, 0]},
             "refs": {}}}]
 
-    # Baseline: the same kind of edits while the viewer is not subscribed, so a loaded
-    # machine slows the baseline as much as the stalled run.
+    # Baseline: the same edits while the viewer is not subscribed, so a loaded machine
+    # slows the baseline as much as the stalled run. As many of them, too: an edit takes
+    # longer the more the part holds, and now and then it waits for the autosave.
+    edits = 150
     baseline_doc = editor.call("doc_new", {"name": "baseline"})["doc_id"]
     baseline_slowest = 0.0
-    for index in range(20):
+    for index in range(edits):
         start = time.monotonic()
-        editor.call("doc_apply_ops", {"doc_id": baseline_doc,
-                                      "ops": box_op(f"base-{index:03d}", index)})
+        editor.call("doc_apply_ops", {
+            "doc_id": baseline_doc, "ops": box_op(f"box-{index:03d}-" + "n" * 200, index)})
         baseline_slowest = max(baseline_slowest, time.monotonic() - start)
 
     # The viewer reads nothing from here on. Send it far more event bytes than a 64 KB
     # pipe or a socket buffer holds: every event repeats the growing feature tree.
     viewer.call("subscribe", {"doc_ids": "*"})
-    edits, slowest = 150, 0.0
+    slowest = 0.0
     for index in range(edits):
         start = time.monotonic()
         reply = editor.call("doc_apply_ops", {
@@ -1765,9 +1767,10 @@ def test_instance_key_parity_with_cpp(monkeypatch, tmp_path, scratch_hostd_state
         try:
             c.connect()  # spawns hostd; connect only succeeds if the keys agree
             pid = int(c.call("daemon_status", {})["pid"])
-            # The Windows copy has no engine beside it, so its load may already have failed.
+            # The Windows copy has no engine beside it, so its load may already have failed. Where
+            # CHUDWARE_LIBCHUDWARE names one, as scripts/test_lite.py does, it may also be ready.
             assert c.server_info.get("state") in (
-                ("loading", "failed") if os.name == "nt" else ("ready", "loading"))
+                ("ready", "loading", "failed") if os.name == "nt" else ("ready", "loading"))
             sock = c._sock_path
             if os.name == "nt":
                 assert sock and sock.startswith("\\\\.\\pipe\\chudware-hostd-"), sock
