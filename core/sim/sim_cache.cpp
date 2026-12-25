@@ -84,9 +84,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /26: contact.friction is solved. An older result for such a study ignored it.
 // /27: a small size at a contact holds inside the part, small holes keep a round wall, and bodies that
 // touch along a line are meshed each on its own.
+// /28: the peak stress and safety factor count the stress at fixed faces.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/27";
+constexpr const char* kCacheSchema = "chudware-simcache/28";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

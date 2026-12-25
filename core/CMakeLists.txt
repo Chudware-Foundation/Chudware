@@ -1425,6 +1425,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/mesh_quality.cpp
       sim/loose_elements.cpp
       sim/inner_corner.cpp
+      sim/fixed_face_stress.cpp
       sim/mesh_size_band.cpp
       sim/fea_run.cpp
       sim/fea_fatigue.cpp
@@ -1684,6 +1685,18 @@ if(CHUDWARE_WITH_OCCT)
     chudware_polymesh_stage_runtime(test_mesh_mechanism)
     add_test(NAME mesh_mechanism COMMAND test_mesh_mechanism)
     set_tests_properties(mesh_mechanism PROPERTIES RUN_SERIAL TRUE
+      ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    add_executable(test_fixed_face_stress tests/test_fixed_face_stress.cpp)
+    target_include_directories(test_fixed_face_stress PRIVATE
+      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(test_fixed_face_stress PRIVATE
+      chudware_mesh chudware_geom_occt)
+    set_target_properties(test_fixed_face_stress PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_polymesh_stage_runtime(test_fixed_face_stress)
+    add_test(NAME fixed_face_stress COMMAND test_fixed_face_stress)
+    set_tests_properties(fixed_face_stress PROPERTIES
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     # Loose elements: a fixture or load on elements that hang on the part by their corners is

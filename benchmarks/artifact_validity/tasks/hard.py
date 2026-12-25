@@ -492,7 +492,9 @@ H3_MASS_FACTOR = 1.25
 H3_HOLE_D, H3_HOLE_X = 5.5, 140.0
 H3_FEA_REL = 0.25
 H3_STUDY_TYPES = ("fea_static", "fea_adaptive")
-H3_NONSINGULAR = "node_averaged_excluding_fixture_ring2"
+#: The second is reported when the fixed face, read from outside those rings, has the peak.
+H3_NONSINGULAR = ("node_averaged_excluding_fixture_ring2",
+                  "node_averaged_excluding_fixture_ring2_plus_fixed_face")
 H3_LIMIT_REL = 1e-3                           # measurement slack on the two design limits
 #: Minimum area: with b fixed, sigma needs b h^2 >= 6FL/sigma and delta needs
 #: b h^3 >= 4FL^3/(E delta); A = b h grows with b under either (A ~ b^(1/2), b^(2/3)), so
@@ -721,8 +723,8 @@ def h3_fea_stress(ev: Evidence, cid: str) -> CheckResult:
     vm = _num(res.get("max_von_mises_mpa"))
     red = res.get("max_von_mises_reduction")
     faults = []
-    if red != H3_NONSINGULAR or not _num(res.get("summary_nodes_excluded")):
-        faults.append(f"stress reduction {red!r} is not the non-singular {H3_NONSINGULAR!r}")
+    if red not in H3_NONSINGULAR or not _num(res.get("summary_nodes_excluded")):
+        faults.append(f"stress reduction {red!r} is not the non-singular {H3_NONSINGULAR[0]!r}")
     if vm is None or _rel(vm, beam) > H3_FEA_REL:
         faults.append(f"von Mises {vm} MPa outside {H3_FEA_REL:.0%} of beam theory {beam:.3f}")
     return _result(cid, not faults, {"max_von_mises_mpa": vm, "reduction": red},
@@ -770,9 +772,9 @@ H3 = Task(
            "(last fea_static/fea_adaptive): material E 68 900 (1 %), nu 0.33 (±0.02), yield "
            "276 (2 %); fixtures re-resolve to only the x=0 face (area b*h ±0.5 mm^2); loads sum "
            "to (0,0,-400) N (1 %) on only the x=150 face; non-singular von Mises "
-           "(node_averaged_excluding_fixture_ring2) within 25 % of 6FL/(b h^2) for the measured "
+           "(H3_NONSINGULAR) within 25 % of 6FL/(b h^2) for the measured "
            "section. Reference b 10 × h 25.2: sigma 56.69, delta 0.4897, A 252 (1.1685 × "
-           "A_min); FEA 53.34 MPa (-5.9 %), FEA tip 0.5014 mm (shear + clamp), so the limits are "
+           "A_min); FEA 56.37 MPa (-0.6 %), FEA tip 0.5014 mm (shear + clamp), so the limits are "
            "graded on beam theory as the prompt states."),
 )
 

@@ -80,6 +80,7 @@
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
 #include "sim/fea_thermal.h"
+#include "sim/fixed_face_stress.h"
 #include "sim/inner_corner.h"
 #include "sim/loose_elements.h"
 #include "sim/part_movement.h"
@@ -499,7 +500,7 @@ bool write_result_vtu(const nlohmann::json& study, const std::vector<double>& po
     // von_mises is the node-averaged nodal field the summary reduces; summary_node
     // is the 1/0 mask that reduction uses (0 = inside the ideal-fixture ring the
     // solver excludes as a clamp singularity). Both ride in the file, so
-    //   max{ von_mises[i] : summary_node[i] == 1 } == summary.max_von_mises_mpa
+    //   max{ von_mises[i] : summary_node[i] == 1 } == summary.max_von_mises_masked_mpa
     //   max{ von_mises[i] }                        == summary.max_von_mises_raw_mpa
     // hold by construction and the field can never silently contradict the packet.
     // equivalent_plastic_strain rides beside them on an elastic-plastic run: it is the
@@ -3053,8 +3054,8 @@ json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
     return nullptr;
 }
 
-constexpr const char* kSafetyFactorKeys[] = {"min_fos", "min_fos_raw", "min_fos_tresca",
-                                             "min_fos_rankine"};
+constexpr const char* kSafetyFactorKeys[] = {"min_fos", "min_fos_masked", "min_fos_raw",
+                                             "min_fos_tresca", "min_fos_rankine"};
 
 // The stress says nothing about strength, for the given reason.
 void withhold_safety_factor(json& out, const std::string& why) {
@@ -6130,6 +6131,40 @@ static nlohmann::json fea_run_static_impl(
     // below it may be meaningless. It goes in FIRST so a reader cannot scroll past it.
     if (!r.conditioning_warning.empty())
         notes.insert(notes.begin(), "CONDITIONING WARNING: " + r.conditioning_warning);
+    const auto fixture_name = [&](int node) {
+        const auto owner = fixture_of_node.find(node);
+        return owner != fixture_of_node.end() && owner->second < fixture_labels.size()
+                   ? "fixture " + fixture_labels[owner->second] : std::string("an ideal fixed constraint");
+    };
+    // Leaving out the rows beside a fixed face also leaves out the real peak of a cantilever or a
+    // clamped plate, so the stress there is read from the field outside them and counts. Yielding
+    // levels the stress at a clamp out, and a line through elastic material no longer leads to it.
+    const double masked_peak = r.max_von_mises_mpa, masked_fos = r.min_fos;
+    FixedFaceStress at_fixture;
+    if (nodes_per_elem == 10 && !plastic_enabled && r.summary_excluded_nodes > 0)
+        at_fixture = fixed_face_stress(
+            points, tets, fixed_nodes,
+            {&r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz}, [&](int node) {
+                return per_body_material ? element_materials.materials[node_material_id(node)].yield_mpa : yield_mpa;
+            });
+    // A line can overshoot where something else sits beside the face. The solver's own field is
+    // the limit.
+    at_fixture.von_mises_mpa = std::min(at_fixture.von_mises_mpa, r.max_von_mises_raw_mpa);
+    at_fixture.min_fos = std::max(at_fixture.min_fos, r.min_fos_raw);
+    const bool peak_at_fixture = at_fixture.von_mises_mpa > masked_peak;
+    r.max_von_mises_mpa = std::max(masked_peak, at_fixture.von_mises_mpa);
+    r.min_fos = std::min(masked_fos, at_fixture.min_fos);
+    const std::array<double, 3> fixture_at =
+        at_fixture.node < 0 ? std::array<double, 3>{}
+                            : std::array<double, 3>{points[3 * static_cast<std::size_t>(at_fixture.node)],
+                                                    points[3 * static_cast<std::size_t>(at_fixture.node) + 1],
+                                                    points[3 * static_cast<std::size_t>(at_fixture.node) + 2]};
+    if (peak_at_fixture)
+        notes.push_back("peak: the highest stress is at " + fixture_name(at_fixture.node) + ", about " +
+                        mechanical::fmt(at_fixture.von_mises_mpa) +
+                        " MPa. It is read from the field just outside the two rows of elements beside the fixed "
+                        "face, because an ideal clamp makes the stress in them follow the mesh. Away from fixed "
+                        "faces the peak is " + mechanical::fmt(masked_peak) + " MPa");
     // The note a reader sees first has to carry the two numbers, not just the
     // policy: a note saying "excludes the fixture rings" did not stop a released
     // packet from quoting the masked peak as the peak AT the fixture holes.
@@ -6140,8 +6175,8 @@ static nlohmann::json fea_run_static_impl(
             std::to_string(r.n_nodes) +
             " nodes inside the two element rings adjacent to ideal fixed "
             "constraints" + (weld_nodes.empty() ? "" : " and under weld beads") +
-            " (summary.max_von_mises_reduction = " + masked_reduction + "): reported peak " +
-            std::to_string(r.max_von_mises_mpa) + " MPa, unmasked nodal peak " +
+            " (summary.max_von_mises_reduction = " + masked_reduction + "): peak outside them " +
+            std::to_string(masked_peak) + " MPa, unmasked nodal peak " +
             std::to_string(r.max_von_mises_raw_mpa) +
             " MPa (summary.max_von_mises_raw_mpa). The full nodal field and the "
             "summary_node mask that selects it ride in the result and in any .vtu");
@@ -6154,16 +6189,14 @@ static nlohmann::json fea_run_static_impl(
     }
     const bool gives_factor = !movement.no_margin() && loose_at.no_verdict.empty() &&
                               nodes_per_elem != 4;
-    // A ratio this large is no longer a boundary-layer detail: the number the packet
-    // reports and the number the field shows are different design conclusions, so it
-    // gets plain words, a location, and the fixture's own name. The threshold is a
-    // disclosure trigger, not a verdict — nothing is refused or clipped by it.
+    // Where no line behind a fixed face could be read, nobody can tell how much of the stress in
+    // the left-out rows is real. Say so with both numbers and the place.
     std::string excluded_peak_warning;
     if (!fixed_nodes.empty() && r.max_von_mises_mpa > 0.0 &&
         r.max_von_mises_raw_node >= 0 &&
-        r.max_von_mises_raw_mpa > 1.25 * r.max_von_mises_mpa) {
+        r.max_von_mises_raw_mpa > 1.05 * r.max_von_mises_mpa) {
         const std::size_t peak = static_cast<std::size_t>(r.max_von_mises_raw_node);
-        double best_d2 = -1.0;
+        double best_d2 = -1.0, read_d2 = -1.0;  // to any fixed node, to one whose stress was read
         int nearest = -1;
         for (int nid : fixed_nodes) {
             const std::size_t f = static_cast<std::size_t>(nid);
@@ -6175,14 +6208,11 @@ static nlohmann::json fea_run_static_impl(
                 d2 += d * d;
             }
             if (nearest < 0 || d2 < best_d2) { best_d2 = d2; nearest = nid; }
+            if (f < at_fixture.read.size() && at_fixture.read[f] && (read_d2 < 0.0 || d2 < read_d2)) read_d2 = d2;
         }
+        const bool read_there =
+            read_d2 >= 0.0 && std::sqrt(read_d2) <= std::sqrt(best_d2) + mesh_quality.edge_median_mm;
         const bool under_bead = std::find(weld_nodes.begin(), weld_nodes.end(), r.max_von_mises_raw_node) != weld_nodes.end();
-        const auto owner = nearest >= 0 ? fixture_of_node.find(nearest)
-                                        : fixture_of_node.end();
-        const std::string fixture_name =
-            owner != fixture_of_node.end() && owner->second < fixture_labels.size()
-                ? "fixture " + fixture_labels[owner->second]
-                : std::string("an ideal fixed constraint");
         char at[96] = {0};
         std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm",
                       points[3 * peak], points[3 * peak + 1], points[3 * peak + 2]);
@@ -6192,26 +6222,16 @@ static nlohmann::json fea_run_static_impl(
                 ", under a weld bead. The bead is not in the mesh, so that number grows as the mesh gets finer. The "
                 "peak stress of " + mechanical::fmt(r.max_von_mises_mpa) + " MPa and the safety factor leave that "
                 "strip out. The weld there is judged by the force it carries.";
-        else excluded_peak_warning =
-            "peak excluded near fixtures: the highest nodal von Mises in this solve is " +
-            std::to_string(r.max_von_mises_raw_mpa) + " MPa at node " +
-            std::to_string(r.max_von_mises_raw_node) + " " + at + ", " +
-            (nearest >= 0 ? std::to_string(std::sqrt(std::max(best_d2, 0.0))) : std::string("?")) +
-            " mm from " + fixture_name + ", " +
-            std::to_string(r.max_von_mises_raw_mpa / r.max_von_mises_mpa) +
-            "x the reported summary.max_von_mises_mpa of " +
-            std::to_string(r.max_von_mises_mpa) +
-            " MPa. The reported peak SKIPS that node (two element rings around ideal "
-            "fixtures are a clamp singularity, not a material-comparable value). If the "
-            "fixture face IS the feature you are designing — a bolt hole, a bearing seat, "
-            "a keyway — then the peak you care about is the excluded one: use "
-            "summary.max_von_mises_raw_mpa (" +
-            std::to_string(r.max_von_mises_raw_mpa) + " MPa)" +
-            (gives_factor ? " and summary.min_fos_raw (" + std::to_string(r.min_fos_raw) + ")"
-                          : std::string()) +
-            ", state that it is mesh-sensitive, and do not quote summary.min_fos as the "
-            "margin at the fixture.";
-        notes.push_back(excluded_peak_warning);
+        else if (!read_there)
+            excluded_peak_warning =
+                "peak excluded near fixtures: the mesh shows " + mechanical::fmt(r.max_von_mises_raw_mpa) +
+                " MPa beside " + fixture_name(nearest) + " at " + at + ", and the reported peak of " +
+                mechanical::fmt(r.max_von_mises_mpa) +
+                " MPa leaves that out. The part is too thin behind that face to tell how much of it is real and "
+                "how much the rigid clamp's own error. To be safe, judge that spot by "
+                "summary.max_von_mises_raw_mpa" +
+                (gives_factor ? " and summary.min_fos_raw (" + mechanical::fmt(r.min_fos_raw) + ")" : std::string());
+        if (!excluded_peak_warning.empty()) notes.push_back(excluded_peak_warning);
     }
     // Post-processing (failure criteria + result packaging) — dtor fires at function exit,
     // BEFORE _study's (declared earlier), so the phase lands inside this study.
@@ -6281,6 +6301,8 @@ static nlohmann::json fea_run_static_impl(
                 {"mesh_type_used", mesh_type_used},
                 {"summary",
                  {{"max_von_mises_mpa", round_nd(r.max_von_mises_mpa, 4)},
+                  {"max_von_mises_masked_mpa", round_nd(masked_peak, 4)},
+                  {"min_fos_masked", round_nd(masked_fos, 4)},
                   {"max_disp_mm", round_nd(r.max_disp_mm, 6)},
                   {"min_fos", round_nd(r.min_fos, 4)},
                   {"max_principal_mpa", round_nd(r.max_principal_mpa, 4)},
@@ -6292,10 +6314,11 @@ static nlohmann::json fea_run_static_impl(
                   {"max_tresca_mpa", round_nd(max_tresca, 4)},
                   {"max_abs_principal_mpa", round_nd(max_abs_principal, 4)},
                   // ── What these scalars are a reduction of ──
-                  // max_von_mises_mpa and the FoS/principal/shear extrema beside it
-                  // are taken over the nodes OUTSIDE two element rings of an ideal
-                  // fixed constraint (a clamp singularity is mesh-dependent, not a
-                  // material-comparable design value). That is a decision, and a
+                  // The *_masked twins and the principal/shear extrema are taken over the
+                  // nodes OUTSIDE two element rings of an ideal fixed constraint (a clamp
+                  // singularity is mesh-dependent, not a material-comparable design
+                  // value). max_von_mises_mpa and min_fos also count the stress at the
+                  // fixed face, read from outside those rings. That is a decision, and a
                   // reader holding the nodal field — or the .vtu — sees a higher
                   // peak with no way to know why, so the decision is stated, the
                   // unmasked reduction is reported beside it, and the per-key lists
@@ -6303,9 +6326,9 @@ static nlohmann::json fea_run_static_impl(
                   // Tresca/Rankine pair is unmasked, and sits right next to the
                   // masked von Mises number).
                   {"max_von_mises_reduction",
-                   r.summary_excluded_nodes > 0
-                       ? masked_reduction
-                       : "node_averaged"},
+                   r.summary_excluded_nodes == 0 ? std::string("node_averaged")
+                   : peak_at_fixture             ? std::string(masked_reduction) + "_plus_fixed_face"
+                                                 : std::string(masked_reduction)},
                   {"max_von_mises_raw_mpa", round_nd(r.max_von_mises_raw_mpa, 4)},
                   {"min_fos_raw", round_nd(r.min_fos_raw, 4)},
                   {"summary_nodes_total", r.n_nodes},
@@ -6318,6 +6341,7 @@ static nlohmann::json fea_run_static_impl(
                                 "max_tresca_mpa", "max_abs_principal_mpa",
                                 "min_fos_tresca", "min_fos_rankine"})}}},
                 {"solver_notes", notes}};
+    if (peak_at_fixture) out["summary"]["fixed_face_at_mm"] = fixture_at;
     // Bounded spatially separated nodal peaks, including the fixture ring. These are
     // mesh-dependent samples, not independent stress-concentration classifications.
     if (r.von_mises.size() == static_cast<size_t>(n_nodes) &&
@@ -6578,6 +6602,13 @@ static nlohmann::json fea_run_static_impl(
                                              {"min_fos_raw", &fos, false},
                                              {"min_fos_tresca", &fos_tresca, false},
                                              {"min_fos_rankine", &fos_rankine, false}});
+        if (at_fixture.node >= 0)
+            for (chudware::sim::SummaryExtreme& x : extremes) {
+                const std::string key = x.key;
+                if (key != "max_von_mises_mpa" && key != "min_fos") continue;
+                x.beside = key == "min_fos" ? at_fixture.min_fos : at_fixture.von_mises_mpa;
+                x.beside_at = fixture_at;
+            }
         detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
                                     loose_at.warnings, extremes);
         // Past yield the stress stays at the material's own limit in such a corner. The plastic

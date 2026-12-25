@@ -4884,3 +4884,20 @@ boundary against the nearest CAD face, with no allowance for sag. Before, only t
 measured against the mesh, and a dent in the wall of a small hole passed as the sag of a straight
 element. Such a dent counts in `face_mm` and `max_departure_mm`, and so in `matches_cad` and
 `warning`. The fields are the same.
+
+## The peak stress counts fixed faces (2026-12-24)
+
+This changes what two fields of section 22 cover. `summary.max_von_mises_mpa` and `summary.min_fos` of
+`sim_run_static`, `sim_run_contact` and `sim_run_adaptive` were taken only over nodes outside the two
+element rings beside fixed nodes. The real peak of a cantilever or a clamped plate is at the fixed face,
+so they read 4 to 27 % too low there. They now also count the stress at each fixed face, read along lines
+into the part from outside those rings. The larger stress and the lower safety factor are reported.
+
+- `summary.max_von_mises_masked_mpa` and `summary.min_fos_masked` are the old values. The `summary_node`
+  mask reproduces the first from `von_mises`.
+- `summary.max_von_mises_reduction` ends in `_plus_fixed_face`, and `summary.fixed_face_at_mm` gives the
+  place, when a fixed face has the highest stress.
+- `max_von_mises_mpa` never exceeds `max_von_mises_raw_mpa`.
+- The `warnings` entry `peak excluded near fixtures` now comes only where no line behind the fixed face
+  could be read, because the part is too thin there. It comes from 5 % difference on, before from 25 %.
+- Nothing changes for linear elements, for `material.plasticity`, and for a study without fixed nodes.

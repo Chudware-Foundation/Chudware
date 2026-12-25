@@ -903,6 +903,38 @@ the edge, where the stress rises again, stays in. The convergence study never ca
 
 To run it again: `test_inner_corner`.
 
+### The stress at a fixed face
+
+A perfectly rigid clamp makes the stress at its edge follow the mesh, so the two rows of elements beside a
+fixed face do not count towards the reported peak. But the real peak of a cantilever or a clamped plate is
+at that face. The solver therefore reads the stress on straight lines into the part, at two depths, and
+continues it to the face. Weld design codes read a hot-spot stress the same way, at 0.4 and 1.0 of the
+thickness. The depths here are the same, but at least two and four element sizes. So the value settles as the
+mesh gets finer, where the field right at the clamp keeps growing. The reported peak counts the result, but
+never more than the field shows.
+
+Peak stress against theory:
+
+| Part | Element size | Rows left out (before) | Reported now | Rows included |
+|---|---|---|---|---|
+| Bar 10 × 10, 30 mm long, side force | 2.1 mm | −15 % | −2 % | +3 % |
+| The same | 1.2 mm | −11 % | −2 % | +35 % |
+| The same | 0.8 mm | −9 % | −2 % | +44 % |
+| Bar 10 × 10, 100 mm long, side force | 3 mm | −6 % | −1 % | −1 % |
+| Rod 10 mm, 60 mm long, side force | 2.5 mm | −9 % | −3 % | −3 % |
+| The same | 0.8 mm | −9 % | −4 % | +21 % |
+| Sheet 20 × 1, 100 mm long, side force | 1 mm | −4 % | +2 % | +2 % |
+| Round plate 100 × 2, rim clamped, pressure | 2.1 mm | −21 % | 0 % | 0 % |
+| Round plate 100 × 6, rim clamped, pressure | 2 mm | −20 % | −2 % | +4 % |
+| The same | 4.2 mm | −27 % | −6 % | −6 % |
+| Bar pulled along its axis | 2.5 mm | +4 % | +6 % | +34 % |
+
+Theory here is beam and thin-plate theory with the stress across the bar left out, so a few percent of
+difference belong to it. Where the part is too thin behind a fixed face to read a line, the result says so in
+a warning, with both numbers and the place.
+
+To run it again: `ctest -R fixed_face_stress`.
+
 ### Fillets on stepped shafts
 
 The peak stress in a fillet was compared with a second solver, written for this purpose only
@@ -1517,8 +1549,9 @@ scale that colour-blind users can read, turn on **Color blind friendly scale** i
   grid mesh, which fills inward corners and steps edges. When the mesh differs from the part, the result
   carries the warning `mesh_shape`: do not use its numbers near the place that the warning names.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
-- **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value. Only sharp
-  inner corners are [marked in the result](#sharp-inner-corners).
+- **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value. Sharp
+  inner corners are [marked in the result](#sharp-inner-corners), and at fixed faces the stress is
+  [read from outside the clamp's own error](#the-stress-at-a-fixed-face).
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
 - **Real buckling loads**, which imperfections lower (P14).
 
