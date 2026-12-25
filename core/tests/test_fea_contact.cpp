@@ -301,10 +301,10 @@ void compare_linear_fields(const FeaStaticResult& actual, const FeaStaticResult&
         CHECK(actual.element_factor_of_safety[e] ==
               doctest::Approx(direct.element_factor_of_safety[e]).epsilon(2e-5).scale(1.0));
     }
-    for (const auto& step : actual.iterative.solves) {
-        CHECK(step.converged);
-        CHECK(step.relative_residual <= 1e-10);
-    }
+    for (const auto& step : actual.iterative.solves) CHECK(step.converged);
+    // A step before the last may end at what rounding allows, where a loose part moves far.
+    REQUIRE_FALSE(actual.iterative.solves.empty());
+    CHECK(actual.iterative.solves.back().relative_residual <= 1e-10);
 }
 
 }  // namespace
@@ -2100,6 +2100,35 @@ TEST_CASE("contact: a leaning block stands only above its limit") {
     CHECK_FALSE(idle.refused(kSqueezeWords));
 }
 
+TEST_CASE("contact: a slender plate on a narrow foot stands whatever the load") {
+    // A 2 mm wide plate 40 mm tall comes down 0.6 mm onto a base, pushed 0.7 mm beside its middle.
+    // Far softer contact than the real one would lay it flat on the way.
+    constexpr double gap = 0.6;
+    Mesh m;
+    add_box(m, 4, 3, 10, -1, -5, gap, 2, 10, 40);
+    const int plate = static_cast<int>(m.points.size() / 3);
+    add_box(m, 8, 3, 2, -4, -5, -10, 8, 10, 10);
+    std::vector<int> fixed;
+    for (int i = plate; i < static_cast<int>(m.points.size() / 3); ++i)
+        if (m.points[i * 3 + 2] < -9.99) fixed.push_back(i);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 1.0;
+    for (double load : {100.0, 1.0, 0.01}) {
+        std::vector<double> forces(m.points.size(), 0.0);
+        // 85 % on one long edge of the top and 15 % on the other: 0.7 mm beside the middle.
+        pull(m, forces, {1, -5, 40 + gap}, {1, 5, 40 + gap}, {0, 0, -0.85 * load});
+        pull(m, forces, {-1, -5, 40 + gap}, {-1, 5, 40 + gap}, {0, 0, -0.15 * load});
+        const auto t = push_on(m, fixed, forces, options);
+        REQUIRE_MESSAGE(t.result.ok, load << " N: " << t.result.error);
+        REQUIRE(t.report.converged);
+        CHECK(t.report.contact_iterations <= 25);
+        REQUIRE(t.report.groups.size() == 1);
+        CHECK(t.report.groups[0].contact_force_n == doctest::Approx(load).epsilon(1e-3));
+        CHECK(t.result.max_disp_mm > 0.99 * gap);
+        if (load <= 1.0) CHECK(t.result.max_disp_mm == doctest::Approx(gap).epsilon(0.02));
+    }
+}
+
 TEST_CASE("contact: a ring turns on its pin unless the load passes through the pin") {
     constexpr double r_pin = 6.35, r_bore = 6.4;
     Mesh m;
@@ -2114,16 +2143,16 @@ TEST_CASE("contact: a ring turns on its pin unless the load passes through the p
     options.max_gap_mm = 0.3;
     options.gap_probe = &probe;
     options.closed_fit = true;
-    // 1000 N along +y on the whole ring, moved sideways by a couple.
-    const auto run = [&](double lever, double along = 0.0, int max_iterations = 100) {
+    // `load` along +y on the whole ring, moved sideways by a couple.
+    const auto run = [&](double lever, double along = 0.0, int max_iterations = 100, double load = 1000.0) {
         std::vector<double> forces(m.points.size(), 0.0);
         double square = 0.0;
         const int count = static_cast<int>(m.points.size() / 3) - pin;
         for (int i = pin; i < pin + count; ++i)
             square += m.points[i * 3] * m.points[i * 3] + m.points[i * 3 + 1] * m.points[i * 3 + 1];
         for (int i = pin; i < pin + count; ++i) {
-            forces[i * 3] = -1000.0 * lever * m.points[i * 3 + 1] / square;
-            forces[i * 3 + 1] = 1000.0 / count + 1000.0 * lever * m.points[i * 3] / square;
+            forces[i * 3] = -load * lever * m.points[i * 3 + 1] / square;
+            forces[i * 3 + 1] = load / count + load * lever * m.points[i * 3] / square;
             forces[i * 3 + 2] = along / count;
         }
         return push_on(m, fixed, forces, options, max_iterations);
@@ -2146,10 +2175,19 @@ TEST_CASE("contact: a ring turns on its pin unless the load passes through the p
         CHECK(moved(t) == doctest::Approx(moved(seated)).epsilon(0.02));
         CHECK(t.report.free_motion_mm > 0.2 * moved(seated));
     }
-    // Cut the first search short: the second method must find the same state.
+    CHECK(seated.report.contact_iterations <= 20);
+    // A light load closes the same clearance and presses as hard as it is large.
+    for (double share : {0.03, 0.001}) {
+        const auto light = run(0.0, 0.0, 100, 1000.0 * share);
+        REQUIRE_MESSAGE(light.report.converged, light.result.error);
+        CHECK(light.report.contact_iterations <= 20);
+        CHECK(moved(light) == doctest::Approx(r_bore - r_pin).epsilon(0.05));
+        REQUIRE(light.report.groups.size() == 1);
+        CHECK(light.report.groups[0].contact_force_n == doctest::Approx(1000.0 * share).epsilon(1e-3));
+    }
+    // The search is no shorter for a low limit: it finds the same state.
     const auto second = run(0.0, 0.0, 1);
     REQUIRE_MESSAGE(second.report.converged, second.result.error);
-    CHECK(second.report.second_method);
     CHECK(moved(second) == doctest::Approx(moved(seated)).epsilon(1e-3));
     REQUIRE(second.report.groups.size() == 1);
     // A pair that only just touches may count as open or closed.
@@ -3590,7 +3628,7 @@ TEST_CASE("contact: a symmetry plane or roller holds what it says and no more") 
     slides.planes = 1;
     slides.side = 1500.0;
     const std::string why = refusal(slides.study(false));
-    CHECK_MESSAGE(says(why, "without friction the body slides"), why);
+    CHECK_MESSAGE(says(why, "slides away"), why);
     CHECK(refusal(slides.study(true)) == why);
     // Planes alone can hold the block below. Without the one under it, it can move down.
     Cut c;

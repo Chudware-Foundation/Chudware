@@ -460,8 +460,9 @@ pair counted as touching, or the missing push of an overlapping pair counted as 
 touching pairs for step 2; the solver refuses a separated body. All of this is without friction, the
 default. What changes with it is at the end of this section.
 
-**When the search circles.** The usual search guesses which pairs touch, solves, and guesses again.
-It can circle between sets for ever, or stop with overlapping pairs left out. The second method steps down the energy of step 2 instead:
+**How the touching pairs are found.** The first solve takes the pairs as touching whose gap is too small for
+the mesh to tell. If those push and no other pair overlaps, that is the answer. Otherwise the search
+steps down the energy of step 2:
 1. From a state `u`, solve with the pairs that overlap at `u`. That gives a direction in which the
    energy falls, because the matrix is positive definite.
 2. Go along it only as far as the energy keeps falling. Along a line the energy is convex, so its
@@ -470,7 +471,12 @@ It can circle between sets for ever, or stop with overlapping pairs left out. Th
    each state to the next keeps a part that touches nothing yet from flying off. It pulls in
    proportion to the step, so it carries nothing once the steps have died out. âˆŽ
 
-Bolted faces are the exception. They grip sideways while they touch, which has no such energy. At
+The first steps use softer springs: as soft as the load needs to close the widest gap, then ten times
+stiffer after each step that fits. A softer spring only chooses where the next step starts. The answer
+is accepted at the full stiffness alone, so by step 3 it is the same minimum.
+
+Bolted faces are the exception. There the search guesses which pairs touch, solves, and guesses again.
+They grip sideways while they touch, which has no such energy. At
 the rim of the clamped zone neither state may be right: with the grip a pair pulls, without it the
 pair overlaps. A pair that has opened twice and overlaps again is therefore left to slide, which is
 what a surface that presses next to nothing does. All such pairs together may hold at most 1 % of
@@ -482,8 +488,9 @@ large it is. The solver finds these motions (rigid motions `r` of a part with `Î
 over the touching pairs), takes them out of the movement shown and reports their size. Stress is
 unaffected, because a rigid motion has no strain.
 
-A small sideways stiffness on the touching pairs, 1e-5 of the push stiffness, keeps the equations
-solvable meanwhile. Lowering it to 1e-6 changed the highest stress under a pin by less than 0.1 %
+Where the first solve is the answer, and between bolted faces, a small sideways stiffness on the
+touching pairs, 1e-5 of the push stiffness, keeps the equations solvable meanwhile. The search above
+has none left in its answer. Lowering it to 1e-6 changed the highest stress under a pin by less than 0.1 %
 on quadratic meshes, and by up to 11 % on one linear mesh. The 11 % was measured while the band was
 still 0.1 % of the interface element size, which could leave out overlapping pairs, and has not been
 repeated since.

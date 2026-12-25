@@ -437,9 +437,6 @@ struct FeaContactReport {
     // Bolted faces only, one entry per spring: 1 = it kept opening and closing at the rim of the
     // clamped zone, so it presses too lightly to grip and was left to slide.
     std::vector<char> slides;
-    // The pair-by-pair loop did not settle, or stopped with pairs left out that should push, and
-    // the energy descent found the state.
-    bool second_method = false;
     // Largest motion left out of `displacement` because no contact resists it: a pin that slides
     // or spins in its bore, a plate that swings on its pin. It strains nothing.
     double free_motion_mm = 0.0;
@@ -570,12 +567,14 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points,
 
 // Same linear-elastic kernel, plus an ACTIVE-SET loop over `contact_springs`:
 //
-//   1. every candidate pair starts ACTIVE (a seated-but-not-yet-touching part would
-//      otherwise be a mechanism on the first solve, with no stiffness to find),
-//   2. solve, then evaluate gap(u) per pair,
-//   3. deactivate pairs that separated (gap > 0 — the spring would be pulling),
-//      activate pairs whose gap closed (gap < 0),
-//   4. repeat until the active set repeats itself or options.max_iterations is spent.
+//   1. the pairs the mesh cannot tell from touching start ACTIVE, or every pair when those
+//      leave a part floating,
+//   2. solve, then evaluate gap(u) per pair. If those pairs push and no other overlaps, that is
+//      the answer,
+//   3. else step down the energy with the pairs that overlap, first with soft springs that get
+//      stiffer from step to step, until the pairs and their gaps stay as they are,
+//   4. bolted faces instead drop the pairs that pull and add those that overlap, until the set
+//      repeats itself or options.max_iterations is spent.
 //
 // Elements are assembled ONCE: an iteration only re-appends the spring triplets to the
 // cached element triplet block and re-factors. Every iteration re-checks that each mesh

@@ -4989,3 +4989,13 @@ interfaces are unchanged.
 - `run_fea_modal` passes both on. For a free part `elastic_mesh_error_percent` goes with `elastic_freqs_hz`.
 - `mesh_error_percent` of `sim_run_buckling` is estimated the same way, so it reads higher on coarse meshes
   than before. The load factors are unchanged.
+
+## How contact without friction finds the touching points (2026-12-25)
+
+Studies with contact and without friction or bolts settle in fewer `contact_iterations`. The answer is the same
+minimum as before. The share of pairs that only just touch can differ, so `contact_area_mm2` can differ slightly.
+
+- A light load on a part with play no longer ends in "the contact active set did not settle".
+- `contact.max_iterations` below 50 does not shorten this search. The refusal names the steps it took and the limit.
+- `contact.second_method` and its note are gone: there is one method.
+- `tangential_force_fraction` is 0 when the search went past the first solve, because nothing holds sideways.

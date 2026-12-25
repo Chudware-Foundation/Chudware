@@ -7524,7 +7524,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Measure the real clearance first and pass just above it: too small finds
                    no pair (refused, with the measured body count), too large pairs surfaces
                    that never touch.
-        max_iterations : active-set iterations (default 25). A set that never settles is
+        max_iterations : most steps in the search for the touching points (default 25; without
+                   friction or bolts at least 50 are allowed). A search that never settles is
                    REFUSED, not averaged.
         penalty_scale : positive finite multiplier of the contact penalty stiffness
                    (default 1.0). Reduce it if an overly stiff penalty makes pairs chatter;
@@ -7687,7 +7688,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
            interface_size_mm, penalty_scale, penalty_stiffness_range_n_per_mm3, max_iterations,
            tangential_stabilization, tangential_force_fraction, candidate_area_mm2,
            contact_area_mm2, mean_contact_pressure_mpa, contact_pressure_reliable,
-           second_method, free_motion_mm,
+           free_motion_mm,
            resolution:{...}, held_by_contact_only:[component ids held ONLY by contact],
            contact_carries_load, load_path:{applied_n, carried_n, fraction,
            unsupported_fraction, unsupported_along_load, note},
@@ -7702,9 +7703,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         contact.free_motion_mm is how far a part can still slide or turn without straining
         anything (a pin spinning in its bore, a plate swinging on its pin). It is left out of
         the movement shown, and a free_motion warning gives its size when it matters: fix or
-        bolt the part if it must not move. contact.second_method is true when the usual search
-        for the touching points circled or left some out, and an energy method found them;
-        the result is as good as any other.
+        bolt the part if it must not move.
         A pair is a point inside a face of one body, where a face of the other lies opposite.
         max_contact_pressure_mpa is an average over 0.75 of an element, so it reads low where the
         contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %);

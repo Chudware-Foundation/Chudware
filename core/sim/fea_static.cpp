@@ -3959,6 +3959,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 return std::isfinite(all.right) ? std::max(force_band, 1e-4 * all.right) : -1.0;
             };
             bool set_stable = false;
+            Eigen::Vector3d low = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
+            Eigen::Vector3d high = -low;
+            for (int i = 0; i < n_nodes; ++i) {
+                if (!meshed[static_cast<std::size_t>(i)]) continue;
+                low = low.cwiseMin(node_pt(i));
+                high = high.cwiseMax(node_pt(i));
+            }
+            const double size = (high - low).norm();
             // A bolted pair grips sideways only while it touches. At the rim of the clamped zone
             // neither state may then be right: with the grip the pair pulls, without it the pair
             // overlaps. It presses next to nothing there, and nothing grips without a press. So
@@ -4187,12 +4195,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (n_changed == 0 && !travel_retained) {
                     set_stable = all.wrong <= allowed(all) && slid <= 0.01 * all.right;
                     if (set_stable) break;
-                    // The search has stopped with pairs left out that should push. The second
-                    // method goes on from here. Bolted faces grip, which it does not model, so
-                    // there those pairs are let back in and the search goes on.
-                    if (bolts.empty() && !union_iteration) break;
+                    // The search has stopped with pairs left out that should push. They are let
+                    // back in and the search goes on.
                     for (int p : left_out) released[static_cast<std::size_t>(p)] = 0;
                 }
+                // Swapping whole sets of pairs is only for bolted faces, which the search below
+                // does not model. Elsewhere one round shows whether the first guess holds.
+                if (bolts.empty()) break;
                 // Exhaustion is still a refusal, not an acceptance of the last
                 // iterate. Keep its solved set for consistent reaction reporting.
                 if (iter == max_it) break;
@@ -4221,12 +4230,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 contact_active.swap(next_active);
             }
-            // The loop above swaps whole sets of pairs and can circle for ever. The state it looks
-            // for is the lowest energy of a convex function, so Newton steps cut back to the
-            // lowest point along each step always get there. A weak spring on every candidate
-            // ties each step to the state before it. It keeps a part that touches nothing yet
-            // from flying off and carries no force once the steps die out. Not for bolted faces:
-            // their grip acts only while they touch, so it has no energy to step down.
+            // The state looked for is the lowest energy of a convex function, so Newton steps cut
+            // back to the lowest point along each step always get there. A weak spring on every
+            // candidate ties each step to the state before it. It keeps a part that touches
+            // nothing yet from flying off and carries no force once the steps die out. Not for
+            // bolted faces: their grip acts only while they touch, so it has no energy to step down.
+            //
+            // At full stiffness a touching area shrinks to its real size over many steps. So the
+            // springs start as soft as the load needs to close the widest gap, and get stiffer
+            // with each step that fits. Soft springs find in a few steps where the parts meet.
             if (!frictional && !set_stable && bolts.empty()) {
                 const auto add_pair = [&](const ContactPair& cp, double normal, double all_ways) {
                     for (int i = 0; i < 3; ++i)
@@ -4260,12 +4272,21 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     return out;
                 };
                 std::memcpy(kval, base_values.data(), knnz * sizeof(double));
-                Eigen::VectorXd gap0(n_pairs), k(n_pairs), tie(n_pairs);
+                double to_close = 0.0, widest = 0.0;
+                for (const ContactPair& cp : pairs) {
+                    to_close += cp.k;
+                    widest = std::max(widest, cp.gap0);
+                }
+                to_close *= widest;
+                const double load = ff.lpNorm<1>();
+                double stiffness = load > 0.0 && load < to_close ? load / to_close : 1.0;
+                const double tie_share = std::clamp(0.01 * stiffness, 1e-9, 1e-6);
+                Eigen::VectorXd gap0(n_pairs), full_k(n_pairs), k(n_pairs), tie(n_pairs);
                 for (int p = 0; p < n_pairs; ++p) {
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
                     gap0(p) = cp.gap0;
-                    k(p) = cp.k;
-                    tie(p) = std::max(cp.kt, 1e-6 * cp.k);
+                    full_k(p) = cp.k;
+                    tie(p) = tie_share * cp.k;
                     add_pair(cp, 0.0, tie(p));
                 }
                 base_values.assign(kval, kval + knnz);
@@ -4274,6 +4295,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (int iter = first; iter <= last && !set_stable; ++iter) {
                     if (cancelled()) return cancel_result();
                     if (contact_report) contact_report->contact_iterations = iter;
+                    k = stiffness * full_k;
                     std::memcpy(kval, base_values.data(), knnz * sizeof(double));
                     spread(at);
                     Eigen::VectorXd tied = ff;
@@ -4290,14 +4312,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         contact_active[static_cast<std::size_t>(p)] = gap(p) < 0.0;
                         if (!(gap(p) < 0.0)) continue;
                         ++n_active;
-                        add_pair(cp, cp.k, 0.0);
-                        const double f = -cp.k * cp.gap0;
+                        add_pair(cp, k(p), 0.0);
+                        const double f = -k(p) * cp.gap0;
                         pull(ffc, cp, {f * cp.n[0], f * cp.n[1], f * cp.n[2]});
                     }
                     if (!solve_iteration(ffc, uf)) {
                         if (iterative) return res;
                         break;
                     }
+                    prof.mark("contact-iteration");
                     const Eigen::VectorXd step = uf - at;
                     const Eigen::VectorXd travel = gap0 + openings(uf) - gap;
                     Pushes all;
@@ -4306,10 +4329,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         if (gap(p) < 0.0 || !(g >= 0.0)) all.add(-k(p) * g, gap(p) < 0.0);
                     }
                     // The weak ties still pull in proportion to the step.
-                    set_stable = travel.lpNorm<Eigen::Infinity>() <= tol_g &&
+                    set_stable = stiffness == 1.0 && travel.lpNorm<Eigen::Infinity>() <= tol_g &&
                         all.wrong <= allowed(all) && tie.dot(travel.cwiseAbs()) <= allowed(all);
-                    prof.note("contact descent %d: %d pair(s) touch, gaps move %g mm, %g N wrong", iter,
-                              n_active, travel.lpNorm<Eigen::Infinity>(), all.wrong);
+                    prof.note("contact descent %d: %d pair(s) touch, gaps move %g mm, %g N wrong at %g of the "
+                              "stiffness", iter, n_active, travel.lpNorm<Eigen::Infinity>(), all.wrong, stiffness);
                     if (set_stable) {
                         const std::string mech = contact_mechanism_error(iter);
                         if (mech.empty()) break;
@@ -4329,27 +4352,32 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             value += k(p) * travel(p) * std::min(0.0, gap(p) + s * travel(p));
                         return value > 0.0;
                     };
-                    double low = 0.0, high = 1.0;
-                    if (!rises(1.0)) low = 1.0;
-                    for (int i = 0; i < 60 && low < 1.0; ++i)
-                        (rises(0.5 * (low + high)) ? high : low) = 0.5 * (low + high);
-                    at += low * step;
-                    gap += low * travel;
+                    double part = 0.0, too_far = 1.0;
+                    if (!rises(1.0)) part = 1.0;
+                    for (int i = 0; i < 60 && part < 1.0; ++i)
+                        (rises(0.5 * (part + too_far)) ? too_far : part) = 0.5 * (part + too_far);
+                    const bool runs_away = part == 1.0 && !((at + step).lpNorm<Eigen::Infinity>() <= size);
+                    if (runs_away && stiffness == 1.0) {  // nothing stops it
+                        for (int p = 0; p < n_pairs; ++p)
+                            contact_active[static_cast<std::size_t>(p)] = gap(p) + travel(p) < 0.0;
+                        res.error = contact_mechanism_error(iter);
+                        if (res.error.empty()) res.error = kTipsOver;
+                        return res;
+                    }
+                    // Springs that soft may just not hold it, so stiffer ones try from the same place.
+                    if (!runs_away) {
+                        at += part * step;
+                        gap += part * travel;
+                    }
+                    if (part > 0.5) stiffness = std::min(1.0, 10.0 * stiffness);
                 }
-                if (contact_report) contact_report->second_method = set_stable;
+                for (ContactPair& cp : pairs) cp.kt = 0.0;  // no sideways hold is left in this state
             }
             if (contact_report) {
                 contact_report->converged = set_stable;
                 contact_report->slides = std::move(slides);
             }
-            Eigen::Vector3d low = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
-            Eigen::Vector3d high = -low;
-            for (int i = 0; i < n_nodes; ++i) {
-                if (!meshed[static_cast<std::size_t>(i)]) continue;
-                low = low.cwiseMin(node_pt(i));
-                high = high.cwiseMax(node_pt(i));
-            }
-            if (!(uf.lpNorm<Eigen::Infinity>() <= (high - low).norm())) {
+            if (!(uf.lpNorm<Eigen::Infinity>() <= size)) {
                 res.error = kTipsOver;
                 return res;
             }

@@ -5822,7 +5822,6 @@ static nlohmann::json fea_run_static_impl(
                      {"resolution", contact_resolution_json(contact_resolution)},
                      {"held_by_contact_only", held_by_contact_only},
                      {"free_motion_mm", round_nd(contact_report.free_motion_mm, 6)},
-                     {"second_method", contact_report.second_method},
                      {"contact_carries_load", contact_resolution.contact_carries_load},
                      // The load path, as three numbers a reader can check: what was
                      // applied to the bodies this interface is the only support for,
@@ -6062,9 +6061,6 @@ static nlohmann::json fea_run_static_impl(
                     "treat its stresses there as rough.");
         }
     }
-    if (contact_report.second_method)
-        notes.push_back("contact: the usual search for the touching points did not find them all, so a "
-                        "second method that steps down the energy found the answer");
     // The plastic block is EVIDENCE on the same terms the contact block is: a
     // collapse refusal is only actionable WITH the load fraction it reached and how
     // far the material got, so it rides on the refusal too.
@@ -6151,8 +6147,9 @@ static nlohmann::json fea_run_static_impl(
                                 ", contact.max_iterations=" +
                                 std::to_string(contact_solver_opts.max_iterations) + "."
                           : "fea_static: the contact active set did not settle in " +
-                                std::to_string(contact_solver_opts.max_iterations) +
-                                " iteration(s) — pairs kept opening and closing, so no "
+                                std::to_string(contact_report.contact_iterations) +
+                                " iteration(s) (contact.max_iterations=" +
+                                std::to_string(contact_solver_opts.max_iterations) + ") — pairs kept opening and closing, so no "
                                 "state is the solution. Raise contact.max_iterations, "
                                 "or reduce contact.penalty_scale (ran with " +
                                 json(contact_opts.penalty_scale).dump() +
