@@ -520,3 +520,12 @@ conversation and is not saved: config `copilot_mode` is no longer written and is
 next save. `ask` stays valid in the worker as the read-only policy of `/btw` side questions. The
 GUI draws no `agent.usage` line any more: it keeps `id`, `output` and `duration_ms` per message
 for the average output speed beside the context ring. Payloads are unchanged.
+
+## Tool progress in `status` (append-only, 2026-12-24)
+
+A `status` event with `phase:"tool"` may carry `progress`: one plain-text line saying how far the
+running call named by `tool_name` / `tool_call_id` is (from a host tool's `progress_text` update;
+`wait_job` sends the job's kind, age and stage). It never carries a tool's streamed output. The
+GUI shows it on that call's running row. A tool call's terminal `agent.tool_call` is followed by a
+`status` whose `text` names a call still running ("Running <tool>") or is "Working"; it carries no
+`tool_call_id`. Additive; existing payloads are unchanged.

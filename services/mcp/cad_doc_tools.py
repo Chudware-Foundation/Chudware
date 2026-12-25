@@ -8639,6 +8639,62 @@ def _mcp_call_budget_s() -> Optional[float]:
     return value if value > 0 else None
 
 
+#: Job kinds as the person watching the chat knows them.
+_JOB_NAMES = {
+    "add_features": "Part rebuild",
+    "simplify_part": "Part rebuild",
+    "import_part": "Part import",
+    "fea_static": "Strength study",
+    "fea_modal": "Vibration study",
+    "motion_fea_sweep": "Motion strength study",
+}
+#: Seconds between two progress lines of one wait: each one is saved with the chat.
+_JOB_PROGRESS_EVERY_S = 5.0
+
+
+def _job_progress_text(snapshot: dict) -> str:
+    """One line on a running job for the person waiting: what it is, how long, what it is doing.
+
+    No percentage: a mesh fill's counters restart with every pass, so none is known.
+    """
+    kind = str(snapshot.get("kind") or "")
+    words = kind.removeprefix("fea_").replace("_", " ").strip().capitalize()
+    parts = [_JOB_NAMES.get(kind) or
+             (f"{words} study" if kind.startswith("fea_") else words) or "Background job"]
+    elapsed = _number(snapshot.get("elapsed_s")) or 0.0
+    if elapsed >= 60:
+        parts.append(f"{elapsed / 60:.0f} min so far")
+
+    progress = snapshot.get("progress")
+    progress = progress if isinstance(progress, dict) else {}
+    phase = str(progress.get("phase") or "")
+    doing = ""
+    if phase.startswith("mesh"):
+        doing = "meshing"
+    elif phase == "solve.complete":
+        doing = "reading results"
+    elif phase.startswith("solve"):
+        doing = "solving"
+    elif phase.startswith("contact."):
+        doing = "finding contacts"
+    elif phase == "setup":
+        doing = "setting up"
+    elements = _number(progress.get("elements"))
+    if doing in ("meshing", "solving") and elements:
+        doing += f", {int(elements):,} elements"
+
+    rebuild = snapshot.get("rebuild")
+    row = rebuild[0] if isinstance(rebuild, list) and rebuild else None
+    if isinstance(row, dict) and row.get("feature_count"):
+        doing = f"feature {row.get('feature_index')} of {row['feature_count']}"
+    if doing:
+        parts.append(doing)
+    if progress.get("stalled"):
+        idle = _number(progress.get("last_advance_s")) or 0.0
+        parts.append(f"no progress for {idle / 60:.0f} min")
+    return " \u00b7 ".join(parts)
+
+
 def register_cad_doc_tools(mcp: FastMCP) -> None:
     """CAD document-lifecycle MCP tools (split out of cad_tools.py): new_part, add_features, get_part, undo/redo, save/close/recover, configurations, material, engine_profile, cad_guide."""
 
@@ -11253,7 +11309,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     @result_contract("Job completion does not imply operation success; inspect the nested result.")
     def wait_job(job_id: str, timeout_s: float = 120.0, poll_s: float = 2.0,
-                 cancel=None, wake=None) -> str:
+                 cancel=None, wake=None, progress=None) -> str:
         """Block until a background job (get_job id) finishes or timeout_s passes — use instead of sleep/poll loops.
 
         Waiting does not cancel the underlying job. A host-supplied cancel callable
@@ -11283,13 +11339,19 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         poll_s = max(0.5, min(30.0, poll_s))
         start = time.monotonic()
         deadline = start + timeout_s
-        next_poll = start
+        next_poll = next_line = start
+        shown = ""
         while True:
             now = time.monotonic()
             if now >= next_poll:
                 snapshot = json.loads(get_job(job_id))
                 if "status" not in snapshot or snapshot["status"] != "running":
                     return _dumps({**snapshot, "waited_s": time.monotonic() - start})
+                if progress is not None and now >= next_line:
+                    line = _job_progress_text(snapshot)
+                    if line != shown:
+                        progress({"progress_text": line})
+                        shown, next_line = line, now + _JOB_PROGRESS_EVERY_S
                 next_poll = time.monotonic() + poll_s
             if cancel is not None and cancel():
                 snapshot = json.loads(get_job(job_id))

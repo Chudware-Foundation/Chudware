@@ -1062,7 +1062,8 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
         // Non-terminal phases also refresh the compact "Saying" line under the spinner.
         const std::string phase = jstr(data, "phase");
         const std::string statusText = jstr(data, "text");
-        if (!statusText.empty() && m.running &&
+        const std::string progress = jstr(data, "progress");  // how far one running call is
+        if (!statusText.empty() && m.running && progress.empty() &&
             phase != "done" && phase != "error" && phase != "failed" && phase != "cancelled") {
             m.liveStatus = statusText;
         }
@@ -1079,24 +1080,30 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
         // An Eval owns the CAD calls it bridges, but its own agent.tool_call row lands only when
         // it finishes, after all of them. Give it its row at start (upserted in place by that
         // final row) so a long Eval's calls nest under it while it runs instead of flooding the
-        // transcript until it ends.
-        if (phase == "tool" && jstr(data, "tool_name") == "eval") {
-            const std::string stageKey = "tool:" + jstr(data, "tool_call_id");
-            bool exists = stageKey.size() == 5;  // no call id: nothing to anchor
-            for (const auto& a : m.activity)
-                if (!exists && a.rowKind == 3 && a.stage == stageKey) exists = true;
-            if (!exists) {
+        // transcript until it ends. A call that reports progress (wait_job on a long solve) gets
+        // one too: it can hold the turn for minutes, and its own row would land only after that.
+        const std::string toolName = jstr(data, "tool_name");
+        const std::string callId = jstr(data, "tool_call_id");  // none: nothing to anchor
+        if (phase == "tool" && !callId.empty() && (toolName == "eval" || !progress.empty())) {
+            const std::string stageKey = "tool:" + callId;
+            ActivityItem* row = nullptr;
+            for (auto& a : m.activity)
+                if (a.rowKind == 3 && a.stage == stageKey) { row = &a; break; }
+            if (!row) {
                 finalizeLiveStreamBoxes(m);
                 ActivityItem ni;
                 ni.rowKind    = 3;
                 ni.stage      = stageKey;
-                ni.title      = "eval";
+                ni.title      = toolName;
                 ni.status     = "running";
                 ni.startedTs  = chatNowEpoch();
                 ni.parentId   = jstr(data, "parent_id");
                 ni.subagentId = jstr(data, "subagent_id");
                 m.activity.push_back(std::move(ni));
+                row = &m.activity.back();
             }
+            if (!progress.empty() && row->status == "running")
+                row->reason = ui::foldToAtlasGlyphs(progress);
         }
         if (phase == "done" || phase == "error" || phase == "failed" || phase == "cancelled") {
             if (phase != "done" && !m.compactionRun) ui::settleCompactionMessage(m, phase);
