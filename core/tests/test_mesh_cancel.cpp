@@ -238,15 +238,15 @@ TEST_CASE("a cancelled mesh is not kept for the next run") {
 }
 
 // The first case stops at a phase change. Most of a long fill is spent inside one phase, where
-// the mesher only looks up every few seconds: this part takes far longer than the 8 seconds
-// before the cancel.
+// the mesher only looks up every few seconds. At this size the part takes over a minute, many
+// times the wait below, so a faster mesher or machine does not finish before it is cancelled.
 TEST_CASE("a cancel during a long fill is answered within seconds") {
     const TempDir dir;
-    const std::string part = write_step(l_section(4.0), dir.path / "l.step");
+    const std::string part = write_step(l_section(5.0), dir.path / "l.step");
     auto run = std::async(std::launch::async, [&] {
-        return call("sim_mesh", {{"step_path", part}, {"fineness", 1.0}, {"job_id", "cancel-long"}});
+        return call("sim_mesh", {{"step_path", part}, {"target_size_mm", 0.7}, {"job_id", "cancel-long"}});
     });
-    std::this_thread::sleep_for(std::chrono::seconds(8));
+    std::this_thread::sleep_for(std::chrono::seconds(3));
     REQUIRE(run.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     const auto asked = Clock::now();
     CHECK(call("sim_cancel", {{"job_id", "cancel-long"}}).value("cancelled", false));
