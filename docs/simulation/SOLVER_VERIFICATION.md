@@ -824,7 +824,9 @@ coarse, default and fine settings:
 | The same, tilted | 0 / 1.32 / 1.35 mm | 0 |
 | Plate with holes | 1.59 / 0.62 / 0.45 mm | 0.16 / 0.11 / 0.06 mm |
 | Quarter tube, bore radius 20 mm | 1.87 / 1.40 / 1.11 mm | 0.25 / 0.13 / 0.09 mm |
-| Damaged solid (hole touching an outside edge) | 1.93 / 0.96 / 1.40 mm | the same, with the warning |
+| Block with a hole that touches its edge | 3.66 / 1.27 / 1.27 mm | 0.07 / 0.07 / 0.07 mm |
+| Pin that rests in a wider bore | 1.90 / 0.72 / 0.40 mm | 0.12 / 0.10 / 0.06 mm |
+| Ring of a propeller guard | 1.17 / 0.96 / 0.68 mm | 0.09 / 0.21 / 0.03 mm |
 
 On a round edge the rest is the height of the arc over a straight element side. Quadratic elements,
 the default, follow the arc.
@@ -846,19 +848,33 @@ A quarter tube, bore 20 mm, outside 40 mm, 30 mm high, default mesh:
 | Von Mises stress at the bore | 116.7 MPa | 49 to 144 MPa | 114.3 to 117.1 MPa |
 | Largest heat flux, 80 °C across the wall | 288.5 kW/m² | 550.8 | 283.8 |
 
-**What it still cannot hold.** A solid that CAD itself reports as damaged, and bodies that touch along a
-line only and are not declared as contact, such as a pin resting in a wider bore. Both use the grid.
+**Smaller elements at a contact.** The size asked for with `interface_size_mm` holds inside the part as
+well as on its surface, and round rims beside the contact keep their shape. Until December 2026 the elements
+right below a fine contact face could be nine times too long, and the rims were bent inward by about 0.05 mm.
 
-Small holes in a plate can get a dented wall at the default size. The result then has the `mesh_shape`
-warning. A 100 × 50 × 5 mm steel plate with one hole, pulled with 10 MPa, von Mises stress at the hole:
+**Bodies that touch along a line only**, such as a pin that rests in a wider bore, are meshed each on its
+own. A line carries no load, so nothing passes between them until you declare a contact or set
+`bond_gap_mm`. The mesher's note names the bodies.
 
-| Hole | Element size | Theory | Result | Deepest dent |
+**What it still cannot hold.** Where two faces touch, the gap between them narrows to nothing, and no
+element fits in the last of it. The mesh stops there at a fiftieth of the element size, and its note says
+where. A part whose faces close in on each other over a large area still uses the grid, with the warning.
+
+**Small holes in a plate** keep a round wall. Until December 2026 the clean-up of thin elements could pull
+nodes of the wall into the plate, by 0.24 mm for a 2 mm hole and 0.12 mm for a 1 mm hole. The `mesh_shape`
+warning looks for such dents. A 100 × 50 × 5 mm steel plate with one hole, pulled with 10 MPa, at the
+default element size of 3.3 mm:
+
+| Hole | Largest principal stress in a thin sheet | Solved | Largest von Mises stress | Elements |
 |---|---|---|---|---|
-| 10 mm | Default, 3.3 mm | 31.4 MPa | 32.0 MPa | 0 |
-| 4 mm | Default, 3.3 mm | 30.2 MPa | 30.3 MPa | 0 |
-| 2 mm | Default, 3.3 mm | 30.0 MPa | 33.5 MPa, in the wrong place | 0.24 mm, warned |
-| 2 mm | 2 mm | 30.0 MPa | 29.4 MPa | 0 |
-| 1 mm | Default, 3.3 mm | 30.0 MPa | 35.0 MPa | 0.12 mm, warned |
+| 10 mm | 31.4 MPa | 32.6 MPa | 31.0 MPa | 24192 |
+| 4 mm | 30.2 MPa | 31.5 MPa | 29.5 MPa | 21384 |
+| 2 mm | 30.0 MPa | 31.4 MPa, was 40.4 MPa | 28.3 MPa | 10813, was 40368 |
+| 1 mm | 30.0 MPa | 31.3 MPa | 29.6 MPa | 14843 |
+
+The plate is thicker than its smallest holes are wide. The material around such a hole holds its wall in the
+direction of the thickness, so the stress there is not that of a thin sheet: the principal stress is a little
+higher and the von Mises stress a little lower.
 
 To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` for the table.
 
@@ -1497,7 +1513,7 @@ scale that colour-blind users can read, turn on **Color blind friendly scale** i
   section 4, not on parts as complex as yours.
 - **The shape of the mesh.** The proofs hold for the mesh the solver is given. Since December 2026 the mesh
   starts from the corners and edges of the CAD part, so corners and straight edges are exact
-  ([section 4](#the-shape-of-the-mesh)). A part with a damaged solid can still fall back to the older
+  ([section 4](#the-shape-of-the-mesh)). A few parts can still fall back to the older
   grid mesh, which fills inward corners and steps edges. When the mesh differs from the part, the result
   carries the warning `mesh_shape`: do not use its numbers near the place that the warning names.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.

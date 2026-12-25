@@ -140,6 +140,27 @@ def _parts() -> dict:
     def quarter_tube():
         return thick_tube() & b.Pos(50, 50, 15) * b.Box(100, 100, 100)
 
+    # Parts that touch themselves or carry details far below the element size.
+    def hole_on_edge():
+        return b.Box(40, 20, 8) - b.Pos(0, 6, 0) * b.Cylinder(4, 20)
+
+    def engraved_plate():
+        return b.Box(60, 20, 4) - b.Pos(0, 0, 1.5) * b.extrude(b.Text("CAD", 12), 1)
+
+    def vented_cover():
+        part = b.fillet(b.Box(70, 50, 12).edges().filter_by(b.Axis.Z), 5)
+        part = b.fillet(part.faces().sort_by(b.Axis.Z)[-1].edges(), 3)
+        part = b.offset(part, -1.5, openings=part.faces().sort_by(b.Axis.Z)[0])
+        for i in range(6):
+            part -= b.Pos(-18.5 + 8 * i, 13, 15) * b.Box(3, 26, 20)
+        return part
+
+    def ramped_channel():
+        return b.Box(40, 30, 10) - b.Pos(0, 0, 5) * b.Rot(0, 7, 0) * b.Box(60, 10, 3)
+
+    def pin_in_bore():
+        return b.Compound([b.Box(40, 40, 10) - b.Cylinder(8, 30), b.Pos(0, -1, 0) * b.Cylinder(7, 24)])
+
     def tilted(part):
         return lambda: b.Rot(20, 35, 50) * part()
 
@@ -154,6 +175,8 @@ def _parts() -> dict:
             "hole_plate": hole_plate, "tube": tube, "thick_tube": thick_tube,
             "quarter_tube": quarter_tube, "tilted_step": tilted(stepped_block),
             "tilted_notch_plate": tilted(lambda: notch_plate(2)), "tilted_holes": tilted(hole_plate),
+            "hole_on_edge": hole_on_edge, "engraved_plate": engraved_plate,
+            "vented_cover": vented_cover, "ramped_channel": ramped_channel, "pin_in_bore": pin_in_bore,
             "cone_hole": cone_hole, "prop_guard": fixture("prop_guard_ring"),
             "camera_cradle": fixture("camera_cradle_gap")}
 
@@ -161,7 +184,8 @@ def _parts() -> dict:
 PARTS = ["notch_plate_1mm", "notch_plate_2mm", "l_section", "t_section", "tilted_l", "bracket",
          "gusset", "enclosure", "small_features", "v_notch_bar", "wedge", "dome", "shaft",
          "cone_hole", "chamfered_block", "stepped_block", "hole_plate", "tube", "thick_tube",
-         "quarter_tube", "tilted_step", "tilted_notch_plate", "tilted_holes", "prop_guard", "camera_cradle"]
+         "quarter_tube", "tilted_step", "tilted_notch_plate", "tilted_holes", "prop_guard", "camera_cradle",
+         "hole_on_edge", "engraved_plate", "vented_cover", "ramped_channel", "pin_in_bore"]
 
 
 def part_file(name: str, folder: Path) -> Path:
@@ -316,6 +340,20 @@ def polydata(pts, tris=None, lines=None):
     return pv.PolyData(pts, **k)
 
 
+def spread(pts: np.ndarray, tris: np.ndarray, apart: float, most: int = 250_000) -> np.ndarray:
+    """The nodes and points spread over every triangle, about `apart` from each other.
+    Dividing the triangles instead takes VTK minutes on the long thin ones of a round face."""
+    p = pts[tris]
+    side = np.linalg.norm(p - np.roll(p, 1, 1), axis=2).max(1)
+    area = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
+    count = np.clip(np.ceil(4 * area / apart**2 + side / apart).astype(int), 1, 4000)
+    count = np.maximum(1, (count * min(1.0, most / count.sum())).astype(int))
+    rng = np.random.default_rng(0)
+    q = np.repeat(p, count, axis=0)
+    u, v = np.sqrt(rng.random(len(q)))[:, None], rng.random(len(q))[:, None]
+    return np.vstack([pts, q[:, 0] * (1 - u) + q[:, 1] * u * (1 - v) + q[:, 2] * u * v])
+
+
 def measure(cad: Cad, pts: np.ndarray, tets: np.ndarray) -> dict:
     corner_tris, tris = boundary(tets)
     skin = polydata(pts, tris)
@@ -336,9 +374,7 @@ def measure(cad: Cad, pts: np.ndarray, tets: np.ndarray) -> dict:
         key = "edge" if straight else "curved"
         out[key] = max(out[key], float(nearest(at, wires)[0].max()))
 
-    fine = exact.subdivide_adaptive(max_edge_len=cad.diag / 150, max_n_passes=8) \
-        if len(cad.tris) < 2_000_000 else exact
-    out["cad_to_mesh"] = float(nearest(np.asarray(fine.points), skin)[0].max())
+    out["cad_to_mesh"] = float(nearest(spread(cad.pts, cad.tris, cad.diag / 150), skin)[0].max())
     d_node = nearest(pts[np.unique(tris)], exact)[0]
     d_face, cell = nearest(centre, exact)
     out["mesh_to_cad"] = float(max(d_node.max(), d_face.max()))

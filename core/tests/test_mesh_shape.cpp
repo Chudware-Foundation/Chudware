@@ -20,7 +20,9 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Builder.hxx>
 #include <STEPControl_Writer.hxx>
+#include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -617,5 +619,76 @@ TEST_CASE("a tilted bar reads the stress and stretch of theory") {
         CHECK(result["summary"]["max_disp_mm"].get<double>() == doctest::Approx(0.01).epsilon(0.02));
         CHECK(result["summary"]["max_von_mises_mpa"].get<double>() ==
               doctest::Approx(20.0).epsilon(0.05));
+    }
+}
+
+TopoDS_Shape both(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    TopoDS_Compound pair;
+    BRep_Builder builder;
+    builder.MakeCompound(pair);
+    builder.Add(pair, a);
+    builder.Add(pair, b);
+    return pair;
+}
+
+TEST_CASE("bodies that touch along a line only are meshed each on its own") {
+    const TopoDS_Shape plate = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, -5), gp_Pnt(20, 20, 5)).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -9), gp_Dir(0, 0, 1)), 8, 18).Shape()).Shape();
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(20, 20, 10).Shape();
+    struct Pair { const char* name; TopoDS_Shape shape; int bodies; };
+    const Pair pairs[] = {
+        // A pin of radius 7 that rests in a bore of radius 8.
+        {"pin", both(plate, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, -1, -12), gp_Dir(0, 0, 1)),
+                                                     7, 24).Shape()), 2},
+        {"edge", both(block, BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 10), 20, 20, 10).Shape()), 2},
+        // The same two blocks with a face in common are one part.
+        {"face", both(block, BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 10), 20, 20, 10).Shape()), 1},
+    };
+    for (const Pair& pair : pairs) {
+        const Part part(pair.shape, pair.name);
+        MeshOptions options;
+        options.target_size_mm = 4.0;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(pair.name << " " << mesh.error << " " << mesh.note);
+        REQUIRE(mesh.ok);
+        CHECK(static_cast<int>(mesh.bodies.size()) == pair.bodies);
+        CHECK(mesh.fused_groups == 2 - pair.bodies);
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
+    }
+}
+
+TEST_CASE("smaller elements at a contact keep the round rims beside it") {
+    // A dome of radius 100 that rests on a block, both 20 mm wide.
+    const TopoDS_Shape dome = BRepAlgoAPI_Common(
+        BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 110), 100).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 9), gp_Dir(0, 0, 1)), 10, 11).Shape()).Shape();
+    const Part part(both(dome, BRepPrimAPI_MakeCylinder(10, 9.9).Shape()), "dome");
+    for (const double size : {1.0, 1.4}) {
+        MeshOptions options;
+        options.order = 2;
+        options.local_refine.size_mm = size;
+        options.local_refine.band_mm = 2.0 * size;
+        options.local_refine.max_depth_mm = 3.0 * size;
+        for (double x = -4.5; x <= 4.5; x += 0.9)
+            for (double y = -4.5; y <= 4.5; y += 0.9)
+                for (const double z : {9.9, 110.0 - std::sqrt(1e4 - x * x - y * y)})
+                    options.local_refine.points.insert(options.local_refine.points.end(), {x, y, z});
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(size << " " << mesh.error << " " << mesh.note);
+        REQUIRE(mesh.ok);
+        CHECK(mesh.local_refine_achieved_mm <= 1.02 * size);
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
+        // Every node near the block's upper rim is on it, not inside it.
+        int rim = 0;
+        for (std::size_t i = 0; i + 2 < mesh.points.size(); i += 3)
+            if (const double r = std::hypot(mesh.points[i], mesh.points[i + 1]);
+                std::abs(mesh.points[i + 2] - 9.9) < 1e-6 && r > 9.9) {
+                ++rim;
+                CHECK(std::abs(r - 10.0) < 1e-4);
+            }
+        CHECK(rim > 20);
     }
 }

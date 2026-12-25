@@ -5164,8 +5164,8 @@ static nlohmann::json fea_run_static_impl(
             }
             message +=
                 ". Remedies, in order: weld/union the bodies in CAD if that gap "
-                "is not real (solids closer than 1e-3 mm are fused for meshing "
-                "automatically), declare the interface with `contact` "
+                "is not real (solids that share a face within 1e-3 mm are fused for "
+                "meshing automatically, solids that touch along a line are not), declare the interface with `contact` "
                 "(max_gap_mm above the gap) or `bond_gap_mm`, fixture the island, "
                 "or re-isolate the study without it";
             if (!bond_springs.empty())
