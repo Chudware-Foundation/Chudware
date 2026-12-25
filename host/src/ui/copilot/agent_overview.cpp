@@ -427,8 +427,14 @@ void drawAgentOverview(AppState& st, float width) {
     // Pre-elide the title against the header's right meta so the two never overlap (the card
     // elides only against its own right edge).
     const float lineH = ImGui::GetTextLineHeight();
+    // The running time changes width with its digits, so it gets the room of the widest ones:
+    // the mark beside it and the end of the title stay put while it counts.
+    std::string widest = meta;
+    if (running)
+        for (char& c : widest)
+            if (c >= '0' && c <= '9') c = '8';
     const float metaW = meta.empty() ? 0.0f
-                      : ImGui::CalcTextSize(meta.c_str()).x +
+                      : ImGui::CalcTextSize(widest.c_str()).x +
                             (running ? lineH + ui::metrics::U(1) : 0.0f);
     const float titleW = width - kit::padX() * 2.0f - lineH - ui::metrics::U(1.5f) - metaW -
                          (metaW > 0.0f ? ui::metrics::U(2) : 0.0f);
@@ -443,7 +449,11 @@ void drawAgentOverview(AppState& st, float width) {
             ImGui::SameLine(0.0f, ui::metrics::U(1));
         }
         ImGui::PushStyleColor(ImGuiCol_Text, chatSurf().textTertiary);
+        // Never wrapped: this fits its room exactly, and the card wraps at a whole pixel that can
+        // lie just short of it.
+        ImGui::PushTextWrapPos(-1.0f);
         ImGui::TextUnformatted(meta.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
     if (body) {
