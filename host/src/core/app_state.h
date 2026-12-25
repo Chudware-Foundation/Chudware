@@ -1581,8 +1581,6 @@ struct AppState {
     // True if any conversation has an active run, for run lifecycle and
     // application-wide status; it is not document-edit custody.
     bool anyRunActive() const;
-    // True if any running run can edit documents: a manual compaction run cannot.
-    bool anyEditingRunActive() const;
     // True if THAT SPECIFIC conversation's run is running — for Send/Stop/busy UI scoped to
     // whichever conversation is on screen, so an unrelated background run never blocks it.
     bool convRunning(const std::string& convId) const;
