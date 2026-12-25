@@ -5001,3 +5001,18 @@ minimum as before. The share of pairs that only just touch can differ, so `conta
 - `tangential_force_fraction` is 0 when the search went past the first solve, because nothing holds sideways.
 - `free_motion_mm` is found with a tolerance for the small errors in the directions a mesh gives. When taking the
   free motion out shifts the pushes, the study is solved on from there. Those steps count in `contact_iterations`.
+
+## Movement when few points touch (2026-12-25, additive)
+
+A contact study whose load crosses at fewer than 6 surface nodes was always refused. It now answers with the
+movement when where the parts touch settles it: one part held only by contact, gaps measured on the CAD faces,
+no friction, bolts, welds or yielding, and an estimated error of at most 5 % of the largest movement. Otherwise
+it is refused as before.
+
+- `contact.resolution.mode` is `"movement_only"`, and `resolved` stays false with its `reason`.
+- `contact.movement_error_percent` is that estimate, for the largest movement.
+- `contact_area_mm2`, `mean_contact_pressure_mpa`, `max_contact_pressure_mpa` and `peak_pressure_loss` are null, in
+  `contact` and in its `pairs`. `contact_pressure_reliable` is false.
+- The safety factors are null with `summary.fos_note`, and `summary.peak_stress_converges` is false beside
+  `summary.max_von_mises_away_from_contact_edges_mpa`.
+- A `contact_few_points` warning says so.

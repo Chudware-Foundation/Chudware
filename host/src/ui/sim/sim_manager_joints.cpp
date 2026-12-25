@@ -564,9 +564,12 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                                ? std::to_string(bodies[0].get<int>() + 1) + " and " +
                                      std::to_string(bodies[1].get<int>() + 1)
                                : "Pair";
-              const std::string area = kit::fmtQuantity(
-                  numberOf(p, "contact_area_mm2", 0.0) * u.lenFromMm * u.lenFromMm,
-                  u.us ? "in\xc2\xb2" : "mm\xc2\xb2");
+              double areaMm2 = 0.0, pressure = 0.0;
+              const bool haveArea = finiteNumber(p, "contact_area_mm2", areaMm2);
+              const std::string area =
+                  haveArea ? kit::fmtQuantity(areaMm2 * u.lenFromMm * u.lenFromMm,
+                                              u.us ? "in\xc2\xb2" : "mm\xc2\xb2")
+                           : "Not known";
               row.values = {{force(numberOf(p, "contact_force_n", 0.0))}, {area}};
               const json f = p.value("friction", json::object());
               const std::string state = textOf(f, "state", "open");
@@ -586,11 +589,11 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                       force(numberOf(f, "force_n", 0.0)) + " sideways and can hold " +
                       force(numberOf(f, "limit_n", 0.0)) + ". ";
               }
-              tip += "Average pressure " +
-                    kit::fmtQuantity(numberOf(p, "mean_contact_pressure_mpa", 0.0) *
-                                         u.pressFromMpa,
-                                     kit::unitText(u.press)) +
-                    ".";
+              if (finiteNumber(p, "mean_contact_pressure_mpa", pressure))
+                tip += "Average pressure " +
+                       kit::fmtQuantity(pressure * u.pressFromMpa, kit::unitText(u.press)) + ".";
+              else
+                tip += "The parts touch at too few points of the mesh to give an area or a pressure.";
             });
     if (!pairs.empty())
       kit::cardEnd();

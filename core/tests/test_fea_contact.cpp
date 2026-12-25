@@ -1925,6 +1925,30 @@ TEST_CASE("contact: a clearance stays open unless closing it is asked for") {
 }
 
 #ifdef CHUDWARE_WITH_POLYMESH
+TEST_CASE("contact: a pin of flat facets that touches at a few points is refused") {
+    using nlohmann::json;
+    // Without CAD faces the pin and its bore are prisms. Pushed at its end the pin tilts and also wedges
+    // itself by turning 3 degrees, which a round pin would not do: 0.97 mm in place of 0.69 mm.
+    Mesh m;
+    add_tube(m, 2, 32, 12, 3.0, 6.0, 0.0, 18.0, 0.0, 0.0);
+    add_tube(m, 2, 32, 12, 6.3, 12.0, -6.0, 18.0, 0.0, 0.0);
+    const auto faces = [&](double z) {
+        json samples = json::array();
+        for (int i : nodes_at_z(m, z))
+            samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const json packet = chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+         {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+         {"fixtures", json::array({faces(-6.0)})},
+         {"loads", json::array({json{{"faces", faces(18.0)}, {"type", "force"}, {"vector", {20, 0, 0}}}})},
+         {"contact", {{"max_gap_mm", 0.9}, {"max_iterations", 100}}}});
+    INFO(packet.dump().substr(0, 3000));
+    CHECK(packet["ok"] == false);
+    CHECK(packet["error"].dump().find("surface node(s)") != std::string::npos);
+}
+
 TEST_CASE("contact: a loose pin that bites at its edges says its peak stress is not converged") {
     using nlohmann::json;
     // Pushed at its free end, the pin tilts in 0.3 mm of clearance and touches at two rims.
@@ -2148,6 +2172,14 @@ TEST_CASE("contact: a pin that tilts in its bore moves by the play, however few 
         CHECK(along == doctest::Approx(tilted).epsilon(0.05));
         CHECK(across < 0.05 * tilted);
         CHECK(overlap < 0.01 * play);
+        // The estimate of what the few points leave open covers the real error and stays small.
+        const auto off = [&](double yield) {
+            return chudware::sim::fea_contact_point_error_mm(found, found.component[0], m.points, t.result.displacement,
+                                                             kE, kNu, {yield, yield});
+        };
+        CHECK(off(kYield) > std::abs(along - tilted));
+        CHECK(off(kYield) < 0.05 * along);
+        CHECK(off(100.0 * kYield) > 2.0 * off(kYield));  // harder metal bears on a smaller spot
     }
 }
 

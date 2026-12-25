@@ -531,6 +531,22 @@ push on in lumps, and the stress right under a round contact could read twice to
 averaged over 0.75 of an element size around the point, the nearer the more. It is never reported below the
 contact force ÷ the area in contact. Section 4 compares it with Hertz's exact solution for a sphere.
 
+**When only a few points touch.** A loose pin tilts until its ends bite at two or three points of the mesh. That is
+too few for a pressure or a peak stress. How far the pin moves is another matter: its play sets that, and each
+touching place only shifts it by a little. The study then gives the movement if this shift is small. At each place it adds up:
+- *The squash of the real contact.* A push `P` on a round spot of radius `a` squashes the faces by at most
+  `P/(2 E* a)`. Metal can't be pressed harder than about `3 σ_y`, so the spot is at least `a = √(P/(3π σ_y))` large. Together
+  that is at most `√(3π σ_y P)/(2 E*)`.
+- *How deep a spot of that size sits.* The gaps beside the place give the slope between the two faces, times `a`.
+- *The angle between two mesh points that share the push.* A round face comes closer between them, by up to
+  `1/cos(half the angle) − 1` of the clearance.
+
+A rigid motion of the part closes these errors. The solver works out the smallest one for each place and adds
+them up at the part's farthest corner, all in the worst direction. Above 5 % of the largest movement the study is refused, as
+every such study was before. This is an estimate, not a proven bound: elastic bending on a coarse mesh comes on top.
+It is also refused without CAD faces to measure the gaps on. A pin of 32 flat facets wedges itself in its bore by
+turning 3 degrees, which a round pin does not.
+
 **Symmetry planes.** Take parts, supports and loads that are their own mirror image across a plane.
 1. The mirror image of the answer is an answer too, and there is only one (step 2). So the answer is its
    own mirror image: points on the plane stay on it, and nothing slides across it.
@@ -582,6 +598,7 @@ pushed straight along a flat face that is side load ÷ `μN`. The slip safety fa
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
 [C++] `contact: a ring turns on its pin unless the load passes through the pin`
 [C++] `contact: a pin that tilts in its bore moves by the play, however few points touch`
+[C++] `contact: a pin of flat facets that touches at a few points is refused`
 [C++] `contact: the made-up sideways stiffness does not move the stress of a quadratic pin`
 [C++] `contact: a part cut at its symmetry planes answers like the whole part`
 [C++] `contact: a symmetry plane may pass beside a bolt but not through it`

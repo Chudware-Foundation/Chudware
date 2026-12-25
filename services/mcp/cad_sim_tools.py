@@ -7629,7 +7629,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             coincident faces, min gap <= 0, where h/gap is undefined) refuses when fewer
             than 3 elements span the candidate patch (h_interface > max_h_interface_mm =
             sqrt(candidate_area_mm2)/3) AND fewer than 6 surface nodes seat, or
-          * the solved load crossed at fewer than 6 surface nodes.
+          * the solved load crossed at fewer than 6 surface nodes, and where the parts touch
+            does not settle how far the held part moves (see MOVEMENT ONLY below).
         The refusal carries "contact":{... "resolution":{h_interface_mm, gap_mm,
         criterion, candidate_pairs, seatable_pairs, seatable_nodes, seat_limit_mm,
         initial_penetration_max_mm, active_nodes, min_active_nodes,
@@ -7713,6 +7714,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         its hole), a contact_edge_peak warning says the peak
         stress and min_fos are not converged figures; quote
         summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
+        MOVEMENT ONLY: a loose pin tilts until two or three points of the mesh touch. That is
+        too few for a pressure, but it settles how far the pin moves. Then the study is ok, with a
+        contact_few_points warning and resolution.mode "movement_only". Quote only max_disp_mm,
+        good to contact.movement_error_percent (5 at most), the forces and
+        summary.max_von_mises_away_from_contact_edges_mpa. The pressures, touching areas and
+        safety factors are null. A finer interface_size_mm gives them.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
         unmatched declared pairs; inspect these to verify the intended mixed load path.
         contact_area_mm2 is the summed TRIBUTARY area of the pairs that carried load

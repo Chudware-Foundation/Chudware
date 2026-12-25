@@ -5786,6 +5786,7 @@ static nlohmann::json fea_run_static_impl(
     // sample of the interface to be one (fea_contact.h ContactResolution). A single
     // active pair produces a "pressure" of force/one node area — 13,543 MPa on the
     // live keyway that motivated this — and no other field in the packet says so.
+    double few_points_error = -1.0;  // share of the movement; set when only the movement stands
     auto contact_json = [&]() {
         double total_force = 0.0;
         double total_area = 0.0;
@@ -5901,6 +5902,15 @@ static nlohmann::json fea_run_static_impl(
                 {"unbalanced_n", contact_report.friction_unbalanced_n},
                 {"unbalanced_allowed_n", contact_report.friction_allowed_n},
                 {"load_history", friction_history}};
+        }
+        if (few_points_error >= 0.0) {
+            body["resolution"]["mode"] = "movement_only";
+            body["movement_error_percent"] = round_nd(100.0 * few_points_error, 2);
+            for (const char* key : {"mean_contact_pressure_mpa", "contact_area_mm2"}) body[key] = nullptr;
+            for (json& pair : body["pairs"])
+                for (const char* key : {"mean_contact_pressure_mpa", "max_contact_pressure_mpa",
+                                        "peak_pressure_loss", "contact_area_mm2"})
+                    pair[key] = nullptr;
         }
         return body;
     };
@@ -6164,7 +6174,30 @@ static nlohmann::json fea_run_static_impl(
     // a converged, equilibrium-clean, plausible-looking point load. This clause is
     // the one the live keyway needed — 1 active pair of 848 carrying 2902 N — and
     // it can only be checked here, after the active set is known.
-    if (contact_enabled && !contact_resolution.resolved) {
+    // Where the parts touch can still set how far the held one moves. Then the movement stands, and
+    // nothing else that depends on the points themselves. Not between flat facets that stand for a round
+    // face: a pin of facets wedges itself in its bore by turning.
+    if (contact_enabled && contact_resolution.few_points && !plastic_enabled && bolts.empty() &&
+        weld_specs.empty() && !contact_friction.any() && contact_resolution.contact_carries_load &&
+        contact_resolution.gap_analytic && contact_resolution.gap_fallback_nodes == 0 &&
+        held_by_contact_only.size() == 1) {
+        double softest = E_mpa;
+        std::array<double, 2> yields{yield_mpa, yield_mpa};
+        if (per_body_material) {
+            const auto& used = element_materials.materials;
+            softest = std::min_element(used.begin(), used.end(), [](const auto& a, const auto& b) {
+                          return a.E_mpa < b.E_mpa;
+                      })->E_mpa;
+            const auto [low, high] = std::minmax_element(used.begin(), used.end(), [](const auto& a, const auto& b) {
+                return a.yield_mpa < b.yield_mpa;
+            });
+            yields = {low->yield_mpa, high->yield_mpa};
+        }
+        const double off = fea_contact_point_error_mm(contact_set, held_by_contact_only[0], points,
+                                                      r.displacement, softest, nu, yields);
+        if (off <= kMaxPointError * r.max_disp_mm) few_points_error = off / r.max_disp_mm;
+    }
+    if (contact_enabled && !contact_resolution.resolved && few_points_error < 0.0) {
         json fail{{"ok", false},
                   {"error", "fea_static: " + contact_resolution.reason},
                   {"contact", contact_json()},
@@ -6518,6 +6551,7 @@ static nlohmann::json fea_run_static_impl(
             for (const auto& [node, weight] : s.opening) move(node, weight);
             if (gap >= 0.0) continue;
             pushed -= s.k * gap;
+            if (few_points_error >= 0.0) bites.push_back(s.a);
             if (contact_set.edge_node[p] < 0) continue;
             on_edges -= s.k * gap;
             bites.push_back(contact_set.edge_node[p]);
@@ -6547,7 +6581,8 @@ static nlohmann::json fea_run_static_impl(
         out["contact"]["edge_force_fraction"] = round_nd(fraction, 4);
         // Half the force is enough where the edges are a small part of the contact; on a flat pad
         // with a coarse mesh they are most of it.
-        if (fraction > kEdgeBiteFraction || (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
+        if (few_points_error >= 0.0 || fraction > kEdgeBiteFraction ||
+            (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
             const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
             double peak = 0.0;
             for (size_t i = 0; i < r.von_mises.size(); ++i) {
@@ -6562,7 +6597,17 @@ static nlohmann::json fea_run_static_impl(
             out["summary"]["peak_stress_converges"] = false;
             out["summary"]["max_von_mises_away_from_contact_edges_mpa"] = round_nd(peak, 4);
             char text[640];
-            std::snprintf(text, sizeof(text),
+            if (few_points_error >= 0.0)
+                std::snprintf(text, sizeof(text),
+                    "contact_few_points: the parts touch at only %d points of the mesh. The forces hold, "
+                    "and the largest movement is good to about %.0f %%. There is no contact pressure and no "
+                    "safety factor, and the peak stress at those points is not a real figure. %.3g mm away "
+                    "from them the peak is %.4g MPa. For the pressure, set Element size at contact "
+                    "(contact.interface_size_mm) to about %.2g mm",
+                    contact_resolution.active_nodes, std::max(1.0, std::ceil(100.0 * few_points_error)),
+                    away, peak, contact_resolution.required_interface_size_mm);
+            else
+                std::snprintf(text, sizeof(text),
                 "contact_edge_peak: %.0f %% of the contact force sits on sharp edges, so the peak "
                 "stress there keeps rising with a finer mesh and neither it nor the factor of "
                 "safety from it is a real figure. %.4g mm away from those edges the peak is %.4g "
@@ -6578,11 +6623,11 @@ static nlohmann::json fea_run_static_impl(
             for (const FeaContactGroup& g : contact_report.groups) {
                 if (g.peak_pressure_loss <= kSettled || g.contact_force_n < 0.01 * pushed) continue;
                 const std::array<int, 2> bodies = group_bodies(g.group);
-                char text[400];
+                char text[480];
                 std::snprintf(text, sizeof(text),
                     "contact_pressure_coarse: the peak contact pressure between body %d and body %d can "
-                    "read about %.0f %% low, because the elements are large for this contact. Set "
-                    "contact.interface_size_mm to about %.2g mm and compare. If it keeps rising, it sits "
+                    "read about %.0f %% low, because the elements are large for this contact. Set Element size at "
+                    "contact (contact.interface_size_mm) to about %.2g mm and compare. If it keeps rising, it sits "
                     "on an edge and has no fixed value",
                     bodies[0], bodies[1], 100.0 * g.peak_pressure_loss,
                     size * std::sqrt(kSettled / g.peak_pressure_loss));
@@ -6776,6 +6821,8 @@ static nlohmann::json fea_run_static_impl(
             out["warnings"] = json::array();
         out["warnings"].push_back(text);
     }
+    if (few_points_error >= 0.0)
+        withhold_safety_factor(out, "Not valid: the parts touch at too few points of the mesh");
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
     if (movement.no_margin()) {
         withhold_safety_factor(out, "Not valid: the part moves more than its own size");
