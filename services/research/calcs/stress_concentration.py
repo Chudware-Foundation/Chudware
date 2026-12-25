@@ -1,8 +1,13 @@
 """Elastic stress concentration and steel fatigue notch factors.
 
-Roark's Formulas for Stress and Strain, 8th ed., Table 6-1: I-7,
-II-2 and II-15, III-1 and III-2. The coefficients are Pilkey/Peterson
-polynomial chart fits, not finite-element results. The reference dimensions,
+Shoulders and U-grooves: fits of elastic solutions of these exact shapes, made
+with benchmarks/simsuite/shoulder_reference.py, a small solver that shares
+nothing with Chudware's engine. The handbook value is returned beside them; it
+reads up to 21 % too low, on a stepped shaft in tension.
+
+Holes, and the handbook values: Roark's Formulas for Stress and Strain, 8th
+ed., Table 6-1: I-7, II-2 and II-15, III-1 and III-2. Those coefficients are
+Pilkey/Peterson polynomial chart fits. The reference dimensions,
 loading and nominal stresses are essential; the factor is not transferable
 between net and gross section stresses. At h/r=2 the upper fit is used.
 
@@ -21,13 +26,43 @@ from .registry import calc_envelope, calc_fail, register
 
 _ROARK = ("Roark's Formulas for Stress and Strain, 8th ed., Table 6-1, "
           "https://s1b0d3d77136c1679.jimcontent.com/download/version/1531108625/module/14143373530/name/Roark-Ch06.pdf")
+_SOLVED = ("kt: fit of elastic solutions of this shape, within 2 % (3.5 % for a groove in bending), "
+           "benchmarks/simsuite/shoulder_reference.py")
 _FATIGUE = ("Shigley's Mechanical Engineering Design, 10th ed., §6-8, "
             "Neuber steel notch sensitivity fits and Peterson Kf relation; "
             "https://rbb.union.edu/courses/mer419/content/data/Lectures/MER419%20L03%20Fatigue%20Review%20III.pdf")
 _KSI_MPA = 6.894757293168
 
-# Each row is (constant, sqrt(h/r), h/r) for C1 through C4.
-_FITS = {
+# Each row is (constant, sqrt(h/r), h/r) for C1 through C4, below and from h/r = 2.
+# `shoulder_reference.py --fit` prints these. They stay within 2 % of the solutions they
+# were fitted to, 3.5 % for a groove in bending.
+_EXACT = {
+    ('shaft_shoulder', 'tension'): (
+        ((.983, 1.288, -.082), (-1.033, -1.997, 1.034), (2.772, -1.322, -.979), (-1.78, 2.146, -.007)),
+        ((1.02, 1.159, -.008), (-.993, -.508, -.051), (-.773, -.39, .131), (2.036, -.493, -.03))),
+    ('shaft_shoulder', 'bending'): (
+        ((.937, 1.308, -.067), (-.486, -4.39, 1.411), (1.663, 4.823, -2.588), (-1.162, -1.759, 1.28)),
+        ((1.043, 1.147, -.007), (-2.481, -.911, -.066), (4.615, -1.335, .307), (-2.17, 1.088, -.23))),
+    ('shaft_shoulder', 'torsion'): (
+        ((.969, .606, .006), (-.192, -2.136, .501), (.668, 2.596, -1.016), (-.465, -1.084, .52)),
+        ((.924, .67, -.017), (-1.101, -.827, .019), (2.658, -.375, .106), (-1.535, .561, -.112))),
+    ('flat_shoulder', 'tension'): (
+        ((1.03, 1.132, -.003), (-1.402, 1.02, -.536), (3.276, -7.766, 3.097), (-1.945, 5.8, -2.681)),
+        ((.969, 1.194, -.014), (.449, -1.175, .061), (-4.154, 2.293, -.24), (3.959, -2.584, .255))),
+    ('flat_shoulder', 'bending'): (
+        ((.959, 1.274, -.059), (-.686, -3.245, 1.018), (1.996, 2.211, -1.503), (-1.32, -.201, .548)),
+        ((1.032, 1.151, -.008), (-1.799, -.991, -.038), (2.725, -.677, .2), (-.914, .48, -.143))),
+    ('shaft_u_groove', 'tension'): (
+        ((.913, 2.152, .026), (-1.081, -5.871, 1.431), (3.459, 3.891, -2.148), (-2.412, .027, .621)),
+        ((.774, 2.262, .014), (-1.628, -3.345, -.089), (1.365, 2.018, .205), (.67, -1.084, -.106))),
+    ('shaft_u_groove', 'bending'): (
+        ((.861, 2.019, .07), (-.264, -8.258, 1.423), (1.558, 11.247, -3.137), (-1.225, -5.069, 1.676)),
+        ((.743, 2.181, .011), (-2.208, -4.815, -.057), (4.731, 4.342, .182), (-2.284, -1.773, -.128))),
+    ('shaft_u_groove', 'torsion'): (
+        ((.944, .925, .079), (-.166, -3.709, .541), (.777, 5.063, -1.341), (-.589, -2.312, .737)),
+        ((.749, 1.151, .013), (-.865, -2.437, -.018), (2.389, 1.97, .056), (-1.304, -.703, -.047))),
+}
+_HANDBOOK = {
     ('shaft_shoulder', 'tension'): (
         ((.926, 1.157, -.099), (.012, -3.036, .961), (-.302, 3.977, -1.744), (.365, -2.098, .878)),
         ((1.200, .860, -.022), (-1.805, -.346, -.038), (2.198, -.486, .165), (-.593, -.028, -.106))),
@@ -75,7 +110,7 @@ def _compute(geometry, load, D_mm, d_mm, r_mm, L_mm):
         if load != 'tension':
             raise ValueError('central_hole supports tension only')
         x = d / D
-        return 3 - 3.140*x + 3.667*x*x - 1.527*x**3, 'II-2a', 'P/[t(D-d)], net plate section', d/2, '0 < d/D < 1'
+        return 3 - 3.140*x + 3.667*x*x - 1.527*x**3, 'II-2a', 'P/[t(D-d)], net plate section', d/2, '0 < d/D < 1', None
     r = _number(r_mm, 'r_mm')
     if geometry == 'transverse_hole':
         x, y = 2*r/D, d/D
@@ -100,9 +135,9 @@ def _compute(geometry, load, D_mm, d_mm, r_mm, L_mm):
         else:
             raise ValueError('unsupported transverse hole load')
         # The hole/bar intersection is not a rounded notch of radius r.
-        return kt, case, basis, None, validity
+        return kt, case, basis, None, validity, None
     key = (geometry, load)
-    if key not in _FITS:
+    if key not in _HANDBOOK:
         raise ValueError('unsupported geometry/load combination')
     h = (D-d)/2
     ratio = h/r
@@ -115,11 +150,11 @@ def _compute(geometry, load, D_mm, d_mm, r_mm, L_mm):
         threshold = (-1.89*(r/d-.15)+5.5 if load == 'tension' else -2.05*(r/d-.025)+2.0)
         if L/D <= threshold:
             raise ValueError(f'flat shoulder {load} requires L/D > {threshold:g} for this r/d')
-    sets = _FITS[key]
-    coeffs = sets[0 if len(sets) == 1 or ratio < 2 else 1]
-    c = [a+b*math.sqrt(ratio)+v*ratio for a, b, v in coeffs]
-    x = 2*h/D
-    kt = c[0]+x*(c[1]+x*(c[2]+x*c[3]))
+    def fitted(sets):
+        coeffs = sets[0 if len(sets) == 1 or ratio < 2 else 1]
+        c = [a+b*math.sqrt(ratio)+v*ratio for a, b, v in coeffs]
+        x = 2*h/D
+        return c[0]+x*(c[1]+x*(c[2]+x*c[3]))
     case = {'shaft_shoulder': 'III-2', 'flat_shoulder': 'III-1', 'shaft_u_groove': 'I-7'}[geometry] + {'tension': 'a', 'bending': 'b', 'torsion': 'c'}[load]
     if geometry == 'flat_shoulder':
         basis = 'P/(td), net narrow section' if load == 'tension' else '6M/(td²), narrow section, in-plane bending'
@@ -128,7 +163,7 @@ def _compute(geometry, load, D_mm, d_mm, r_mm, L_mm):
     validity = f'{lower} <= h/r <= {upper}, h=(D-d)/2'
     if geometry == 'flat_shoulder':
         validity += f'; L/D > {threshold:g} at this r/d'
-    return kt, case, basis, r, validity
+    return fitted(_EXACT[key]), case, basis, r, validity, fitted(_HANDBOOK[key])
 
 
 def stress_concentration(geometry: str, load: str, D_mm: float, d_mm: float,
@@ -145,12 +180,17 @@ def stress_concentration(geometry: str, load: str, D_mm: float, d_mm: float,
             raise ValueError('central hole radius is d_mm/2; do not supply r_mm')
         if geometry != 'flat_shoulder' and L_mm is not None:
             raise ValueError('L_mm applies only to flat_shoulder')
-        kt, case, basis, notch_radius, validity = _compute(geometry, load, D_mm, d_mm, r_mm, L_mm)
+        kt, case, basis, notch_radius, validity, handbook = _compute(geometry, load, D_mm, d_mm, r_mm, L_mm)
         if not math.isfinite(kt) or kt < 1:
             raise ValueError('fit gives an unphysical Kt below 1 for this geometry; use another analysis')
         answer = {'kt': kt, 'nominal_stress_basis': basis, 'validity': validity}
         citation = f'{_ROARK}, case {case}'
-        notes = ['Linear elastic, isolated stress raiser; chart-fit approximation, not a strength or fatigue-life prediction.']
+        notes = ['Linear elastic, isolated stress raiser; a fit, not a strength or fatigue-life prediction.']
+        if handbook is not None:
+            answer['kt_handbook'] = handbook
+            citation = f'{_SOLVED}; kt_handbook: {citation}'
+            notes.append(f'kt comes from elastic solutions of this exact shape. The handbook chart gives {handbook:.2f}, '
+                         f'{abs(100*(handbook/kt-1)):.0f} % {"lower" if handbook < kt else "higher"}; use kt.')
         if material is not None or ultimate_strength_mpa is not None:
             if material != 'steel' or ultimate_strength_mpa is None:
                 raise ValueError('fatigue estimate requires material=steel and ultimate_strength_mpa')

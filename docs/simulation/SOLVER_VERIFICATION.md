@@ -887,6 +887,42 @@ the edge, where the stress rises again, stays in. The convergence study never ca
 
 To run it again: `test_inner_corner`.
 
+### Fillets on stepped shafts
+
+The peak stress in a fillet was compared with a second solver, written for this purpose only
+(`benchmarks/simsuite/shoulder_reference.py`). It solves the exact shape as a body of revolution with
+its own elements and shares nothing with Chudware's engine or mesher. Three mesh sizes agree within
+0.3 %, and a shallow half-round groove gives 3.02 where the textbook limit is 3.00.
+
+A steel shaft stepping from 20 to 14 mm, default mesh, peak stress in the fillet:
+
+| Load | Fillet | Exact | Chudware |
+|---|---|---|---|
+| Tension, 10 kN | 3 mm | 107.5 MPa | 110.3 (+2.6 %) |
+| Tension, 10 kN | 1.5 mm | 132.3 MPa | 134.2 (+1.5 %) |
+| Tension, 10 kN | 0.75 mm | 167.1 MPa | 172.0 (+3 %) |
+| Bending, 50 N·m | 3 mm | 268.7 MPa | 266.5 (−0.8 %) |
+| Bending, 50 N·m | 1.5 mm | 325.4 MPa | 324.3 (−0.4 %) |
+| Torsion, 50 N·m, shear | 1.5 mm | 125.9 MPa | 128.0 (+1.7 %) |
+
+A 0.4 mm fillet is too small for the default mesh here: the peak read 117 MPa instead of 210, with the
+`mesh_shape` warning. Use an element size near the fillet radius for such details.
+
+**The handbook charts read low.** The same solver shows how far Roark's and Peterson's chart formulas are
+from the exact shape, for D/d from 1.2 to 3 and r/d from 0.025 to 0.2:
+
+| Shape | Tension | Bending | Torsion |
+|---|---|---|---|
+| Stepped shaft | 5 to 21 % low | 9 % low to 2 % high | 1 to 2 % high |
+| Stepped flat bar | 9 % low to 5 % high | 9 % low to 1 % high | – |
+| Shaft with U-groove | 3 to 11 % low | 9 % low to 6 % high | 9 % low to 4 % high |
+
+So a hand calculation for a stepped shaft in tension gives a lower stress than a correct simulation.
+The `stress_concentration` calculator now uses fits of the exact solutions, within 2 % (3.5 % for a groove in
+bending), and returns the handbook's value beside them as `kt_handbook`.
+
+To run it again: `test_element_order_live.py`, `test_stress_concentration.py` and the benchmark above.
+
 ### Electromagnetics
 
 **What these solvers assume**, in plain words. If one is false for your board, the result is about a

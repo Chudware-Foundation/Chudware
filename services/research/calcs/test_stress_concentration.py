@@ -1,5 +1,7 @@
-"""Roark Table 6-1 and steel notch-sensitivity regression cases."""
+"""Roark Table 6-1, exact shoulder and groove factors, and steel notch-sensitivity cases."""
 import math
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -28,7 +30,7 @@ def test_published_roark_groove_example(load, expected, case):
     # Roark Example 6.1: D=70, d=49, h=10.5, r=7 mm.
     result = calc(geometry='shaft_u_groove', load=load, D_mm=70, d_mm=49, r_mm=7)
     assert result['ok']
-    assert result['answer']['kt'] == pytest.approx(expected, abs=.015)
+    assert result['answer']['kt_handbook'] == pytest.approx(expected, abs=.015)
     assert case in result['source']['citation']
     assert 'reduced round section' in result['answer']['nominal_stress_basis']
 
@@ -49,7 +51,7 @@ def test_fillet_and_groove_polynomials(geometry, load, coeffs):
     result = calc(**inputs)
     assert result['ok'], result
     expected = sum(c * .2**i for i, c in enumerate(coeffs))
-    assert result['answer']['kt'] == pytest.approx(expected, abs=1e-10)
+    assert result['answer']['kt_handbook'] == pytest.approx(expected, abs=1e-10)
 
 
 def test_piecewise_fits_use_upper_branch_at_two():
@@ -60,8 +62,39 @@ def test_piecewise_fits_use_upper_branch_at_two():
     s = math.sqrt(2)
     coeffs = (1.200+.860*s-.022*2, -1.805-.346*s-.038*2,
               2.198-.486*s+.165*2, -.593-.028*s-.106*2)
-    assert result['answer']['kt'] == pytest.approx(
+    assert result['answer']['kt_handbook'] == pytest.approx(
         sum(c*.2**i for i, c in enumerate(coeffs)))
+
+
+# Peak over nominal stress of the exact shape, D/d = 1.5, from a solver that is not Chudware's.
+@pytest.mark.parametrize('geometry,load,r_over_d,exact,handbook_low', [
+    ('shaft_shoulder', 'tension', .1, 2.114, 12), ('shaft_shoulder', 'tension', .025, 3.494, 20),
+    ('shaft_shoulder', 'bending', .1, 1.800, 3), ('shaft_shoulder', 'torsion', .1, 1.380, -2),
+    ('flat_shoulder', 'tension', .1, 2.295, 3), ('flat_shoulder', 'bending', .1, 1.897, 2),
+    ('shaft_u_groove', 'tension', .1, 2.518, 8), ('shaft_u_groove', 'bending', .1, 2.045, 6),
+    ('shaft_u_groove', 'torsion', .1, 1.554, 2),
+])
+def test_kt_is_the_exact_factor_and_says_how_far_the_handbook_is_off(geometry, load, r_over_d, exact, handbook_low):
+    inputs = dict(geometry=geometry, load=load, D_mm=60, d_mm=40, r_mm=40*r_over_d)
+    if geometry == 'flat_shoulder':
+        inputs['L_mm'] = 600
+    result = calc(**inputs)
+    assert result['ok'], result
+    answer = result['answer']
+    assert answer['kt'] == pytest.approx(exact, rel=.02)
+    assert 100*(1 - answer['kt_handbook']/exact) == pytest.approx(handbook_low, abs=1.0)
+    assert 'use kt' in ' '.join(result['notes'])
+
+
+def test_the_exact_solver_reproduces_a_known_limit():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'benchmarks' / 'simsuite'))
+    try:
+        from shoulder_reference import reference
+    finally:
+        sys.path.pop(0)
+    # A shallow half-round groove is the half-round notch in a half plane, 3.065 on the full
+    # section, which is 3.065 (d/D)^2 on the reduced one.
+    assert reference('shaft_u_groove_tension', 1.01, .005)[0] == pytest.approx(3.065/1.01**2, rel=.01)
 
 
 def test_transverse_hole_loading_and_nominal_basis():

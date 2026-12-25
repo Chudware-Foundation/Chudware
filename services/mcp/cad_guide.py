@@ -2488,7 +2488,10 @@ def cad_guide_text(topic: str = "") -> str:
             Kt is the elastic local peak divided by the nominal stress specified for the
             particular chart; do not transfer it to an unrelated geometry or loading.
             Use research_eng_calc('stress_concentration', ...) only inside its cited
-            validity ranges. Kf is a fatigue notch factor, not Kt or a factor of safety.
+            validity ranges. For steps and U-grooves use its kt: kt_handbook is the printed
+            chart, up to 21 % too low on a stepped shaft in tension, so an FE peak above
+            that chart is expected and no reason to doubt the FE result.
+            Kf is a fatigue notch factor, not Kt or a factor of safety.
             A resolved fillet's FE peak already contains the geometric concentration:
             use that peak directly rather than multiplying it by Kt or Kf again.
             Notch-sensitivity relief is optional and requires user-supplied evidence.

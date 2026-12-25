@@ -106,7 +106,9 @@ non-singular location, and inspect fixtures and mesh sensitivity.
 
 `services/research/calcs/stress_concentration.py`, reached via `research_eng_calc`,
 provides cited idealized-geometry elastic Kt and, in its stated steel range, estimated
-fatigue Kf = 1 + q(Kt−1). Respect the geometry, load, nominal-stress definition and
+fatigue Kf = 1 + q(Kt−1). For steps and U-grooves `kt` is fitted to elastic solutions of the
+exact shape (`benchmarks/simsuite/shoulder_reference.py`) and `kt_handbook` is Roark's value,
+which reads up to 21 % too low there. Respect the geometry, load, nominal-stress definition and
 validity range. Kf is a fatigue strength-reduction estimate, not a static yield
 multiplier. A resolved FE notch peak already includes Kt: do not apply Kt or Kf again
 to that peak as though it were nominal stress.

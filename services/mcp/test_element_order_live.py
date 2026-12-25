@@ -98,6 +98,33 @@ def test_default_elements_match_theory(tools, tmp_path, section, case, contact):
         assert stress[middle].max() == pytest.approx(exact, rel=0.05)
 
 
+# Peak over nominal stress for D/d = 20/14 and r = 1.5 mm, from benchmarks/simsuite/shoulder_reference.py.
+@pytest.mark.parametrize("load,factor", [("tension", 2.035), ("bending", 1.753), ("torsion", 1.357)])
+def test_default_elements_read_the_exact_peak_in_a_shaft_fillet(tools, load, factor):
+    doc = json.loads(tools["new_part"](name=f"Shaft {load}"))["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Big", "centered": False, "at": [0, 0, 0],
+            "params": {"radius": 10, "height": 30}}},
+        {"op": "add_feature", "feature": {
+            "type": "cylinder", "name": "Small", "centered": False, "at": [0, 0, 30],
+            "params": {"radius": 7, "height": 30}}},
+        {"op": "add_feature", "feature": {
+            "type": "fillet", "name": "Root", "params": {"radius": 1.5},
+            "refs": {"edges": [{"of": "edge", "near": [7, 0, 30]}]}}}]))
+    assert built.get("ok"), built
+    push, nominal = {
+        "tension": ({"force": [0, 0, 10000]}, 10000 * 4 / (math.pi * 14**2)),
+        "bending": ({"moment": [0, 50000, 0]}, 50000 * 32 / (math.pi * 14**3)),
+        "torsion": ({"moment": [0, 0, 50000]}, 50000 * 16 / (math.pi * 14**3))}[load]
+    out = _contact_result(tools, json.loads(tools["run_fea_static"](
+        fixtures=["bottom"], loads=[{"face": "top", **push}], doc_id=doc, material=STEEL)))
+    assert out.get("ok"), out
+    peak = (out["summary"]["max_von_mises_mpa"] / math.sqrt(3) if load == "torsion"
+            else out["summary"]["max_principal_mpa"])
+    assert peak == pytest.approx(factor * nominal, rel=0.04)
+
+
 def test_a_contact_too_small_for_the_mesh_says_how_far_its_pressure_is_off(tools):
     """A dome of radius 100 mm on a block, against Hertz: contact radius 2 mm, peak 1399 MPa."""
     modulus = 200000 / (2 * (1 - 0.3**2))
