@@ -118,13 +118,13 @@ def audit_hydraulic() -> None:
     except Exception as exc:  # noqa: BLE001
         _record("hydraulic_size_cylinder", "BROKEN", f"runtime error: {exc}")
 
-    flow_lpm, speed_rpm, eta = 20.0, 1450.0, 0.85
-    displacement_expected = flow_lpm * 1000.0 / speed_rpm
+    flow_lpm, speed_rpm, eta, eta_v = 20.0, 1450.0, 0.85, 0.95
+    displacement_expected = flow_lpm * 1000.0 / speed_rpm / eta_v
     shaft_expected = (flow_lpm / 60000.0) * (pressure_bar * 1e5) / 1000.0 / eta
     try:
         result = cb.call("hydraulic_size_pump", {
             "flow_lpm": flow_lpm, "pressure_bar": pressure_bar,
-            "speed_rpm": speed_rpm, "efficiency": eta,
+            "speed_rpm": speed_rpm, "efficiency": eta, "vol_efficiency": eta_v,
         })
         if not result.get("ok"):
             _record("hydraulic_size_pump", "BROKEN",
@@ -134,7 +134,7 @@ def audit_hydraulic() -> None:
             power_got = float(result["shaft_power_kw"])
             d_err = _pct_err(disp_got, displacement_expected)
             p_err = _pct_err(power_got, shaft_expected)
-            note = (f"Q/N gives {disp_got:.4f} cc/rev vs "
+            note = (f"Q/(N·ηv) gives {disp_got:.4f} cc/rev vs "
                     f"{displacement_expected:.4f} ({d_err:.3f}%); QΔP/η gives "
                     f"{power_got:.4f} kW vs {shaft_expected:.4f} ({p_err:.3f}%)")
             _record("hydraulic_size_pump",
@@ -1160,7 +1160,7 @@ def audit_vibration() -> None:
     try:
         harmonic = harmonic_response(
             freqs_hz=[0.0, 20.0], mode_shapes_flat=shapes, n_nodes=2,
-            total_mass_kg=2.0, excitation_dir=[1.0, 0.0, 0.0],
+            participation=[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], excitation_dir=[1.0, 0.0, 0.0],
             sweep_hz=[10.0, 20.0, 30.0], zeta=zeta, base_accel_g=1.0)
         expected = math.sqrt(1.0 + 4.0 * zeta * zeta) / (2.0 * zeta)
         got = float(harmonic["peak_accel_g"])
@@ -1179,7 +1179,7 @@ def audit_vibration() -> None:
         psd = 0.01
         random = miles_response(
             freqs_hz=[0.0, 20.0], mode_shapes_flat=shapes, n_nodes=2,
-            total_mass_kg=2.0, excitation_dir=[1.0, 0.0, 0.0],
+            participation=[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], excitation_dir=[1.0, 0.0, 0.0],
             psd_breakpoints=[[10.0, psd], [100.0, psd]], zeta=zeta)
         expected = math.sqrt(math.pi / 2.0 * 20.0
                              * (1.0 / (2.0 * zeta)) * psd)
