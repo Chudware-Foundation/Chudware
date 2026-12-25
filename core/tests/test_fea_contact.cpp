@@ -2100,6 +2100,57 @@ TEST_CASE("contact: a leaning block stands only above its limit") {
     CHECK_FALSE(idle.refused(kSqueezeWords));
 }
 
+TEST_CASE("contact: a pin that tilts in its bore moves by the play, however few points touch") {
+    // Pushed at its top end, the pin moves by the play one way at the rim of the bore (z = 10) and by
+    // the play the other way at its lower end (z = -5). That alone moves its loaded end by `tilted`.
+    constexpr double r_pin = 5.0, r_bore = 5.2, play = r_bore - r_pin;
+    constexpr double tilted = play + 2.0 * play * 5.0 / 15.0;  // at z = 15
+    for (int around : {12, 16, 22}) {
+        Mesh m;
+        add_tube(m, 2, around, 8, 2.0, r_pin, -5, 20, 0, 0);
+        const int pin = static_cast<int>(m.points.size() / 3);
+        add_tube(m, 2, around, 4, r_bore, 12.0, -10, 20, 0, 0);
+        std::vector<int> fixed;
+        std::vector<double> forces(m.points.size(), 0.0);
+        int loaded = 0;
+        for (int i = 0; i < pin; ++i) loaded += m.points[i * 3 + 2] > 14.99;
+        for (int i = 0; i < static_cast<int>(m.points.size() / 3); ++i) {
+            if (i >= pin && std::hypot(m.points[i * 3], m.points[i * 3 + 1]) > 11.99) fixed.push_back(i);
+            if (i < pin && m.points[i * 3 + 2] > 14.99) forces[i * 3] = 10.0 / loaded;
+        }
+        const RoundPinProbe probe{r_pin, r_bore};
+        ContactCandidateOptions options;
+        options.max_gap_mm = 0.4;
+        options.gap_probe = &probe;
+        auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+        REQUIRE(found.error.empty());
+        // A meshed face gives the direction of a push to about 1e-4.
+        int at = 0;
+        for (auto& s : found.springs) {
+            const double turn = 2e-4 * std::sin(2.4 * at++);
+            s.normal = {s.normal[0] - turn * s.normal[1], s.normal[1] + turn * s.normal[0], s.normal[2]};
+        }
+        FeaContactOptions solver;
+        solver.interface_h_mm = found.interface_h_mm;
+        ContactTrial t;
+        t.result = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, fixed, forces, 4, {},
+                                            found.springs, solver, t.report);
+        REQUIRE_MESSAGE(t.result.ok, t.result.error);
+        double along = 0.0, across = 0.0, overlap = 0.0;
+        for (int i = 0; i < pin; ++i) {
+            if (m.points[i * 3 + 2] < 14.99) continue;
+            along = std::max(along, t.result.displacement[i * 3]);
+            across = std::max(across, std::abs(t.result.displacement[i * 3 + 1]));
+        }
+        for (const auto& s : found.springs)
+            overlap = std::max(overlap, -s.gap0_mm - opening_along_normal(s, t.result.displacement));
+        INFO(around << " around, " << t.report.active_nodes << " touching nodes");
+        CHECK(along == doctest::Approx(tilted).epsilon(0.05));
+        CHECK(across < 0.05 * tilted);
+        CHECK(overlap < 0.01 * play);
+    }
+}
+
 TEST_CASE("contact: a slender plate on a narrow foot stands whatever the load") {
     // A 2 mm wide plate 40 mm tall comes down 0.6 mm onto a base, pushed 0.7 mm beside its middle.
     // Far softer contact than the real one would lay it flat on the way.

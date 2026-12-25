@@ -90,9 +90,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /31: touching faces press on each other at points inside the faces and not node on node.
 // /32: frequencies state how much too high they read because of the mesh.
 // /33: resting parts settle under light loads that were refused, and touching areas can differ slightly.
+// /34: a free spin or swing is taken out of the movement about the right axis when few points touch.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/33";
+constexpr const char* kCacheSchema = "chudware-simcache/34";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

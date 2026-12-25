@@ -2743,6 +2743,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // What the directions held by rollers and symmetry planes stop a body from doing when it moves
         // as one piece: three shifts and three turns about the middle of the model.
         using Rigid = Eigen::Matrix<double, 6, 6>;
+        using RigidRow = Eigen::Matrix<double, 6, 1>;
         std::map<int, Rigid> roller_hold;
         const auto roller_row = [](int d, const Eigen::Vector3d& arm) {
             Eigen::Matrix<double, 6, 1> row = Eigen::Matrix<double, 6, 1>::Zero();
@@ -4230,6 +4231,212 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 contact_active.swap(next_active);
             }
+            // A pin can slide and spin in its bore and a plate can swing on its pin. Only the
+            // stabilizing stiffness limits that motion, so its size means nothing. The largest rigid
+            // motion that leaves the touching pairs as they are is taken out of `uf`: turning first,
+            // because a swing about a pin also carries the part's middle along, while the travel into
+            // the seat is real. "As they are" is to within 1e-3 of that motion: the mesh gives the
+            // directions of the pushes to about 1e-4, so an exact test finds a long spin held, or free
+            // about a wrong axis. The flattest taper in use, 1:50, is 2e-2.
+            struct FreeMotion {
+                double largest_mm = 0.0;
+                double shift_n = 0.0;        // how much the pushes change with it
+                std::vector<double> pushes;  // before
+            };
+            const auto take_out_free_motion = [&]() {
+                FreeMotion out;
+                const auto gaps = [&] {
+                    for (int d = 0; d < n_dof; ++d)
+                        u_iter[static_cast<std::size_t>(d)] = reduced[d] >= 0 ? uf(reduced[d]) : 0.0;
+                    std::vector<double> at;
+                    at.reserve(pairs.size());
+                    for (const ContactPair& cp : pairs)
+                        at.push_back(cp.gap0 + along_normal(cp, pair_opening(cp, u_iter)));
+                    return at;
+                };
+                const std::vector<double> before = gaps();
+                std::map<int, double> hardest;  // push of a pair, by group
+                for (std::size_t p = 0; p < pairs.size(); ++p) {
+                    out.pushes.push_back(std::max(0.0, -pairs[p].k * before[p]));
+                    double& most = hardest[pairs[p].group];
+                    most = std::max(most, out.pushes[p]);
+                }
+                struct Part { int row; Eigen::Vector3d low, high; std::vector<int> nodes; };
+                std::map<int, Part> parts;
+                const std::set<int>& held = fixed_roots;
+                for (int i = 0; i < n_nodes; ++i) {
+                    if (!meshed[static_cast<std::size_t>(i)]) continue;
+                    const int root = uf_find(base_parent, i);
+                    if (held.count(root)) continue;
+                    const Eigen::Vector3d x = node_pt(i);
+                    Part& part = parts.try_emplace(root,
+                        Part{static_cast<int>(parts.size()) * 6, x, x, {}}).first->second;
+                    part.low = part.low.cwiseMin(x);
+                    part.high = part.high.cwiseMax(x);
+                    part.nodes.push_back(i);
+                }
+                // Turning is counted as the travel at half the part's size, moments to match.
+                const auto arm = [](const Part& part, const Eigen::Vector3d& x) {
+                    return Eigen::Vector3d((x - 0.5 * (part.low + part.high)) /
+                                           std::max(0.5 * (part.high - part.low).norm(), 1e-9));
+                };
+                const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
+                if (rows > 0 && rows <= 600) {
+                    Eigen::VectorXd motion = Eigen::VectorXd::Zero(rows);
+                    for (const auto& [root, part] : parts) {
+                        Eigen::Matrix<double, 6, 6> square = Eigen::Matrix<double, 6, 6>::Zero();
+                        Eigen::Matrix<double, 6, 1> right = Eigen::Matrix<double, 6, 1>::Zero();
+                        for (int node : part.nodes) {
+                            const Eigen::Vector3d r = arm(part, node_pt(node));
+                            Eigen::Matrix<double, 3, 6> rigid;
+                            rigid << 1, 0, 0, 0, r.z(), -r.y(), 0, 1, 0, -r.z(), 0, r.x(),
+                                     0, 0, 1, r.y(), -r.x(), 0;
+                            Eigen::Vector3d u;
+                            for (int d = 0; d < 3; ++d) u(d) = uf(reduced[node * 3 + d]);
+                            square += rigid.transpose() * rigid;
+                            right += rigid.transpose() * u;
+                        }
+                        motion.segment<6>(part.row) = square.ldlt().solve(right);
+                    }
+                    // Each limit: `row` times the motion taken out is at most `closes`, and at least
+                    // minus the slack where the pair holds.
+                    struct Limit { std::vector<std::pair<int, RigidRow>> row; bool holds; double closes; };
+                    std::vector<Limit> limits;
+                    for (int d : roller_dofs)
+                        if (const auto it = parts.find(uf_find(base_parent, d / 3)); it != parts.end())
+                            limits.push_back({{{it->second.row, roller_row(d, arm(it->second, node_pt(d / 3)))}}, true, 0.0});
+                    const auto opening_row = [&](const ContactPair& cp, const Eigen::Vector3d& way) {
+                        std::map<int, RigidRow> row;
+                        for (const auto& [node, weight] : cp.opening) {
+                            const auto it = parts.find(uf_find(base_parent, node));
+                            if (it == parts.end()) continue;
+                            RigidRow& to = row.try_emplace(it->second.row, RigidRow::Zero()).first->second;
+                            to.head<3>() += weight * way;
+                            to.tail<3>() += weight * arm(it->second, node_pt(node)).cross(way);
+                        }
+                        return std::vector<std::pair<int, RigidRow>>(row.begin(), row.end());
+                    };
+                    for (std::size_t p = 0; p < pairs.size(); ++p) {
+                        const ContactPair& cp = pairs[p];
+                        const Eigen::Vector3d n(cp.n[0], cp.n[1], cp.n[2]);
+                        auto row = opening_row(cp, n);
+                        if (row.empty()) continue;
+                        // A point that only just touches holds nothing back.
+                        const bool holds = out.pushes[p] > 0.01 * hardest[cp.group];
+                        limits.push_back({std::move(row), holds, std::max(before[p], 0.0)});
+                        if (!holds || !(cp.mu > 0.0)) continue;
+                        // Friction resists the two ways along the face.
+                        const Eigen::Vector3d side = n.unitOrthogonal();
+                        for (const Eigen::Vector3d& way : {side, Eigen::Vector3d(n.cross(side))})
+                            limits.push_back({opening_row(cp, way), true, 0.0});
+                    }
+                    // Convex: the squared motion left over plus the squared excess over every limit.
+                    constexpr double kFirm = 1e6;
+                    Eigen::VectorXd weight = Eigen::VectorXd::Constant(rows, 1e-2);
+                    for (Eigen::Index r = 0; r < rows; r += 6) weight.segment<3>(r + 3).setOnes();
+                    // Only motions the holding pairs leave free are looked at. Otherwise a real tilt, which
+                    // they hold, would trade sideways travel for a little more slack.
+                    Eigen::MatrixXd hold = Eigen::MatrixXd::Zero(rows, rows);
+                    for (const Limit& l : limits)
+                        if (l.holds)
+                            for (const auto& [a, row_a] : l.row)
+                                for (const auto& [b, row_b] : l.row)
+                                    hold.block<6, 6>(a, b) += row_a * row_b.transpose();
+                    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> modes(hold);
+                    Eigen::Index n_free_modes = 0;
+                    while (modes.info() == Eigen::Success && n_free_modes < rows &&
+                           modes.eigenvalues()(n_free_modes) < 1e-6 * modes.eigenvalues()(rows - 1))
+                        ++n_free_modes;
+                    const Eigen::MatrixXd loose = modes.eigenvectors().leftCols(n_free_modes);
+                    double slack = 0.0;
+                    const auto excess = [&](const Limit& l, double value) {
+                        return value > l.closes + slack ? value - l.closes - slack
+                               : l.holds && value < -slack ? value + slack : 0.0;
+                    };
+                    const auto along = [](const Limit& l, const Eigen::VectorXd& x) {
+                        double value = 0.0;
+                        for (const auto& [at, row] : l.row) value += row.dot(x.segment<6>(at));
+                        return value;
+                    };
+                    Eigen::VectorXd free = Eigen::VectorXd::Zero(rows);
+                    const auto find_free = [&] {
+                        for (int round = 0; round < 100; ++round) {
+                            Eigen::MatrixXd curve = weight.asDiagonal();
+                            Eigen::VectorXd down = weight.cwiseProduct(motion - free);
+                            for (const Limit& l : limits) {
+                                const double over = excess(l, along(l, free));
+                                if (over == 0.0) continue;
+                                for (const auto& [a, row_a] : l.row) {
+                                    down.segment<6>(a) -= kFirm * over * row_a;
+                                    for (const auto& [b, row_b] : l.row)
+                                        curve.block<6, 6>(a, b) += kFirm * row_a * row_b.transpose();
+                                }
+                            }
+                            const Eigen::VectorXd step =
+                                loose * (loose.transpose() * curve * loose).ldlt().solve(loose.transpose() * down);
+                            if (!step.allFinite()) break;
+                            const auto rises = [&](double part_of) {
+                                const Eigen::VectorXd x = free + part_of * step;
+                                double value = -step.dot(weight.cwiseProduct(motion - x));
+                                for (const Limit& l : limits) value += kFirm * excess(l, along(l, x)) * along(l, step);
+                                return value > 0.0;
+                            };
+                            double part_of = 0.0, too_far = 1.0;
+                            if (!rises(1.0)) part_of = 1.0;
+                            for (int i = 0; i < 40 && part_of < 1.0; ++i)
+                                (rises(0.5 * (part_of + too_far)) ? too_far : part_of) = 0.5 * (part_of + too_far);
+                            free += part_of * step;
+                            if (part_of * step.lpNorm<Eigen::Infinity>() <= 1e-3 * slack) break;
+                        }
+                    };
+                    const auto travel_of = [&](const Eigen::VectorXd& x) {
+                        double most = 0.0;
+                        for (Eigen::Index r = 0; r < rows; r += 6)
+                            most = std::max(most, x.segment<3>(r).norm() + x.segment<3>(r + 3).norm());
+                        return most;
+                    };
+                    // The slack follows the motion found with it.
+                    const double all_of_it = travel_of(motion);
+                    slack = n_free_modes > 0 ? 1e-3 * all_of_it : 0.0;
+                    for (int pass = 0; pass < 6 && slack > 0.0; ++pass) {
+                        find_free();
+                        const double next = 1e-3 * travel_of(free);
+                        if (next > 0.8 * slack) break;
+                        slack = next;
+                    }
+                    if (travel_of(free) > 0.01 * all_of_it) {  // less than that does not show
+                        double largest = 0.0;
+                        for (const auto& [root, part] : parts)
+                            for (int node : part.nodes) {
+                                const Eigen::Vector3d moved = free.segment<3>(part.row) +
+                                    free.segment<3>(part.row + 3).cross(arm(part, node_pt(node)));
+                                largest = std::max(largest, moved.norm());
+                                for (int d = 0; d < 3; ++d)
+                                    if (!roller[static_cast<std::size_t>(node) * 3 + d])
+                                        uf(reduced[node * 3 + d]) -= moved(d);
+                            }
+                        if (std::isfinite(largest)) out.largest_mm = largest;
+                        const std::vector<double> after = gaps();
+                        for (std::size_t p = 0; p < pairs.size(); ++p)
+                            out.shift_n += std::abs(std::max(0.0, -pairs[p].k * after[p]) - out.pushes[p]);
+                    }
+                }
+                return out;
+            };
+            double free_motion_mm = 0.0;
+            // A long free motion shifts even the pushes, whose directions are a little off. Then the state
+            // is solved once more from where it is without that motion.
+            std::vector<double> touching_pushes;  // before, when that is needed
+            const auto clean_up = [&] {
+                FreeMotion free = take_out_free_motion();
+                free_motion_mm = free.largest_mm;
+                Pushes all;
+                for (const double push : free.pushes) all.add(push, true);
+                const bool done = free.shift_n <= allowed(all);
+                if (!done) touching_pushes = std::move(free.pushes);
+                return done;
+            };
+            if (set_stable && !frictional && bolts.empty()) set_stable = clean_up();
             // The state looked for is the lowest energy of a convex function, so Newton steps cut
             // back to the lowest point along each step always get there. A weak spring on every
             // candidate ties each step to the state before it. It keeps a part that touches
@@ -4271,7 +4478,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     }
                     return out;
                 };
-                std::memcpy(kval, base_values.data(), knnz * sizeof(double));
                 double to_close = 0.0, widest = 0.0;
                 for (const ContactPair& cp : pairs) {
                     to_close += cp.k;
@@ -4279,26 +4485,60 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 to_close *= widest;
                 const double load = ff.lpNorm<1>();
-                double stiffness = load > 0.0 && load < to_close ? load / to_close : 1.0;
-                const double tie_share = std::clamp(0.01 * stiffness, 1e-9, 1e-6);
+                const double softest = load > 0.0 && load < to_close ? load / to_close : 1.0;
+                double stiffness = softest;
                 Eigen::VectorXd gap0(n_pairs), full_k(n_pairs), k(n_pairs), tie(n_pairs);
                 for (int p = 0; p < n_pairs; ++p) {
                     const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
                     gap0(p) = cp.gap0;
                     full_k(p) = cp.k;
-                    tie(p) = tie_share * cp.k;
-                    add_pair(cp, 0.0, tie(p));
                 }
-                base_values.assign(kval, kval + knnz);
                 Eigen::VectorXd at = uf, gap = gap0 + openings(at);
-                const int first = solves + 1, last = solves + std::max(50, max_it);
+                const int first = solves + 1;
+                int last = solves + std::max(50, max_it);
+                bool tidied = false;
+                Eigen::VectorXd anchor;  // the state without its free motion
+                Eigen::VectorXd side = Eigen::VectorXd::Zero(n_pairs);
+                // Springs along the touching faces hold the state there against the little load that
+                // nothing resists.
+                const auto settle_from_here = [&] {
+                    tidied = true;
+                    for (int p = 0; p < n_pairs; ++p)
+                        side(p) = touching_pushes[static_cast<std::size_t>(p)] > 0.0 ? 1e-4 * full_k(p) : 0.0;
+                    anchor = at = uf;
+                    gap = gap0 + openings(at);
+                };
+                const auto along_face = [&](const ContactPair& cp) {
+                    std::array<double, 3> moved = pair_opening(cp, u_iter);
+                    const double normal = along_normal(cp, moved);
+                    for (std::size_t i = 0; i < 3; ++i) moved[i] -= normal * cp.n[i];
+                    return moved;
+                };
+                if (!touching_pushes.empty()) {
+                    stiffness = 1.0;
+                    settle_from_here();
+                }
                 for (int iter = first; iter <= last && !set_stable; ++iter) {
                     if (cancelled()) return cancel_result();
                     if (contact_report) contact_report->contact_iterations = iter;
                     k = stiffness * full_k;
+                    // Weak enough for the load to cross the widest gap in one step, but firmer while the
+                    // pushes are far above the load: they point a little off, and would spin the part.
+                    const double pushing = -k.dot(gap.cwiseMin(0.0));
+                    const double excess = load > 0.0 ? std::max(1.0, pushing / load) : 1.0;
+                    tie = std::clamp(0.01 * softest * excess, 1e-9, 1e-6) * full_k;
                     std::memcpy(kval, base_values.data(), knnz * sizeof(double));
-                    spread(at);
                     Eigen::VectorXd tied = ff;
+                    if (tidied) {
+                        spread(anchor);
+                        for (int p = 0; p < n_pairs; ++p) {
+                            const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
+                            std::array<double, 3> force = along_face(cp);
+                            for (double& f : force) f *= side(p);
+                            pull(tied, cp, force);
+                        }
+                    }
+                    spread(at);
                     for (int p = 0; p < n_pairs; ++p) {
                         const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
                         std::array<double, 3> force = pair_opening(cp, u_iter);
@@ -4310,9 +4550,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     for (int p = 0; p < n_pairs; ++p) {
                         const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
                         contact_active[static_cast<std::size_t>(p)] = gap(p) < 0.0;
+                        add_pair(cp, (gap(p) < 0.0 ? k(p) : 0.0) - side(p), tie(p) + side(p));
                         if (!(gap(p) < 0.0)) continue;
                         ++n_active;
-                        add_pair(cp, k(p), 0.0);
                         const double f = -k(p) * cp.gap0;
                         pull(ffc, cp, {f * cp.n[0], f * cp.n[1], f * cp.n[2]});
                     }
@@ -4335,9 +4575,26 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                               "stiffness", iter, n_active, travel.lpNorm<Eigen::Infinity>(), all.wrong, stiffness);
                     if (set_stable) {
                         const std::string mech = contact_mechanism_error(iter);
-                        if (mech.empty()) break;
-                        res.error = mech;
-                        return res;
+                        if (!mech.empty()) {
+                            res.error = mech;
+                            return res;
+                        }
+                        if (tidied) {
+                            // Those springs may hold the share of the load the statics let pass.
+                            spread(uf - anchor);
+                            double holds = 0.0;
+                            for (int p = 0; p < n_pairs; ++p) {
+                                const auto moved = along_face(pairs[static_cast<std::size_t>(p)]);
+                                holds += side(p) * std::hypot(moved[0], moved[1], moved[2]);
+                            }
+                            set_stable = holds <= 0.1 * std::max(load, all.right);
+                            break;
+                        }
+                        if (clean_up()) break;
+                        settle_from_here();
+                        last = iter + 25;
+                        set_stable = false;
+                        continue;
                     }
                     // d(energy)/ds along the step rises with s; the pairs add their own push.
                     double slope = step.dot(Kff * at - tied), curve = step.dot(Kff * step);
@@ -4381,111 +4638,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 res.error = kTipsOver;
                 return res;
             }
-            // A pin can slide and spin in its bore and a plate can swing on its pin. Only the
-            // stabilizing stiffness limits that motion, so its size means nothing. The motions no
-            // touching pair resists are taken out. They are rigid, so no stress changes.
-            if (set_stable && bolts.empty()) {
-                struct Part { int row; Eigen::Vector3d low, high; std::vector<int> nodes; };
-                std::map<int, Part> parts;
-                const std::set<int>& held = fixed_roots;
-                for (int i = 0; i < n_nodes; ++i) {
-                    if (!meshed[static_cast<std::size_t>(i)]) continue;
-                    const int root = uf_find(base_parent, i);
-                    if (held.count(root)) continue;
-                    const Eigen::Vector3d x = node_pt(i);
-                    Part& part = parts.try_emplace(root,
-                        Part{static_cast<int>(parts.size()) * 6, x, x, {}}).first->second;
-                    part.low = part.low.cwiseMin(x);
-                    part.high = part.high.cwiseMax(x);
-                    part.nodes.push_back(i);
-                }
-                // Turning is counted as the travel at half the part's size, moments to match.
-                const auto arm = [](const Part& part, const Eigen::Vector3d& x) {
-                    return Eigen::Vector3d((x - 0.5 * (part.low + part.high)) /
-                                           std::max(0.5 * (part.high - part.low).norm(), 1e-9));
-                };
-                const Eigen::Index rows = static_cast<Eigen::Index>(parts.size()) * 6;
-                if (rows > 0 && rows <= 600) {
-                    Eigen::MatrixXd hold = Eigen::MatrixXd::Zero(rows, rows);
-                    for (int d : roller_dofs)
-                        if (const auto it = parts.find(uf_find(base_parent, d / 3)); it != parts.end()) {
-                            const auto row = roller_row(d, arm(it->second, node_pt(d / 3)));
-                            hold.block<6, 6>(it->second.row, it->second.row) +=
-                                row * row.transpose() / static_cast<double>(roller_dofs.size());
-                        }
-                    for (int p = 0; p < n_pairs; ++p) {
-                        if (!contact_active[static_cast<std::size_t>(p)]) continue;
-                        const ContactPair& cp = pairs[static_cast<std::size_t>(p)];
-                        const Eigen::Vector3d n(cp.n[0], cp.n[1], cp.n[2]);
-                        Eigen::VectorXd push = Eigen::VectorXd::Zero(rows);
-                        for (const auto& [node, sign] : {std::pair{cp.a, -1.0}, {cp.b, 1.0}}) {
-                            const auto it = parts.find(uf_find(base_parent, node));
-                            if (it == parts.end()) continue;
-                            push.segment<3>(it->second.row) += sign * n;
-                            push.segment<3>(it->second.row + 3) +=
-                                sign * arm(it->second, cp.at).cross(n);
-                        }
-                        hold += push * push.transpose();
-                        if (!(cp.mu > 0.0)) continue;
-                        // Friction resists the two ways along the face.
-                        const Eigen::Vector3d side = n.unitOrthogonal();
-                        for (const Eigen::Vector3d& way : {side, Eigen::Vector3d(n.cross(side))}) {
-                            push.setZero();
-                            for (const auto& [node, sign] : {std::pair{cp.a, -1.0}, {cp.b, 1.0}}) {
-                                const auto it = parts.find(uf_find(base_parent, node));
-                                if (it == parts.end()) continue;
-                                push.segment<3>(it->second.row) += sign * way;
-                                push.segment<3>(it->second.row + 3) +=
-                                    sign * arm(it->second, cp.at).cross(way);
-                            }
-                            hold += push * push.transpose();
-                        }
-                    }
-                    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> modes(hold);
-                    Eigen::Index n_free_modes = 0;
-                    while (n_free_modes < rows &&
-                           modes.eigenvalues()(n_free_modes) < 1e-8 * modes.eigenvalues()(rows - 1))
-                        ++n_free_modes;
-                    if (modes.info() == Eigen::Success && n_free_modes > 0 && n_free_modes < rows) {
-                        Eigen::VectorXd motion = Eigen::VectorXd::Zero(rows);
-                        for (const auto& [root, part] : parts) {
-                            Eigen::Matrix<double, 6, 6> square = Eigen::Matrix<double, 6, 6>::Zero();
-                            Eigen::Matrix<double, 6, 1> right = Eigen::Matrix<double, 6, 1>::Zero();
-                            for (int node : part.nodes) {
-                                const Eigen::Vector3d r = arm(part, node_pt(node));
-                                Eigen::Matrix<double, 3, 6> rigid;
-                                rigid << 1, 0, 0, 0, r.z(), -r.y(), 0, 1, 0, -r.z(), 0, r.x(),
-                                         0, 0, 1, r.y(), -r.x(), 0;
-                                Eigen::Vector3d u;
-                                for (int d = 0; d < 3; ++d) u(d) = uf(reduced[node * 3 + d]);
-                                square += rigid.transpose() * rigid;
-                                right += rigid.transpose() * u;
-                            }
-                            motion.segment<6>(part.row) = square.ldlt().solve(right);
-                        }
-                        // Undo the turning first: a swing about a pin also carries the part's
-                        // middle along, while the travel into the seat is real.
-                        const Eigen::MatrixXd loose = modes.eigenvectors().leftCols(n_free_modes);
-                        Eigen::VectorXd weight = Eigen::VectorXd::Constant(rows, 1e-3);
-                        for (Eigen::Index r = 0; r < rows; r += 6) weight.segment<3>(r + 3).setOnes();
-                        const Eigen::VectorXd free = loose *
-                            (weight.asDiagonal() * loose).colPivHouseholderQr().solve(
-                                weight.cwiseProduct(motion));
-                        double largest = 0.0;
-                        for (const auto& [root, part] : parts)
-                            for (int node : part.nodes) {
-                                const Eigen::Vector3d moved = free.segment<3>(part.row) +
-                                    free.segment<3>(part.row + 3).cross(arm(part, node_pt(node)));
-                                largest = std::max(largest, moved.norm());
-                                for (int d = 0; d < 3; ++d)
-                                    if (!roller[static_cast<std::size_t>(node) * 3 + d])
-                                        uf(reduced[node * 3 + d]) -= moved(d);
-                            }
-                        if (contact_report && std::isfinite(largest))
-                            contact_report->free_motion_mm = largest;
-                    }
-                }
-            }
+            if (set_stable && frictional && bolts.empty()) free_motion_mm = take_out_free_motion().largest_mm;
+            if (contact_report) contact_report->free_motion_mm = free_motion_mm;
             res.solver = solver_label;
         } else {
             // ── One factorization path for every element order ────────────────
