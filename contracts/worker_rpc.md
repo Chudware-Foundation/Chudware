@@ -1418,7 +1418,8 @@ load-facing rule when recovering its travel seed.
 For a durable job that ends `FAILED` with an engine `ok:false` packet,
 `sim_results` retains its `contact`, `mesh_quality`, `reason`, `notes`,
 `selection_spans_contact`, and `unfixed_islands` diagnostics when present, and
-reports the engine error as `solver_error`. This includes delayed
+reports the engine error as `solver_error`. Since 2026-12-24 `error` starts with the same reason, for
+every kind of failed job; before, it only said that there were no results. This includes delayed
 `contact.interfaces.unmatched` and resolution/load-path refusals. The reply
 remains `ok:false`; unconverged summary, displacement, and stress fields are
 never promoted into results.

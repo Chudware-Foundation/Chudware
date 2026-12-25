@@ -3616,6 +3616,7 @@ def _thread_job_results(job: dict, partial: bool) -> dict:
         out["progress"] = progress
     if state == simjobs.FAILED:
         out["solver_error"] = job["error"]
+        out["error"] = _failed_solve_error(job["error"])
         out.update({key: job[key] for key in ("code", "detail") if key in job})
         return out
     out["hint"] = (
@@ -3629,6 +3630,12 @@ def _thread_job_results(job: dict, partial: bool) -> dict:
             "take that id)"
         )
     return out
+
+
+def _failed_solve_error(reason) -> str:
+    """Why the solve failed, first: `error` is the field every reader looks at."""
+    text = str(reason or "the solver gave no reason").strip()
+    return text + ("" if text.endswith((".", "!", "?")) else ".") + " The solve failed, so there are no results."
 
 
 def _thread_job_status(job: dict) -> dict:
@@ -6083,6 +6090,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                                 out[key] = refusal[key]
                         if refusal.get("error"):
                             out["solver_error"] = refusal["error"]
+                    out["error"] = _failed_solve_error(out.get("solver_error"))
                 return _dumps(_fill_guard_advice(out) if st.get("kind") in
                               ("fea_static", "fea_contact") else out)
             out = dict(collect_durable(job_id, st))

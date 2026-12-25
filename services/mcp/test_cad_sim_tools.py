@@ -1928,6 +1928,7 @@ def test_legacy_kinds_keep_their_sim_status_and_sim_results_semantics(
     out = json.loads(tools["sim_results"](job_id=failed))
     assert out["ok"] is False and out["state"] == simjobs.FAILED, out
     assert out["solver_error"] == "mesh rejected", out
+    assert out["error"] == "mesh rejected. The solve failed, so there are no results.", out
     assert out["n_elems"] == 12 and out["mesh_quality"] == {"min_jacobian": 0.01}, out
     assert "summary" not in out and "converged" not in out, out
     assert simjobs.collected(failed) is None and len(persisted) == 1
