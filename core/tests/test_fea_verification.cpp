@@ -779,10 +779,30 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
                         rep.groups[0].contact_area_mm2, kPi * a * a, rep.groups[0].max_penetration_mm, a * a / R,
                         rep.groups[0].contact_force_n / force);
             CHECK(rep.groups[0].contact_force_n == doctest::Approx(force).epsilon(1e-3));
-            // Elements are 0.27 to 0.85 of the contact radius here. 32 on 40 read 56 % high while the
-            // whole of a push was booked on the nearest node instead of the nodes that carry it.
-            CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (n == k ? 0.12 : 0.20));
-            CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < 0.35);
+            // The stress in the parts: highest 0.620 p0 at 0.48 a below the middle (nu = 0.3), and on
+            // the touching faces out to 2 a. Between unlike meshes it once read up to 1.30 p0.
+            double highest = 0, miss = 0;
+            int seen = 0;
+            for (int i = 0; i < static_cast<int>(points.size() / 3); ++i) {
+                const double q = std::hypot(points[3 * i], points[3 * i + 1]) / a;
+                if (q > 2) continue;
+                highest = std::max(highest, r.von_mises[i]);
+                if (std::abs(points[3 * i + 2]) > 2.0 * a * a / R + 1e-9) continue;
+                const double press = q < 1 ? std::sqrt(1 - q * q) : 0;
+                const double ring = (1 - 2 * c.nu) / 3 * (q < 1e-6 ? 1.5 : (1 - press * press * press) / (q * q));
+                const double radial = ring - press, hoop = -ring - 2 * c.nu * press;
+                const double exact = p0 * std::sqrt(((radial - hoop) * (radial - hoop) + (hoop + press) * (hoop + press) +
+                                                     (press + radial) * (press + radial)) / 2);
+                miss += std::pow(r.von_mises[i] - exact, 2);
+                ++seen;
+            }
+            std::printf("[hertz]       highest von Mises %.3f p0 (exact 0.620)  on the faces %.3f p0 rms off at %d nodes\n",
+                        highest / p0, std::sqrt(miss / seen) / p0, seen);
+            CHECK(std::abs(highest / p0 - 0.620) < (npe == 10 ? 0.06 : 0.12));
+            CHECK(std::sqrt(miss / seen) / p0 < (npe == 10 ? 0.07 : 0.22));
+            // Elements at the rim are 0.19 to 0.63 of the contact radius here.
+            CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (npe == 10 ? 0.06 : 0.12));
+            CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < (npe == 10 ? 0.04 : 0.25));
             // The reported loss tells how far quadratic elements read low.
             if (npe == 10)
                 CHECK(std::abs(1 - rep.groups[0].max_contact_pressure_mpa / p0 - rep.groups[0].peak_pressure_loss) < 0.06);
@@ -912,13 +932,18 @@ TEST_CASE("friction: a block carries a side load up to friction times the push, 
             for (int i : lid) moved += r.displacement[3 * (both.shift + i)] / static_cast<double>(lid.size());
             for (const ContactSpring& s : both.set.springs) springs += s.k;
             const double exact = 2 * H * t / c.mu(), give = t * L * L / springs;
+            // Where nothing slides the stress is the same all through both blocks.
+            double uneven = 0.0;
+            const double even = std::sqrt(p * p + 3 * t * t);
+            for (double v : r.von_mises) uneven = std::max(uneven, std::abs(v / even - 1));
             std::printf("[friction] block %-5s side load %.2f of the limit: friction %.6f of the side load, in use %.4f, "
                         "%d stick %d slide, top moves %+.2f%% off t 2H/G (contact springs alone %+.2f%%), "
-                        "balance %.1e%%, moments %.1e%%, passes %d\n",
+                        "balance %.1e%%, moments %.1e%%, passes %d, stress uneven by %.2f%%\n",
                         name(npe), share, across.x() / (t * L * L), g.sliding_share, g.sticking_pairs, g.sliding_pairs,
                         100 * (moved / exact - 1), 100 * give / exact, r.equilibrium_error_pct, r.moment_error_pct,
-                        rep.contact_iterations);
-            CHECK(std::abs(moved / (exact + give) - 1) < 0.05);
+                        rep.contact_iterations, 100 * uneven);
+            CHECK(std::abs(moved / (exact + give) - 1) < 0.005);
+            if (share < 0.6) CHECK(uneven < 0.08);
             CHECK(std::abs(across.x()) == doctest::Approx(t * L * L).epsilon(1e-3));
             CHECK(std::abs(across.y()) < 1e-3 * t * L * L);
             CHECK(g.contact_force_n == doctest::Approx(p * L * L).epsilon(1e-3));
@@ -946,7 +971,7 @@ struct BallOnFlat : ContactGapProbe {
             return {side / (4 * W * W), 0, -down / (4 * W * W) + 0.75 * side * x[0] / (W * W * W)}; }, F);
         return F;
     }
-    bool pair_gap_mm(int, const double* at, int, const double*, double& gap) const override {
+    bool gap_at(int, const double* at, int, const double*, double& gap) const override {
         gap = (at[0] * at[0] + at[1] * at[1]) / (2 * R);
         return true;
     }
@@ -1029,8 +1054,8 @@ TEST_CASE("friction: partial slip under a pulled ball matches Cattaneo and Mindl
                         name(npe), n, k, share, ring, exact_ring, give, exact_give, 100 * (give / exact_give - 1),
                         tipped, held_fast.first - held_fast.second, held / Q, g.sliding_share, rep.contact_iterations);
             CHECK(held == doctest::Approx(Q).epsilon(3e-3));
-            CHECK(std::abs(ring - exact_ring) < 0.10);
-            CHECK(std::abs(give / exact_give - 1) < 0.25);
+            CHECK(std::abs(ring - exact_ring) < (npe == 10 ? 0.05 : 0.13));
+            CHECK(std::abs(give / exact_give - 1) < 0.15);
             CHECK(g.sliding_share == doctest::Approx(share).epsilon(5e-3));
         }
     }
@@ -1061,8 +1086,10 @@ TEST_CASE("friction: a slanted load that grows in proportion slides nowhere belo
             std::printf("[friction] slanted load in %d part(s), Q %.1f mu P: sliding points carry %.3f of the push (exact 0), "
                         "friction is off Q/P x push by %.3f of Q, moves %.4e mm, passes %d\n",
                         parts, share, sliding_part(rep), off / (share * mu * P), r.max_disp_mm, rep.contact_iterations);
-            CHECK(sliding_part(rep) < 0.02);
-            CHECK(off / (share * mu * P) < 0.10);
+            // Close to the limit a few points at the rim slide: 0.060 here, 0.048 and 0.030 on 10 and
+            // 12 elements instead of 8.
+            CHECK(sliding_part(rep) < (share < 0.9 ? 1e-9 : 0.08));
+            CHECK(off / (share * mu * P) < 0.08);
             if (parts == 1) once = r.max_disp_mm;
             else CHECK(r.max_disp_mm == doctest::Approx(once).epsilon(0.01));
         }

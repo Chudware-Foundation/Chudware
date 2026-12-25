@@ -482,12 +482,29 @@ on quadratic meshes, and by up to 11 % on one linear mesh. The 11 % was measured
 still 0.1 % of the interface element size, which could leave out overlapping pairs, and has not been
 repeated since.
 
-**Reported pressure** is force ÷ area, and the area is where care is needed. On a tet10 face a
-uniform pressure loads only the three mid-edge nodes, a third each, and the corners not at all
-(integrate the quadratic shape functions over a flat triangle). So mid-edge nodes own a third of
-the face each. The peak is averaged over 1.5 element sizes, because a single node's force is
-noise at the mesh scale. One node pushes against a point between the nodes of the other face, and the
-report shares the push over those nodes exactly as the solve did. Section 4 compares it with Hertz's exact solution for a sphere.
+**Where the springs sit.** On points inside the faces: 3 to a flat triangle, 6 to a ten-node element's, 4 to a
+quadrilateral. Faces that border a sharp edge have 4, 7 and 9, some of them at their corners, so that a part is
+held right up to its edge.
+Each point looks straight across, along the CAD normal, for the point it meets on the other face. Both bodies
+send out points, and the finer face carries the larger part. A point stands for a piece of area `A` and its spring
+has `κ = 10·(E/h)·A`, with `h` the larger of the two elements and `E` of the softer body. So springs side by side act as a pressure
+on the faces, whatever the two meshes look like.
+
+- Every push acts at one point `x` of one face and at the point `x + g n` right across from it, along the line `n`
+  between them. The two are equal and opposite on the same line, so forces and moments balance exactly. The shape functions
+  share a push out over the nodes of its face without changing its force or its moment, because they add up to 1 and
+  reproduce `x`. ∎
+- Friction `T` acts across that line, so while a gap `g` was open its two ends are `T·g` apart in moment. The report
+  gives any such error (`moment_error_pct`).
+- Two blocks with different meshes, pressed evenly and pushed sideways, have the same stress everywhere. The
+  worst node is 1.1 % off with tet4 and 6.7 % with tet10.
+
+Until December 2026 a spring joined a node to the nearest node of the other face. Unlike meshes then passed the
+push on in lumps, and the stress right under a round contact could read twice too high (section 4).
+
+**Reported pressure** is force ÷ area. The push at one point carries the mesh's own ripple, so the peak is
+averaged over 0.75 of an element size around the point, the nearer the more. It is never reported below the
+contact force ÷ the area in contact. Section 4 compares it with Hertz's exact solution for a sphere.
 
 **Symmetry planes.** Take parts, supports and loads that are their own mirror image across a plane.
 1. The mirror image of the answer is an answer too, and there is only one (step 2). So the answer is its
@@ -628,32 +645,61 @@ The NAFEMS geometry, supports, loads, material and targets match the published s
 and [LE10](https://www.seamplex.com/fino/cases/012-nafems-le10). Those are other vendors' copies;
 the NAFEMS originals were not available.
 
-**Contact against Hertz.** A shallow sphere pressed on a block. Peak pressure error, with the contact
-force balancing the load:
+**Contact against Hertz.** A shallow sphere pressed on a block, contact radius `a`, peak pressure `p₀`. The
+contact force balances the load. With `ν = 0.3` the highest von Mises stress is exactly `0.620 p₀`, at `0.48 a` below
+the middle. "On the faces" is the difference from the exact stress on both faces out to `2a`, as a
+root mean square:
 
-| Element | Element size ÷ contact radius | Equal meshes | Sphere finer | Block finer |
+| Element, sphere on block | Element at the rim ÷ `a` | Peak pressure | Contact area | Highest stress ÷ `p₀` | On the faces ÷ `p₀` |
+|---|---|---|---|---|---|
+| tet10, 12 on 12 | 0.63 | −3.7 % | +1.2 % | 0.657 | 0.054 |
+| tet10, 16 on 12 | 0.47 and 0.63 | −4.2 % | +0.2 % | 0.661 | 0.049 |
+| tet10, 12 on 16 | 0.63 and 0.47 | −4.2 % | −1.3 % | 0.651 | 0.050 |
+| tet4, 24 on 24 | 0.31 | +7.1 % | −22 % | 0.534 | 0.179 |
+| tet4, 24 on 16 | 0.31 and 0.47 | +6.1 % | −22 % | 0.539 | 0.176 |
+| tet4, 16 on 24 | 0.47 and 0.31 | +6.6 % | −22 % | 0.573 | 0.186 |
+| tet4, 32 on 40 | 0.23 and 0.19 | +8.5 % | −19 % | 0.527 | 0.182 |
+
+With tet10 the stress is right on unlike meshes too. Tet4 does not settle, one more reason that it gives no
+safety factor. With springs from node to node, as before December 2026, a prototype read a highest
+stress of `1.30 p₀` on unlike tet10 meshes, and the peak pressure was 10 to 14 % low.
+
+A contact that is small for the mesh reads lower, so the result says by how much. It averages the peak over
+twice the area as well: on a round contact the fall is about what the peak itself lacks
+(`peak_pressure_loss`). Above 5 % the result carries the warning `contact_pressure_coarse` with an element
+size to try. The same dome as a CAD part, through the mesher and the tool, contact radius 2 mm, exact peak
+1399 MPa, exact area 12.57 mm²:
+
+| Elements at the contact | Peak | Real gap | Gap reported | Area | Peak before |
+|---|---|---|---|---|---|
+| Default | 1224 MPa | 13 % | 22 %, with the warning, which says 1.1 mm | 12.21 mm² | 726 MPa |
+| 1.4 mm | 1335 MPa | 5 % | 3 %, no warning | 12.53 mm² | 1206 MPa |
+| 1.0 mm | 1346 MPa | 4 % | 2 %, no warning | 12.39 mm² | 1283 MPa |
+
+The same dome on the default mesh under smaller and larger loads shows how far the reported gap can be trusted.
+It is a fair guide until the contact is smaller than an element. Then it reads about 40 %, while the real gap is
+anywhere from 15 to 50 %:
+
+| Contact radius, mm | 3.0 | 2.0 | 1.5 | 1.2 | 1.0 | 0.8 |
+|---|---|---|---|---|---|---|
+| Real gap | 8 % | 13 % | 30 % | 15 % | 22 % | 50 % |
+| Gap reported | 7 % | 22 % | 32 % | 39 % | 41 % | 43 % |
+
+A quarter of the dome between two symmetry planes has its highest stress at `0.634 p₀` with 0.8 mm elements and
+`0.632 p₀` with 0.5 mm. Before it read `1.45 p₀` and `0.76 p₀`.
+
+**A pin in a bore.** A 10 mm aluminium pin, 20 mm long, pushed sideways at its free end with 1000 N, in a block with the bore
+right through. There is no exact answer, so this shows how little the mesh matters. Movement of the pin's end in mm:
+
+| Elements at the bore | Fills the bore, tet10 | Fills the bore, tet4 | 0.2 mm of play, tet10 | 0.2 mm of play, tet4 |
 |---|---|---|---|---|
-| tet4 | 0.42 to 0.54 | +6.2 % | −9.6 % | +0.5 % |
-| tet4 | 0.27 to 0.30 | +7.5 % | +16.2 % | +16.4 % |
-| tet10 | 0.82 to 0.85 | −10.2 % | −13.8 % | −13.5 % |
-| tet10 | 0.51 to 0.63 | −3.5 % | −7.8 % | −8.0 % |
+| 2.1 mm, 10 mm elsewhere | 0.0264 | 0.0218 | 0.428 | 0.409 |
+| 2.0 mm, 6 mm elsewhere | 0.0265 | 0.0227 | 0.428 | 0.413 |
+| 1.6 mm | | 0.0240 | 0.430 | 0.415 |
+| 1.1 to 1.3 mm | | 0.0254 | 0.432 | 0.420 |
 
-With tet10 the error shrinks with the elements, and the reading is low because it is an average. Tet4 does
-not settle, one more reason that it gives no safety factor. Until December 2026 the report booked each
-push on one node: finer unequal tet4 meshes read 44 and 56 % high, and the coarse unequal tet10 meshes
-looked better (+6 and +7 %) only because two errors cancelled. The solved movement and stress were not affected.
-
-A contact that is small for the mesh reads far lower, so the result now says by how much. It averages the
-peak over twice the area as well: on a round contact the fall is about what the peak itself lacks
-(`peak_pressure_loss`). In 10 more tet10 cases, on balls and on cylinders, it was within 8 points of the
-real gap. Above 5 % the result carries the warning `contact_pressure_coarse` with an element size to try.
-The same dome as a CAD part, through the mesher and the tool, contact radius 2 mm, exact peak 1399 MPa:
-
-| Elements at the contact | Peak | Real gap | Gap reported |
-|---|---|---|---|
-| Default | 726 MPa | 48 % | 44 %, with the warning |
-| 1.4 mm | 1206 MPa | 14 % | 10 %, with the warning, which says 1.0 mm |
-| 1.0 mm | 1283 MPa | 8 % | 4 %, no warning |
+Before, the loose pin was refused on most of these tet4 meshes, and a warning said that movement on a
+coarse contact can be 25 % low to 76 % high. That warning is gone.
 
 **Friction against exact solutions.** All of these have `ν = 0`, where the exact answers hold for two
 elastic bodies. `μP` is the most friction the faces can give.
@@ -667,37 +713,38 @@ of 5 mm above and 4 mm below, `μ = 0.3`:
 | 1.01, 1.5 | Refused, and the upper block is named | | |
 
 The top moves as if the two were one piece, `2Hτ/G`, plus the give of the contact springs, which is force ÷
-stiffness: 4.3 % with tet4 and 1.4 % with tet10. On top of that sum the solve moves 1.6 to 3.9 % farther
-with tet4 and 0.7 to 1.4 % with tet10. Forces balance to 4e-13 % and moments to 2e-11 %.
+stiffness: 1.4 % here. The solve meets that sum within 0.01 % at half the limit and 0.1 % at 0.99 of it. Forces
+balance to 4e-13 % and moments to 2e-11 %.
 
 *A ball pressed on a flat, then pulled sideways* (Cattaneo and Mindlin). A ring at the rim slides, the
 middle sticks, and the ball gives a little more than if it all stuck. The contact radius is 2 mm:
 
-| Elements across the pads | Element ÷ contact radius | Side load ÷ `μP` | Share of the push on the ring | Exact | Extra give |
-|---|---|---|---|---|---|
-| tet4, 24 on 24 | 0.12 | 0.3 / 0.6 / 0.9 | 0.056 / 0.327 / 0.732 | 0.097 / 0.309 / 0.695 | +1 / −4 / −5 % |
-| tet4, 24 on 16 | 0.12 and 0.19 | 0.3 / 0.6 / 0.9 | 0.083 / 0.367 / 0.736 | same | −67 / −32 / −17 % |
-| tet10, 12 on 8 | 0.25 and 0.37 | 0.3 / 0.6 / 0.9 | 0.043 / 0.302 / 0.680 | same | −7 / −23 / −12 % |
-| tet10, 12 on 12 | 0.25 | 0.3 / 0.6 / 0.9 | 0.042 / 0.275 / 0.664 | same | +104 / +29 / +11 % |
-| tet10, 14 on 10 | 0.21 and 0.30 | 0.3 / 0.6 / 0.9 | 0.063 / 0.328 / 0.688 | same | −7 / −6 / −3 % |
-| tet10, 14 on 14 | 0.21 | 0.3 / 0.6 / 0.9 | 0.090 / 0.304 / 0.678 | same | +1.5 / +0.4 / +0.3 % |
+| Elements, ball on flat | Side load ÷ `μP` | Share of the push on the ring | Exact | Extra give against exact |
+|---|---|---|---|---|
+| tet10, 12 on 8 | 0.6 / 0.9 | 0.349 / 0.714 | 0.309 / 0.695 | −14 / −6 % |
+| tet10, 12 on 12 | 0.6 / 0.9 | 0.338 / 0.713 | same | −12 / −6 % |
+| tet10, 14 on 10 | 0.6 / 0.9 | 0.342 / 0.716 | same | +11 / +5 % |
+| tet4, 24 on 16 | 0.6 / 0.9 | 0.433 / 0.792 | same | −5 / −4 % |
+| tet4, 24 on 24 | 0.6 / 0.9 | 0.422 / 0.790 | same | −4 / −4 % |
+| tet4, 36 on 24 | 0.6 / 0.9 | 0.419 / 0.786 | same | +1 / −2 % |
 
-The friction force equals the side load within 0.06 % on every mesh. The extra give is a small
+The friction force equals the side load within 0.07 % on every mesh. The extra give is a small
 difference between two solves, 6 to 30 % of the stuck movement, so it is the most sensitive number here. It
 depends on the few points at the rim of the contact: refine until it settles before you use it.
 
 *The same ball with press and pull growing together* (Mindlin and Deresiewicz). The exact answer is that
-nothing slides below `μP`. At 0.6 and 0.9 no point slides, in one step or in three that each double
-the load, and both ways the ball moves the same within 0.02 %.
+nothing slides below `μP`. At 0.6 no point slides, in one step or in three that each double the load. At 0.9
+none slides in one step. In three, a few points at the rim do, which carry 6.0 % of the push, and 4.8 and 3.0 % on finer
+meshes. Both ways the ball moves the same within 0.03 %.
 
 *A belt round a drum* (Euler and Eytelwein), 1 mm thick on a radius of 50 mm, tet10, elements of about 2 mm. The
 exact share left at the held end is `exp(−μθ)`, with a small correction for the thickness:
 
 | Coefficient and angle | Held end, of 100 | Exact | Difference |
 |---|---|---|---|
-| 0.2, 90° | 73.61 | 73.27 | +0.5 % |
-| 0.3, 180° | 39.74 | 39.33 | +1.0 % |
-| 0.5, 180° | 21.59 | 21.11 | +2.3 % |
+| 0.2, 90° | 73.62 | 73.27 | +0.5 % |
+| 0.3, 180° | 39.79 | 39.33 | +1.2 % |
+| 0.5, 180° | 21.63 | 21.11 | +2.4 % |
 
 **Against other programs and independent solutions.** The CalculiX, waveguide, pipe and laminate rows
 re-run in [`test_independent_references.py`](../../services/sim/test_independent_references.py) (one
@@ -1694,8 +1741,8 @@ How far each solver can be relied on today:
 | Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear and hollow sphere with its bursting pressure, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
-| Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was up to 14 % low with elements just under the contact radius, and 8 % at about half of it. Heed the warning `contact_pressure_coarse` |
-| Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact read between a third and twice the exact value on coarse or unequal meshes |
+| Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
+| Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 14 % of the exact value |
 | Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |
 | Built-in wind tunnel (LBM) | Correlations, exact flows and a body-fitted reference, [Airflow](#airflow) | Drag at Reynolds numbers from 0.5 to 1000 on the width of the part, within the stated 15 %. Slower and faster flow is refused. Lift has no label: up to 14 % off on three shapes |
 | OpenFOAM external airflow | Four shapes against references, [Airflow](#airflow) | Drag only where the result states an error, and with that error. "Unchecked" means that no comparable case was measured. Confirm a decision with a test |

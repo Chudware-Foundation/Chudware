@@ -27,6 +27,7 @@
 #include "util/resource_governor.h"
 
 #include "sim/fea_contact.h"
+#include "sim/fea_contact_faces.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
@@ -171,11 +172,8 @@ double opening_along_normal(const chudware::sim::ContactSpring& s,
     return rel;
 }
 
-// The active set the converged displacement field implies, and the tributary area
-// it carries: a pair is pressed together when its gap has closed. The area is
-// summed per NODE, not per pair — the candidate search pairs from both sides of
-// the interface, so one node can appear in two pairs — which is the same rule the
-// solver's own contact_area_mm2 uses.
+// The active set the converged displacement field implies, and the area
+// it carries: a pair is pressed together when its gap has closed.
 struct ActivePatch {
     int pairs = 0;
     double area_mm2 = 0.0;
@@ -183,15 +181,11 @@ struct ActivePatch {
 ActivePatch active_patch(const std::vector<chudware::sim::ContactSpring>& springs,
                          const std::vector<double>& displacement, double tolerance = 0.0) {
     ActivePatch out;
-    std::set<int> counted, counted_b;
-    double area_b = 0.0;
     for (const auto& s : springs) {
         if (s.gap0_mm + opening_along_normal(s, displacement) >= -tolerance) continue;
         ++out.pairs;
-        if (counted.insert(s.a).second) out.area_mm2 += s.area_mm2;
-        if (counted_b.insert(s.b).second) area_b += s.area_b_mm2;
+        out.area_mm2 += s.area_mm2;
     }
-    out.area_mm2 = std::min(out.area_mm2, area_b);
     return out;
 }
 
@@ -436,7 +430,8 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, opts);
     REQUIRE(candidates.error.empty());
     REQUIRE(candidates.bonded.size() == 16);
-    REQUIRE(candidates.springs.size() == 16);
+    CHECK(candidates.candidate_area_mm2 == doctest::Approx(400.0));  // the pin's whole face, once
+    for (const auto& s : candidates.springs) CHECK(s.at.value()[2] >= 20.0);
     CHECK(candidates.min_gap0_mm == doctest::Approx(0.05));
     CHECK(chudware::sim::fea_contact_resolution(candidates).resolved);
     std::vector<chudware::sim::BondSpring> bonds;
@@ -481,7 +476,7 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     INFO(packet.dump());
     REQUIRE(packet["ok"] == true);
     CHECK(packet["contact"]["interfaces"]["bonded"][0]["pairs"] == 16);
-    CHECK(packet["contact"]["interfaces"]["contact"][0]["pairs"] == 16);
+    CHECK(packet["contact"]["interfaces"]["contact"][0]["area_mm2"] == doctest::Approx(400.0));
     CHECK(packet["contact"]["interfaces"]["bonded"][0]["a"] == 1);
     CHECK(packet["contact"]["interfaces"]["contact"][0]["b"] == 3);
     CHECK(packet["contact"]["penalty_scale"] == 0.5);
@@ -750,9 +745,7 @@ TEST_CASE("contact: a pin in a 0.1 mm clearance bore touches on one side only") 
 // packet is about the SOLVE, and this defect is in the discretization.
 //
 // Here the same failure is reproduced with a 4 x 4 mm seat and one element across
-// it. Note what the numbers do: four nodes claim 178 mm^2 of tributary area for a
-// 16 mm^2 seat, so the "pressure" comes out at 22.5 MPa where the seat really
-// carries 250 MPa — an 11x understatement that no other field discloses.
+// it, on elements larger than the seat.
 TEST_CASE("contact: a coarse interface that funnels the load is refused") {
     const double gap = 0.35, pad = 4.0;
     Mesh m = seated_pad(/*plate_n=*/3, /*pad_n=*/1, gap, pad);
@@ -771,7 +764,7 @@ TEST_CASE("contact: a coarse interface that funnels the load is refused") {
     CHECK_FALSE(res.resolved);
     CHECK(res.gap_mm == doctest::Approx(gap).epsilon(1e-6));
     CHECK(res.ratio > chudware::sim::kContactMaxHOverGap);
-    CHECK(res.seatable_pairs < chudware::sim::kContactMinActivePairs);
+    CHECK(res.seatable_nodes < chudware::sim::kContactMinNodes);
     // The refusal names the size that resolves it, and it is a LOCAL size: four
     // elements across the clearance, not four across the part.
     CHECK(res.required_interface_size_mm > 0.0);
@@ -797,23 +790,23 @@ TEST_CASE("contact: a coarse interface that funnels the load is refused") {
     REQUIRE(report.groups.size() == 1);
     const chudware::sim::FeaContactGroup& g = report.groups[0];
     CHECK(g.contact_force_n == doctest::Approx(F).epsilon(0.05));
-    CHECK(report.active_pairs < chudware::sim::kContactMinActivePairs);
-    // The plate alone would claim 6x this area; the pad's own face bounds it.
-    CHECK(g.contact_area_mm2 == doctest::Approx(pad * pad).epsilon(0.01));
+    CHECK(report.active_nodes < chudware::sim::kContactMinNodes);
+    // No point of the plate's large faces lies under the pad, so their share of its area is missed.
+    CHECK(g.contact_area_mm2 <= pad * pad);
+    CHECK(g.contact_area_mm2 > 0.6 * pad * pad);
     const double mean_pressure = g.contact_force_n / g.contact_area_mm2;
-    CHECK(mean_pressure == doctest::Approx(F / (pad * pad)).epsilon(0.05));
 
     // The a-posteriori clause refuses on the active set alone, so a geometry whose
     // funnel only shows up after the solve is caught too.
     chudware::sim::ContactResolution solved = res;
     solved.resolved = true;
     solved.reason.clear();
-    chudware::sim::fea_contact_resolution_after_solve(solved, report.active_pairs,
+    chudware::sim::fea_contact_resolution_after_solve(solved, report.active_nodes,
                                                       g.contact_force_n,
                                                       g.contact_area_mm2);
     CHECK_FALSE(solved.resolved);
     CHECK_FALSE(solved.pressure_reliable);
-    CHECK(solved.reason.find("active pair") != std::string::npos);
+    CHECK(solved.reason.find("surface node") != std::string::npos);
     std::printf("(d) h_iface=%.3f gap=%.3f ratio=%.1f seatable=%d/%d -> REFUSED "
                 "(needs %.3f mm); solve: converged=%d active=%d/%d %.1f N over "
                 "%.2f mm^2 = %.2f MPa where the seat carries %.2f MPa, equil=%.4f%%\n",
@@ -842,7 +835,7 @@ TEST_CASE("contact: interface_size_mm resolves the same seat into a real patch")
         chudware::sim::fea_contact_resolution(cand);
     CHECK(res.resolved);
     CHECK(res.reason.empty());
-    CHECK(res.seatable_pairs >= chudware::sim::kContactMinActivePairs);
+    CHECK(res.seatable_nodes >= chudware::sim::kContactMinNodes);
 
     const int n_nodes = static_cast<int>(m.points.size() / 3);
     std::vector<double> forces(static_cast<std::size_t>(n_nodes) * 3, 0.0);
@@ -863,7 +856,7 @@ TEST_CASE("contact: interface_size_mm resolves the same seat into a real patch")
     const chudware::sim::FeaContactGroup& g = report.groups[0];
     // A patch, not a funnel — and the load still crosses in full: a resolved
     // contact is not a softer one.
-    CHECK(report.active_pairs >= chudware::sim::kContactMinActivePairs);
+    CHECK(report.active_nodes >= chudware::sim::kContactMinNodes);
     CHECK(r.reaction_force_n[2] == doctest::Approx(F).epsilon(0.02));
     CHECK(g.contact_force_n == doctest::Approx(F).epsilon(0.05));
 
@@ -883,7 +876,7 @@ TEST_CASE("contact: interface_size_mm resolves the same seat into a real patch")
     CHECK(mean_pressure <= g.max_contact_pressure_mpa + 1e-9);
 
     chudware::sim::ContactResolution solved = res;
-    chudware::sim::fea_contact_resolution_after_solve(solved, report.active_pairs,
+    chudware::sim::fea_contact_resolution_after_solve(solved, report.active_nodes,
                                                       g.contact_force_n,
                                                       g.contact_area_mm2);
     CHECK(solved.resolved);
@@ -929,7 +922,7 @@ TEST_CASE("contact: touching faces are judged on the patch, not on a 0 mm cleara
           doctest::Approx(std::sqrt(res.candidate_area_mm2) /
                           chudware::sim::kContactMinPatchElems));
     CHECK(res.h_interface_mm <= res.max_h_interface_mm);
-    CHECK(res.seatable_pairs >= chudware::sim::kContactMinActivePairs);
+    CHECK(res.seatable_nodes >= chudware::sim::kContactMinNodes);
     CHECK(res.resolved);
     CHECK(res.reason.empty());
 
@@ -948,12 +941,12 @@ TEST_CASE("contact: touching faces are judged on the patch, not on a 0 mm cleara
                                                  FeaContactOptions{}, report);
     REQUIRE(r.ok);
     CHECK(report.converged);
-    CHECK(report.active_pairs >= chudware::sim::kContactMinActivePairs);
+    CHECK(report.active_nodes >= chudware::sim::kContactMinNodes);
     CHECK(r.reaction_force_n[2] == doctest::Approx(F).epsilon(0.02));
     REQUIRE(report.groups.size() == 1);
     const chudware::sim::FeaContactGroup& g = report.groups[0];
     chudware::sim::ContactResolution solved = res;
-    chudware::sim::fea_contact_resolution_after_solve(solved, report.active_pairs,
+    chudware::sim::fea_contact_resolution_after_solve(solved, report.active_nodes,
                                                       g.contact_force_n,
                                                       g.contact_area_mm2);
     CHECK(solved.resolved);
@@ -984,7 +977,7 @@ TEST_CASE("contact: a touching seat coarser than its own patch is refused") {
     CHECK(chudware::sim::criterion_is(res.criterion, chudware::sim::kCriterionPatchArea));
     CHECK_FALSE(res.resolved);
     CHECK(res.h_interface_mm > res.max_h_interface_mm);
-    CHECK(res.seatable_pairs < chudware::sim::kContactMinActivePairs);
+    CHECK(res.seatable_nodes < chudware::sim::kContactMinNodes);
     CHECK(res.reason.find("TOUCH") != std::string::npos);
     CHECK(res.reason.find("patch") != std::string::npos);
     CHECK(res.reason.find("clearance 0") == std::string::npos);
@@ -1080,7 +1073,7 @@ TEST_CASE("contact: a touching pin in a bore seats the same arc at every mesh si
         // The seat limit is a length the interface supplies, and it does not depend
         // on that penetration.
         CHECK(cand.seat_limit_mm >= chudware::sim::kSeatFractionGap * copt.max_gap_mm);
-        CHECK(cand.seatable_pairs >= chudware::sim::kContactMinActivePairs);
+        CHECK(cand.seatable_nodes >= chudware::sim::kContactMinNodes);
         seatable[L] = cand.seatable_pairs;
         int old_rule_seed = 0;
         for (const auto& s : cand.springs)
@@ -1095,7 +1088,7 @@ TEST_CASE("contact: a touching pin in a bore seats the same arc at every mesh si
         REQUIRE(r.ok);
         // A distributed patch, not a point load, on every mesh — and the load really
         // crosses the interface.
-        CHECK(report.active_pairs >= chudware::sim::kContactMinActivePairs);
+        CHECK(report.active_nodes >= chudware::sim::kContactMinNodes);
         CHECK(r.reaction_force_n[0] == doctest::Approx(-F).epsilon(0.02));
         CHECK(r.equilibrium_error_pct < 1.0);
         REQUIRE(report.groups.size() == 1);
@@ -1326,8 +1319,7 @@ TEST_CASE("contact: support ends at the edge of the part, so a block tips when i
             REQUIRE(set.error.empty());
             REQUIRE_FALSE(set.springs.empty());
             for (const auto& s : set.springs) {
-                // `opening` ends with the node the pair was found from: the force acts there.
-                const double x = m.points[s.opening.back().first * 3];
+                const double x = s.at.value()[0];
                 CHECK(x > 12.0 - 0.1);
                 CHECK(x < 12.0 + width + 0.1);
             }
@@ -1343,7 +1335,7 @@ TEST_CASE("contact: support ends at the edge of the part, so a block tips when i
                 m.points[i + 1] = 0.5 * x + c * y;
             }
             const auto turned_set = fea_contact_candidates(m.points, m.tets, 4, kE, options);
-            CHECK(turned_set.springs.size() == set.springs.size());
+            CHECK(turned_set.candidate_area_mm2 == doctest::Approx(set.candidate_area_mm2).epsilon(1e-6));
             const auto lean = [&](double share) {  // e as a share of the tipping limit
                 std::vector<double> loads(m.points.size(), 0.0);
                 for (int i : right) loads[i * 3 + 2] = -0.5 * F * (1.0 + share) / right.size();
@@ -1374,7 +1366,7 @@ TEST_CASE("contact: a part that overhangs its seat is held only where the seat i
     REQUIRE(set.error.empty());
     REQUIRE_FALSE(set.springs.empty());
     for (const auto& s : set.springs) {
-        const double x = m.points[s.opening.back().first * 3];
+        const double x = s.at.value()[0];
         CHECK(x > 11.0 - 0.1);
         CHECK(x < 20.0 + 0.1);
     }
@@ -1455,7 +1447,7 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     const double held_carried = held_rep.groups[0].contact_force_n;
     chudware::sim::ContactResolution held_res = res;
     chudware::sim::fea_contact_resolution_after_solve(
-        held_res, held_rep.active_pairs, held_carried,
+        held_res, held_rep.active_nodes, held_carried,
         held_rep.groups[0].contact_area_mm2);
     REQUIRE(held_res.pressure_reliable);
     chudware::sim::fea_contact_resolution_load_path(held_res, F, held_carried,
@@ -1488,7 +1480,7 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     // whatever the interface picked up is a rounding error on the applied load.
     CHECK(gnd_carried < 0.05 * F);
     chudware::sim::ContactResolution gnd_res = res;
-    chudware::sim::fea_contact_resolution_after_solve(gnd_res, gnd_rep.active_pairs,
+    chudware::sim::fea_contact_resolution_after_solve(gnd_res, gnd_rep.active_nodes,
                                                       gnd_carried, gnd_area);
     // held_by_contact_only is EMPTY here — every body reaches a fixture without
     // the interface — so the packet must say the path is redundant rather than
@@ -1506,7 +1498,7 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     // routes the load elsewhere is not an answer about this seat.
     chudware::sim::ContactResolution miss = res;
     chudware::sim::fea_contact_resolution_after_solve(
-        miss, held_rep.active_pairs, 9.9, held_rep.groups[0].contact_area_mm2);
+        miss, held_rep.active_nodes, 9.9, held_rep.groups[0].contact_area_mm2);
     REQUIRE(miss.pressure_reliable);
     chudware::sim::fea_contact_resolution_load_path(miss, 1500.0, 9.9,
                                                     /*held_by_contact_only=*/true);
@@ -1520,7 +1512,7 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     // ── Most of the load crosses, but the body is still free to slide ───────────
     chudware::sim::ContactResolution loose = res;
     chudware::sim::fea_contact_resolution_after_solve(
-        loose, held_rep.active_pairs, 0.88 * F, held_rep.groups[0].contact_area_mm2);
+        loose, held_rep.active_nodes, 0.88 * F, held_rep.groups[0].contact_area_mm2);
     chudware::sim::fea_contact_resolution_load_path(loose, F, 0.88 * F,
                                                     /*held_by_contact_only=*/true, {0.12, 0.12});
     CHECK(loose.load_fraction > chudware::sim::kMinLoadFraction);
@@ -1530,14 +1522,14 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
     CHECK(loose.reason.find("not held against this load") != std::string::npos);
     chudware::sim::ContactResolution doubtful = res;
     chudware::sim::fea_contact_resolution_after_solve(
-        doubtful, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+        doubtful, held_rep.active_nodes, F, held_rep.groups[0].contact_area_mm2);
     chudware::sim::fea_contact_resolution_load_path(doubtful, F, F, true, {0.06, 0.0});
     CHECK(doubtful.resolved);
     CHECK_FALSE(doubtful.pressure_reliable);
     CHECK(doubtful.load_path_note.find("doubtful") != std::string::npos);
     chudware::sim::ContactResolution levered = res;  // a pin held only by its bore
     chudware::sim::fea_contact_resolution_after_solve(
-        levered, held_rep.active_pairs, F, held_rep.groups[0].contact_area_mm2);
+        levered, held_rep.active_nodes, F, held_rep.groups[0].contact_area_mm2);
     chudware::sim::fea_contact_resolution_load_path(levered, F, F, true, {0.03, 0.001});
     CHECK(levered.pressure_reliable);
     CHECK(levered.load_path_note.empty());
@@ -1554,21 +1546,13 @@ TEST_CASE("contact: the load path decides whether the pressure is reliable") {
 }
 
 // ── (k) The clearance is the SURFACES', not the facets' ─────────────────────────
-// The rover hinge case. A Ø12.000 pin sits in a Ø12.600 saddle: a 0.300 mm radial
-// clearance, confirmed analytically by check_interference to 5e-8 mm. Meshed at
-// ~3 mm the interface reported a closest approach of 0.03665 mm and the resolution
-// guard — correctly, on that number — demanded an interface element size of
-// 0.147 mm, which no fill on the machine could deliver at any background size. The
-// clearance was never 0.03665 mm. A candidate pair is two boundary NODES, so what
-// it measures is n̂·(p_b − p_a): the two meshes sampled the arc at different
-// angular positions (13 divisions against 12 here, a real mesher's drift), and the
-// projection of that offset onto the facet normal eats the clearance — most of it,
-// or more, since the sign can flip and report a 0.300 mm gap as interpenetration.
+// A Ø12.000 pin sits in a Ø12.600 saddle: a 0.300 mm radial clearance. Meshed at ~3 mm, the flat
+// facets of the bore cut into it and read less than a third of that, and the resolution guard would
+// ask for elements three times as fine as the fit needs.
 //
-// So the gap is measured on the analytic faces (ContactGapProbe): the signed
-// distance from each node to the OTHER body's own surface, which for nested
-// cylinders is r_bore − r_pin at every node however coarsely they are faceted. The
-// facet value is kept beside it, and the difference is reported.
+// So the gap is measured on the analytic faces (ContactGapProbe), which for nested cylinders is
+// r_bore − r_pin everywhere however coarsely they are faceted. The facet value is kept beside it,
+// and the difference is reported.
 TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one") {
     const double r_pin = 6.000, r_bore = 6.300, clearance = r_bore - r_pin;
     // ~3 mm elements: 13 divisions of the pin's 37.70 mm circumference (2.90 mm),
@@ -1581,24 +1565,13 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
     const int n_pin = static_cast<int>(m.points.size() / 3);
     add_tube(m, 1, 12, 3, r_bore, 9.3, 0.0, 9.0, 0.0, 0.0);
 
-    // The analytic oracle: two concentric cylinders, so the signed distance from a
-    // node to the other body's face is the surface-normal offset — the closed form
-    // of what BRepExtrema/GeomAPI_ProjectPointOnSurf computes on a real face
-    // (detail::make_cad_gap_probe in sim/fea_run.cpp does that on the study's own
-    // STEP; this test is OCCT-free by construction).
+    // The analytic oracle: two concentric cylinders, so the clearance is the difference of
+    // their radii everywhere (detail::make_cad_gap_probe in sim/fea_run.cpp measures it on the
+    // study's own STEP; this test is OCCT-free by construction).
     struct NestedCylinders : chudware::sim::ContactGapProbe {
         double r_pin = 0.0, r_bore = 0.0;
-        static double radius(const double* p) {
-            return std::sqrt(p[0] * p[0] + p[1] * p[1]);
-        }
-        bool pair_gap_mm(int, const double* pa, int, const double* pb,
-                         double& gap_mm) const override {
-            const double mid = 0.5 * (r_pin + r_bore);
-            const bool a_on_pin = radius(pa) < mid;
-            if (a_on_pin == (radius(pb) < mid)) return false;  // same body: no CAD gap
-            const double* on_pin = a_on_pin ? pa : pb;
-            const double* on_bore = a_on_pin ? pb : pa;
-            gap_mm = std::min(r_bore - radius(on_pin), radius(on_bore) - r_pin);
+        bool gap_at(int, const double*, int, const double*, double& gap_mm) const override {
+            gap_mm = r_bore - r_pin;
             return true;
         }
     };
@@ -1625,9 +1598,8 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
     CHECK(cad.median_gap0_mm == doctest::Approx(clearance).epsilon(0.0167));
     CHECK(cad.gap_analytic_pairs == static_cast<int>(cad.springs.size()));
     CHECK(cad.gap_fallback_nodes == 0);
-    // The facets, on the same mesh, do not: their closest approach is a fraction of
-    // the clearance (and this is the number the old guard measured).
-    CHECK(cad.min_gap_facet_mm < 0.1 * clearance);
+    // The facets, on the same mesh, do not.
+    CHECK(cad.min_gap_facet_mm < 0.4 * clearance);
     CHECK(cad.min_gap_facet_mm == doctest::Approx(facet.min_gap0_mm).epsilon(1e-9));
     CHECK(cad.facet_error_mm ==
           doctest::Approx(cad.min_gap0_mm - cad.min_gap_facet_mm).epsilon(1e-9));
@@ -1651,23 +1623,12 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
           doctest::Approx(chudware::sim::kContactMaxHOverGap * clearance)
               .epsilon(0.02));
     CHECK(cad_res.required_interface_size_mm > 1.0);
-    // The seat limit and the penetration accounting read the same analytic gap.
-    // Two bodies 0.300 mm apart have no initial penetration, and the analytic
-    // measurement says so; the facets claim 0.247 mm of it, which is what used to
-    // be clamped away and reported as "this interface's own surface error".
     CHECK(cad.initial_penetration_max_mm == 0.0);
-    CHECK(facet.initial_penetration_max_mm > 0.2);
     CHECK(cad.seat_limit_mm ==
           doctest::Approx(0.5 * cad.interface_h_mm).epsilon(1e-9));
-    // ── The pre-fix control, on the SAME mesh and the SAME geometry ─────────────
-    // Measured on the facets the fit does not merely look tight — it looks
-    // INTERFERING (closest approach −0.247 mm), so the guard loses the clearance
-    // criterion altogether and judges a patch that does not exist. That is the
-    // defect: not a conservative number, a wrong one.
-    CHECK(chudware::sim::criterion_is(facet_res.criterion, chudware::sim::kCriterionPatchArea));
-    CHECK(facet_res.gap_mm == 0.0);
+    // Judged on the facets, the same mesh would have to be three times as fine.
     CHECK_FALSE(facet_res.gap_analytic);
-    CHECK(facet_res.ratio == 0.0);
+    CHECK(facet_res.required_interface_size_mm < 0.4 * cad_res.required_interface_size_mm);
 
     std::printf("(k) pin r%.3f in bore r%.3f at ~3 mm: CAD gap %.6f mm (median "
                 "%.6f), facets %.6f mm, facet_error %.6f mm; h_interface %.4f mm, "
@@ -1677,6 +1638,108 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
                 cad.min_gap_facet_mm, cad.facet_error_mm, cad_res.h_interface_mm,
                 cad_res.ratio, cad_res.required_interface_size_mm, facet_res.gap_mm,
                 facet_res.criterion, facet_res.required_interface_size_mm);
+}
+
+// The middle of a flat facet of the pin lies 0.076 mm inside its round face, so the facets are up to
+// 0.176 mm apart where the fit has 0.1 mm of play. Those points still belong to the contact.
+TEST_CASE("contact: a pin with coarse facets touches all round, not only near its nodes") {
+    constexpr double radius = 5.0, play = 0.1, length = 4.0;
+    Mesh m;
+    add_tube(m, 1, 18, 2, 3.0, radius, 0.0, length, 0.0, 0.0);
+    add_tube(m, 1, 40, 4, radius + play, 8.0, 0.0, length, 0.0, 0.0);
+    struct Probe : chudware::sim::ContactGapProbe {
+        bool gap_at(int, const double*, int, const double*, double& gap) const override {
+            gap = play;
+            return true;
+        }
+    } probe;
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.12;
+    options.gap_probe = &probe;
+    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(found.error.empty());
+    CHECK(found.candidate_area_mm2 == doctest::Approx(2 * M_PI * radius * length).epsilon(0.03));
+}
+
+// The bore is 0.02 mm from the shaft, and the face round it 0.4 mm from the shaft's shoulder. The
+// closest place of the shaft is the wrong answer for a push along the shaft.
+TEST_CASE("contact: a gap is measured the way the push goes") {
+    Mesh m;
+    add_box(m, 2, 2, 1, 0, 0, 0, 10, 10, 5);
+    add_box(m, 3, 3, 1, 0, 0, 5.4, 10, 10, 5);
+    struct Probe : chudware::sim::ContactGapProbe {
+        bool gap_at(int, const double*, int, const double*, double& gap) const override {
+            gap = 0.02;
+            return true;
+        }
+        bool normal_at(int, const double*, int, const double*, std::array<double, 3>& n) const override {
+            n = {1.0, 0.0, 0.0};
+            return true;
+        }
+    } probe;
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.5;
+    options.gap_probe = &probe;
+    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE_FALSE(found.springs.empty());
+    for (const auto& s : found.springs) CHECK(s.gap0_mm == doctest::Approx(0.4));
+}
+
+TEST_CASE("contact: a roller on elements wider than its contact has no peak below the mean pressure") {
+    Mesh m;
+    add_box(m, 5, 2, 2, -10, 0, -8, 20, 8, 8);
+    const int base_nodes = static_cast<int>(m.points.size() / 3);
+    Mesh roller;
+    add_tube(roller, 2, 24, 2, 10.0, 20.0, 0.0, 8.0, 0.0, 0.0);
+    for (std::size_t i = 0; i < roller.points.size(); i += 3) {  // stand it on the block, axis along y
+        const double x = roller.points[i], y = roller.points[i + 1], z = roller.points[i + 2];
+        m.points.insert(m.points.end(), {x, z, y + 20.0});
+    }
+    for (std::size_t e = 0; e < roller.tets.size(); e += 4)
+        for (int k : {0, 2, 1, 3}) m.tets.push_back(roller.tets[e + static_cast<std::size_t>(k)] + base_nodes);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.2;
+    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(found.error.empty());
+    std::vector<double> force(m.points.size(), 0.0);
+    std::vector<int> lid;
+    for (int i = base_nodes; i < static_cast<int>(m.points.size() / 3); ++i)
+        if (m.points[static_cast<std::size_t>(i) * 3 + 2] > 39.9) lid.push_back(i);
+    for (int i : lid) force[static_cast<std::size_t>(i) * 3 + 2] = -300.0 / static_cast<double>(lid.size());
+    FeaContactReport report;
+    const auto r = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, -8), force, 4, {},
+                                            found.springs, FeaContactOptions{}, report);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const auto& g = report.groups.at(0);
+    CHECK(g.contact_force_n == doctest::Approx(300.0).epsilon(0.01));
+    CHECK(g.max_contact_pressure_mpa >= g.contact_force_n / g.contact_area_mm2 * (1 - 1e-12));
+}
+
+// In a grid with cells as small as the small faces, the large one would fill 400 million of them.
+TEST_CASE("contact: a very large face beside very small ones is found without a huge table") {
+    using chudware::sim::ContactFace;
+    std::vector<double> points;
+    std::vector<ContactFace> faces;
+    const auto quad = [&](int body, double side, double z, double up) {
+        ContactFace f;
+        for (const auto& [x, y] : {std::pair{0.0, 0.0}, {side, 0.0}, {side, side}, {0.0, side}}) {
+            f.nodes[static_cast<std::size_t>(f.count++)] = static_cast<int>(points.size() / 3);
+            points.insert(points.end(), {x, y, z});
+        }
+        f.body = body;
+        f.outward = Eigen::Vector3d(0, 0, up);
+        f.size = side;
+        faces.push_back(f);
+    };
+    quad(0, 1000.0, 0.0, 1.0);
+    for (int i = 0; i < 3; ++i) quad(1, 0.05, 0.01, -1.0);
+    const chudware::sim::ContactFaces both(points, faces, 0.02);
+    for (const auto& p : both.points_of(both.faces()[1])) {
+        const auto hits = both.across(p.at, Eigen::Vector3d(0, 0, -1), both.faces()[1], 0.5);
+        REQUIRE(hits.size() == 1);
+        CHECK(hits[0].gap == doctest::Approx(0.01));
+        CHECK(hits[0].face == &both.faces()[0]);
+    }
 }
 
 TEST_CASE("heterogeneous bonded and contact bars reproduce series compliance") {
@@ -1714,7 +1777,8 @@ TEST_CASE("heterogeneous bonded and contact bars reproduce series compliance") {
     REQUIRE_FALSE(candidates.springs.empty());
     std::vector<chudware::sim::BondSpring> bonds;
     for (const auto& s : candidates.springs) {
-        CHECK(s.k == doctest::Approx(70000 * candidates.char_len_mm * options.penalty_scale));
+        CHECK(s.k == doctest::Approx(chudware::sim::kContactStiffness * 70000 / s.h_mm * s.area_mm2 *
+                                     options.penalty_scale));
         bonds.push_back({s.a, s.b, s.k});
     }
     for (bool contact : {false, true}) {
@@ -1753,7 +1817,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     const int pin_nodes = static_cast<int>(m.points.size() / 3);
     add_tube(m, 2, 64, 4, radius + gap, 9.0, 0, length, 0, 0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool pair_gap_mm(int, const double*, int, const double*, double& value) const override {
+        bool gap_at(int, const double*, int, const double*, double& value) const override {
             value = gap;
             return true;
         }
@@ -1791,7 +1855,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
             fixed, loads, 4, {}, candidates.springs, solver, report);
         REQUIRE(solved.ok);
         CHECK(solved.reaction_force_n[0] == doctest::Approx(-direction * force).epsilon(0.01));
-        CHECK(report.active_pairs >= chudware::sim::kContactMinActivePairs);
+        CHECK(report.active_nodes >= chudware::sim::kContactMinNodes);
         CHECK(report.active_pairs < report.candidate_pairs);
         REQUIRE(report.groups.size() == 1);
         CHECK(report.groups[0].force_n[0] * direction > 0);
@@ -1804,7 +1868,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
         CHECK(wrong_side == 0);  // The formerly loaded side lifts off on reversal.
         CHECK(report.groups[0].max_contact_pressure_mpa >= full_bearing);
         CHECK(report.groups[0].max_contact_pressure_mpa <= hertz_peak);
-        chudware::sim::fea_contact_resolution_after_solve(resolution, report.active_pairs,
+        chudware::sim::fea_contact_resolution_after_solve(resolution, report.active_nodes,
             report.groups[0].contact_force_n, report.groups[0].contact_area_mm2);
         CHECK(resolution.resolved);
         std::printf("closed fit direction %.0f h/gap %.3f: %d/%d active, mean %.6g MPa, peak %.6g MPa"
@@ -1831,7 +1895,7 @@ TEST_CASE("contact: a clearance stays open unless closing it is asked for") {
     add_tube(m, 2, 32, 5, 3.0, 6.0, 0, 10.0, 0, 0);
     add_tube(m, 2, 32, 5, 6.1, 9.0, 0, 10.0, 0, 0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool pair_gap_mm(int, const double* a, int, const double*, double& value) const override {
+        bool gap_at(int, const double* a, int, const double*, double& value) const override {
             value = 0.02 + 0.02 * a[2];
             return true;
         }
@@ -1845,7 +1909,7 @@ TEST_CASE("contact: a clearance stays open unless closing it is asked for") {
     CHECK(open.interface_h_mm * 0.25 > 0.22);  // coarse enough that the mesh could close it all
     CHECK(open.closed_fit_pairs == 0);
     for (const auto& s : open.springs)
-        CHECK(s.gap0_mm == doctest::Approx(0.02 + 0.02 * m.points[s.a * 3 + 2]));
+        CHECK(s.gap0_mm == doctest::Approx(0.02 + 0.02 * s.at.value()[2]));
 
     // Asked for, only the end tighter than the limit closes.
     options.closed_fit = true;
@@ -1957,15 +2021,14 @@ void pull(const Mesh& m, std::vector<double>& forces, const std::array<double, 3
 struct RoundPinProbe : chudware::sim::ContactGapProbe {
     double r_pin, r_bore;
     RoundPinProbe(double pin, double bore) : r_pin(pin), r_bore(bore) {}
-    bool pair_gap_mm(int, const double*, int, const double*, double& gap) const override {
+    bool gap_at(int, const double*, int, const double*, double& gap) const override {
         gap = r_bore - r_pin;
         return true;
     }
     bool push_line(int, const double* p, int, const double*, const double* toward,
-                   std::array<double, 3>& at, std::array<double, 3>& direction) const override {
+                   std::array<double, 3>& direction) const override {
         const double r = std::hypot(p[0], p[1]);
         const double way = p[0] * toward[0] + p[1] * toward[1] > 0.0 ? 1.0 : -1.0;
-        at = {p[0] / r * r_pin, p[1] / r * r_pin, p[2]};
         direction = {way * p[0] / r, way * p[1] / r, 0.0};
         return true;
     }
@@ -2227,7 +2290,7 @@ TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch
     const int pin_nodes = static_cast<int>(m.points.size() / 3);
     add_tube(m, 2, 31, 4, 6.05, 9.0, -5.0, 15.0, 0.0, 0.0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool pair_gap_mm(int, const double*, int, const double*, double& gap) const override {
+        bool gap_at(int, const double*, int, const double*, double& gap) const override {
             gap = 0.05;
             return true;
         }
@@ -2263,7 +2326,7 @@ TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch
     REQUIRE(report.groups.size() == 1);
     CHECK(report.groups[0].force_n[0] == doctest::Approx(1500.0).epsilon(0.01));
     CHECK(report.tangential_force_fraction < 0.01);
-    CHECK(report.active_pairs >= chudware::sim::kContactMinActivePairs);
+    CHECK(report.active_nodes >= chudware::sim::kContactMinNodes);
     CHECK(report.active_pairs < report.candidate_pairs);
     std::printf("coarse off-axis bore: iterations=%d cycles_broken=%d active=%d/%d "
                 "tol_g=%.9g mm tol_f=%.9g N Rx=%.9g N\n",

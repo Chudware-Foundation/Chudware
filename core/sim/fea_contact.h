@@ -7,8 +7,9 @@
 //   1. label the node-adjacency components of the volume mesh (one per solid body),
 //   2. extract the mesh's own boundary faces (a face owned by exactly ONE element),
 //      and from them the outward normal + tributary area of every surface node,
-//   3. pair surface nodes of DIFFERENT components that FACE each other across a gap
-//      no wider than max_gap_mm, and record each pair's initial signed gap.
+//   3. at points inside those faces, find the face of ANOTHER component across a gap no
+//      wider than max_gap_mm, and record the initial signed gap there. The springs at the
+//      points add up to a pressure between the faces.
 //
 // The normals come from the tet/hex boundary faces, never from the CAD tessellation:
 // the solve happens on the mesh, so the gap that matters is the mesh's gap.
@@ -26,46 +27,33 @@ namespace chudware::sim {
 
 // ── The gap a contact study has to resolve is a property of the SURFACES ────────
 // Everything else in this file is mesh topology, and for a FLAT interface the mesh
-// gap and the real gap are the same number. On a CURVED fit they are not, and the
-// difference is not small. A candidate is formed between two boundary NODES, so the
-// gap it records is n̂·(p_b − p_a) = r_bore·cos(dtheta) − r_pin, where dtheta is
-// however far apart the two meshes happened to sample the arc — up to a whole
-// element of lateral offset, since that is the pairing tolerance. On a rover
-// hinge (pin r = 6.000 in a saddle r = 6.300, a 0.300 mm clearance) the closest
-// approach over 1899 candidate pairs read 0.03665 mm: linear facet sampling ate
-// 87.8 % of the real clearance. The h/gap guard below then demanded an interface
-// element size of 0.147 mm to resolve a gap that is really 0.300 mm wide, which no
-// mesher on the machine could deliver, and the study was refused at every setting.
+// gap and the real gap are the same number. On a CURVED fit they are not: a flat facet cuts
+// the corner of its arc by up to h^2/8r, which on a coarse mesh is a good part of a running
+// clearance.
 //
-// So the clearance is measured against the ANALYTIC CAD face instead: the signed
-// distance from the node to the other body's own surface, which is 0.300 mm at
-// every node of a nested pair of cylinders however coarsely they are faceted. The
-// facet value is kept beside it and the difference is reported (facet_error_mm) —
-// it is the one direct measurement of what the discretization is doing to this
-// interface, and it is what tells a reader whether the mesh describes the fit.
+// So the clearance is measured between the ANALYTIC CAD faces instead, however coarsely
+// they are faceted. The facet value is kept beside it and the difference is reported
+// (facet_error_mm): it tells a reader whether the mesh describes the fit.
+//
+// Every question is about a point `p` on the body of `node`, where it faces the point `q` on
+// the body of `other`. false: no CAD solid is known for one of them (a repaired region, an
+// inline mesh, a study with no STEP); the caller then keeps what the mesh says.
 struct ContactGapProbe {
     virtual ~ContactGapProbe() = default;
-    // Analytic clearance at this candidate pair (mm, signed like
-    // ContactSpring::gap0_mm: positive = separated, negative = interpenetrating).
-    // The node ids are passed so an implementation can memoize per node — a node
-    // takes part in one or two pairs, and the underlying projection is the
-    // expensive part.
-    //
-    // false means neither end can be attributed to a CAD solid — a repaired or
-    // dissolved region, an inline mesh, a study with no STEP — which is the
-    // caller's cue to keep the facet measurement for that pair and count the
-    // nodes in `gap_fallback_nodes`.
-    virtual bool pair_gap_mm(int node_a, const double* pa, int node_b,
-                             const double* pb, double& gap_mm) const = 0;
-    // Optional closest-surface direction from a toward b, for the support-cone
-    // proof. It does not change the mesh-normal penalty spring law.
-    virtual bool pair_normal(int, const double*, int, const double*,
-                             std::array<double, 3>&) const { return false; }
-    // Line of the push at `node`, which faces `other` along the mesh normal `toward`: a point
-    // on the CAD face and its normal, taken from the same body for the whole interface.
-    // `direction` is zero when no CAD face there points that way. false: no CAD known.
-    virtual bool push_line(int, const double*, int, const double*, const double*,
-                           std::array<double, 3>&, std::array<double, 3>&) const { return false; }
+    // Clearance at p (mm, signed like ContactSpring::gap0_mm).
+    virtual bool gap_at(int node, const double* p, int other, const double* q, double& gap_mm) const = 0;
+    // Direction from p to the closest point of the other body, for the support-cone proof.
+    // false also where they touch.
+    virtual bool normal_at(int, const double*, int, const double*, std::array<double, 3>&) const {
+        return false;
+    }
+    // Direction of the push at p, close to the mesh normal `toward`: the normal of the CAD face
+    // there, taken from the same body for the whole interface. Zero when no CAD face points that way.
+    virtual bool push_line(int, const double*, int, const double*, const double* toward,
+                           std::array<double, 3>&) const {
+        static_cast<void>(toward);
+        return false;
+    }
 };
 
 enum class InterfaceKind { Contact, Bonded, Free };
@@ -73,7 +61,7 @@ enum class InterfaceKind { Contact, Bonded, Free };
 struct ContactCandidateOptions {
     // Widest mesh gap still treated as a contact candidate (mm).
     double max_gap_mm = 0.5;
-    // Multiplies the default penalty stiffness E * characteristic element length.
+    // Multiplies the default contact stiffness (kContactStiffness).
     double penalty_scale = 1.0;
     // How opposed two surface normals must be to count as facing surfaces:
     // dot(n_a, n_b) <= -min_opposition. 0.35 admits a curved bore/pin interface
@@ -106,7 +94,7 @@ struct ContactCandidateOptions {
     double closed_fit_gap_mm = -1.0;
     // Directions held at single nodes, as node * 3 + axis. A flat face held straight across is a
     // symmetry plane: the part goes on behind it. It is then no surface, its rim no edge, and a
-    // point on it belongs half to the part behind.
+    // glued node on it belongs half to the part behind.
     std::vector<int> roller_dofs;
     // Spacing (mm) of ContactCandidateSet::interface_points. 0 = none.
     double interface_sample_mm = 0.0;
@@ -115,13 +103,14 @@ struct ContactCandidateOptions {
 struct ContactCandidateSet {
     std::vector<ContactSpring> springs;
     std::vector<std::array<double, 3>> support_normals; // same order/orientation as springs
-    // Per spring, the end that sits on a sharp edge of its body (60 degrees or more), or -1.
+    // Per spring, the node nearest to it on either body if that sits on a sharp edge (60 degrees or
+    // more), or -1.
     std::vector<int> edge_node;
-    // Points on both sides wherever the facets around a contact pair lie within max_gap_mm of each
-    // other: x,y,z in a row. The nodes of a coarse mesh are too far apart to mark the interface.
+    // Points on both sides wherever two touching faces lie within max_gap_mm of each other: x,y,z in
+    // a row. The springs of a coarse mesh are too far apart to mark the interface.
     std::vector<double> interface_points;
     int support_normal_analytic_pairs = 0;
-    // Same geometric pairing as contact, but these ties carry all three components
+    // Nodes on one body glued to the point of the other they sit at: they carry all three components
     // of relative displacement, including tension, through the BondSpring kernel.
     std::vector<ContactSpring> bonded;
     // The springs that carry `bonded` in the solve: see BondTies.
@@ -138,14 +127,14 @@ struct ContactCandidateSet {
     int n_components = 0;
     // group id (ContactSpring::group) -> the two component ordinals it joins, ascending.
     std::vector<std::array<int, 2>> group_components;
-    // Mean first-edge length of the mesh (mm) — the penalty-stiffness and lateral
-    // pairing scale.
+    // Mean first-edge length of the mesh (mm) — the scale of the glue, and how far apart two glued
+    // nodes may lie sideways.
     double char_len_mm = 0.0;
     int surface_nodes = 0;
     // ── Interface resolution facts, measured ON the candidate set ───────────────
     // The element size AT THE INTERFACE, not the study's background size: the median
-    // over candidate pairs of the mean boundary-face edge length incident on the
-    // pair's own node. A locally refined interface reads its refined size here even
+    // over the contact points of the mean edge length of the face there (the coarser of
+    // the two). A locally refined interface reads its refined size here even
     // though the bulk mesh is coarse, which is the whole point of the number.
     double interface_h_mm = 0.0;
     // The candidate set's own gaps (mm, signed as ContactSpring::gap0_mm), measured
@@ -155,15 +144,14 @@ struct ContactCandidateSet {
     // penetration accounting below all have to judge.
     double min_gap0_mm = 0.0;
     double median_gap0_mm = 0.0;
-    // The same two statistics measured on the MESH FACETS (n̂·(p_b − p_a)), always.
+    // The same two statistics measured on the MESH FACETS, always.
     // With no probe they equal min_gap0_mm / median_gap0_mm exactly.
     double min_gap_facet_mm = 0.0;
     double median_gap_facet_mm = 0.0;
     // min_gap0_mm − min_gap_facet_mm: how much of the real clearance the facet
     // sampling of this interface consumed. 0 without a probe. It is a measurement,
     // not a defect count — a coarse curved fit legitimately has a large one — but
-    // it is the number that says whether the mesh describes the fit at all (the
-    // rover hinge: 0.2633 mm of a 0.300 mm clearance).
+    // it is the number that says whether the mesh describes the fit at all.
     double facet_error_mm = 0.0;
     // Pairs whose gap came from the probe, and the distinct NODES of the pairs that
     // had to fall back to the facet value because neither end could be attributed
@@ -208,9 +196,9 @@ struct ContactCandidateSet {
     int closed_fit_pairs = 0;
     double closed_fit_gap_mm_max = 0.0;
     double closed_fit_limit_mm = 0.0;
-    // Total tributary area of the candidate pairs (mm^2) — the contact patch the
-    // pressure of an active subset is measured against.
+    // Area of the faces that may touch (mm^2).
     double candidate_area_mm2 = 0.0;
+    int seatable_nodes = 0;  // surface nodes the seatable points lie at, on the body with more of them
     // Non-empty means the mesh could not be interpreted (bad stride, no boundary).
     std::string error;
 };
@@ -221,8 +209,7 @@ struct ContactCandidateSet {
 // rotation is not zero: the joint then swallows the moment it should pass on, while
 // the forces still balance. The point's motion is interpolated from the partner's
 // elements, with weights that reproduce the point's position exactly, so a rigid motion
-// stretches nothing and both force and moment cross the joint. A contact pair uses the
-// same point, along its normal only.
+// stretches nothing and both force and moment cross the joint.
 class BondTies {
 public:
     BondTies(const std::vector<double>& points, const std::vector<int>& elements,
@@ -262,26 +249,26 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
 //      whether there is a clearance at all:
 //        * clearance (min gap > 0), criterion kCriterionClearance: the
 //          interface element size is more than kContactMaxHOverGap x the
-//          clearance AND fewer than kContactMinActivePairs candidates sit
-//          within the seat limit (a LENGTH — see kSeatFractionH). Both halves
+//          clearance AND the part of it within the seat limit (a LENGTH — see
+//          kSeatFractionH) reaches fewer than kContactMinNodes nodes. Both halves
 //          are required, and the second one is why: a CONFORMING interface
 //          (two flat faces across a uniform 0.05 mm gap, or a concentric pin
 //          in a 0.1 mm bore) has h/gap
-//          of 19-133 and is perfectly resolved — every pair seats together and
+//          of 19-133 and is perfectly resolved — the whole face seats together and
 //          the pressure is the real patch pressure. What kills a study is a
 //          clearance that opens faster than one element, which shows up as a
-//          closing zone the mesh placed almost no pairs in.
+//          closing zone the mesh placed almost no nodes in.
 //        * TOUCHING or coincident faces (min gap <= 0), criterion
 //          kCriterionPatchArea: there is no clearance, so h/gap is undefined
 //          (it used to be reported as "clearance 0 mm" beside a ratio of 0,
 //          which reads as a resolved interface no matter how coarse the mesh
 //          is). The interface is judged on the PATCH instead: at least
-//          kContactMinActivePairs pairs actually in contact AND at least
+//          kContactMinNodes nodes actually in contact AND at least
 //          kContactMinPatchElems elements across the candidate patch,
 //          h_interface <= sqrt(candidate_area) / kContactMinPatchElems.
-//   2. A POSTERIORI: load crossed the interface through fewer than
-//      kContactMinActivePairs pairs. Three pairs cannot carry a distributed
-//      pressure whatever the geometry looked like beforehand.
+//   2. A POSTERIORI: load crossed the interface at fewer than kContactMinNodes
+//      nodes. Three nodes cannot carry a distributed pressure whatever the geometry
+//      looked like beforehand.
 //
 // The refusal names the element size that WOULD resolve it, which is what
 // contact.interface_size_mm applies as LOCAL refinement on the candidate faces.
@@ -310,17 +297,18 @@ struct ContactResolution {
     double ratio = 0.0;            // h_interface_mm / gap_mm (0 under kCriterionPatchArea)
     int candidate_pairs = 0;
     int seatable_pairs = 0;
+    int seatable_nodes = 0;
     // The length that decided `seatable_pairs` (mm) — see kSeatFractionH — and the
     // deepest initial penetration the placement/facet error produced (mm, positive),
     // which was clamped to a touching gap instead of becoming k*penetration of
     // preload.
     double seat_limit_mm = 0.0;
     double initial_penetration_max_mm = 0.0;
-    int active_pairs = -1;         // -1 until the solve has run
-    int min_active_pairs = 0;      // the threshold that was applied
+    int active_nodes = -1;         // -1 until the solve has run
+    int min_active_nodes = 0;      // the threshold that was applied
     double max_ratio = 0.0;        // the ratio threshold (0 under kCriterionPatchArea)
-    double contact_area_mm2 = 0.0; // tributary area of the load-carrying pairs
-    // Tributary area of every candidate pair — the patch the interface has to
+    double contact_area_mm2 = 0.0; // the area that carries load
+    // The area that may touch — the patch the interface has to
     // resolve when there is no clearance to resolve (see `criterion`).
     double candidate_area_mm2 = 0.0;
     // The coarsest interface element size the PATCH criterion admits:
@@ -365,7 +353,12 @@ struct ContactResolution {
 };
 
 inline constexpr double kContactMaxHOverGap = 4.0;
-inline constexpr int kContactMinActivePairs = 6;
+inline constexpr int kContactMinNodes = 6;
+// Stiffness of touching faces per unit of area, in E/h of the coarser of the two elements. The parts
+// then overlap by a tenth of what an element squashes. A third of it read the stress under a round
+// contact 4 % low, three times as much took more rounds and changed it by 1 %
+// (docs/simulation/SOLVER_VERIFICATION.md, "Contact against Hertz").
+inline constexpr double kContactStiffness = 10.0;
 // Elements across the candidate patch required when the faces touch (gap <= 0):
 // h_interface <= sqrt(candidate_area) / 3, i.e. three elements across a square
 // patch of the same area. Below that a "pressure" is one or two nodes wide.
@@ -449,12 +442,12 @@ ContactSupportCone fea_contact_support_cone(const ContactCandidateSet& candidate
 // A-priori resolution judgement on the candidate set (before any solve).
 ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates);
 
-// Fold the solved active set into the judgement: `active_pairs` is the solver's own
-// active count, `contact_force_n` the total resultant it carried and
-// `contact_area_mm2` the tributary area of those active pairs. A refusal here is
+// Fold the solved active set into the judgement: `active_nodes` is the solver's own
+// count (FeaContactReport::active_nodes), `contact_force_n` the total resultant it carried and
+// `contact_area_mm2` the area they stand for. A refusal here is
 // the a-posteriori clause; it never overturns an a-priori one.
 void fea_contact_resolution_after_solve(ContactResolution& resolution,
-                                        int active_pairs, double contact_force_n,
+                                        int active_nodes, double contact_force_n,
                                         double contact_area_mm2);
 
 // Fold the LOAD PATH into the judgement — call this after

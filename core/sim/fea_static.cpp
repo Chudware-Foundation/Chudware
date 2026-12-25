@@ -1498,15 +1498,13 @@ struct ContactPair {
     double kt = 0.0;  // tangential stabilization stiffness (k * options.tangential_stabilization)
     double gap0 = 0.0;
     double area = 0.0;
-    double area_b = 0.0;
     double h = 0.0;  // coarser side's element size, mm
     int group = 0;
     double n[3] = {0.0, 0.0, 1.0};
-    Eigen::Vector3d support, support_at;  // ContactSpring's; support is a unit vector or zero
+    Eigen::Vector3d support, at;          // ContactSpring's; support is a unit vector or zero
     double mu = 0.0;                      // friction coefficient
     ContactFriction friction;             // what friction does here once solved
     std::vector<std::pair<int, double>> opening;  // node, weight; ContactSpring::opening
-    std::vector<double> opening_area;
 };
 
 // What is left of `load` after the best pushes x >= 0 in A x = load (Lawson-Hanson; the
@@ -2143,7 +2141,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.mu = s.friction;
             p.gap0 = s.gap0_mm;
             p.area = s.area_mm2;
-            p.area_b = s.area_b_mm2;
             p.h = s.h_mm;
             p.group = s.group;
             p.n[0] = nx / len;
@@ -2151,10 +2148,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.n[2] = nz / len;
             p.support = {p.n[0], p.n[1], p.n[2]};
             if (s.support) p.support = {(*s.support)[0], (*s.support)[1], (*s.support)[2]};
-            p.support_at = Eigen::Vector3d::Map(
-                s.support_at ? s.support_at->data() : &points[static_cast<std::size_t>(s.a) * 3]);
+            p.at = Eigen::Vector3d::Map(s.at ? s.at->data() : &points[static_cast<std::size_t>(s.a) * 3]);
             p.opening = s.opening;
-            p.opening_area = s.opening_area_mm2;
             if (p.opening.empty()) p.opening = {{s.a, -1.0}, {s.b, 1.0}};
             for (const auto& [node, weight] : p.opening)
                 if (node < 0 || node >= n_nodes || !std::isfinite(weight)) {
@@ -2976,8 +2971,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                 way += cp.mu * (std::cos(turn) * side + std::sin(turn) * other);
                             }
                             const Eigen::Index at = p * ways_round + w;
-                            add_force(push.col(at), cp.a, cp.support_at, -way);
-                            add_force(push.col(at), cp.b, cp.support_at, way);
+                            add_force(push.col(at), cp.a, cp.at, -way);
+                            add_force(push.col(at), cp.b, cp.at, way);
                             leave_out_held(push.col(at));
                             push(rows, at) = 1e-4 / load.norm();
                             const double length = push.col(at).norm();
@@ -4321,7 +4316,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             if (it == parts.end()) continue;
                             push.segment<3>(it->second.row) += sign * n;
                             push.segment<3>(it->second.row + 3) +=
-                                sign * arm(it->second, cp.support_at).cross(n);
+                                sign * arm(it->second, cp.at).cross(n);
                         }
                         hold += push * push.transpose();
                         if (!(cp.mu > 0.0)) continue;
@@ -4334,7 +4329,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                 if (it == parts.end()) continue;
                                 push.segment<3>(it->second.row) += sign * way;
                                 push.segment<3>(it->second.row + 3) +=
-                                    sign * arm(it->second, cp.support_at).cross(way);
+                                    sign * arm(it->second, cp.at).cross(way);
                             }
                             hold += push * push.transpose();
                         }
@@ -4725,21 +4720,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // a local contact pressure, not a resultant divided by a nominal patch.
     if (contact_mode && contact_report) {
         std::map<int, FeaContactGroup> by_group;
-        // Tributary area is a property of a NODE, not of a pair, and one node can appear in
-        // two pairs, so each body's area is summed once per node.
-        // Pressure is a local average, not force over area at one node: with unmatched
-        // meshes several partners load one node and none its neighbour, and a quadratic
-        // face carries nothing at its corners. Per node it was wrong by up to 3x (Hertz
-        // case in test_fea_verification.cpp).
-        struct NodeLoad {
+        struct Push {
+            Eigen::Vector3d at;
             double force = 0.0, area = 0.0, h = 0.0;
-            bool active = false;
         };
-        // Both bodies are measured. Nodes just outside a small pad pair with its edge, so the
-        // larger body alone reports too wide a patch and too low a pressure.
-        std::map<int, std::array<std::map<int, NodeLoad>, 2>> node_load;  // group -> body -> node
+        std::map<int, std::vector<Push>> pushes;
         double sum_normal = 0.0, sum_tangential = 0.0;
         int total_active = 0;
+        std::array<std::set<int>, 2> reached;
         for (std::size_t p = 0; p < pairs.size(); ++p) {
             const ContactPair& cp = pairs[p];
             auto it = by_group.find(cp.group);
@@ -4750,10 +4738,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             FeaContactGroup& g = it->second;
             ++g.candidate_pairs;
-            NodeLoad* sides[2] = {&node_load[cp.group][0][cp.a], &node_load[cp.group][1][cp.b]};
-            sides[0]->area = cp.area;
-            sides[1]->area = cp.area_b;
-            for (NodeLoad* side : sides) side->h = std::max(side->h, cp.h);
+            pushes[cp.group].push_back({cp.at, 0.0, cp.area, cp.h});
             if (contact_active.empty() || !contact_active[p]) continue;
             const auto du = pair_opening(cp, u_full);
             const double rel_n = along_normal(cp, du);
@@ -4761,6 +4746,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             const double compression = -cp.k * gap;  // > 0 while pressed together
             ++g.active_pairs;
             ++total_active;
+            reached[0].insert(cp.a);
+            reached[1].insert(cp.b);
             for (int d = 0; d < 3; ++d) g.force_n[static_cast<std::size_t>(d)] += compression * cp.n[d];
             double t2 = 0.0;
             for (int d = 0; d < 3; ++d) {
@@ -4769,67 +4756,43 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             sum_normal += std::abs(compression);
             sum_tangential += std::sqrt(t2);
-            for (NodeLoad* side : sides) side->active = true;
-            // The push as the solve applied it: one node (the last entry) against a point between
-            // the nodes of the other body, by their weights. Booking all of it on the nearest node
-            // counted some nodes twice, and the peak rose without limit on a finer unmatched mesh.
-            const auto& [pusher, sign] = cp.opening.back();
-            const int own = pusher == cp.a ? 0 : 1;
-            sides[own]->force += compression;
-            for (std::size_t n = 0; n + 1 < cp.opening.size(); ++n) {
-                NodeLoad& at = node_load[cp.group][1 - own][cp.opening[n].first];
-                at.force += std::copysign(1.0, -sign) * cp.opening[n].second * compression;
-                if (n < cp.opening_area.size()) at.area = cp.opening_area[n];
-            }
+            pushes[cp.group].back().force = compression;
+            g.contact_area_mm2 += cp.area;
             g.max_penetration_mm = std::max(g.max_penetration_mm, -gap);
         }
-        for (const auto& [group, bodies] : node_load)
-          for (const auto& loads : bodies) {
+        for (auto& [group, points_in] : pushes) {
             FeaContactGroup& g = by_group[group];
-            double patch = 0.0, pressed = 0.0;
-            for (const auto& [node, load] : loads)
-                pressed += load.force, patch += load.active ? load.area : 0.0;
-            // Hand-built springs may give no area for node b.
-            if (patch > 0.0 && (g.contact_area_mm2 == 0.0 || patch < g.contact_area_mm2))
-                g.contact_area_mm2 = patch;
-            using Entry = std::pair<double, const std::pair<const int, NodeLoad>*>;
-            std::vector<Entry> by_x;
-            for (const auto& entry : loads)
-                by_x.emplace_back(points[static_cast<std::size_t>(entry.first) * 3], &entry);
-            // Nodes at the same x stay in node order, so equal runs add up the same way.
-            std::stable_sort(by_x.begin(), by_x.end(),
-                             [](const Entry& a, const Entry& b) { return a.first < b.first; });
-            const auto pressure = [&](const Entry& centre, double radius) {
-                const NodeLoad& own = centre.second->second;
+            // Points at the same x stay in order, so equal runs add up the same way.
+            std::stable_sort(points_in.begin(), points_in.end(),
+                             [](const Push& a, const Push& b) { return a.at(0) < b.at(0); });
+            // The push at a single point carries the mesh's own ripple: average it, the nearer the more.
+            // Wider than this reads a round peak lower, narrower lets the ripple through
+            // (Hertz case in test_fea_verification.cpp).
+            constexpr double kRadius = 0.75;  // of the element
+            const auto pressure = [&](const Push& centre, double radius) {
                 if (!(radius > 0.0))  // hand-built springs carry no element size
-                    return own.area > 0.0 ? own.force / own.area : 0.0;
-                const double* pi = &points[static_cast<std::size_t>(centre.second->first) * 3];
+                    return centre.area > 0.0 ? centre.force / centre.area : 0.0;
                 double force = 0.0, area = 0.0;
-                for (auto it = std::lower_bound(by_x.begin(), by_x.end(), centre.first - radius,
-                                                [](const Entry& e, double x) { return e.first < x; });
-                     it != by_x.end() && it->first <= centre.first + radius; ++it) {
-                    const double* pj = &points[static_cast<std::size_t>(it->second->first) * 3];
-                    const double weight =
-                        1.0 - std::hypot(pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]) / radius;
+                for (auto it = std::lower_bound(points_in.begin(), points_in.end(), centre.at(0) - radius,
+                                                [](const Push& e, double x) { return e.at(0) < x; });
+                     it != points_in.end() && it->at(0) <= centre.at(0) + radius; ++it) {
+                    const double weight = 1.0 - (it->at - centre.at).norm() / radius;
                     if (weight <= 0.0) continue;
-                    force += weight * it->second->second.force;
-                    area += weight * it->second->second.area;
+                    force += weight * it->force;
+                    area += weight * it->area;
                 }
                 return area > 0.0 ? force / area : 0.0;
             };
-            const Entry* top = nullptr;
-            double highest = 0.0;
-            for (const Entry& at : by_x) {
-                if (!at.second->second.active) continue;
-                const double p = pressure(at, 1.5 * at.second->second.h);
-                if (p > highest) highest = p, top = &at;
+            const Push* top = nullptr;
+            for (const Push& at : points_in) {
+                if (!(at.force > 0.0)) continue;
+                const double here = pressure(at, kRadius * at.h);
+                if (here > g.max_contact_pressure_mpa) g.max_contact_pressure_mpa = here, top = &at;
             }
-            const double mean = patch > 0.0 ? pressed / patch : 0.0;
-            if (std::max(highest, mean) <= g.max_contact_pressure_mpa) continue;
-            g.max_contact_pressure_mpa = std::max(highest, mean);
             // A round peak loses in proportion to the area averaged, so twice the area shows the loss.
-            g.peak_pressure_loss =
-                top ? std::max(0.0, 1.0 - pressure(*top, 1.5 * std::sqrt(2.0) * top->second->second.h) / highest) : 0.0;
+            if (top)
+                g.peak_pressure_loss = std::max(
+                    0.0, 1.0 - pressure(*top, kRadius * std::sqrt(2.0) * top->h) / g.max_contact_pressure_mpa);
         }
         if (frictional) {
             std::map<int, std::vector<SlidePoint>> slide;
@@ -4842,7 +4805,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 g.friction_limit_n += cp.mu * f.push_n;
                 ++(f.slides || !(cp.mu > 0.0) ? g.sliding_pairs : g.sticking_pairs);
                 g.max_slip_mm = std::max(g.max_slip_mm, f.slip_mm);
-                slide[cp.group].push_back({node_pt(cp.opening.back().first), {cp.n[0], cp.n[1], cp.n[2]},
+                slide[cp.group].push_back({cp.at, {cp.n[0], cp.n[1], cp.n[2]},
                                            Eigen::Vector3d::Map(f.force_n.data()), f.push_n, cp.mu * f.push_n});
             }
             for (const auto& [group, at] : slide) by_group[group].sliding_share = chudware::sim::sliding_share(at);
@@ -4854,9 +4817,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             g.contact_force_n = std::sqrt(g.force_n[0] * g.force_n[0] +
                                           g.force_n[1] * g.force_n[1] +
                                           g.force_n[2] * g.force_n[2]);
+            // On a strip narrower than an element the average above takes in points beside it that do
+            // not touch.
+            if (g.contact_area_mm2 > 0.0)
+                g.max_contact_pressure_mpa =
+                    std::max(g.max_contact_pressure_mpa, g.contact_force_n / g.contact_area_mm2);
             contact_report->groups.push_back(g);
         }
         contact_report->active_pairs = total_active;
+        contact_report->active_nodes = static_cast<int>(std::max(reached[0].size(), reached[1].size()));
         contact_report->tangential_force_fraction =
             sum_normal > 0.0 ? sum_tangential / sum_normal : 0.0;
     }

@@ -1034,7 +1034,6 @@ bool declares_body_interfaces(const json& study) {
 // Share of the contact force on sharp edges above which a study is an edge bite. A flat pad
 // two elements wide still has about half of it on its rim.
 constexpr double kEdgeBiteFraction = 0.75;
-constexpr size_t kCoarseContactPairs = 250;
 // A contact-held part that carries less of the load than this is below what the solve resolves.
 constexpr double kMinJudgedShare = 0.01;
 constexpr const char* kClosedFitNote =
@@ -1056,7 +1055,8 @@ json contact_resolution_json(const ContactResolution& r) {
              // face; it was clamped to a touching gap rather than turned into force.
              {"seat_limit_mm", round_nd(r.seat_limit_mm, 6)},
              {"initial_penetration_max_mm", round_nd(r.initial_penetration_max_mm, 6)},
-             {"min_active_pairs", r.min_active_pairs},
+             {"seatable_nodes", r.seatable_nodes},
+             {"min_active_nodes", r.min_active_nodes},
              {"candidate_area_mm2", round_nd(r.candidate_area_mm2, 6)},
              {"required_interface_size_mm", round_nd(r.required_interface_size_mm, 4)},
              // Where gap_mm came from, and what the mesh alone would have said.
@@ -1086,8 +1086,8 @@ json contact_resolution_json(const ContactResolution& r) {
         out["ratio"] = round_nd(r.ratio, 4);
         out["max_ratio"] = r.max_ratio;
     }
-    if (r.active_pairs >= 0) {
-        out["active_pairs"] = r.active_pairs;
+    if (r.active_nodes >= 0) {
+        out["active_nodes"] = r.active_nodes;
         out["contact_area_mm2"] = round_nd(r.contact_area_mm2, 6);
     }
     if (!r.reason.empty()) out["reason"] = r.reason;
@@ -1206,12 +1206,11 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     // costs a million elements.
     if (const double interface_size = contact_interface_size_mm(study);
         interface_size > 0.0) {
-      // No gap probe here, deliberately: this pass wants SEED LOCATIONS, and the
-      // facet gap only ever understates a curved clearance, so a facet-measured
-      // set is a superset of the analytic one — every face the study will later
-      // judge is refined, plus a few that turn out to be further apart than
-      // max_gap_mm. Paying for a second CAD read to refine slightly fewer faces
-      // would be the wrong trade.
+      // No gap probe here, deliberately: this pass wants SEED LOCATIONS. With
+      // interface_sample_mm set, faces count up to max_gap_mm plus what flat facets
+      // can lie off a round surface, so every face the study will later judge is
+      // refined, plus a few that turn out to be further apart. Paying for a second
+      // CAD read to refine slightly fewer faces would be the wrong trade.
       ContactCandidateOptions seed_options;
       seed_options.max_gap_mm = contact_max_gap_mm(study);
       seed_options.interface_sample_mm = 2.0 * interface_size;
@@ -2028,8 +2027,7 @@ namespace {
 //      names none, the one whose boundary is nearest: a midside node on a chord can
 //      be nearer to the other body than to its own when the clearance is small,
 //   2. how far is the node from the OTHER solid's boundary, signed?
-// Both are the same primitive, so one memo table serves both: a node takes part
-// in one or two pairs and each pair asks about two solids.
+// Both are the same primitive, so one memo table serves both.
 class CadGapProbe final : public ContactGapProbe {
 public:
     CadGapProbe(std::vector<TopoDS_Solid> solids, double reach_mm,
@@ -2059,66 +2057,37 @@ public:
 
     std::size_t bodies() const { return bodies_.size(); }
 
-    bool pair_gap_mm(int node_a, const double* pa, int node_b, const double* pb,
-                     double& gap_mm) const override {
-        const int own_a = owner(node_a, pa);
-        const int own_b = owner(node_b, pb);
-        if (own_a < 0 || own_b < 0 || own_a == own_b) return false;
-        double ga = 0.0, gb = 0.0;
-        const bool ok_a = signed_gap(node_a, pa, own_b, ga);
-        const bool ok_b = signed_gap(node_b, pb, own_a, gb);
-        // A midside node of a straight-edged element lies on the chord, up to several hundredths
-        // of a millimetre off its own round face. That is not part of the gap.
-        double off = 0.0;
-        if (ok_a && signed_gap(node_a, pa, own_a, off)) ga += off;
-        if (ok_b && signed_gap(node_b, pb, own_b, off)) gb += off;
-        if (ok_a && ok_b) {
-            // The CLOSEST of the two perpendicular measurements. Each is exact for
-            // a concentric fit; where the clearance varies along the interface the
-            // smaller one is the approach the contact will close first, which is
-            // the number the guard and the seat limit are about.
-            gap_mm = std::min(ga, gb);
-            return true;
-        }
-        if (ok_a) { gap_mm = ga; return true; }
-        if (ok_b) { gap_mm = gb; return true; }
-        return false;
+    bool gap_at(int node, const double* p, int other, const double* q, double& gap_mm) const override {
+        const int own = owner(node, p), across = owner(other, q);
+        if (own < 0 || across < 0 || own == across) return false;
+        const Measurement& to_other = measurement(p, across);
+        if (!std::isfinite(to_other.gap)) return false;
+        gap_mm = to_other.gap;
+        // A point of a flat facet lies off its own round face, on a coarse mesh by several hundredths
+        // of a millimetre. That is not part of the gap.
+        const Measurement& to_own = measurement(p, own);
+        if (std::isfinite(to_own.gap)) gap_mm += to_own.gap;
+        return true;
     }
 
-    bool pair_normal(int node_a, const double* pa, int node_b, const double* pb,
-                     std::array<double, 3>& normal) const override {
-        const int own_a = owner(node_a, pa), own_b = owner(node_b, pb);
-        if (own_a < 0 || own_b < 0 || own_a == own_b) return false;
-        // owner() populated both node/body measurements. Reuse the exact closest
-        // points rather than projecting onto CAD again or guessing from facets.
-        std::lock_guard<std::mutex> lock(mu_);
-        const auto a = memo_.find(static_cast<long long>(node_a) * 64LL + own_b);
-        const auto b = memo_.find(static_cast<long long>(node_b) * 64LL + own_a);
-        // Match pair_gap_mm's smaller reciprocal clearance. Taking the other
-        // projection can substitute an axial end-cap or corner direction for
-        // the closer running surface and misreport the supported bearing arc.
-        if (a != memo_.end() && a->second.gap > 1e-8 &&
-            (b == memo_.end() || !std::isfinite(b->second.gap) ||
-             a->second.gap <= b->second.gap)) {
-            normal = a->second.direction;
-            return true;
-        }
-        if (b != memo_.end() && b->second.gap > 1e-8) {
-            for (int axis = 0; axis < 3; ++axis) normal[axis] = -b->second.direction[axis];
-            return true;
-        }
-        return false;
+    bool normal_at(int node, const double* p, int other, const double* q,
+                   std::array<double, 3>& normal) const override {
+        const int own = owner(node, p), across = owner(other, q);
+        if (own < 0 || across < 0 || own == across) return false;
+        const Measurement& found = measurement(p, across);
+        if (!(found.gap > 1e-8)) return false;
+        normal = found.direction;
+        return true;
     }
 
     bool push_line(int node, const double* p, int other, const double* q, const double* toward,
-                   std::array<double, 3>& at, std::array<double, 3>& direction) const override {
+                   std::array<double, 3>& direction) const override {
         const int own_p = owner(node, p), own_q = owner(other, q);
         if (own_p < 0 || own_q < 0) return false;
         int body = std::min(own_p, own_q);
         // Without a name from the mesh, both nodes can read as one body's where the gap closes.
-        double gap = 0.0;
         for (int b = 0; own_p == own_q && b < body; ++b)
-            if (signed_gap(node, p, b, gap) && signed_gap(other, q, b, gap)) body = b;
+            if (std::isfinite(measurement(p, b).gap) && std::isfinite(measurement(q, b).gap)) body = b;
         const gp_Pnt pnt(p[0], p[1], p[2]);
         const gp_Vec wanted(toward[0], toward[1], toward[2]);
         const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(pnt);
@@ -2142,10 +2111,8 @@ public:
             const double facing = normal.Dot(wanted) / std::max(wanted.Magnitude(), 1e-12);
             if (std::abs(facing) <= best) continue;
             best = std::abs(facing);
-            for (int axis = 0; axis < 3; ++axis) {
-                at[axis] = on.Coord(axis + 1);
+            for (int axis = 0; axis < 3; ++axis)
                 direction[axis] = std::copysign(1.0, facing) * normal.Coord(axis + 1);
-            }
         }
         return true;
     }
@@ -2167,16 +2134,13 @@ private:
         std::unique_ptr<BRepClass3d_SolidClassifier> classifier;
     };
 
-    // Signed distance from `p` to body `b`, memoized per (node, body). false when
+    // Signed distance from `p` to body `b`, measured once per point and body. Not a number when
     // no face of that body lies within reach_ of the point.
-    bool signed_gap(int node, const double* p, int b, double& out) const {
-        const long long key = static_cast<long long>(node) * 64LL + b;
+    const Measurement& measurement(const double* p, int b) const {
         std::lock_guard<std::mutex> lock(mu_);
-        auto it = memo_.find(key);
-        if (it == memo_.end()) it = memo_.emplace(key, measure(p, b)).first;
-        if (!std::isfinite(it->second.gap)) return false;
-        out = it->second.gap;
-        return true;
+        const auto [it, fresh] = memo_.try_emplace({p[0], p[1], p[2], static_cast<double>(b)});
+        if (fresh) it->second = measure(p, b);
+        return it->second;
     }
 
     // Called under mu_.
@@ -2212,10 +2176,9 @@ private:
         int best = -1;
         double best_d = std::numeric_limits<double>::infinity();
         for (std::size_t b = 0; b < bodies_.size(); ++b) {
-            double d = 0.0;
-            if (!signed_gap(node, p, static_cast<int>(b), d)) continue;
-            if (std::abs(d) < best_d) {
-                best_d = std::abs(d);
+            const double d = std::abs(measurement(p, static_cast<int>(b)).gap);
+            if (d < best_d) {
+                best_d = d;
                 best = static_cast<int>(b);
             }
         }
@@ -2226,7 +2189,7 @@ private:
     std::function<int(int)> solid_of_node_;  // counted from 1; 0 where the mesh does not say
     double reach_ = 0.0;
     mutable std::mutex mu_;
-    mutable std::unordered_map<long long, Measurement> memo_;
+    mutable std::map<std::array<double, 4>, Measurement> memo_;
 };
 
 }  // namespace
@@ -4664,12 +4627,9 @@ static nlohmann::json fea_run_static_impl(
                               "ordinary static study."},
                     {"notes", notes}};
             // ── The clearance a fit has is a CAD fact, so measure it on the CAD ──
-            // The pairing stays a mesh question; the GAP does not. A candidate is
-            // two boundary nodes, so its facet gap is r_bore*cos(dtheta) - r_pin
-            // for whatever dtheta the two meshes sampled — on a rover hinge
-            // saddle that read 0.03665 mm of a real 0.300 mm clearance and made
-            // the resolution guard unsatisfiable at every mesh size
-            // (fea_contact.h ContactGapProbe). The probe outlives the candidate
+            // The pairing stays a mesh question; the GAP does not. Flat facets cut
+            // the corners of a round fit: at 3 mm elements a 0.300 mm clearance reads
+            // 0.089 mm (fea_contact.h ContactGapProbe). The probe outlives the candidate
             // build below and nothing else reads it.
             std::unique_ptr<ContactGapProbe> gap_probe;
             if (const std::string geometry = study.value("step_path", std::string());
@@ -4738,7 +4698,7 @@ static nlohmann::json fea_run_static_impl(
                                               "does not touch the other body."},
                                 {"notes", notes}};
                 contact_opts.roller_dofs = all_roller_dofs;
-                contact_set = fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, contact_opts);
+            contact_set = fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, contact_opts);
             }
             contact_opts.gap_probe = nullptr;  // consumed; nothing below reads it
             if (contact_set.gap_beyond_max_pairs > 0)
@@ -4767,7 +4727,8 @@ static nlohmann::json fea_run_static_impl(
                     const int a = body_ordinal(s.a), b = body_ordinal(s.b);
                     auto& f = facts[{std::min(a, b), std::max(a, b)}];
                     ++f.pairs;
-                    if (f.nodes.insert(s.a).second) f.area += s.area_mm2;
+                    // Glue is counted by the nodes it holds; a contact point has an area of its own.
+                    if (s.group >= 0 || f.nodes.insert(s.a).second) f.area += s.area_mm2;
                 }
                 for (const auto& [pair, f] : facts)
                     interface_packet[kind].push_back(json{{"a", pair[0]}, {"b", pair[1]},
@@ -5838,8 +5799,7 @@ static nlohmann::json fea_run_static_impl(
                      {"penalty_scale", contact_opts.penalty_scale},
                      {"penalty_material_rule", "softer_body_E"},
                      {"interface_size_mm", contact_interface_size},
-                     {"penalty_stiffness_n_per_mm",
-                      per_body_material ? json(nullptr) : json(round_nd(E_mpa * contact_set.char_len_mm * contact_opts.penalty_scale, 4))},
+                     {"penalty_stiffness_n_per_mm", nullptr},  // every point has its own
                      {"max_iterations", contact_solver_opts.max_iterations},
                      {"candidate_pairs", contact_report.candidate_pairs},
                      {"active_pairs", contact_report.active_pairs},
@@ -5879,10 +5839,19 @@ static nlohmann::json fea_run_static_impl(
                            {"note", contact_resolution.load_path_note}}},
                      {"pairs", json::array()}};
         body["penalty_stiffness_range_n_per_mm"] = json::array();
+        body["penalty_stiffness_range_n_per_mm3"] = json::array();
         if (!contact_set.springs.empty()) {
-            double lo = contact_set.springs.front().k, hi = lo;
-            for (const auto& s : contact_set.springs) { lo = std::min(lo, s.k); hi = std::max(hi, s.k); }
-            body["penalty_stiffness_range_n_per_mm"] = {lo, hi};
+            std::vector<double> each, per_area;
+            for (const auto& s : contact_set.springs) {
+                each.push_back(s.k);
+                per_area.push_back(s.k / s.area_mm2);
+            }
+            const auto range = [](const std::vector<double>& v) {
+                const auto [lo, hi] = std::minmax_element(v.begin(), v.end());
+                return json::array({*lo, *hi});
+            };
+            body["penalty_stiffness_range_n_per_mm"] = range(each);
+            body["penalty_stiffness_range_n_per_mm3"] = range(per_area);
         }
         for (const FeaContactGroup& g : contact_report.groups) {
             const std::array<int, 2> comps =
@@ -5950,7 +5919,7 @@ static nlohmann::json fea_run_static_impl(
             total_area += g.contact_area_mm2;
         }
         fea_contact_resolution_after_solve(contact_resolution,
-                                           contact_report.active_pairs, total_force,
+                                           contact_report.active_nodes, total_force,
                                            total_area);
         // ── Is this contact the LOAD PATH, or just a parallel spring? ──────────
         // A resolved, well-seated patch can still answer nothing. The live keyway
@@ -6556,6 +6525,8 @@ static nlohmann::json fea_run_static_impl(
             on_edges -= s.k * gap;
             bites.push_back(contact_set.edge_node[p]);
         }
+        std::sort(bites.begin(), bites.end());
+        bites.erase(std::unique(bites.begin(), bites.end()), bites.end());
         if (contact_report.tipping_unchecked) {
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
@@ -6571,23 +6542,6 @@ static nlohmann::json fea_run_static_impl(
                 "study says how far. %.3g mm of such motion was left out of the movement shown. The "
                 "stresses don't depend on it. Fix or bolt the part if it must not move",
                 contact_report.free_motion_mm);
-            if (!out.contains("warnings") || !out["warnings"].is_array())
-                out["warnings"] = json::array();
-            out["warnings"].push_back(text);
-        }
-        // A coarse contact that only partly touches is far off. A 5 mm pin that fills its bore
-        // moved a quarter too little with 112 pairs, and a loose one 76 % too much with 205;
-        // from 435 up both agreed with finer meshes within 4 %.
-        const size_t pairs = contact_set.springs.size();
-        const bool welds_hold = !weld_specs.empty() && held_by_contact_only.empty();
-        if (!welds_hold && pairs < kCoarseContactPairs && 2 * static_cast<size_t>(contact_report.active_pairs) < pairs) {
-            char text[400];
-            std::snprintf(text, sizeof(text),
-                "contact_coarse: only %d point pairs cover the contact and less than half of them "
-                "touch, so movement can be far off: 25 %% low to 76 %% high for one pin and bore. Set "
-                "contact.interface_size_mm to about %.2g mm and compare",
-                static_cast<int>(pairs), contact_set.interface_h_mm *
-                    std::sqrt(static_cast<double>(pairs) / (2.0 * kCoarseContactPairs)));
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
             out["warnings"].push_back(text);

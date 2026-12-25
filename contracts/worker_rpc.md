@@ -4961,3 +4961,21 @@ in "Yielding: symmetry planes, what stays, a material per body". Modal and buckl
   bodies on rollers are checked now. `load_path.unsupported_fraction` leaves out the held directions.
 - A roller that holds both faces of a joint in the direction they press on each other is refused: `a roller or
   symmetry fixture (dofs) holds both faces where body A and body B touch`.
+
+## Contact pressure over the faces (2026-12-25)
+
+Touching faces press on each other at points inside the faces, no longer node on node. Movement, stress and
+pressure at a contact change in every study with contact, and results are cached anew. Bonded (glued)
+interfaces are unchanged.
+
+- A pair is now one such point: `candidate_pairs`, `active_pairs`, `seatable_pairs` and
+  `contact.interfaces.contact[].pairs` count points and are several times larger than before. `area_mm2` of a
+  pair is its share of the touching faces, so the areas add up to the area in contact.
+- `contact.resolution` has `seatable_nodes`, `active_nodes` and `min_active_nodes` (6), which replace
+  `min_active_pairs`. A study is refused when fewer than 6 surface nodes carry the load, where it used to be 6 pairs.
+- `penalty_stiffness_n_per_mm` is always null, because every pair has its own. `penalty_stiffness_range_n_per_mm`
+  keeps its meaning, and `penalty_stiffness_range_n_per_mm3` gives the stiffness per unit of area:
+  `penalty_scale` × 10 E/h, with `h` the larger of the two elements and `E` of the softer body.
+- `max_contact_pressure_mpa` is averaged over 0.75 of an element size, and is never below the mean pressure
+  (`contact_force_n` / `contact_area_mm2`).
+- The `contact_coarse` warning is gone: movement no longer depends on the mesh the way it warned about.

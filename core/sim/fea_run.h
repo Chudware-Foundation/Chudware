@@ -147,14 +147,13 @@ bool vtu_evidence_missing(const nlohmann::json& study);
 
 // ── The CAD-face gap oracle a contact study measures its clearance with ────────
 // Loads `geometry_path` (STEP or BREP — the same file the mesher meshed), explodes
-// it into solids, and answers ContactGapProbe::pair_gap_mm with the SIGNED distance
-// from each candidate node to the other body's own analytic faces. That is the
-// clearance a fit actually has; the node-to-node facet gap is the clearance the two
-// meshes happened to sample, and on a curved interface the two differ by most of
-// the fit (fea_contact.h ContactGapProbe has the rover hinge numbers).
+// it into solids, and answers ContactGapProbe with the SIGNED distance from a point of
+// one body to the other body's own analytic faces. That is the clearance a fit actually
+// has; the gap between the flat facets differs from it by a good part of the fit on a
+// curved interface (fea_contact.h ContactGapProbe).
 //
-// `reach_mm` bounds the search: a face further than this from a node is not
-// consulted, and a node with no face inside it is reported as unmeasurable so the
+// `reach_mm` bounds the search: a face further than this from a point is not
+// consulted, and a point with no face inside it is reported as unmeasurable so the
 // caller can fall back to the facet value and count it.
 //
 // `solid_of_node` names a mesh node's solid, counted from 1 in file order; 0 or no function

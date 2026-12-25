@@ -131,9 +131,8 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
     std::map<int, std::vector<Zone>> zones;
     std::map<int, double> across;  // above zero: pressed more across the bolts than along them
     for (std::size_t p = 0; p < springs.size(); ++p) {
-        // Where the force acts; the pair's other node is only near it when the meshes differ.
-        const Eigen::Vector3d at = RemotePoint::node(
-            points, springs[p].opening.empty() ? springs[p].a : springs[p].opening.back().first);
+        const Eigen::Vector3d at = springs[p].at ? Eigen::Vector3d(Eigen::Vector3d::Map(springs[p].at->data()))
+                                                 : RemotePoint::node(points, springs[p].a);
         std::size_t nearest = 0;
         Eigen::Vector3d arm = Eigen::Vector3d::Zero(), axis = Eigen::Vector3d::Zero();
         for (std::size_t i = 0; i < bolts.size(); ++i) {

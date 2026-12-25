@@ -3075,6 +3075,8 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 # by fea_static_solve_contact's active-set loop. Appended as target_sources so the
 # chudware_sim source list above is untouched.
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
+# sim/fea_contact_faces.cpp finds where a line from one body meets the mesh faces of another.
+target_sources(chudware_sim PRIVATE sim/fea_contact_faces.cpp)
 # sim/fea_friction.cpp finds which touching pairs stick and which slide, when a study has friction.
 target_sources(chudware_sim PRIVATE sim/fea_friction.cpp)
 # sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own

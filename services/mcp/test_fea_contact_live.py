@@ -402,24 +402,20 @@ def test_a_loose_pin_moves_the_same_whatever_the_mesh(tools):
     for out in (coarse, middle, fine):
         assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
         assert "contact_resolution_note" not in out["summary"], out["summary"]
-    warned = [text for text in coarse["warnings"] if "contact_coarse" in text]
-    assert warned and "25 % low to 76 % high" in warned[0], coarse["warnings"]
-    size = float(warned[0].split("interface_size_mm to about ")[1].split(" mm")[0])
-    assert 0.2 < size < 3.0, warned
-    for out in (middle, fine):
+    for out in (coarse, middle, fine):
         assert any("contact_edge_peak" in text for text in out["warnings"]), out["warnings"]
         assert out["summary"]["peak_stress_converges"] is False, out["summary"]
     moved = [out["summary"]["max_disp_mm"] for out in (coarse, middle, fine)]
     # The pin crosses the clearance and tilts until its two ends bite: 0.333 mm at the
     # loaded end by geometry alone, plus the bending of the parts.
     assert min(moved) > 0.33, moved
-    assert abs(moved[1] - moved[2]) < 0.1 * moved[2], moved
+    assert max(moved) - min(moved) < 0.05 * moved[2], moved
     # From 1.2 mm down the clearance once read 0, and a steel pin then moved 0.25 to 0.96 mm.
     # At 2.0 mm it once read 0.751 mm: 0.36 sideways and 0.52 of free sliding along its own axis.
     # A coarse mesh may be refused, but an answer must be right.
     steel = {size: solve(size, force=400.0, material="steel") for size in (2.0, 1.5, 1.2, 1.0)}
     for size, out in steel.items():
-        if size > 1.0 and "fewer than 6 pairs" in json.dumps(out):
+        if size > 1.0 and "surface node(s)" in json.dumps(out):
             continue
         measured = out["contact"]["resolution"]
         assert measured["gap_mm"] == pytest.approx(0.2, abs=0.002), (size, measured)
@@ -656,14 +652,12 @@ def test_a_pin_that_fills_its_bore_is_in_contact_from_the_start(tools, clearance
     assert out["contact"]["resolution"]["mode"] == "resolved", out["contact"]["resolution"]
     # A 0.02 mm clearance measured 0.10 mm; a pin that started loose would move further.
     assert out["summary"]["max_disp_mm"] < 0.15, out["summary"]
-    assert not any("contact_coarse" in text for text in out.get("warnings") or []), out["warnings"]
-    # A 6 mm mesh reads low on the same parts, and says so.
+    # A 6 mm mesh reads a little low on the same parts.
     coarse = run(mesh_size_mm=6.0)
     for result in (out, coarse):  # the bore holds the pin; it is not free to slide
         assert "contact_unheld" not in json.dumps(result.get("warnings") or []), result["warnings"]
     low = coarse["summary"]["max_disp_mm"] / out["summary"]["max_disp_mm"]
-    assert 0.6 < low < 1.0, (low, coarse["summary"])
-    assert any("contact_coarse" in text for text in coarse.get("warnings") or []), coarse
+    assert 0.85 < low < 1.05, (low, coarse["summary"])
 
 
 def test_deferred_unmatched_interface_refusal_keeps_diagnostics(tools):
@@ -950,9 +944,10 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     assert abs(result["preload_n"] - preload) < 1e-3 * preload, result
     # Statics: the bolt pulls with the clamp that is left plus the whole outside pull.
     assert abs(result["bolt_force_n"] - face["clamp_in_service_n"] - pull) < 0.01 * preload, joint
-    # The bolt takes a small share of the pull, near the share the hand calculation gives.
+    # The bolt takes no more of the pull than the hand calculation gives. Here it is nearly nothing:
+    # -0.2 % of the pull with 5 mm quadratic elements, because the pull also bends the upper plate.
     share = next(r["value"] for r in picked["results"] if r["key"] == "load_share")
-    assert 0.0 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
+    assert -0.01 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
 
 

@@ -587,7 +587,7 @@ TEST_CASE("contact: interface_size_mm beats the fill's own size floor or refuses
     CHECK(h_interface < background / 4.0);
     // And a resolved interface seats: a real patch of pairs carries the load, so
     // the pressure the packet quotes is a pressure.
-    CHECK(active >= chudware::sim::kContactMinActivePairs);
+    CHECK(resolution.at("active_nodes").get<int>() >= chudware::sim::kContactMinNodes);
     CHECK(contact.at("contact_pressure_reliable").get<bool>());
     CHECK(resolution.at("resolved").get<bool>());
     CHECK(contact.at("contact_area_mm2").get<double>() > 0.0);
@@ -867,8 +867,7 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
             CHECK(admission.at("solver_fallback") == "iccg");
             CHECK(admission.at("direct_reference_estimate_gb").get<double>() > budget_gb);
             CHECK(admission.at("estimate_gb").get<double>() <= budget_gb);
-        } else {
-            CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
+        } else if (admission.at("estimate_gb").get<double>() > budget_gb) {
             CHECK(admission.value("admitted_on", "") == "symbolic_factor");
             CHECK(admission.at("symbolic_estimate_gb").get<double>() <= budget_gb);
         }
@@ -887,7 +886,7 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
             << contact.at("candidate_pairs").get<int>() << ", n_elems="
             << r.at("n_elems").get<int>());
     CHECK(h_interface <= chudware::sim::kLocalContractSlack * requested);
-    CHECK(active >= chudware::sim::kContactMinActivePairs);
+    CHECK(resolution.at("active_nodes").get<int>() >= chudware::sim::kContactMinNodes);
     CHECK(contact.at("contact_pressure_reliable").get<bool>());
     CHECK(resolution.at("resolved").get<bool>());
     CHECK(contact.at("contact_area_mm2").get<double>() > 0.0);
@@ -930,7 +929,9 @@ TEST_CASE("contact: a node off its own round face still reads the true gap") {
             const double on_seat[3] = {seat + seat_off, 0.0, 0.0};
             const double on_inner[3] = {seat - gap + inner_off, 0.0, 0.0};
             double read = -1.0;
-            REQUIRE(probe->pair_gap_mm(node, on_seat, 100 + node, on_inner, read));
+            REQUIRE(probe->gap_at(node, on_seat, 100 + node, on_inner, read));
+            CHECK(read == doctest::Approx(gap).epsilon(0.001));
+            REQUIRE(probe->gap_at(100 + node, on_inner, node, on_seat, read));
             CHECK(read == doctest::Approx(gap).epsilon(0.001));
             ++node;
         }

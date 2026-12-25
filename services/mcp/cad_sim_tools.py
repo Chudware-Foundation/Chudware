@@ -7613,15 +7613,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
           * the interface is not resolved a priori. WHICH test applies is reported as
             resolution.criterion, because it depends on whether there is a clearance at
             all: "h_over_clearance" (min gap > 0) refuses when the element size AT the
-            interface is more than 4x the clearance AND fewer than 6 candidate pairs sit
-            within the SEAT LIMIT; "elements_across_patch" (TOUCHING or
+            interface is more than 4x the clearance AND the part within the SEAT LIMIT
+            reaches fewer than 6 surface nodes; "elements_across_patch" (TOUCHING or
             coincident faces, min gap <= 0, where h/gap is undefined) refuses when fewer
             than 3 elements span the candidate patch (h_interface > max_h_interface_mm =
-            sqrt(candidate_area_mm2)/3) AND fewer than 6 pairs seat, or
-          * the solved load crossed through fewer than 6 active pairs.
+            sqrt(candidate_area_mm2)/3) AND fewer than 6 surface nodes seat, or
+          * the solved load crossed at fewer than 6 surface nodes.
         The refusal carries "contact":{... "resolution":{h_interface_mm, gap_mm,
-        criterion, candidate_pairs, seatable_pairs, seat_limit_mm,
-        initial_penetration_max_mm, min_active_pairs,
+        criterion, candidate_pairs, seatable_pairs, seatable_nodes, seat_limit_mm,
+        initial_penetration_max_mm, active_nodes, min_active_nodes,
         candidate_area_mm2, required_interface_size_mm, resolved, reason, plus
         ratio/max_ratio under h_over_clearance or max_h_interface_mm /
         min_elements_across_patch under elements_across_patch}} and names the
@@ -7674,7 +7674,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         outside the two element rings there), mesh_quality, reactions (check equilibrium_error_pct first),
         plausibility, provenance, vtu_path — PLUS "contact":
           {candidate_pairs, active_pairs, contact_iterations, converged, max_gap_mm,
-           interface_size_mm, penalty_scale, penalty_stiffness_n_per_mm, max_iterations,
+           interface_size_mm, penalty_scale, penalty_stiffness_range_n_per_mm3, max_iterations,
            tangential_stabilization, tangential_force_fraction, candidate_area_mm2,
            contact_area_mm2, mean_contact_pressure_mpa, contact_pressure_reliable,
            second_method, free_motion_mm,
@@ -7695,7 +7695,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bolt the part if it must not move. contact.second_method is true when the usual search
         for the touching points circled or left some out, and an energy method found them;
         the result is as good as any other.
-        max_contact_pressure_mpa is an average over 1.5 elements, so it reads low where the
+        A pair is a point inside a face of one body, where a face of the other lies opposite.
+        max_contact_pressure_mpa is an average over 0.75 of an element, so it reads low where the
         contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %);
         above 0.05 a contact_pressure_coarse warning gives the interface_size_mm to try.
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above

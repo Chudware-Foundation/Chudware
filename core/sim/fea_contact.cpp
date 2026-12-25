@@ -2,10 +2,13 @@
 
 #include "sim/fea_contact.h"
 
+#include "sim/fea_contact_faces.h"
+
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -36,10 +39,6 @@ constexpr int kHexFaceCorners[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4},
 struct NodeDir {
     double n[3] = {0.0, 0.0, 0.0};
     double area = 0.0;
-    // Force this node takes per unit pressure. On a quadratic face that is A/3 at each
-    // mid-edge node and nothing at the corners, so `area` (the pairing weight) would
-    // report twice the real pressure at the mid-edge nodes.
-    double pressure_area = 0.0;
 };
 
 struct UnionFind {
@@ -86,8 +85,7 @@ bool facet_covers(const std::vector<double>& points, const std::array<int, 3>& f
     return u >= -kOnFacet && v >= -kOnFacet && u + v <= 1.0 + kOnFacet;
 }
 
-void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area,
-                   double pressure_area) {
+void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area) {
     for (NodeDir& d : dirs) {
         const double len = std::sqrt(d.n[0] * d.n[0] + d.n[1] * d.n[1] + d.n[2] * d.n[2]);
         if (len <= 0.0) continue;
@@ -95,14 +93,12 @@ void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area,
         if (dot >= kSameDirection) {
             for (int c = 0; c < 3; ++c) d.n[c] += area * n[c];
             d.area += area;
-            d.pressure_area += pressure_area;
             return;
         }
     }
     NodeDir fresh;
     for (int c = 0; c < 3; ++c) fresh.n[c] = area * n[c];
     fresh.area = area;
-    fresh.pressure_area = pressure_area;
     dirs.push_back(fresh);
 }
 
@@ -320,11 +316,10 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     };
     if (!declare(options.bonded_pairs, InterfaceKind::Bonded) ||
         !declare(options.contact_pairs, InterfaceKind::Contact)) return out;
-    auto kind_of = [&](int a, int b) {
+    auto kind_of = [&](int a, int b, const double* at) {
         const int oa = ordinal(a), ob = ordinal(b);
         if (oa == ob) return InterfaceKind::Free;
-        if (options.welded && options.welded(&points[static_cast<std::size_t>(a) * 3]))
-            return InterfaceKind::Bonded;
+        if (options.welded && options.welded(at)) return InterfaceKind::Bonded;
         const auto it = interfaces.find({std::min(oa, ob), std::max(oa, ob)});
         return it == interfaces.end() ? options.default_interface : it->second;
     };
@@ -367,14 +362,7 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
         }
     }
     std::vector<std::vector<NodeDir>> node_dirs(static_cast<std::size_t>(n_nodes));
-    // Local SURFACE element size per node: the mean of the (corner) edge lengths of
-    // the boundary faces incident on it. This is the length that decides whether a
-    // clearance is resolved — not the study's background size, which on a locally
-    // refined interface is a different number entirely. For tet10 the mid-edge nodes
-    // inherit their face's corner-edge length: the ELEMENT edge is what resolves a
-    // feature, and a mid node placed on it does not make the element smaller.
-    std::vector<double> node_surface_h(static_cast<std::size_t>(n_nodes), 0.0);
-    std::vector<int> node_surface_faces(static_cast<std::size_t>(n_nodes), 0);
+    std::vector<ContactFace> faces;
     std::vector<std::array<int, 3>> facets;
     std::vector<std::vector<int>> node_facets(static_cast<std::size_t>(n_nodes));
     std::vector<std::array<bool, 3>> rolls(options.roller_dofs.empty() ? 0 : static_cast<std::size_t>(n_nodes));
@@ -451,12 +439,15 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 edge_sum += std::sqrt(dx * dx + dy * dy + dz * dz);
             }
             const double face_h = edge_sum / static_cast<double>(fk);
-            for (int i = 0; i < n_fn; ++i) {
-                add_direction(node_dirs[static_cast<std::size_t>(fn[i])], normal, share,
-                              stride == 10 ? (i < fk ? 0.0 : area / 3.0) : share);
-                node_surface_h[static_cast<std::size_t>(fn[i])] += face_h;
-                ++node_surface_faces[static_cast<std::size_t>(fn[i])];
-            }
+            for (int i = 0; i < n_fn; ++i)
+                add_direction(node_dirs[static_cast<std::size_t>(fn[i])], normal, share);
+            ContactFace face;
+            std::copy(fn, fn + n_fn, face.nodes.begin());
+            face.count = n_fn;
+            face.body = out.component[static_cast<std::size_t>(fn[0])];
+            face.outward = Eigen::Vector3d::Map(normal);
+            face.size = face_h;
+            faces.push_back(face);
         }
     }
     std::vector<int> surface;
@@ -481,7 +472,7 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     }
     if (out.n_components < 2) return out;  // one body: no candidate pairs, not an error
 
-    // ── 3. Pair facing surface directions on different components ───────────────
+    // ── 3. Pair facing surfaces of different components ──────────────────────────
     // The search radius is wider than max_gap_mm: two conforming interface meshes are
     // separated by max_gap_mm along the NORMAL but their nodes are a node spacing apart
     // LATERALLY, so a plain 3D max_gap_mm ball would find nothing on any real mesh. A
@@ -514,43 +505,6 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                     if (facet_covers(points, facets[static_cast<std::size_t>(g)], p, n)) return true;
         return false;
     };
-    // Adds the points of `node`'s facets, seen along `n`, that a facet around `partner` faces
-    // within max_gap_mm, and the points they face.
-    const auto sample_interface = [&](int node, const double n[3], int partner) {
-        std::set<int> ring;
-        for (int f : node_facets[static_cast<std::size_t>(partner)])
-            for (int corner : facets[static_cast<std::size_t>(f)])
-                for (int g : node_facets[static_cast<std::size_t>(corner)]) ring.insert(g);
-        const auto at = [&](int id) {
-            const double* q = &points[static_cast<std::size_t>(id) * 3];
-            return Eigen::Vector3d(q[0], q[1], q[2]);
-        };
-        const Eigen::Vector3d line(n[0], n[1], n[2]);
-        for (int f : node_facets[static_cast<std::size_t>(node)]) {
-            const auto& facet = facets[static_cast<std::size_t>(f)];
-            const Eigen::Vector3d o = at(facet[0]), a = at(facet[1]) - o, b = at(facet[2]) - o;
-            if (std::abs(a.cross(b).normalized().dot(line)) < kSameDirection) continue;
-            const double longest = std::max({a.norm(), b.norm(), (a - b).norm()});
-            const int parts =
-                static_cast<int>(std::ceil(std::min(longest / options.interface_sample_mm, 500.0)));
-            for (int u = 0; u <= parts; ++u)
-                for (int v = 0; u + v <= parts; ++v) {
-                    const Eigen::Vector3d p = o + (a * u + b * v) / parts;
-                    for (int g : ring) {
-                        const auto& other = facets[static_cast<std::size_t>(g)];
-                        if (!facet_covers(points, other, p.data(), n)) continue;
-                        const Eigen::Vector3d q = at(other[0]);
-                        const Eigen::Vector3d across = (at(other[1]) - q).cross(at(other[2]) - q);
-                        const double gap = (q - p).dot(across) / line.dot(across);
-                        if (std::abs(gap) > options.max_gap_mm) continue;
-                        for (const Eigen::Vector3d& side : {p, Eigen::Vector3d(p + gap * line)})
-                            out.interface_points.insert(out.interface_points.end(), side.data(),
-                                                        side.data() + 3);
-                        break;
-                    }
-                }
-        }
-    };
     std::map<std::array<int, 2>, int> group_of;
     std::map<std::array<int, 2>, char> paired;  // (min node, max node) dedupe
     const auto on_edge = [&](int node) {
@@ -566,13 +520,23 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
         int dir = -1;
         double gap = 0.0;
     };
-    // The facet gap of every spring, kept in step with out.springs: the spring
-    // itself carries the gap the PHYSICS uses (analytic where the probe answered),
-    // and the facet value is what the resolution block quotes beside it.
-    std::vector<double> facet_gaps;
+    const auto body_normal = [&](const ContactFace& face, const std::array<double, 6>& weights) {
+        // The mean normal of the faces round each corner, carried to the point: the flat faces of a
+        // round pin would give it a grip.
+        Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+        for (std::size_t k = 0; k < static_cast<std::size_t>(face.count); ++k) {
+            Eigen::Vector3d nearest = face.outward;
+            double closest = 0.0;
+            for (const NodeDir& d : node_dirs[static_cast<std::size_t>(face.nodes[k])]) {
+                const Eigen::Vector3d n = Eigen::Vector3d::Map(d.n);
+                if (n.dot(face.outward) > closest) closest = n.dot(face.outward), nearest = n;
+            }
+            sum += weights[k] * nearest;
+        }
+        return Eigen::Vector3d(sum.normalized());
+    };
     const BondTies ties(points, tets, nodes_per_elem);
-    std::vector<bool> analytic_gaps;
-    std::set<int> fallback_nodes;
+    // ── 3a. Glued faces: each node is tied to the point of the other body it sits at ──
     for (int i : surface) {
         const int ci = out.component[static_cast<std::size_t>(i)];
         const double pi[3] = {points[i * 3], points[i * 3 + 1], points[i * 3 + 2]};
@@ -588,7 +552,7 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                     for (int j : it->second) {
                         const int cj = out.component[static_cast<std::size_t>(j)];
                         if (cj == ci) continue;
-                        if (kind_of(i, j) == InterfaceKind::Free) continue;
+                        if (kind_of(i, j, pi) != InterfaceKind::Bonded) continue;
                         double d[3];
                         double d2 = 0.0;
                         for (int c = 0; c < 3; ++c) {
@@ -627,60 +591,27 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
         for (const auto& kv : best) {
             const Best& b = kv.second;
             if (!covered(pi, dirs_i[static_cast<std::size_t>(b.dir)].n, b.node)) continue;
-            if (options.interface_sample_mm > 0.0 && kind_of(i, b.node) == InterfaceKind::Contact)
-                sample_interface(i, dirs_i[static_cast<std::size_t>(b.dir)].n, b.node);
             // Each two nodes pair once, except beside an edge: the push acts at the node that
             // found the pair, and the seat must reach the edge itself.
             const std::array<int, 2> dedupe{std::min(i, b.node), std::max(i, b.node)};
             const bool beside = b.score - b.gap * b.gap > 1e-4 * out.char_len_mm * out.char_len_mm;
             if (!paired.emplace(dedupe, 1).second && !(beside && on_edge(i))) continue;
             const int cj = out.component[static_cast<std::size_t>(b.node)];
-            // ── The gap the physics uses: the CAD surfaces', not the facets' ────
-            // The PAIRING stays a mesh question (which nodes face each other, and
-            // how far apart the mesh put them), because that is what the springs
-            // are built on. The GAP is a geometry question, and on a curved fit
-            // the node-to-node projection answers it wrongly by up to the whole
-            // clearance — see ContactGapProbe in fea_contact.h.
-            double gap_used = b.gap;
-            bool measured_on_cad = false;
-            const bool bonded = kind_of(i, b.node) == InterfaceKind::Bonded;
+            const double* pj = &points[static_cast<std::size_t>(b.node) * 3];
+            // Where the clearance varies along the joint, the smaller of the two readings is the
+            // one that closes first.
+            double gap = b.gap, from_i = 0.0, from_j = 0.0;
             if (options.gap_probe != nullptr) {
-                double analytic = 0.0;
-                const double* pj = &points[static_cast<std::size_t>(b.node) * 3];
-                if (options.gap_probe->pair_gap_mm(i, pi, b.node, pj, analytic)) {
-                    gap_used = analytic;
-                    measured_on_cad = true;
-                    if (!bonded) ++out.gap_analytic_pairs;
-                } else {
-                    if (!bonded) {
-                        fallback_nodes.insert(i);
-                        fallback_nodes.insert(b.node);
-                    }
-                }
+                const bool read_i = options.gap_probe->gap_at(i, pi, b.node, pj, from_i);
+                const bool read_j = options.gap_probe->gap_at(b.node, pj, i, pi, from_j);
+                if (read_i || read_j)
+                    gap = !read_j ? from_i : !read_i ? from_j : std::min(from_i, from_j);
             }
-            // max_gap_mm is the caller's statement of what counts as contact, and
-            // it was applied to a facet gap that had understated the clearance. A
-            // pair the true surfaces put further apart than that is not a
-            // candidate at all.
-            if (std::abs(gap_used) > options.max_gap_mm) {
+            if (std::abs(gap) > options.max_gap_mm) {
                 ++out.gap_beyond_max_pairs;
                 continue;
             }
-            if (bonded && options.bond_gap_mm >= 0.0 &&
-                std::abs(gap_used) > options.bond_gap_mm + 1e-8) continue;
-            const std::array<int, 2> comps{std::min(ci, cj), std::max(ci, cj)};
-            auto git = group_of.find(comps);
-            if (!bonded && git == group_of.end()) {
-                git = group_of.emplace(comps, static_cast<int>(out.group_components.size()))
-                          .first;
-                out.group_components.push_back(comps);
-            }
-            // Orient every pair in a group the SAME way — node `a` on the lower
-            // component ordinal, the normal pointing at the higher one — so the group's
-            // summed resultant means "component cmin pushes cmax away" instead of
-            // cancelling pairs that happened to be discovered from the other side.
-            // gap0 = n̂·(p_b - p_a) is invariant under (a<->b, n̂ -> -n̂), so the flip
-            // changes no physics.
+            if (options.bond_gap_mm >= 0.0 && std::abs(gap) > options.bond_gap_mm + 1e-8) continue;
             const NodeDir& dir = dirs_i[static_cast<std::size_t>(b.dir)];
             const bool flip = ci > cj;
             ContactSpring s;
@@ -691,71 +622,182 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 out.error = "contact: pair material E must be finite and > 0";
                 return out;
             }
-            s.k = pair_E * out.char_len_mm * (bonded ? 1.0 : options.penalty_scale);
+            s.k = pair_E * out.char_len_mm;
             if (!cut.empty())
                 for (bool halved : cut[static_cast<std::size_t>(i)]) s.k *= halved ? 0.5 : 1.0;
-            s.gap0_mm = gap_used;
+            s.gap0_mm = gap;
             for (int c = 0; c < 3; ++c)
                 s.normal[static_cast<std::size_t>(c)] = flip ? -dir.n[c] : dir.n[c];
-            // Looked up per node: `dir` belongs to whichever node found the pair.
-            auto facing_area = [&](int node, double sign) {
-                double facing = 0.0, area = 0.0;
-                for (const NodeDir& nd : node_dirs[static_cast<std::size_t>(node)]) {
-                    const double along = sign * (nd.n[0] * s.normal[0] + nd.n[1] * s.normal[1] +
-                                                 nd.n[2] * s.normal[2]);
-                    if (along > facing) {
-                        facing = along;
-                        area = nd.pressure_area;
-                    }
-                }
-                return area;
-            };
-            s.area_mm2 = facing_area(s.a, 1.0);
-            s.area_b_mm2 = facing_area(s.b, -1.0);
-            if (bonded) {
-                s.group = -1;
-                out.bonded.push_back(s);
-                out.bond_ties.push_back({i, out.bond_springs.size()});
-                ties.add(i, b.node, s.k, out.bond_springs);
-                continue;
+            double facing = 0.0;
+            for (const NodeDir& d : node_dirs[static_cast<std::size_t>(s.a)]) {
+                const double along = d.n[0] * s.normal[0] + d.n[1] * s.normal[1] + d.n[2] * s.normal[2];
+                if (along > facing) facing = along, s.area_mm2 = d.area;
             }
-            s.group = git->second;
-            s.opening = ties.weights(i, b.node);
-            for (auto& [node, weight] : s.opening)
-                if (flip) weight = -weight;
-            s.opening.emplace_back(i, flip ? 1.0 : -1.0);
-            for (const auto& [node, weight] : s.opening)
-                s.opening_area_mm2.push_back(facing_area(node, (node == i) != flip ? 1.0 : -1.0));
-            out.springs.push_back(s);
-            std::array<double, 3> support = s.normal;
-            if (options.gap_probe != nullptr) {
-                std::array<double, 3> analytic_normal{};
-                const double* pj = &points[static_cast<std::size_t>(b.node) * 3];
-                if (options.gap_probe->pair_normal(i, pi, b.node, pj, analytic_normal)) {
-                    for (int axis = 0; axis < 3; ++axis)
-                        support[axis] = flip ? -analytic_normal[axis] : analytic_normal[axis];
-                    ++out.support_normal_analytic_pairs;
-                }
-            }
-            std::array<double, 3> at{pi[0], pi[1], pi[2]}, along{};
-            if (options.gap_probe != nullptr &&
-                options.gap_probe->push_line(i, pi, b.node,
-                                             &points[static_cast<std::size_t>(b.node) * 3],
-                                             dir.n, at, along)) {
-                if (flip)
-                    for (double& c : along) c = -c;
-                out.springs.back().support = along;
-                // Push along the CAD surface: the facets of a round pin give it a grip that lets
-                // it wander along and about its own axis.
-                if (std::hypot(along[0], along[1], along[2]) > 0.5) out.springs.back().normal = along;
-            }
-            out.springs.back().support_at = at;
-            out.support_normals.push_back(support);
-            out.edge_node.push_back(on_edge(s.a) ? s.a : on_edge(s.b) ? s.b : -1);
-            facet_gaps.push_back(b.gap);
-            analytic_gaps.push_back(measured_on_cad);
+            s.group = -1;
+            out.bonded.push_back(s);
+            out.bond_ties.push_back({i, out.bond_springs.size()});
+            ties.add(i, b.node, s.k, out.bond_springs);
         }
     }
+
+    // ── 3b. Touching faces: springs at points inside them, which add up to a pressure ──
+    // One spring per node instead gives neighbours of unlike meshes unlike shares of the push. The
+    // highest stress under a round contact then read twice too high (docs/simulation,
+    // "Contact against Hertz"). Both bodies' faces are gone over and share the push, so that the
+    // order of the bodies does not matter. The finer faces carry more of it: points of a coarse face
+    // can miss a small part that rests on it.
+    for (ContactFace& face : faces) {
+        face.rim = std::any_of(face.nodes.begin(), face.nodes.begin() + face.count, on_edge);
+        // A chord h of a circle r lies h^2 / 8r off the arc, and the next chord is turned by h / r. So
+        // the sag is an eighth of h times that turn; a fifth leaves room for uneven faces. A sharp edge
+        // is no arc.
+        for (std::size_t k = 0; k < static_cast<std::size_t>(face.count); ++k)
+            for (const int beside : node_facets[static_cast<std::size_t>(face.nodes[k])]) {
+                const auto corner = [&](std::size_t c) {
+                    return Eigen::Vector3d(Eigen::Vector3d::Map(
+                        &points[static_cast<std::size_t>(facets[static_cast<std::size_t>(beside)][c]) * 3]));
+                };
+                const Eigen::Vector3d n = (corner(1) - corner(0)).cross(corner(2) - corner(0)).normalized();
+                if (std::abs(n.dot(face.outward)) > 0.5)
+                    face.sag = std::max(face.sag, 0.2 * face.size * n.cross(face.outward).norm());
+            }
+    }
+    if (options.default_interface != InterfaceKind::Contact && options.contact_pairs.empty()) faces.clear();
+    const ContactFaces surfaces(points, std::move(faces), options.max_gap_mm);
+    // The mesh's own gap at every spring, beside the one the solve uses.
+    std::vector<double> facet_gaps;
+    std::vector<bool> analytic_gaps;
+    std::set<int> fallback_nodes;
+    std::vector<char> touching(static_cast<std::size_t>(n_nodes), 0);
+    const auto nearest_node = [&](const ContactFace& face, const Eigen::Vector3d& p) {
+        int best = face.nodes[0];
+        double closest = std::numeric_limits<double>::infinity();
+        for (int k = 0; k < face.count; ++k) {
+            const int node = face.nodes[static_cast<std::size_t>(k)];
+            const double away =
+                (Eigen::Vector3d::Map(&points[static_cast<std::size_t>(node) * 3]) - p).squaredNorm();
+            if (away < closest) closest = away, best = node;
+        }
+        return best;
+    };
+    for (const ContactFace& face : surfaces.faces())
+        for (const ContactFaces::Point& point : surfaces.points_of(face)) {
+            const Eigen::Vector3d normal = body_normal(face, point.weights);
+            for (ContactFaces::Hit& hit : surfaces.across(point.at, normal, face, options.min_opposition)) {
+                const int own = nearest_node(face, point.at), other = nearest_node(*hit.face, hit.at);
+                if (kind_of(own, other, point.at.data()) != InterfaceKind::Contact) continue;
+                // The gap is the CAD surfaces', not the mesh's: see ContactGapProbe.
+                double gap = hit.gap;
+                bool on_cad = false;
+                std::array<double, 3> closest{};
+                if (options.gap_probe != nullptr) {
+                    const double *p = point.at.data(), *q = hit.at.data();
+                    on_cad = options.gap_probe->gap_at(own, p, other, q, gap);
+                    // The closest place of the other body can lie to the side, not where the push goes: a
+                    // shaft is close to its bore, and its shoulder far from the face round that bore.
+                    if (on_cad && options.gap_probe->normal_at(own, p, other, q, closest) &&
+                        std::abs(Eigen::Vector3d::Map(closest.data()).dot(normal)) < 0.7)
+                        gap = hit.gap;
+                }
+                // Without a CAD gap the faces' own must do. Where points are only wanted to refine
+                // the mesh at (interface_sample_mm), one too many does no harm.
+                const double furthest = options.max_gap_mm +
+                    (options.interface_sample_mm > 0.0 ? face.sag + hit.face->sag : 0.0);
+                if (std::abs(gap) > furthest) {
+                    if (std::abs(hit.gap) <= options.max_gap_mm) ++out.gap_beyond_max_pairs;
+                    continue;
+                }
+                if (on_cad) ++out.gap_analytic_pairs;
+                else if (options.gap_probe != nullptr) gap = hit.gap, fallback_nodes.insert({own, other});
+                // Every pair of a group points the same way, from the lower component to the
+                // higher, so that their pushes add up.
+                const bool flip = face.body > hit.face->body;
+                const std::array<int, 2> bodies{std::min(face.body, hit.face->body),
+                                                std::max(face.body, hit.face->body)};
+                const auto [group, fresh] =
+                    group_of.emplace(bodies, static_cast<int>(out.group_components.size()));
+                if (fresh) out.group_components.push_back(bodies);
+                ContactSpring s;
+                s.a = flip ? other : own;
+                s.b = flip ? own : other;
+                s.group = group->second;
+                const double pair_E = options.pair_modulus ? options.pair_modulus(s.a, s.b) : E_mpa;
+                if (!std::isfinite(pair_E) || pair_E <= 0.0) {
+                    out.error = "contact: pair material E must be finite and > 0";
+                    return out;
+                }
+                // The coarser side decides how well the two follow each other.
+                s.h_mm = std::max(face.size, hit.face->size);
+                const double own_h2 = face.size * face.size, other_h2 = hit.face->size * hit.face->size;
+                s.area_mm2 = other_h2 / (own_h2 + other_h2) * point.area;
+                s.k = kContactStiffness * options.penalty_scale * pair_E / s.h_mm * s.area_mm2;
+                s.gap0_mm = gap;
+                s.at = {point.at(0), point.at(1), point.at(2)};
+                const double way = flip ? -1.0 : 1.0;
+                const auto oriented = [&](const Eigen::Vector3d& n) {
+                    return std::array<double, 3>{way * n(0), way * n(1), way * n(2)};
+                };
+                s.normal = oriented(normal);
+                std::array<double, 3> support = s.normal, found{};
+                if (options.gap_probe != nullptr) {
+                    const double *p = point.at.data(), *q = hit.at.data();
+                    if (options.gap_probe->normal_at(own, p, other, q, found)) {
+                        support = oriented(Eigen::Vector3d::Map(found.data()));
+                        ++out.support_normal_analytic_pairs;
+                    }
+                    if (options.gap_probe->push_line(own, p, other, q, normal.data(), found)) {
+                        const Eigen::Vector3d along = Eigen::Vector3d::Map(found.data());
+                        s.support = oriented(along);
+                        if (along.norm() > 0.5) {
+                            s.normal = *s.support;
+                            // The push must run from point to point, or the pair is a couple.
+                            for (const ContactFaces::Hit& again :
+                                 surfaces.across(point.at, along, face, options.min_opposition))
+                                if (again.face->body == hit.face->body) hit = again;
+                        }
+                    }
+                }
+                for (std::size_t k = 0; k < static_cast<std::size_t>(hit.face->count); ++k)
+                    s.opening.emplace_back(hit.face->nodes[k], way * hit.weights[k]);
+                for (std::size_t k = 0; k < static_cast<std::size_t>(face.count); ++k)
+                    s.opening.emplace_back(face.nodes[k], -way * point.weights[k]);
+                for (const auto& entry : s.opening) touching[static_cast<std::size_t>(entry.first)] = 1;
+                out.springs.push_back(std::move(s));
+                out.support_normals.push_back(support);
+                out.edge_node.push_back(on_edge(own) ? own : on_edge(other) ? other : -1);
+                facet_gaps.push_back(hit.gap);
+                analytic_gaps.push_back(on_cad);
+            }
+        }
+    if (options.interface_sample_mm > 0.0)
+        for (const ContactFace& face : surfaces.faces()) {
+            if (std::none_of(face.nodes.begin(), face.nodes.begin() + face.count,
+                             [&](int node) { return touching[static_cast<std::size_t>(node)] != 0; }))
+                continue;
+            const int corners = face.count == 4 ? 4 : 3;
+            const auto at = [&](int k) {
+                return Eigen::Vector3d(Eigen::Vector3d::Map(
+                    &points[static_cast<std::size_t>(face.nodes[static_cast<std::size_t>(k)]) * 3]));
+            };
+            for (int t = 1; t + 1 < corners; ++t) {
+                const Eigen::Vector3d o = at(0), a = at(t) - o, b = at(t + 1) - o;
+                const double longest = std::max({a.norm(), b.norm(), (a - b).norm()});
+                const int parts =
+                    static_cast<int>(std::ceil(std::min(longest / options.interface_sample_mm, 500.0)));
+                for (int u = 0; u <= parts; ++u)
+                    for (int v = 0; u + v <= parts; ++v) {
+                        const Eigen::Vector3d p = o + (a * u + b * v) / parts;
+                        for (const ContactFaces::Hit& hit :
+                             surfaces.across(p, face.outward, face, options.min_opposition)) {
+                            if (kind_of(face.nodes[0], hit.face->nodes[0], p.data()) != InterfaceKind::Contact)
+                                continue;
+                            for (const Eigen::Vector3d& side : {p, hit.at})
+                                out.interface_points.insert(out.interface_points.end(), side.data(),
+                                                            side.data() + 3);
+                        }
+                    }
+            }
+        }
 
     // ── Interface resolution facts (see fea_contact.h ContactResolution) ────────
     // Measured on the candidate set that was just built, so a locally refined
@@ -764,26 +806,10 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
     if (!out.springs.empty()) {
         std::vector<double> h_at_pair;
         std::vector<double> gaps;
-        h_at_pair.reserve(out.springs.size());
-        gaps.reserve(out.springs.size());
-        auto node_h = [&](int nid) {
-            const std::size_t at = static_cast<std::size_t>(nid);
-            return node_surface_faces[at] > 0
-                       ? node_surface_h[at] / static_cast<double>(node_surface_faces[at])
-                       : 0.0;
-        };
-        // Tributary area is a NODE property and the search pairs from both sides,
-        // so one node can appear in two pairs: count each node's area once (node
-        // `a` is always on the lower component ordinal, so this measures exactly
-        // one side of the interface).
-        std::set<int> area_counted;
-        for (ContactSpring& s : out.springs) {
-            // The COARSER of the two sides governs: it is the side that decides how
-            // many pairs land in the closing zone.
-            s.h_mm = std::max(node_h(s.a), node_h(s.b));
+        for (const ContactSpring& s : out.springs) {
             h_at_pair.push_back(s.h_mm);
             gaps.push_back(s.gap0_mm);
-            if (area_counted.insert(s.a).second) out.candidate_area_mm2 += s.area_mm2;
+            out.candidate_area_mm2 += s.area_mm2;
         }
         auto median_of = [](std::vector<double>& v) {
             const std::size_t mid = v.size() / 2;
@@ -826,6 +852,7 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
         // Closing a sub-resolution CAD clearance is an explicit modelling mode,
         // never a facet-error correction. Preserve measured gaps above; only the
         // unilateral spring sees zero, so tensile pairs still release normally.
+        std::array<std::set<int>, 2> reached;
         for (std::size_t i = 0; i < out.springs.size(); ++i) {
             ContactSpring& s = out.springs[i];
             if (options.closed_fit && analytic_gaps[i] &&
@@ -836,8 +863,12 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
                 s.gap0_mm = 0.0;
             }
             if (s.gap0_mm < 0.0) s.gap0_mm = 0.0;
-            if (s.gap0_mm <= out.seat_limit_mm) ++out.seatable_pairs;
+            if (s.gap0_mm > out.seat_limit_mm) continue;
+            ++out.seatable_pairs;
+            reached[0].insert(s.a);
+            reached[1].insert(s.b);
         }
+        out.seatable_nodes = static_cast<int>(std::max(reached[0].size(), reached[1].size()));
     }
     // Counted whether or not any candidate survived: a set emptied by the analytic
     // measurement still has to say what it could not measure.
@@ -913,9 +944,10 @@ ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates) 
     out.closed_fit_pairs = candidates.closed_fit_pairs;
     out.closed_fit_gap_mm_max = candidates.closed_fit_gap_mm_max;
     out.closed_fit_limit_mm = candidates.closed_fit_limit_mm;
-    out.min_active_pairs = kContactMinActivePairs;
     out.candidate_pairs = static_cast<int>(candidates.springs.size());
     out.seatable_pairs = candidates.seatable_pairs;
+    out.seatable_nodes = candidates.seatable_nodes;
+    out.min_active_nodes = kContactMinNodes;
     out.seat_limit_mm = candidates.seat_limit_mm;
     out.initial_penetration_max_mm = candidates.initial_penetration_max_mm;
     out.h_interface_mm = candidates.interface_h_mm;
@@ -972,10 +1004,10 @@ ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates) 
     if (touching) {
         // No clearance: the patch decides. Both halves are required, same shape as
         // the clearance clause — a small patch resolved by fine elements is a real
-        // seat, and a big patch with 3 pairs on it is not.
+        // seat, and a big one that meets in a corner of an element is not.
         const bool too_coarse = out.max_h_interface_mm > 0.0 &&
                                 out.h_interface_mm > out.max_h_interface_mm;
-        if (too_coarse && out.seatable_pairs < kContactMinActivePairs) {
+        if (too_coarse && out.seatable_nodes < kContactMinNodes) {
             char text[704];
             std::snprintf(
                 text, sizeof(text),
@@ -983,22 +1015,22 @@ ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates) 
                 "(closest approach 0 mm), so there is no clearance to resolve and the "
                 "interface is judged on its patch — the element size AT the interface "
                 "is %.4g mm across a %.4g mm^2 candidate patch (%.4g mm wide), which "
-                "is fewer than %.0f elements across it, and only %d of %d candidate "
-                "pairs sit within the %.4g mm seat limit. So any load would funnel "
+                "is fewer than %.0f elements across it, and only %d surface nodes lie "
+                "within the %.4g mm seat limit. So any load would funnel "
                 "through those few nodes and be reported as a contact pressure. Set "
                 "contact.interface_size_mm to %.3g (mm) or finer: it refines the "
                 "candidate faces LOCALLY, so the interface is resolved without "
                 "meshing the whole part that fine",
                 out.h_interface_mm, out.candidate_area_mm2,
                 std::sqrt(out.candidate_area_mm2), kContactMinPatchElems,
-                out.seatable_pairs, out.candidate_pairs, out.seat_limit_mm,
+                out.seatable_nodes, out.seat_limit_mm,
                 out.required_interface_size_mm);
             out.reason = text;
             out.resolved = false;
         }
         return out;
     }
-    if (out.ratio > kContactMaxHOverGap && out.seatable_pairs < kContactMinActivePairs) {
+    if (out.ratio > kContactMaxHOverGap && out.seatable_nodes < kContactMinNodes) {
         // Which clearance is being judged is part of the evidence: an ANALYTIC
         // measurement is the CAD surfaces' own clearance and does not move when
         // the mesh does, so the refusal is a statement about the geometry. A
@@ -1021,13 +1053,13 @@ ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates) 
             text, sizeof(text),
             "the contact interface is not resolved by this mesh: the element size AT "
             "the interface is %.4g mm against a %s (ratio %.1f, limit "
-            "%.0f), and only %d of %d candidate pairs sit within the %.4g mm seat "
+            "%.0f), and only %d surface nodes lie within the %.4g mm seat "
             "limit — so any load would funnel through those few nodes and be "
             "reported as a contact pressure. Set contact.interface_size_mm to %.3g "
             "(mm) or finer: it refines the candidate faces LOCALLY, so the interface "
             "is resolved without meshing the whole part that fine",
             out.h_interface_mm, source, out.ratio, kContactMaxHOverGap,
-            out.seatable_pairs, out.candidate_pairs, out.seat_limit_mm,
+            out.seatable_nodes, out.seat_limit_mm,
             out.required_interface_size_mm);
         out.reason = text;
         out.resolved = false;
@@ -1036,23 +1068,23 @@ ContactResolution fea_contact_resolution(const ContactCandidateSet& candidates) 
 }
 
 void fea_contact_resolution_after_solve(ContactResolution& resolution,
-                                        int active_pairs, double contact_force_n,
+                                        int active_nodes, double contact_force_n,
                                         double contact_area_mm2) {
-    resolution.active_pairs = active_pairs;
+    resolution.active_nodes = active_nodes;
     resolution.contact_area_mm2 = contact_area_mm2;
     resolution.pressure_reliable = resolution.resolved &&
-                                   active_pairs >= resolution.min_active_pairs &&
+                                   active_nodes >= resolution.min_active_nodes &&
                                    contact_area_mm2 > 0.0;
     if (!resolution.resolved) return;
-    // Load crossed the interface through too few pairs. This is the clause that
+    // Load crossed the interface at too few nodes. This is the clause that
     // catches the case the a-priori one cannot see: a geometry whose candidates look
     // fine until the solve reveals that only a couple of them ever touch.
-    if (active_pairs < resolution.min_active_pairs && contact_force_n > 0.0) {
+    if (active_nodes < resolution.min_active_nodes && contact_force_n > 0.0) {
         char text[704];
         // The interface facts to quote differ with the criterion: a clearance has a
         // number to compare against, two touching faces do not (printing
         // "clearance 0 mm" told a reader to resolve a gap that does not exist).
-        // Too few pairs says the mesh is too coarse for the patch, not how small the clearance
+        // Too few nodes says the mesh is too coarse for the patch, not how small the clearance
         // is: a pin with 0.004 mm of play was told to use 0.016 mm. Halve the size and see.
         resolution.required_interface_size_mm =
             std::max(resolution.required_interface_size_mm, 0.5 * resolution.h_interface_mm);
@@ -1071,13 +1103,12 @@ void fea_contact_resolution_after_solve(ContactResolution& resolution,
                           resolution.h_interface_mm, resolution.gap_mm);
         std::snprintf(
             text, sizeof(text),
-            "the contact load crossed this interface through %d active pair(s) of %d "
-            "candidates, carrying %.4g N: fewer than %d pairs cannot represent a "
-            "distributed contact patch, so the reported pressure is a point-load "
-            "artefact of the %s. Set contact.interface_size_mm to %.3g (mm) or finer "
+            "the contact load of %.4g N crossed this interface at %d surface node(s): fewer "
+            "than %d cannot represent a distributed contact patch, so the reported "
+            "pressure is a point-load artefact of the %s. Set "
+            "contact.interface_size_mm to %.3g (mm) or finer "
             "— it refines the candidate faces LOCALLY, not the whole part",
-            active_pairs, resolution.candidate_pairs, contact_force_n,
-            resolution.min_active_pairs, interface_facts,
+            contact_force_n, active_nodes, resolution.min_active_nodes, interface_facts,
             resolution.required_interface_size_mm);
         resolution.reason = text;
         resolution.resolved = false;

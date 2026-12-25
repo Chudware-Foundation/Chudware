@@ -869,7 +869,7 @@ State::Step contactPictures(AppState& st, int step) {
         for (const auto& pair : press["pairs"])
             if (pair.value("bodies", json()) == json::array({0, welded ? 1 : 2}))
                 press["ok"] = std::fabs(pair.value("contact_force_n", 0.0) - load) < 0.01 * load &&
-                              pair.value("contact_area_mm2", 1e9) < 24.0 * 20.0 * 1.001;
+                              pair.value("contact_area_mm2", 1e9) < 24.0 * 20.0 * 1.01;  // shared by unlike meshes
         record("press", press, "the resting block does not press with the load on it");
 
         if (welded) {

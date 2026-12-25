@@ -317,18 +317,16 @@ struct FeaBolt {
 };
 
 // ── Unilateral (compression-only) contact ────────────────────────────────────────
-// A ContactSpring is a candidate contact pair between two SURFACE nodes on different
-// mesh components. Unlike BondSpring (which glues all 3 DOFs unconditionally, in
-// tension as well as compression) it acts along ONE direction and only while the pair
-// is pressed together:
+// A ContactSpring is a point where two mesh components can press on each other. Unlike BondSpring
+// (which glues all 3 DOFs unconditionally, in tension as well as compression) it acts along ONE
+// direction and only while the two are pressed together:
 //
 //   gap(u) = gap0_mm + normal · (u_b - u_a)      (>0 separated, <0 penetrating)
 //
-// Where the two meshes do not match, a and b sit a lateral distance apart, and a normal
-// force on each is a couple that no support sees. `opening` then replaces u_b - u_a by
-// the sum of weight·u(node) over one node and the point of the other body it presses on
-// (see BondTies in fea_contact.h); the weights sum to zero. That one node is the last entry:
-// the pair's force acts at its position (fea_bolts.cpp relies on this).
+// a and b are surface nodes, one on each body. fea_contact_candidates puts the springs at points
+// inside the mesh faces, so that together they add up to a pressure. `opening` then replaces
+// u_b - u_a by the sum of weight·u(node) over the nodes of both faces, and a and b only name the
+// nodes nearest to it. The weights sum to zero.
 //
 // While the pair is ACTIVE the penalty energy is 0.5·k·gap², whose stiffness is
 // k·(n nᵀ) on the (a,b) block and whose constant part k·gap0 enters the right-hand
@@ -353,21 +351,19 @@ struct FeaBolt {
 // slides at that force. With friction on any pair the whole study is solved that way, and pairs
 // without it slide freely. The load is taken to grow from zero in proportion, once.
 struct ContactSpring {
-    int a = 0;                              // surface node on body A
-    int b = 0;                              // surface node on body B
+    int a = 0;                              // surface node on body A, at the point or nearest to it
+    int b = 0;                              // the same on body B
     double k = 0.0;                         // normal penalty stiffness, N/mm
     double gap0_mm = 0.0;                   // initial signed gap along `normal`, mm
     std::array<double, 3> normal{0.0, 0.0, 1.0};  // unit, outward from A toward B
-    double area_mm2 = 0.0;                  // force on node a per unit pressure, mm^2
-    double area_b_mm2 = 0.0;                // the same for node b
+    double area_mm2 = 0.0;                  // share of the touching faces it stands for, mm^2
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
     double friction = 0.0;                  // Coulomb coefficient, 0 = slides freely
     std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
-    std::vector<double> opening_area_mm2;  // surface area of each node in `opening`
-    // Line of the push on the CAD face, for judging whether contact can hold the part.
-    std::optional<std::array<double, 3>> support;     // empty: `normal`; zero: no push here
-    std::optional<std::array<double, 3>> support_at;  // empty: node a
+    std::optional<std::array<double, 3>> at;  // where the push acts; empty: node a
+    // Direction of the push on the CAD face, for judging whether contact can hold the part.
+    std::optional<std::array<double, 3>> support;  // empty: `normal`; zero: no push here
 };
 
 // Appends every pair of nodes the spring couples.
@@ -390,9 +386,8 @@ struct FeaFrictionStart {
 // Per-body-pair contact aggregate. force_n is the resultant body A pushes onto body B
 // (compression only, so it always opposes penetration); contact_force_n is its
 // magnitude. max_contact_pressure_mpa is the peak of force over area, both averaged over
-// 1.5 elements of the coarser side and taken on whichever body reads higher: when the two meshes do not match, which node carries a
-// force is arbitrary below that scale. It is 0.0 when no active pair carried an area.
-// contact_area_mm2 is the summed tributary area of the ACTIVE pairs: the contact
+// 0.75 of an element of the coarser side. It is 0.0 when no active pair carried an area.
+// contact_area_mm2 is the summed area of the ACTIVE pairs: the contact
 // patch this resultant is spread over, so contact_force_n / contact_area_mm2 is a
 // mean contact pressure. It is 0.0 when nothing is pressed together, and a patch of
 // one or two pairs is a point load rather than a pressure — see ContactResolution in
@@ -424,6 +419,7 @@ struct FeaContactGroup {
 struct FeaContactReport {
     int candidate_pairs = 0;
     int active_pairs = 0;
+    int active_nodes = 0;  // surface nodes the active pairs lie at, on the body with more of them
     int contact_iterations = 0;
     int cycles_broken = 0;
     double hysteresis_tol_g_mm = 0.0;
