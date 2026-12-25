@@ -4979,3 +4979,13 @@ interfaces are unchanged.
 - `max_contact_pressure_mpa` is averaged over 0.75 of an element size, and is never below the mean pressure
   (`contact_force_n` / `contact_area_mm2`).
 - The `contact_coarse` warning is gone: movement no longer depends on the mesh the way it warned about.
+
+## The mesh error of natural frequencies (2026-12-25, additive)
+
+- `sim_run_modal` returns `mesh_error_percent`, one number per mode: an estimate of how much too high its
+  frequency reads because of the mesh. It is null for a rigid motion and with linear elements.
+- A warning that starts with `mesh_too_coarse:` names the lowest mode above 3 %. With linear elements it always
+  comes: they read frequencies far too high.
+- `run_fea_modal` passes both on. For a free part `elastic_mesh_error_percent` goes with `elastic_freqs_hz`.
+- `mesh_error_percent` of `sim_run_buckling` is estimated the same way, so it reads higher on coarse meshes
+  than before. The load factors are unchanged.

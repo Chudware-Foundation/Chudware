@@ -954,53 +954,132 @@ bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* ep, int g,
     return true;
 }
 
-double fea_mesh_energy_error(const std::vector<double>& points, const std::vector<int>& tets,
-                             double E_mpa, double nu, const double* u) {
+namespace {
+
+// For every node, what a stress there keeps when nothing pushes on the surface: the projection
+// along the surface, along the edge, or nothing at a corner. All of it inside the part and at `held` nodes.
+std::vector<Eigen::Matrix3d> free_surface_projections(const std::vector<double>& points, const std::vector<int>& tets,
+                                                      const std::vector<int>& held) {
+    using Face = std::pair<std::array<int, 3>, std::array<int, 3>>;  // corners, mid-edge nodes
+    std::vector<Face> faces;
+    for (std::size_t e = 0; e < tets.size(); e += 10)
+        for (int opposite = 0; opposite < 4; ++opposite) {
+            Face face;
+            std::size_t n = 0;
+            for (int k = 0; k < 4; ++k)
+                if (k != opposite) face.first[n++] = tets[e + static_cast<std::size_t>(k)];
+            n = 0;
+            for (std::size_t k = 0; k < 6; ++k)
+                if (TET10_MID_EDGE[k][0] != opposite && TET10_MID_EDGE[k][1] != opposite)
+                    face.second[n++] = tets[e + 4 + k];
+            std::sort(face.first.begin(), face.first.end());
+            faces.push_back(face);
+        }
+    std::sort(faces.begin(), faces.end());
+    const auto at = [&](int node) {
+        return Eigen::Vector3d(Eigen::Vector3d::Map(&points[3 * static_cast<std::size_t>(node)]));
+    };
+    std::vector<Eigen::Matrix3d> out(points.size() / 3, Eigen::Matrix3d::Zero());
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        const auto& [corners, middles] = faces[i];
+        if ((i > 0 && corners == faces[i - 1].first) || (i + 1 < faces.size() && corners == faces[i + 1].first)) continue;
+        const Eigen::Vector3d n = (at(corners[1]) - at(corners[0])).cross(at(corners[2]) - at(corners[0])).normalized();
+        for (const auto& nodes : {corners, middles})
+            for (int node : nodes) out[static_cast<std::size_t>(node)] += n * n.transpose();
+    }
+    for (int node : held) out[static_cast<std::size_t>(node)].setZero();
+    for (Eigen::Matrix3d& normals : out) {
+        const double count = normals.trace();
+        Eigen::Matrix3d keep = Eigen::Matrix3d::Identity();
+        if (count > 0.0) {
+            const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(normals / count);
+            for (int c = 0; c < 3; ++c)  // the facets of a round face differ by less than this
+                if (axes.eigenvalues()(c) > 0.1) keep -= axes.eigenvectors().col(c) * axes.eigenvectors().col(c).transpose();
+        }
+        normals = keep;
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<double> fea_mesh_energy_error(const std::vector<double>& points, const std::vector<int>& tets,
+                                          double E_mpa, double nu, const FeaMaterials& materials,
+                                          const std::vector<int>& held, const std::vector<double>& shapes) {
     using Six = Eigen::Matrix<double, 6, 1>;
-    const double mu = E_mpa / (2.0 * (1.0 + nu));
-    const Eigen::Matrix<double, 6, 6> C = elasticity(2.0 * mu * nu / (1.0 - 2.0 * nu), mu), compliance = C.inverse();
     const std::size_t count = tets.size() / 10, nodes = points.size() / 3;
+    const std::vector<Eigen::Matrix3d> keep = free_surface_projections(points, tets, held);
     std::vector<std::array<Six, 4>> stress(count);
     std::vector<std::array<double, 4>> weight(count);
-    std::vector<Six> mean(nodes, Six::Zero());
-    std::vector<double> share(nodes, 0.0);
-    for (std::size_t e = 0; e < count; ++e) {
-        const int* el = &tets[e * 10];
-        Eigen::Vector3d x[10];
-        Eigen::Matrix<double, 30, 1> ue;
-        for (int j = 0; j < 10; ++j) {
-            x[j] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(el[j])]);
-            ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(u + 3 * static_cast<std::size_t>(el[j]));
+    std::vector<double> out;
+    for (const double* u = shapes.data(); u != shapes.data() + shapes.size(); u += points.size()) {
+        double error = 0.0, energy = 0.0;
+        for (std::size_t m = 0; m < std::max<std::size_t>(materials.materials.size(), 1); ++m) {
+            const auto of_another = [&](std::size_t e) {
+                return !materials.elem_material.empty() && materials.elem_material[e] != m;
+            };
+            if (!materials.materials.empty()) E_mpa = materials.materials[m].E_mpa, nu = materials.materials[m].nu;
+            const double mu = E_mpa / (2.0 * (1.0 + nu));
+            const Eigen::Matrix<double, 6, 6> C = elasticity(2.0 * mu * nu / (1.0 - 2.0 * nu), mu),
+                                              compliance = C.inverse();
+            std::vector<Six> mean(nodes, Six::Zero());
+            std::vector<double> share(nodes, 0.0);
+            for (std::size_t e = 0; e < count; ++e) {
+                if (of_another(e)) continue;
+                const int* el = &tets[e * 10];
+                Eigen::Vector3d x[10];
+                Eigen::Matrix<double, 30, 1> ue;
+                for (int j = 0; j < 10; ++j) {
+                    x[j] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(el[j])]);
+                    ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(u + 3 * static_cast<std::size_t>(el[j]));
+                }
+                Six sum = Six::Zero();
+                double volume = 0.0;
+                for (int g = 0; g < 4; ++g) {
+                    Eigen::Matrix<double, 6, 30> B;
+                    if (!fea_element_gauss_b(10, x, g, B, weight[e][g]))
+                        return std::vector<double>(shapes.size() / points.size(), std::numeric_limits<double>::quiet_NaN());
+                    sum += stress[e][g] = C * (B * ue);
+                    volume += weight[e][g];
+                }
+                Six at[10];
+                for (int k = 0; k < 4; ++k)
+                    at[k] = TET10_EXTRAP_SCALE * (stress[e][TET10_GP_AT_CORNER[k]] - TET10_EXTRAP_B * sum);
+                for (int k = 0; k < 6; ++k) at[4 + k] = 0.5 * (at[TET10_MID_EDGE[k][0]] + at[TET10_MID_EDGE[k][1]]);
+                for (int k = 0; k < 10; ++k) {
+                    mean[static_cast<std::size_t>(el[k])] += volume * at[k];
+                    share[static_cast<std::size_t>(el[k])] += volume;
+                }
+            }
+            for (std::size_t node = 0; node < nodes; ++node) {
+                if (!(share[node] > 0.0)) continue;
+                const Six s = mean[node] / share[node];
+                Eigen::Matrix3d full;
+                full << s(0), s(3), s(5), s(3), s(1), s(4), s(5), s(4), s(2);
+                full = keep[node] * full * keep[node];
+                mean[node] << full(0, 0), full(1, 1), full(2, 2), full(0, 1), full(1, 2), full(2, 0);
+            }
+            for (std::size_t e = 0; e < count; ++e) {
+                if (of_another(e)) continue;
+                const auto at = [&](int k) -> const Six& {
+                    return mean[static_cast<std::size_t>(tets[e * 10 + static_cast<std::size_t>(k)])];
+                };
+                for (int corner = 0; corner < 4; ++corner) {  // each point lies at 1-3b from its corner and b from the others
+                    const int g = TET10_GP_AT_CORNER[corner];
+                    const auto L = [&](int k) { return k == corner ? 1.0 - 3.0 * TET10_EXTRAP_B : TET10_EXTRAP_B; };
+                    Six gap = -stress[e][g];
+                    for (int k = 0; k < 4; ++k) gap += L(k) * (2.0 * L(k) - 1.0) * at(k);
+                    for (int k = 0; k < 6; ++k) gap += 4.0 * L(TET10_MID_EDGE[k][0]) * L(TET10_MID_EDGE[k][1]) * at(4 + k);
+                    error += weight[e][g] * gap.dot(compliance * gap);
+                    energy += weight[e][g] * stress[e][g].dot(compliance * stress[e][g]);
+                }
+            }
         }
-        Six sum = Six::Zero();
-        double volume = 0.0;
-        for (int g = 0; g < 4; ++g) {
-            Eigen::Matrix<double, 6, 30> B;
-            if (!fea_element_gauss_b(10, x, g, B, weight[e][g])) return std::numeric_limits<double>::quiet_NaN();
-            sum += stress[e][g] = C * (B * ue);
-            volume += weight[e][g];
-        }
-        for (int k = 0; k < 4; ++k) {
-            const auto node = static_cast<std::size_t>(el[k]);
-            mean[node] += volume * TET10_EXTRAP_SCALE * (stress[e][TET10_GP_AT_CORNER[k]] - TET10_EXTRAP_B * sum);
-            share[node] += volume;
-        }
+        // Over seven parts from coarse to fine the bare estimate came to 0.5 to 1 of the real error.
+        constexpr double kMeasured = 1.5;
+        out.push_back(std::min(kMeasured * error / energy, 0.75));
     }
-    double error = 0.0, energy = 0.0;
-    for (std::size_t e = 0; e < count; ++e) {
-        Six at[4], sum = Six::Zero();
-        for (int k = 0; k < 4; ++k) {
-            const auto node = static_cast<std::size_t>(tets[e * 10 + static_cast<std::size_t>(k)]);
-            sum += at[k] = mean[node] / share[node];
-        }
-        for (int k = 0; k < 4; ++k) {  // each point lies at 1-3b from its corner and b from the others
-            const int g = TET10_GP_AT_CORNER[k];
-            const Six gap = at[k] / TET10_EXTRAP_SCALE + TET10_EXTRAP_B * sum - stress[e][g];
-            error += weight[e][g] * gap.dot(compliance * gap);
-            energy += weight[e][g] * stress[e][g].dot(compliance * stress[e][g]);
-        }
-    }
-    return error / energy;
+    return out;
 }
 
 namespace {

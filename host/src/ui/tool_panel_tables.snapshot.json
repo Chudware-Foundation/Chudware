@@ -1243,7 +1243,7 @@
   "run_fea_convergence": "Mesh-convergence study: ONE static setup solved at N stated discretizations.",
   "run_fea_fatigue": "High-cycle fatigue life (S-N) on the current part — reuses the linear-static stress field, then applies mean-stress theory + Marin …",
   "run_fea_frequency_response": "Harmonic + random (PSD) vibration response of the held part vs a base excitation.",
-  "run_fea_modal": "Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.",
+  "run_fea_modal": "Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes. A coarse mesh reads too high. mesh_error_percent …",
   "run_fea_static": "Linear-static stress FEA on the current part. Returns max stress, displacement, and FoS.",
   "run_fea_thermal": "Thermal conduction on the real part tet mesh using the C++ engine.",
   "run_pipe_flow": "3-D internal-flow CFD through a pipe bore / duct / manifold: pressure drop, Re, regime, profile.",
@@ -3072,7 +3072,7 @@
    "timeout_s": 420
   },
   "run_fea_modal": {
-   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another. A whole mixed-material head solves in one study: material={\"per_body\":{\"1\":\"petg\",\"2\":\"6061-T6\"},\"default\":\"steel\"} by one-based STEP solid ordinal, bodies that touch are bonded, and masses= adds what it carries. Check interfaces.bonded.",
+   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor. mesh_error_percent says how much too high each mode reads; with the warning mesh_too_coarse use a smaller mesh_size_mm. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another. A whole mixed-material head solves in one study: material={\"per_body\":{\"1\":\"petg\",\"2\":\"6061-T6\"},\"default\":\"steel\"} by one-based STEP solid ordinal, bodies that touch are bonded, and masses= adds what it carries. Check interfaces.bonded.",
    "timeout_s": 420
   },
   "run_fea_static": {

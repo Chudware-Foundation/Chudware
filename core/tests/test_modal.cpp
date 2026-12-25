@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <utility>
 #include <vector>
@@ -178,6 +179,60 @@ TEST_CASE("modal: tet10 reads near Euler-Bernoulli with a tight bending pair (N-
                                           m4.fixed, /*n_modes*/ 4, /*nodes_per_elem*/ 4);
     REQUIRE(r4.ok);
     CHECK(r4.freqs_hz[0] >= f1);  // tet4 stiffer => not below the tet10 reading
+}
+
+// With one element across, the twisting mode has no jump of stress between elements, and only the free
+// surface shows that the mesh is wrong.
+TEST_CASE("modal: the stated mesh error follows the real one") {
+    const auto solve = [](int along, int across) {
+        const Mesh10 m = to_tet10(beam_mesh_rect(100.0, 12.0, 9.0, along, across, across));
+        auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 210000.0, 0.30, 7.85, m.fixed, 6, 10);
+        REQUIRE(r.ok);
+        REQUIRE(r.mesh_error.size() == 6);
+        return r;
+    };
+    const auto exact = solve(32, 4);
+    for (const auto& [along, across] : {std::pair{4, 1}, std::pair{8, 1}, std::pair{8, 2}, std::pair{16, 2}}) {
+        const auto r = solve(along, across);
+        for (std::size_t m = 0; m < 5; ++m) {  // the sixth changes place with the lengthwise mode
+            const double real = r.freqs_hz[m] / exact.freqs_hz[m] - 1.0, stated = r.mesh_error[m];
+            std::printf("%d by %d, mode %d: %.2f%% too high, stated %.2f%%\n", along, across, static_cast<int>(m) + 1,
+                        100 * real, 100 * stated);
+            CHECK(real > 0.0);
+            CHECK(stated > 0.4 * real);
+            CHECK(stated < 4.0 * real + 0.01);
+        }
+    }
+    for (double stated : exact.mesh_error) CHECK(stated < 0.01);
+}
+
+TEST_CASE("modal: the stated mesh error allows for stress that jumps where two materials meet") {
+    const Mesh10 m = to_tet10(beam_mesh_rect(100.0, 12.0, 8.0, 32, 4, 4));
+    chudware::sim::FeaMaterials layers;
+    layers.materials = {{210000.0, 0.3, 250.0, 7.85}, {2000.0, 0.3, 30.0, 1.2}};
+    for (std::size_t e = 0; e < m.tets.size(); e += 10) {
+        double z = 0.0;
+        for (std::size_t k = 0; k < 4; ++k) z += m.pts[3 * static_cast<std::size_t>(m.tets[e + k]) + 2] / 4.0;
+        layers.elem_material.push_back(z > 4.0);
+    }
+    const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 210000.0, 0.3, 7.85, m.fixed, 4, 10, {}, {}, layers);
+    REQUIRE(r.ok);
+    for (double stated : r.mesh_error) {
+        std::printf("two layers: stated %.2f%%\n", 100 * stated);
+        CHECK(stated < 0.02);
+    }
+}
+
+TEST_CASE("modal: a rigid motion and linear elements state no mesh error") {
+    const Mesh m = beam_mesh(60.0, 12.0, 5, 1, 1);
+    const Mesh10 q = to_tet10(m);
+    const auto free = chudware::sim::fea_modal_solve(q.pts, q.tets, 210000.0, 0.3, 7.85, {}, 7, 10);
+    REQUIRE(free.ok);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(std::isnan(free.mesh_error[i]));
+    CHECK(free.mesh_error[6] > 0.0);
+    const auto linear = chudware::sim::fea_modal_solve(m.pts, m.tets, 210000.0, 0.3, 7.85, m.fixed, 2, 4);
+    REQUIRE(linear.ok);
+    for (double stated : linear.mesh_error) CHECK(std::isnan(stated));
 }
 
 // F3 — NON-SQUARE cantilever first bending near the analytic value. A 200(x) x 20(y) x

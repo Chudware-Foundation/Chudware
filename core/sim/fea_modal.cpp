@@ -7,6 +7,7 @@
 #include "sim/fea_modal.h"
 #include "sim/tet10_jacobian.h"
 #include "sim/fea_eigen.h"
+#include "sim/fea_element.h"
 
 #include "sim/solver_threads.h"
 
@@ -14,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -803,6 +805,20 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 for (int c = 0; c < 3; ++c)
                     res.participation[static_cast<std::size_t>(m) * 3 + c] +=
                         u_full[d] * translated_mass(reduced[d], c) / (modal_mass * inv);
+    }
+    res.mesh_error.assign(static_cast<std::size_t>(k), std::numeric_limits<double>::quiet_NaN());
+    if (nodes_per_elem == 10) {
+        std::vector<int> held = fixed_nodes;
+        for (const FeaAttachedMass& mass : attached)
+            held.insert(held.end(), mass.tie.nodes.begin(), mass.tie.nodes.end());
+        for (const BondSpring& tie : ties) held.insert(held.end(), {tie.a, tie.b});
+        const std::vector<double> error =
+            fea_mesh_energy_error(points, tets, E_mpa, nu, materials, held, res.mode_shapes);
+        // The square of the frequency is too high by the energy the mesh leaves out (P13). A motion
+        // without strain has none.
+        for (std::size_t m = 0; m < error.size(); ++m)
+            if (evals(order[m].second) > (free_free ? rigid_eigenvalue_tol : 1e-11 * evscale))
+                res.mesh_error[m] = 1.0 / std::sqrt(1.0 - error[m]) - 1.0;
     }
     res.ok = true;
     return res;

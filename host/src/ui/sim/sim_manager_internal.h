@@ -102,10 +102,10 @@ inline bool isStaticFamily(StudyType t) {
   return t == StudyType::Static || t == StudyType::Contact;
 }
 
-// A fatigue life and a buckling load are verdicts, and linear elements put both on the unsafe side:
-// the solver refuses them.
+// A fatigue life, a buckling load and a vibration response are verdicts, and linear elements put them
+// on the unsafe side: the solver refuses the first two, and frequencies can read more than twice too high.
 inline bool needsQuadratic(StudyType t) {
-  return t == StudyType::Fatigue || t == StudyType::Buckling;
+  return t == StudyType::Fatigue || t == StudyType::Buckling || t == StudyType::FreqResponse;
 }
 inline constexpr const char *kNeedsQuadratic =
     "This study is set to linear elements, which are too inaccurate for it. Switch to quadratic "

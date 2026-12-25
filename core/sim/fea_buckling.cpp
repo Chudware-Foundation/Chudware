@@ -281,8 +281,9 @@ FeaBucklingResult fea_buckling_solve(
         if (modes.factors.empty()) return refuse(modes.none);
         result.load_factors = std::move(modes.factors);
         result.mode_shapes = std::move(modes.shapes);
-        result.mesh_error = npe == 10 ? fea_mesh_energy_error(points, tets, E_mpa, nu, result.mode_shapes.data())
-                                      : std::numeric_limits<double>::quiet_NaN();
+        const double error = npe == 10 ? fea_mesh_energy_error(points, tets, E_mpa, nu, {}, fixed_nodes, result.mode_shapes).front()
+                                       : std::numeric_limits<double>::quiet_NaN();
+        result.mesh_error = error / (1.0 - error);
         result.n_modes = static_cast<int>(result.load_factors.size());
         result.reference_displacement = reference.displacement;
         result.reference_von_mises = reference.von_mises;

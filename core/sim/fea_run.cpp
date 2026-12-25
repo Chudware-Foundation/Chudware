@@ -7239,6 +7239,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 {"freqs_hz", r.freqs_hz},
                 {"mode_shapes", r.mode_shapes},
                 {"participation", r.participation},
+                {"mesh_error_percent", json::array()},
                 {"n_modes", r.n_modes},
                 {"n_nodes", r.n_nodes},
                 {"n_dof", r.n_dof},
@@ -7253,6 +7254,25 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         tets.size() / static_cast<std::size_t>(nodes_per_elem), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
     detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem, loose_at.warnings);
+    std::string too_coarse;
+    if (nodes_per_elem == 4)
+        too_coarse = "mesh_too_coarse: linear elements read frequencies too high, on thin parts by more than "
+                     "double. Set Element order to Quadratic and solve again.";
+    for (std::size_t m = 0; m < r.mesh_error.size(); ++m) {
+        const double error = r.mesh_error[m];
+        out["mesh_error_percent"].push_back(std::isfinite(error) ? json(round_nd(100.0 * error, 2)) : json());
+        if (!too_coarse.empty() || !(error > 0.03)) continue;
+        char text[320];
+        std::snprintf(text, sizeof text,
+                      "mesh_too_coarse: on this mesh mode %zu, %.4g Hz, reads about %.0f%% too high, perhaps "
+                      "more, and higher modes can be further off. Use smaller elements before you rely on them.",
+                      m + 1, r.freqs_hz[m], 100.0 * error);
+        too_coarse = text;
+    }
+    if (!too_coarse.empty()) {
+        if (!out.contains("warnings")) out["warnings"] = json::array();
+        out["warnings"].push_back(too_coarse);
+    }
     out["provenance"] = detail::provenance_json("chudware/fea_modal");
     {
         std::string vtu_path, vtu_error;

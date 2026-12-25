@@ -769,6 +769,7 @@ def register_ecad_reliability_tools(mcp) -> None:
                 raise ValueError("freqs_hz must be a list")
             freqs = [float(freq) for freq in raw_freqs]
             modes, in_band = band_split(freqs, lo, hi)
+            warnings.extend(res.get("warnings") or [])
         except (TypeError, ValueError) as exc:
             _VIBE["last"] = None
             return _dumps(sh.attach({

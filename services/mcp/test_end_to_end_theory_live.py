@@ -222,6 +222,23 @@ def test_outside_pressure_that_crushes_a_tube(tools):
     assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
 
 
+def test_a_frequency_says_how_much_the_mesh_adds(tools):
+    """A plate held at one edge: a mesh too coarse reads high, and says so about that mode."""
+    doc = _part(tools, "e2e plate", _box("Plate", (100, 60, 2), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=4)
+    fine, coarse = _run(tools, "run_fea_modal", **study), _run(tools, "run_fea_modal", **study, mesh_size_mm=20)
+    assert max(fine["mesh_error_percent"]) < 3.0
+    assert not any(w.startswith("mesh_too_coarse:") for w in fine.get("warnings") or [])
+    assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
+    for real, right, stated in zip(coarse["freqs_hz"], fine["freqs_hz"], coarse["mesh_error_percent"]):
+        assert stated > 0.4 * 100 * (real / right - 1), coarse
+
+    free = _run(tools, "run_fea_modal", **{**study, "fixtures": []}, mesh_size_mm=10)
+    assert free["n_rigid_modes"] == 6
+    assert free["mesh_error_percent"] == [None] * 4
+    assert len(free["elastic_mesh_error_percent"]) == 4 and all(free["elastic_mesh_error_percent"])
+
+
 def test_hollow_sphere_that_yields(tools, tmp_path):
     """R. Hill, The Mathematical Theory of Plasticity (1950), chapter V: a hollow sphere under inner
     pressure that yields from the bore out to a radius c. One octant between three symmetry planes."""

@@ -355,6 +355,11 @@ need to stay above an excitation frequency.
 
 This needs exact integration (straight elements) and consistent mass, which the solver uses.
 
+**How much too high.** By step 3 the squared frequency is too high by at most the energy of what the mesh leaves
+out. The result estimates that energy for every mode: it averages the stress at the nodes, lets none of it push on a free
+surface, and takes the energy of the difference from the elements' own stress (Zienkiewicz and Zhu, 1987). It is
+`mesh_error_percent`, and above 3 % a warning comes. Section 4 compares it with the real error.
+
 **Shaking the supports.** Vibration response uses the same modes. Let the supports move with
 acceleration `a(t)` along the unit rigid motion `r`.
 1. Write the motion as support motion plus relative motion `v`. Then `M v″ + C v′ + K v = −M r a`.
@@ -369,6 +374,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 
 **Checked by.** [C++] `modal: exact 3-D axial mode converges from above at order 2k`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
+[C++] `modal: the stated mesh error follows the real one`
 [algebra] `test_eigenvalue_error_identity`
 
 ### P14. The buckling load is the first one that makes the part unstable
@@ -923,6 +929,30 @@ error against a 0.6 mm mesh:
 | Default | 3.0 % | 0.35 % |
 | 0.8 mm | 0.9 % | 0.08 % |
 
+**What the result says about its own mesh.** Aluminium parts, held at one end, first six modes. The real error
+is against the finest mesh tried, 2 or 3 mm:
+
+| Part | Elements | Really too high by | Stated |
+|---|---|---|---|
+| Plate 100 × 60 × 2 mm | 40 mm | 2.5 to 18 % | 2.3 to 23 % |
+| | 10 mm | 1.0 to 4.2 % | 1.0 to 6.1 % |
+| | default, 2 mm | the finest | 0.2 to 0.5 % |
+| Bar 150 × 10 × 10 mm, bending | 40 mm | 1.5 to 9.2 % | 1.3 to 8.9 % |
+| Bar, twisting | 40, 20 and 10 mm | 8.2 to 8.6 % | 22 to 33 % |
+| | default | 0.8 % | 1.6 % |
+| Angle bracket with two holes | 10 mm | 0.7 to 4.1 % | 1.8 to 7.7 % |
+| | default | 0.1 to 0.3 % | 0.3 to 1.8 % |
+| Block 40 × 30 × 50 mm | 40 mm | 1.6 to 7.3 % | 0.7 to 13 % |
+| | default | 0.1 to 0.2 % | 0.1 to 0.2 % |
+
+On the coarse meshes the stated error was between 0.4 and 4 times the real one, and largest against it where a
+bar twists with one element across. On the bracket's default mesh it was up to 7 times the real one, which is then
+below 0.3 %. No default mesh reached the 3 % where the warning starts. Every mesh with a mode really more than 3 % too high was
+warned about, but the mode that the warning names need not be the first such one.
+
+Linear elements read frequencies 2 to 145 % too high on their default mesh, most on the thin plate. The result says so, and the app
+does not solve a vibration response with them.
+
 A quarter tube, bore 20 mm, outside 40 mm, 30 mm high, default mesh:
 
 | Quantity | Theory | Grid mesh | Now |
@@ -1047,13 +1077,13 @@ The formula lets the held end warp and contract, and leaves out the bending befo
 at any length. The rest falls with the length, as the effect of one held end must.
 
 **A coarse mesh reads too high,** which is the unsafe side. The result estimates by how much, from the jumps
-of the stress between elements, and warns above 3 %. The estimate is itself too low on a very coarse mesh.
+of the stress between elements, and warns above 3 %. Like the real error it falls with smaller elements.
 The tube with the 1 mm wall:
 
 | Elements round the tube | 16 | 24 | 32 |
 |---|---|---|---|
 | Too high by | 73 % | 25 % | 11 % |
-| Stated | 39 % | 13 % | 14 % |
+| Stated | 72 % | 15 % | 13 % |
 
 To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`.
 
@@ -1736,7 +1766,7 @@ How far each solver can be relied on today:
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
 | Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
-| Modal | P13, exact orders, CalculiX | Design work; coarse meshes read high |
+| Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |

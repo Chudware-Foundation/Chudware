@@ -607,8 +607,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect "
             "six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as "
-            "mounted. Compare the first elastic mode to a justified beam/order anchor and across "
-            "mesh_fineness presets. Without material= the solve uses the part's set_material "
+            "mounted. Compare the first elastic mode to a justified beam/order anchor. "
+            "mesh_error_percent says how much too high each mode reads; with the warning "
+            "mesh_too_coarse use a smaller mesh_size_mm. Without material= the solve uses the part's set_material "
             "material (interpreted names it); pass material= only to compare another. "
             'A whole mixed-material head solves in one study: material={"per_body":{"1":"petg",'
             '"2":"6061-T6"},"default":"steel"} by one-based STEP solid ordinal, bodies that '

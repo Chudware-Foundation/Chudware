@@ -2777,6 +2777,14 @@ def _collect_modal(
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
         modal_meta.update(_evidence_fields(diagnostics))
+        if errors := diagnostics.get("mesh_error_percent"):
+            modal_meta["mesh_error_percent"] = errors[:n_modes]
+            if elastic is not None:
+                errors = modal_meta["elastic_mesh_error_percent"] = errors[rigid:rigid + n_modes]
+                # The solve went beyond the modes asked for; a warning about only those is left out.
+                if "warnings" in modal_meta and all(e is not None and e <= 3.0 for e in errors):
+                    modal_meta["warnings"] = [
+                        w for w in modal_meta["warnings"] if not w.startswith("mesh_too_coarse:")]
     modal_meta.update(_setup_fields(ctx, {}))
     if elastic is not None:
         modal_meta["n_rigid_modes"] = rigid
@@ -5670,6 +5678,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
+        A coarse mesh reads too high. mesh_error_percent estimates by how much for each mode (null for a
+        rigid motion). Above 3 % the warning mesh_too_coarse comes: then use a smaller mesh_size_mm.
 
         fixtures : list of face queries held fixed (e.g. ["bottom"]). An unconstrained part has
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is

@@ -26,6 +26,9 @@ struct FeaModalResult {
     // body along x, y, z (supports move too), with the consistent mass matrix. This times
     // the mode shape is the part of a base motion that mode carries. Mesh-independent.
     std::vector<double> participation;
+    // How much too high each frequency reads because of the mesh, as a fraction of it. An estimate
+    // (fea_mesh_energy_error), too low itself on a very coarse mesh. NaN for a rigid motion and tet4.
+    std::vector<double> mesh_error;
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;

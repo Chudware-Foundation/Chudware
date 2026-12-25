@@ -1232,6 +1232,10 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
         kit::inlineStatus("Linear elements are for trying out the setup: stress reads far too "
                           "low, and there is no safety factor.",
                           kit::Tone::Warn);
+      if (s.type == StudyType::Modal && s.meshOrder == 1)
+        kit::inlineStatus("Linear elements are for trying out the setup: frequencies read too high, "
+                          "on thin parts by more than double.",
+                          kit::Tone::Warn);
     }
     // The card's own action, right under its fields so it is never below the fold.
     kit::gapRow();

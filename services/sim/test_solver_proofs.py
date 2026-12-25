@@ -229,7 +229,8 @@ def test_every_proof_cites_tests_that_exist():
     text = DOC.read_text(encoding="utf-8")
     cases, *others = (
         set(re.findall(r'TEST_CASE\("([^"]+)"\)', (ROOT / "core/tests" / name).read_text(encoding="utf-8")))
-        for name in ("test_fea_verification.cpp", "test_fea_contact.cpp", "test_fea_plastic.cpp"))
+        for name in ("test_fea_verification.cpp", "test_fea_contact.cpp", "test_fea_plastic.cpp",
+                     "test_modal.cpp"))
     algebra = set(re.findall(r"^def (test_\w+)", Path(__file__).read_text(encoding="utf-8"), re.M))
     cited_cases = set(re.findall(r"\[C\+\+\] `([^`]+)`", text))
     cited_algebra = set(re.findall(r"\[algebra\] `([^`]+)`", text))

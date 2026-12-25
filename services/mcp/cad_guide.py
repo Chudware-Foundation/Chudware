@@ -170,6 +170,8 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
 
 run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
+  A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
+  warning mesh_too_coarse asks for smaller elements.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
   An assembly or mixed part: omit material and each body uses the one applied to it (name one
@@ -179,7 +181,7 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequ
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
 
   fixtures=[] solves the free part: freqs_hz then starts with six rigid motions near 0 Hz, and
-  elastic_freqs_hz holds the first n_modes real vibrations.
+  elastic_freqs_hz holds the first n_modes real vibrations, elastic_mesh_error_percent their mesh error.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
