@@ -971,6 +971,24 @@ bending), and returns the handbook's value beside them as `kt_handbook`.
 
 To run it again: `test_element_order_live.py`, `test_stress_concentration.py` and the benchmark above.
 
+### Large parts and little memory
+
+When a mesh is too large for the usual solver on your computer, the study uses one that needs less memory. It
+first solves a coarser model of the part, made of the corner nodes only, and then improves the answer on the
+full mesh until the forces balance to one part in ten billion, or to the rounding limit of the computer's
+numbers. A result that does not get there is refused. Measured on a busy 11-core computer, meshing included:
+
+| Steel part, one end fixed | Elements | Usual solver | The other solver | Difference in stress and movement |
+|---|---|---|---|---|
+| Box tube 40 × 40 × 2, 200 mm long | 148,800 | 100 s, 7.2 GB | 44 s, 1.6 GB | none in the 6 digits shown |
+| Block 60 × 60 × 60 mm | 99,432 | 163 s, 4.0 GB | 44 s, 1.6 GB | none in the 4 digits shown |
+| Box tube 40 × 40 × 2, 400 mm long | 297,600 | does not fit 16 GB | 116 s, 3.2 GB | |
+
+The memory is the estimate that Chudware checks before it starts. Until December 2026 the third part did not
+finish within 40 minutes. Meshes of four-node elements still use that slower method.
+
+To run it again: `test_fea_contact -tc="ICCG*"`.
+
 ### Electromagnetics
 
 **What these solvers assume**, in plain words. If one is false for your board, the result is about a

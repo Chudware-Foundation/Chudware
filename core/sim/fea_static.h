@@ -39,6 +39,8 @@ struct FeaMaterials {
 
 // Explicit opt-in only; direct solver selection/defaults are unchanged.
 // ICCG supports linear elasticity (including unilateral penalty contact), not plasticity.
+// Ten-node tets use the two-level preconditioner of two_level.h, which needs far fewer steps
+// than the incomplete Cholesky factor. That one is for the other elements, and the fallback.
 // True relative residual tolerance is 1e-10, or where larger the rounding floor of
 // evaluating K*u in double (eps*|| |K||u| ||/||f||), which no double-precision
 // solution can beat; a solve accepted there reports that floor
@@ -65,6 +67,12 @@ private:
 // allocation, from its node adjacency (fea_node_pairs) with every node free. Excludes
 // the resident process. The kernel re-admits on the pattern it actually builds.
 uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, uint64_t node_pairs);
+
+// The same for ten-node tets with their two-level preconditioner (two_level.h), which factors
+// the corner nodes only. `extra_pairs` are couplings outside the elements. 0 when the mesh is
+// malformed or the factor cannot be sized.
+uint64_t fea_two_level_storage_bytes(const std::vector<int>& tets, uint64_t n_nodes, uint64_t node_pairs,
+                                     const std::vector<std::array<int, 2>>& extra_pairs = {});
 
 // Distinct node pairs (i < j) that share an element: the off-diagonal 3x3 blocks of the
 // stiffness. 0 when the mesh is malformed or the count cannot be allocated.

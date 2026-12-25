@@ -250,6 +250,26 @@ struct MemoryProbeScope {
     ~MemoryProbeScope() { chudware::governor::set_host_memory_probe(previous); }
 };
 
+// Straight-edged ten-node tets on the mesh's own corners, in the solver's edge order.
+void to_ten_nodes(Mesh& m) {
+    static const int EDGE[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+    std::map<std::pair<int, int>, int> middle;
+    std::vector<int> ten;
+    for (size_t e = 0; e < m.tets.size() / 4; ++e) {
+        ten.insert(ten.end(), m.tets.begin() + e * 4, m.tets.begin() + e * 4 + 4);
+        for (const auto& edge : EDGE) {
+            const int a = m.tets[e * 4 + edge[0]], b = m.tets[e * 4 + edge[1]];
+            const auto [it, added] = middle.try_emplace(
+                {std::min(a, b), std::max(a, b)}, static_cast<int>(m.points.size() / 3));
+            if (added)
+                for (int c = 0; c < 3; ++c)
+                    m.points.push_back(0.5 * (m.points[a * 3 + c] + m.points[b * 3 + c]));
+            ten.push_back(it->second);
+        }
+    }
+    m.tets = std::move(ten);
+}
+
 void compare_linear_fields(const FeaStaticResult& actual, const FeaStaticResult& direct) {
     REQUIRE_MESSAGE(actual.ok, actual.error);
     REQUIRE_MESSAGE(direct.ok, direct.error);
@@ -2409,6 +2429,96 @@ TEST_CASE("ICCG: a thin bending blade converges through its residual climb") {
     CHECK(iterative.max_disp_mm == doctest::Approx(direct.max_disp_mm).epsilon(1e-6));
 }
 
+// Ten-node tets are preconditioned by a direct solve on their corner nodes. The number of
+// steps must then stay small on a slender thin wall, where the incomplete factor needs
+// about 10,000, and the answer must be the direct solver's. The first mesh has elements four
+// times as long as the wall is thick: flat elements cost more steps, 144 against 48.
+TEST_CASE("ICCG: ten-node tets converge in few steps on a slender thin blade") {
+    for (const auto& [cells, limit] : {std::pair{30, 200}, std::pair{60, 80}}) {
+        Mesh m;
+        add_box(m, cells / 6, 1, cells, 0, 0, 0, 10, 0.5, 60);
+        to_ten_nodes(m);
+        const auto fixed = nodes_at_z(m, 0), tip = nodes_at_z(m, 60);
+        std::vector<double> loads(m.points.size(), 0.0);
+        for (int n : tip) loads[n * 3 + 1] = 1.0 / static_cast<double>(tip.size());
+        SolverEnvironment backend("CHUDWARE_FEA_SOLVER", "ldlt");
+        const auto direct = chudware::sim::fea_static_solve(
+            m.points, m.tets, kE, 0.3, 500, fixed, loads, 10);
+        chudware::test::setEnvironment("CHUDWARE_FEA_SOLVER", "iccg");
+        const auto iterative = chudware::sim::fea_static_solve(
+            m.points, m.tets, kE, 0.3, 500, fixed, loads, 10);
+        REQUIRE_MESSAGE(iterative.ok, iterative.error);
+        CHECK(iterative.solver == "CG(two-level)");
+        CHECK(iterative.conditioning_warning.empty());
+        REQUIRE(iterative.iterative.solves.size() == 1);
+        const int steps = iterative.iterative.solves[0].iterations;
+        MESSAGE(cells << " cells: " << steps << " steps, residual "
+                << iterative.iterative.solves[0].relative_residual);
+        CHECK(steps < limit);
+        CHECK(iterative.max_disp_mm == doctest::Approx(direct.max_disp_mm).epsilon(1e-6));
+        CHECK(iterative.max_von_mises_mpa == doctest::Approx(direct.max_von_mises_mpa).epsilon(1e-5));
+    }
+}
+
+TEST_CASE("ICCG: ten-node contact keeps its preconditioner while the active set changes") {
+    Mesh m;
+    add_tube(m, 1, 16, 1, 3, 5, 0, 10, 0, 0);
+    add_tube(m, 1, 16, 1, 5.1, 9, 0, 10, 0, 0);
+    to_ten_nodes(m);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.4;
+    const auto candidates = fea_contact_candidates(m.points, m.tets, 10, kE, options);
+    REQUIRE(candidates.error.empty());
+    std::vector<int> fixed, pin;
+    for (int i = 0; i < static_cast<int>(m.points.size() / 3); ++i) {
+        const double radius = std::hypot(m.points[i * 3], m.points[i * 3 + 1]);
+        if (radius > 8.7) fixed.push_back(i);
+        if (radius < 5.05) pin.push_back(i);
+    }
+    std::vector<double> loads(m.points.size(), 0.0);
+    for (int n : pin) loads[n * 3] = 1500.0 / static_cast<double>(pin.size());
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", "ldlt");
+    FeaContactReport direct_report, iterative_report;
+    const auto direct = fea_static_solve_contact(
+        m.points, m.tets, kE, kNu, kYield, fixed, loads, 10, {},
+        candidates.springs, FeaContactOptions{}, direct_report);
+    chudware::test::setEnvironment("CHUDWARE_FEA_SOLVER", "iccg");
+    const auto iterative = fea_static_solve_contact(
+        m.points, m.tets, kE, kNu, kYield, fixed, loads, 10, {},
+        candidates.springs, FeaContactOptions{}, iterative_report);
+    REQUIRE_MESSAGE(iterative.ok, iterative.error);
+    REQUIRE_MESSAGE(direct.ok, direct.error);
+    CHECK(iterative.solver == "CG(two-level)");
+    CHECK(iterative_report.contact_iterations > 1);
+    CHECK(iterative_report.active_pairs == direct_report.active_pairs);
+    double error = 0.0, reference = 0.0;
+    for (size_t i = 0; i < direct.displacement.size(); ++i) {
+        error += std::pow(iterative.displacement[i] - direct.displacement[i], 2);
+        reference += std::pow(direct.displacement[i], 2);
+    }
+    CHECK(std::sqrt(error / reference) < 2e-6);
+    CHECK(iterative.reaction_force_n[0] == doctest::Approx(direct.reaction_force_n[0]).epsilon(1e-6));
+    CHECK(iterative.reaction_moment_nmm[1] == doctest::Approx(direct.reaction_moment_nmm[1]).epsilon(1e-6));
+    CHECK(iterative.max_von_mises_mpa == doctest::Approx(direct.max_von_mises_mpa).epsilon(1e-5));
+    for (const auto& step : iterative.iterative.solves) CHECK(step.iterations < 100);
+}
+
+// The coarse factorization is a strict test: a part nothing holds must not come back as solved.
+TEST_CASE("ICCG: ten-node tets without supports are not reported as solved by the corner model") {
+    Mesh m;
+    add_box(m, 2, 2, 4, 0, 0, 0, 4, 4, 8);
+    to_ten_nodes(m);
+    std::vector<double> loads(m.points.size(), 0.0);
+    for (int n : nodes_at_z(m, 8)) loads[n * 3] = 1.0;
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", "iccg");
+    SolverEnvironment limit("CHUDWARE_FEA_ICCG_MAX_ITERATIONS", "200");
+    // One node held: free to turn about it.
+    const auto r = chudware::sim::fea_static_solve(
+        m.points, m.tets, kE, 0.3, 500, {0}, loads, 10);
+    CHECK(r.solver != "CG(two-level)");
+    CHECK((!r.ok || !r.conditioning_warning.empty()));
+}
+
 // A thin plate's stiffness graph is nearly two-dimensional, so its Cholesky factor
 // fills far less than a solid's with the same element count. The element-count model,
 // calibrated on a solid box, refused a 128 x 128 x 4 mm frame at any useful mesh size;
@@ -2495,6 +2605,29 @@ TEST_CASE("ICCG: storage bound grows linearly and undercuts the direct estimate"
     CHECK(large < 5 * small);
     CHECK(large < chudware::governor::fea_peak_bytes(400000, 10, 3) / 2);
     CHECK(chudware::sim::fea_iccg_storage_bytes(560000, 400000, 560000 * 7) < large);
+}
+
+// With ten-node tets only the corner nodes are factored: a thin plate then needs less than
+// the incomplete factor and far less than the direct solver.
+TEST_CASE("ICCG: ten-node storage forecast counts the factor of the corner nodes") {
+    Mesh m;
+    add_box(m, 60, 60, 2, 0, 0, 0, 120, 120, 2);
+    to_ten_nodes(m);
+    const uint64_t nodes = m.points.size() / 3, elements = m.tets.size() / 10;
+    const uint64_t pairs = chudware::sim::fea_node_pairs(m.tets, 10, nodes);
+    const uint64_t two = chudware::sim::fea_two_level_storage_bytes(m.tets, nodes, pairs);
+    const uint64_t one = chudware::sim::fea_iccg_storage_bytes(nodes, elements, pairs);
+    const uint64_t direct = chudware::sim::fea_direct_storage_bytes(m.tets, 10, nodes);
+    MESSAGE(elements << " elements: two-level " << two / 1048576 << " MiB, incomplete factor " << one / 1048576
+            << " MiB, direct " << direct / 1048576 << " MiB");
+    REQUIRE(two > 0);
+    CHECK(two < one);
+    CHECK(2 * two < direct);
+    // A tie far across the plate, on a middle node, counts as well.
+    std::vector<std::array<int, 2>> ties;
+    for (int i = 0; i < 400; ++i) ties.push_back({m.tets[i * 10 + 5], m.tets[m.tets.size() - 10 * i - 7]});
+    CHECK(chudware::sim::fea_two_level_storage_bytes(m.tets, nodes, pairs, ties) > two);
+    CHECK(chudware::sim::fea_two_level_storage_bytes({0, 1, 2, 3, 4, 5, 6, 7, 8, 10}, 10, 45) == 0);
 }
 
 // The pre-mesh bound counts the mesh's own adjacency: on a Kuhn-split box it must find

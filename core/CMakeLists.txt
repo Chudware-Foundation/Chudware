@@ -381,6 +381,7 @@ add_library(chudware_sim STATIC
   sim/fea_composite.cpp
   sim/composite_mesh.cpp
   sim/supernodal_llt.cpp
+  sim/two_level.cpp
   sim/fea_modal.cpp
   sim/fea_thermal.cpp
   sim/spice.cpp

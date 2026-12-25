@@ -389,7 +389,7 @@ void check_local_region(const MeshOut& m, double requested,
 // ── Tests ──────────────────────────────────────────────────────────────────────────────────
 
 // First, because what the other cases leave in memory counts against its budget.
-TEST_CASE("a study short of memory says it is slow, and why, while it runs") {
+TEST_CASE("a study short of memory says so while it runs, and whether it is slow") {
     const auto previous = chudware::governor::set_host_memory_probe(
         +[] { return chudware::governor::HostMem{2ull << 30, 2ull << 30}; });
     std::vector<json> events;
@@ -400,20 +400,26 @@ TEST_CASE("a study short of memory says it is slow, and why, while it runs") {
         &events);
     const std::string step =
         write_step(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 30, 30, 30).Shape(), "short_of_memory");
-    json study = make_study(step, 0.5, /*order=*/2, plane_grid_z(0, 30, 0, 30, 0),
+    bool ten_nodes = false;
+    SUBCASE("ten-node elements: the solver that needs less is no slower") { ten_nodes = true; }
+    SUBCASE("four-node elements: it is slower") {}
+    json study = make_study(step, 0.5, ten_nodes ? 2 : 1, plane_grid_z(0, 30, 0, 30, 0),
                             plane_grid_z(0, 30, 0, 30, 30), /*F=*/-100.0);
-    study["target_size_mm"] = 1.8;  // the direct solver needs 1.3 GB, the iterative one 0.9
+    // The direct solver needs 1.3 GB on ten-node elements, the other one 0.8.
+    study["target_size_mm"] = ten_nodes ? 1.8 : 1.0;
     const json r = chudware::sim::fea_run_static(study);
     chudware::sim::set_progress_sink(nullptr, nullptr);
     chudware::governor::set_host_memory_probe(previous);
     REQUIRE_MESSAGE(r.value("ok", false), r.value("error", ""));
     REQUIRE(r.at("provenance").at("governor").value("solver_fallback", "") == "iccg");
-    CHECK(r.at("solver_notes").dump().find("ten times longer") != std::string::npos);
+    const auto slow = [](const std::string& text) { return text.find("ten times longer") != std::string::npos; };
+    CHECK(slow(r.at("solver_notes").dump()) == !ten_nodes);
+    CHECK(r.at("solver_notes").dump().find(ten_nodes ? "solver: CG(two-level)" : "solver: ICCG") != std::string::npos);
     std::string running;
     for (const json& e : events)
         if (e.at("phase") == "solve") running = e.value("note", "");
     CHECK_MESSAGE(running.find("short of memory") != std::string::npos, running);
-    CHECK_MESSAGE(running.find("fits the direct solver") != std::string::npos, running);
+    CHECK_MESSAGE((running.find("fits the direct solver") != std::string::npos) == !ten_nodes, running);
 }
 
 TEST_CASE("advanced part: boss+pocket plate meshes (tet10) + solves static, bounded time") {

@@ -5403,13 +5403,13 @@ static nlohmann::json fea_run_static_impl(
         // mesh's own factorization size once that has been analyzed.
         uint64_t direct_estimate =
             chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3);
+        std::vector<std::array<int, 2>> coupled;
         if (!direct_fits) {
             // The element-count model carries a solid's 3-D fill. Before refusing or
             // switching solver, size the factor this mesh's graph actually fills: a thin
             // plate of the same element count needs a fraction of it.
             // Bond ties and contact candidates couple nodes no element does; they are
             // part of the graph the solver factors and can double its fill.
-            std::vector<std::array<int, 2>> coupled;
             coupled.reserve(bond_springs.size() + contact_set.springs.size());
             for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
             if (contact_enabled)
@@ -5468,15 +5468,26 @@ static nlohmann::json fea_run_static_impl(
             uint64_t node_pairs = fea_node_pairs(tets, nodes_per_elem, n_nodes_est);
             if (node_pairs == 0)  // malformed or unallocatable: a solid's adjacency
                 node_pairs = n_nodes_est * (nodes_per_elem == 10 ? 16 : 13);
-            const uint64_t storage =
-                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, node_pairs);
+            uint64_t storage = fea_iccg_storage_bytes(n_nodes_est, n_elems_est, node_pairs);
             const uint64_t resident = chudware::governor::process_rss_bytes();
+            // The kernel takes the two-level solver where its factor of the corner nodes fits.
+            bool two_level = false;
+            if (nodes_per_elem == 10)
+                if (const uint64_t with_corners =
+                        fea_two_level_storage_bytes(tets, n_nodes_est, node_pairs, coupled);
+                    with_corners > 0) {
+                    std::string ignored;
+                    two_level = with_corners <= UINT64_MAX - resident &&
+                                chudware::governor::admit(with_corners + resident,
+                                                          "static FEA solve (two-level)", ignored);
+                    storage = two_level ? with_corners : std::min(storage, with_corners);
+                }
             const uint64_t iterative_peak =
                 storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
             mesh_quality.governor["iterative_estimate_gb"] =
                 static_cast<double>(iterative_peak) / 1073741824.0;
             std::string iterative_why;
-            if (!chudware::governor::admit(iterative_peak, "static FEA solve (ICCG)",
+            if (!chudware::governor::admit(iterative_peak, "static FEA solve (iterative)",
                                            iterative_why)) {
                 const double budget =
                     static_cast<double>(chudware::governor::budget_bytes());
@@ -5505,22 +5516,24 @@ static nlohmann::json fea_run_static_impl(
                     advice = buf;
                     mesh_quality.governor["suggested_mesh_size_mm"] = coarser;
                 }
-                return refuse(why + " Neither does the iterative solver (ICCG): " +
+                return refuse(why + " Neither does the solver that needs less: " +
                               iterative_why + "." + advice);
             }
             iterative_fallback.emplace();
             mesh_quality.governor["solver_fallback"] = "iccg";
             {
-                // ICCG cannot promise convergence; if it fails, say why it was used
+                // An iterative solver cannot promise convergence; if it fails, say why it was used
                 // and which mesh the direct solver would take instead (counts taken
                 // as size^-2, which also holds for thin walls).
                 fallback_failure_advice =
-                    " ICCG was used because the direct factorization needs more memory "
-                    "than the budget allows.";
-                slow_note =
-                    "This computer is short of memory for this mesh, so the study uses a slower "
-                    "solver and can take about ten times longer. Closing other programs or using "
-                    "a coarser mesh helps.";
+                    " An iterative solver was used because the direct factorization needs more "
+                    "memory than the budget allows.";
+                slow_note = two_level
+                    ? "This computer is short of memory for the usual solver on this mesh, so the study "
+                      "uses one that needs less. The result is just as accurate."
+                    : "This computer is short of memory for this mesh, so the study uses a slower "
+                      "solver and can take about ten times longer. Closing other programs or using "
+                      "a coarser mesh helps.";
                 double size_mm = study.value("target_size_mm", 0.0);
                 if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
                 const uint64_t direct_limit = chudware::governor::fea_element_limit(
@@ -5534,18 +5547,18 @@ static nlohmann::json fea_run_static_impl(
                                   " A mesh size of about %.2g mm (now %.2g mm) fits the "
                                   "direct solver.", coarser, size_mm);
                     fallback_failure_advice += buf;
-                    slow_note += buf;
+                    if (!two_level) slow_note += buf;
                 }
             }
             notes.push_back(slow_note);
-            notes.push_back("solver: ICCG instead of the direct factorization, which "
+            notes.push_back("solver: iterative instead of the direct factorization, which "
                             "needs an estimated " +
                             std::to_string(static_cast<long long>(std::llround(
                                 static_cast<double>(direct_estimate) / 1048576.0))) +
                             " MiB against a " +
                             std::to_string(static_cast<long long>(
                                 chudware::governor::budget_bytes() / 1048576ull)) +
-                            " MiB memory budget; ICCG's storage bound is " +
+                            " MiB memory budget; the iterative solver needs at most " +
                             std::to_string(static_cast<long long>(iterative_peak /
                                                                   1048576ull)) +
                             " MiB");

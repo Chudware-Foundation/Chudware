@@ -12,6 +12,7 @@
 #include "sim/fea_element.h"
 #include "sim/tet10_jacobian.h"
 #include "sim/supernodal_llt.h"
+#include "sim/two_level.h"
 
 #include "prof/phases.h"
 
@@ -109,6 +110,17 @@ IccgStorage iccg_storage(long double nnz, long double n, long double nodes,
     const long double cg = factor + n * (16 * value + 8 * index);
     const long double recovery = nodes * (40 * value + 12 * index) + elems * 2 * value;
     s.solve = std::max({ordering, permuted, copies, cg, recovery});
+    return s;
+}
+
+// The same for a two-level solve, without the factor of the corner nodes, which is asked for
+// once it has been sized: K, 24 vectors (CG 7, preconditioner 8, room for the rest) and the
+// assembled corner matrix, which has about an eighth of K's entries.
+IccgStorage two_level_storage(long double nnz, long double n, long double nodes,
+                              long double elems) {
+    IccgStorage s = iccg_storage(nnz, n, nodes, elems);
+    const long double recovery = nodes * (40 * sizeof(double) + 12 * sizeof(int)) + elems * 2 * sizeof(double);
+    s.solve = std::max(2 * nnz + n * 24 * sizeof(double), recovery);
     return s;
 }
 
@@ -266,6 +278,44 @@ uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_pe
         const long double total = 1.25L * (factor + matrix + vectors + (64ull << 20));
         return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
                                                              : static_cast<uint64_t>(total);
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
+}
+
+uint64_t fea_two_level_storage_bytes(const std::vector<int>& tets, uint64_t n_nodes, uint64_t node_pairs,
+                                     const std::vector<std::array<int, 2>>& extra_pairs) {
+    if (tets.size() % 10 != 0) return 0;
+    for (const int n : tets)
+        if (n < 0 || static_cast<uint64_t>(n) >= n_nodes) return 0;
+    try {
+        const std::vector<TwoLevel::Ends> ends = TwoLevel::node_ends(tets, n_nodes);
+        std::vector<int> number(n_nodes, -1);
+        int corners = 0;
+        std::vector<int> four;
+        four.reserve(tets.size() / 10 * 4);
+        for (std::size_t e = 0; e < tets.size(); e += 10)
+            for (std::size_t c = 0; c < 4; ++c) {
+                int& at = number[static_cast<std::size_t>(tets[e + c])];
+                if (at < 0) at = corners++;
+                four.push_back(at);
+            }
+        std::vector<std::array<int, 2>> pairs;
+        for (const auto& p : extra_pairs) {
+            if (p[0] < 0 || p[1] < 0 || static_cast<uint64_t>(std::max(p[0], p[1])) >= n_nodes) return 0;
+            for (const int a : ends[static_cast<std::size_t>(p[0])])
+                for (const int b : ends[static_cast<std::size_t>(p[1])])
+                    if (a >= 0 && b >= 0)
+                        pairs.push_back({number[static_cast<std::size_t>(a)], number[static_cast<std::size_t>(b)]});
+        }
+        const uint64_t coarse = fea_direct_storage_bytes(four, 4, static_cast<uint64_t>(corners), pairs);
+        if (coarse == 0) return 0;
+        const long double nodes = static_cast<long double>(n_nodes);
+        const IccgStorage s =
+            two_level_storage(9 * (2 * static_cast<long double>(node_pairs + extra_pairs.size()) + nodes),
+                              3 * nodes, nodes, static_cast<long double>(tets.size() / 10));
+        const long double total = coarse + kIccgMargin * (s.matrix + s.solve) + (40ull << 20);
+        return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX : static_cast<uint64_t>(total);
     } catch (const std::bad_alloc&) {
         return 0;
     }
@@ -1554,12 +1604,39 @@ bool admit_iccg(long double additional, const char* stage, FeaStaticResult& res)
 // closer to K than the mesh's natural node order: a 2 mm tet10 bracket reached the
 // rounding floor in 885 iterations instead of about 1800. Neither successful IC nor
 // CG certifies absence of rigid modes.
+//
+// Ten-node tets have a better preconditioner, a direct solve on their corner nodes
+// (two_level.h). On a 400 mm box tube with 2 mm walls and 297,600 tet10 the incomplete
+// factor had not converged after 40 minutes. It stays as the fallback, and for tet4.
 class IccgSolver {
     Eigen::IncompleteCholesky<double, Eigen::Lower, Eigen::AMDOrdering<int>> ic_;
     bool analyzed_ = false;
+    std::unique_ptr<TwoLevel> levels_;
 public:
+    IccgSolver(const std::vector<int>& tets, int nodes_per_elem, const std::vector<int>& reduced, int rows) {
+        if (nodes_per_elem == 10) levels_ = std::make_unique<TwoLevel>(tets, reduced, rows);
+    }
+
     bool solve(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs,
                Eigen::VectorXd& u, const SimCancelToken& token, FeaStaticResult& res) {
+        if (levels_) {
+            if (iterate(K, rhs, u, token, res, true)) {
+                res.solver = "CG(two-level)";
+                res.conditioning_warning.clear();  // the coarse factorization is a strict test
+                return true;
+            }
+            if (token && token->load(std::memory_order_relaxed)) return false;
+            levels_.reset();
+            res.error.clear();
+        }
+        res.solver = "ICCG(IncompleteCholesky,AMD)";
+        return iterate(K, rhs, u, token, res, false);
+    }
+
+private:
+    bool iterate(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs, Eigen::VectorXd& u,
+                 const SimCancelToken& token, FeaStaticResult& res, bool two_level) {
+        const int threads = fea_solver_threads(static_cast<long>(K.cols()));
         auto& report = res.iterative;
         report.solves.emplace_back();
         auto& step = report.solves.back();
@@ -1592,26 +1669,41 @@ public:
         // on every contact numeric update. K, the contact base values and any previous
         // IC factor are already in process RSS; forecast what the factorization and CG
         // allocate on top of them (iccg_storage's `solve` phases).
-        const IccgStorage storage = iccg_storage(K.nonZeros(), K.rows(), 0, 0);
+        const IccgStorage storage = two_level ? two_level_storage(K.nonZeros(), K.rows(), 0, 0)
+                                              : iccg_storage(K.nonZeros(), K.rows(), 0, 0);
         if (!admit_iccg(kIccgMargin * storage.solve,
-                       "ICCG numeric update (storage bound)", res))
+                        two_level ? "two-level numeric update (storage bound)"
+                                  : "ICCG numeric update (storage bound)", res))
             return false;
-        if (!analyzed_) {
-            ic_.analyzePattern(K);
-            analyzed_ = true;
+        // MUST refresh numerics on EVERY contact active-set matrix. Both are
+        // synchronous; cancellation is checked immediately around them.
+        if (two_level) {
+            const auto fits = [&](uint64_t bytes) {
+                return admit_iccg(kIccgMargin * (static_cast<long double>(bytes) +
+                                                 static_cast<long double>(K.rows()) * 24 * sizeof(double)),
+                                  "two-level coarse factorization", res);
+            };
+            if (!levels_->update(K, threads, fits)) return fail("coarse factorization failed");
+        } else {
+            if (!analyzed_) {
+                ic_.analyzePattern(K);
+                analyzed_ = true;
+            }
+            if (cancelled()) return fail("cancelled");
+            ic_.factorize(K);
+            if (ic_.info() != Eigen::Success) return fail("incomplete Cholesky failed");
         }
-        // MUST refresh numerics on EVERY contact active-set matrix. Eigen's
-        // factorize is synchronous; cancellation is checked immediately around it.
         if (cancelled()) return fail("cancelled");
-        ic_.factorize(K);
-        if (cancelled()) return fail("cancelled");
-        if (ic_.info() != Eigen::Success) return fail("incomplete Cholesky failed");
+        const auto precondition = [&](const Eigen::VectorXd& from, Eigen::VectorXd& to) {
+            if (two_level) levels_->apply(K, from, to);
+            else to = ic_.solve(from);
+        };
         const double rhs_norm = rhs.stableNorm();
         if (!std::isfinite(rhs_norm)) return fail("non-finite right-hand side norm");
         u = Eigen::VectorXd::Zero(rhs.size());
         Eigen::VectorXd r = rhs, z(rhs.size()), p(rhs.size()), ap(rhs.size()), truth(rhs.size());
         auto true_residual = [&]() {
-            truth.noalias() = K * u;
+            symmetric_multiply(K, u, truth, threads);
             truth -= rhs;
             step.relative_residual = rhs_norm > 0.0
                 ? truth.stableNorm() / rhs_norm : truth.stableNorm();
@@ -1624,7 +1716,7 @@ public:
         }
         step.relative_residual = 1.0;  // u=0, nonzero RHS
         residual_iteration = 0;
-        z = ic_.solve(r);
+        precondition(r, z);
         double rz = r.dot(z);
         if (!z.allFinite() || !std::isfinite(rz) || rz <= 0.0)
             return fail("non-positive preconditioned residual");
@@ -1664,7 +1756,7 @@ public:
         };
         for (int i = 0; i < report.iteration_limit; ++i) {
             if (cancelled()) return fail("cancelled");
-            ap.noalias() = K * p;
+            symmetric_multiply(K, p, ap, threads);
             const double curvature = p.dot(ap);
             if (!ap.allFinite() || !std::isfinite(curvature) || curvature <= 0.0) {
                 return fail("negative or zero curvature (indefinite/singular system)");
@@ -1684,6 +1776,17 @@ public:
                                     step.iterations % 32 == 0 ||
                                     step.iterations == report.iteration_limit;
             bool restart = false;
+            // A two-level step costs six products with K, this check two. It only accepts: a
+            // restart every few steps near the rounding floor would never get below it.
+            if (two_level && descending && !checkpoint && step.iterations % 8 == 0) {
+                if (!true_residual()) return fail("non-finite true residual");
+                const double floor = attainable_floor();
+                if (step.relative_residual <= floor) {
+                    step.attained_floor = floor;
+                    step.converged = true;
+                    return true;
+                }
+            }
             if (checkpoint) {
                 if (!true_residual()) return fail("non-finite true residual");
                 if (cancelled()) return fail("cancelled");
@@ -1716,7 +1819,7 @@ public:
             if (step.iterations == report.iteration_limit)
                 return fail("iteration limit reached");
             if (cancelled()) return fail("cancelled");
-            z = ic_.solve(r);
+            precondition(r, z);
             if (cancelled()) return fail("cancelled");
             const double next_rz = r.dot(z);
             if (!z.allFinite() || !std::isfinite(next_rz) || next_rz <= 0.0) {
@@ -2301,7 +2404,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // The phase model and margin are iccg_storage's; contact adds its base
             // values and candidate pairs, which live for the whole active-set loop.
             const IccgStorage storage =
-                iccg_storage(nnz, n, n_nodes, static_cast<long double>(n_tets));
+                (tet10 ? two_level_storage : iccg_storage)(nnz, n, n_nodes, static_cast<long double>(n_tets));
             const long double contact = contact_mode
                 ? nnz * sizeof(double) + static_cast<long double>(pairs.size()) *
                   (2 * sizeof(ContactPair) + 16 * sizeof(double)) : 0;
@@ -3499,7 +3602,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             const SolverKind kind = requested_solver_kind();
             auto solver = iterative ? std::unique_ptr<FactorSolver>{}
                                     : make_solver(kind);
-            IccgSolver iccg;
+            IccgSolver iccg(iterative ? tets : std::vector<int>{}, nodes_per_elem, reduced, n_free);
             bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024;
             bool symbolic_ok = solver && !block_ldlt && solver->analyze(Kff);
             prof.mark("contact symbolic analyze");
@@ -3509,8 +3612,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const int nthreads = fea_solver_threads(n_free);
                 apply_solver_thread_cap(nthreads);
                 if (iterative) {
+                    const bool solved_it = iccg.solve(Kff, rhs, out, cancel_token, res);
                     solver_label = res.solver;
-                    return iccg.solve(Kff, rhs, out, cancel_token, res);
+                    return solved_it;
                 }
                 if (block_ldlt) {
                     if (solve_contact_ldlt(Kff, rhs, out)) {
@@ -4109,7 +4213,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             bool spd_rejected = false;
             std::unique_ptr<FactorSolver> built;
             if (iterative) {
-                IccgSolver iccg;
+                IccgSolver iccg(tets, nodes_per_elem, reduced, n_free);
                 if (!iccg.solve(Kff, ff, uf, cancel_token, res)) return res;
                 label = res.solver;
             } else {
