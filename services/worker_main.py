@@ -516,4 +516,7 @@ def serve() -> None:
 
 
 if __name__ == "__main__":
+    from services.net import tls
+
+    tls.install()
     serve()

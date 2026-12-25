@@ -149,7 +149,7 @@ def test_nonrendered_public_research_remains_functional(public_fixture, monkeypa
         def wrap_socket(self, sock, *, server_hostname):
             assert server_hostname == "public.fixture"
             return sock  # local fixture only; production uses hostname-verifying TLS
-    monkeypatch.setattr(http.ssl, "create_default_context", FixtureTLS)
+    monkeypatch.setattr(http.tls, "client_context", FixtureTLS)
     monkeypatch.setattr(module, "_render_page", lambda *_: pytest.fail("static content rendered"))
     result = module.fetch_page(url.replace("http://", "https://") + "/ok", cache=Cache(root=tmp_path))
     assert result["ok"] is True and result["cached"] is False
@@ -390,7 +390,7 @@ def test_cell_connects_fixed_broker_with_hostname_and_http11(monkeypatch, server
             assert server_hostname == "public.fixture"
             return sock  # fixture only: production retains certificate verification
     monkeypatch.setattr(http, "_connect", connect)
-    monkeypatch.setattr(http.ssl, "create_default_context", FixtureTLS)
+    monkeypatch.setattr(http.tls, "client_context", FixtureTLS)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     response = http.get("https://public.fixture/ok")
     assert response.content == b"fixture public content"

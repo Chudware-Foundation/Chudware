@@ -134,6 +134,7 @@ at run time are listed in the next table.
 | qrcode | BSD (upstream package metadata) | QR code for the phone-capture hand-off URL | in-process |
 | lib3mf (Python) | BSD-2-Clause | 3MF mesh I/O on the Python side | in-process |
 | pyyaml | MIT | YAML configuration and catalog loading | in-process |
+| truststore (Windows only) | MIT | checks HTTPS server certificates through Windows (`services/net/tls.py`) | in-process |
 | playwright | Apache-2.0 | persistent-profile browser automation for user-authenticated fetches (`services/browser/session.py`) | in-process, lazily imported. The Chromium build it drives is a separate `playwright install chromium` download into Playwright's own cache; it is not vendored or bundled. What is fetched through it is tracked in `license_debt.md`. |
 | PyJWT / cryptography / urllib3 | MIT / Apache-2.0 OR BSD-3-Clause / MIT | token verification, signatures, HTTP transport | in-process |
 | pip / setuptools / Werkzeug | MIT / MIT / BSD-3-Clause | installer components and a developer dependency present in the runtime | in-process; Werkzeug is not used as a product server |

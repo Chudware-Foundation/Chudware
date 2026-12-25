@@ -12,13 +12,14 @@ import ipaddress
 import json
 import os
 import socket
-import ssl
 import tempfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.parse import urljoin, urlsplit
+
+from services.net import tls
 
 
 class OutboundPolicyError(ValueError):
@@ -152,7 +153,7 @@ class _PinnedConnection(http.client.HTTPConnection):
             self.sock = _connect(self._address, self.timeout)
         if self._parsed.scheme == "https":
             try:
-                self.sock = ssl.create_default_context().wrap_socket(
+                self.sock = tls.client_context().wrap_socket(
                     self.sock, server_hostname=self.host)
             except BaseException:
                 self.sock.close()

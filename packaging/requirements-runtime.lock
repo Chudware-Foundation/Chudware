@@ -1,5 +1,5 @@
 # Generated from requirements.txt and packaging/requirements-sidecar.txt by `python packaging/python_lock.py update`.
-# requirements sha256: 6d3bf18d25c809c9d5480c9a1905b132e2d0c52467fbffc601db57c5dd267dd8
+# requirements sha256: 0ea9fc5212f067c358b30df70cb788dc91eb00280048a4069adc36213ed34d7f
 aiosqlite==0.22.1 \
     --hash=sha256:043e0bd78d32888c0a9ca90fc788b38796843360c855a7262a532813133a0650 \
     --hash=sha256:21c002eb13823fad740196c5a2e9d8e62f6243bd9e7e4a1f87fb5e44ecb4fceb

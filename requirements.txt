@@ -103,6 +103,8 @@ lib3mf>=2.5.0         # BSD — 3MF mesh file I/O
 # pyyaml is a DIRECT import of product code (services/agent routing, roles, skills, advisor
 # triggers, services/parts/bolts_loader.py, ...), not a transitive or test-only dependency.
 pyyaml==6.0.3         # MIT — YAML config/catalog loader
+# Has Windows check the certificates of HTTPS servers (services/net/tls.py).
+truststore==0.10.5; sys_platform == "win32"  # MIT
 
 # User-authenticated headless-browser acquisition. Apache-2.0. Chosen over
 # Selenium/Puppeteer-node: first-party async+sync Python API and built-in
