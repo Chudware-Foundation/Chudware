@@ -4999,3 +4999,5 @@ minimum as before. The share of pairs that only just touch can differ, so `conta
 - `contact.max_iterations` below 50 does not shorten this search. The refusal names the steps it took and the limit.
 - `contact.second_method` and its note are gone: there is one method.
 - `tangential_force_fraction` is 0 when the search went past the first solve, because nothing holds sideways.
+- `free_motion_mm` is found with a tolerance for the small errors in the directions a mesh gives. When taking the
+  free motion out shifts the pushes, the study is solved on from there. Those steps count in `contact_iterations`.

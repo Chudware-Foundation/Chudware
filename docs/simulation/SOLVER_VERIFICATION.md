@@ -484,9 +484,21 @@ the pushes. With more than that, or when the search still does not settle, the s
 
 **Free motion.** Without friction a pin can spin in its bore and a plate can swing on its pin. Such
 a motion changes no gap and strains nothing, so no force resists it and the study cannot say how
-large it is. The solver finds these motions (rigid motions `r` of a part with `κ Σ (∇g·r)² = 0`
+large it is. The solver finds these motions (rigid motions `r` of a part with `Σ (∇g·r)² = 0`
 over the touching pairs), takes them out of the movement shown and reports their size. Stress is
 unaffected, because a rigid motion has no strain.
+
+A mesh gives the directions `∇g` only to about 1e-4, so "= 0" needs a tolerance. A motion counts as free
+when it changes the gaps of the touching pairs by less than a thousandth of itself. A pair that carries
+under 1 % of the hardest push does not count as touching here. What is taken out never pushes other faces
+into each other by more than that thousandth. When it still shifts the pushes, the study is solved once more from the
+state without it. Weak springs along the touching faces, 1e-4 of the push stiffness, then hold the part against
+the small sideways load that nothing resists. The answer is refused if they carry more than 10 % of the load.
+
+With two or three touching points this decides the movement shown. A pin with 0.2 mm play, pushed at its end,
+tilts until it bites at both ends of its bore, which moves that end by 0.333 mm. Before 2026-12-25 the solver
+gave 3.4 mm on one mesh, because it took out a turn about a slightly wrong axis. That study was refused all the
+same, for touching at too few points.
 
 Where the first solve is the answer, and between bolted faces, a small sideways stiffness on the
 touching pairs, 1e-5 of the push stiffness, keeps the equations solvable meanwhile. The search above
@@ -569,6 +581,7 @@ pushed straight along a flat face that is side load ÷ `μN`. The slip safety fa
 
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
 [C++] `contact: a ring turns on its pin unless the load passes through the pin`
+[C++] `contact: a pin that tilts in its bore moves by the play, however few points touch`
 [C++] `contact: the made-up sideways stiffness does not move the stress of a quadratic pin`
 [C++] `contact: a part cut at its symmetry planes answers like the whole part`
 [C++] `contact: a symmetry plane may pass beside a bolt but not through it`
