@@ -1659,6 +1659,46 @@ TEST_CASE("a sweep from the end cap of a helix coil fuses on, all of it") {
     CHECK(exact_shape_volume(r.shapes.front()) == doctest::Approx(170.106).epsilon(1e-4));
 }
 
+TEST_CASE("a picked point takes the region around it, however many there are") {
+    // A 100 x 40 plate with eight rings of radius 1 to 4 in a row, each with a bore. The centre of
+    // a ring is that of its bore too, and most of the plate is nearer to it than to the plate's.
+    json entities = json::array({line("e1", -50, -20, 50, -20), line("e2", 50, -20, 50, 20),
+                                 line("e3", 50, 20, -50, 20), line("e4", -50, 20, -50, -20)});
+    for (int i = 0; i < 8; ++i)
+        for (int k = 0; k < 2; ++k)
+            entities.push_back({{"id", (k ? "o" : "i") + std::to_string(i)}, {"type", "circle"},
+                                {"center", {-42.0 + 12 * i, 5.0}}, {"radius", k ? 4.0 : 1.0}});
+    const auto volume = [&](const std::vector<std::pair<double, double>>& points) {
+        json profile = json::array();
+        for (const auto& [u, v] : points)
+            profile.push_back({{"kind", "region"}, {"sketch", "f1"}, {"centroid", {u, v}}});
+        json doc;
+        doc["features"] = json::array({
+            json{{"id", "f1"}, {"type", "sketch"}, {"name", "Rings"},
+                 {"params", {{"entities", entities}, {"constraints", json::array()}}},
+                 {"refs", {{"plane", "plane.top"}}}},
+            json{{"id", "f2"}, {"type", "extrude"}, {"name", "Boss"}, {"params", {{"depth", 1}}},
+                 {"refs", {{"profile", profile}}}}});
+        const CompileResult r = compile_document(doc, json::object());
+        for (const auto& s : r.statuses)
+            if (!s.ok) MESSAGE("feature " << s.id << " error: " << s.error);
+        REQUIRE(r.ok);
+        double sum = 0;
+        for (const TopoDS_Shape& shape : r.shapes) sum += exact_shape_volume(shape);
+        return sum;
+    };
+    const double bore = PI, ring = 15 * PI, plate = 4000 - 8 * 16 * PI;
+    std::vector<std::pair<double, double>> on_rings, in_bores;
+    for (int i = 0; i < 8; ++i) {
+        on_rings.push_back({-42.0 + 12 * i, 8.0});
+        in_bores.push_back({-42.0 + 12 * i + 0.5, 5.0});
+    }
+    CHECK(volume(on_rings) == doctest::Approx(8 * ring).epsilon(1e-6));
+    CHECK(volume(in_bores) == doctest::Approx(8 * bore).epsilon(1e-6));
+    CHECK(volume({{-42, 5}}) == doctest::Approx(ring).epsilon(1e-6));  // shared centroid
+    CHECK(volume({{-42, 10}}) == doctest::Approx(plate).epsilon(1e-6));  // nearest is a ring
+}
+
 TEST_CASE("a point_normal plane with x_dir orients the sketch u axis") {
     // A 10 x 2 rectangle drawn along u, extruded 1 mm: x_dir = +Y lays its long side on Y.
     auto doc_for = [](const json& extra) {

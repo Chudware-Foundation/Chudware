@@ -105,6 +105,9 @@ bool nothing_to_unify(const TopoDS_Shape& s);
 // What BRepCheck_Analyzer(s).IsValid() says, but quick for flat faces with very many holes.
 bool brep_valid(const TopoDS_Shape& s);
 
+// Whether BRepCheck finds nothing wrong with any of `faces`. Many are checked side by side.
+bool faces_valid(const std::vector<TopoDS_Face>& faces);
+
 // BRepCheck for a boolean's result, skipping the faces it shares with its target: true when
 // the solids, the shells and every face not in `target` pass. A face is checked on its own
 // boundary only, so if this is true and `target` is valid, `result` is valid. Of a flat face

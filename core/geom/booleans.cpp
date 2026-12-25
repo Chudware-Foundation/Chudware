@@ -70,6 +70,7 @@
 #include <map>
 #include <vector>
 
+#include "geom/cut_builder.h"
 #include "geom/op_history.h"
 #include "util/hardware_fault.h"
 #include "util/thread_pool.h"
@@ -274,7 +275,7 @@ TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double 
 TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     // Cut is asymmetric: the result is a's material with b removed (a − b).
     if (b.IsNull()) return a;
-    return run_pair<BRepAlgoAPI_Cut>(a, b);
+    return run_pair<CutOperation>(a, b);
 }
 
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
@@ -288,7 +289,7 @@ TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const Boole
     // boundary; build123d's BuildPart subtract runs clean() for the same reason.
     if (b.IsNull()) return a;
     bool warned = false;
-    const TopoDS_Shape out = run_pair<BRepAlgoAPI_Cut>(a, b, &warned, outward);
+    const TopoDS_Shape out = run_pair<CutOperation>(a, b, &warned, outward);
     if (out.IsNull() || (accept && !accept(out, warned))) return out;
     return valid ? unify_same_domain(out, a, *valid) : unify_same_domain(out);
 }
@@ -322,7 +323,7 @@ TopoDS_Shape cut_many(const TopoDS_Shape& base, const std::vector<TopoDS_Shape>&
     for (const auto& t : tools)
         if (!t.IsNull()) tls.Append(t);
     if (tls.IsEmpty()) return base;  // nothing to remove
-    BRepAlgoAPI_Cut op;
+    CutOperation op;
     op.SetArguments(args);
     op.SetTools(tls);
     op.SetRunParallel(want_run_parallel_list(args, tls) ? Standard_True : Standard_False);
@@ -531,6 +532,33 @@ bool nothing_to_unify(const TopoDS_Shape& s) {
     return true;
 }
 
+// Each group gets a BRepCheck of its own. BRepCheck's parallel mode keeps one state per wire, and
+// called valid faces that share a wire invalid.
+bool faces_valid(const std::vector<TopoDS_Face>& faces) {
+    constexpr std::size_t kGroup = 16;
+    const int groups = static_cast<int>((faces.size() + kGroup - 1) / kGroup);
+    std::atomic<bool> valid{true};
+    const auto check = [&](int group) {
+        if (!valid) return;
+        BRep_Builder builder;
+        TopoDS_Compound part;
+        builder.MakeCompound(part);
+        const std::size_t first = group * kGroup;
+        for (std::size_t i = first; i < std::min(first + kGroup, faces.size()); ++i)
+            builder.Add(part, faces[i]);
+        try {
+            if (!BRepCheck_Analyzer(part).IsValid()) valid = false;
+        } catch (const Standard_Failure&) {
+            valid = false;
+        }
+    };
+    if (groups < 3 || chudware::pool::in_forked_child())
+        for (int group = 0; group < groups; ++group) check(group);
+    else
+        chudware::pool::shared().parallel_for(groups, check);
+    return valid;
+}
+
 namespace {
 // `solid` without the cavities made only of `old` faces. BRepCheck classifies every cavity
 // against the outer shell and each other, which took most of the time on a frame of closed
@@ -638,7 +666,8 @@ private:
 // cannot cross or enclose each other, so only those that do have to be checked together, and
 // not again when a face of `valid` has the same ones in the same outline. False, adding
 // nothing, when checking the whole face is no slower.
-bool add_in_parts(const TopoDS_Face& face, const TopoDS_Shape& valid, TopoDS_Compound& out) {
+bool add_in_parts(const TopoDS_Face& face, const TopoDS_Shape& valid,
+                  std::vector<TopoDS_Face>& out) {
     constexpr int kFewHoles = 8;
     if (face.NbChildren() <= kFewHoles ||
         Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face)).IsNull())
@@ -692,7 +721,7 @@ bool add_in_parts(const TopoDS_Face& face, const TopoDS_Shape& valid, TopoDS_Com
     TopoDS_Shape part;
     int holes = 0;
     const auto finish = [&] {
-        if (holes) builder.Add(out, part.Oriented(face.Orientation()));
+        if (holes) out.push_back(TopoDS::Face(part.Oriented(face.Orientation())));
         holes = 0;
     };
     for (const auto& [first, members] : groups) {
@@ -709,15 +738,13 @@ bool add_in_parts(const TopoDS_Face& face, const TopoDS_Shape& valid, TopoDS_Com
 }
 
 // BRepCheck of a compound of faces, given that those of `valid` are.
-bool faces_valid(const TopoDS_Compound& faces, const TopoDS_Shape& valid) {
-    BRep_Builder builder;
-    TopoDS_Compound parts;
-    builder.MakeCompound(parts);
+bool new_faces_valid(const TopoDS_Compound& faces, const TopoDS_Shape& valid) {
+    std::vector<TopoDS_Face> parts;
     for (TopoDS_Iterator it(faces); it.More(); it.Next()) {
         const TopoDS_Face& face = TopoDS::Face(it.Value());
-        if (!add_in_parts(face, valid, parts)) builder.Add(parts, face);
+        if (!add_in_parts(face, valid, parts)) parts.push_back(face);
     }
-    return BRepCheck_Analyzer(parts).IsValid();
+    return faces_valid(parts);
 }
 }  // namespace
 
@@ -777,7 +804,7 @@ bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& t
         } else {
             return false;
         }
-        return faces_valid(fresh, target);
+        return new_faces_valid(fresh, target);
     } catch (const Standard_Failure&) {
         return false;
     }

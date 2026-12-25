@@ -289,6 +289,7 @@ void warn_cut_line_contact(FeatureStatus& st, const std::string& what, const Top
 // the feature that caused it. A warning, not a refusal, so existing files keep opening.
 void warn_crossing_profile(FeatureStatus& st, const std::vector<TopoDS_Face>& faces,
                            const std::string& sketch) {
+    if (::geom::faces_valid(faces)) return;
     for (const TopoDS_Face& face : faces) {
         const BRepCheck_Analyzer check(face);
         if (check.IsValid()) continue;

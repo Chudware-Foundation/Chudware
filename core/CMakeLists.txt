@@ -1490,6 +1490,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/profile.cpp
     geom/profile3d.cpp
     geom/booleans.cpp
+    geom/cut_builder.cpp
     geom/exact_volume.cpp
     geom/body_parts.cpp
     geom/widened_outline.cpp

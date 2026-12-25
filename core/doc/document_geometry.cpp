@@ -705,28 +705,43 @@ std::vector<TopoDS_Face> resolve_profile_faces(const FeatureResultMap& results, 
                 const gp_Pnt q(src.plane.origin.x() + cu * src.plane.uAxis.x() + cv * src.plane.vAxis.x(),
                                src.plane.origin.y() + cu * src.plane.uAxis.y() + cv * src.plane.vAxis.y(),
                                src.plane.origin.z() + cu * src.plane.uAxis.z() + cv * src.plane.vAxis.z());
-                int inside = -1, n_inside = 0;
-                for (size_t i = 0; i < rows.size(); ++i) {
-                    BRepClass_FaceClassifier cls(rows[i].face, q, 1e-7);
-                    if (cls.State() == TopAbs_IN) {
+                const auto contains = [&](const FaceRow& r) {
+                    if (cu < r.lo.x() || cu > r.hi.x() || cv < r.lo.y() || cv > r.hi.y())
+                        return false;
+                    return BRepClass_FaceClassifier(r.face, q, 1e-7).State() == TopAbs_IN;
+                };
+                const auto keeps_best = [&](size_t in) {
+                    if (static_cast<int>(in) == best) return true;
+                    if ((rows[in].uv - requested).squaredNorm() > 1e-12) return false;
+                    for (size_t i = 0; i < rows.size(); ++i)
+                        if (i != in && (rows[i].uv - rows[in].uv).squaredNorm() <= 1e-12)
+                            return true;
+                    return false;
+                };
+                // Classifying a point costs time for every edge of the region, and a sketch
+                // can hold hundreds of picked regions: stop at the first one that settles it,
+                // and start with the nearest, which nearly always does.
+                int inside = -1;
+                if (!contains(rows[static_cast<size_t>(best)])) {
+                    std::vector<std::pair<double, size_t>> others;
+                    others.reserve(rows.size());
+                    for (size_t i = 0; i < rows.size(); ++i)
+                        if (static_cast<int>(i) != best)
+                            others.push_back({(rows[i].uv - requested).squaredNorm(), i});
+                    std::sort(others.begin(), others.end());
+                    for (const auto& [d2, i] : others) {
+                        if (!contains(rows[i])) continue;
+                        if (inside >= 0 || keeps_best(i)) {
+                            inside = -1;
+                            break;
+                        }
                         inside = static_cast<int>(i);
-                        ++n_inside;
                     }
                 }
-                if (n_inside == 1 && inside != best) {
+                if (inside >= 0) {
                     const FaceRow& in_row = rows[static_cast<size_t>(inside)];
-                    bool at_shared_centroid = false;
-                    if ((in_row.uv - Eigen::Vector2d(cu, cv)).squaredNorm() <= 1e-12)
-                        for (size_t i = 0; i < rows.size(); ++i)
-                            if (static_cast<int>(i) != inside &&
-                                (rows[i].uv - in_row.uv).squaredNorm() <= 1e-12)
-                                at_shared_centroid = true;
-                    if (!at_shared_centroid) {
-                        best = inside;
-                        best_d2 = (in_row.uv - Eigen::Vector2d(cu, cv)).squaredNorm();
-                        best_area = in_row.area;
-                        best_ext = extent(static_cast<size_t>(inside));
-                    }
+                    best = inside;
+                    best_d2 = (in_row.uv - requested).squaredNorm();
                 }
             }
             if (best < 0) continue;

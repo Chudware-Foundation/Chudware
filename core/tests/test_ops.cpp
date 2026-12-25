@@ -132,6 +132,7 @@ extern char** environ;
 #include "geom/aicm.h"
 #include "geom/body_parts.h"
 #include "geom/booleans.h"
+#include "geom/cut_builder.h"
 #include "geom/exact_volume.h"
 #include "geom/dress.h"
 #include "geom/fillet_runoff.h"
@@ -830,6 +831,98 @@ TEST_CASE("cut: box minus a through-cylinder -> drilled hole, cyl wall present")
     CHECK(vol == doctest::Approx(expected).epsilon(1e-3));
     CHECK(count_surf(bm, 1) >= 1);  // the cylindrical hole wall
     CHECK(count_surf(bm, 0) >= 6);  // the box's 6 planar faces survive (2 with a hole)
+}
+
+TEST_CASE("CutOperation gives what the kernel's own cut gives, to the byte") {
+    const auto box = [](double x, double y, double z, double l, double w, double h) {
+        return geom::make_box_at(x, y, z, l, w, h);
+    };
+    const auto gather = [](const std::vector<TopoDS_Shape>& shapes) {
+        BRep_Builder builder;
+        TopoDS_Compound all;
+        builder.MakeCompound(all);
+        for (const TopoDS_Shape& s : shapes) builder.Add(all, s);
+        return TopoDS_Shape(all);
+    };
+    const auto grid = [](int n, const std::function<TopoDS_Shape(double, double)>& one) {
+        std::vector<TopoDS_Shape> out;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) out.push_back(one(10.0 * i + 10, 10.0 * j + 10));
+        return out;
+    };
+    const auto hole = [](double x, double y) { return cylinder_z(gp_Pnt(x, y, -1), 3.0, 12.0); };
+    const auto pocket = [&](double x, double y) { return box(x - 2, y - 3, 5, 4, 6, 3); };
+    const TopoDS_Shape plate = box(0, 0, 0, 70, 70, 8), block = box(0, 0, 0, 40, 30, 20);
+    const TopoDS_Shape left = box(0, 0, 0, 20, 30, 20), right = box(20, 0, 0, 20, 30, 20);
+    struct Case {
+        const char* name;
+        std::vector<TopoDS_Shape> target, tools;
+        double volume;
+    };
+    const double disc = PI * 9;
+    const std::vector<Case> cases{
+        {"holes", {plate}, {gather(grid(6, hole))}, 39200 - 36 * disc * 8},
+        {"holes, one by one", {plate}, grid(6, hole), 39200 - 36 * disc * 8},
+        {"pockets flush with the top", {plate}, {gather(grid(6, pocket))}, 39200 - 36 * 72},
+        {"blind hole", {block}, {cylinder_z(gp_Pnt(20, 15, 12), 3, 20)}, 24000 - disc * 8},
+        {"hollow", {block}, {box(10, 10, 5, 5, 5, 5)}, 23875},
+        {"split in two", {block}, {box(15, -1, -1, 5, 40, 40)}, 21000},
+        {"corner", {block}, {box(0, 0, 0, 10, 10, 20)}, 22000},
+        {"touching from outside", {block}, {box(10, 10, 20, 10, 10, 20)}, 24000},
+        {"missed", {block}, {box(100, 0, 0, 5, 5, 5)}, 24000},
+        {"swallowed", {block}, {box(-1, -1, -1, 50, 50, 50)}, 0},
+        {"side by side", {block}, {box(10, 10, 5, 5, 5, 15), box(15, 10, 5, 5, 5, 15)}, 23250},
+        {"overlapping", {block}, {box(10, 10, 5, 8, 5, 15), box(15, 10, 5, 5, 5, 15)}, 23250},
+        {"touching bodies", {left, right}, {box(10, 10, 5, 10, 10, 10)}, 23000},
+        {"across two bodies", {left, right}, {box(15, 10, 5, 10, 10, 15)}, 22500},
+    };
+    const auto list = [](const std::vector<TopoDS_Shape>& shapes) {
+        TopTools_ListOfShape out;
+        for (const TopoDS_Shape& s : shapes) out.Append(s);
+        return out;
+    };
+    const auto text = [](const TopoDS_Shape& s) {
+        std::ostringstream out;
+        BRepTools::Write(s, out);
+        return out.str();
+    };
+    for (const Case& c : cases) {
+        CAPTURE(std::string(c.name));
+        BRepAlgoAPI_Cut kernel;
+        geom::CutOperation ours;
+        for (BRepAlgoAPI_Cut* op : {&kernel, static_cast<BRepAlgoAPI_Cut*>(&ours)}) {
+            op->SetArguments(list(c.target));
+            op->SetTools(list(c.tools));
+            op->SetNonDestructive(Standard_True);
+            op->Build();
+            REQUIRE(op->IsDone());
+        }
+        CHECK(solid_volume(ours.Shape()) == doctest::Approx(c.volume).epsilon(1e-9));
+        CHECK(BRepCheck_Analyzer(ours.Shape()).IsValid());
+        CHECK(text(ours.Shape()) == text(kernel.Shape()));
+        for (const auto* inputs : {&c.target, &c.tools})
+            for (const TopoDS_Shape& input : *inputs)
+                for (TopExp_Explorer ex(input, TopAbs_FACE); ex.More(); ex.Next()) {
+                    const TopoDS_Shape& face = ex.Current();
+                    CHECK(ours.IsDeleted(face) == kernel.IsDeleted(face));
+                    CHECK(ours.Modified(face).Extent() == kernel.Modified(face).Extent());
+                }
+    }
+}
+
+TEST_CASE("faces_valid finds one bad face among many") {
+    std::vector<TopoDS_Face> faces;
+    for (int i = 0; i < 100; ++i)
+        faces.push_back(BRepBuilderAPI_MakeFace(gp_Pln(), i, i + 1, 0, 1).Face());
+    CHECK(geom::faces_valid(faces));
+    CHECK(geom::faces_valid({}));
+    // Its outline crosses itself.
+    BRepBuilderAPI_MakePolygon bow(gp_Pnt(0, 0, 0), gp_Pnt(4, 4, 0), gp_Pnt(4, 0, 0),
+                                   gp_Pnt(0, 3, 0), Standard_True);
+    const TopoDS_Face crossed = BRepBuilderAPI_MakeFace(gp_Pln(), bow.Wire(), Standard_True).Face();
+    CHECK_FALSE(geom::faces_valid({crossed}));
+    faces[70] = crossed;
+    CHECK_FALSE(geom::faces_valid(faces));
 }
 
 // 3. COMMON of two overlapping boxes -> exactly the shared volume. Same geometry as

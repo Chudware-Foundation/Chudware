@@ -298,6 +298,40 @@ times are medians of three alternating runs, the 400-hole times are single runs.
 Eight models with through, blind, tapered, two-direction, overlapping and separate-body extrudes
 gave the same masses, faces, edges, owners and STEP files.
 
+### Editing plates with hundreds of holes
+
+Any edit of such a plate cuts all holes again. Three steps took most of that time:
+
+* **Finding the picked regions.** Every picked point was tested against every region of the sketch,
+  so the time grew with the square of the number of holes. The nearest region is now tested first,
+  and the others only when the point is not in it (`resolve_profile_faces`).
+* **The cut.** The kernel splits the faces where the solids meet, then rebuilds every solid from
+  them, also the plugs that fall out of the holes and the tools. `geom::CutOperation` puts the
+  target together straight from the faces that stay. It leaves the cut to the kernel when tools
+  overlap, when a face belongs to two tools, or when the faces that stay do not close up.
+* **The validity check.** The faces are checked in groups side by side, each group by a
+  `BRepCheck_Analyzer` of its own (`geom::faces_valid`). Do not use the analyzer's own parallel mode
+  for faces that share a wire: in four runs of up to 100 edits under load it called valid faces
+  invalid 3 to 13 times each, and two of the runs ended in a crash.
+
+Changing the thickness of a plate with n through holes from one sketch, or with n rectangular
+pockets, milliseconds until the reply, medians of five alternating runs on a 22-thread Windows
+laptop that was also running other work:
+
+| Plate | Before | After |
+|---|---:|---:|
+| 100 holes | 359 | 284 |
+| 400 holes | 2059 | 1009 |
+| 900 holes | 8718 | 2262 |
+| 100 pockets | 1190 | 808 |
+| 225 pockets | 3692 | 1834 |
+
+Hole features and patterns pick no regions and gain little: 0 to 20 % with 100 and 400 holes.
+
+11,000 random cuts gave the same result as `BRepAlgoAPI_Cut` to the byte, with the same history.
+600 random plates with holes, rings, pockets, bosses and stray picks, each built and then edited,
+gave the same replies and display meshes as before.
+
 ### Shelling parts with small chamfers
 
 Shelling a part with small chamfers on two or more round holes or bosses took minutes. A chamfer
