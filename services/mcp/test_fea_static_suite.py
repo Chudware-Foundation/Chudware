@@ -477,6 +477,46 @@ def test_convergence_legs_write_one_field_each_and_the_reply_names_the_released_
     assert prov["vtu_sha256"]["path"] == released["vtu_path"], prov["vtu_sha256"]
 
 
+def test_cross_check_field_reads_the_bending_stress_at_the_surface(tools, tmp_path):
+    """The standalone mesher's `von_Mises` is the stress at the nodes (issue 900).
+
+    It used to write the smoothed field of its error estimate, 22 % low on the top face of
+    this beam, so the cross-check could pass a part that the engine's own answer fails.
+    """
+    from services.mcp.sim_evidence_tools import _resolve_polymesh_cli
+
+    if _resolve_polymesh_cli()[0] is None:
+        pytest.skip("no polymesh binary beside this engine")
+    length, side, force = 200.0, 20.0, 1000.0
+    doc, _ = fsc.build_cantilever(length, side, side)
+    step = Path(fsc.export_step(doc))
+    fsc.close_doc(doc)
+    try:
+        out = _json(tools["polymesh_cli"](
+            action="solve", step_path=str(step), out_dir=str(tmp_path / "beam"), h_m=0.01,
+            fix_box=[-0.101, -1, -1, -0.0999, 1, 1], load_box=[0.0999, -1, -1, 0.101, 1, 1],
+            load_dir=[0, 0, -1], force_n=force, E_pa=69e9, nu=0.33))
+    finally:
+        step.unlink()
+    assert out.get("ok"), out
+    text = Path(out["outputs"][0]).read_text(encoding="utf-8")
+
+    def values(opening):
+        body = text.split(opening, 1)[1].split(">", 1)[1].split("</DataArray>", 1)[0]
+        return [float(v) for v in body.split()]
+
+    flat = values("<Points>\n<DataArray")
+    points = list(zip(flat[::3], flat[1::3], flat[2::3]))
+    top = max(z for _, _, z in points)
+    ratios = [
+        vm / (6e6 * force * (length / 2 - x * 1e3) / side**3)
+        for (x, _, z), vm in zip(points, values('Name="von_Mises"'))
+        if top - z < 1e-6 and abs(x) < 0.05]
+    assert len(ratios) > 20
+    assert sum(ratios) / len(ratios) == pytest.approx(1.0, abs=0.02)
+    assert min(ratios) > 0.95
+
+
 def test_a_stated_size_and_the_fineness_dial_together_are_refused(tools):
     """Two different meshes cannot both be honoured, and silently preferring one is how a
     field gets attributed to a discretization nobody asked for. The default dial is NOT a
