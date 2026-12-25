@@ -82,9 +82,11 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /24: a peak stress at a sharp inner corner is marked.
 // /25: a fatigue study checks the first cycle for yielding.
 // /26: contact.friction is solved. An older result for such a study ignored it.
+// /27: a small size at a contact holds inside the part, small holes keep a round wall, and bodies that
+// touch along a line are meshed each on its own.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/26";
+constexpr const char* kCacheSchema = "chudware-simcache/27";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -831,8 +831,21 @@ std::string in_model_units(std::string diagnostic) {
 // a local request drives both, exactly as the adaptive driver does for its
 // marked elements.
 //
-// The lattice stops at h/4. Smaller local requests are delivered by LEB after
-// this fill, without repeating the band at alternate background sizes.
+// The conforming fill places any size on the part's own edges and faces, so it meets
+// the whole request here. The lattice behind it stops at h/4: there the rest is
+// delivered by LEB after the fill.
+double seed_spacing_mm(const std::vector<Eigen::Vector3d> &seeds);
+
+// The request holds out to the widest gap between seeds, or the places between them
+// would come out coarser than asked for. A depth limit caps it.
+double local_core_mm(const MeshLocalRefine &request,
+                     const std::vector<Eigen::Vector3d> &seeds) {
+  const double core = std::max(0.71 * seed_spacing_mm(seeds), 2.0 * request.size_mm);
+  return request.max_depth_mm > 0.0
+             ? std::min(core, request.max_depth_mm * (2.0 / 3.0))
+             : core;
+}
+
 pm::mesh::SizeFieldFn local_size_field(const MeshOptions &options, double h,
                                        const pm::mesh::SizeFieldFn &outer,
                                        std::vector<Eigen::Vector3d> &seeds,
@@ -853,28 +866,24 @@ pm::mesh::SizeFieldFn local_size_field(const MeshOptions &options, double h,
   seed_band = std::max(band, h);
   if (request.max_depth_mm > 0.0)
     seed_band = std::min(seed_band, request.max_depth_mm);
-  // Keep the requested source size: raising it to the background h/4 also
-  // raises the entire grading band and starves the interface of fine parents.
-  // The fill clamps its own discrete levels; later LEB delivers finer sizes.
-  // A GradedSizing is `clamp(min_i(h_i + beta*d), h_min, h_max)` and
-  // its constructor requires 0 < h_min <= h_max. A coarser local request is
-  // already met by the background, so clamp only the upper bound.
-  const double h_local = std::min(request.size_mm, h);
-  const std::vector<pm::adapt::SizeSource> sources =
-      pm::adapt::point_size_sources(seeds, h_local);
-  // beta is the gradient limit: the requested size may grow beta mm per mm away
-  // from a seed. The adaptive driver uses 1.0, and that is TOO STEEP for a
-  // surface request, because the fill evaluates the field at CELL CENTRES: the
-  // centre of a fine cell touching the interface sits half a cell plus the
-  // clearance away from the seed, where a beta of 1.0 has already pushed the
-  // requested size back above the lattice's h/2 threshold — so it places an L1
-  // cell where an L2 was asked for. Measured on the seated-pad assembly probe
-  // (seat 8 x 8 mm, background 2.0 mm, requested 0.5 mm): beta 1.0 delivered an
-  // interface element size of 2.07 mm, beta 0.5 delivers the L2 cells.
-  const double fill_beta = request.max_depth_mm > 0.0
-      ? std::max(0.5, (h - h_local) / request.max_depth_mm) : 0.5;
-  pm::mesh::SizeFieldFn local =
-      pm::adapt::size_field_from_sources(sources, h_local, h, fill_beta);
+  // The request bounds the sides at every node, and sides spread around the size they
+  // are laid out for. Laid out smaller and half an element further out than the zone that
+  // is measured, nine nodes in ten come out 4 to 11 % under the request.
+  constexpr double kLayoutShare = 0.75;
+  constexpr double kLayoutMargin = 0.5;
+  // How fast the size may grow with the distance from the core. The lattice reads the
+  // field at cell centres, where 1.0 has already given up on the fine cell (measured on
+  // a seated pad: 2.07 mm delivered for 0.5 mm), and a steeper change costs shape.
+  constexpr double kGrade = 0.5;
+  const double h_local = std::min(kLayoutShare * request.size_mm, h);
+  const double core = local_core_mm(request, seeds) + kLayoutMargin * request.size_mm;
+  // With a gradient of 1 the field is the distance to the nearest seed.
+  const double reach = core + (h - h_local) / kGrade;
+  const pm::mesh::SizeFieldFn from_seed = pm::adapt::size_field_from_sources(
+      pm::adapt::point_size_sources(seeds, h_local), h_local, h_local + reach, 1.0);
+  pm::mesh::SizeFieldFn local = [=](const Eigen::Vector3d &x) {
+    return std::min(h, h_local + kGrade * std::max(0.0, from_seed(x) - h_local - core));
+  };
   if (!outer)
     return local;
   // Two requests, one field: whichever asks for the smaller element wins.
@@ -2175,6 +2184,12 @@ void collapse_slivers(const pm::geom::TriSurface *surface,
         const std::size_t at = static_cast<std::size_t>(slot);
         const bool interior = topo.on_boundary[at] == 0;
         if (!keeps_feature_line(nodal, topo, from, into)) continue;
+        // A skin node goes to a neighbour on the skin. An inner node beside the wall of a
+        // small bore can be near enough to pass the drift bound below, and dents the wall.
+        const auto &skin_ring = topo.boundary_ring[at];
+        if (!interior &&
+            std::find(skin_ring.begin(), skin_ring.end(), into) == skin_ring.end())
+          continue;
         // Every boundary edge the collapse leaves at `into` is one from a node
         // that shared a boundary face with `from`, so this is the whole set.
         // The bar is the contract's own marking threshold OR the longest
@@ -2570,7 +2585,7 @@ int collapse_global_slivers(const pm::geom::TriSurface *surface,
 }
 
 void deliver_local_contract(const LoadedModel &loaded, const MeshOptions &options,
-                            double h, pm::fea::NodalMesh &nodal,
+                            double h, bool conforming, pm::fea::NodalMesh &nodal,
                             LocalContract &contract) {
   const MeshLocalRefine &request = options.local_refine;
   contract.requested_mm = request.size_mm;
@@ -2616,11 +2631,7 @@ void deliver_local_contract(const LoadedModel &loaded, const MeshOptions &option
   // construction, and its DEPTH is what the refinement costs: 0.7 x spacing, not
   // a whole spacing, is the difference between a 38k-element shell and a 100k
   // one on the same seat.
-  const double uncapped_core =
-      std::max(0.71 * seed_spacing_mm(seeds), 2.0 * request.size_mm);
-  const double core_mm = request.max_depth_mm > 0.0
-      ? std::min(uncapped_core, request.max_depth_mm * (2.0 / 3.0))
-      : uncapped_core;
+  const double core_mm = local_core_mm(request, seeds);
   contract.core_mm = core_mm;
   const double reach_span = core_mm + h + 2.0 * request.size_mm;
   const std::vector<pm::adapt::SizeSource> sources =
@@ -2966,7 +2977,11 @@ void deliver_local_contract(const LoadedModel &loaded, const MeshOptions &option
     // than the graded field asks for at its centroid (the transition out to the
     // background, so the fine layer is not a cliff).
     std::vector<std::size_t> marks;
-    scan(&marks);
+    const double delivered = scan(&marks);
+    // The conforming fill laid the whole request out, transition included. A wave would
+    // halve the elements to gain a few percent, and its new nodes leave the part's edges.
+    if (conforming && delivered <= request.size_mm * 1.1)
+      break;
     for (std::size_t e = 0; e < nodal.elements.size(); ++e) {
       const double distance = seed_distance(centroid_of(nodal.elements[e]));
       const bool outside = distance >= contract.transition_depth_mm;
@@ -2975,7 +2990,7 @@ void deliver_local_contract(const LoadedModel &loaded, const MeshOptions &option
         continue;
       }
       // 1.02: land just under the target rather than oscillating on it.
-      if (longest_edge_mm(nodal, nodal.elements[e]) > want(distance) * 1.02) {
+      if (!conforming && longest_edge_mm(nodal, nodal.elements[e]) > want(distance) * 1.02) {
         marks.push_back(e);
         ++contract.transition_marks;
         if (outside) ++contract.outside_transition_marks;
@@ -3073,6 +3088,15 @@ void deliver_local_contract(const LoadedModel &loaded, const MeshOptions &option
     contract.jacobian_min_after = after.jacobian_min;
     contract.aspect_max_after = after.aspect_max;
     contract.cells_below_floor_after = after.below_floor;
+  } else if (conforming) {
+    std::vector<char> laid_out;
+    laid_out.reserve(nodal.elements.size());
+    for (const pm::fea::NodalElement &element : nodal.elements)
+      laid_out.push_back(seed_distance(centroid_of(element)) < contract.transition_depth_mm);
+    const RegionQuality zone = region_quality(nodal, laid_out);
+    contract.jacobian_min_before = contract.jacobian_min_after = zone.jacobian_min;
+    contract.aspect_max_before = contract.aspect_max_after = zone.aspect_max;
+    contract.cells_below_floor_before = contract.cells_below_floor_after = zone.below_floor;
   }
   contract.elems = nodal.elements.size();
   std::vector<std::uint32_t> core_nodes;
@@ -3556,6 +3580,10 @@ bool bored_section(const FlatPlate &plate, double pitch, double layers, int orde
                           holes * (collar - (across - 1) * (across - 1));
   const double triangles = 2 * (sx * sy + holes * (collar - across * across));
   if (!fits_plate(plate, layers, vertices, triangles, order, limits)) return false;
+  // Layers much thicker than the element sides around the bore make slivers there. The
+  // volume fill grades in all directions and needs a fraction of the elements.
+  constexpr double kMostSlender = 4.0;
+  if (plate.height / layers > kMostSlender * kPlateTurn * r / (4 * across)) return false;
   const auto nx = static_cast<uint32_t>(sx), ny = static_cast<uint32_t>(sy);
   const auto n = static_cast<uint32_t>(across), nr = static_cast<uint32_t>(radial);
   section.reserve(static_cast<size_t>(triangles));
@@ -3965,7 +3993,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   LocalContract contract;
   if (options.local_refine.active())
     report_progress("mesh_interface_band_refine", nodal.elements.size());
-  deliver_local_contract(loaded, options, h, nodal, contract);
+  deliver_local_contract(loaded, options, h, volume.conforming, nodal, contract);
   if (options.local_refine.active())
     report_progress("mesh_interface_band_extract", nodal.elements.size());
   // Right-handed before anything reads the sign: the quadratic promotion
@@ -5268,6 +5296,34 @@ double solid_volume_mm3(const TopoDS_Shape &shape) {
   }
 }
 
+int solid_count(const TopoDS_Shape &shape) {
+  int count = 0;
+  for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next())
+    ++count;
+  return count;
+}
+
+// Whether two solids at distance 0 share a face or overlap. A pin that lies in a
+// larger bore, or two blocks edge to edge, touch along a line or in a point: their
+// fuse is still two solids. A line carries no load, and glued along it the two
+// would act as one part, so each is meshed on its own.
+bool grows_together(const TopoDS_Shape &a, const TopoDS_Shape &b) {
+  try {
+    TopTools_ListOfShape args, tools;
+    args.Append(a);
+    tools.Append(b);
+    BRepAlgoAPI_Fuse fuse;
+    fuse.SetArguments(args);
+    fuse.SetTools(tools);
+    fuse.SetFuzzyValue(kFuseTolMm);
+    fuse.Build();
+    return !fuse.IsDone() || fuse.Shape().IsNull() ||
+           solid_count(fuse.Shape()) < solid_count(a) + solid_count(b);
+  } catch (const Standard_Failure &) {
+    return true; // the fuse of the whole group reports it
+  }
+}
+
 // Groups of solids to mesh together. Returns one group per solid when nothing
 // touches; `fused` counts the groups that really merged more than one solid.
 std::vector<BodyGroup> group_touching_solids(
@@ -5289,6 +5345,7 @@ std::vector<BodyGroup> group_touching_solids(
     return x;
   };
   int probed = 0;
+  std::string barely; // the pairs that touch without a common face
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t j = i + 1; j < n; ++j) {
       if (find(i) == find(j) || boxes[i].IsOut(boxes[j]))
@@ -5301,6 +5358,11 @@ std::vector<BodyGroup> group_touching_solids(
           continue;
       } catch (const Standard_Failure &) {
         continue; // unmeasurable pair: never fuse on a guess
+      }
+      if (!grows_together(solids[i], solids[j])) {
+        barely += (barely.empty() ? "" : ", ") + std::to_string(i + 1) + " and " +
+                  std::to_string(j + 1);
+        continue;
       }
       parent[find(i)] = find(j);
     }
@@ -5380,6 +5442,10 @@ std::vector<BodyGroup> group_touching_solids(
                   members, n, kFuseTolMm, fused, overlap, probed);
     note = text;
   }
+  if (!barely.empty())
+    append_note(note, "these solids touch only along a line or in a point, which "
+                      "carries no load, so each is meshed as a body of its own: " +
+                          barely + ". Declare contact or bond_gap_mm to connect them");
   return groups;
 }
 
