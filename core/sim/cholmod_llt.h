@@ -8,8 +8,8 @@
 // analysis that was too large with 64-bit indices.
 #ifdef CHUDWARE_WITH_CHOLMOD
 
-// Eigen includes cholmod.h inside extern "C", and cholmod.h includes omp.h, which has C++ templates.
-// So omp.h has to come first. Eigen itself includes it only when it threads its own products.
+// SuiteSparse includes omp.h too, and Eigen includes SuiteSparse as C code, where omp.h does not
+// compile. So omp.h comes first.
 #ifdef _OPENMP
 #include <omp.h>
 #endif

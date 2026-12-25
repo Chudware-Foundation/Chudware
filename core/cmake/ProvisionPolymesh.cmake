@@ -384,8 +384,9 @@ endif()
 
 add_subdirectory("${_pm_src}" "${CMAKE_CURRENT_BINARY_DIR}/third_party/polymesh" EXCLUDE_FROM_ALL)
 
-# Its solver includes Eigen's CHOLMOD wrapper, which needs omp.h first (see sim/cholmod_llt.h).
-if(TARGET polymesh_cholmod AND OpenMP_CXX_FOUND)
+# Its solve.cpp includes SuiteSparse, which includes omp.h as C code, where it does not compile. Eigen
+# used to include it first, and no longer does (EIGEN_DONT_PARALLELIZE).
+if(TARGET polymesh_cholmod AND TARGET OpenMP::OpenMP_CXX AND NOT MSVC)
   target_compile_options(polymesh_fea PRIVATE "SHELL:-include omp.h")
 endif()
 
