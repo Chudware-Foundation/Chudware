@@ -285,6 +285,7 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               (peak_accel_g, peak_freq_hz). base_accel_g sets the input amplitude.
               sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
               "band_warning" means modes above the last solved one are missing: raise n_modes.
+              Until then no limit in vibration_spec passes.
     Random:   Miles' equation per mode (Steinberg Eq. 6.6) → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER

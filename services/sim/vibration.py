@@ -177,6 +177,16 @@ def _reshape_modes(mode_shapes_flat: Sequence[float], n_modes: int, n_nodes: int
     return arr.reshape(n_modes, int(n_nodes), 3)
 
 
+def with_resonances(sweep_hz: Sequence[float], freqs_hz: Sequence[float]) -> list[float]:
+    """The sweep plus every resonance inside it: a peak between two samples is missed whole
+    (at 2% damping it is only a few percent of its frequency wide). One frequency is a dwell."""
+    sweep = [float(f) for f in sweep_hz]
+    if len(sweep) < 2:
+        return sweep
+    lo, hi = min(sweep), max(sweep)
+    return sorted({*sweep, *(float(f) for f in freqs_hz if lo <= float(f) <= hi)})
+
+
 # ---------------------------------------------------------------------------
 # Harmonic response (modal superposition)
 # ---------------------------------------------------------------------------
@@ -308,6 +318,7 @@ def miles_response(
     return {
         "per_mode": per_mode,
         "total_grms": total_grms,
+        "psd_top_hz": points[-1][0],
         "Q": quality,
         "zeta": zeta,
         "method": "miles_equation",
@@ -321,12 +332,40 @@ def miles_response(
 # Spec verdict
 # ---------------------------------------------------------------------------
 
+def _past_the_modes(response: Optional[dict[str, Any]], top_hz: Any) -> str:
+    """Why a response up to ``top_hz`` lacks resonances, or "" when the solved modes cover it."""
+    modes = [m["freq_hz"] for m in (response or {}).get("per_mode") or []]
+    if not modes or not top_hz or top_hz <= max(modes):
+        return ""
+    return (f"the input reaches {top_hz:g} Hz but the highest of the {len(modes)} solved modes is "
+            f"{max(modes):g} Hz, so resonances above it are missing")
+
+
+def _harmonic_gap(harmonic: Optional[dict[str, Any]]) -> str:
+    return _past_the_modes(harmonic, max((harmonic or {}).get("sweep_hz") or [0.0]))
+
+
+def _random_gap(random: Optional[dict[str, Any]]) -> str:
+    return _past_the_modes(random, (random or {}).get("psd_top_hz"))
+
+
+def band_warning(harmonic: Optional[dict[str, Any]], random: Optional[dict[str, Any]]) -> str:
+    """The caution for an input that reaches past the solved modes, or ""."""
+    gaps = [(gap, name) for gap, name in ((_harmonic_gap(harmonic), "peak response"),
+                                          (_random_gap(random), "random response")) if gap]
+    if not gaps:
+        return ""
+    return (f"{gaps[0][0]} from the {' and the '.join(name for _, name in gaps)}. Solve more modes "
+            "(n_modes) until the last one is past the band. Before that no limit on it can pass.")
+
+
 def evaluate_vibration_spec(
     spec: Optional[dict[str, Any]],
     harmonic: Optional[dict[str, Any]],
     random: Optional[dict[str, Any]],
 ) -> Optional[dict[str, Any]]:
-    """Evaluate finite, non-negative acceleration limits and fail closed."""
+    """Evaluate finite, non-negative acceleration limits and fail closed, also when the input
+    reaches past the solved modes: the missing resonances could be the ones over the limit."""
     if not spec:
         return None
     checks: list[dict[str, Any]] = []
@@ -360,6 +399,9 @@ def evaluate_vibration_spec(
                          "actual": actual if math.isfinite(actual) else None, "passed": ok}
                 if not math.isfinite(actual):
                     check["reason"] = "harmonic response is non-finite"
+                elif ok and (gap := _harmonic_gap(harmonic)):
+                    ok = check["passed"] = False
+                    check["reason"] = gap
                 checks.append(check)
                 passed = passed and ok
     if "max_grms" in spec:
@@ -378,6 +420,9 @@ def evaluate_vibration_spec(
                          "actual": actual if math.isfinite(actual) else None, "passed": ok}
                 if not math.isfinite(actual):
                     check["reason"] = "random response is non-finite"
+                elif ok and (gap := _random_gap(random)):
+                    ok = check["passed"] = False
+                    check["reason"] = gap
                 checks.append(check)
                 passed = passed and ok
     if not checks:

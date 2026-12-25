@@ -328,7 +328,7 @@ def test_frequency_response_miles_and_verdict_wiring():
     out = _freq_response(
         res,
         sweep_hz=[f1 * 0.5, f1, f1 * 2.0],
-        psd_breakpoints=[[10.0, 0.04], [2000.0, 0.04]],
+        psd_breakpoints=[[10.0, 0.04], [max(res["freqs_hz"]), 0.04]],
         vibration_spec={"max_peak_accel_g": 1e9, "max_grms": 1e9})
     assert out.get("ok"), out
     rand = out["random"]

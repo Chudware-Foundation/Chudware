@@ -612,13 +612,6 @@ def test_material_requirements_are_analysis_specific():
             {"name": "not-structural", "conductivity_w_mk": 1.5}, "static")
 
 
-def test_default_frequency_sweep_includes_only_finite_in_band_modes():
-    base = [10.0, 100.0, 2000.0]
-    merged = sim_tools._merge_modes_into_sweep(
-        base, [9.0, 55.0, 2001.0, float("nan"), float("inf"), "250"])
-    assert merged == [10.0, 55.0, 100.0, 250.0, 2000.0]
-
-
 def test_mechanical_load_refuses_mixed_models_and_unused_direction():
     with pytest.raises(ValueError, match="both 'force' and 'pressure'"):
         _norm_bc_list([{"face": "top", "force": [0, 0, -1], "pressure": 1}],

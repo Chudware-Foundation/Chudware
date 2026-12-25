@@ -288,7 +288,7 @@ def _sim_freq_response(params: dict) -> dict:
     """Validate and post-process a core modal result into harmonic and random response."""
     try:
         from ..sim.vibration import (
-            evaluate_vibration_spec, harmonic_response, miles_response)
+            band_warning, evaluate_vibration_spec, harmonic_response, miles_response, with_resonances)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"vibration post-processing unavailable: {exc}",
                 "hint": "numpy is required for the frequency-response leg"}
@@ -327,9 +327,9 @@ def _sim_freq_response(params: dict) -> dict:
             sweep = [float(f) for f in raw_sweep]
         else:
             sweep = [10.0 * (2000.0 / 10.0) ** (i / 199.0) for i in range(200)]
-            sweep = sorted(set(sweep + [f for f in freqs if 10.0 <= f <= 2000.0]))
         if not sweep or any(not math.isfinite(f) or f <= 0.0 for f in sweep):
             raise ValueError("sweep_hz must contain finite positive frequencies")
+        sweep = with_resonances(sweep, freqs)
 
         harmonic = harmonic_response(
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
@@ -354,9 +354,11 @@ def _sim_freq_response(params: dict) -> dict:
     except (TypeError, ValueError, OverflowError) as exc:
         return {"ok": False, "error": f"invalid frequency-response setup: {exc}"}
 
+    caution = band_warning(harmonic, random)
     return {"ok": True, "freqs_hz": freqs, "harmonic": harmonic, "random": random,
             "verdict": verdict,
-            "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — assumed "
+            **({"band_warning": caution} if caution else {}),
+            "damping_assumption": f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — assumed "
                                   "modal damping, not measured"}
 
 

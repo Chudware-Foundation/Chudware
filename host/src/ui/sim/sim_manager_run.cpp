@@ -1,6 +1,7 @@
 // SimManager run pipeline: solve dispatch, static/modal/thermal/contact/FRF prep, tick, job draining.
 #include "sim_manager_internal.h"
 #include "loose_note.h"
+#include "vibration_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2268,8 +2269,13 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
           stu.advResult = r.result;
           stu.advResult["modal_evidence"] = modalEvidence;
           stu.advisor = parseAdvisor(r.result);
+          stu.warnings = savedresult::warnings(modalEvidence);
+          if (const std::string band = r.result.value("band_warning", std::string()); !band.empty())
+            stu.warnings.push_back("vibration_band: " + band);
+          const vibration::Limits limits = vibration::limits(r.result.value("verdict", nlohmann::json()));
           stu.summary = "Peak " + kit::fmtValue(peakAccel, 3) + " g at " +
                         kit::fmtQuantity(peakFreq, "Hz", 4) + " \xc2\xb7 " +
+                        (limits.text.empty() ? "" : limits.text + " \xc2\xb7 ") +
                         simJsonText(r.result, "damping_assumption", "damping_assumption", "assumed damping");
           stu.hasResult = true;
           persist(st, docId, stu);

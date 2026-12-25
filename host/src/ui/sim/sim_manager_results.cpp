@@ -15,6 +15,7 @@
 #include "../ui_audit.h"
 #include "../viewport_panel.h"
 #include "loose_note.h"
+#include "vibration_limits.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
 
 namespace ui {
@@ -1791,13 +1792,26 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         }
       }
     } else if (s.type == StudyType::FreqResponse && !s.frAccel.empty()) {
+      const vibration::Limits limits =
+          vibration::limits(haveRes ? res.value("verdict", nlohmann::json()) : nlohmann::json());
+      const auto tone = [&](bool over) { return over ? kit::Tone::Err : kit::Tone::Neutral; };
       const auto peakIt = std::max_element(s.frAccel.begin(), s.frAccel.end());
       chips.push_back({"Peak response",
-                       kit::fmtQuantity(*peakIt, kit::unitText(kit::Unit::gAccel))});
+                       kit::fmtQuantity(*peakIt, kit::unitText(kit::Unit::gAccel)), tone(limits.peakOver)});
       const size_t at = (size_t)(peakIt - s.frAccel.begin());
       if (at < s.frSweep.size())
         verdict = "Peak response at " +
                   kit::fmtQuantity(s.frSweep[at], kit::unitText(kit::Unit::Hz)) + ".";
+      double grms = 0.0;
+      if (haveRes && res.contains("random") && finiteNumber(res["random"], "total_grms", grms))
+        chips.push_back({"Random response", kit::fmtQuantity(grms, kit::unitText(kit::Unit::gAccel)),
+                         tone(limits.randomOver),
+                         "Overall (RMS) acceleration at the point that moves most, in the random vibration "
+                         "entered."});
+      if (!limits.text.empty())
+        verdict = limits.text + " " + verdict;
+      if (limits.over || limits.open)
+        status = kit::Status::Failed;
     } else if (s.type == StudyType::ThermalFea && haveRes) {
       const auto sm = res.value("summary", nlohmann::json::object());
       double tmax = 0.0;

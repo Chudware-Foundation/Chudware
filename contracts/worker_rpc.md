@@ -4863,3 +4863,16 @@ finished, a message returns `ok:false, steered:false` with the runtime's `reason
   slip is longer than one element, which this small-movement solve does not follow).
 - Friction with `material.plasticity`, or with `bolt_friction`, is refused. So is a fatigue study with
   friction: this is the answer for a load that goes on once, not for one that repeats.
+
+## Vibration limits need every resonance in the band (2026-12-24)
+
+`sim_freq_response` and `run_fea_frequency_response` now treat the band alike:
+
+- Two or more `sweep_hz` values are a band: every solved resonance between the first and the last is
+  added to `harmonic.sweep_hz`. One value is a dwell and stays alone. Before, `sim_freq_response`
+  did this only for its default band.
+- `band_warning` is there when `sweep_hz` or `psd_breakpoints` reaches past the highest solved mode.
+  Before, only the tool gave it.
+- A limit of `vibration_spec` that such an input holds only because resonances are missing has
+  `passed: false` and a `reason`. A limit that is exceeded has no `reason`, as before.
+- `random.psd_top_hz` (additive) is the highest frequency of `psd_breakpoints`.

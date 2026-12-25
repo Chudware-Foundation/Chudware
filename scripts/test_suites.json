@@ -269,7 +269,8 @@
     ],
     "mesh_fea": [
       "test_loose_note",
-      "test_saved_result"
+      "test_saved_result",
+      "test_vibration_limits"
     ],
     "cam_mfg": [
       "test_cam_mirror"

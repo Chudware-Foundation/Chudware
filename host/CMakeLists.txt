@@ -1830,6 +1830,14 @@ set_target_properties(test_loose_note PROPERTIES
 add_test(NAME test_loose_note COMMAND test_loose_note
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+add_executable(test_vibration_limits tests/test_vibration_limits.cpp)
+target_include_directories(test_vibration_limits PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_vibration_limits PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_vibration_limits PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_vibration_limits COMMAND test_vibration_limits
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 add_executable(test_saved_result tests/test_saved_result.cpp)
 target_include_directories(test_saved_result PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_saved_result PRIVATE nlohmann_json::nlohmann_json)

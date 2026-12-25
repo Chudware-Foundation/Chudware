@@ -2837,21 +2837,6 @@ def _modal_rigid_note(freqs: list) -> Optional[str]:
     )
 
 
-def _merge_modes_into_sweep(sweep: list, modal_freqs: list) -> list:
-    """Add every resonance inside the swept band: a peak between two samples is missed whole
-    (at 2% damping it is only a few percent of its frequency wide)."""
-    lo, hi = min(sweep), max(sweep)
-    resonances: list[float] = []
-    for raw in modal_freqs:
-        try:
-            frequency = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(frequency) and lo <= frequency <= hi:
-            resonances.append(frequency)
-    return sorted(set(sweep + resonances))
-
-
 def _log_sweep(lo: float, hi: float, count: int = 200) -> list:
     return [lo * (hi / lo) ** (i / (count - 1.0)) for i in range(count)]
 
@@ -3088,16 +3073,15 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "error": "modal solve returned no mode shapes — cannot build the frequency response "
             "(need freqs_hz + mode_shapes + n_nodes)",
         }
-    sweep = list(meta.get("sweep_hz") or [])
-    if meta.get("default_sweep") or len(sweep) > 1:
-        sweep = _merge_modes_into_sweep(sweep, freqs)
     zeta = float(meta.get("zeta") or 0.02)
     psd = [tuple(pair) for pair in (meta.get("psd_breakpoints") or [])] or None
     # Lazy import — keeps server module load independent of numpy availability.
     from services.sim.vibration import (  # noqa: PLC0415
+        band_warning,
         evaluate_vibration_spec,
         harmonic_response,
         miles_response,
+        with_resonances,
     )
 
     kwargs = {
@@ -3109,7 +3093,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "zeta": zeta,
     }
     harm = harmonic_response(
-        sweep_hz=sweep, base_accel_g=float(meta.get("base_accel_g") or 1.0), **kwargs
+        sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
+        base_accel_g=float(meta.get("base_accel_g") or 1.0), **kwargs
     )
     if psd is not None:
         rand: dict = miles_response(psd_breakpoints=psd, **kwargs)
@@ -3160,12 +3145,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         **_evidence_fields(raw),
         **_setup_fields(meta, {}),
     }
-    top = max([max(sweep)] + [f for f, _level in (psd or [])])
-    if len(sweep) > 1 and freqs and top > max(freqs):
-        out["band_warning"] = (
-            f"the input reaches {top:g} Hz but the highest of the {len(freqs)} solved modes is "
-            f"{max(freqs):g} Hz. Resonances above it are missing from the peak, the GRMS and any "
-            "verdict; raise n_modes until the last mode is past the band.")
+    if caution := band_warning(harm, rand):
+        out["band_warning"] = caution
     if not sid:
         out["study_not_saved_reason"] = (
             f"the results could not be written into document {d}; the response numbers are "
@@ -6180,7 +6161,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          10–2000 Hz). A longer list is used as given and one value is a
                          dwell. Every solved mode inside the band is added, so its peak is
                          never stepped over. "band_warning" says when the band reaches
-                         past the highest solved mode: raise n_modes then.
+                         past the highest solved mode: raise n_modes then. A limit in
+                         vibration_spec cannot pass before that.
         zeta           : modal damping ratio (default 0.02 = 2% — an assumption, echoed back).
         base_accel_g   : harmonic base input amplitude in g (default 1.0 = unit sweep).
         psd_breakpoints: [[f_hz, psd_g2_per_hz], ...] random-vibration input (log-log
@@ -6228,7 +6210,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 if excitation_dir is not None
                 else [0.0, 0.0, 1.0]
             )
-            using_default_sweep = sweep_hz is None
             if sweep_hz is not None:
                 sweep_hz = require_list(
                     sweep_hz,
@@ -6319,7 +6300,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "step_path": step,
                 "excitation_dir": ex_dir,
                 "sweep_hz": sweep,
-                "default_sweep": using_default_sweep,
                 "zeta": zeta,
                 "base_accel_g": base_accel_g,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,

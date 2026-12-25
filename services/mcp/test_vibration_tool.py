@@ -173,12 +173,17 @@ def test_random_with_psd(freq_tool):
 
 def test_verdict_pass_and_fail(freq_tool):
     args = dict(fixtures=["bottom"], sweep_hz=[100.0],
-                psd_breakpoints=[[20.0, 0.04], [2000.0, 0.04]])
-    out = json.loads(freq_tool(vibration_spec={"max_grms": 15.0,
-                                               "max_peak_accel_g": 30.0}, **args))
-    assert out["verdict"]["passed"] is True
+                psd_breakpoints=[[20.0, 0.04], [100.0, 0.04]])
+    limits = {"max_grms": 15.0, "max_peak_accel_g": 30.0}
+    out = json.loads(freq_tool(vibration_spec=limits, **args))
+    assert out["verdict"]["passed"] is True and "band_warning" not in out
     out = json.loads(freq_tool(vibration_spec={"max_grms": 5.0}, **args))
     assert out["verdict"]["passed"] is False
+
+    # The same limits with shaking up to 2000 Hz, while only the mode at 100 Hz was solved.
+    args["psd_breakpoints"] = [[20.0, 0.04], [2000.0, 0.04]]
+    out = json.loads(freq_tool(vibration_spec=limits, **args))
+    assert out["verdict"]["passed"] is False and "random response" in out["band_warning"]
 
 
 def test_verdict_grms_limit_without_psd_fails_closed(freq_tool):

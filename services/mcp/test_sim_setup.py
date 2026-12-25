@@ -16,6 +16,7 @@ import pytest
 from services.mcp import cad_render_tools, cad_sim_tools as sim
 from services.mcp import core_bridge as cb
 from services.mcp import sim_setup
+from services.sim.vibration import with_resonances
 
 STEEL = {"E_mpa": 200000.0, "nu": 0.3, "density_g_cm3": 7.85, "yield_mpa": 250.0}
 
@@ -97,8 +98,9 @@ def test_a_load_placed_off_the_face_passes_without_pin_figures(monkeypatch):
 
 
 def test_the_sweep_includes_every_mode_inside_the_band():
-    assert sim._merge_modes_into_sweep([20.0, 2000.0], [5.0, 204.4, 1266.0, 2434.0]) == [
+    assert with_resonances([20.0, 2000.0], [5.0, 204.4, 1266.0, 2434.0]) == [
         20.0, 204.4, 1266.0, 2000.0]
+    assert with_resonances([300.0], [204.4]) == [300.0]
     band = sim._log_sweep(20.0, 2000.0)
     assert (band[0], len(band)) == (20.0, 200) and band[-1] == pytest.approx(2000.0)
 
@@ -130,7 +132,7 @@ def test_a_swept_band_finds_the_peak_of_an_exact_cantilever(monkeypatch):
     assert out["harmonic"]["peak_freq_hz"] == pytest.approx(203.84, rel=1e-3)
     assert out["harmonic"]["peak_accel_g"] == pytest.approx(39.2, rel=0.02)
     assert out["verdict"]["passed"] is False
-    assert "raise n_modes" in out["band_warning"]
+    assert "Solve more modes" in out["band_warning"]
 
 
 def test_a_free_part_reports_vibrations_beside_its_rigid_motions(monkeypatch):
@@ -352,4 +354,4 @@ def test_a_band_sweep_finds_the_resonance_the_two_ends_miss():
     assert out["harmonic"]["peak_freq_hz"] == pytest.approx(203.8, rel=0.02)
     assert out["harmonic"]["peak_accel_g"] == pytest.approx(39.2, rel=0.05)
     assert out["verdict"]["passed"] is False
-    assert "raise n_modes" in out["band_warning"]
+    assert "Solve more modes" in out["band_warning"]

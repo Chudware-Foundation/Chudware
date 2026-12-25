@@ -200,7 +200,8 @@ void addVibration(std::vector<Setting> &out) {
                     .tip("Any direction instead of the axis picked above, as X, Y and Z."));
   out.push_back(form::numberList("/sweep_hz", "Frequencies", "Hz")
                     .in("Vibration input").above(0.0).empty("10 to 2,000 Hz")
-                    .tip("Frequencies to calculate the response at."));
+                    .tip("Frequencies to calculate the response at. The part's resonances between the "
+                         "first and the last are always added."));
   out.push_back(form::table("/psd_breakpoints", "Random vibration",
                             {"Frequency (Hz)", "Level (g\xc2\xb2/Hz)"})
                     .in("Vibration input").atLeast(0.0)

@@ -1368,6 +1368,8 @@ void buildStates() {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
         d["adv"]["fr_dir"] = 0;
         d["adv"]["fr_base_g"] = 2.0;
+        d["psd_breakpoints"] = {{20.0, 0.01}, {2000.0, 0.01}};
+        d["vibration_spec"] = {{"max_peak_accel_g", 10.0}, {"max_grms", 500.0}};
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});

@@ -23,6 +23,7 @@ import pytest
 
 from ..sim.vibration import (
     _interp_psd,
+    band_warning,
     evaluate_vibration_spec,
     harmonic_response,
     miles_response,
@@ -350,6 +351,26 @@ def test_spec_verdict_pass_and_fail():
     assert v["passed"] is True
     v = evaluate_vibration_spec({"max_peak_accel_g": 5.0}, harmonic, random)
     assert v["passed"] is False
+
+
+def test_a_limit_cannot_pass_while_resonances_in_the_band_are_missing():
+    """Two modes solved, 100 and 900 Hz, and an input up to 2000 Hz."""
+    modes = [{"freq_hz": 100.0}, {"freq_hz": 900.0}]
+    harmonic = {"sweep_hz": [10.0, 2000.0], "peak_accel_g": 10.0, "per_mode": modes}
+    random = {"total_grms": 8.0, "psd_top_hz": 800.0, "per_mode": modes}
+    limits = {"max_peak_accel_g": 12.0, "max_grms": 9.0}
+    peak, grms = evaluate_vibration_spec(limits, harmonic, random)["checks"]
+    assert peak["passed"] is False and "highest of the 2 solved modes is 900 Hz" in peak["reason"]
+    assert grms["passed"] is True  # its own input ends below the last mode
+    text = band_warning(harmonic, random)
+    assert "from the peak response. Solve more modes (n_modes)" in text, text
+
+    over = evaluate_vibration_spec({"max_peak_accel_g": 5.0}, harmonic, None)["checks"][0]
+    assert over["passed"] is False and "reason" not in over  # over the limit already
+
+    harmonic["sweep_hz"] = [10.0, 900.0]
+    assert evaluate_vibration_spec(limits, harmonic, random)["passed"] is True
+    assert band_warning(harmonic, random) == "" == band_warning(None, None)
 
 
 def test_spec_verdict_none_when_no_spec():
