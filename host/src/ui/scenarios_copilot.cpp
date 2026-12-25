@@ -3987,11 +3987,10 @@ void copilotShowcaseTick(AppState& st) {
         break;
     }
     case 60: {
-        // HUD status lane: a running editing turn shows the engine's busy pill and the
-        // "AI editing" badge together. Long labels so a narrow window has to elide or wrap them
-        // instead of running them into each other or under the view toolbar.
-        P.waiting = "HUD status lane";
-        // Back at the tour's own window width, so the lane has the viewport strip to work in.
+        // A running editing turn shows one busy pill over the 3D view. A long label, so a narrow
+        // window has to elide it instead of running it under the view toolbar.
+        P.waiting = "HUD busy pill";
+        // Back at the tour's own window width, so the pill has the viewport strip to work in.
         ui::resetOverlayColumns();
         glfwSetWindowSize(st.win, copilotShotWindowWidth(),
                           static_cast<int>(ui::metrics::px(1100.0f)));
