@@ -93,6 +93,30 @@ ImU32 ink(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 
 std::string elapsedText(double seconds) { return kit::fmtDuration(seconds); }
 
+// Draws a time on one line with every digit centred in a cell as wide as the widest one, and
+// returns its width; without `dl` it only measures. The UI font's digits differ in width, so a
+// plain right-aligned time shifts itself and whatever is beside it with every tick.
+float timeText(ImDrawList* dl, ImVec2 pos, ImU32 col, const std::string& text) {
+    const auto advance = [](const char* a, const char* b) {
+        return ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, a, b).x;
+    };
+    const auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    const char* const widest = "8";
+    const float digitW = advance(widest, widest + 1);
+    const char* const end = text.c_str() + text.size();
+    float x = pos.x;
+    for (const char *a = text.c_str(), *b = a; a < end; a = b) {
+        b = a + 1;
+        if (!isDigit(*a)) while (b < end && !isDigit(*b)) ++b;   // letters keep their own spacing
+        const float w = advance(a, b);
+        const float cell = isDigit(*a) ? digitW : w;
+        if (dl) dl->AddText(ImVec2(x + (cell - w) * 0.5f, pos.y), col, a, b);
+        x += cell;
+    }
+    return x - pos.x;
+}
+float timeWidth(const std::string& text) { return timeText(nullptr, ImVec2(0.0f, 0.0f), 0, text); }
+
 // Wall time the trace saw the agent working; < 0 when unknown. A running agent counts up to
 // now; a finished one spans start -> end (else its last step). A finished agent whose whole
 // life fell inside one event batch has no measurable span — unknown, not "0.0 s".
@@ -206,8 +230,8 @@ void drawStepLines(AppState& st, const std::string& convId, const AgentTraceAgen
         if (s.status == "running" && s.ts > 0.0)  dur = elapsedText(now - s.ts);
         else if (s.durationMs >= 0)               dur = kit::fmtDuration(s.durationMs / 1000.0);
         if (!dur.empty()) {
-            const float dw = ImGui::CalcTextSize(dur.c_str()).x;
-            dl->AddText(ImVec2(right - dw, cy - lineH * 0.5f), ink(surf.textTertiary), dur.c_str());
+            const float dw = timeWidth(dur);
+            timeText(dl, ImVec2(right - dw, cy - lineH * 0.5f), ink(surf.textTertiary), dur);
             right -= dw + ui::metrics::U(2);
         }
         std::string label = s.kind;
@@ -258,9 +282,8 @@ void drawAgentRow(AppState& st, const std::string& convId, ConvUi& cu,
     const double secs = agentElapsed(a, now);
     if (secs >= 0.0 || a.status == "stopped") {
         const std::string el = a.status == "stopped" ? "Stopped" : elapsedText(secs);
-        const float ew = ImGui::CalcTextSize(el.c_str()).x;
-        dl->AddText(ImVec2(right - ew, top), ink(live ? surf.textSecondary : surf.textTertiary),
-                    el.c_str());
+        const float ew = timeWidth(el);
+        timeText(dl, ImVec2(right - ew, top), ink(live ? surf.textSecondary : surf.textTertiary), el);
         right -= ew + ui::metrics::U(2);
     }
     ImGui::PushFont(fonts.medium);
@@ -427,15 +450,9 @@ void drawAgentOverview(AppState& st, float width) {
     // Pre-elide the title against the header's right meta so the two never overlap (the card
     // elides only against its own right edge).
     const float lineH = ImGui::GetTextLineHeight();
-    // The running time changes width with its digits, so it gets the room of the widest ones:
-    // the mark beside it and the end of the title stay put while it counts.
-    std::string widest = meta;
-    if (running)
-        for (char& c : widest)
-            if (c >= '0' && c <= '9') c = '8';
+    const float timeW = timeWidth(meta);
     const float metaW = meta.empty() ? 0.0f
-                      : ImGui::CalcTextSize(widest.c_str()).x +
-                            (running ? lineH + ui::metrics::U(1) : 0.0f);
+                      : timeW + (running ? lineH + ui::metrics::U(1) : 0.0f);
     const float titleW = width - kit::padX() * 2.0f - lineH - ui::metrics::U(1.5f) - metaW -
                          (metaW > 0.0f ? ui::metrics::U(2) : 0.0f);
     title = kit::elide(title.c_str(), std::max(titleW, lineH));
@@ -448,13 +465,9 @@ void drawAgentOverview(AppState& st, float width) {
             kit::statusGlyphInline(kit::Status::Running);
             ImGui::SameLine(0.0f, ui::metrics::U(1));
         }
-        ImGui::PushStyleColor(ImGuiCol_Text, chatSurf().textTertiary);
-        // Never wrapped: this fits its room exactly, and the card wraps at a whole pixel that can
-        // lie just short of it.
-        ImGui::PushTextWrapPos(-1.0f);
-        ImGui::TextUnformatted(meta.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
+        timeText(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(),
+                 ink(chatSurf().textTertiary), meta);
+        ImGui::Dummy(ImVec2(timeW, lineH));
     }
     if (body) {
         // Header (title row + head gap + card padding) stays pinned; only the body scrolls.
