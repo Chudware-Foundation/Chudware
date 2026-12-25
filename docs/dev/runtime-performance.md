@@ -825,6 +825,15 @@ can evict a cache or stop an ongoing study at its next checkpoint.
   remain scalar. Require positive finite pivots and a full-system relative
   residual at most 10⁻⁸. Unsupported layouts and failed checks return to
   Eigen's original solve and fallback path. The default solver is unchanged.
+* For contact with the default solver, order the unknowns of the contact faces
+  last (`SupernodalLLT::analyze` with `changing`). Only the stiffness between
+  them differs from one step to the next, so `refactorize` keeps the rest and
+  gives the full factorization bit for bit. The faces go last only where the
+  extra fill pays within six steps and the memory check admits the updates it
+  keeps. Measured on a busy 11-core computer, whole study: two blocks with
+  friction and 95,643 unknowns 31 s before and 9 s after, a pin in a bracket
+  with 24,900 unknowns 21 s and 13 s. A finer mesh at the same pin has too many
+  unknowns on the faces and takes 27 s either way.
 * In optimizer builds without CHOLMOD, use the existing supernodal solver
   from 2,048 free unknowns, with the original scalar implementation as
   fallback. Store only the lower column chunks of temporary updates. The

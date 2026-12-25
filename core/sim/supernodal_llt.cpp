@@ -58,6 +58,10 @@ constexpr double kBigFrontWork = 5e7;
 // the leaf size.
 constexpr int kDissectionMinNodes = 2000;
 constexpr int kDissectionLeaf = 96;
+// How often a matrix with `changing` unknowns is factored, for choosing its ordering.
+constexpr int kSolvesExpected = 6;
+// Multiplications that take as long as handing one entry of an update to the next front (measured).
+constexpr double kCopyWork = 100.0;
 
 using DMap = Eigen::Map<Eigen::MatrixXd, 0, Eigen::OuterStride<>>;
 using CMap = Eigen::Map<const Eigen::MatrixXd, 0, Eigen::OuterStride<>>;
@@ -141,11 +145,17 @@ void elimination_tree(int nn, const std::vector<int>& up_p, const std::vector<in
         }
 }
 
-std::vector<int> postorder(int nn, const std::vector<int>& parent) {
+// With `count`, the child with the tallest column comes right before its parent, where the two
+// can be folded into one supernode.
+std::vector<int> postorder(int nn, const std::vector<int>& parent, const std::vector<int>* count) {
     std::vector<int> head(nn, -1), next(nn, -1), post, stack;
     post.reserve(nn);
+    if (count)
+        for (int j = 0; j < nn; ++j)
+            if (int p = parent[j]; p >= 0 && (head[p] < 0 || (*count)[j] >= (*count)[head[p]])) head[p] = j;
+    const std::vector<int> tallest = head;
     for (int j = nn - 1; j >= 0; --j)
-        if (parent[j] >= 0) {
+        if (parent[j] >= 0 && tallest[parent[j]] != j) {
             next[j] = head[parent[j]];
             head[parent[j]] = j;
         }
@@ -562,13 +572,26 @@ void lower_update(double* c, std::ptrdiff_t ldc, int rows, int cols, const doubl
 
 }  // namespace
 
-SupernodalLLT::~SupernodalLLT() { std::free(lx_); }
+SupernodalLLT::~SupernodalLLT() { reset(); }
+
+void SupernodalLLT::drop_updates(bool all) {
+    for (int s = 0; s < supernodes(); ++s)
+        for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci) {
+            double*& update = update_[child_[ci]];
+            if (!update || (!all && kept(child_[ci], s))) continue;
+            std::free(update);
+            update = nullptr;
+        }
+}
 
 void SupernodalLLT::use_portable_kernel(bool portable) {
     g_portable_kernel.store(portable, std::memory_order_relaxed);
 }
 
 void SupernodalLLT::reset() {
+    if (!update_.empty()) drop_updates(true);
+    update_.clear();
+    rest_done_ = false;
     std::free(lx_);
     lx_ = nullptr;
     lx_size_ = 0;
@@ -577,7 +600,7 @@ void SupernodalLLT::reset() {
     factored_ = false;
 }
 
-bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
+bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing) {
     reset();
     if (A.rows() != A.cols() || A.rows() == 0 || !A.isCompressed()) return false;
     const int n = static_cast<int>(A.cols());
@@ -620,22 +643,57 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
             return column_counts(nn, up_p, up_i, parent, count);
         };
         double work = symbolic();
+        // The unknowns that change go last, each order otherwise as it was. That costs fill, and
+        // pays when the matrix is factored several times.
+        std::vector<char> last(static_cast<std::size_t>(nn), 0);
+        for (const int row : changing) {
+            if (row < 0 || row >= n) return false;
+            last[static_cast<std::size_t>(row / b)] = 1;
+        }
+        std::vector<int> split;
+        double split_work = 0.0, last_work = 0.0;
+        const auto try_split = [&]() {
+            if (changing.empty()) return;
+            const std::vector<int> whole = order;
+            std::stable_partition(order.begin(), order.end(),
+                                  [&](int node) { return !last[static_cast<std::size_t>(node)]; });
+            const double all = symbolic();
+            double top = 0.0;
+            for (int k = 0; k < nn; ++k)
+                if (last[static_cast<std::size_t>(order[k])]) top += static_cast<double>(count[k]) * count[k];
+            if (split.empty() || all + (kSolvesExpected - 1) * top <
+                                     split_work + (kSolvesExpected - 1) * last_work) {
+                split = order;
+                split_work = all;
+                last_work = top;
+            }
+            order = whole;
+        };
+        try_split();
         if (nn >= kDissectionMinNodes) {
             std::vector<int> amd = order;
             order = dissection_order(nn, gp, gi);
             const double dissected = symbolic();
+            try_split();
             if (dissected >= work) {
                 order.swap(amd);
             } else {
                 work = dissected;
             }
         }
+        if (!split.empty() && split_work + (kSolvesExpected - 1) * last_work < kSolvesExpected * work) {
+            order.swap(split);
+            work = split_work;
+        } else {
+            std::fill(last.begin(), last.end(), char{0});
+            last_work = 0.0;
+        }
 
         // Renumber by the elimination tree's postorder so every subtree — and so
         // every supernode — is a contiguous run of columns.
         symbolic();
         {
-            const std::vector<int> post = postorder(nn, parent);
+            const std::vector<int> post = postorder(nn, parent, last_work > 0.0 ? &count : nullptr);
             std::vector<int> reordered(nn);
             for (int k = 0; k < nn; ++k) reordered[k] = order[post[k]];
             order.swap(reordered);
@@ -643,10 +701,11 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
         symbolic();
 
         // Supernodes: column j+1 joins column j's supernode when it is j's parent and
-        // has exactly j's structure minus j.
+        // has exactly j's structure minus j. Unknowns that change never share one with the others.
+        const auto is_last = [&](int j) { return last[static_cast<std::size_t>(order[j])] != 0; };
         std::vector<int> sb, se, sc, sn_of(nn);
         for (int j = 0; j < nn; ++j) {
-            if (j == 0 || parent[j - 1] != j || count[j - 1] != count[j] + 1) {
+            if (j == 0 || parent[j - 1] != j || count[j - 1] != count[j] + 1 || is_last(j - 1) != is_last(j)) {
                 sb.push_back(j);
                 se.push_back(j + 1);
                 sc.push_back(count[j]);
@@ -668,15 +727,22 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
                 const int pj = parent[se[s] - 1];
                 if (pj < 0) continue;
                 const int p = sn_of[pj];
-                if (se[s] != sb[p]) continue;
+                if (se[s] != sb[p] || is_last(sb[s]) != is_last(sb[p])) continue;
                 const double ks = se[s] - sb[s], kp = se[p] - sb[p];
                 const double cm = ks + sc[p];
                 const double em = entries(ks + kp, cm);
                 const double z = zeros[s] + zeros[p] + em - entries(ks, sc[s]) - entries(kp, sc[p]);
                 const double cols = (ks + kp) * b;
                 const double share = z / em;
-                const bool fold = cols <= 4 || (cols <= 16 && share < 0.8) ||
-                                  (cols <= 48 && share < 0.1) || share < 0.05;
+                bool fold = cols <= 4 || (cols <= 16 && share < 0.8) ||
+                            (cols <= 48 && share < 0.1) || share < 0.05;
+                // The unknowns that change form a chain of tall fronts, and each hands almost all
+                // of itself to the next one, step after step. Fold where the taller columns
+                // take less work than that.
+                if (!fold && is_last(sb[s])) {
+                    const double tall = sc[s], left = tall - ks;
+                    fold = ks * b * (cm * cm - tall * tall) < kCopyWork * left * left;
+                }
                 if (!fold) continue;
                 sb[p] = sb[s];
                 sc[p] = static_cast<int>(cm);
@@ -689,6 +755,7 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
         for (int s = 0; s < s0; ++s)
             if (merged[s] < 0) final_id[s] = ns++;
         std::vector<int> sparent(ns, -1), expect_rows(ns), node_sn(nn);
+        changes_.assign(static_cast<std::size_t>(ns), 0);
         sfirst_.assign(static_cast<std::size_t>(ns) + 1, 0);
         for (int s = 0; s < s0; ++s) {
             if (merged[s] >= 0) continue;
@@ -696,6 +763,7 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
             sfirst_[f] = sb[s];
             sfirst_[static_cast<std::size_t>(f) + 1] = se[s];
             expect_rows[f] = sc[s] - (se[s] - sb[s]);
+            changes_[f] = is_last(sb[s]);
             for (int j = sb[s]; j < se[s]; ++j) node_sn[j] = f;
         }
         for (int f = 0; f < ns; ++f) {
@@ -820,7 +888,9 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
         }
 
         inv_.swap(inv);
+        update_.assign(static_cast<std::size_t>(ns), nullptr);
         work_ = work * b * b;
+        changing_work_ = last_work > 0.0 ? last_work * b * b : work_;
         n_ = n;
         b_ = b;
         nn_ = nn;
@@ -833,8 +903,7 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A) {
     }
 }
 
-bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>& update,
-                                  int inner_threads) const {
+bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads) {
     const int b = b_;
     const int k = (sfirst_[s + 1] - sfirst_[s]) * b;
     const int m = (rstart_[s + 1] - rstart_[s]) * b;
@@ -850,14 +919,14 @@ bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>&
         if (entries > std::numeric_limits<std::size_t>::max() / sizeof(double)) return false;
         upd = static_cast<double*>(std::calloc(static_cast<std::size_t>(entries), sizeof(double)));
         if (!upd) return false;
-        update[s] = upd;
+        update_[s] = upd;
     }
 
     // Extend-add: fold each child's update into this front.
     std::vector<int> loc;
     for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci) {
         const int c = child_[ci];
-        double* cu = update[c];
+        double* cu = update_[c];
         if (!cu) continue;
         const int mcn = rstart_[c + 1] - rstart_[c];
         const int mc = mcn * b;
@@ -889,8 +958,9 @@ bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>&
             const int first = lj < k ? 0 : lj - (lj - k) % kChunk;
             for (int tr = tc; tr < mc; ++tr) dst[loc[tr] - first] += src[tr - tc];
         }
+        if (kept(c, s)) continue;
         std::free(cu);
-        update[c] = nullptr;
+        update_[c] = nullptr;
     }
 
     // Partial Cholesky of the front's first k columns, one panel at a time.
@@ -937,7 +1007,21 @@ bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>&
 }
 
 bool SupernodalLLT::factorize(const Eigen::SparseMatrix<double>& A, int threads) {
-    factored_ = false;
+    factored_ = rest_done_ = false;
+    if (!update_.empty()) drop_updates(true);
+    rest_done_ = eliminate(A, threads, false);
+    factored_ = rest_done_ && eliminate(A, threads, true);
+    return factored_;
+}
+
+bool SupernodalLLT::refactorize(const Eigen::SparseMatrix<double>& A, int threads) {
+    if (!rest_done_ || std::find(changes_.begin(), changes_.end(), char{1}) == changes_.end())
+        return factorize(A, threads);
+    factored_ = eliminate(A, threads, true);
+    return factored_;
+}
+
+bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing) {
     if (n_ == 0 || A.rows() != n_ || A.cols() != n_ || !A.isCompressed() ||
         A.nonZeros() != pattern_nnz_)
         return false;
@@ -958,7 +1042,6 @@ bool SupernodalLLT::factorize(const Eigen::SparseMatrix<double>& A, int threads)
 
     const int ns = supernodes();
     const double* ax = A.valuePtr();
-    std::vector<double*> update(static_cast<std::size_t>(ns), nullptr);
     std::atomic<bool> failed{false};
     const auto is_big = [&](int s) {
         if (threads == 1) return false;
@@ -975,28 +1058,27 @@ bool SupernodalLLT::factorize(const Eigen::SparseMatrix<double>& A, int threads)
 #endif
         for (int q = 0; q < count; ++q) {
             const int s = list[q];
-            if (is_big(s) || failed.load(std::memory_order_relaxed)) continue;
+            if ((changes_[s] != 0) != changing || is_big(s) || failed.load(std::memory_order_relaxed)) continue;
             bool good = false;
             try {
-                good = process_front(s, ax, update, 1);
+                good = process_front(s, ax, 1);
             } catch (const std::exception&) {
             }
             if (!good) failed.store(true, std::memory_order_relaxed);
         }
         for (int q = 0; q < count && !failed.load(std::memory_order_relaxed); ++q) {
             const int s = list[q];
-            if (!is_big(s)) continue;
+            if ((changes_[s] != 0) != changing || !is_big(s)) continue;
             bool good = false;
             try {
-                good = process_front(s, ax, update, threads);
+                good = process_front(s, ax, threads);
             } catch (const std::exception&) {
             }
             if (!good) failed.store(true, std::memory_order_relaxed);
         }
     }
-    for (double* u : update) std::free(u);
-    factored_ = !failed.load();
-    return factored_;
+    drop_updates(failed.load() && !changing);
+    return !failed.load();
 }
 
 bool SupernodalLLT::lower_solve(const double* in, double* out) const {
@@ -1061,16 +1143,19 @@ uint64_t SupernodalLLT::update_entries_peak() const {
     };
     uint64_t live = 0, peak = 0;
     const int levels = static_cast<int>(level_start_.size()) - 1;
-    for (int l = 0; l < levels; ++l) {
-        // A level's fronts may all allocate before any of them frees a child's update.
-        for (int q = level_start_[l]; q < level_start_[l + 1]; ++q)
-            live += entries(level_order_[q]);
-        peak = std::max(peak, live);
-        for (int q = level_start_[l]; q < level_start_[l + 1]; ++q) {
-            const int s = level_order_[q];
-            for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci) live -= entries(child_[ci]);
+    for (const char pass : {char{0}, char{1}})
+        for (int l = 0; l < levels; ++l) {
+            // A level's fronts may all allocate before any of them frees a child's update.
+            for (int q = level_start_[l]; q < level_start_[l + 1]; ++q)
+                if (changes_[level_order_[q]] == pass) live += entries(level_order_[q]);
+            peak = std::max(peak, live);
+            for (int q = level_start_[l]; q < level_start_[l + 1]; ++q) {
+                const int s = level_order_[q];
+                if (changes_[s] != pass) continue;
+                for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci)
+                    if (!kept(child_[ci], s)) live -= entries(child_[ci]);
+            }
         }
-    }
     return peak;
 }
 

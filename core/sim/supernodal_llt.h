@@ -36,13 +36,23 @@ public:
 
     // Ordering + symbolic factorization. False on an unsupported input (not square,
     // not compressed, unsorted rows) or when the structure cannot be allocated.
-    bool analyze(const Eigen::SparseMatrix<double>& A);
+    //
+    // `changing` lists the unknowns between which values will change from one factorization
+    // to the next: the contact faces of a study. They are eliminated last where that pays, so
+    // that refactorize() can keep everything below them.
+    bool analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing = {});
 
     // Numeric factorization of a matrix with the analyzed pattern. `threads` <= 0
     // uses the OpenMP default. False on a non-positive or non-finite pivot, a
     // pattern mismatch, or an allocation failure; the factor is then unusable until
     // the next successful factorize().
     bool factorize(const Eigen::SparseMatrix<double>& A, int threads = 0);
+
+    // The same, bit for bit, for a matrix that differs from the one given to the last
+    // factorize() only in entries between two `changing` unknowns. It costs changing_work()
+    // instead of work(). It may follow a factorize() or refactorize() that found an
+    // indefinite matrix.
+    bool refactorize(const Eigen::SparseMatrix<double>& A, int threads = 0);
 
     // Solve A x = b in place (x holds b on entry). Requires a successful factorize().
     bool solve_in_place(double* x) const;
@@ -61,12 +71,14 @@ public:
     uint64_t factor_entries() const { return static_cast<uint64_t>(lx_size_); }
     // Most entries the update matrices hold at once during factorize(), beside the
     // factor: each front passes a dense square update to its parent, and the fronts of
-    // one tree level are eliminated together.
+    // one tree level are eliminated together. Those that refactorize() needs again stay.
     uint64_t update_entries_peak() const;
     int supernodes() const { return static_cast<int>(sfirst_.size()) - 1; }
     // Predicted factorization work, sum over columns of (column count)^2: what the
     // ordering was chosen to minimize, and what a caller should budget time on.
     double work() const { return work_; }
+    // The part of work() that refactorize() repeats.
+    double changing_work() const { return changing_work_; }
 
     // The dense kernel is AVX2 + FMA on an x86-64 CPU that has them and Eigen's
     // baseline product everywhere else. This forces the baseline one process-wide,
@@ -75,8 +87,12 @@ public:
 
 private:
     void reset();
-    bool process_front(int s, const double* ax, std::vector<double*>& update,
-                       int inner_threads) const;
+    bool process_front(int s, const double* ax, int inner_threads);
+    // Eliminates the fronts of the unknowns that change, or all the others.
+    bool eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing);
+    void drop_updates(bool all);
+    // Whether the update of supernode `c`, a child of `s`, is needed again by refactorize().
+    bool kept(int c, int s) const { return changes_[s] && !changes_[c]; }
 
     int n_ = 0;       // scalar unknowns
     int b_ = 1;       // unknowns per graph node (3 when A is made of full 3x3 blocks)
@@ -95,10 +111,13 @@ private:
     std::vector<int64_t> amap_start_;  // S+1: offsets into amap_src_/amap_dst_
     std::vector<int> amap_src_;        // value index in A
     std::vector<uint32_t> amap_dst_;   // offset inside the supernode block
+    std::vector<char> changes_;        // whether a supernode is made of `changing` unknowns
+    std::vector<double*> update_;      // what each supernode passes to its parent
+    bool rest_done_ = false;           // the fronts that do not change are eliminated
 
     double* lx_ = nullptr;
     int64_t lx_size_ = 0;
-    double work_ = 0.0;
+    double work_ = 0.0, changing_work_ = 0.0;
     int max_rows_ = 0;  // largest below-supernode row count, in scalar unknowns
     bool factored_ = false;
 };

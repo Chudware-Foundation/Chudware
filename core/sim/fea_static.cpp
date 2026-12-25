@@ -1099,6 +1099,8 @@ struct FactorSolver {
     virtual ~FactorSolver() = default;
     virtual bool analyze(const Eigen::SparseMatrix<double>& K) = 0;
     virtual bool factorize(const Eigen::SparseMatrix<double>& K) = 0;
+    // The next step of a contact solve. A solver may keep what cannot have changed since the last one.
+    virtual bool refactorize(const Eigen::SparseMatrix<double>& K) { return factorize(K); }
     virtual Eigen::VectorXd solve(const Eigen::VectorXd& ff) = 0;
     virtual bool ok() const = 0;
     // Bytes the retained factor occupies — measured from the factor itself where the
@@ -1200,6 +1202,7 @@ struct SupernodalFactorSolver : FactorSolver {
     SupernodalLLT llt;
     bool analyze(const Eigen::SparseMatrix<double>& K) override { return llt.analyze(K); }
     bool factorize(const Eigen::SparseMatrix<double>& K) override { return llt.factorize(K); }
+    bool refactorize(const Eigen::SparseMatrix<double>& K) override { return llt.refactorize(K); }
     Eigen::VectorXd solve(const Eigen::VectorXd& ff) override {
         Eigen::VectorXd u = ff;
         if (u.size() != llt.size() || !llt.solve_in_place(u.data())) return {};
@@ -3604,7 +3607,35 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                     : make_solver(kind);
             IccgSolver iccg(iterative ? tets : std::vector<int>{}, nodes_per_elem, reduced, n_free);
             bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024;
-            bool symbolic_ok = solver && !block_ldlt && solver->analyze(Kff);
+            bool symbolic_ok = false;
+            // From one step to the next only the stiffness between the contact nodes changes. The
+            // in-tree solver keeps the rest of its factorization, where there is memory for it.
+            // CHOLMOD repeats everything but can need a fraction of the work for it, so it gives
+            // way only where most of the work is kept.
+            if (solver && kind == fea_factor_cache_detail::default_solver_kind()) {
+                std::vector<int> faces;
+                for (const ContactPair& cp : pairs)
+                    for (const auto& [node, weight] : cp.opening)
+                        for (int i = 0; i < 3; ++i)
+                            if (const int row = reduced[static_cast<std::size_t>(node) * 3 + i]; row >= 0)
+                                faces.push_back(row);
+                auto keeps = std::make_unique<fea_factor_cache_detail::SupernodalFactorSolver>();
+                const SupernodalLLT& llt = keeps->llt;
+                const double pays = kind == SolverKind::Supernodal ? 1.0 : 0.25;
+                std::string why;
+                if (keeps->llt.analyze(Kff, faces) &&
+                    (llt.changing_work() < pays * llt.work()
+                         ? chudware::governor::admit(
+                               chudware::governor::process_rss_bytes() +
+                                   (llt.factor_entries() + llt.update_entries_peak()) * sizeof(double),
+                               "contact factorization", why)
+                         : kind == SolverKind::Supernodal)) {
+                    prof.note("contact faces: %.3g of %.3g multiplications per step", llt.changing_work(), llt.work());
+                    solver = std::move(keeps);
+                    symbolic_ok = true;
+                }
+            }
+            if (solver && !block_ldlt && !symbolic_ok) symbolic_ok = solver->analyze(Kff);
             prof.mark("contact symbolic analyze");
             std::string solver_label;
             auto solve_iteration = [&](const Eigen::VectorXd& rhs,
@@ -3627,7 +3658,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     block_ldlt = false;
                     symbolic_ok = solver->analyze(Kff);
                 }
-                if (symbolic_ok && solver->factorize(Kff)) {
+                if (symbolic_ok && solver->refactorize(Kff)) {
                     out = solver->solve(rhs);
                     if (out.size() == n_free) {
                         solver_label = solver->label();

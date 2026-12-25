@@ -179,6 +179,49 @@ TEST_CASE("refactorization reuses the symbolic analysis and is bit-reproducible"
     CHECK(rel(supernodal_solve(llt, rhs), 0.5 * serial) < 1e-12);
 }
 
+TEST_CASE("refactorize after a change on one face is the full factorization, bit for bit") {
+    const int nx = 12, ny = 5, nz = 5, end = nx * (ny + 1) * (nz + 1);
+    SpMat A = tet10_box(nx, ny, nz, 3, 11u);
+    std::vector<int> face;  // the corner nodes of one end
+    for (int row = 3 * end; row < 3 * (end + (ny + 1) * (nz + 1)); ++row) face.push_back(row);
+    SupernodalLLT part, whole;
+    REQUIRE(part.analyze(A, face));
+    REQUIRE(whole.analyze(A, face));
+    CHECK(part.changing_work() < 0.2 * part.work());
+    const Eigen::VectorXd rhs = Eigen::VectorXd::Random(A.rows());
+    const auto check_alike = [&](int threads) {
+        REQUIRE(part.refactorize(A, threads));
+        REQUIRE(whole.factorize(A, 1));
+        const Eigen::VectorXd x = supernodal_solve(part, rhs);
+        CHECK(x == supernodal_solve(whole, rhs));
+        CHECK(rel(x, reference_solve(A, rhs)) < 1e-9);
+    };
+    check_alike(4);  // the first one does it all
+    // Springs between neighbours on the face, stiffer from one to the next.
+    const auto stiffen = [&](double by) {
+        for (int j = 0; j <= ny; ++j)
+            for (int k = 0; k < nz; ++k) {
+                const int a = 3 * (end + j * (nz + 1) + k), b = a + 3;
+                const double spring = by * (1 + (j + k) % 4);
+                A.coeffRef(a, a) += spring;
+                A.coeffRef(b, b) += spring;
+                A.coeffRef(a, b) -= spring;
+                A.coeffRef(b, a) -= spring;
+            }
+    };
+    for (const double by : {3.0, 1e4, -1e4}) {
+        stiffen(by);
+        check_alike(by > 0.0 ? 4 : 1);
+    }
+    // An indefinite step is refused. The next good one still finds what was kept.
+    stiffen(-1e6);
+    CHECK_FALSE(part.refactorize(A, 4));
+    CHECK_FALSE(part.factored());
+    stiffen(1e6);
+    check_alike(4);
+    CHECK_FALSE(part.analyze(A, {static_cast<int>(A.rows())}));
+}
+
 TEST_CASE("the AVX2 and portable dense kernels agree") {
     // Large enough for Eigen to thread its products where a build lets it. On one thread the
     // portable kernel then gave answers 0.1 % off (see EIGEN_DONT_PARALLELIZE in CMakeLists.txt).
