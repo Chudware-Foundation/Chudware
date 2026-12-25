@@ -1149,14 +1149,14 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
                        vmExceeds || peakLoose ? kit::Tone::Warn : kit::Tone::Neutral,
                        peakMasked && atWelds
-                           ? "Highest von Mises stress, leaving out the two element rings around fixed faces "
-                             "and the strip under each weld bead, where the stress depends on the mesh. Welds "
-                             "have their own check below. The color legend and 'Peak incl. weld lines' include "
-                             "those nodes, so they read higher."
+                           ? "Highest von Mises stress. Beside fixed faces it is read from the stress just "
+                             "outside them, and the strip under each weld bead is left out, because the stress "
+                             "there depends on the mesh. Welds have their own check below. The color legend and "
+                             "'Peak incl. weld lines' include those nodes, so they read higher."
                        : peakMasked
-                           ? "Highest von Mises stress, leaving out the two "
-                             "element rings around fixed faces: an ideal clamp "
-                             "makes the stress there depend on the mesh. The "
+                           ? "Highest von Mises stress. At fixed faces it is read "
+                             "from the stress just outside them: an ideal clamp "
+                             "makes the stress beside it depend on the mesh. The "
                              "color legend and 'Peak incl. fixtures' include those "
                              "nodes, so they read higher."
                            : "Highest von Mises stress in the part."});
@@ -1327,10 +1327,10 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
 
   if (peakMasked)
     kit::dimText(atWelds
-                     ? "Peak stress and safety factor exclude the strip under each weld bead and the two "
-                       "element rings beside fixed faces. Welds have their own check."
-                     : "Peak stress excludes the two element rings beside fixed faces. "
-                       "The color scale and surface probes include them.");
+                     ? "Peak stress and safety factor leave out the strip under each weld bead. Welds have "
+                       "their own check. At fixed faces they are read from the stress just outside them."
+                     : "At fixed faces, the peak stress is read from the stress just outside them. "
+                       "The color scale and surface probes can read higher there.");
 
   drawResultAnalysis(st, s);
 
@@ -1350,8 +1350,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(rowMin, rowMax))
         kit::tooltip(tip);
     };
-    // The headline peak leaves out two element rings around ideal fixtures (a
-    // clamp singularity); the nodal colormap does not. Show the nodal peak too
+    // The headline peak reads the stress at ideal fixtures from outside the two
+    // element rings that follow the mesh; the nodal colormap shows those too. Show the nodal peak
     // so the legend maximum never silently contradicts the headline.
     if (kit::cardBegin("metrics", "Key results", "results")) {
       if (peakMasked)
@@ -1362,9 +1362,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                          "beads; the color legend shows it. The bead is not in the mesh, so the stress at its "
                          "line grows as the mesh gets finer."
                        : "Highest nodal von Mises stress, including the nodes beside "
-                   "fixed faces; the color legend shows it. The peak stress "
-                   "chip leaves out two element rings there, where an ideal "
-                   "clamp makes the stress depend on the mesh.");
+                   "fixed faces; the color legend shows it. An ideal clamp "
+                   "makes the stress there depend on the mesh, so the peak "
+                   "stress chip reads it from just outside.");
       // Shear: tau_max = (P1 - P3) / 2. The solver's max_tresca_mpa is the
       // Tresca stress INTENSITY P1 - P3 (2 x tau_max, always >= von Mises), so
       // it is shown under that name and never passed off as a shear stress.

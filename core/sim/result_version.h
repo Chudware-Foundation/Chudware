@@ -14,7 +14,8 @@
 //    gives a safety factor; 0.4.0 saved one without a warning. Contact no longer settles with
 //    overlapping pairs left out, and linear elements give no safety factor in any study. The mesh
 //    keeps the corners, straight edges and bore rims of the part; before, a pressurised bore could
-//    lose 5 % of its load.
+//    lose 5 % of its load. The peak stress and safety factor count the stress at fixed faces, which
+//    read up to 27 % too low.
 #pragma once
 
 namespace chudware::sim {

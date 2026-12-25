@@ -404,24 +404,20 @@ TEST_CASE("static evidence: the .vtu carries the mask that produced the reported
     const json summary = result.at("summary");
     // Summary scalars are rounded to 4 decimals for display; 5e-4 IS that rounding
     // step, so the identity below is exact up to how the number is printed.
-    CHECK(std::abs(summary.at("max_von_mises_mpa").get<double>() - masked) < 5e-4);
+    CHECK(std::abs(summary.at("max_von_mises_masked_mpa").get<double>() - masked) < 5e-4);
     CHECK(std::abs(summary.at("max_von_mises_raw_mpa").get<double>() - unmasked) < 5e-4);
     CHECK(summary.at("max_von_mises_reduction").get<std::string>() ==
-          "node_averaged_excluding_fixture_ring2");
+          "node_averaged_excluding_fixture_ring2_plus_fixed_face");
     CHECK(summary.at("summary_nodes_excluded").get<int>() == excluded);
     CHECK(summary.at("summary_nodes_total").get<int>() == static_cast<int>(n_nodes));
     CHECK(excluded > 0);
-    // This clamped beam's peak IS in the excluded ring — the disclosure exists for
-    // exactly this case, so both the FoS twin and the plain-words warning must fire.
-    CHECK(unmasked > masked);
-    CHECK(summary.at("min_fos_raw").get<double>() <
-          summary.at("min_fos").get<double>());
-    REQUIRE(result.contains("warnings"));
-    bool warned = false;
-    for (const auto& w : result["warnings"])
-        warned = warned || w.get<std::string>().find("peak excluded near fixtures") !=
-                               std::string::npos;
-    CHECK(warned);
+    // This clamped beam's peak IS in the excluded ring, so the headline counts the stress read
+    // at the clamp, and lies between the two reductions.
+    const double peak = summary.at("max_von_mises_mpa").get<double>();
+    CHECK(peak > masked);
+    CHECK(peak <= unmasked + 5e-4);
+    CHECK(summary.at("min_fos_raw").get<double>() <= summary.at("min_fos").get<double>());
+    CHECK(summary.at("min_fos").get<double>() < summary.at("min_fos_masked").get<double>());
     // The named fixture is the one the peak sits next to, not a bare ordinal.
     bool named = false;
     for (const auto& note : result["solver_notes"])

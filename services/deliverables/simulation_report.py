@@ -33,13 +33,16 @@ footer{border-top:1px solid #a5bac8;margin-top:2rem;padding-top:.75rem}
 
 _LABELS = {
     "max_von_mises_mpa": "Peak von Mises stress (MPa)",
+    "max_von_mises_masked_mpa": "Peak away from fixtures (MPa)",
     "max_von_mises_raw_mpa": "Unfiltered peak including fixtures (MPa)",
     "max_disp_mm": "Maximum displacement (mm)",
     "max_tresca_mpa": "Tresca stress intensity (MPa)",
     "max_shear_mpa": "Maximum shear stress (MPa)",
     "draft": "Not for design",
     "min_fos": "Minimum von Mises factor of safety",
+    "min_fos_masked": "Minimum factor of safety away from fixtures",
     "min_fos_raw": "Unfiltered minimum factor of safety",
+    "fixed_face_at_mm": "Peak stress is at the fixed face near (mm)",
     "min_fos_tresca": "Minimum Tresca factor of safety",
     "min_fos_rankine": "Minimum Rankine factor of safety",
     "mesh_order": "Element order", "fr_dir": "Excitation axis",
@@ -432,11 +435,14 @@ def _build(params):
     if isinstance(summary, dict):
         parts.append(_table(_rows(summary)))
         scope = summary or result
-        if (scope.get("max_von_mises_reduction") == "node_averaged_excluding_fixture_ring2"
+        reduction = str(scope.get("max_von_mises_reduction"))
+        if (reduction == "node_averaged_excluding_fixture_ring2"
                 or scope.get("summary_nodes_excluded", 0) > 0):
-            welds = " and the strip under each weld bead" if "weld" in str(scope.get("max_von_mises_reduction")) else ""
-            parts.append(f"<p>The reported peak excludes two element rings beside ideal fixtures{welds}. "
-                         "The unfiltered peak includes those nodes and can be mesh-sensitive.</p>")
+            welds = " and the strip under each weld bead" if "weld" in reduction else ""
+            at_fixture = (" The stress at the fixed face is read from the field outside those rings."
+                          if reduction.endswith("_plus_fixed_face") else "")
+            parts.append(f"<p>The reported peak excludes two element rings beside ideal fixtures{welds}."
+                         f"{at_fixture} The unfiltered peak includes those nodes and can be mesh-sensitive.</p>")
     elif summary:
         parts.append(f"<p>{escape(_value(summary))}</p>")
     if "temperature" in (data.get("scalar_fields") or []):

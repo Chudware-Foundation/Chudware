@@ -4179,8 +4179,8 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
     # unmasked twin is how a packet came to report 105.98 MPa as "the peak at the
     # keyway bolt-hole edge" while the field peaked at 402.93 MPa there. Pass-through
     # only — nothing is re-derived here.
-    for key in ("max_von_mises_reduction", "max_von_mises_raw_mpa", "min_fos_raw",
-                "underresolved_wall", "resolution_caveat"):
+    for key in ("max_von_mises_reduction", "max_von_mises_masked_mpa", "max_von_mises_raw_mpa",
+                "min_fos_raw", "underresolved_wall", "resolution_caveat"):
         if key in summary:
             row[key] = summary.get(key)
     row.update(loose_elements.marks(summary))
@@ -5100,10 +5100,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    on this mesh's own factorization size (thin walls need far less; a
                    solver_notes "memory: admitted on this mesh's symbolic factorization"
                    line says so). When neither fits this machine's (or container's)
-                   memory budget at that size, the solve falls back to the iterative ICCG
-                   solver and says so in provenance.solver and solver_notes; ICCG is
-                   several times slower (minutes, not seconds, past ~300k tet10). When
-                   even ICCG would not fit, the refusal names a mesh size that does. A
+                   memory budget at that size, the solve falls back to an iterative
+                   solver and says so in provenance.solver and solver_notes. On the
+                   default ten-node elements it is as fast and as accurate ("CG(two-level)");
+                   on mesh_order=1 it is several times slower ("ICCG"). When
+                   even that would not fit, the refusal names a mesh size that does. A
                    job the out-of-memory killer ends says so and names the memory limit,
                    never a bare missing result.
         min_size_mm : the element-size band FLOOR in mm — the smallest element the
@@ -5195,14 +5196,18 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         inner_corner.elsewhere, which leaves out left_out_mm around the edge, say so, and add the
         real fillet to judge the corner: do not refine there or sign off the marked scalar.
 
-        summary.max_von_mises_mpa IS NOT THE FIELD'S PEAK. Stress at an ideal fully
-        fixed constraint is a discretization singularity, so the summary reduction
-        skips every node within two element rings of a fixed node; the same mask sets
-        min_fos and the principal/shear extrema. That decision is reported, never
-        implied:
+        summary.max_von_mises_mpa IS NOT THE FIELD'S PEAK. Stress beside an ideal fully
+        fixed constraint follows the mesh, so every node within two element rings of a
+        fixed node is skipped, and the stress AT the fixed face is read from the field
+        just outside them instead (within about 5 % of beam and plate theory). The
+        larger of the two is reported, and min_fos comes with it. The principal/shear
+        extrema only skip the rings:
           summary.max_von_mises_reduction  "node_averaged_excluding_fixture_ring2"
-                                           (.._ring2_and_weld_bead with welds),
+                                           (.._ring2_and_weld_bead with welds), with
+                                           "_plus_fixed_face" when the fixed face governs,
                                            or "node_averaged" when nothing was excluded
+          summary.fixed_face_at_mm         where, when the fixed face governs
+          summary.max_von_mises_masked_mpa / min_fos_masked   away from fixed faces only
           summary.max_von_mises_raw_mpa    the same reduction over ALL nodes
           summary.min_fos_raw              yield / that raw peak
           summary.summary_nodes_excluded / summary_nodes_total   how many nodes it dropped
@@ -5210,13 +5215,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                                            object share the mask — the Tresca/Rankine
                                            pair does NOT, so max_tresca_mpa can exceed
                                            max_von_mises_mpa by the singular factor
-        Quote max_von_mises_mpa (and the FoS from it) only WITH the reduction named; if
-        your fixture faces ARE the feature of interest — a bolt hole, a bearing seat —
-        the peak you care about is inside the excluded ring and max_von_mises_raw_mpa is
-        the number to look at, mesh-sensitivity caveat and all. The requested .vtu
-        carries von_mises with summary_node beside it, so both numbers are re-derivable
-        from the file: mask==1 gives max_von_mises_mpa, the whole array gives
-        max_von_mises_raw_mpa.
+        Judge the part by max_von_mises_mpa and min_fos. The warning "peak excluded near
+        fixtures" means the part is too thin behind a fixed face to read the stress
+        there: judge that spot by max_von_mises_raw_mpa and min_fos_raw, which follow the
+        mesh. The requested .vtu carries von_mises with summary_node beside it, so two
+        numbers are re-derivable from the file: mask==1 gives max_von_mises_masked_mpa,
+        the whole array gives max_von_mises_raw_mpa.
 
         "setup_check" lists the faces, area and force each fixture and load query resolved
         to, with "warnings" computed from them; read those before quoting a result.
@@ -5319,8 +5323,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         The reply carries "mesh_quality", "reactions" (with equilibrium_error_pct) and
         "provenance" beside "summary", as run_fea_static does — including the reduction
         disclosure (summary.max_von_mises_reduction / max_von_mises_raw_mpa /
-        min_fos_raw): each pass's peak is the fixture-ring-masked one, so an adaptive
-        study that refines toward a fixture never reports what it is refining.
+        min_fos_raw): each pass's peak counts the stress at fixed faces, read from
+        outside the two element rings beside them.
         """
         try:
             bc_notes: list = []
@@ -5421,11 +5425,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Monitor a NON-singular location's driver: a re-entrant corner peak
                    diverges by construction and will never settle (inner_corner_note then gives
                    the values for the rest of the part). Note which of these
-                   the fixture-ring mask applies to (run_fea_static: masked =
-                   max_von_mises_mpa / min_fos / the principal pair; UNMASKED =
-                   max_disp_mm and the tresca/rankine pair) — a ladder that monitors a
-                   masked scalar is converging on a number the .vtu's peak will exceed,
-                   and each leg's summary names its own reduction.
+                   the fixture-ring mask applies to (run_fea_static: masked = the
+                   principal pair, and max_von_mises_mpa / min_fos, which also count the
+                   stress at fixed faces; UNMASKED = max_disp_mm and the tresca/rankine
+                   pair, which follow the mesh at a fixed face). Each leg's summary names
+                   its own reduction.
         tol_pct : convergence tolerance in percent of the previous leg's monitored value
                    (default 5).
         background : if True, return immediately with the id of ONE background job that
@@ -7644,9 +7648,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         Returns the run_fea_static envelope — summary (max_von_mises_mpa / max_disp_mm /
         min_fos, plus the reduction disclosure max_von_mises_reduction /
-        max_von_mises_raw_mpa / min_fos_raw: the reported peak skips two element rings
-        around ideal fixtures, which on a contact study is usually exactly where the
-        load path lands), mesh_quality, reactions (check equilibrium_error_pct first),
+        max_von_mises_raw_mpa / min_fos_raw: beside ideal fixtures the peak is read from
+        outside the two element rings there), mesh_quality, reactions (check equilibrium_error_pct first),
         plausibility, provenance, vtu_path — PLUS "contact":
           {candidate_pairs, active_pairs, contact_iterations, converged, max_gap_mm,
            interface_size_mm, penalty_scale, penalty_stiffness_n_per_mm, max_iterations,

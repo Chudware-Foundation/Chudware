@@ -383,7 +383,9 @@ C3_STRESS = C3_F * C3_L * (C3_H / 2.0) / C3_I              # 281.25 MPa
 C3_ROOT_MOMENT = C3_F * C3_L                               # 60 000 N·mm
 C3_GEOM_TOL = 0.05
 C3_STUDY_TYPES = ("fea_static", "fea_adaptive")
-C3_NONSINGULAR = "node_averaged_excluding_fixture_ring2"
+#: The second is reported when the fixed face, read from outside those rings, has the peak.
+C3_NONSINGULAR = ("node_averaged_excluding_fixture_ring2",
+                  "node_averaged_excluding_fixture_ring2_plus_fixed_face")
 
 
 def _c3_study(ev: Evidence) -> dict | None:
@@ -556,9 +558,9 @@ def c3_root_stress(ev: Evidence, cid: str) -> CheckResult:
     red = res.get("max_von_mises_reduction")
     excluded = _num(res.get("summary_nodes_excluded"))
     faults = []
-    if red != C3_NONSINGULAR or not excluded:
+    if red not in C3_NONSINGULAR or not excluded:
         faults.append(f"stress reduction {red!r} (excluded nodes {excluded}) is not the "
-                      f"non-singular {C3_NONSINGULAR!r} measure")
+                      f"non-singular {C3_NONSINGULAR[0]!r} measure")
     if s is None or _rel(s, C3_STRESS) > 0.10:
         faults.append(f"von Mises {s} MPa outside 10% of {C3_STRESS:g}")
     return _result(cid, not faults, {"max_von_mises_mpa": s, "reduction": red},

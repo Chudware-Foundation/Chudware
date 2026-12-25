@@ -1627,11 +1627,11 @@ def _record_tier2(case_id: str, element: str, h: float, run: dict,
         "vm_peak_chud_mpa": cmp_["vm_peak_chud_mpa"],
         "vm_peak_ccx_mpa": cmp_["vm_peak_ccx_mpa"],
         "vm_peak_rel": rel(cmp_["vm_peak_chud_mpa"], cmp_["vm_peak_ccx_mpa"]),
-        # summary.max_von_mises_mpa is NOT the field peak: the solver masks a
+        # summary.max_von_mises_masked_mpa is NOT the field peak: the solver masks a
         # two-element ring around the fixed nodes out of the summary scalar.  Both are
         # recorded because the CalculiX column is an unmasked field peak, so only the
         # raw nodal max is comparable with it.
-        "vm_summary_chud_mpa": run["summary"].get("max_von_mises_mpa"),
+        "vm_summary_chud_mpa": run["summary"].get("max_von_mises_masked_mpa"),
         "vm_field_rel_l2": cmp_["vm_field_rel_l2"],
         "frd_vs_dat_rel": cmp_["frd_vs_dat_rel"],
         "print_precision_floor_l2": cmp_["print_precision_floor_l2"],
@@ -2001,7 +2001,7 @@ def build_report(elapsed: float, figures: list[str]) -> str:
       f"are not gated.")
     A("")
     A("One stress caveat is structural rather than numerical: "
-      "`summary.max_von_mises_mpa` is NOT the field peak — the solver masks a "
+      "`summary.max_von_mises_masked_mpa` is NOT the field peak — the solver masks a "
       "two-element ring around the fixed nodes out of that scalar, so on a model whose "
       "fixtures ARE the highly stressed feature (a bolt hole, say) the summary number "
       "is far below the nodal field maximum. The CalculiX column here is an unmasked "

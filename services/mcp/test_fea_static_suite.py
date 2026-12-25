@@ -512,7 +512,9 @@ def _small_feature_doc(tools: dict, name: str) -> str:
 def test_a_small_hole_is_resolved_at_a_coarse_size_and_the_band_floor_is_kept(tools):
     """A 0.8 mm hole in a 3 mm study. The mesh starts from the edges of the part, so the hole
     is in it at any size: the stress is that of a mesh of 0.5 mm. (The grid mesh refused this
-    part unless `min_size_mm`, the floor of the element sizes, was lowered.) The persisted
+    part unless `min_size_mm`, the floor of the element sizes, was lowered.) The stress at the
+    hole is the peak away from the fixed face; the edge of that face is a different place with
+    its own value. The persisted
     study names the floor beside the size it belongs to.
     A floor COARSER than the stated size is refused before any solve: it would raise the
     base size instead of refining under it, i.e. coarsen the mesh the caller named."""
@@ -525,8 +527,8 @@ def test_a_small_hole_is_resolved_at_a_coarse_size_and_the_band_floor_is_kept(to
     fine = _finish(tools, _json(tools["run_fea_static"](**{**setup, "mesh_size_mm": 0.5})), "summary")
     assert coarse.get("ok") and fine.get("ok"), (coarse, fine)
     assert coarse["mesh_quality"]["shape"]["matches_cad"] is True, coarse["mesh_quality"]
-    assert coarse["summary"]["max_von_mises_mpa"] == pytest.approx(
-        fine["summary"]["max_von_mises_mpa"], rel=0.05)
+    assert coarse["summary"]["max_von_mises_masked_mpa"] == pytest.approx(
+        fine["summary"]["max_von_mises_masked_mpa"], rel=0.05)
 
     out = _finish(tools, _json(tools["run_fea_static"](min_size_mm=0.4, **setup)),
                   "summary")

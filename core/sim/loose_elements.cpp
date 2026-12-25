@@ -246,22 +246,27 @@ MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector
             if (beats(i, all)) all = i;
             if (!zone[i] && beats(i, rest)) rest = i;
         }
+        const auto better = [&](double a, double b) { return x.largest ? a > b : a < b; };
+        const bool beside = std::isfinite(x.beside) && (rest == none || better(x.beside, (*x.field)[rest]));
+        const bool has_rest = rest != none || beside;
+        const double rest_value = beside ? x.beside : rest != none ? (*x.field)[rest] : 0.0;
         // Equal extremes in and out of the zone are the part's own.
-        if (all == none || !zone[all] || (rest != none && !beats(all, rest))) continue;
-        if (rest != none && std::abs((*x.field)[all] - (*x.field)[rest]) < x.slack) continue;
+        if (all == none || !zone[all] || (has_rest && !better((*x.field)[all], rest_value))) continue;
+        if (has_rest && std::abs((*x.field)[all] - rest_value) < x.slack) continue;
         affected.push_back(x.key);
         reported[x.key] = rounded(at(all));
         std::string note = why(place(at(all)));
-        if (rest == none) {
+        if (!has_rest) {
             outside[x.key] = nullptr;
         } else {
-            const double value = std::round((*x.field)[rest] * 1e6) / 1e6;
+            const double value = std::round(rest_value * 1e6) / 1e6;
+            const std::array<double, 3> where = beside ? x.beside_at : at(rest);
             outside[x.key] = value;
-            places[x.key] = rounded(at(rest));
+            places[x.key] = rounded(where);
             char text[64];
             std::snprintf(text, sizeof text, "%.4g", value);
             note += std::string(" Elsewhere in the part: ") + text + " near " +
-                    place(at(rest)) + ".";
+                    place(where) + ".";
         }
         summary[note_key] = note;
         if (first.first_key.empty()) first = {x.key, note, all};

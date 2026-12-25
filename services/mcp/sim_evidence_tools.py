@@ -259,7 +259,8 @@ def _checklist_state(
             f"reduction={reduction} — it EXCLUDES "
             f"{summary.get('summary_nodes_excluded')} of "
             f"{summary.get('summary_nodes_total')} nodes (two element rings around the "
-            f"fixtures{' and the strip under each weld bead' if 'weld' in str(reduction) else ''}); unmasked peak max_von_mises_raw_mpa={raw_peak} MPa, "
+            f"fixtures{' and the strip under each weld bead' if 'weld' in str(reduction) else ''})"
+            f"{', and counts the stress at the fixed face, read from outside those rings' if str(reduction).endswith('_plus_fixed_face') else ''}; unmasked peak max_von_mises_raw_mpa={raw_peak} MPa, "
             f"min_fos_raw={summary.get('min_fos_raw')}"
         )
 
@@ -371,9 +372,10 @@ def _checklist_state(
             False,
             "a peak that keeps growing with refinement is a singularity: judge it against "
             f"convergence.md and record the assessment. {reduction_note} — the solver "
-            "already withheld the fixture-adjacent nodes from the reported peak, so this "
-            "assessment is about the peak that REMAINS, and any statement about stress AT "
-            "a fixture face must quote the unmasked value.",
+            "already withheld the fixture-adjacent nodes from the reported peak and reads the "
+            "stress at a fixed face from outside them, so this assessment is about the peak "
+            "that REMAINS. Where a warning says the fixed face could not be read, quote the "
+            "unmasked value for it.",
         ),
         item(
             _CHECKLIST[12],
@@ -1050,9 +1052,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
 
         The stress and FoS checklist items quote the result's OWN reduction disclosure
         (summary.max_von_mises_reduction / max_von_mises_raw_mpa / min_fos_raw): the
-        solver's reported peak excludes two element rings around ideal fixtures, so a
-        case whose fixture faces are the feature of interest has a higher real peak in
-        its own .vtu, and the packet says so instead of letting the reader assume the
+        solver's reported peak excludes two element rings around ideal fixtures and reads
+        the stress at the fixed face from outside them, so the .vtu can show a higher
+        number there, and the packet says so instead of letting the reader assume the
         reported number is the field's maximum. A result carrying no reduction key
         predates the disclosure and is flagged as UNKNOWN rather than assumed unmasked.
 

@@ -89,6 +89,7 @@
       "part_movement",
       "mesh",
       "mesh_cancel",
+      "fixed_face_stress",
       "mesh_mechanism",
       "mesh_quality",
       "mesh_sector",

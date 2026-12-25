@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,9 @@ struct SummaryExtreme {
     bool largest = true;                              // false: the smallest value counts
     const std::vector<std::uint8_t>* only = nullptr;  // nodes the scalar was taken over
     double slack = 0.0;  // a lead over the rest of the part below this does not count
+    // A value the scalar also counts and no node carries: the stress read at a fixed face.
+    double beside = std::numeric_limits<double>::quiet_NaN();
+    std::array<double, 3> beside_at{};
 };
 
 // Marks the scalars of `summary` whose extreme lies in the zone and that no other block marks

@@ -1,0 +1,121 @@
+// The stress at a rigidly fixed face against beam and plate theory. The reported peak leaves out the
+// two rows of elements beside the face, which is where theory puts the maximum.
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <IFSelect_ReturnStatus.hxx>
+#include <STEPControl_Writer.hxx>
+#include <TopoDS_Shape.hxx>
+
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "sim/fea_run.h"
+
+using nlohmann::json;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// A face given by points on it, u and v from 0 to 1.
+json face(const std::function<json(double, double)>& at) {
+  json points = json::array();
+  for (int i = 0; i <= 320; ++i)
+    for (int j = 0; j <= 30; ++j) points.push_back(at(i / 320.0, j / 30.0));
+  return json{{"points", points}, {"tol_mm", 0.5}};
+}
+
+json solve(const TopoDS_Shape& shape, const char* name, double size, const json& fixed, json load) {
+  const auto path = std::filesystem::temp_directory_path() / name;
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
+  REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+  json fixture = fixed;
+  fixture["name"] = "Wall";
+  const json out = chudware::sim::fea_run_static(json{
+      {"step_path", path.string()}, {"mesh_order", 2}, {"target_size_mm", size},
+      {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 250.0}, {"density_g_cm3", 7.85}}},
+      {"fixtures", json::array({fixture})}, {"loads", json::array({std::move(load)})}});
+  std::filesystem::remove(path);
+  REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+  return out;
+}
+
+json bar(const char* name, double length, double size, std::array<double, 3> force) {
+  return solve(BRepPrimAPI_MakeBox(length, 10.0, 10.0).Shape(), name, size,
+               face([](double u, double v) { return json{0.0, 10 * u, 10 * v}; }),
+               json{{"faces", face([length](double u, double v) { return json{length, 10 * u, 10 * v}; })},
+                    {"type", "force"}, {"vector", force}});
+}
+
+bool warned(const json& out, const std::string& code) {
+  for (const auto& w : out.value("warnings", json::array()))
+    if (w.get<std::string>().rfind(code, 0) == 0) return true;
+  return false;
+}
+
+}  // namespace
+
+TEST_CASE("a short cantilever: the stress at the clamp is reported, with its safety factor") {
+  const double exact = 500.0 * 30.0 * 6.0 / 1000.0;
+  for (const double size : {2.5, 1.2}) {
+    const json out = bar("chudware_fixed_face_bar.step", 30.0, size, {0.0, 0.0, -500.0});
+    const json& s = out["summary"];
+    const double peak = s["max_von_mises_mpa"].get<double>();
+    MESSAGE("size " << size << ": peak " << peak << ", beside the clamp left out " << s["max_von_mises_masked_mpa"]
+                    << ", raw " << s["max_von_mises_raw_mpa"] << ", exact " << exact);
+    CHECK(s["max_von_mises_masked_mpa"].get<double>() < 0.95 * exact);
+    CHECK(peak == doctest::Approx(exact).epsilon(0.05));
+    CHECK(s["min_fos"].get<double>() == doctest::Approx(250.0 / peak).epsilon(1e-3));
+    CHECK(s["min_fos_masked"].get<double>() > s["min_fos"].get<double>());
+    REQUIRE(s.contains("fixed_face_at_mm"));
+    CHECK(s["fixed_face_at_mm"][0].get<double>() == doctest::Approx(0.0));
+    CHECK(s["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_plus_fixed_face");
+    CHECK_FALSE(warned(out, "peak excluded near fixtures"));
+  }
+}
+
+TEST_CASE("a clamped round plate under pressure peaks at its rim") {
+  const double radius = 25.0, pressure = 0.4;
+  const double exact = 0.75 * pressure * radius * radius / 4.0 * std::sqrt(1.0 - 0.3 + 0.09);
+  const json out = solve(
+      BRepPrimAPI_MakeCylinder(radius, 2.0).Shape(), "chudware_fixed_face_plate.step", 1.5,
+      face([&](double u, double v) {
+        return json{radius * std::cos(2 * kPi * u), radius * std::sin(2 * kPi * u), 2.0 * v};
+      }),
+      json{{"faces", face([&](double u, double v) {
+              return json{radius * v * std::cos(2 * kPi * u), radius * v * std::sin(2 * kPi * u), 2.0};
+            })},
+           {"type", "force"}, {"vector", {0.0, 0.0, -pressure * kPi * radius * radius}}});
+  const json& s = out["summary"];
+  MESSAGE("plate: peak " << s["max_von_mises_mpa"] << ", rim left out " << s["max_von_mises_masked_mpa"]
+                         << ", exact " << exact);
+  CHECK(s["max_von_mises_masked_mpa"].get<double>() < 0.85 * exact);
+  CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.06));
+}
+
+TEST_CASE("a pulled bar: the clamp's own error is not reported as stress") {
+  const json out = bar("chudware_fixed_face_pull.step", 60.0, 2.5, {10000.0, 0.0, 0.0});
+  const json& s = out["summary"];
+  CHECK(s["max_von_mises_raw_mpa"].get<double>() > 1.25 * s["max_von_mises_mpa"].get<double>());
+  CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(100.0).epsilon(0.07));
+  CHECK_FALSE(warned(out, "peak excluded near fixtures"));
+}
+
+TEST_CASE("a plate too thin to read behind its fixed face says that its peak was left out") {
+  const json out = solve(
+      BRepPrimAPI_MakeBox(40.0, 40.0, 4.0).Shape(), "chudware_fixed_face_thin.step", 2.0,
+      face([](double u, double v) { return json{20 * u, 40 * v, 0.0}; }),
+      json{{"faces", face([](double u, double v) { return json{40.0, 40 * u, 4 * v}; })},
+           {"type", "force"}, {"vector", {0.0, 0.0, -300.0}}});
+  CHECK_FALSE(out["summary"].contains("fixed_face_at_mm"));
+  CHECK(warned(out, "peak excluded near fixtures"));
+}
