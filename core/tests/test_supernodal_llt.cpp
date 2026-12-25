@@ -180,17 +180,21 @@ TEST_CASE("refactorization reuses the symbolic analysis and is bit-reproducible"
 }
 
 TEST_CASE("the AVX2 and portable dense kernels agree") {
-    const SpMat A = tet10_box(6, 3, 3, 3, 5u);
+    // Large enough for Eigen to thread its products where a build lets it. On one thread the
+    // portable kernel then gave answers 0.1 % off (see EIGEN_DONT_PARALLELIZE in CMakeLists.txt).
+    const SpMat A = tet10_box(12, 5, 5, 3, 5u);
     const Eigen::VectorXd rhs = Eigen::VectorXd::Random(A.rows());
     SupernodalLLT llt;
     REQUIRE(llt.analyze(A));
     REQUIRE(llt.factorize(A));
     const Eigen::VectorXd fast = supernodal_solve(llt, rhs);
-    SupernodalLLT::use_portable_kernel(true);
-    const bool refactored = llt.factorize(A);
-    SupernodalLLT::use_portable_kernel(false);
-    REQUIRE(refactored);
-    CHECK(rel(supernodal_solve(llt, rhs), fast) < 1e-12);
+    for (const int threads : {1, 4}) {
+        SupernodalLLT::use_portable_kernel(true);
+        const bool refactored = llt.factorize(A, threads);
+        SupernodalLLT::use_portable_kernel(false);
+        REQUIRE(refactored);
+        CHECK(rel(supernodal_solve(llt, rhs), fast) < 1e-12);
+    }
 }
 
 TEST_CASE("lower_solve then upper_solve is the full solve") {

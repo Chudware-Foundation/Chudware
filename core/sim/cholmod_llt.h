@@ -8,6 +8,11 @@
 // analysis that was too large with 64-bit indices.
 #ifdef CHUDWARE_WITH_CHOLMOD
 
+// SuiteSparse includes omp.h too, and Eigen includes SuiteSparse as C code, where omp.h does not
+// compile. So omp.h comes first.
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <Eigen/CholmodSupport>
 #include <Eigen/SparseCore>
 

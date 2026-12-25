@@ -384,6 +384,12 @@ endif()
 
 add_subdirectory("${_pm_src}" "${CMAKE_CURRENT_BINARY_DIR}/third_party/polymesh" EXCLUDE_FROM_ALL)
 
+# Its solve.cpp includes SuiteSparse, which includes omp.h as C code, where it does not compile. Eigen
+# used to include it first, and no longer does (EIGEN_DONT_PARALLELIZE).
+if(TARGET polymesh_cholmod AND TARGET OpenMP::OpenMP_CXX AND NOT MSVC)
+  target_compile_options(polymesh_fea PRIVATE "SHELL:-include omp.h")
+endif()
+
 if(NOT TARGET polymesh::pipeline)
   message(FATAL_ERROR
     "[polymesh] pipeline target missing after add_subdirectory at pinned commit "
