@@ -384,6 +384,11 @@ endif()
 
 add_subdirectory("${_pm_src}" "${CMAKE_CURRENT_BINARY_DIR}/third_party/polymesh" EXCLUDE_FROM_ALL)
 
+# Its solver includes Eigen's CHOLMOD wrapper, which needs omp.h first (see sim/cholmod_llt.h).
+if(TARGET polymesh_cholmod AND OpenMP_CXX_FOUND)
+  target_compile_options(polymesh_fea PRIVATE "SHELL:-include omp.h")
+endif()
+
 if(NOT TARGET polymesh::pipeline)
   message(FATAL_ERROR
     "[polymesh] pipeline target missing after add_subdirectory at pinned commit "
