@@ -366,6 +366,21 @@ out. The result estimates that energy for every mode: it averages the stress at 
 surface, and takes the energy of the difference from the elements' own stress (Zienkiewicz and Zhu, 1987). It is
 `mesh_error_percent`, and above 3 % a warning comes. Section 4 compares it with the real error.
 
+**A part that carries a load while it vibrates.** A pull makes it stiffer and a push softer, like a string.
+1. The steady load is solved first, as a static study. Its stresses, the turning of a fluid's pressure and the arms of loads
+   off their face give the matrix `G` of P14. For small swings about the loaded state, `(K + G) φ = ω² M φ`.
+2. All `ω²` are real, because `K + G` is symmetric. All are positive exactly while the part does not buckle under the load
+   (P14, step 3 with `s = 1`). The solver factorizes `K + G`, which fails otherwise. Then it reports that the part buckles.
+3. For the share `s` of the load the first `ω²` is the least of `φᵀ(K + sG)φ / φᵀMφ` over all shapes. Each is a straight
+   line in `s`, and the least of straight lines is a concave function. It is `ω₀²` without load and zero at the buckling
+   factor `s_c`. So `ω² ≥ ω₀² (1 − s/s_c)` in between, with equality if both shapes are the same. ∎
+
+Limits: movements must be small, and above 10 % of the size of the part a warning comes. A thin plate that bends by more
+than its thickness gets stiffer than this says. The stress of heat, tightened bolts and welding is not in `G`. Rotation is
+refused, because a turning part also feels forces that depend on its speed. `G` comes from a computed stress, so with a
+load the bound at the top of this proof holds only as closely as that stress is right. `mesh_error_percent` counts the lost
+stiffness: near buckling the same error of the mesh weighs more. Until December 2026 loads were left out, with a note.
+
 **Shaking the supports.** Vibration response uses the same modes. Let the supports move with
 acceleration `a(t)` along the unit rigid motion `r`.
 1. Write the motion as support motion plus relative motion `v`. Then `M v″ + C v′ + K v = −M r a`.
@@ -396,6 +411,9 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
+[C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`,
+`the frequency of a tube in the shape that buckles falls to zero as outside pressure nears its buckling pressure`
+[C++] `a mass that stands on a column swings slower the nearer its weight is to buckling it`
 [algebra] `test_eigenvalue_error_identity`
 
 ### P14. The buckling load is the first one that makes the part unstable
@@ -1349,6 +1367,27 @@ the elements at a point in its own way. Both say that the mesh is too coarse the
 
 To run it again: `ctest -R body_load`, and `test_end_to_end_theory_live.py`.
 
+### Vibration under a load
+
+The square of the first frequency, as a share of that without load. The exact values are those of the beam equation with the
+force in it, of a mass on the same beam, and of the straight line in P13, step 3.
+
+| Case | Load | Theory | Chudware |
+|---|---|---|---|
+| Beam 10 × 6, 200 mm, one end free, force along it | pushes with 0.89 of its buckling load | 0.1165 | 0.1195 |
+| | pushes with 0.49 of it | 0.5332 | 0.5348 |
+| | pulls with 1.01 times it | 1.886 | 1.883 |
+| | pulls with 4.05 times it | 4.156 | 4.144 |
+| | pulls with 16.2 times it | 11.60 | 11.56 |
+| Tube, middle radius 25, wall 2, 400 mm, outside pressure, in the shape in which it buckles | 0.5 of its buckling pressure | 0.5 | 0.5001 |
+| | 0.9 of it | 0.1 | 0.1000 |
+| | the same pressure from inside | 2 | 1.9995 |
+
+A 5 kg mass that stands on a column 10 × 10 and 200 mm high swings at 5.71 Hz when it weighs 0.9 of what buckles the column.
+Theory says 5.66 Hz. With its centre of gravity 60 mm above the top it is 3.88 against 3.84 Hz. At half that weight and when it hangs, both are within 1 %.
+
+To run it again: `test_modal`, `test_fea_buckling`, `test_body_load`, `test_end_to_end_theory_live.py`.
+
 ### Buckling
 
 CAD parts in steel through `run_fea_buckling`, on the element size that the engine picks:
@@ -2178,7 +2217,8 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
-| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Add the stress of weight and bolts from a static study |
+| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat, tightened bolts and rotation are not in it |
+| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Add the stress of weight, other steady loads and bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include "quadratic_mesh.h"
 #include "sim/fea_buckling.h"
+#include "sim/fea_modal.h"
 
 #include <algorithm>
 #include <array>
@@ -68,7 +69,7 @@ Column column(bool quadratic, double load) {
 TEST_CASE("tet10 h4 fixed-free Euler column and reference-load scaling") {
     auto c=column(true,-1000.0);
     auto solve=[&] { return chudware::sim::fea_buckling_solve(
-        c.points,c.tets,200000.0,0.3,c.fixed,c.forces,4,10); };
+        c.points,c.tets,200000.0,0.3,c.fixed,{c.forces},4,10); };
     const auto r=solve();
     INFO(r.error);
     REQUIRE(r.ok);
@@ -86,7 +87,7 @@ TEST_CASE("tet10 h4 fixed-free Euler column and reference-load scaling") {
     REQUIRE(doubled.ok);
     CHECK(doubled.load_factors[0]*2.0==doctest::Approx(r.load_factors[0]).epsilon(1e-5));
     const auto capped=chudware::sim::fea_buckling_solve(c.points,c.tets,200000.0,0.3,
-        c.fixed,c.forces,4,10,1.0);
+        c.fixed,{c.forces},4,10,1.0);
     CHECK_FALSE(capped.ok);
     CHECK(capped.load_factors.empty());
 }
@@ -95,7 +96,7 @@ TEST_CASE("tensile reference load has no positive buckling modes") {
     for(bool quadratic:{false,true}) {
         auto c=column(quadratic,1000.0);
         const auto r=chudware::sim::fea_buckling_solve(c.points,c.tets,200000.0,0.3,
-            c.fixed,c.forces,4,quadratic?10:4);
+            c.fixed,{c.forces},4,quadratic?10:4);
         INFO(r.error);
         CHECK_FALSE(r.ok);
         CHECK(r.load_factors.empty());
@@ -176,7 +177,7 @@ TEST_CASE("buckling: a tube under outside pressure fails at von Mises' load") {
     const double E = 200000, nu = 0.3, R = 25, wall = 2, length = 400;
     const Tube t = tube(R, wall, length, 32, 40);
     const auto solve = [&](const std::vector<chudware::sim::FeaPressureFacet>& pressure) {
-        return chudware::sim::fea_buckling_solve(t.points, t.tets, E, nu, t.fixed, t.forces, 2, 10, 1e4, {}, pressure);
+        return chudware::sim::fea_buckling_solve(t.points, t.tets, E, nu, t.fixed, {t.forces, pressure}, 2, 10);
     };
     const auto turns = solve(t.outside), keeps = solve({});
     INFO(turns.error, keeps.error);
@@ -193,6 +194,57 @@ TEST_CASE("buckling: a tube under outside pressure fails at von Mises' load") {
     CHECK(keeps.load_factors[0] > 1.2 * turns.load_factors[0]);
     // Two waves round the tube can lie at any angle, so the load comes twice.
     CHECK(turns.load_factors[1] == doctest::Approx(turns.load_factors[0]).epsilon(0.01));
+}
+
+TEST_CASE("the frequency of a tube in the shape that buckles falls to zero as outside pressure nears its buckling pressure") {
+    const Tube t = tube(25, 2, 400, 24, 24);
+    const auto buckles = chudware::sim::fea_buckling_solve(t.points, t.tets, 200000, 0.3, t.fixed, {t.forces, t.outside}, 2, 10);
+    REQUIRE_MESSAGE(buckles.ok, buckles.error);
+    REQUIRE(buckles.pressure_turns);
+    const double critical = buckles.load_factors[0];
+    const auto under = [&](double mpa) {
+        chudware::sim::SteadyLoad load{t.forces, t.outside};
+        for (double& f : load.nodal_forces) f *= mpa;
+        for (auto& facet : load.pressure) facet.mpa *= mpa;
+        return chudware::sim::fea_modal_solve(t.points, t.tets, 200000, 0.3, 7.85, t.fixed, 8, 10, {}, {}, {}, {}, {}, load);
+    };
+    // The tube at rest bends sideways first, so pick the mode by its shape. Two waves can lie at any angle.
+    const auto alike = [&](const chudware::sim::FeaModalResult& r) {
+        const std::size_t n = t.points.size();
+        std::size_t best = 0;
+        double most = 0;
+        for (std::size_t m = 0; m < r.freqs_hz.size(); ++m) {
+            double share = 0;
+            for (std::size_t b = 0; b < 2; ++b) {
+                double both = 0, one = 0, other = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double u = r.mode_shapes[m * n + i], v = buckles.mode_shapes[b * n + i];
+                    both += u * v, one += u * u, other += v * v;
+                }
+                share += both * both / (one * other);
+            }
+            if (share > most) most = share, best = m;
+        }
+        CHECK(most > 0.9);
+        return best;
+    };
+    const auto rest = under(0.0);
+    REQUIRE_MESSAGE(rest.ok, rest.error);
+    const double hz = rest.freqs_hz[alike(rest)];
+    for (const double share : {-1.0, 0.5, 0.9}) {
+        const auto r = under(share * critical);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const std::size_t m = alike(r);
+        const double square = std::pow(r.freqs_hz[m] / hz, 2);
+        std::printf("tube at %.1f of its buckling pressure: (f/f0)^2 = %.4f, pressure that keeps its direction %.1f Hz against %.1f\n",
+                    share, square, r.fixed_direction_hz[m], r.freqs_hz[m]);
+        // A straight line in the load, because the shape stays the same.
+        CHECK(square == doctest::Approx(1 - share).epsilon(0.02));
+        CHECK((r.fixed_direction_hz[m] > r.freqs_hz[m]) == (share > 0));
+    }
+    const auto gone = under(1.02 * critical);
+    CHECK_FALSE(gone.ok);
+    CHECK(gone.error.find("buckles under this load") != std::string::npos);
 }
 
 TEST_CASE("buckling: pressure on the end of a column does not hold it up") {
@@ -221,7 +273,7 @@ TEST_CASE("buckling: pressure on the end of a column does not hold it up") {
     }
     REQUIRE(end.size() == 18);
     for (const auto& facet : end) add_pressure(c.points, facet.nodes, facet.mpa, c.forces);
-    const auto r = chudware::sim::fea_buckling_solve(c.points, c.tets, 200000.0, 0.3, c.fixed, c.forces, 2, 10, 1e4, {}, end);
+    const auto r = chudware::sim::fea_buckling_solve(c.points, c.tets, 200000.0, 0.3, c.fixed, {c.forces, end}, 2, 10);
     INFO(r.error);
     REQUIRE(r.ok);
     CHECK_FALSE(r.pressure_turns);
@@ -231,7 +283,7 @@ TEST_CASE("buckling: pressure on the end of a column does not hold it up") {
 TEST_CASE("buckling: the stated mesh error warns before the load is unsafe") {
     const auto solve = [](int around, int along) {
         const Tube t = tube(25, 1, 100, around, along);
-        const auto r = chudware::sim::fea_buckling_solve(t.points, t.tets, 200000, 0.3, t.fixed, t.forces, 1, 10, 1e4, {}, t.outside);
+        const auto r = chudware::sim::fea_buckling_solve(t.points, t.tets, 200000, 0.3, t.fixed, {t.forces, t.outside}, 1, 10);
         REQUIRE(r.ok);
         return std::pair{r.load_factors[0], r.mesh_error};
     };

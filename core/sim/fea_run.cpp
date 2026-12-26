@@ -7552,6 +7552,23 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     std::optional<chudware::sim::BaseMotion> base_motion;
     if (const std::string bad = chudware::sim::read_base_motion(study, base_motion); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    // The steady load that the part vibrates under. It changes how stiff the part is (P13).
+    BodyLoads body_loads;
+    if (const std::string bad = read_body_loads(study, body_loads); !bad.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    if (study.contains("rotation") && !study["rotation"].is_null())
+        return json{{"ok", false},
+                    {"error", "fea_modal: rotation is a load of static studies only. The frequencies of a "
+                              "turning part also depend on forces that this study does not have."}};
+    const bool has_loads = study.contains("loads") && !study["loads"].is_null() &&
+                           !(study["loads"].is_array() && study["loads"].empty());
+    const bool loaded = has_loads || body_loads.any();
+    if (has_loads)
+        if (json failure = validate_mechanical_load_list(study["loads"], "fea_modal"); !failure.is_null())
+            return failure;
+    if (loaded && (!study.contains("fixtures") || study["fixtures"].empty()))
+        return json{{"ok", false},
+                    {"error", "fea_modal: a part that carries a load needs fixtures that hold it"}};
     if (study.contains("fixtures")) {
         for (size_t i = 0; i < study["fixtures"].size(); ++i) {
             const auto& fixture = study["fixtures"][i];
@@ -7637,8 +7654,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     notes.push_back(nodes_per_elem == 10 ? "modal uses 2nd-order (tet10) elements"
                                          : "modal uses 1st-order (tet4) elements");
-    if (study.contains("loads") && study["loads"].is_array() && !study["loads"].empty())
-        notes.push_back("study.loads were NOT used: preload does not change the frequencies here");
+    if (loaded && nodes_per_elem != 10)
+        return json{{"ok", false},
+                    {"error", "fea_modal: the frequencies of a loaded part need quadratic elements (mesh_order 2)"}};
     if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
 
     // Governor admission: 2x the calibrated static peak (K + M plus eigensolver
@@ -7670,7 +7688,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (!loose_at.refusal.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + loose_at.refusal}};
 
-    // Fixtures -> fixed nodes (union, sorted unique). Modal ignores loads.
+    // Fixtures -> fixed nodes (union, sorted unique).
     std::vector<int> fixed_nodes;
     if (study.contains("fixtures") && study["fixtures"].is_array()) {
         std::unordered_set<int> seen;
@@ -7691,6 +7709,27 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     std::vector<FeaAttachedMass> attached;
     if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, 250, attached); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+
+    std::optional<SteadyLoad> steady_load;
+    PressureReport pressure;
+    json body_load;
+    if (loaded) {
+        std::vector<double> forces;
+        if (json failure = deposit_mechanical_load_list(has_loads ? study["loads"] : json(), points, tets, nodes_per_elem,
+                                                        forces, notes, nullptr, "fea_modal", &pressure);
+            !failure.is_null())
+            return failure;
+        if (const std::string bad = deposit_body_loads(
+                study, points, tets, nodes_per_elem,
+                [&](std::size_t e) {
+                    return element_materials.materials.empty()
+                        ? density_g_cm3 : element_materials.materials[element_materials.elem_material[e]].density_g_cm3;
+                },
+                forces, body_load, &pressure.arms);
+            !bad.empty())
+            return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+        steady_load = SteadyLoad{std::move(forces), std::move(pressure.facets), std::move(pressure.arms)};
+    }
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
@@ -7768,9 +7807,22 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3,
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
                                element_materials, ties,
-                               base_motion ? std::optional(base_motion->direction) : std::nullopt);
+                               base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
+    PartMovement movement;
+    if (loaded) {
+        movement = part_movement(points, r.load_displacement);
+        if (movement.no_margin()) {
+            json refused = movement.refusal("fea_modal");
+            if (!movement.not_held()) {
+                refused["code"] = "movement_too_large";
+                refused["error"] = "fea_modal: no frequencies can be given. Under the load the part would move " +
+                                   movement.times() + " times its own size, and the method assumes small movements.";
+            }
+            return refused;
+        }
+    }
 
     json out = {{"ok", true},
                 {"freqs_hz", r.freqs_hz},
@@ -7782,6 +7834,39 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 {"n_dof", r.n_dof},
                 {"mesh_type_used", mesh_type_used},
                 {"solver_notes", notes}};
+    const auto warn = [&](std::string text) {
+        if (!out.contains("warnings")) out["warnings"] = json::array();
+        out["warnings"].push_back(std::move(text));
+    };
+    if (loaded) {
+        std::array<double, 3> force{};
+        for (std::size_t i = 0; i < steady_load->nodal_forces.size(); ++i) force[i % 3] += steady_load->nodal_forces[i];
+        out["steady_load"] = {{"force_n", force}, {"max_disp_mm", movement.largest_mm}};
+        out["plausibility"] = movement.evidence();
+        if (!body_load.is_null()) out["body_load"] = body_load;
+        for (std::string& text : pressure.warnings) warn(std::move(text));
+        if (movement.large()) {
+            char text[256];
+            std::snprintf(text, sizeof text,
+                          "large_movement: under the load the part moves %.0f %% of its own size. The frequencies are "
+                          "those of the part in its original shape, so they can be off by as much.",
+                          100.0 * movement.ratio);
+            warn(text);
+        }
+        if (!r.fixed_direction_hz.empty() && std::abs(r.fixed_direction_hz[0] - r.freqs_hz[0]) > 0.02 * r.freqs_hz[0]) {
+            char text[400];
+            const double other = r.fixed_direction_hz[0];
+            std::snprintf(text, sizeof text,
+                          "pressure_direction: the pressure is taken to turn with the surface, as that of a fluid does. If "
+                          "a solid presses there and keeps its direction, %s%.4g Hz instead of %.4g Hz.",
+                          other > 0.0 ? "the first frequency is about " : "the part buckles, or its first frequency is about ",
+                          other, r.freqs_hz[0]);
+            warn(text);
+        }
+        if (base_motion)
+            warn("steady_stress_not_included: the stress and safety factors here are of the shaking alone. Add the "
+                 "stress of the steady load from a static study.");
+    }
     if (per_body_material) out["material"] = material_packet;
     if (study.contains("interfaces") && !study["interfaces"].is_null())
         out["interfaces"] = {{"bonded", bonded}};
@@ -8044,8 +8129,8 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         FeaBucklingResult result = [&] {
             chudware::prof::phases::PhaseScope phase("solve");
             return fea_buckling_solve(points, tets, E_mpa, nu, fixed_nodes,
-                                      nodal_forces, n_modes, nodes_per_elem,
-                                      max_load_factor, job.token(), pressure.facets, pressure.arms);
+                                      {nodal_forces, pressure.facets, pressure.arms}, n_modes, nodes_per_elem,
+                                      max_load_factor, job.token());
         }();
         if (!result.ok) return fail(result.error);
         // The reference load may be any size, so judge the movement at the critical load.

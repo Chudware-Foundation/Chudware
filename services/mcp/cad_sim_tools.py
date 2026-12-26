@@ -2392,8 +2392,16 @@ def _build_modal_study(
     masses: Optional[list] = None,
     mesh_size_mm: Optional[float] = None,
     interfaces: Optional[dict] = None,
+    loads: Optional[Union[list, str]] = None,
+    body_loads: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
+    if isinstance(body_loads, dict) and body_loads.get("rotation"):
+        raise ValueError("The frequencies of a turning part are not supported: its rotation also adds forces that "
+                         "this study does not have. body_loads takes gravity_g here.")
+    if isinstance(body_loads, dict) and body_loads.get("masses"):
+        raise ValueError("Pass attached masses as masses=[...]. They swing with the part, and with "
+                         "body_loads={\"gravity_g\": [...]} they pull on it too.")
     if interfaces is not None:
         simjobs.validate_interfaces(interfaces)
     d = _doc(doc_id)
@@ -2434,6 +2442,14 @@ def _build_modal_study(
             }
         )
     mass_specs = _build_mass_specs(d, masses)
+    loads = _norm_bc_list(require_list(
+        loads, "loads", 'a list of {face query + force/pressure}, e.g. [{"face":"top","force":[0,0,-500]}]'),
+        "loads", notes=notes) if loads else []
+    body_study, body_saved = _build_body_loads(d, body_loads, mat)
+    if (loads or body_study) and not fixture_sets:
+        raise ValueError("A part that carries a load needs fixtures that hold it.")
+    load_specs = _build_load_specs(d, loads, "modal FEA") if loads else []
+    _reject_fully_constrained_loads(fixture_sets, load_specs, "modal FEA")
     # Export only after all supplied fixtures have resolved.
     step = _tmp(".step")
     cb.call("doc_export_step", {"doc_id": d, "path": step})
@@ -2447,6 +2463,8 @@ def _build_modal_study(
         "fixtures": fixture_sets,
         "mesh_order": 2,
         "fineness": mesh_fineness,
+        **({"loads": load_specs} if load_specs else {}),
+        **body_study,
     }
     if vtu_path:
         study["vtu_path"] = vtu_path
@@ -2464,6 +2482,8 @@ def _build_modal_study(
     return {
         "analysis": "fea_modal",
         **({"masses": masses} if mass_specs else {}),
+        **({"loads": loads} if loads else {}),
+        **({"body_loads": body_saved} if body_saved else {}),
         **({"interfaces": interfaces} if interfaces is not None else {}),
         **({"target_size_mm": mesh_size_mm} if mesh_size_mm is not None else {}),
         "doc": d,
@@ -2855,8 +2875,9 @@ def _collect_modal(
         }
         if isinstance(diagnostics.get("advisor"), dict):
             modal_meta["advisor"] = diagnostics["advisor"]
-        if diagnostics.get("interfaces"):
-            modal_meta["interfaces"] = diagnostics["interfaces"]
+        for key in ("interfaces", "steady_load", "body_load"):
+            if diagnostics.get(key):
+                modal_meta[key] = diagnostics[key]
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
         modal_meta.update(_evidence_fields(diagnostics))
@@ -2881,7 +2902,8 @@ def _collect_modal(
             "engine": "cpp",
             "material": mat,
             "fixtures": ctx.get("fixtures"),
-            **{k: ctx[k] for k in ("masses", "target_size_mm", "interfaces") if ctx.get(k)},
+            **{k: ctx[k] for k in ("masses", "loads", "target_size_mm", "interfaces") if ctx.get(k)},
+            **(ctx.get("body_loads") or {}),
             "n_modes": n_modes,
             "mesh_fineness": ctx.get("mesh_fineness"),
             "learned_advisor": ctx.get("learned_advisor", False),
@@ -5858,6 +5880,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         masses: Optional[list] = None,
         mesh_size_mm: Optional[float] = None,
         interfaces: Optional[dict] = None,
+        loads: Optional[Union[list, str]] = None,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
         A coarse mesh reads too high. mesh_error_percent estimates by how much for each mode (null for a
@@ -5885,6 +5909,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    to deform. `at` is its center of mass in mm (default: the face centroid);
                    "faces":[q1,q2] holds ONE mass on several faces. Its own rotary inertia is
                    not modeled.
+        loads    : the steady load the part vibrates under, as in run_fea_static. Tension raises
+                   the frequencies and compression lowers them, to zero where the part buckles, so
+                   give every load that presses on a slender or thin part. Stress from tightening,
+                   welding or heat is not counted.
+        body_loads : {"gravity_g":[0,0,-1]}, its own weight or a steady acceleration, likewise.
+                   Attached masses then pull too. Rotation is refused.
         mesh_fineness : 0..1, or a preset word ("coarse"/"medium"/"fine"/"finest").
         mesh_size_mm : the exact element size in mm instead of mesh_fineness (not both).
         learned_advisor : opt-in Polyhedral-FEA mesh advice. It does not promote the
@@ -5895,7 +5925,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         vtu_path : optional .vtu path (a relative path is project-root relative); the
                    modal write carries the mode shapes as
                    point data. A modal reply has "mesh_quality" and "provenance" but no
-                   "reactions" — there is no applied load to balance.
+                   "reactions". steady_load says which force was counted and how far it moves the part.
         """
         try:
             n_modes = _positive_int(n_modes, "n_modes")
@@ -5912,6 +5942,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 masses=masses,
                 mesh_size_mm=mesh_size_mm,
                 interfaces=interfaces,
+                loads=loads,
+                body_loads=body_loads,
             )
             ctx["n_modes"] = n_modes
             # Free-free (no fixtures): the 0 Hz rigid-body cluster is 6-fold degenerate.
@@ -5975,7 +6007,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Every other argument means exactly what it means on run_fea_static / run_fea_modal,
         and the study is built by the SAME setup code, so the answer is identical to the
         synchronous one.
-        body_loads : own weight, acceleration, rotation and attached masses, for "fea_static".
+        body_loads : own weight, acceleration, rotation and attached masses, for "fea_static". For
+                   "fea_modal" only gravity_g, as in run_fea_modal.
         masses : attached masses, for "fea_modal".
         learned_advisor : default-off Polyhedral-FEA sizing/order advice.
         advisor_max_dof : optional non-negative advisor budget; 0 leaves it unset.
@@ -6011,8 +6044,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             if masses and kind == "fea_static":
                 raise ValueError('In fea_static attached masses go in body_loads, next to what pulls on them: '
                                  f'{_BODY_LOADS_SHAPE}.')
-            if body_loads and kind == "fea_modal":
-                raise ValueError("fea_modal takes no body_loads: pass attached masses as masses=[...].")
             notes: list = []
             if kind == "fea_static":
                 ctx = _build_static_study(
@@ -6042,6 +6073,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     doc_id,
                     notes,
                     masses=masses,
+                    loads=loads,
+                    body_loads=body_loads,
                 )
                 ctx["n_modes"] = n_modes
                 stage = "modal_rpc"

@@ -475,6 +475,75 @@ TEST_CASE("modal: bonded bodies vibrate as one part") {
 
 namespace {
 
+// (omega / omega of the unloaded beam)^2 of a clamped beam that carries the force N along itself at its
+// free end, N > 0 pulls. w = A (cosh ax - cos bx) + B (b sinh ax - a sin bx), with no moment at the end and
+// a shear force that keeps the direction of N: the third derivative of w is N/EI times the first. `pull` is N L^2 / EI.
+double loaded_beam(double pull) {
+    const auto lowest = [](double p) {
+        const auto end = [&](double q) {  // q = rho A omega^2 L^4 / EI
+            const double root = std::sqrt(p * p / 4 + q), a = std::sqrt(root + p / 2), b = std::sqrt(root - p / 2);
+            const double ch = std::cosh(a), sh = std::sinh(a), c = std::cos(b), s = std::sin(b);
+            const double m1 = a * a * ch + b * b * c, m2 = a * a * b * sh + b * b * a * s;
+            const double q1 = a * a * a * sh - b * b * b * s - p * (a * sh + b * s);
+            const double q2 = a * a * a * b * ch + b * b * b * a * c - p * a * b * (ch - c);
+            return m1 * q2 - m2 * q1;
+        };
+        double low = 1e-6, high = 1e-6;
+        while (end(low) * end(high) > 0) high += 0.01;
+        for (int i = 0; i < 100; ++i) (end(low) * end((low + high) / 2) > 0 ? low : high) = (low + high) / 2;
+        return high;
+    };
+    return lowest(pull) / lowest(1e-9);
+}
+
+}  // namespace
+
+TEST_CASE("modal: a force along a beam raises or lowers its frequency exactly as the theory says") {
+    const double L = 200, E = 200000, wide = 10, thick = 6, inertia = wide * thick * thick * thick / 12;
+    const auto m = to_tet10(beam_mesh_rect(L, wide, thick, 40, 3, 2));
+    // The unloaded beam: 1.8751^4 = 12.362, and buckling at pi^2/4.
+    CHECK(loaded_beam(-3.141592653589793 * 3.141592653589793 / 4 * 0.9999) == doctest::Approx(0.0).epsilon(1e-3));
+    std::vector<double> area(m.pts.size() / 3, 0.0);  // of the end, for each node
+    for (std::size_t e = 0; e < m.tets.size(); e += 10) {
+        constexpr int faces[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 9, 7}, {0, 2, 3, 6, 8, 7}, {1, 2, 3, 5, 8, 9}};
+        for (const auto& face : faces) {
+            bool end = true;
+            for (int v = 0; v < 3; ++v) end = end && m.pts[3 * m.tets[e + face[v]]] > L - 1e-6;
+            if (end) for (int v = 3; v < 6; ++v) area[m.tets[e + face[v]]] += wide * thick / (2.0 * 3 * 2 * 3);
+        }
+    }
+    const auto solve = [&](double pull) {
+        chudware::sim::SteadyLoad load;
+        load.nodal_forces.assign(m.pts.size(), 0.0);
+        for (std::size_t i = 0; i < area.size(); ++i) load.nodal_forces[3 * i] = pull * E * inertia / (L * L) * area[i] / (wide * thick);
+        return chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, m.fixed, 3, 10, {}, {}, {}, {}, {}, load);
+    };
+    const auto plain = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, m.fixed, 3, 10);
+    const auto none = solve(0.0);
+    REQUIRE(plain.ok);
+    REQUIRE_MESSAGE(none.ok, none.error);
+    for (int i = 0; i < 3; ++i) CHECK(none.freqs_hz[i] == doctest::Approx(plain.freqs_hz[i]).epsilon(1e-9));
+    CHECK(none.mesh_error[0] == doctest::Approx(plain.mesh_error[0]).epsilon(1e-6));
+    for (const double pull : {-2.2, -1.2, 2.5, 10.0, 40.0}) {
+        const auto r = solve(pull);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const double square = std::pow(r.freqs_hz[0] / plain.freqs_hz[0], 2), exact = loaded_beam(pull);
+        MESSAGE("N L^2/EI = ", pull, ": (f/f0)^2 = ", square, ", theory ", exact, ", mesh error ", 100 * r.mesh_error[0], " %");
+        CHECK(square == doctest::Approx(exact).epsilon(pull < -2 ? 0.03 : 0.01));
+        CHECK((r.mesh_error[0] > plain.mesh_error[0]) == (pull < 0));
+        CHECK(r.fixed_direction_hz.empty());
+    }
+    const auto gone = solve(-2.6);
+    CHECK_FALSE(gone.ok);
+    CHECK(gone.error.find("buckles under this load") != std::string::npos);
+
+    const auto free = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, {}, 3, 10, {}, {}, {}, {}, {},
+                                                    chudware::sim::SteadyLoad{std::vector<double>(m.pts.size(), 0.0)});
+    CHECK(free.error.find("need supports") != std::string::npos);
+}
+
+namespace {
+
 // A clamped slender beam whose support shakes across it, from the exact modes of Euler-Bernoulli theory:
 // the moment at `x` for one g, as a complex number.
 struct ShakenBeam {

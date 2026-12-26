@@ -280,8 +280,6 @@ std::vector<Setting> matchingSettings(const Study &s, const json &record) {
   const json fixtures = record.value("fixtures", json::array());
   for (std::size_t i = 0; fixtures.is_array() && i < fixtures.size(); ++i)
     add(fixtures[i], "/fixtures/" + std::to_string(i), "Fixture face " + std::to_string(i + 1));
-  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse)
-    return out;
   const json loads = record.value("loads", json::array());
   for (std::size_t i = 0; loads.is_array() && i < loads.size(); ++i) {
     const json faces = loads[i].is_object() ? loads[i].value("faces", json()) : json();
@@ -409,7 +407,7 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
       "/provenance",   "/advisor",    "/reactions", "/n_dof",   "/mesh_quality",
       "/n_nodes",      "/n_elems",    "/freqs_hz",  "/material", "/fixtures",
       "/loads/*/faces", "/loads/*/face"};
-  if (takesMasses(s.type))
+  if (takesWeight(s.type))
     for (const char *key : {"faces", "face", "mass_g", "at"})
       out.push_back(std::string("/masses/*/") + key);
   // Other names the setup pages read and keep in step with their own.

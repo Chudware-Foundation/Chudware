@@ -1491,7 +1491,17 @@ void buildStates() {
         return true;
     };
     s.push_back({"modal_mass", "sim_new_modal", motor, true});
-    s.push_back({"modal_mass_settings", "sim_new_modal", motor, false, 60, "@Attached masses"});
+    s.push_back({"modal_mass_settings", "sim_new_modal", motor, false, 60, "@Loads"});
+    // The wall carries a load while it vibrates, which lowers its frequencies.
+    const auto carries = [motor](AppState& st, json& d) {
+        if (!motor(st, d)) return false;
+        d["loads"] = json::array({{{"faces", json::array({wallInner(st)})}, {"force", {0, 0, -5000}}}});
+        d["gravity_g"] = {0, 0, -1};
+        return true;
+    };
+    s.push_back({"modal_load", "sim_new_modal", carries, true});
+    s.push_back({"modal_load_settings", "sim_new_modal", carries, false, 60, "@Loads"});
+    s.push_back({"vibration_load", "sim_new_freqresp", carries, true});
     s.push_back({"weight_mass", "sim_new_static", [motor](AppState& st, json& d) {
         d["loads"] = json::array();
         d["gravity_g"] = {0, 0, -5};

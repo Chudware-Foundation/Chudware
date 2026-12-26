@@ -81,8 +81,8 @@ const char *nodePage(SimNode n) {
 const char *studyAbout(StudyType t) {
   switch (t) {
   case StudyType::Modal:
-    return "Natural frequencies and mode shapes. Loads do not apply; fixtures are optional "
-           "(without them the modes are free-free).";
+    return "Natural frequencies and mode shapes. Loads are optional: a pull raises the "
+           "frequencies, a push lowers them. So are fixtures, unless there is a load.";
   case StudyType::Fatigue:
     return "Fatigue life and safety factor under cyclic loading, scaled from the static stress "
            "of your loads (Goodman, Gerber, Soderberg, ASME, Morrow).";
@@ -406,7 +406,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
           SimNode::Fixtures,
           ok ? kStepReady : kStepAttention,
           ok ? std::string() : std::string("Enter the fixed temperature."));
-    } else if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse) {
+    } else if (vibrates(s.type) && !forceCount(s) && !pullsItself(s)) {
       add("Fixtures", "Fixtures", SimNode::Fixtures, kStepOptional,
           "Optional: without fixtures the modes are free-free.");
     } else if (thermal) {
@@ -422,8 +422,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
   }
 
   // ---- loads ----
-  if (isStaticFamily(s.type) || s.type == StudyType::Fatigue ||
-      s.type == StudyType::Buckling || s.type == StudyType::ThermalFea) {
+  if (takesWeight(s.type) || s.type == StudyType::ThermalFea) {
     const bool thermal = s.type == StudyType::ThermalFea;
     const bool bolted = s.type == StudyType::Contact && !s.bolts.empty(), pulled = pullsItself(s);
     std::string issue;
@@ -432,7 +431,12 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
       status = kStepAttention;
       issue = wrong;
     } else if (!forceCount(s) && !pulled) {
-      if (thermal) {
+      if (vibrates(s.type)) {
+        if (s.loads.empty()) {
+          status = kStepOptional;
+          issue = "Optional: what the part carries while it vibrates, and parts bolted on that are not in the model.";
+        }
+      } else if (thermal) {
         status = s.fixtures.empty() ? kStepAttention : kStepOptional;
         issue = s.fixtures.empty() ? "Add a fixed-temp face or heat load."
                                    : "Optional: heat-flux or convection faces.";
@@ -444,7 +448,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         issue = "Add a force, a pressure or the part's own weight.";
       }
     }
-    bool driving = bolted || pulled;
+    bool driving = bolted || pulled || (vibrates(s.type) && !forceCount(s));
     for (int i = 0; i < (int)s.loads.size() && issue.empty(); ++i) {
       const SimLoad &ld = s.loads[i];
       const std::string n = std::to_string(i + 1);
@@ -479,15 +483,6 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         issue);
   }
 
-  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse) {
-    std::string issue;
-    for (int i = 0; i < (int)s.loads.size() && issue.empty(); ++i)
-      issue = massIssue(s, s.loads[i], std::to_string(i + 1));
-    add("Masses", "Attached masses", SimNode::Load,
-        !issue.empty() ? kStepAttention : s.loads.empty() ? kStepOptional : kStepReady,
-        issue.empty() && s.loads.empty() ? "Optional: parts that are bolted on but not in the model." : issue);
-  }
-
   // ---- mesh ----
   {
     const bool ok = finiteF(s.meshFineness) && s.meshFineness >= 0.0f && s.meshFineness <= 1.0f &&
@@ -495,7 +490,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
                     s.meshMinMm >= 0.0f &&
                     !(s.meshTargetMm > 0.0f && s.meshMinMm > s.meshTargetMm) &&
                     (s.meshOrder == 1 || s.meshOrder == 2);
-    const bool linear = needsQuadratic(s.type) && s.meshOrder == 1;
+    const bool linear = needsQuadratic(s) && s.meshOrder == 1;
     add("Mesh", "Mesh", SimNode::Mesh, ok && !linear ? kStepReady : kStepAttention,
         !ok      ? std::string("Fix the mesh sizes: minimum exceeds target.")
         : linear ? std::string(kNeedsQuadratic)
@@ -878,7 +873,7 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
 
 void SimManager::drawFixturesForm(AppState &st, Study &s) {
   const bool thermal = s.type == StudyType::ThermalFea;
-  const bool optional = s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
+  const bool optional = vibrates(s.type) && !forceCount(s) && !pullsItself(s);
   (void)takeFocus("fixtures");
   if (armedWell_ == 0 || armedWell_ == kArmRoller)
     return; // open in the Setup tools card above
@@ -1137,18 +1132,18 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
 
 void SimManager::drawLoadsForm(AppState &st, Study &s) {
   const bool thermal = s.type == StudyType::ThermalFea;
-  const bool onlyMasses = s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
   // Focus anchors ABOVE what it reveals (SetScrollHereY targets the previous line): the first
   // load (or none) lands with the section header in view, a later one under its predecessor.
   if (s.loads.empty() || loadIdx_ <= 0 || loadIdx_ >= (int)s.loads.size())
     (void)takeFocus("load");
-  kit::sectionHeader(thermal ? "Heat loads" : onlyMasses ? "Attached masses" : "Loads", thermal ? "load_heat" : "load_force",
+  kit::sectionHeader(thermal ? "Heat loads" : "Loads", thermal ? "load_heat" : "load_force",
                      nullptr, (int)s.loads.size(), true);
   if (s.loads.empty() && !pullsItself(s))
     kit::emptyState(thermal ? "load_heat" : "load_force",
-                    thermal ? "No heat loads yet" : onlyMasses ? "No attached masses" : "No loads yet",
+                    thermal ? "No heat loads yet" : "No loads yet",
                     thermal ? "Click Heat flux or Convection above, then the faces it acts on."
-                    : onlyMasses ? "Something bolted on lowers the frequencies. Click Mass above, then the faces it sits on."
+                    : vibrates(s.type) ? "Optional. A pull raises the frequencies, a push lowers them, and so does something "
+                                         "bolted on. Click Force, Pressure or Mass above, then the faces."
                             : "Click Force or Pressure above, then the faces it acts on.");
 
   int removeIdx = -1;
@@ -1247,6 +1242,8 @@ void SimManager::drawWeightCard(AppState &st, Study &s) {
       kit::dimText("It swings with the loads. Weight that only rests on the part does not wear it: switch it off then.");
     if (s.type == StudyType::Buckling && pullsItself(s))
       kit::dimText("The load factor multiplies it together with the loads.");
+    if (vibrates(s.type) && pullsItself(s))
+      kit::dimText("It presses or pulls on the part while that vibrates, and so changes the frequencies.");
     if (changed) persist(st, s);
   }
   kit::cardEnd();
@@ -1273,7 +1270,7 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
   (void)takeFocus("mesh");
   if (kit::cardBegin("mesh", "Mesh", "mesh")) {
     // The footer names the problem; the way out comes first.
-    if (needsQuadratic(s.type) && s.meshOrder == 1 &&
+    if (needsQuadratic(s) && s.meshOrder == 1 &&
         kit::secondaryButton("Use quadratic elements###quadratic")) {
       s.meshOrder = 2;
       persist(st, s);
@@ -1297,7 +1294,7 @@ void SimManager::drawMeshForm(AppState &st, Study &s) {
       kit::dimText(why);
       kit::dimText("They read stress and movement too low. Check the final part with a static "
                    "study.");
-    } else if (needsQuadratic(s.type)) {
+    } else if (needsQuadratic(s)) {
       kit::fieldReadout("order", "Element order",
                         s.meshOrder == 2 ? "Quadratic tetrahedra" : "Linear tetrahedra",
                         kit::FieldOpts().withTip("This study is always solved with quadratic "
@@ -1982,7 +1979,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                             "How many natural frequencies and mode shapes to compute.")))
         persist(st, s);
     }
-    kit::dimText("Loads and preload do not change the frequencies here.");
+    kit::dimText("Loads change the frequencies. Heat and the pull of bolts and welds are not counted.");
     kit::cardEnd();
     return;
   case StudyType::Buckling:
@@ -2059,7 +2056,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
   case StudyType::FreqResponse:
     (void)takeFocus("excitation");
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
-      kit::dimText("Loads and preload do not change the frequencies here.");
+      kit::dimText("Loads change the frequencies. Heat and the pull of bolts and welds are not counted.");
       kit::FieldGroup g("fr", "Damping ratio");
       static const char *const kAxes[3] = {"X", "Y", "Z"};
       int ax = (s.frDir < 0 || s.frDir > 2) ? 2 : s.frDir;
@@ -2388,7 +2385,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
       break;
     case SimNode::Fixtures:
       drawFixturesForm(st, s);
-      if (takesMasses(s.type) || s.type == StudyType::ThermalFea)
+      if (takesWeight(s.type) || s.type == StudyType::ThermalFea)
         drawLoadsForm(st, s);
       break;
     case SimNode::Load:

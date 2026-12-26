@@ -1285,6 +1285,9 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
         if freqs:
             for i, f in enumerate(freqs, 1):
                 lines.append(f'  Mode {i}: {f:.1f} Hz  (source: run_fea_modal)')
+            if load := study.get("steady_load"):
+                force = sum(v * v for v in load["force_n"]) ** 0.5
+                lines.append(f'  They hold while the part carries its load, {force:.4g} N in total.')
         else:
             lines.append('  No frequency data available')
         lines.append('\nNote: frequencies depend on boundary conditions and material density; '

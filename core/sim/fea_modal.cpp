@@ -391,7 +391,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<FeaAttachedMass>& attached,
                                const FeaMaterials& materials,
                                const std::vector<BondSpring>& ties,
-                               const std::optional<Eigen::Vector3d>& steady_direction) {
+                               const std::optional<Eigen::Vector3d>& steady_direction,
+                               const std::optional<SteadyLoad>& load) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -420,6 +421,12 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     }
     if (n_modes <= 0) {
         res.error = "fea_modal: n_modes must be > 0";
+        return res;
+    }
+    if (load && (fixed_nodes.empty() || nodes_per_elem != 10 ||
+                 load->nodal_forces.size() != static_cast<size_t>(n_dof))) {
+        res.error = "fea_modal: the frequencies of a loaded part need supports, quadratic elements and one "
+                    "force per degree of freedom";
         return res;
     }
     const bool mixed = !materials.materials.empty();
@@ -704,6 +711,77 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         return res;
     }
 
+    // The movement of the held part under a load that stays. Empty when it cannot be solved.
+    const auto steady_solve = [&](const Eigen::VectorXd& force) {
+        Eigen::VectorXd u = force;
+        SupernodalLLT factor;
+        if (!(factor.analyze(Kff) && factor.factorize(Kff) && factor.solve_in_place(u.data())) || !u.allFinite()) {
+            const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
+            if (ldlt.info() == Eigen::Success) u = ldlt.solve(force);
+        }
+        if (!u.allFinite() || (Kff * u - force).norm() > 1e-6 * force.norm()) u.resize(0);
+        return u;
+    };
+    const auto scatter = [&](const Eigen::VectorXd& u) {
+        std::vector<double> full(static_cast<std::size_t>(n_dof), 0.0);
+        for (int d = 0; d < n_dof; ++d)
+            if (reduced[d] >= 0) full[static_cast<std::size_t>(d)] = u(reduced[d]);
+        return full;
+    };
+
+    // A load changes the stiffness against small movements about the position it holds the part in.
+    Eigen::SparseMatrix<double> by_load(n_free, n_free), by_turning(n_free, n_free);
+    if (load) {
+        Eigen::VectorXd force(n_free);
+        for (int d = 0; d < n_dof; ++d)
+            if (reduced[d] >= 0) force(reduced[d]) = load->nodal_forces[static_cast<std::size_t>(d)];
+        const Eigen::VectorXd rest = steady_solve(force);
+        if (rest.size() == 0) {
+            res.error = "fea_modal: the movement under the load could not be solved";
+            return res;
+        }
+        res.load_displacement = scatter(rest);
+        std::vector<Eigen::Triplet<double>>& added = trips;
+        added.clear();
+        const auto add = [&](int a, int i, int b, int j, double value) {
+            const int ra = reduced[3 * a + i], rb = reduced[3 * b + j];
+            if (ra >= 0 && rb >= 0) added.emplace_back(ra, rb, value);
+        };
+        for (int e = 0; e < n_tets; ++e) {
+            if ((e & 255) == 0 && cancelled()) return cancel_result();
+            const int* nodes = &tets[static_cast<std::size_t>(e) * 10];
+            std::array<Eigen::Vector3d, 10> at;
+            Eigen::Matrix<double, 30, 1> moved;
+            for (int j = 0; j < 10; ++j) {
+                at[j] = node_pt(nodes[j]);
+                moved.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(&res.load_displacement[3 * static_cast<std::size_t>(nodes[j])]);
+            }
+            Eigen::Matrix<double, 10, 10> G;
+            if (!stress_stiffness(10, at.data(), constants_of(e).C, moved, G)) {
+                res.error = "fea_modal: the stress under the load is not finite in element " + std::to_string(e);
+                return res;
+            }
+            for (int a = 0; a < 10; ++a)
+                for (int b = 0; b < 10; ++b)
+                    for (int k = 0; k < 3; ++k) add(nodes[a], k, nodes[b], k, G(a, b));
+        }
+        for (const LeverArm& arm : load->arms) arm.add_stiffness(points, add);
+        by_load.setFromTriplets(added.begin(), added.end());
+        if (!load->pressure.empty()) {
+            added.clear();
+            for (const FeaPressureFacet& facet : load->pressure) {
+                const auto turn = pressure_stiffness(facet, points);
+                for (int a = 0; a < 18; ++a)
+                    for (int b = 0; b < 18; ++b) add(facet.nodes[a / 3], a % 3, facet.nodes[b / 3], b % 3, turn(a, b));
+            }
+            by_turning.setFromTriplets(added.begin(), added.end());
+            by_load += by_turning;
+        }
+        Kff += by_load;
+        Kff.makeCompressed();
+    }
+    std::vector<Eigen::Triplet<double>>().swap(trips);
+
     Eigen::VectorXd evals;
     Eigen::MatrixXd evecs;
     auto eigensolve = [&](int ks) {
@@ -717,6 +795,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         return n;
     };
     bool solved = eigensolve(k_solve);
+    if (!solved && load && !cancelled()) {
+        const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(Kff);
+        res.error = pivots.info() == Eigen::Success && (pivots.vectorD().array() <= 0.0).any()
+            ? "fea_modal: the part buckles under this load, so it has no frequencies about its rest position. "
+              "A buckling study gives the load that it can carry."
+            : "fea_modal: eigensolve did not converge";
+        return res;
+    }
     if (!solved && !free_free && !cancelled()) {  // fixtures that leave a rigid motion
         sigma = -1e-5 * evscale;
         solved = eigensolve(k_solve);
@@ -812,25 +898,30 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         // The square of the frequency is too high by the energy the mesh leaves out (P13). A motion
         // without strain has none.
         for (std::size_t m = 0; m < error.size(); ++m)
-            if (evals(order[m].second) > (free_free ? rigid_eigenvalue_tol : 1e-11 * evscale))
-                res.mesh_error[m] = 1.0 / std::sqrt(1.0 - error[m]) - 1.0;
+            if (evals(order[m].second) > (free_free ? rigid_eigenvalue_tol : 1e-11 * evscale)) {
+                double part = error[m];
+                if (load) {  // the mesh adds to the energy of the strain, which the load may cancel in part
+                    const Eigen::VectorXd shape = evecs.col(order[m].second);
+                    const double all = shape.dot(Kff * shape);
+                    part = std::min(0.75, part * std::max(0.0, all - shape.dot(by_load * shape)) / all);
+                }
+                res.mesh_error[m] = 1.0 / std::sqrt(1.0 - part) - 1.0;
+            }
     }
+    if (load && !load->pressure.empty())
+        for (int m = 0; m < k; ++m) {  // Rayleigh's quotient of the same shape
+            const Eigen::VectorXd shape = evecs.col(order[m].second);
+            const double square = evals(order[m].second) - shape.dot(by_turning * shape) / shape.dot(Mff * shape);
+            res.fixed_direction_hz.push_back(std::sqrt(std::max(0.0, square) * 1e6) / (2.0 * kPi));
+        }
     if (steady_direction && !free_free) {
         // In the units of the eigenvalues, a mass counts 1e-6 of what it does here.
-        Eigen::VectorXd u = -9806.65e-6 * (translated_mass * *steady_direction);
-        const Eigen::VectorXd load = u;
-        SupernodalLLT factor;
-        if (!(factor.analyze(Kff) && factor.factorize(Kff) && factor.solve_in_place(u.data())) || !u.allFinite()) {
-            const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
-            if (ldlt.info() == Eigen::Success) u = ldlt.solve(load);
-        }
-        if (!u.allFinite() || (Kff * u - load).norm() > 1e-6 * load.norm()) {
+        const Eigen::VectorXd u = steady_solve(-9806.65e-6 * (translated_mass * *steady_direction));
+        if (u.size() == 0) {
             res.error = "fea_modal: the movement under a steady acceleration could not be solved";
             return res;
         }
-        res.steady_shape.assign(static_cast<std::size_t>(n_dof), 0.0);
-        for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0) res.steady_shape[static_cast<std::size_t>(d)] = u(reduced[d]);
+        res.steady_shape = scatter(u);
     }
     res.ok = true;
     return res;

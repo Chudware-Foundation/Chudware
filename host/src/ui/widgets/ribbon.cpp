@@ -603,7 +603,7 @@ static const char* const kManufactureGroupOrder[] = {
     "Job", "2.5D", "Holes", "3D", "Multi-axis", "Turning", "Cutting", "Sheet", "Output", "Reference",
 };
 // Simulate study tabs (standard §7): Study -> Setup -> Boundaries -> Mesh -> Run -> Results ->
-// Reference. A tab simply has no group where one does not apply (Modal: no loads, Motion: no mesh).
+// Reference. A tab simply has no group where one does not apply (Motion: no mesh).
 static const char* const kSimStudyGroupOrder[] = {
     "Study", "Setup", "Boundaries", "Mesh", "Run", "Results", "Reference",
 };

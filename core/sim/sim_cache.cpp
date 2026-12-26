@@ -108,9 +108,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /50: no warning about the contact pressure beside a weld.
 // /51: no temperature over time leaves the range that the start and the surroundings allow, and quadratic elements
 // store heat consistently. Time steps follow short heat pulses.
+// /52: a frequency study counts the loads and the weight that the part carries.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/51";
+constexpr const char* kCacheSchema = "chudware-simcache/52";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

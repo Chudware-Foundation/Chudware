@@ -888,8 +888,7 @@ private:
     bool newPickerRequested_ = false;
     // Row-level delete waits for an inline confirmation (study id; "" = none pending).
     std::string pendingDeleteStudyId_;
-    // Sync step (tick): keep studies' material keys in step with the part material and normalise
-    // setup the forms used to fix up mid-draw (modal studies carry no loads).
+    // Sync step (tick): keep studies' material keys in step with the part material.
     void syncStudies(AppState& st);
     // Sync step (tick): after a rebuild, ask the engine which displayed face each boundary
     // selector now names, so the highlight and the glyphs sit on the face the solver loads.
