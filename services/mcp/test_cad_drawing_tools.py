@@ -2881,3 +2881,28 @@ def test_drawing_tools_leave_the_lines_in_the_engine(monkeypatch):
     assert _call("add_drawing_view", {"doc_id": dwg, "orientation": "iso"})["ok"]
     assert any('"visible_count"' in text for _, text in replies)
     assert [method for method, text in replies if '"visible": [' in text] == []
+
+
+def test_looking_up_circles_by_face_finds_what_a_search_of_the_view_finds():
+    """The audit looks circles up once per bore, so it indexes the arcs of a view by face."""
+    from services.mcp import cad_drawing_tools as tools
+
+    def arc(x, y, radius, sid, faces, layer="visible"):
+        return {"center": [x, y], "radius": radius, "closed": True, "layer": layer,
+                "src": {"sid": sid, "face_sids": faces}}
+
+    edge = 10.0  # rims that agree to 0.0001 mm are one circle, also across a whole millimetre
+    view = {"scale": 0.5, "arcs": [
+        arc(edge - 4e-5, 5.0, 3.0, "e1", ["f1"], "hidden"),
+        arc(edge + 4e-5, 5.0, 3.0, "e2", ["f1", "f2"]),
+        arc(edge, 5.0, 4.0, "e3", ["f3"]),
+        arc(-7.5, -2.0, 3.0, "e4", ["f2"]),
+        None,
+        {"center": [1.0, 1.0], "radius": 2.0, "closed": True, "src": None},
+    ]}
+    assert len(tools._view_circles(view)) == 4
+    find = tools._circle_finder(view)
+    for sids in ({"f1"}, {"f2"}, {"f3"}, {"e4"}, {"f1", "f3"}, {"nothing"}):
+        assert find(sids) == tools._view_circles(view, sids), sids
+    rims = find({"f1"})
+    assert len(rims) == 1 and rims[0]["visible"]
