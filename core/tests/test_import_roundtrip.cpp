@@ -35,6 +35,10 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepTools.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Solid.hxx>
+#include <TopoDS_Wire.hxx>
 #include <BRepGProp.hxx>
 #include <Bnd_Box.hxx>
 #include <gp_Ax1.hxx>
@@ -712,6 +716,49 @@ TEST_CASE("a boss that touches the edge of its plate keeps its volume through ST
     CHECK(opened.at("exact").at("volume_mm3").get<double>() == doctest::Approx(2 * volume).epsilon(1e-6));
     CHECK(opened.at("exact").at("invalid_bodies").empty());
     chudware::doc::doc_close(id);
+}
+
+TEST_CASE("a hole whose rim a face lists twice is taken out of the volume once") {
+    // A 20 x 20 x 5 mm plate with an 8 mm hole. The top face names the rim of the hole twice.
+    const TopoDS_Shape plate =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 20.0, 5.0).Shape(),
+                        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 10, -1), gp_Dir(0, 0, 1)), 4.0, 7.0).Shape())
+            .Shape();
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    int doubled = 0;
+    for (TopExp_Explorer ex(plate, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        Bnd_Box box;
+        BRepBndLib::Add(face, box);
+        if (face.NbChildren() < 2 || box.CornerMin().Z() < 4.0) {
+            builder.Add(shell, face);
+            continue;
+        }
+        const TopoDS_Wire outline = BRepTools::OuterWire(face);
+        TopoDS_Shape twice = face.EmptyCopied();
+        for (TopoDS_Iterator wire(face); wire.More(); wire.Next()) {
+            builder.Add(twice, wire.Value());
+            if (!wire.Value().IsSame(outline)) builder.Add(twice, wire.Value());
+        }
+        builder.Add(shell, twice);
+        ++doubled;
+    }
+    REQUIRE(doubled == 1);
+    shell.Closed(true);
+    TopoDS_Solid solid;
+    builder.MakeSolid(solid);
+    builder.Add(solid, shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(solid).IsValid());
+
+    const fs::path path = tmp("rim_listed_twice.step");
+    chudware::doc::export_bodies({solid}, path.string(), "step");
+    const auto bodies = chudware::doc::import_bodies(path.string(), "step");
+    fs::remove(path);
+    REQUIRE(bodies.size() == 1);
+    CHECK(vol(bodies[0].second) == doctest::Approx(5.0 * (400.0 - 16.0 * std::acos(-1.0))).epsilon(1e-9));
+    CHECK(BRepCheck_Analyzer(bodies[0].second).IsValid());
 }
 
 TEST_CASE("mixed STEP and BREP preserve surface bodies after stable solid ordinals") {
