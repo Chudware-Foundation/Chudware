@@ -876,6 +876,8 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Fatigue, pulled along one side and pressed along the other | Mean = half the pull | 0.001 % |
 | Fatigue, two posts that touch only when pushed down: 110 MPa of tension to 200 MPa of compression | 155 MPa by hand | 1 % |
 | Fatigue, a block pushed to and fro in the hole of a strip | Goodman from the stresses of separate static studies, 307 MPa. The two ends alone would give 167 | 0.001 % |
+| Fatigue, an arm that meets a stop under its middle at 62 to 77 % of the load | Beam theory: 66.7 MPa at the root when it touches, 15 % less at full load in the second case | 2 % |
+| Fatigue, 24 arms over one to three stops at random places and gaps, once through (one of them kept in the tests) | Goodman for every pair of 41 loads solved one by one | never below; 1.2 % above, 9 % in one arm where a stop's sharp edge counts |
 | Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
 
 **The two ends of a load cycle.** An alternating stress is half the difference between the stresses at the
@@ -931,6 +933,7 @@ Found in the second round, and fixed:
 | Modal | Accepted folded tet10 elements |
 | Fatigue | The mean-stress penalty depended on how the load was written, and compression got it too. It now counts where the mean pulls |
 | Fatigue | With contact or bolts one solve was scaled to both ends of the cycle. A part that rests on a stop one way and is free the other way got the stress of the supported end twice, 29 % too low in the example below. Both ends are now solved |
+| Fatigue | Only the two ends of the cycle counted. An arm that meets a stop on the way is stressed most just then: 122 MPa at its bolt hole at 24 % of the load, 94 at full load. It showed a safety factor of 3.9 instead of 2.9. The load where parts begin or stop touching is now found and solved |
 | Fatigue | A part that yields on the first load could still get an infinite life. A36 steel between 140 and 260 MPa showed a safety factor of 1.67, though it yields at 250. The highest stress is now checked against yield, and such a part gets no life |
 | Buckling | A stocky part got only its buckling factor, although it yields long before. The result now also gives the load factor at which it yields, and says which comes first |
 | Buckling | The pressure on a wall kept its direction while the wall moved. A long tube under outside pressure then stood up to a third more than it really does |
@@ -1910,7 +1913,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
-| Fatigue | Mean-stress rules, contact at both ends of the cycle and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
+| Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. In bent plates that one reads up to 7 % high with a single element through the thickness: use two or more. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |

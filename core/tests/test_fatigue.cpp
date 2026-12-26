@@ -702,6 +702,102 @@ TEST_CASE("parts that touch: both ends of the load cycle are solved") {
                   off.value("error", std::string()));
 }
 
+// An arm 120 mm long, 20 wide and 10 high, held at one end, with the load at the other. Stops of 10 mm stand
+// under it, each `from` the held end and `gap` below.
+struct StoppedArm {
+    struct Stop { double from, gap; };
+    std::vector<double> points;
+    std::vector<int> tets;
+    std::vector<Stop> stops;
+
+    explicit StoppedArm(std::vector<Stop> under) : stops(std::move(under)) {
+        const Tet10Box arm = make_tet10_box(12, 4, 2, 120.0, 20.0, 10.0), stop = make_tet10_box(2, 4, 2, 10.0, 20.0, 20.0);
+        points = arm.points;
+        tets = arm.tets;
+        for (const Stop& s : stops) {
+            const int n = int(points.size() / 3);
+            for (std::size_t i = 0; i < stop.points.size(); i += 3)
+                points.insert(points.end(), {stop.points[i] + s.from, stop.points[i + 1], stop.points[i + 2] - 20.0 - s.gap});
+            for (int t : stop.tets) tets.push_back(t + n);
+        }
+    }
+    json nodes_at(int axis, double at) const {
+        json chosen = json::array();
+        for (std::size_t i = 0; i < points.size(); i += 3)
+            if (std::abs(points[i + axis] - at) < 1e-9) chosen.push_back({points[i], points[i + 1], points[i + 2]});
+        return json{{"points", chosen}, {"tol_mm", 1e-4}};
+    }
+    json study(double force, double lmin) const {
+        json s = cube_study(json{{"se_corrected_mpa", 300.0}, {"ultimate_mpa", 800.0}, {"yield_mpa", 600.0},
+                                 {"lmin", lmin}, {"lmax", 1.0}});
+        s["fixtures"] = json::array({nodes_at(0, 0.0)});
+        for (const Stop& stop : stops) s["fixtures"].push_back(nodes_at(2, -20.0 - stop.gap));
+        s["loads"] = {{{"type", "force"}, {"vector", {0.0, 0.0, -force}}, {"faces", nodes_at(0, 120.0)}}};
+        s["material"]["nu"] = 0.0;
+        s["contact"] = {{"enabled", true}, {"max_gap_mm", 2.0}};
+        s["points"] = points;
+        s["tets"] = tets;
+        return s;
+    }
+};
+
+TEST_CASE("an arm that meets a stop is stressed most just then") {
+    // With the stop under its middle it touches, by beam theory, at P1 = 48 E I g / (5 L^3) = 185 N with 66.7 MPa
+    // at its root. From then on the stop turns the load round: the root loses a quarter of what it gained before.
+    const double L = 120.0, b = 20.0, h = 10.0, gap = 0.1, E = 200000.0;
+    const double touch = 48.0 * E * (b * h * h * h / 12.0) * gap / (5.0 * L * L * L);
+    const double root = 6.0 * touch * L / (b * h * h);
+    const StoppedArm arm({{50.0, gap}});
+    const auto run = [&](double force, double lmin) {
+        const json out = fea_run_fatigue(arm.study(force, lmin));
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+        CHECK(out.value("warnings", json::array()).dump().find("two_stress_cycles") == std::string::npos);
+        return out["summary"];
+    };
+    for (const double times : {1.3, 1.6}) {
+        CAPTURE(times);
+        const json s = run(times * touch, 0.0);
+        CHECK(s["max_cycle_stress_mpa"].get<double>() == doctest::Approx(root).epsilon(0.02));
+        CHECK(s["crit_sigma_a"].get<double>() == doctest::Approx(0.5 * root).epsilon(0.02));
+        CHECK(s["crit_sigma_m"].get<double>() == doctest::Approx(0.5 * root).epsilon(0.02));
+        CHECK(s["crit_loads"][0].get<double>() == 0.0);
+        CHECK(s["crit_loads"][1].get<double>() == doctest::Approx(1.0 / times).epsilon(0.02));
+        // At full load there is less.
+        const json end = chudware::sim::fea_run_static(arm.study(times * touch, 0.0));
+        REQUIRE_MESSAGE(end.value("ok", false), end.value("error", std::string()));
+        CHECK(end["summary"]["max_von_mises_raw_mpa"].get<double>() < (times > 1.5 ? 0.88 : 0.95) * root);
+    }
+    // Turned round it lifts off, and the root swings from the full load to the touch.
+    const json s = run(1.6 * touch, -1.0);
+    CHECK(s["crit_sigma_a"].get<double>() == doctest::Approx(0.5 * 2.6 * root).epsilon(0.02));
+    CHECK(s["max_cycle_stress_mpa"].get<double>() == doctest::Approx(1.6 * root).epsilon(0.02));
+    // Pushed far onto the stop, the middle of the arm counts, and it is stressed most at the end.
+    const json pressed = run(3.0 * touch, 0.0);
+    CHECK(pressed["crit_loads"] == json::array({0.0, 1.0}));
+    CHECK(pressed["crit_sigma_a"].get<double>() == doctest::Approx(0.5 * 1.5 * root).epsilon(0.03));
+}
+
+TEST_CASE("an arm over two stops: the worst load is the one that a sweep finds") {
+    const StoppedArm arm({{30.0, 0.03}, {95.0, 0.56}});
+    const double force = 1300.0;
+    double highest = 0.0, at = 0.0;
+    for (int k = 1; k <= 25; ++k) {
+        json one = arm.study(force * k / 25.0, 0.0);
+        one["inside_cycle"] = true;
+        const json out = chudware::sim::fea_run_static(one);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+        const double stress = out["summary"]["max_von_mises_raw_mpa"].get<double>();
+        if (stress > highest) { highest = stress; at = k / 25.0; }
+    }
+    const json life = fea_run_fatigue(arm.study(force, 0.0));
+    REQUIRE_MESSAGE(life.value("ok", false), life.value("error", std::string()));
+    CHECK(at < 0.8);
+    CHECK(life["summary"]["crit_loads"][1].get<double>() == doctest::Approx(at).epsilon(0.05));
+    CHECK(life["summary"]["max_cycle_stress_mpa"].get<double>() > 0.995 * highest);
+    CHECK(life["summary"]["max_cycle_stress_mpa"].get<double>() < 1.03 * highest);
+    CHECK(life["summary"]["cycle_loads"].size() <= 6);
+}
+
 TEST_CASE("a fatigue study refuses a material that yields") {
     json study = cube_study(json{{"ultimate_mpa", 440.0}, {"yield_mpa", 370.0}});
     study["material"]["plasticity"] = {{"yield_mpa", 370.0}, {"hardening_mpa", 1000.0}};

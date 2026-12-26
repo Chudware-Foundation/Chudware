@@ -2394,6 +2394,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     int n_free = 0;
     Eigen::VectorXd uf;
     bool solved = false;
+    std::vector<double> movement_rate;  // per load, for FeaContactOptions::stress_rate
     // Final active set of the contact loop (empty unless contact_mode) — the reaction
     // and report passes below read it, so it outlives the solve branch.
     std::vector<char> contact_active;
@@ -4706,6 +4707,29 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             if (set_stable && frictional && bolts.empty()) free_motion_mm = take_out_free_motion().largest_mm;
             if (contact_report) contact_report->free_motion_mm = free_motion_mm;
+            if (contact_options.stress_rate && set_stable && !frictional) {
+                std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                for (std::size_t p = 0; p < pairs.size(); ++p) {
+                    if (!contact_active[p]) continue;
+                    const ContactPair& cp = pairs[p];
+                    const double sideways = std::max(cp.kt, 1e-6 * cp.k);  // holds what slides freely
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j)
+                            for (const auto& [row, wr] : cp.opening)
+                                for (const auto& [col, wc] : cp.opening)
+                                    add_touching(row, col, i, j,
+                                                 wr * wc * ((cp.k - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0)));
+                }
+                Eigen::VectorXd more = Eigen::VectorXd::Zero(n_free), rate;
+                for (int d = 0; d < n_dof; ++d)
+                    if (reduced[d] >= 0 && !roller[d]) more(reduced[d]) = nodal_forces[static_cast<std::size_t>(d)];
+                if (solve_iteration(more, rate) && rate.allFinite()) {
+                    movement_rate.assign(static_cast<std::size_t>(n_dof), 0.0);
+                    for (int d = 0; d < n_dof; ++d)
+                        if (reduced[d] >= 0) movement_rate[static_cast<std::size_t>(d)] = rate(reduced[d]);
+                }
+                prof.mark("contact-stress-rate");
+            }
             res.solver = solver_label;
         } else {
             // ── One factorization path for every element order ────────────────
@@ -5364,25 +5388,34 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.von_mises.assign(n_nodes, 0.0);
     for (int i = 0; i < n_nodes; ++i)
         if (vm_count[i] > 0) res.von_mises[i] = vm_accum[i] / vm_count[i];
-    for (const std::vector<double>& from : contact_options.change_from) {
-        std::vector<double> moved(u_full.size()), change(n_nodes, 0.0);
-        for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = u_full[i] - from[i];
-        for (int c0 = 0; c0 < n_tets; c0 += stress_chunk) {
+    // Gives the stress that the movement `u` makes in each element at each of its nodes to `add`.
+    const auto stress_of = [&](const std::vector<double>& u, const auto& add) {
+        for (int c0 = 0; c0 < n_tets && !cancelled(); c0 += stress_chunk) {
             const int c1 = std::min(n_tets, c0 + stress_chunk);
 #if defined(CHUDWARE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(st_threads) if (st_threads > 1)
 #endif
             for (int e = c0; e < c1; ++e)
-                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, moved);
+                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, u);
             for (int e = c0; e < c1; ++e)
-                for (int j = 0; j < stride; ++j) {
-                    const int nid = tets[static_cast<std::size_t>(e) * stride + j];
-                    change[nid] += es[static_cast<std::size_t>(e - c0)].n[j].vm / vm_count[nid];
-                }
-            if (cancelled()) return cancel_result();
+                for (int j = 0; j < stride; ++j)
+                    add(tets[static_cast<std::size_t>(e) * stride + j], es[static_cast<std::size_t>(e - c0)].n[j]);
         }
+    };
+    for (const std::vector<double>& from : contact_options.change_from) {
+        std::vector<double> moved(u_full.size()), change(n_nodes, 0.0);
+        for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = u_full[i] - from[i];
+        stress_of(moved, [&](int node, const NodeStress& s) { change[node] += s.vm / vm_count[node]; });
         res.von_mises_change.push_back(std::move(change));
     }
+    if (!movement_rate.empty()) {
+        for (auto& part : res.stress_rate) part.assign(n_nodes, 0.0);
+        stress_of(movement_rate, [&](int node, const NodeStress& s) {
+            const double parts[] = {s.sx, s.sy, s.sz, s.txy, s.tyz, s.txz};
+            for (std::size_t k = 0; k < 6; ++k) res.stress_rate[k][node] += parts[k] / vm_count[node];
+        });
+    }
+    if (cancelled()) return cancel_result();
     if (!heterogeneous)
         for (int i = 0; i < n_nodes; ++i)
             res.factor_of_safety[i] = safety_factor(yield_mpa, res.von_mises[i]);

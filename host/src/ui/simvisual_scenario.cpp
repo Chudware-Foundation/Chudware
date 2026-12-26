@@ -834,6 +834,20 @@ State::Step yieldPictures(AppState& st, int step) {
     }
 }
 
+// ---- a part that meets a stop inside its load cycle ----
+
+// 120 x 20 x 10 mm with a stop 0.1 mm under its middle. By beam theory it touches at 48 E I g / (5 L^3).
+constexpr double kStopModulus = 200000.0, kTouchLoad = 48.0 * kStopModulus * (20.0 * 1000.0 / 12.0) * 0.1 / (5.0 * 1728000.0);
+
+State::Step stopPictures(AppState& st, int) {
+    const json summary = st.simManager->activeStudySummary();
+    const json worst = summary.value("crit_loads", json::array());
+    record("turns", {{"ok", worst.size() == 2 && worst[0] == 0.0 && std::fabs(worst[1].get<double>() * 1.6 - 1.0) < 0.05}, {"between", worst},
+                     {"solved", summary.value("cycle_loads", json())}},
+           "the load at which the arm meets its stop was not found");
+    return State::Step::Done;
+}
+
 // ---- parts that touch ----
 
 constexpr double kWeldLeg = 5.0;  // mm
@@ -1507,6 +1521,18 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, reopenedPictures});
+    s.push_back({"fatigue_stop", "sim_new_fatigue", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-60, 100, 50}),
+                                     flat(st, {0, 0, -1}, {-5, 100, 24.9})});
+        d["loads"] = json::array({force(flat(st, {1, 0, 0}, {60, 100, 50}), 0, 0, -1.6 * kTouchLoad)});
+        d["material"] = {{"name", "Test steel"}, {"E_mpa", kStopModulus}, {"nu", 0.3}, {"density_g_cm3", 7.85},
+                         {"yield_mpa", 350.0}, {"ultimate_mpa", 500.0}, {"endurance_mpa", 250.0}};
+        d["fatigue"]["load_type"] = 1;  // zero to full
+        d["contact"] = {{"enabled", true}, {"max_gap_mm", 0.5}};
+        d["interfaces"] = {{"default", "contact"}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true, 900, nullptr, stopPictures});
     s.push_back({"board", nullptr, nullptr, false, 600, nullptr, boardPictures});
     s.push_back({"pipes", nullptr, nullptr, false, 900, nullptr, pipePictures});
 }
@@ -1585,6 +1611,14 @@ void simVisualTick(AppState& st) {
             sm.handleCommand(st, "sim_material");  // away from a result: its mesh has no model faces
             if (!applyModel(st, json::array({boxOp("Glued block", "new", 24, 20, 15, {0, 15, 13.5})})) ||
                 !applyModel(st, json::array({boxOp("Loose block", "new", 24, 20, 15, {0, -15, 13.5})}))) {
+                next();
+                return;
+            }
+        }
+        if (s.name == "fatigue_stop") {
+            sm.handleCommand(st, "sim_material");
+            if (!applyModel(st, json::array({boxOp("Arm", "new", 120, 20, 10, {0, 100, 50})})) ||
+                !applyModel(st, json::array({boxOp("Stop", "new", 10, 20, 20, {-5, 100, 34.9})}))) {
                 next();
                 return;
             }
