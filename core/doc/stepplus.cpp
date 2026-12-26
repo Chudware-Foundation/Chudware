@@ -2247,10 +2247,11 @@ std::string stepplus_cache_engine_key() {
     // time, and its fillet correction.
     // /35 drops the second rim that the STEP reader can give a hole. Older snapshots take such a
     // hole out of the volume twice.
+    // /36 also drops a rim that a face lists twice.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/35";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/36";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else
