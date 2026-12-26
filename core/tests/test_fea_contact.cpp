@@ -381,6 +381,41 @@ TEST_CASE("contact: stacked boxes with a 0.05 mm gap close and carry the load") 
                 report.groups[0].max_contact_pressure_mpa, r.max_disp_mm, gap + squash);
 }
 
+// ── An arm over a stop that it does not reach ──
+TEST_CASE("contact: a load too small to close the gap is the answer without contact") {
+    const double gap = 0.1, L = 120.0;
+    Mesh m;
+    add_box(m, 24, 2, 2, 0.0, 0.0, 0.0, L, 20.0, 10.0);
+    add_box(m, 2, 2, 2, 55.0, 0.0, -20.0 - gap, 10.0, 20.0, 20.0);
+    ContactCandidateOptions copt;
+    copt.max_gap_mm = 0.5;
+    const auto cand = fea_contact_candidates(m.points, m.tets, 4, kE, copt);
+    REQUIRE(cand.error.empty());
+    std::vector<int> held = nodes_at_z(m, -20.0 - gap), end;
+    for (int i = 0; i < static_cast<int>(m.points.size() / 3); ++i) {
+        if (m.points[3 * static_cast<std::size_t>(i)] < 1e-9) held.push_back(i);
+        if (m.points[3 * static_cast<std::size_t>(i)] > L - 1e-9) end.push_back(i);
+    }
+    FeaContactOptions options;
+    options.seat_tolerance_mm = 1.0;  // the search starts with every pair touching, as on a coarse mesh
+    // About 185 N at the end would close it. A step that is rounding alone used to count as one that was cut short.
+    for (int part = 1; part <= 40; ++part) {
+        CAPTURE(part);
+        std::vector<double> forces(m.points.size(), 0.0);
+        for (int node : end) forces[static_cast<std::size_t>(node) * 3 + 2] = -3.0 * part / static_cast<double>(end.size());
+        FeaContactReport report;
+        const FeaStaticResult r = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, held, forces, 4, {},
+                                                           cand.springs, options, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const FeaStaticResult alone =
+            chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, held, forces, 4);
+        CHECK(report.converged);
+        CHECK(report.active_pairs == 0);
+        CHECK(report.contact_iterations < 20);
+        CHECK(r.max_disp_mm == doctest::Approx(alone.max_disp_mm).epsilon(1e-6));
+    }
+}
+
 // ── (b) Reverse the load: the contact separates, so there is no static solution ──
 TEST_CASE("contact: a load that lifts the part off is refused, not solved") {
     const double gap = 0.05;

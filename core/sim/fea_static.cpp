@@ -4614,7 +4614,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         at += part * step;
                         gap += part * travel;
                     }
-                    if (part > 0.5) stiffness = std::min(1.0, 10.0 * stiffness);
+                    // How much of a step to take is rounding alone where the step is.
+                    if (part > 0.5 || travel.lpNorm<Eigen::Infinity>() <= tol_g)
+                        stiffness = std::min(1.0, 10.0 * stiffness);
                 }
                 for (ContactPair& cp : pairs) cp.kt = 0.0;  // no sideways hold is left in this state
             }
