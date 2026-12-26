@@ -35,27 +35,33 @@ json face(const std::function<json(double, double)>& at) {
   return json{{"points", points}, {"tol_mm", 0.5}};
 }
 
-json solve(const TopoDS_Shape& shape, const char* name, double size, const json& fixed, json load) {
+const json kSteel = {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 250.0}, {"density_g_cm3", 7.85}};
+
+json solve(const TopoDS_Shape& shape, const char* name, double size, const json& fixed, json load,
+           const json& material = kSteel, const json& extra = json::object()) {
   const auto path = std::filesystem::temp_directory_path() / name;
   STEPControl_Writer writer;
   REQUIRE(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
   REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
   json fixture = fixed;
   fixture["name"] = "Wall";
-  const json out = chudware::sim::fea_run_static(json{
-      {"step_path", path.string()}, {"mesh_order", 2}, {"target_size_mm", size},
-      {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 250.0}, {"density_g_cm3", 7.85}}},
-      {"fixtures", json::array({fixture})}, {"loads", json::array({std::move(load)})}});
+  json study{{"step_path", path.string()}, {"mesh_order", 2}, {"target_size_mm", size},
+             {"material", material}, {"fixtures", json::array({fixture})}, {"loads", json::array({std::move(load)})}};
+  study.update(extra);
+  const json out = study.contains("fatigue") ? chudware::sim::fea_run_fatigue(study)
+                                             : chudware::sim::fea_run_static(study);
   std::filesystem::remove(path);
   REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
   return out;
 }
 
-json bar(const char* name, double length, double size, std::array<double, 3> force) {
+json bar(const char* name, double length, double size, std::array<double, 3> force,
+         const json& material = kSteel, const json& extra = json::object()) {
   return solve(BRepPrimAPI_MakeBox(length, 10.0, 10.0).Shape(), name, size,
                face([](double u, double v) { return json{0.0, 10 * u, 10 * v}; }),
                json{{"faces", face([length](double u, double v) { return json{length, 10 * u, 10 * v}; })},
-                    {"type", "force"}, {"vector", force}});
+                    {"type", "force"}, {"vector", force}},
+               material, extra);
 }
 
 bool warned(const json& out, const std::string& code) {
@@ -87,6 +93,33 @@ TEST_CASE("a short cantilever: the stress at the clamp is reported, with its saf
     CHECK(s["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_plus_fixed_face");
     CHECK_FALSE(warned(out, "peak excluded near fixtures"));
   }
+}
+
+TEST_CASE("a material without a yield strength gives its stress and no safety factor") {
+  json unknown = kSteel;
+  unknown.erase("yield_mpa");
+  const char* const name = "chudware_no_yield.step";
+  const std::array<double, 3> force{0.0, 0.0, -500.0};
+  const json known = bar(name, 30.0, 2.5, force);
+  REQUIRE(known["summary"]["min_fos"].is_number());
+  for (const json& material : {unknown, json{{"per_body", {{"1", unknown}}}}}) {
+    const json out = bar(name, 30.0, 2.5, force, material);
+    const json& s = out["summary"];
+    CHECK(s["max_von_mises_mpa"].get<double>() ==
+          doctest::Approx(known["summary"]["max_von_mises_mpa"].get<double>()).epsilon(1e-6));
+    for (const char* key : {"min_fos", "min_fos_masked", "min_fos_raw", "min_fos_tresca", "min_fos_rankine"})
+      CHECK(s[key].is_null());
+    CHECK(s["fos_note"].get<std::string>().find("no yield strength") != std::string::npos);
+    CHECK_FALSE(out.contains("factor_of_safety"));
+    CHECK(out.dump().find("\"yield_mpa\":250") == std::string::npos);
+  }
+  // A life needs the endurance limit, not the yield strength.
+  const json life{{"fatigue", {{"ultimate_mpa", 400.0}, {"se_corrected_mpa", 100.0}, {"se_base_mpa", 200.0}}}};
+  const json with = bar(name, 30.0, 2.5, force, kSteel, life), without = bar(name, 30.0, 2.5, force, unknown, life);
+  CHECK(without["summary"]["crit_sigma_a"] == with["summary"]["crit_sigma_a"]);
+  CHECK_FALSE(without["summary"].contains("fos_note"));
+  CHECK(with["summary"]["yield_fos"].is_number());
+  CHECK(without["summary"]["yield_fos"].is_null());
 }
 
 TEST_CASE("the life of a bar held at one end settles with finer meshes") {

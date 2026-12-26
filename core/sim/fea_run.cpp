@@ -3997,6 +3997,24 @@ bool valid_fea_material(const json& m) {
     return true;
 }
 
+// The solver asks every material for a yield strength, also where nothing is judged against it.
+// For one without, the elastic solve gets this number and the result no safety factor
+// (missing_yield).
+double yield_for_solve(const json& m) { return m.value("yield_mpa", 250.0); }
+
+// Why a study with this material can give no safety factor, or "".
+std::string missing_yield(const json& material) {
+    std::string bodies;
+    if (!material.contains("per_body"))
+        return material.contains("yield_mpa") ? "" : "Not known: the material has no yield strength (yield_mpa)";
+    for (auto it = material["per_body"].begin(); it != material["per_body"].end(); ++it)
+        if (!it.value().contains("yield_mpa")) bodies += (bodies.empty() ? "" : ", ") + it.key();
+    if (!bodies.empty()) return "Not known: the material of body " + bodies + " has no yield strength (yield_mpa)";
+    if (material.contains("default") && !material["default"].contains("yield_mpa"))
+        return "Not known: the default material has no yield strength (yield_mpa)";
+    return "";
+}
+
 double fea_density(const json& m) { return m.value("density_g_cm3", m.value("density", 0.0)); }
 
 // What is wrong with a material {per_body: {"1": {...}}, default?: {...}}, or "".
@@ -4042,7 +4060,7 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
     packet["per_body"] = json::object();
     auto register_material = [&](const json& m) -> uint16_t {
         const FeaMaterial value{m["E_mpa"].get<double>(), m["nu"].get<double>(),
-                                m.value("yield_mpa", 250.0), fea_density(m)};
+                                yield_for_solve(m), fea_density(m)};
         for (size_t i = 0; i < table.materials.size(); ++i) {
             const auto& v = table.materials[i];
             if (v.E_mpa == value.E_mpa && v.nu == value.nu && v.yield_mpa == value.yield_mpa &&
@@ -4065,7 +4083,6 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
                 return "fused mesh group mixes materials for ordinals " +
                        json(body.source_ordinals).dump();
             first_id = id;
-            m["yield_mpa"] = m.value("yield_mpa", 250.0);
             m["material_id"] = id;
             packet["per_body"][key] = std::move(m);
         }
@@ -4330,7 +4347,9 @@ static nlohmann::json fea_run_static_impl(
         return json{{"ok", false}, {"error", "fea_static: material requires finite E_mpa>0, -1<nu<0.5 and positive yield_mpa/density"}};
     if (const auto why = materials::isotropic_refusal(scalar_material); !why.empty())
         return json{{"ok", false}, {"error", "fea_static: " + why}};
-    const double yield_input = scalar_material.value("yield_mpa", 250.0);
+    const std::string no_yield = missing_yield(material_input);
+    const double yield_input = no_yield.empty() ? scalar_material["yield_mpa"].get<double>()
+                                                : std::numeric_limits<double>::quiet_NaN();
     double E_input = scalar_material["E_mpa"].get<double>();
     if (per_body_material)
         for (const auto& m : material_input["per_body"])
@@ -4373,7 +4392,8 @@ static nlohmann::json fea_run_static_impl(
         if (!std::isfinite(pl_yield) || !(pl_yield > 0.0))
             return json{{"ok", false},
                         {"error", "fea_static: material.plasticity.yield_mpa must be "
-                                  "finite and > 0 (omit it to use material.yield_mpa)"}};
+                                  "finite and > 0 (omit it to use material.yield_mpa)"},
+                        {"notes", no_yield.empty() ? json::array() : json::array({no_yield})}};
         if (!std::isfinite(pl_hard) || pl_hard < 0.0)
             return json{{"ok", false},
                         {"error", "fea_static: material.plasticity.hardening_mpa is the "
@@ -4444,6 +4464,12 @@ static nlohmann::json fea_run_static_impl(
             return json{{"ok", false},
                         {"error", "fea_static: welds cannot be combined with material.plasticity"}};
     }
+    // Bolts, welds and the yielding of a body are judged by the material's own strength.
+    if (!no_yield.empty() && (!bolt_specs.empty() || !weld_specs.empty() ||
+                              (per_body_material && !material_input.value("plasticity", json()).is_null())))
+        return json{{"ok", false},
+                    {"error", "fea_static: bolts, welds and yielding are judged by the yield strength of each "
+                              "material. " + no_yield}};
     if (json failure = validate_mechanical_boundary_conditions(study); !failure.is_null())
         return failure;
     if (json failure = cad_contact_preflight(study); !failure.is_null())
@@ -4522,7 +4548,7 @@ static nlohmann::json fea_run_static_impl(
     const json material = study.value("material", json::object());
     const double E_mpa = scalar_material["E_mpa"].get<double>();
     const double nu = scalar_material["nu"].get<double>();
-    const double yield_mpa = scalar_material.value("yield_mpa", 250.0);
+    const double yield_mpa = yield_for_solve(scalar_material);
     chudware::sim::FeaMaterials element_materials;
     std::vector<uint16_t> body_material;
     json material_packet = material_input;
@@ -5537,7 +5563,7 @@ static nlohmann::json fea_run_static_impl(
         if (m.contains("name") && m["name"].is_string()) out.name = m["name"].get<std::string>();
         out.E = m["E_mpa"].get<double>();
         out.nu = m["nu"].get<double>();
-        out.yield = out.ultimate = m.value("yield_mpa", 250.0);
+        out.yield = out.ultimate = yield_for_solve(m);
         return out;
     };
     std::vector<FeaBolt> bolts;
@@ -6537,7 +6563,7 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled && contact_resolution.few_points && !plastic_enabled && bolts.empty() &&
         weld_specs.empty() && !contact_friction.any() && contact_resolution.contact_carries_load &&
         contact_resolution.gap_analytic && contact_resolution.gap_fallback_nodes == 0 &&
-        held_by_contact_only.size() == 1) {
+        held_by_contact_only.size() == 1 && no_yield.empty()) {
         double softest = E_mpa;
         std::array<double, 2> yields{yield_mpa, yield_mpa};
         if (per_body_material) {
@@ -6643,7 +6669,7 @@ static nlohmann::json fea_run_static_impl(
         if (contact_enabled || interfaces_enabled) refused["contact"] = contact_json();
         return refused;
     }
-    const bool gives_factor = !movement.no_margin() && loose_at.no_verdict.empty() &&
+    const bool gives_factor = !movement.no_margin() && loose_at.no_verdict.empty() && no_yield.empty() &&
                               nodes_per_elem != 4;
     // Where no line behind a fixed face could be read, nobody can tell how much of the stress in
     // the left-out rows is real. Say so with both numbers and the place.
@@ -7273,7 +7299,7 @@ static nlohmann::json fea_run_static_impl(
         json yields = json::array();
         for (const auto& m : element_materials.materials) yields.push_back(m.yield_mpa);
         if (yields.empty()) yields.push_back(yield_mpa);
-        out["material_yield_mpa"] = std::move(yields);
+        if (no_yield.empty()) out["material_yield_mpa"] = std::move(yields);
         out["element_von_mises"] = r.element_von_mises;
         out["factor_of_safety"] = r.factor_of_safety;
         out["element_factor_of_safety"] = r.element_factor_of_safety;
@@ -7325,6 +7351,7 @@ static nlohmann::json fea_run_static_impl(
             out["warnings"] = json::array();
         out["warnings"].push_back(text);
     }
+    if (!no_yield.empty()) withhold_safety_factor(out, no_yield);
     if (few_points_error >= 0.0)
         withhold_safety_factor(out, "Not valid: the parts touch at too few points of the mesh");
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);

@@ -295,7 +295,9 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                             {"plausibility", st["plausibility"]}};
             // A face that hangs on loose elements only (sim/loose_elements.h): stresses, but no safety
             // factor and no life.
-            if (no_life.empty()) no_life = st["summary"].value("fos_note", "");
+            // A missing yield strength is no reason: a life comes from the endurance limit.
+            const std::string why = st["summary"].value("fos_note", "");
+            if (no_life.empty() && why.rfind("Not known", 0) != 0) no_life = why;
             end.von_mises = json_doubles(st.value("von_mises", json::array()));
             const char* const parts[] = {"stress_xx", "stress_yy", "stress_zz",
                                          "stress_xy", "stress_yz", "stress_xz"};
