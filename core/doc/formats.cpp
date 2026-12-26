@@ -4455,6 +4455,18 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
     const std::vector<TopoDS_Shape>& source = mesh_fmt ? tessellated : bodies;
     const TopoDS_Shape shape = as_compound(source);
 
+    // mesh_shape works on its own copy, so the bodies are meshed at the same time.
+    const auto each_body = [&](const auto& make) {
+        std::vector<decltype(make(source[0]))> out_of(source.size());
+        chudware::pool::shared().parallel_for(static_cast<int>(source.size()), [&](int i) {
+            if (!source[i].IsNull()) out_of[i] = make(source[i]);
+        });
+        return out_of;
+    };
+    const auto body_meshes = [&] {
+        return each_body([&](const TopoDS_Shape& body) { return shape_to_mesh(body, tess); });
+    };
+
     try {
         if (fmt == "step") {
             chudware::init_exchange_translators();
@@ -4610,8 +4622,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
         }
         if (fmt == "obj" || fmt == "ply") {
             MeshData mesh;
-            for (const TopoDS_Shape& body : source) {
-                MeshData part = shape_to_mesh(body, tess);
+            for (const MeshData& part : body_meshes()) {
                 if (part.triangle_count() == 0) continue;
                 const uint32_t base = static_cast<uint32_t>(mesh.vertex_count());
                 mesh.verts.insert(mesh.verts.end(), part.verts.begin(), part.verts.end());
@@ -4626,14 +4637,11 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
         }
         if (fmt == "gltf" || fmt == "glb") {
             std::vector<TopoDS_Shape> meshed;
-            for (const TopoDS_Shape& body : source) {
-                if (!body.IsNull()) {
-                    // The writer reads the triangulation off the shape, so hand it the meshed copy.
-                    const TopoDS_Shape copy = mesh_shape(body, tess);
-                    if (shape_triangulations_to_mesh(copy).triangle_count() != 0)
-                        meshed.push_back(copy);
-                }
-            }
+            // The writer reads the triangulation off the shape, so hand it the meshed copy.
+            for (const TopoDS_Shape& copy :
+                 each_body([&](const TopoDS_Shape& body) { return mesh_shape(body, tess); }))
+                if (!copy.IsNull() && shape_triangulations_to_mesh(copy).triangle_count() != 0)
+                    meshed.push_back(copy);
             if (meshed.empty())
                 throw OpError("export_failed", "export: no triangles to write as " + fmt,
                               {{"path", out}, {"format", fmt}});
@@ -4647,11 +4655,11 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // + build item per body). Export parity is gated as a ROUND-TRIP (the OCCT
             // tessellation differs from the oracle's), not byte/mesh-identical.
             std::vector<NamedMesh> meshes;
+            std::vector<MeshData> bodies_meshed = body_meshes();
             for (std::size_t i = 0; i < source.size(); ++i) {
-                if (source[i].IsNull()) continue;
                 NamedMesh nm;
                 nm.name = "Body" + std::to_string(i + 1);
-                nm.mesh = shape_to_mesh(source[i], tess);
+                nm.mesh = std::move(bodies_meshed[i]);
                 if (nm.mesh.triangle_count() > 0) meshes.push_back(std::move(nm));
             }
             write_3mf_meshes(meshes, out);
@@ -4670,11 +4678,11 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // Export parity is gated as a ROUND-TRIP (the OCCT tessellation differs
             // from the oracle's), not byte/mesh-identical.
             std::vector<OnNamedMesh> meshes;
+            std::vector<MeshData> bodies_meshed = body_meshes();
             for (std::size_t i = 0; i < source.size(); ++i) {
-                if (source[i].IsNull()) continue;
                 OnNamedMesh nm;
                 nm.name = "Body" + std::to_string(i + 1);
-                nm.mesh = shape_to_mesh(source[i], tess);
+                nm.mesh = std::move(bodies_meshed[i]);
                 if (nm.mesh.triangle_count() > 0) meshes.push_back(std::move(nm));
             }
             write_3dm_meshes(meshes, out);

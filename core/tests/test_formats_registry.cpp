@@ -20,6 +20,7 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <sstream>
 #include <utility>
 #include <string>
 #include <vector>
@@ -751,4 +752,50 @@ TEST_CASE("an export counts every solid, valid or not, of an assembly with repea
     REQUIRE(doc_close(many));
     std::error_code ec;
     fs::remove_all(folder, ec);
+}
+
+TEST_CASE("a mesh export of many bodies equals its bodies meshed alone, in order") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "chudware_many_bodies.obj";
+    TessOptions tess;
+    tess.lin_deflection = 0.1;
+    std::vector<TopoDS_Shape> bodies;
+    for (int i = 0; i < 20; ++i) {
+        gp_Trsf at;
+        at.SetTranslation(gp_Vec(50.0 * i, 0, 0));
+        const TopoDS_Shape body = i % 2 ? BRepPrimAPI_MakeCylinder(3.0 + i, 10.0).Shape()
+                                        : BRepPrimAPI_MakeSphere(4.0 + i).Shape();
+        bodies.push_back(body.Moved(at));
+    }
+    bodies.insert(bodies.begin() + 5, TopoDS_Shape());  // a missing body is left out
+    export_bodies(bodies, path.string(), "obj", tess);
+    MeshData alone;
+    for (const TopoDS_Shape& body : bodies) {
+        const MeshData part = shape_to_mesh(body, tess);
+        const auto base = static_cast<std::uint32_t>(alone.vertex_count());
+        alone.verts.insert(alone.verts.end(), part.verts.begin(), part.verts.end());
+        for (std::uint32_t index : part.tris) alone.tris.push_back(base + index);
+    }
+    std::ifstream in(path);
+    std::vector<double> verts;
+    std::vector<std::uint32_t> tris;
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream words(line);
+        std::string kind, word;
+        words >> kind;
+        while (words >> word) {
+            if (kind == "v") verts.push_back(std::stod(word));
+            if (kind == "f") tris.push_back(static_cast<std::uint32_t>(std::stoul(word)) - 1);
+        }
+    }
+    in.close();
+    CHECK(tris == alone.tris);
+    REQUIRE(verts.size() == alone.verts.size());
+    double off = 0.0;
+    for (std::size_t i = 0; i < verts.size(); ++i)
+        off = std::max(off, std::abs(verts[i] - alone.verts[i]));
+    CHECK(off < 1e-4);
+    std::error_code ec;
+    fs::remove(path, ec);
 }

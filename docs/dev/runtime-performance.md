@@ -547,6 +547,15 @@ runs:
 | SAT | 4,332-5,836 ms | 3,070-3,966 ms |
 | STEP | 5,628-6,128 ms | 4,247-4,514 ms |
 
+3MF, GLB, glTF, OBJ, PLY and 3DM exports mesh the bodies at the same time. The files are the same
+as before, apart from the IDs and times that differ on every run:
+
+| | Before | After |
+| --- | ---: | ---: |
+| GLB | 1,558-2,378 ms | 558-598 ms |
+| 3MF | 1,942-2,779 ms | 702-738 ms |
+| OBJ | 2,450-2,591 ms | 1,131-1,243 ms |
+
 ### Attachment check of long histories
 
 `eval_feature_attachment` splits the finished part by every feature, one after another. The splits
