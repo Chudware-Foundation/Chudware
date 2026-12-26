@@ -99,8 +99,10 @@ WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
   press fit: there is no interference load. Get the contact pressure from the Lame equations
     (fit_calc for the interference) and apply it as pressure to the bore.
   symmetry plane: dofs = [the axis normal to the cut]. Halve the load with the part.
-  own weight: there is no gravity load. If weight (volume x density x 9.81) is not small
-    against the applied load, add it as a force on the faces that carry it, and say so.
+  own weight, acceleration, rotation: body_loads={"gravity_g":[0,0,-1]} on run_fea_static,
+    run_fea_contact, run_fea_buckling and run_fea_fatigue; [0,0,-5] is 5 g, {"rotation":
+    {"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} a wheel. "masses" adds what is bolted on. Leave weight
+    out only when body_load.force_n is small against the loads.
   pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
     the end caps too, or add that force when the model is an open tube.
 

@@ -809,6 +809,11 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // its mesh holds for the life computed from it.
         for (const char* key : {"warnings", "mesh_quality"})
             if (st.contains(key)) res[key] = st[key];
+        if (st.contains("body_load")) {
+            res["body_load"] = st["body_load"];
+            if (solve_ends)  // solved at another point of the cycle than the full load
+                for (json& f : res["body_load"]["force_n"]) f = round_nd(f.get<double>() / loads[0].factor, 6);
+        }
         if (welded && no_life.empty()) {
             for (const json& w : welds["warnings"]) {
                 if (!res["warnings"].is_array()) res["warnings"] = json::array();

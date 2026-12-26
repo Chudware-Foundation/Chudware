@@ -303,14 +303,15 @@ bool tet10_B_at(const std::array<Eigen::Vector3d, 10>& ep, double r, double s, d
     return true;
 }
 
+}  // namespace
 
 // Consistent tet10 mass for a quadratic isoparametric element. For curved elements det(J)
 // varies over the element and cannot be pulled out as one scalar volume multiplier: doing so
 // preserves total mass but puts it on the wrong nodes. A 5x5x5 Gauss-Legendre Duffy rule is
 // degree-7 exact after the cube-to-tet Jacobian, covering N_i*N_j (degree 4) times detJ
 // (degree <=3). Straight elements produce the same closed-form matrix to roundoff.
-Eigen::Matrix<double, 10, 10> tet10_mass_consistent(
-    double rho, const std::array<Eigen::Vector3d, 10>& ep, const TetGauss4&) {
+Eigen::Matrix<double, 10, 10> tet10_mass(
+    double rho, const std::array<Eigen::Vector3d, 10>& ep) {
     static constexpr double x[5] = {
         0.0469100770306680, 0.2307653449471585, 0.5,
         0.7692346550528415, 0.9530899229693320};
@@ -350,8 +351,6 @@ Eigen::Matrix<double, 10, 10> tet10_mass_consistent(
             }
     return M;
 }
-
-}  // namespace
 
 bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
                       const Eigen::SparseMatrix<double>& M, int n_modes,
@@ -596,7 +595,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             // rule. Its helper also rejects a non-finite, degenerate, or
             // sign-changing Jacobian anywhere in that denser integration grid.
             const Eigen::Matrix<double, 10, 10> Ms =
-                tet10_mass_consistent(density, ep, gauss);
+                tet10_mass(density, ep);
             if (!(Ms.trace() > 0.0) || !Ms.allFinite()) {
                 res.error = "fea_modal: invalid mass matrix for element " + std::to_string(e);
                 return res;

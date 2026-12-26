@@ -20,7 +20,7 @@ namespace ui::savedresult {
 inline constexpr const char *kKeys[] = {
     "results",      "result",    "result_summary", "summary", "warnings", "warning", "solver_notes",
     "mesh_quality", "reactions",  "provenance",     "advisor", "n_nodes",  "n_elems", "n_dof",
-    "freqs_hz",     "result_version", "joint_results"};
+    "freqs_hz",     "result_version", "joint_results", "body_load"};
 
 // Saved with every result; a result without it is from 0.3.11 or older.
 using chudware::sim::kResultVersion;

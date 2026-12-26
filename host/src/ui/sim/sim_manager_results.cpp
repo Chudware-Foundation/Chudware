@@ -1463,6 +1463,19 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     // element rings that follow the mesh; the nodal colormap shows those too. Show the nodal peak
     // so the legend maximum never silently contradicts the headline.
     if (kit::cardBegin("metrics", "Key results", "results")) {
+      const auto body = s.advResult.is_object() ? s.advResult.value("body_load", nlohmann::json()) : nlohmann::json();
+      double grams = 0.0, attached = 0.0;
+      if (finiteNumber(body, "mass_g", grams)) {
+        finiteNumber(body, "attached_g", attached);
+        rowWithTip("pulled_mass", attached > 0.0 ? "Mass, with attached" : "Mass",
+                   kit::fmtQuantity((grams + attached) * 1e-3 * (u.us ? 2.20462262 : 1.0), u.us ? "lb" : "kg"),
+                   "What its weight or rotation pulls on. Check it: a wrong density makes this load wrong.");
+        double force = 0.0;
+        for (const auto &v : body.value("force_n", nlohmann::json::array()))
+          if (v.is_number()) force += v.get<double>() * v.get<double>();
+        rowWithTip("pulled_force", "Pull on it, in total", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force)),
+                   "The sum of the forces of weight and rotation. A balanced rotor has none, and is loaded all the same.");
+      }
       if (peakMasked)
         rowWithTip("fixtures", atWelds ? "Peak incl. weld lines" : "Peak incl. fixtures",
                    stress("max_von_mises_raw_mpa"),

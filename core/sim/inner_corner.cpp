@@ -233,8 +233,12 @@ std::string mark_inner_corner(json& summary, const InnerCornerZone& zone,
     block["left_out_mm"] = std::round(away * 1e4) / 1e4;
     summary["peak_stress_converges"] = false;
     const std::string& key = marked.first_key;
-    std::string text = "inner_corner_peak: the " +
-                       std::string(key == "max_von_mises_mpa" ? "peak stress" : "highest value of " + key) +
+    const std::string what = key == "max_von_mises_mpa"          ? "peak stress"
+                             : key == "max_principal_mpa"        ? "highest tension"
+                             : key == "max_abs_principal_mpa"    ? "highest tension or compression"
+                             : key == "max_tresca_mpa"           ? "highest Tresca stress"
+                                                                 : "highest value of " + key;
+    std::string text = "inner_corner_peak: the " + what +
                        " lies at a sharp inner corner. The exact stress there has no limit: ";
     char part[240];
     std::snprintf(part, sizeof part,

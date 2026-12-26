@@ -425,10 +425,13 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
   if (isStaticFamily(s.type) || s.type == StudyType::Fatigue ||
       s.type == StudyType::Buckling || s.type == StudyType::ThermalFea) {
     const bool thermal = s.type == StudyType::ThermalFea;
-    const bool bolted = s.type == StudyType::Contact && !s.bolts.empty();
+    const bool bolted = s.type == StudyType::Contact && !s.bolts.empty(), pulled = pullsItself(s);
     std::string issue;
     int status = kStepReady;
-    if (s.loads.empty()) {
+    if (const char *wrong = pullIssue(s)) {
+      status = kStepAttention;
+      issue = wrong;
+    } else if (s.loads.empty() && !pulled) {
       if (thermal) {
         status = s.fixtures.empty() ? kStepAttention : kStepOptional;
         issue = s.fixtures.empty() ? "Add a fixed-temp face or heat load."
@@ -438,10 +441,10 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         issue = "Optional: without a load the run shows the bolts tightened.";
       } else {
         status = kStepAttention;
-        issue = "Add a force or pressure load.";
+        issue = "Add a force, a pressure or the part's own weight.";
       }
     }
-    bool driving = bolted;
+    bool driving = bolted || pulled;
     for (int i = 0; i < (int)s.loads.size() && issue.empty(); ++i) {
       const SimLoad &ld = s.loads[i];
       const std::string n = std::to_string(i + 1);
@@ -516,6 +519,10 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     case SimNode::Load:
       if (!s.loads.empty())
         step.value = count(s.loads.size(), "load", "loads");
+      if (pullsItself(s)) {
+        const char *own = !s.pulled ? "rotation" : s.spins && takesRotation(s.type) ? "weight and rotation" : "weight";
+        step.value += (step.value.empty() ? "" : ", ") + std::string(own);
+      }
       break;
     case SimNode::Mesh:
       step.value = s.meshTargetMm > 0.0f
@@ -1108,7 +1115,7 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     (void)takeFocus("load");
   kit::sectionHeader(thermal ? "Heat loads" : "Loads", thermal ? "load_heat" : "load_force",
                      nullptr, (int)s.loads.size(), true);
-  if (s.loads.empty())
+  if (s.loads.empty() && !pullsItself(s))
     kit::emptyState(thermal ? "load_heat" : "load_force",
                     thermal ? "No heat loads yet" : "No loads yet",
                     thermal ? "Click Heat flux or Convection above, then the faces it acts on."
@@ -1166,6 +1173,48 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     removeLoad(s, removeIdx);
     persist(st, s);
   }
+  if (takesWeight(s.type)) drawWeightCard(st, s);
+}
+
+void SimManager::drawWeightCard(AppState &st, Study &s) {
+  const bool turns = takesRotation(s.type);
+  if (kit::cardBegin("weight", turns ? "Weight and rotation" : "Weight", "load_force")) {
+    kit::FieldGroup g("weight", "Point on the axis");
+    bool changed = kit::fieldCheckbox(
+        "pulled", "Weight, acceleration", &s.pulled,
+        kit::FieldOpts().withTip("Pulls on every bit of the part, in proportion to its mass. The material needs a density."));
+    if (s.pulled)
+      changed |= kit::fieldVec3(
+          "pull", "Pull", s.pullG,
+          kit::FieldOpts().withUnit(kit::Unit::gAccel).withIssue(
+              std::hypot(s.pullG[0], s.pullG[1], s.pullG[2]) > 0.0 ? nullptr : "Zero pull does nothing.")
+              .withTip("1 g toward -Z is the part's own weight when Z points up. A part that is accelerated is "
+                       "pulled the other way: 4 g upwards, with its weight, is 5 g toward -Z."));
+    if (turns) {
+      changed |= kit::fieldCheckbox(
+          "spins", "Rotation", &s.spins,
+          kit::FieldOpts().withTip("The part turns at a steady speed, like a wheel or a rotor."));
+      if (s.spins) {
+        const UnitSys u = unitSys(st);
+        changed |= kit::fieldNumber("rpm", "Speed", &s.spinRpm,
+                                    kit::FieldOpts().withUnit("rpm").withMin(0.0).withIssue(
+                                        s.spinRpm > 0.0 ? nullptr : "Must be greater than zero."));
+        changed |= kit::fieldVec3("axis", "Axis direction", s.spinAxis,
+                                  kit::FieldOpts().withIssue(
+                                      std::hypot(s.spinAxis[0], s.spinAxis[1], s.spinAxis[2]) > 0.0
+                                          ? nullptr : "Give the axis a direction."));
+        changed |= kit::fieldVec3("at", "Point on the axis", s.spinAt,
+                                  kit::FieldOpts().withUnit(kit::unitText(u.len)).withScale(u.lenFromMm).withTip(
+                                      "Any point the axis goes through."));
+      }
+    }
+    if (s.type == StudyType::Fatigue && pullsItself(s))
+      kit::dimText("It swings with the loads. Weight that only rests on the part does not wear it: switch it off then.");
+    if (s.type == StudyType::Buckling && pullsItself(s))
+      kit::dimText("The load factor multiplies it together with the loads.");
+    if (changed) persist(st, s);
+  }
+  kit::cardEnd();
 }
 
 // =================================================================================================

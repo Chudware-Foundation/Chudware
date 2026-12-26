@@ -78,7 +78,7 @@ struct SolvedLoad {
 // first-cycle yielding is checked separately.
 double mean_tension(const LoadState& low, const LoadState& high, std::size_t i);
 
-// The study with its loads times `factor`. Bolts stay as tight as they are.
+// The study with its loads times `factor`, its weight and rotation too. Bolts stay as tight as they are.
 nlohmann::json at_load(const nlohmann::json& study, double factor);
 
 // Whether the stress of a node falls while the last load is reached, from clearly more than the highest one there.

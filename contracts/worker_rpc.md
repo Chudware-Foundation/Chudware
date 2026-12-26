@@ -5218,3 +5218,22 @@ quadratic elements. The result then has `shaking: {direction, damping, sine?, ra
 
 `run_fea_frequency_response` returns `shaking` without the values per node. `vibration_spec` also takes `min_safety_factor` and
 `min_endurance_factor`, in the tool and in `sim_freq_response`, which reads them from its parameter `shaking`.
+
+## Own weight, steady acceleration and rotation (2026-12-26, additive)
+
+`sim_run_static`, `sim_run_adaptive`, `sim_run_fatigue` and `sim_run_buckling` take three more keys in `study`:
+
+- `gravity_g: [x, y, z]`: what pulls on every bit of the part, in g. `[0, 0, -1]` is its own weight with Z up. A part that is
+  accelerated is pulled the other way.
+- `rotation: {axis: [x, y, z], at?: [x, y, z] mm, rpm}`: steady rotation about the line through `at` (default the origin).
+  Not in buckling.
+- `masses: [{faces, mass_g, at?}]`, as in `sim_run_modal`: parts bolted on that are not in the model. They are pulled at `at`.
+  Without `gravity_g` or `rotation` they are refused.
+
+With `gravity_g` or `rotation`, `loads` may be empty, and every material needs `density_g_cm3`. The mesh must be of
+tetrahedra. `body_load_factor` (default 1) multiplies both; the solver sets it for the points of a load cycle. The result has `body_load: {mass_g, force_n: [x, y, z], attached_g?}`: the mass of the mesh, the sum of the forces
+on it and on what is attached, and the attached mass. In fatigue the pull swings with the loads. In buckling the load factor
+multiplies it together with them.
+
+`run_fea_static`, `run_fea_contact`, `run_fea_adaptive`, `run_fea_convergence`, `run_fea_fatigue` and `run_fea_buckling` take these keys in one
+argument, `body_loads`.

@@ -106,6 +106,32 @@ inline bool isStaticFamily(StudyType t) {
   return t == StudyType::Static || t == StudyType::Contact;
 }
 
+// Studies whose parts can be pulled by their own weight. A buckling load has no rotation.
+inline bool takesWeight(StudyType t) {
+  return isStaticFamily(t) || t == StudyType::Fatigue || t == StudyType::Buckling;
+}
+inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling; }
+
+// What is wrong with the weight and rotation settings, or null.
+inline const char *pullIssue(const Study &s) {
+  const auto usable = [](const double (&v)[3]) {
+    const double size = std::hypot(v[0], v[1], v[2]);
+    return std::isfinite(size) && size > 0.0;
+  };
+  if (!takesWeight(s.type)) return nullptr;
+  if (s.pulled && !usable(s.pullG)) return "Give the pull a size and a direction, or switch it off.";
+  if (s.spins && takesRotation(s.type)) {
+    if (!usable(s.spinAxis)) return "Give the rotation an axis.";
+    if (!std::isfinite(s.spinRpm) || !(s.spinRpm > 0.0)) return "Set a speed above zero.";
+    if (!std::isfinite(s.spinAt[0] + s.spinAt[1] + s.spinAt[2])) return "Enter a point on the axis.";
+  }
+  return nullptr;
+}
+// Weight or rotation is a load case of its own.
+inline bool pullsItself(const Study &s) {
+  return takesWeight(s.type) && (s.pulled || (s.spins && takesRotation(s.type))) && !pullIssue(s);
+}
+
 // A fatigue life, a buckling load and a vibration response are verdicts, and linear elements put them
 // on the unsafe side: the solver refuses the first two, and frequencies can read more than twice too high.
 inline bool needsQuadratic(StudyType t) {
@@ -1449,9 +1475,13 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
                   : "Define positive modulus and Poisson ratio between -1 and 0.5.";
     return false;
   }
-  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse) {
-    const double density = number(material, "density_g_cm3",
-                                  library ? library->density_g_cm3 : 0.0);
+  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse || pullsItself(s)) {
+    double density = number(material, "density_g_cm3", library ? library->density_g_cm3 : 0.0);
+    if (material.contains("per_body") && material["per_body"].is_object()) {
+      density = material.contains("default") ? number(material["default"], "density_g_cm3", 0.0)
+                                             : std::numeric_limits<double>::max();
+      for (const auto &leaf : material["per_body"]) density = std::min(density, number(leaf, "density_g_cm3", 0.0));
+    }
     if (!std::isfinite(density) || density <= 0.0) {
       blocker = "Define a positive material density.";
       return false;
@@ -1649,13 +1679,17 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     blocker = "Pick at least one fixed face.";
     return false;
   }
-  // Tightening the bolts is a load of its own.
-  const bool bolted = s.type == StudyType::Contact && !s.bolts.empty();
-  if (s.loads.empty() && !bolted) {
-    blocker = "Add a force or pressure load.";
+  if (const char *issue = pullIssue(s)) {
+    blocker = issue;
     return false;
   }
-  bool driving = bolted;
+  // Tightening the bolts is a load of its own, and so are weight and rotation.
+  const bool alone = pullsItself(s) || (s.type == StudyType::Contact && !s.bolts.empty());
+  if (s.loads.empty() && !alone) {
+    blocker = takesWeight(s.type) ? "Add a force, a pressure or the part's own weight." : "Add a force or pressure load.";
+    return false;
+  }
+  bool driving = alone;
   for (int i = 0; i < (int)s.loads.size(); ++i) {
     const SimLoad &ld = s.loads[i];
     if (!nativeLoadHasFaces(ld)) {

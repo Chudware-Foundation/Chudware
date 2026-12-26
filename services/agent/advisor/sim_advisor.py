@@ -514,6 +514,12 @@ def _load_is_nonzero(load: object) -> bool:
     return False
 
 
+def _has_body_load(study: dict) -> bool:
+    """Own weight, steady acceleration or rotation (contracts/worker_rpc.md)."""
+    body = study.get("body_loads") or study
+    return bool(body.get("rotation")) or any(body.get("gravity_g") or ())
+
+
 def _bc_issues(study: dict) -> list[dict]:
     """Deterministic structural BC checks matched to each public solver surface."""
     issues = []
@@ -538,7 +544,7 @@ def _bc_issues(study: dict) -> list[dict]:
             "detail": "No fixtures were supplied. This study needs a mounted face; without "
                       "a fixture its structural solve has rigid-body motion.",
         })
-    if load_required and not any(_load_is_nonzero(load) for load in loads):
+    if load_required and not _has_body_load(study) and not any(_load_is_nonzero(load) for load in loads):
         if diagnostic:
             issues.append({
                 "kind": "zero_load_diagnostic",
@@ -1276,7 +1282,7 @@ def precheck(study: dict, doc_geom: Optional[dict] = None) -> list[dict]:
     anchor = None
     if (
         E_mpa is not None and bbox and total_load_n is not None and total_load_n > 0.0
-        and _cantilever_mapping_confident(study, bbox)
+        and not _has_body_load(study) and _cantilever_mapping_confident(study, bbox)
     ):
         anchor = compute_beam_anchor(
             bbox, E_mpa, total_load_n, load_vector_n=load_vector_n
@@ -1407,7 +1413,7 @@ def postcheck(
         total_load_n = _total_force_n(loads)
         if (
             E_mpa is not None and bbox and total_load_n is not None and total_load_n > 0.0
-            and _cantilever_mapping_confident(study, bbox)
+            and not _has_body_load(study) and _cantilever_mapping_confident(study, bbox)
         ):
             anchor = compute_beam_anchor(
                 bbox, E_mpa, total_load_n, load_vector_n=load_vector_n

@@ -763,6 +763,11 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
     if (!s.welds.empty())
       record["welds"] = s.welds;
   }
+  if (takesWeight(s.type)) {
+    if (s.pulled) record["gravity_g"] = s.pullG;
+    if (s.spins)
+      record["rotation"] = {{"axis", s.spinAxis}, {"at", s.spinAt}, {"rpm", s.spinRpm}};
+  }
   // The panel shows these beside the warnings while the result is live; the saved headline needs
   // them too.
   auto warnings = s.warnings;
@@ -927,6 +932,26 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   for (const auto& [key, list] : {std::pair<const char*, nlohmann::json*>{"bolts", &s.bolts},
                                   {"welds", &s.welds}})
     if (j.contains(key) && j[key].is_array()) *list = j[key];
+  if (takesWeight(s.type)) {
+    const auto vector = [](const nlohmann::json& from, const char* key, double (&to)[3]) {
+      const auto it = from.find(key);
+      if (it == from.end() || !it->is_array() || it->size() != 3) return false;
+      for (int k = 0; k < 3; ++k)
+        if ((*it)[k].is_number()) to[k] = (*it)[k].get<double>();
+      return true;
+    };
+    double pull[3] = {0, 0, 0};  // all zero is the same as none
+    if (vector(j, "gravity_g", pull) && (pull[0] || pull[1] || pull[2])) {
+      s.pulled = true;
+      std::copy(pull, pull + 3, s.pullG);
+    }
+    if (j.contains("rotation") && j["rotation"].is_object()) {
+      s.spins = true;
+      vector(j["rotation"], "axis", s.spinAxis);
+      vector(j["rotation"], "at", s.spinAt);
+      finiteNumber(j["rotation"], "rpm", s.spinRpm);
+    }
+  }
   if (j.contains("zeta")) s.frZeta = j["zeta"].get<float>();
   if (j.contains("base_accel_g")) s.frBaseG = j["base_accel_g"].get<float>();
   if (j.contains("excitation_dir") && j["excitation_dir"].is_array() &&
@@ -1089,7 +1114,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   for (const char* key : {"id", "type", "results", "result", "runs", "last_job",
                           "last_run", "result_summary", "summary", "warnings", "solver_notes", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
-                          "n_dof", "freqs_hz", "result_version"}) {
+                          "n_dof", "freqs_hz", "result_version", "body_load"}) {
     if (candidate.contains(key) && (!before.contains(key) || candidate[key] != before[key])) {
       error = std::string(key) + " is managed by the study or solver and cannot be edited."; return false;
     }
@@ -1154,6 +1179,9 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
           nlohmann::json{{"pressure_mpa", 1.0}, {"zeta", 0.02}, {"base_accel_g", 1.0},
                          {"conductivity_w_mk", 1.0}, {"specific_heat_j_kgk", 1.0},
                          {"k_w_mk", 1.0}, {"cp_j_kgk", 1.0}, {"max_load_factor", 1.0},
+                         {"gravity_g", nlohmann::json::array({0.0, 0.0, 0.0})},
+                         {"rotation", {{"axis", nlohmann::json::array({0.0, 0.0, 0.0})},
+                                       {"at", nlohmann::json::array({0.0, 0.0, 0.0})}, {"rpm", 1.0}}},
                          {"transient", {{"t_end_s", 1.0}, {"dt_s", 1.0}, {"t_init_c", 1.0},
                                         {"capacitance", "lumped"}}}},
           "", error)) return false;

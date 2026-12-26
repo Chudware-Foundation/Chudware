@@ -1473,6 +1473,16 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});
+    const auto weight = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        d["gravity_g"] = {0, 0, -5};
+        d["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, 0, 0}}, {"rpm", 3000}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"weight", "sim_new_static", weight, true});
+    s.push_back({"weight_settings", "sim_new_static", weight, false, 60, "@Loads"});
     s.push_back({"buckling", "sim_new_buckling", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bottom(st)});
         d["loads"] = json::array({force(wallTop(st), 0, 0, -1000)});

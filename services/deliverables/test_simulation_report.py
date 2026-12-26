@@ -92,6 +92,19 @@ def test_a_shaken_part_reports_its_stress_and_both_factors():
     assert "Random vibration" not in html
 
 
+def test_weight_rotation_and_attached_masses_are_in_the_setup():
+    study = {"fixtures": ["bottom"], "loads": [], "gravity_g": [0, 0, -5],
+             "rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 3000},
+             "masses": [{"faces": {"points": [[0, 0, 0]] * 50}, "mass_g": 250, "at": [1, 2, 3]}]}
+    html = report("fea_static", {"summary": {"min_fos": 2.0},
+                                 "body_load": {"mass_g": 120.5, "force_n": [0, 0, -5.9], "attached_g": 250.0}},
+                  study=study)["html"]
+    for text in ("Weight and acceleration, pull [X, Y, Z] (g)", "0, 0, -5", "Speed (rpm)", "3000", "Attached masses",
+                 "1, 2, 3", "120.5", "Attached mass (g)"):
+        assert text in html, text
+    assert "points" not in html
+
+
 def test_no_fixture_mask_claim_when_no_nodes_excluded():
     env = report("static", {"summary": {"max_von_mises_raw_mpa": 77, "summary_nodes_excluded": 0}})
     assert "excludes two element rings" not in env["html"]

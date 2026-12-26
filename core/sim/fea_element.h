@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <array>
 #include <vector>
 
 namespace chudware::sim {
@@ -10,6 +11,9 @@ struct FeaMaterials;
 // Coordinates contain nodes_per_elem entries; B uses its leading 3*npe columns.
 bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* points, int gauss_point,
                          Eigen::Matrix<double, 6, 30>& B, double& weight);
+
+// Consistent mass matrix of a tet10 element, `rho` times its volume in all. Zero when the element is folded.
+Eigen::Matrix<double, 10, 10> tet10_mass(double rho, const std::array<Eigen::Vector3d, 10>& points);
 
 // Stress of the movement `u` (three values per node) of a tet10 mesh, averaged at the nodes: xx, yy, zz, xy,
 // yz, xz in MPa. Empty when an element is folded. `materials`, when not empty, replaces E and nu.

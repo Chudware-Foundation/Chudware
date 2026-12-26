@@ -64,6 +64,8 @@ _LABELS = {
     "slip_safety_factor": "Safety against sliding", "force_per_length_n_mm": "Force per length (N/mm)",
     "haz_yield_mpa": "Yield beside the weld (MPa)", "beside_stress_mpa": "Stress beside the weld (MPa)",
     "beside_safety_factor": "Safety beside the weld", "haz_basis": "Where the yield beside the weld comes from",
+    "gravity_g": "Weight and acceleration, pull [X, Y, Z] (g)", "rpm": "Speed (rpm)",
+    "axis": "Axis [X, Y, Z]", "attached_g": "Attached mass (g)",
     "preload_n": "Tightening force (N)", "torque_nm": "Torque (N·m)",
 }
 _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "N·m",
@@ -258,7 +260,8 @@ def _setup(study, kind, *, contact_proxy):
             data[key] = "Automatic"
     fixtures, loads = data.pop("fixtures", []), data.pop("loads", [])
     data.pop("joint_results", None)
-    out = _table(_rows(data))
+    masses = data.pop("masses", None)
+    out = _table(_rows(data)) + _records("Attached masses", masses, ("mass_g", "at"))
     if kind in {"static", "contact"} and not contact_proxy:
         out += _records("Bolts", data.get("bolts"),
                         ("size", "grade", "preload_n", "torque_nm", "tapped", "engagement_mm", "head", "nut"))

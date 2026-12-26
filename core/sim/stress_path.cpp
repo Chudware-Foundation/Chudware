@@ -78,6 +78,7 @@ nlohmann::json at_load(const nlohmann::json& study, double factor) {
         if (load.contains("magnitude") && load["magnitude"].is_number())
             load["magnitude"] = load["magnitude"].get<double>() * factor;
     }
+    if (at.contains("gravity_g") || at.contains("rotation")) at["body_load_factor"] = study.value("body_load_factor", 1.0) * factor;
     return at;
 }
 

@@ -1,4 +1,5 @@
 // fea_run.cpp — see fea_run.h. The combined mesh+resolve+solve glue.
+#include "sim/body_load.h"
 #include "sim/fea_run.h"
 
 #include "prof/phases.h"
@@ -3097,8 +3098,14 @@ json validate_mechanical_boundary_conditions(const json& study) {
         !failure.is_null())
         return failure;
     const json& loads = study.contains("loads") ? study["loads"] : kAbsent;
-    // Tightening the bolts is a load case of its own.
-    if (study.contains("bolts") && (loads.is_null() || (loads.is_array() && loads.empty())))
+    BodyLoads body;
+    if (const std::string bad = read_body_loads(study, body); !bad.empty())
+        return json{{"ok", false}, {"error", kContext + ": " + bad}};
+    if (!body.any() && study.contains("masses") && !study["masses"].empty())
+        return json{{"ok", false},
+                    {"error", kContext + ": attached masses load the part only with gravity_g or rotation"}};
+    // Tightening the bolts is a load case of its own, and so are weight and rotation.
+    if ((study.contains("bolts") || body.any()) && (loads.is_null() || (loads.is_array() && loads.empty())))
         return nullptr;
     return validate_mechanical_load_list(loads, kContext);
 }
@@ -3398,6 +3405,78 @@ json resolve_mechanical_loads(
     return deposit_mechanical_load_list(
         study.contains("loads") ? study["loads"] : kAbsent, points, tets,
         nodes_per_elem, nodal_forces, notes, load_selections, "fea_static", report);
+}
+
+// Attached masses: bought parts the mesh does not contain, each tied to its face. In a modal solve the
+// coupling is a dense block over the nodes of the face. An even sample of `most_nodes` of them carries the
+// same mean motion without filling the factorization. Returns what is wrong, or "".
+std::string read_attached_masses(const json& study, const std::vector<double>& points, const std::vector<int>& tets,
+                                 int nodes_per_elem, std::size_t most_nodes, std::vector<FeaAttachedMass>& attached) {
+    if (study.contains("masses") && !study["masses"].is_array())
+        return "masses must be a list";
+    for (const auto& entry : study.value("masses", json::array())) {
+        const std::string where = "mass " + std::to_string(attached.size());
+        if (!entry.is_object() || !entry.contains("faces") || !entry.contains("mass_g") ||
+            !entry["mass_g"].is_number() || !(entry["mass_g"].get<double>() > 0.0) ||
+            !std::isfinite(entry["mass_g"].get<double>()) ||
+            (entry.contains("at") && !finite_vec3_json(entry["at"])))
+            return where + " needs faces, a positive mass_g and, if given, a finite 3-vector 'at'";
+        const FacesetFacetGroups groups = compound_faceset_groups(entry["faces"], points);
+        const std::vector<int> ids =
+            boundary_faceset_membership(entry["faces"], points, tets, nodes_per_elem, groups);
+        std::unordered_set<int> on_face(ids.begin(), ids.end());
+        add_midside_face_nodes(tets, nodes_per_elem, on_face, groups);
+        std::vector<double> node_w(points.size() / 3, 0.0), node_nw(points.size(), 0.0);
+        std::string fold;
+        if (!std::isfinite(accumulate_face_weights(points, tets, nodes_per_elem, on_face, node_w,
+                                                   node_nw, fold, groups)))
+            return where + ": folded boundary face" + fold;
+        std::vector<int> nodes(on_face.begin(), on_face.end());
+        std::sort(nodes.begin(), nodes.end());
+        nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
+                                   [&](int id) { return !(node_w[id] > 0.0); }), nodes.end());
+        if (nodes.size() > most_nodes) {
+            std::vector<int> sample;
+            for (std::size_t i = 0; i < most_nodes; ++i)
+                sample.push_back(nodes[i * nodes.size() / most_nodes]);
+            nodes = std::move(sample);
+        }
+        std::vector<double> weights;
+        for (int id : nodes) weights.push_back(node_w[id]);
+        auto tie = RemotePoint::build(points, nodes, weights);
+        if (!tie)
+            return where + " resolved to no face area on the mesh";
+        FeaAttachedMass mass{entry["mass_g"].get<double>(), tie->centroid, std::move(*tie)};
+        if (entry.contains("at"))
+            for (int c = 0; c < 3; ++c) mass.at[c] = entry["at"][c].get<double>();
+        attached.push_back(std::move(mass));
+    }
+    return {};
+}
+
+// Own weight, steady acceleration and rotation of the part and of what is attached to it (sim/body_load.h).
+// `packet` stays null without them. Returns what is wrong, or "".
+std::string deposit_body_loads(const json& study, const std::vector<double>& points, const std::vector<int>& tets,
+                               int nodes_per_elem, const std::function<double(std::size_t)>& density_of,
+                               std::vector<double>& nodal_forces, json& packet) {
+    BodyLoads loads;
+    if (std::string bad = read_body_loads(study, loads); !bad.empty()) return bad;
+    if (!loads.any()) return {};
+    BodyLoadSum sum;
+    if (std::string bad = add_body_loads(loads, points, tets, nodes_per_elem, density_of, nodal_forces, sum); !bad.empty())
+        return bad;
+    std::vector<FeaAttachedMass> attached;
+    if (std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, points.size(), attached); !bad.empty())
+        return bad;
+    double attached_g = 0.0;
+    for (const FeaAttachedMass& mass : attached) {
+        add_attached_mass(loads, mass.mass_g, mass.at, mass.tie, points, nodal_forces, sum);
+        attached_g += mass.mass_g;
+    }
+    packet = {{"mass_g", round_nd(sum.mass_g, 4)},
+              {"force_n", {round_nd(sum.force_n.x(), 6), round_nd(sum.force_n.y(), 6), round_nd(sum.force_n.z(), 6)}}};
+    if (attached_g > 0.0) packet["attached_g"] = round_nd(attached_g, 4);
+    return {};
 }
 
 // CAD-only load-path preflight. The normal envelope is over WHOLE analytic
@@ -3780,6 +3859,9 @@ json cad_contact_preflight(const json& study) {
             for (int axis = 0; axis < 3; ++axis)
                 loads[*selected.begin()][axis] += load["vector"][axis].get<double>();
         }
+        // What weight and rotation do to each body is only known with its mesh.
+        BodyLoads body;
+        if (!read_body_loads(study, body).empty() || body.any()) std::fill(unknown.begin(), unknown.end(), true);
         report_progress("contact.normal_cone_preflight", 0);
         for (int body = 0; body < count; ++body) {
             if (std::getenv("CHUDWARE_FEA_PROFILE")) {
@@ -4496,6 +4578,16 @@ static nlohmann::json fea_run_static_impl(
             study, points, tets, nodes_per_elem, nodal_forces, notes,
             contact_declared ? &load_selections : nullptr, &pressure_report); !failure.is_null())
         return failure;
+    json body_load;
+    if (const std::string bad = deposit_body_loads(
+            study, points, tets, nodes_per_elem,
+            [&](std::size_t e) {
+                return element_materials.materials.empty()
+                    ? fea_density(scalar_material) : element_materials.materials[element_materials.elem_material[e]].density_g_cm3;
+            },
+            nodal_forces, body_load);
+        !bad.empty())
+        return json{{"ok", false}, {"error", "fea_static: " + bad}};
 
     // ── Fixtures -> fixed nodes (union, sorted unique) ───────────────────────
     std::vector<int> fixed_nodes;
@@ -7134,6 +7226,7 @@ static nlohmann::json fea_run_static_impl(
             "Underresolved wall: stress and factor of safety do not establish bending safety; "
             "refine through the measured minimum wall before release.";
     }
+    if (!body_load.is_null()) out["body_load"] = body_load;
     out["reactions"] = json{{"applied_force_n", r.applied_force_n},
                             {"reaction_force_n", r.reaction_force_n},
                             {"applied_moment_nmm", r.applied_moment_nmm},
@@ -7588,53 +7681,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     }
     std::sort(fixed_nodes.begin(), fixed_nodes.end());
 
-    // Attached masses: bought parts the mesh does not contain, each tied to its face.
     std::vector<FeaAttachedMass> attached;
-    if (study.contains("masses") && !study["masses"].is_array())
-        return json{{"ok", false}, {"error", "fea_modal: masses must be a list"}};
-    for (const auto& entry : study.value("masses", json::array())) {
-        const std::string where = "fea_modal: mass " + std::to_string(attached.size());
-        if (!entry.is_object() || !entry.contains("faces") || !entry.contains("mass_g") ||
-            !entry["mass_g"].is_number() || !(entry["mass_g"].get<double>() > 0.0) ||
-            !std::isfinite(entry["mass_g"].get<double>()) ||
-            (entry.contains("at") && !finite_vec3_json(entry["at"])))
-            return json{{"ok", false},
-                        {"error", where + " needs faces, a positive mass_g and, if given, a "
-                                          "finite 3-vector 'at'"}};
-        const FacesetFacetGroups groups = compound_faceset_groups(entry["faces"], points);
-        const std::vector<int> ids =
-            boundary_faceset_membership(entry["faces"], points, tets, nodes_per_elem, groups);
-        std::unordered_set<int> on_face(ids.begin(), ids.end());
-        add_midside_face_nodes(tets, nodes_per_elem, on_face, groups);
-        std::vector<double> node_w(points.size() / 3, 0.0), node_nw(points.size(), 0.0);
-        std::string fold;
-        if (!std::isfinite(accumulate_face_weights(points, tets, nodes_per_elem, on_face, node_w,
-                                                   node_nw, fold, groups)))
-            return json{{"ok", false}, {"error", where + ": folded boundary face" + fold}};
-        std::vector<int> nodes(on_face.begin(), on_face.end());
-        std::sort(nodes.begin(), nodes.end());
-        nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
-                                   [&](int id) { return !(node_w[id] > 0.0); }), nodes.end());
-        // The coupling is a dense block over these nodes. An even sample of a finely meshed
-        // face carries the same mean motion without filling the factorization.
-        constexpr std::size_t kMostNodes = 250;
-        if (nodes.size() > kMostNodes) {
-            std::vector<int> sample;
-            for (std::size_t i = 0; i < kMostNodes; ++i)
-                sample.push_back(nodes[i * nodes.size() / kMostNodes]);
-            nodes = std::move(sample);
-        }
-        std::vector<double> weights;
-        for (int id : nodes) weights.push_back(node_w[id]);
-        auto tie = RemotePoint::build(points, nodes, weights);
-        if (!tie)
-            return json{{"ok", false},
-                        {"error", where + " resolved to no face area on the mesh"}};
-        FeaAttachedMass mass{entry["mass_g"].get<double>(), tie->centroid, std::move(*tie)};
-        if (entry.contains("at"))
-            for (int c = 0; c < 3; ++c) mass.at[c] = entry["at"][c].get<double>();
-        attached.push_back(std::move(mass));
-    }
+    if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, 250, attached); !bad.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + bad}};
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
@@ -7866,6 +7915,8 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                         "supported by the linear buckling eigenproblem");
         if (study.contains("adapt") && !study["adapt"].is_null())
             return fail("fea_buckling: adaptive static refinement is not a buckling study");
+        if (study.contains("rotation") && !study["rotation"].is_null())
+            return fail("fea_buckling: rotation is a load of static studies only");
         if (json failure = validate_mechanical_boundary_conditions(study);
             !failure.is_null())
             return fail(failure["error"].get<std::string>());
@@ -7946,6 +7997,13 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                     study, points, tets, nodes_per_elem, nodal_forces, notes, nullptr, &pressure);
                 !failure.is_null())
                 return fail(failure["error"].get<std::string>());
+            json body_load;
+            if (const std::string bad = deposit_body_loads(
+                    study, points, tets, nodes_per_elem, [&](std::size_t) { return fea_density(material); },
+                    nodal_forces, body_load);
+                !bad.empty())
+                return fail("fea_buckling: " + bad);
+            if (!body_load.is_null()) out["body_load"] = body_load;
         }
         const auto warn = [&](std::string text) {
             if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
@@ -8070,7 +8128,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         if (!pressure.facets.empty()) {
             out["pressure_direction"] = result.pressure_turns ? "turns_with_surface" : "fixed";
             const double mpa = pressure.facets.front().mpa;
-            const bool only = std::all_of(study["loads"].begin(), study["loads"].end(), [&](const json& load) {
+            const bool only = !out.contains("body_load") && std::all_of(study["loads"].begin(), study["loads"].end(), [&](const json& load) {
                 return load.value("type", "") == "pressure" && load.value("magnitude", 0.0) == mpa;
             });
             if (only) {

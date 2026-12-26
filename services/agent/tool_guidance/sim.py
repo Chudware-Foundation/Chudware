@@ -624,7 +624,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Real-part linear static FEA. Confirm face queries first. fixtures must react a "
             "non-zero load: force vectors/magnitude are N, pressure is MPa; zero loads are "
-            "refused and there is no gravity/self-weight term. An explicit material dict needs "
+            'refused. Own weight, acceleration and rotation: body_loads={"gravity_g":[0,0,-1]}, alone or with '
+            "loads; check body_load in the reply. An explicit material dict needs "
             "E_mpa, nu, and yield_mpa; named registry materials resolve them. "
             'For mixed bodies use material={"per_body":{"1":"steel","2":'
             '{"E_mpa":110000,"nu":0.34,"yield_mpa":125}},"default":"steel"} '

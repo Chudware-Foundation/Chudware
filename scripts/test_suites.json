@@ -86,6 +86,7 @@
       "inner_corner",
       "loose_elements",
       "animation_states",
+      "body_load",
       "part_movement",
       "mesh",
       "mesh_cancel",

@@ -1429,8 +1429,7 @@ class _StudyRefusal(Exception):
 #       -> ok:true, regime "infinite", fos_endurance null   ("this part never fails")
 # 15.0 is core/sim/fea_static.cpp's FoS saturation cap (yield/0 clamps to 15), so a study
 # with NO LOAD reports the single most reassuring number the surface can produce. There is
-# no body-load term anywhere in the study payload (no gravity / self-weight in
-# fea_static.cpp), so a linear-static solve with no non-zero load is identically zero BY
+# no body load unless body_loads asks for one, so a linear-static solve with no non-zero load is identically zero BY
 # CONSTRUCTION: the reply is never an answer to the caller's question, only a well-formed
 # lie about it. Refused at SETUP, before a mesh is built, so it costs one call and teaches.
 
@@ -1476,6 +1475,49 @@ def _build_mass_specs(d: str, masses) -> list:
             spec["at"] = _vec3_mm(item["at"], f"{where}.at")
         specs.append(spec)
     return specs
+
+
+_BODY_LOADS_SHAPE = (
+    '{"gravity_g": [0, 0, -1], "rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 3000}, '
+    '"masses": [{"face": <query>, "mass_g": 72, "at": [x, y, z]}]}, each key optional')
+
+
+def _build_body_loads(d: str, body_loads: Any, mat: dict) -> tuple[dict, dict]:
+    """`body_loads` -> (the solver's study keys, the same keys as the saved study keeps them)."""
+    if body_loads is None:
+        return {}, {}
+    if not isinstance(body_loads, dict) or not body_loads:
+        raise ValueError(f"body_loads must be {_BODY_LOADS_SHAPE}, got {body_loads!r}.")
+    _reject_ignored_fields(body_loads, {"gravity_g", "rotation", "masses"}, "body_loads")
+    saved: dict = {}
+    if body_loads.get("gravity_g") is not None:
+        saved["gravity_g"] = _vec3_mm(body_loads["gravity_g"], "body_loads.gravity_g")
+    if body_loads.get("rotation") is not None:
+        turn = body_loads["rotation"]
+        if not isinstance(turn, dict) or "axis" not in turn or "rpm" not in turn:
+            raise ValueError(f"body_loads.rotation must be axis, rpm and optionally at: {_BODY_LOADS_SHAPE}.")
+        _reject_ignored_fields(turn, {"axis", "at", "rpm"}, "body_loads.rotation")
+        saved["rotation"] = {
+            "axis": _vec3_mm(turn["axis"], "body_loads.rotation.axis"),
+            "at": _vec3_mm(turn.get("at") or [0.0, 0.0, 0.0], "body_loads.rotation.at"),
+            "rpm": _finite_float(turn["rpm"], "body_loads.rotation.rpm"),
+        }
+        if not any(saved["rotation"]["axis"]):
+            raise ValueError("body_loads.rotation.axis must give a direction, got [0, 0, 0].")
+        if saved["rotation"]["rpm"] <= 0.0:
+            raise ValueError("body_loads.rotation.rpm must be > 0.")
+    if not any(saved.get("gravity_g") or ()) and "rotation" not in saved:
+        raise ValueError("body_loads needs a gravity_g that is not zero, or a rotation: a mass pulls only with one of them.")
+    leaves = [*mat["per_body"].values(), *([mat["default"]] if "default" in mat else [])] if "per_body" in mat else [mat]
+    for leaf in leaves:
+        if not leaf.get("density_g_cm3"):
+            raise ValueError(f"body_loads needs the density of every material: {leaf.get('name') or 'the material'} "
+                             "has none. Pass density_g_cm3.")
+    study = dict(saved)
+    if body_loads.get("masses"):
+        study["masses"] = _build_mass_specs(d, body_loads["masses"])
+        saved["masses"] = body_loads["masses"]
+    return study, saved
 
 
 def _build_load_specs(d: str, loads: list, analysis: str) -> list:
@@ -1530,8 +1572,7 @@ def _build_load_specs(d: str, loads: list, analysis: str) -> list:
                     "which reads as 'infinitely safe' rather than 'never asked'. Supply at least "
                     'one load with a non-zero magnitude, e.g. loads=[{"face":"top","force":'
                     '[0,0,-200]}] (newtons, world XYZ) or [{"face":"top","pressure":0.5}] (MPa). '
-                    "This study has no self-weight/gravity term, so an unloaded part carries "
-                    "nothing at all."
+                    'For its own weight or rotation pass body_loads={"gravity_g":[0,0,-1]}.'
                 ),
             }
         )
@@ -1834,6 +1875,7 @@ def _build_static_study(
     bolts: Optional[list] = None,
     welds: Optional[list] = None,
     joint_gap_mm: float = 0.5,
+    body_loads: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_static / sim_run(analysis="fea_static")."""
     if interfaces is not None:
@@ -1852,7 +1894,7 @@ def _build_static_study(
         'a list of face queries, e.g. ["bottom"] or '
         '[{"of":"face","side":"bottom","pick":"largest"}]',
     )
-    loads = require_list(
+    loads = [] if loads is None and body_loads else require_list(
         loads,
         "loads",
         "a list of {face query + force/pressure}, e.g. "
@@ -1872,6 +1914,7 @@ def _build_static_study(
     plasticity = _norm_plasticity(plasticity, mat)
     if plasticity is not None:
         mat = {**mat, "plasticity": plasticity}
+    body_study, body_saved = _build_body_loads(d, body_loads, mat)
     advisor = _advisor_params(learned_advisor, advisor_max_dof)
     # fixtures=[] and "fixtures that resolved to nothing" are DIFFERENT mistakes, and the
     # single old message diagnosed the wrong one — it told a caller who supplied no queries
@@ -1914,8 +1957,8 @@ def _build_static_study(
             }
         )
 
-    # Tightening the bolts is a load case of its own.
-    load_specs = _build_load_specs(d, loads, "static FEA") if loads or not bolts else []
+    # Tightening the bolts is a load case of its own, and so are weight and rotation.
+    load_specs = _build_load_specs(d, loads, "static FEA") if loads or not (bolts or body_study) else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "static FEA")
     check = _setup.setup_check(d, fixture_sets, load_specs)
     # Export only after all setup validation and face resolution succeeds.
@@ -1932,6 +1975,7 @@ def _build_static_study(
         "loads": load_specs,
         "mesh_order": 2,
         "fineness": mesh_fineness,
+        **body_study,
     }
     if interfaces is not None:
         study["interfaces"] = interfaces
@@ -1965,6 +2009,7 @@ def _build_static_study(
         "material_arg": material,
         "fixtures": fixtures,
         "loads": loads,
+        "body_loads": body_saved,
         "mesh_fineness": mesh_fineness,
         "target_size_mm": target_size_mm,
         "min_size_mm": min_size_mm,
@@ -1988,6 +2033,7 @@ def _build_adaptive_study(
     doc_id,
     notes: list,
     vtu_path: Optional[str] = None,
+    body_loads: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_adaptive / sim_run_adaptive."""
     if isinstance(max_passes, bool) or not isinstance(max_passes, int):
@@ -2007,6 +2053,7 @@ def _build_adaptive_study(
         doc_id,
         notes,
         vtu_path=vtu_path,
+        body_loads=body_loads,
     )
     ctx["study"]["adapt"] = {"max_passes": max_passes, "eta_target": eta_target}
     # _build_static_study supplies its own analysis tag. Override it before _job_meta()
@@ -2068,6 +2115,7 @@ def _build_contact_study(
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
+    body_loads: Optional[dict] = None,
     friction: Optional[float] = None,
     friction_pairs: Optional[list] = None,
     welds: Optional[list] = None,
@@ -2139,7 +2187,7 @@ def _build_contact_study(
             )
     ctx = _build_static_study(
         fixtures,
-        [] if load is None and bolts else require_list(
+        [] if load is None and (bolts or body_loads) else require_list(
             load,
             "load",
             "a face query plus a force or pressure, e.g. "
@@ -2158,6 +2206,7 @@ def _build_contact_study(
         bolts=bolts,
         welds=welds,
         joint_gap_mm=max_gap_mm,
+        body_loads=body_loads,
     )
     if bolt_friction is not None:
         ctx["study"]["bolt_friction"] = _finite_float(bolt_friction, "bolt_friction")
@@ -2451,6 +2500,7 @@ _FOS_CAP = 15.0
 _EVIDENCE_KEYS = (
     "mesh_quality",
     "reactions",
+    "body_load",
     "plausibility",
     "warnings",
     "provenance",
@@ -2591,6 +2641,7 @@ def _collect_static(
         "material": mat,
         "fixtures": ctx.get("fixtures"),
         "loads": ctx.get("loads"),
+        **(ctx.get("body_loads") or {}),
         "mesh_fineness": ctx.get("mesh_fineness"),
         # Absent unless the caller stated an exact size: a persisted study whose
         # mesh_fineness is the untouched default must not read as "meshed at 0.5" when
@@ -3057,6 +3108,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             **_setup_fields(meta, {}),
             **_solver_warnings(raw),
             **cycle,
+            **({"body_load": raw["body_load"]} if raw.get("body_load") else {}),
         }
     )
     if "peak_stress_mesh_error_percent" in raw["summary"] and life["regime"] not in ("not_valid", "yields_first_cycle"):
@@ -3073,6 +3125,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "material": mat,
             "fixtures": meta.get("fixtures"),
             "loads": meta.get("loads"),
+            **(meta.get("body_loads") or {}),
             "kf": kf,
             "stress_basis": meta.get("stress_basis"),
             "results": {
@@ -5117,7 +5170,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def run_fea_static(
         fixtures: Union[list, str],
-        loads: Union[list, str],
+        loads: Optional[Union[list, str]] = None,
         material: Optional[Union[str, dict]] = None,
         mesh_fineness: Union[float, str] = _DEFAULT_FINENESS,
         mesh_size_mm: Optional[float] = None,
@@ -5132,6 +5185,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
         bond_gap_mm: Optional[float] = None,
         welds: Optional[list] = None,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """Linear-static stress FEA on the current part. Returns max stress, displacement, and FoS.
 
@@ -5154,6 +5208,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    `at` or `moment` the faces share ONE load (a bolt circle).
                    A face query is query_geometry vocabulary ("top", {"of":"face",...}) or a face
                    SID from describe_part / query_geometry ("F58db6d") — a FEATURE id is not a face.
+        body_loads : what pulls on every bit of the part, alone or with loads:
+                   {"gravity_g":[0,0,-1]} is its own weight with Z up; [0,0,-5] is 5 g, and a part
+                   that is accelerated upwards at 4 g and weighs down too also feels [0,0,-5].
+                   {"rotation":{"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} is a wheel or rotor.
+                   Add "masses":[{"face":q,"mass_g":500,"at":[x,y,z]}] for parts bolted on that are not
+                   in the model: they pull at their own centre of gravity. Every material needs its
+                   density. body_load in the reply has the mass and the force: check them.
         material : a name ("steel","aluminum","titanium","stainless","brass","abs","pla") or an
                    explicit dict {E_mpa, nu, density_g_cm3, yield_mpa, ...}.
                    Omitted uses the material applied to each body, and so do the bodies that
@@ -5391,6 +5452,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 interfaces=interfaces,
                 bond_gap_mm=bond_gap_mm,
                 welds=welds,
+                body_loads=body_loads,
             )
             _autosave_all_open()
             return _dumps(
@@ -5411,7 +5473,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def run_fea_adaptive(
         fixtures: Union[list, str],
-        loads: Union[list, str],
+        loads: Optional[Union[list, str]] = None,
         material: Optional[Union[str, dict]] = None,
         mesh_fineness: Union[float, str] = 0.5,
         max_passes: int = 3,
@@ -5421,6 +5483,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         vtu_path: Optional[str] = None,
         background: bool = False,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """Adaptive linear-static stress FEA for decision-driving peak stresses.
 
@@ -5431,6 +5494,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect.
         loads : list of face queries plus force (N) or pressure (MPa), as for run_fea_static.
+        body_loads : own weight, steady acceleration and rotation, as in run_fea_static.
         material : a registry name or explicit material property dict.
         mesh_fineness : starting fineness from 0..1 or coarse/medium/fine/finest.
         max_passes : maximum remesh-and-solve passes, from 1 through 6.
@@ -5463,6 +5527,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 doc_id,
                 bc_notes,
                 vtu_path=vtu_path,
+                body_loads=body_loads,
             )
             _autosave_all_open()
             return _dumps(
@@ -5500,6 +5565,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         monitor_hot_spot_id: Optional[str] = None,
         monitor_face_sid: Optional[str] = None,
         monitor_study: Optional[str] = None,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """Mesh-convergence study: ONE static setup solved at N stated discretizations.
 
@@ -5676,9 +5742,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         "run_fea_static(mesh_size_mm=<that row's size_mm>, vtu_path=...)."
                     )
                 return _dumps(_convergence_from_jobs(job_ids, monitor, tol_pct))
-            if fixtures is None or loads is None:
+            if fixtures is None or (loads is None and not body_loads):
                 missing = [
-                    n for n, v in (("fixtures", fixtures), ("loads", loads)) if v is None
+                    n for n, v in (("fixtures", fixtures), ("loads", loads or body_loads)) if v is None
                 ]
                 raise ValueError(
                     f"{' and '.join(missing)} required to START a convergence ladder. "
@@ -5711,6 +5777,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 doc_id,
                 bc_notes,
                 min_size_mm=min_size_mm,
+                body_loads=body_loads,
             )
             _autosave_all_open()
             plan: list = []
@@ -6741,7 +6808,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def run_fea_fatigue(
         fixtures: Union[list, str],
-        loads: Union[list, str],
+        loads: Optional[Union[list, str]] = None,
         material: Optional[Union[str, dict]] = None,
         load_type: str = "reversed",
         load_ratio: float = -1.0,
@@ -6759,6 +6826,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         contact: Optional[dict] = None,
         bolts: Optional[list] = None,
         welds: Optional[list] = None,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """High-cycle fatigue life (S-N) on the current part — reuses the linear-static
         stress field, then applies mean-stress theory + Marin correction + Basquin life.
@@ -6773,6 +6841,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         fixtures/loads : SAME shapes as run_fea_static — including the polar
                          {"magnitude": N, "direction": [dx,dy,dz]} load form, plural
                          "faces": [q1, q2], and a face SID ("F58db6d") as a query.
+        body_loads     : as in run_fea_static. It swings with the loads: right for a part that is
+                         shaken or started and stopped. Weight that only rests on the part does not
+                         swing, so leave it out and say so when it is not small.
         material       : name or dict (needs ultimate_mpa + endurance_mpa); omitted
                          uses the document's applied material; if none is applied,
                          an explicit material is required.
@@ -6838,7 +6909,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "fixtures",
                 "SAME plain-English face queries as run_fea_static",
             )
-            loads = require_list(
+            loads = [] if loads is None and body_loads else require_list(
                 loads, "loads", "SAME {face + force/pressure} shape as run_fea_static"
             )
             bc_notes: list = []
@@ -6912,7 +6983,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         ),
                     }
                 )
-            load_specs = _build_load_specs(d, loads, "fatigue")
+            body_study, body_saved = _build_body_loads(d, body_loads, mat)
+            load_specs = _build_load_specs(d, loads, "fatigue") if loads or not body_study else []
             _reject_fully_constrained_loads(fixture_sets, load_specs, "fatigue FEA")
             for fs, q in zip(fixture_sets, fixture_queries):
                 fs["selector"] = _selector_text(q)
@@ -6967,7 +7039,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 settings = {"max_gap_mm": 0.5, "max_iterations": 25, "mesh_size_mm": None,
                             **_fatigue_contact_settings(contact)}
                 touching = _build_contact_study(fixtures, loads, material, mesh_order=2, doc_id=d,
-                                                notes=bc_notes, bolts=bolts, welds=welds or None, **settings)
+                                                notes=bc_notes, bolts=bolts, welds=welds or None,
+                                                body_loads=body_loads, **settings)
                 study = touching["study"]
                 study.update(material=mat, fatigue=fat)
                 if settings["mesh_size_mm"] is None:
@@ -6984,6 +7057,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "mesh_order": 2,
                     "fineness": mesh_fineness,
                     "fatigue": fat,
+                    **body_study,
                 }
 
             ctx = {
@@ -6993,6 +7067,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "material_arg": material,
                 "fixtures": fixtures,
                 "loads": loads,
+                "body_loads": body_saved,
                 "mesh_fineness": mesh_fineness,
                 "step_path": step,
                 "theory": theory,
@@ -7484,19 +7559,22 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def run_fea_buckling(
         fixtures: Union[list, str],
-        load: Union[list, str],
+        load: Optional[Union[list, str]] = None,
         material: Optional[Union[str, dict]] = None,
         n_modes: int = 4,
         doc_id: Optional[str] = None,
         size_mm: Optional[float] = None,
         vtu_path: Optional[str] = None,
         max_load_factor: float = 1e4,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """Linear eigenvalue buckling on the real CAD mesh using the engine solver.
 
         fixtures : mounted face queries, with the same syntax as run_fea_static.
         load : reference face forces in N or pressures in MPa, using the static
                load dialect, including magnitude/direction and plural faces.
+        body_loads : own weight as in run_fea_static, without rotation. The load factor multiplies
+               it together with the loads.
         material : named material or explicit elastic material dict.
         n_modes : number of positive buckling modes, lowest load factor first.
         size_mm : target quadratic-tetrahedron size in mm. Leave it out and the engine picks one
@@ -7537,6 +7615,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 fixtures, load, material, 0.5, False, 0, doc_id, bc_notes,
                 target_size_mm=size_mm, vtu_path=vtu_path,
                 material_analysis="buckling",
+                body_loads=body_loads,
             )
             _autosave_all_open()
             out = cb.call(
@@ -7588,6 +7667,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         friction: Optional[float] = None,
         friction_pairs: Optional[list] = None,
         welds: Optional[list] = None,
+        body_loads: Optional[dict] = None,
     ) -> str:
         """Unilateral CONTACT FEA on the real meshed bodies, with friction, preloaded bolts and welds.
 
@@ -7670,6 +7750,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    both faces of a joint is refused. Do not cut through a bolt.
         load     : ONE face query plus a force (N, world XYZ) or pressure (MPa), e.g.
                    {"face":"top","force":[0,0,-500]}; a list is accepted.
+        body_loads : own weight, steady acceleration, rotation and attached masses, as in run_fea_static.
         material : a registry name ("steel","aluminum",...) or an explicit property dict.
                    Or {per_body: {"1": name_or_dict, ...}, default: name_or_dict};
                    STEP solid ordinals are one-based; each body uses its own E_mpa/nu/yield_mpa,
@@ -7950,6 +8031,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 friction=friction,
                 friction_pairs=friction_pairs,
                 welds=welds,
+                body_loads=body_loads,
             )
             _autosave_all_open()
             return _dumps(

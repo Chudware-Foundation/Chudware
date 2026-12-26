@@ -169,6 +169,63 @@ def test_pressurised_tube(tools, tmp_path):
     assert math.sqrt(np.mean((stress - theory) ** 2)) < 0.02 * exact
 
 
+def test_a_shelf_bends_under_its_own_weight(tools):
+    """Euler-Bernoulli: stress 3 rho g L^2 / h at the wall, end down by 3 rho g L^4 / (2 E h^2) and a little shear."""
+    length, high, g = 300.0, 10.0, 20.0
+    doc = _part(tools, "e2e shelf", _box("Bar", (length, 20, high), (0, 0, 0)))
+    pull = RHO * 1e-9 * 9806.65  # N/mm3 at 1 g
+    out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-x"], body_loads={"gravity_g": [0, 0, -g]})
+    summary = out["summary"]
+    assert out["body_load"]["mass_g"] == pytest.approx(length * 20 * high * RHO * 1e-3, rel=1e-6)
+    assert out["body_load"]["force_n"] == pytest.approx([0, 0, -g * pull * length * 20 * high], rel=1e-6, abs=1e-6)
+    assert summary["max_von_mises_mpa"] == pytest.approx(3 * g * pull * length**2 / high, rel=0.05)
+    assert summary["max_disp_mm"] == pytest.approx(1.5 * g * pull * length**4 / (E * high**2), rel=0.01)
+
+    # The supports of a vibration study that shake slowly do the same to it. The two average the elements at a point in
+    # another order (von Mises values here, stresses there), so on the default mesh, whose elements are larger than the
+    # bar is thick, the peaks are 3 % apart. Both say that it is too coarse.
+    fine = {"mesh_fineness": 0.7}
+    steady = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-x"],
+                  body_loads={"gravity_g": [0, 0, -g]}, **fine)["summary"]
+    shaken = _run(tools, "run_fea_frequency_response", doc_id=doc, material=STEEL, fixtures=["-x"], base_accel_g=g,
+                  sweep_hz=[0.5, 1.0], **fine)["shaking"]["sine"]
+    assert shaken["max_disp_mm"] == pytest.approx(steady["max_disp_mm"], rel=1e-3)
+    assert shaken["max_von_mises_mpa"] == pytest.approx(steady["max_von_mises_mpa"], rel=0.01)
+
+    # A motor on its end pulls with its own lever arm, as the same force there does.
+    motor = {"face": "+x", "mass_g": 800, "at": [length + 40, 10, 30]}
+    with_motor = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-x"],
+                      body_loads={"gravity_g": [0, 0, -g], "masses": [motor]})
+    as_force = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-x"],
+                    loads=[{"face": "+x", "force": [0, 0, -800e-6 * g * 9806.65], "at": motor["at"]}])
+    assert with_motor["summary"]["max_disp_mm"] == pytest.approx(
+        summary["max_disp_mm"] + as_force["summary"]["max_disp_mm"], rel=0.002)
+
+
+def test_spinning_ring(tools):
+    """Timoshenko, a thin ring that turns about its axis: rho w^2 (3 + nu) / 4 (b^2 + (1 - nu) / (3 + nu) a^2) at the bore."""
+    a, b, rpm = 20.0, 40.0, 30000.0
+    doc = _quarter_tube(tools, "e2e ring", a, b, 4)
+    spin = {"rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": rpm}}
+    out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=CORNER, body_loads=spin)
+    nu = STEEL["nu"]
+    exact = RHO * 1e-9 * (rpm * math.pi / 30) ** 2 * (3 + nu) / 4 * (b * b + (1 - nu) / (3 + nu) * a * a)
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(exact, rel=0.03)
+    assert out["summary"]["min_fos"] == pytest.approx(YIELD / exact, rel=0.03)
+    _states_its_error(out, exact)
+
+
+def test_body_loads_that_do_nothing_are_refused(tools):
+    doc = _part(tools, "e2e no pull", _box("Bar", (100, 20, 10), (0, 0, 0)))
+    for loads, says in (({"gravity_g": [0, 0, 0]}, "not zero"), ({"masses": [{"face": "+x", "mass_g": 5}]}, "not zero"),
+                        ({"gravity": [0, 0, -1]}, "gravity"), ({"rotation": {"axis": [0, 0, 1], "rpm": 0}}, "rpm must be > 0")):
+        out = json.loads(tools["run_fea_static"](doc_id=doc, material=STEEL, fixtures=["-x"], body_loads=loads))
+        assert out["ok"] is False and says in json.dumps(out), out
+    light = {k: v for k, v in STEEL.items() if k != "density_g_cm3"}
+    out = json.loads(tools["run_fea_static"](doc_id=doc, material=light, fixtures=["-x"], body_loads={"gravity_g": [0, 0, -1]}))
+    assert out["ok"] is False and "density" in out["error"], out
+
+
 def test_twisted_round_shaft(tools, tmp_path):
     """tau = 16 T / (pi d^3); von Mises is sqrt(3) times that. Read away from the clamp."""
     d, length, torque = 20.0, 120.0, 100000.0

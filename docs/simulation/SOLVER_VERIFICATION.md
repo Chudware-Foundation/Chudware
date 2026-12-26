@@ -34,7 +34,7 @@ they are about a different part from yours.
 | # | Assumption | In plain words | It fails when |
 |---|---|---|---|
 | A1 | Continuum | The material is a solid block with no gaps, layers or grains that matter at the size you care about. | Lattices, infill prints, composites modelled as solid, cracks |
-| A2 | Equilibrium | Nothing accelerates: the forces on every small piece cancel. (Modal analysis replaces this with force = mass × acceleration.) | Impact, dropped parts, fast machinery |
+| A2 | Equilibrium | Nothing accelerates: the forces on every small piece cancel. (Modal analysis replaces this with force = mass × acceleration. A steady acceleration or rotation counts as a pull on the part, P19.) | Impact, dropped parts, fast machinery |
 | A3 | Small movement | The part barely changes shape, so forces can be balanced on the undeformed shape. | Thin flexible parts, large rotations, snap-fits. Section 4 gives numbers |
 | A4 | Hooke's law | Stress is proportional to strain, equally in every direction. Stiffness `E > 0`, Poisson ratio `−1 < ν < 1/2`. | Yielding (see P15), rubber, printed or rolled parts with a grain, creep, temperature-dependent properties |
 | A5 | Supported | The supports stop the part from sliding or spinning freely. | A fixture that misses a direction. A free part is refused |
@@ -387,7 +387,7 @@ acceleration `a(t)` along the unit rigid motion `r`.
    where `c_i` are the factors in step 2. The integral has 160 points around every resonance. ∎
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
-The part's own weight and the pull of its bolts are not in the stress.
+The part's own weight (P19) and the pull of its bolts are not in the stress: add them from a static study.
 
 `Γ_i` must use the full mass matrix `M`, supported nodes included. Guessing it from nodal averages
 gave answers up to four times wrong, depending on how the mesh was graded (section 4).
@@ -697,6 +697,40 @@ only if that band is inside the tolerance. It is an estimate of **mesh** error a
 
 **Checked by.** [algebra] `test_grid_convergence_estimate_is_exact_for_a_pure_power_law`
 (the tool itself: `test_cad_sim_tools.py`)
+
+### P19. Weight and rotation load the part exactly
+
+**In plain words.** A part that is accelerated or turns steadily feels a pull on every bit of it. The solver puts
+that pull on the mesh without any error of its own.
+
+**Claim.** Let the pull per unit of mass be `a(x) = g + ω² (r − n (n·r))`, `r = x − x₀`: weight or steady acceleration `g`,
+and rotation at `ω` about the axis `n` through `x₀`. With `M` the mass matrix of the modal solve and `a_j = a(x_j)` at the
+nodes, the nodal forces `F = M a` do exactly the work `∫ ρ a·v` of P2 on every movement `v` of the mesh.
+
+**Proof.**
+1. Seen from the moving part, "force = mass × acceleration" is a balance with the extra force `−ρ × acceleration` on
+   every bit of it. A point that turns steadily is accelerated by `ω²` times its distance towards the axis, so the pull
+   points away from the axis.
+2. `a(x)` is a constant plus a linear function of `x`.
+3. The elements describe their own shape with their shape functions: `x = Σ N_j x_j`, also when they are curved, and
+   `Σ N_j = 1`. So `a(x) = Σ N_j a(x_j)` without error.
+4. `∫ ρ a·v = Σ_i Σ_j v_i · (∫ ρ N_i N_j) a_j = v · M a`. ∎
+
+`M` is integrated exactly on straight elements. The sum of the forces is the mass of the mesh times the pull at its centre of
+mass, and the result reports both, so a wrong density or unit is easy to see. A mass that is not in the model pulls on its
+face at its own centre of gravity, as a force with a lever arm. In a buckling study the load factor multiplies the weight
+together with the other loads. In a fatigue study it swings with them.
+
+Not included: a rotating part gets stiffer or softer by its rotation, and a part that speeds up is also pulled backwards.
+Both are small below the first critical speed and at steady speed.
+
+**Checked by.** [C++] `a hanging bar stretches under its own weight exactly as the theory says`
+[C++] `curved elements carry the whole weight and the whole pull of rotation`
+[C++] `an attached mass pulls like the same force at its centre of gravity`
+[C++] `a column buckles under its own weight where Greenhill says`
+[C++] `a block that rests on another presses on it with its own weight`
+[C++] `weight and rotation swing with the loads of a cycle, also where parts touch`
+(spinning ring and bending shelf through the tools: `test_end_to_end_theory_live.py`)
 
 ## 4. What the tests measured
 
@@ -1280,6 +1314,23 @@ A small error of the stress is a large one of the life. So a fatigue result also
 the mesh can hide, here 5.8 % and 61,400 cycles on fineness 0.5.
 
 To run it again: `ctest -R fixed_face_stress`, "the life of a bar held at one end settles with finer meshes".
+
+### Weight and rotation
+
+Peak stress and movement against theory, through the tools:
+
+| Case | Theory | Result |
+|---|---|---|
+| Steel ring, 40 and 80 mm across, 4 mm thick, 30,000 rpm: stress at the bore | 107.69 MPa | 108.01, 107.87 and 107.84 MPa on fineness 0.25, 0.5 and 0.75 |
+| Steel bar 300 × 20 × 10 mm held at one end, 20 g: stress at the held end | 41.57 MPa | 40.31 MPa on the default mesh with a warning that it is coarse, 40.83 and 40.86 MPa on fineness 0.7 and 0.9 |
+| The same: movement of the free end | 0.935 mm | 0.927 to 0.930 mm |
+| The same bar upright: weight that makes it buckle (Greenhill) | 6284 times its own | 6323 times |
+
+The supports of the same bar shaken slowly at 20 g, as a vibration study, give the same movement within 0.02 % and the same
+stress within 0.1 % on fineness 0.7 and 0.9. On the default mesh the two stresses are 3 % apart, because each study averages
+the elements at a point in its own way. Both say that the mesh is too coarse there.
+
+To run it again: `ctest -R body_load`, and `test_end_to_end_theory_live.py`.
 
 ### Buckling
 
@@ -2099,6 +2150,7 @@ How far each solver can be relied on today:
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
 | Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
 | Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
+| Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Add the stress of weight and bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |

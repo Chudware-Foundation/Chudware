@@ -1,0 +1,210 @@
+// Own weight, steady acceleration and rotation (sim/body_load.h) against theory.
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <STEPControl_Writer.hxx>
+#include <gp_Pnt.hxx>
+
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <Eigen/Core>
+#include <nlohmann/json.hpp>
+
+#include "sim/body_load.h"
+#include "sim/fea_fatigue.h"
+#include "sim/fea_run.h"
+#include "sim/stress_path.h"
+
+using namespace chudware::sim;
+using nlohmann::json;
+
+namespace {
+
+constexpr double kG = 9806.65, kE = 200000.0, kRho = 7.85;
+const std::filesystem::path kStep = std::filesystem::temp_directory_path() / "chudware_body_load.step";
+
+using Box = std::array<double, 6>;  // corner, then size
+
+// Points on the face of a box where `axis` has the value `at`.
+json face(const Box& box, int axis, double at) {
+    std::array<double, 3> normal{};
+    normal[axis] = 1.0;
+    json out{{"points", json::array()}, {"tol_mm", 1.0}, {"face_normal", normal}, {"perp_tol_mm", 0.01}};
+    const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+    for (int i = 0; i <= 20; ++i)
+        for (int j = 0; j <= 20; ++j) {
+            std::array<double, 3> p{};
+            p[axis] = at;
+            p[u] = box[u] + box[3 + u] * i / 20.0;
+            p[v] = box[v] + box[3 + v] * j / 20.0;
+            out["points"].push_back(p);
+        }
+    return out;
+}
+
+json study(const std::vector<Box>& boxes, double size_mm, double nu) {
+    STEPControl_Writer writer;
+    for (const Box& b : boxes)
+        REQUIRE(writer.Transfer(BRepPrimAPI_MakeBox(gp_Pnt(b[0], b[1], b[2]), b[3], b[4], b[5]).Shape(), STEPControl_AsIs) ==
+                IFSelect_RetDone);
+    REQUIRE(writer.Write(kStep.string().c_str()) == IFSelect_RetDone);
+    return {{"step_path", kStep.string()}, {"target_size_mm", size_mm}, {"mesh_order", 2},
+            {"material", {{"E_mpa", kE}, {"nu", nu}, {"yield_mpa", 250.0}, {"density_g_cm3", kRho}}},
+            {"fixtures", json::array()}};
+}
+
+json solved(const json& s) {
+    const json out = fea_run_static(s);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    return out;
+}
+double most(const json& out, const char* key) { return out["summary"][key].get<double>(); }
+
+}  // namespace
+
+TEST_CASE("a hanging bar stretches under its own weight exactly as the theory says") {
+    const Box bar{0, 0, 0, 60, 10, 10};
+    json s = study({bar}, 5.0, 0.0);
+    s["fixtures"].push_back(face(bar, 0, 0.0));
+    const double g = 1e5;
+    s["gravity_g"] = {g, 0, 0};
+    const json out = solved(s);
+    // u = rho g (L x - x^2 / 2) / E is quadratic, so these elements hold it exactly.
+    const double pull = kRho * 1e-9 * kG * g;  // N/mm^3
+    CHECK(most(out, "max_disp_mm") == doctest::Approx(pull * 60 * 60 / 2 / kE).epsilon(1e-4));
+    CHECK(most(out, "max_von_mises_raw_mpa") == doctest::Approx(pull * 60).epsilon(1e-4));
+    CHECK(out["body_load"]["mass_g"].get<double>() == doctest::Approx(6000 * kRho * 1e-3).epsilon(1e-6));
+    CHECK(out["body_load"]["force_n"][0].get<double>() == doctest::Approx(pull * 6000).epsilon(1e-6));
+    CHECK(out["reactions"]["reaction_force_n"][0].get<double>() == doctest::Approx(-pull * 6000).epsilon(1e-6));
+}
+
+TEST_CASE("curved elements carry the whole weight and the whole pull of rotation") {
+    // One element with an edge bent outwards. A linear pull over it: total force = mass times the pull at its centre of mass.
+    std::vector<double> points{0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10, 5, -1, -0.5, 5, 5, 0, 0, 5, 0, 0, 0, 5, 0, 5, 5, 5, 0, 5};
+    std::vector<int> tet{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const auto total = [&](const BodyLoads& loads) {
+        std::vector<double> forces(points.size(), 0.0);
+        BodyLoadSum sum;
+        REQUIRE(add_body_loads(loads, points, tet, 10, [](std::size_t) { return kRho; }, forces, sum) == "");
+        Eigen::Vector3d moment = Eigen::Vector3d::Zero();
+        for (std::size_t i = 0; i < 10; ++i)
+            moment += Eigen::Vector3d::Map(&points[3 * i]).cross(Eigen::Vector3d::Map(&forces[3 * i]));
+        return std::pair{sum, moment};
+    };
+    BodyLoads weight;
+    weight.gravity_g = {0, 0, -1};
+    const auto [w, about_origin] = total(weight);
+    CHECK(w.force_n.z() == doctest::Approx(-w.mass_g * 1e-6 * kG));
+    // The moment of the weight gives the centre of mass, M = c x W.
+    const double cx = -about_origin.y() / w.force_n.z(), cy = about_origin.x() / w.force_n.z();
+    BodyLoads turn;
+    turn.axis = {0, 0, 1};
+    turn.rpm = 600;
+    const double omega = 20 * std::acos(-1.0);
+    const auto t = total(turn).first;
+    CHECK(t.force_n.x() == doctest::Approx(w.mass_g * 1e-6 * omega * omega * cx));
+    CHECK(t.force_n.y() == doctest::Approx(w.mass_g * 1e-6 * omega * omega * cy));
+    CHECK(std::abs(t.force_n.z()) < 1e-12);
+    CHECK(turn.pull({3, 4, 99}).norm() == doctest::Approx(5 * omega * omega));
+}
+
+TEST_CASE("an attached mass pulls like the same force at its centre of gravity") {
+    const Box bar{0, 0, 0, 60, 10, 10};
+    json s = study({bar}, 5.0, 0.3);
+    s["fixtures"].push_back(face(bar, 0, 0.0));
+    json force = s;
+    s["material"]["density_g_cm3"] = 1e-9;  // only the attached mass counts
+    s["gravity_g"] = {0, 0, -10};
+    s["masses"] = json::array({{{"faces", face(bar, 0, 60.0)}, {"mass_g", 500.0}, {"at", {80, 5, 30}}}});
+    force["loads"] = json::array({{{"type", "force"}, {"vector", {0, 0, -500e-6 * kG * 10}}, {"at", {80, 5, 30}}, {"faces", face(bar, 0, 60.0)}}});
+    const json a = solved(s), b = solved(force);
+    CHECK(most(a, "max_disp_mm") == doctest::Approx(most(b, "max_disp_mm")).epsilon(1e-6));
+    CHECK(most(a, "max_von_mises_mpa") == doctest::Approx(most(b, "max_von_mises_mpa")).epsilon(1e-4));
+    CHECK(a["body_load"]["attached_g"] == 500.0);
+}
+
+TEST_CASE("a column buckles under its own weight where Greenhill says") {
+    const Box column{0, 0, 0, 10, 10, 200};
+    json s = study({column}, 5.0, 0.3);
+    s["fixtures"].push_back(face(column, 2, 0.0));
+    s["gravity_g"] = {0, 0, -50};
+    const json out = fea_run_buckling(s, 2);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    const double inertia = 1e4 / 12, weight = kRho * 1e-9 * kG * 50 * 2e4;
+    CHECK(out["critical_load_factor"].get<double>() == doctest::Approx(7.837 * kE * inertia / 4e4 / weight).epsilon(0.01));
+    CHECK(out["reference_load_n"].get<double>() == doctest::Approx(weight).epsilon(1e-4));
+
+    s["rotation"] = {{"axis", {0, 0, 1}}, {"rpm", 100}};
+    CHECK(fea_run_buckling(s, 2).value("error", "").find("rotation") != std::string::npos);
+}
+
+TEST_CASE("a block that rests on another presses on it with its own weight") {
+    const Box low{0, 0, 0, 20, 20, 10}, high{0, 0, 10, 20, 20, 10};
+    json s = study({low, high}, 4.0, 0.3);
+    s["material"] = {{"per_body", {{"1", s["material"]}, {"2", s["material"]}}}};
+    s["material"]["per_body"]["2"]["density_g_cm3"] = 2.7;
+    s["fixtures"].push_back(face(low, 2, 0.0));
+    s["fixtures"].push_back(face(high, 2, 20.0));
+    s["fixtures"][1]["dofs"] = {0, 1};  // keeps it from sliding, not from sinking
+    s["contact"] = {{"enabled", true}, {"max_gap_mm", 0.1}};
+    s["gravity_g"] = {0, 0, -100};
+    const json out = solved(s);
+    const double weight = 2.7e-9 * kG * 100 * 4000;
+    CHECK(out["contact"]["pairs"][0]["contact_force_n"].get<double>() == doctest::Approx(weight).epsilon(0.005));
+    CHECK(out["body_load"]["mass_g"].get<double>() == doctest::Approx(4 * (2.7 + kRho)).epsilon(1e-6));
+}
+
+TEST_CASE("weight and rotation swing with the loads of a cycle, also where parts touch") {
+    const json turning{{"gravity_g", {1, 2, 3}}, {"rotation", {{"axis", {0, 0, 1}}, {"at", {1, 0, 0}}, {"rpm", 900}}}};
+    BodyLoads full, half;
+    REQUIRE(read_body_loads(turning, full).empty());
+    REQUIRE(read_body_loads(at_load(at_load(turning, -2.0), 0.25), half).empty());
+    const Eigen::Vector3d at(7, -4, 5);
+    CHECK((half.pull(at) + 0.5 * full.pull(at)).norm() < 1e-12 * full.pull(at).norm());
+
+    const Box low{0, 0, 0, 20, 20, 10}, high{0, 0, 10, 20, 20, 10};
+    json s = study({low, high}, 4.0, 0.0);
+    s["material"]["ultimate_mpa"] = 1e6;  // no effect of the mean stress
+    s["fixtures"].push_back(face(low, 2, 0.0));
+    s["fixtures"].push_back(face(high, 0, 0.0));
+    s["fixtures"][1]["dofs"] = {0, 1};
+    s["contact"] = {{"enabled", true}, {"max_gap_mm", 0.1}};
+    s["gravity_g"] = {0, 0, -100};
+    const double peak = kRho * 1e-9 * kG * 100 * 20;  // at the bottom, under both blocks
+    s["fatigue"] = {{"ultimate_mpa", 1e6}, {"yield_mpa", 250.0}, {"se_corrected_mpa", 100.0}, {"se_base_mpa", 200.0},
+                    {"lmin", 0.5}, {"lmax", 2.0}};
+    const json out = fea_run_fatigue(s);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    CHECK(out["summary"]["cycle_ends"] == "solved");
+    CHECK(most(out, "max_cycle_stress_mpa") == doctest::Approx(2.0 * peak).epsilon(0.02));
+    CHECK(out["summary"]["theories"]["goodman"]["sa_eq_mpa"].get<double>() == doctest::Approx(0.75 * peak).epsilon(0.02));
+    CHECK(out["body_load"]["force_n"][2].get<double>() == doctest::Approx(-kRho * 1e-9 * kG * 100 * 8000).epsilon(1e-4));
+}
+
+TEST_CASE("weight and rotation that cannot be read are refused") {
+    const Box bar{0, 0, 0, 60, 10, 10};
+    json good = study({bar}, 5.0, 0.3);
+    good["fixtures"].push_back(face(bar, 0, 0.0));
+    const auto refused = [&](const char* key, const json& value, const char* says) {
+        json s = good;
+        s[key] = value;
+        const json out = fea_run_static(s);
+        CAPTURE(out.value("error", ""));
+        CHECK_FALSE(out.value("ok", true));
+        CHECK(out.value("error", "").find(says) != std::string::npos);
+    };
+    refused("gravity_g", {0, 1}, "gravity_g needs three numbers");
+    refused("gravity_g", {0, 0, 0}, "at least one non-zero load");
+    refused("rotation", {{"axis", {0, 0, 0}}, {"rpm", 5}}, "direction");
+    refused("rotation", {{"axis", {0, 0, 1}}}, "rpm");
+    refused("rotation", {{"axis", {0, 0, 1}}, {"rpm", 5}, {"speed", 1}}, "unknown key: speed");
+    refused("masses", json::array({{{"faces", face(bar, 0, 60.0)}, {"mass_g", 5.0}}}), "only with gravity_g or rotation");
+    good["material"].erase("density_g_cm3");
+    refused("gravity_g", {0, 0, -1}, "density_g_cm3");
+    std::filesystem::remove(kStep);
+}

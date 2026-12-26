@@ -179,6 +179,11 @@ struct Study {
     double boltFriction = 0.15;     // between the bolted faces
     nlohmann::json bolts = nlohmann::json::array();
     nlohmann::json welds = nlohmann::json::array();
+    // What pulls on every bit of the part: the engine's gravity_g and rotation. `masses` are parts
+    // bolted on that are not in the model; they are pulled along.
+    bool pulled = false, spins = false;
+    double pullG[3] = {0, 0, -1};
+    double spinAxis[3] = {0, 0, 1}, spinAt[3] = {0, 0, 0}, spinRpm = 1000;
     // Frequency response (modal superposition over the core modal solve).
     int   frDir = 2;                // base-excitation axis: 0..2 = X, Y, Z
     float frZeta = 0.02f;           // modal damping ratio (assumption, echoed back)
@@ -724,6 +729,7 @@ private:
     RunPageView runPage_;                            // Run page shown while studyId/node match
     void drawFixturesForm(AppState& st, Study& s);
     void drawLoadsForm(AppState& st, Study& s);
+    void drawWeightCard(AppState& st, Study& s);
     void drawMaterialCombo(AppState& st, Study& s);
     void drawMeshForm(AppState& st, Study& s);
     void drawFlowForm(AppState& st, Study& s);     // wind-tunnel setup: fluid, AoA, roughness, ref area

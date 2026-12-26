@@ -579,6 +579,52 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     out.push_back(std::move(c));
   }
 
+  // ---- weight and rotation act on every bit of the part, so their signs stand just outside it
+  float lo[3], hi[3];
+  if (pullsItself(s) && mesh && boundsOf(*mesh, lo, hi)) {
+    const P3 middle{0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])};
+    const auto outside = [&](P3 from, const P3 &way, float gap) {
+      const float size = length3(way), diagonal = std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+      float far_side = gap * diagonal;
+      for (int k = 0; k < 3; ++k) far_side += std::fabs(way[k]) / size * 0.5f * (hi[k] - lo[k]);
+      for (int k = 0; k < 3; ++k) from[k] += way[k] / size * far_side;
+      return from;
+    };
+    if (s.pulled) {
+      Condition c;
+      c.node = SimNode::Load;
+      c.sign.kind = BcKind::Force;
+      c.sign.vec = {float(s.pullG[0]), float(s.pullG[1]), float(s.pullG[2])};
+      const float size = length3(c.sign.vec);
+      c.title = std::fabs(size - 1.0f) < 1e-4f ? "Own weight" : "Acceleration";
+      c.value = kit::fmtQuantity(size, kit::unitText(kit::Unit::gAccel)) + ", pulls " + directionText(c.sign.vec) + cycle;
+      c.point = outside(middle, {-c.sign.vec[0], -c.sign.vec[1], -c.sign.vec[2]}, 0.03f);
+      out.push_back(std::move(c));
+    }
+    if (s.spins && takesRotation(s.type)) {
+      Condition c;
+      c.node = SimNode::Load;
+      c.sign.kind = BcKind::Moment;
+      c.sign.vec = c.moment = {float(s.spinAxis[0]), float(s.spinAxis[1]), float(s.spinAxis[2])};
+      c.title = "Rotation";
+      c.value = kit::fmtQuantity(s.spinRpm, "rpm") + " about " + directionText(c.moment) + cycle;
+      // The point of the axis beside the middle of the part.
+      float along = 0.0f, square = 0.0f;
+      for (int k = 0; k < 3; ++k) {
+        along += (middle[k] - float(s.spinAt[k])) * c.moment[k];
+        square += c.moment[k] * c.moment[k];
+      }
+      P3 beside{};
+      for (int k = 0; k < 3; ++k) beside[k] = float(s.spinAt[k]) + along / square * c.moment[k];
+      // Farther out than the arrow of the weight, which can stand on the same line.
+      const P3 a = outside(beside, c.moment, 0.27f),
+               b = outside(beside, {-c.moment[0], -c.moment[1], -c.moment[2]}, 0.06f);
+      c.outline = {a[0], a[1], a[2], b[0], b[1], b[2]};
+      c.point = a;
+      out.push_back(std::move(c));
+    }
+  }
+
   // ---- shaking comes in through the supports
   if (s.type == StudyType::FreqResponse) {
     Condition c;
@@ -606,7 +652,7 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     return s.definition.is_object() && s.definition.contains(key) && s.definition[key].is_array()
                ? s.definition[key] : json::array();
   };
-  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse)
+  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse || pullsItself(s))
     for (const auto &entry : list("masses")) {
       Condition c;
       c.sign.kind = BcKind::Mass;

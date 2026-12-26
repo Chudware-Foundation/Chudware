@@ -640,6 +640,8 @@ def _validate_driving_loads(method: str, study: dict) -> None:
     loads = study.get("loads")
     if not loads and study.get("bolts") and method == "sim_run_static":
         return  # tightening the bolts is a load case of its own
+    if not loads and (study.get("rotation") or any(study.get("gravity_g") or ())):
+        return  # and so are the own weight and rotation
     if not isinstance(loads, list) or not loads:
         raise ValueError(f"{method} needs at least one non-zero load")
     driven = False

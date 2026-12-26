@@ -321,7 +321,7 @@ void addMaterial(const Study &s, const json &record, const std::string &root,
     Setting nu = form::number(root + "/nu", "Poisson ratio").in(group).range(-0.999, 0.4999);
     out.push_back(nu.tip("Sideways strain per lengthwise strain. Most metals are about 0.3."));
   }
-  add("density_g_cm3", "Density", "g/cm3", true, "Needed for modes, vibration and heating over time.");
+  add("density_g_cm3", "Density", "g/cm3", true, "Needed for weight, rotation, modes, vibration and heating over time.");
   add("yield_mpa", "Yield strength", "MPa", !thermal, "Stress at which the material yields.");
   const bool repeated = s.type == StudyType::Fatigue || s.type == StudyType::FreqResponse;
   add("ultimate_mpa", "Ultimate strength", "MPa", repeated, "Stress at which it breaks.");
@@ -426,6 +426,8 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
                            "/b_mm", "/h_mm"});
   if (s.type == StudyType::Fatigue)
     out.insert(out.end(), {"/bolts", "/bolt_friction", "/welds"});
+  if (takesWeight(s.type)) // the Weight and rotation card
+    out.insert(out.end(), {"/gravity_g", "/rotation/axis", "/rotation/at", "/rotation/rpm"});
   if (s.type == StudyType::Topology)
     return {"/id", "/type", "/runs", "/last_job", "/results", "/result"};
   json typed = typedStudyJson(Study{});

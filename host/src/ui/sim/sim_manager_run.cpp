@@ -1175,6 +1175,11 @@ void SimManager::finishStaticModalPrep(
       if (!study.contains("contact")) // a study saved before it ran on the real parts
         study["contact"] = {{"max_gap_mm", 0.5}};
     }
+    if (takesWeight(prep->type)) {
+      copyNativeKeys(study, record, {"gravity_g"});
+      if (takesRotation(prep->type)) copyNativeKeys(study, record, {"rotation"});
+      if (study.contains("gravity_g") || study.contains("rotation")) copyNativeKeys(study, record, {"masses"});
+    }
     if (prep->type == StudyType::Modal || prep->type == StudyType::FreqResponse)
       copyNativeKeys(study, record, {"masses"});
     if (prep->type == StudyType::FreqResponse) {
@@ -1929,7 +1934,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
-                                       "bolts", "welds", "contact", "plasticity"});
+                                       "bolts", "welds", "contact", "plasticity", "body_load"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
