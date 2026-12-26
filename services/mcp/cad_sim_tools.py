@@ -7785,6 +7785,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         summary.contact_edges.elsewhere (same shape as inner_corner), the movement and the
         forces, and say what was left out (left_out_mm). A contact_edge_stress warning says that
         the peak lies elsewhere, so it and min_fos stand.
+        summary.bolt_squeeze marks values between the head and nut of a tight bolt, where the
+        metal may yield because the metal around holds it in: head_pressure_limit_mpa is the limit
+        there. Its elsewhere leaves only the squeeze of the bolts out: decide by that min_fos.
         MOVEMENT ONLY: a loose pin tilts until two or three points of the mesh touch. That is
         too few for a pressure, but it settles how far the pin moves. Then the study is ok, with a
         contact_few_points warning and resolution.mode "movement_only". Quote only max_disp_mm,

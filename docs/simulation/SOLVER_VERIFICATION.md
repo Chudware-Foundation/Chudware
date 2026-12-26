@@ -1117,6 +1117,31 @@ elsewhere, the result says so and its safety factor stands.
 
 To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it".
 
+### The metal under a tight bolt
+
+A bolt presses hard on the metal under its head. Pressing it past its yield strength is no failure by itself, because the
+metal around holds it in. The bolt check limits the pressure instead, to the ultimate strength where that is known. The
+safety factor used to count that pressure as well, so one result could say that the joint holds and that the part yields.
+
+Two plates of A36 steel (yield 250 MPa, 12 and 15 mm thick) under an M5 bolt of grade 12.9 with 10.3 kN of preload and no
+other load. The head presses with 312 MPa, and 400 are allowed:
+
+| Element size, quadratic | Highest stress | Safety factor with the squeeze | Highest stress without it | Safety factor without it |
+|---|---|---|---|---|
+| 5 mm | 333 MPa | 0.75 | 178 MPa | 1.40 |
+| 3.5 mm | 347 MPa | 0.72 | 150 MPa | 1.66 |
+
+Only the pressure that tightening alone puts between head and nut is set aside, in every direction, because the seat also
+pushes the metal inwards to the hole. The stress from the loads and any tension from the tightening count as before. The
+result keeps the first values and marks them in `summary.bolt_squeeze`. A head that presses harder than its limit gets no
+such mark. The value without the squeeze still depends on the mesh when the elements are as large as the seat, as here.
+
+A strip pulled to 327 MPa between two bolt holes still fails, although its bolts squeeze it.
+
+To run it again: `test_fea_contact`, "bolts: a head may press as hard as the calculator allows, and no harder" and "bolts:
+only the squeeze of the bolt is set aside, not what else stresses the metal there"; and
+`services/mcp/test_fea_contact_live.py::test_overloaded_metal_between_two_bolt_holes_is_not_passed`.
+
 ### The stress at a fixed face
 
 A perfectly rigid clamp makes the stress at its edge follow the mesh, so the two rows of elements beside a

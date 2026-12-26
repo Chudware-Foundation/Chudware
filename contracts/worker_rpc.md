@@ -5052,6 +5052,17 @@ it is refused as before.
   xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
 - `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
 
+## Values under a tight bolt (2026-12-26, additive)
+
+- Between the head and nut of a bolt, tightening presses the metal, often past its yield strength. The metal around holds
+  it in, and `head_pressure_limit_mpa` limits that. Stresses and safety factors that lie there are marked in
+  `summary.bolt_squeeze`: `affected`, `at_mm`, `elsewhere` and `elsewhere_at_mm` as in `summary.loose_elements`.
+- Here `elsewhere` counts every place of the part, those under the bolt too, but without the pressure that tightening alone
+  puts there. The stress from the loads and any tension from the tightening still count. A verdict follows from it.
+- A bolt whose head presses harder than its limit is not marked, nor is a tapped hole below the start of its thread.
+- `summary.higher_before` compares the values without that pressure. `sim_run_fatigue` marks only `max_cycle_stress_mpa` and
+  `yield_fos`: the change of stress under a bolt counts for the life.
+
 ## A fatigue life where parts touch (2026-12-26, additive)
 
 - The tool `run_fea_fatigue` takes `contact`, an object with `run_fea_contact`'s `max_gap_mm`, `max_iterations`,

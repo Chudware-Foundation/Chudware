@@ -1382,7 +1382,7 @@ def postcheck(
     kind = _study_kind(study)
     material_value = study.get("material")
     mat = material_value if isinstance(material_value, dict) else {}
-    vm = _finite_float(results.get("max_von_mises_mpa"), nonnegative=True)
+    vm = _finite_float(loose_elements.judged(results, "max_von_mises_mpa"), nonnegative=True)
     no_fos = part_movement.not_valid(results)
     yield_mpa = _finite_float(mat.get("yield_mpa"), positive=True)
     ultimate_mpa = _finite_float(mat.get("ultimate_mpa"), positive=True)
@@ -1657,7 +1657,8 @@ def postcheck(
         if verdict == "PASS":
             verdict = "WARN"
 
-    if loose_elements.affected(results, "max_von_mises_mpa") and not no_fos:
+    if (loose_elements.affected(results, "max_von_mises_mpa") and not no_fos
+            and vm == results.get("max_von_mises_mpa")):
         # The margin above rests on a value that is not the part's own, so it settles nothing.
         place = loose_elements.block_name(results, "max_von_mises_mpa")
         at_corner = place in ("inner_corner", "contact_edges")

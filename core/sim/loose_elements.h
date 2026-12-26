@@ -60,9 +60,10 @@ struct SummaryExtreme {
     std::array<double, 3> beside_at{};
 };
 
-// The blocks of a summary that can hold marks: here, sim/inner_corner.h, and the sharp edges that
-// touching parts press on.
-inline constexpr const char* kMarkBlocks[] = {"loose_elements", "inner_corner", "contact_edges"};
+// The blocks of a summary that can hold marks: here, sim/inner_corner.h, the sharp edges that
+// touching parts press on, and the metal that a bolt squeezes between head and nut. The last is not left out
+// of the value elsewhere: it counts there without the squeeze (LoadState::judged).
+inline constexpr const char* kMarkBlocks[] = {"loose_elements", "inner_corner", "contact_edges", "bolt_squeeze"};
 
 // A scalar of the summary over the part's own places: the value elsewhere where one is marked.
 nlohmann::json own_value(const nlohmann::json& summary, const char* key);

@@ -202,6 +202,9 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
   warning its peak stress and FoS follow the mesh. Judge the part by
   summary.contact_edges.elsewhere, and round those edges to judge the stress there.
+  A tight bolt squeezes the metal under its head, often past yield, and head_pressure_limit_mpa is the limit
+  for that. summary.bolt_squeeze.elsewhere gives stress and FoS without it: decide by those. It is absent
+  where a head presses too hard.
   closed_fit=True closes the clearances and can make movement and stress far too low.
   summary.higher_before gives a load on the way at which the part was stressed more than at the
   end (an arm that then meets a stop): judge the part by that min_fos.

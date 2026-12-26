@@ -275,14 +275,15 @@ MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector
             places[x.key] = rounded(where);
             char text[64];
             std::snprintf(text, sizeof text, "%.4g", value);
-            note += std::string(" Elsewhere in the part: ") + text + " near " +
+            note += (std::string(block) == "bolt_squeeze" ? " Without that squeeze: " : " Elsewhere in the part: ") +
+                    std::string(text) + " near " +
                     place(where) + ".";
             unsigned others = 0;
             for (std::size_t i = 0; x.marked && i < zone.size(); ++i)
                 if (!zone[i] && (*x.marked)[i] && !(x.only && !(*x.only)[i]) && better((*x.field)[i], rest_value))
                     others |= (*x.marked)[i];
             const char* const names[] = {"the loose elements of the mesh", "the sharp inner corners",
-                                         "the sharp edges where parts touch"};
+                                         "the sharp edges where parts touch", "the squeeze of the bolts"};
             for (std::size_t b = 0; b < std::size(kMarkBlocks); ++b)
                 if (others >> b & 1U) note += std::string(" That also leaves out ") + names[b] + ".";
             also |= others;

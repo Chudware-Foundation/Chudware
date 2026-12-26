@@ -5,11 +5,40 @@
 #include <numeric>
 #include <utility>
 
+#include "sim/fea_static.h"
+
 namespace chudware::sim {
 
 double von_mises_of(const Eigen::Matrix3d& s) {
     const Eigen::Matrix3d d = s - Eigen::Matrix3d::Identity() * (s.trace() / 3.0);
     return std::sqrt(1.5) * d.norm();
+}
+
+LoadState load_state_of(const FeaStaticResult& r) {
+    LoadState out;
+    out.von_mises = r.von_mises;
+    out.tensor = {r.stress_xx, r.stress_yy, r.stress_zz, r.stress_xy, r.stress_yz, r.stress_xz};
+    out.squeeze = r.bolt_squeeze;
+    return out;
+}
+
+double LoadState::judged(std::size_t i) const {
+    if (squeeze[0].empty() || !(squeeze[0][i] + squeeze[1][i] + squeeze[2][i] > 0.0)) return von_mises[i];
+    const Eigen::Matrix3d all = matrix_at(tensor, i);
+    // The elements around a node differ. What that adds to the average of the node stays.
+    const double scatter = std::max(0.0, von_mises[i] - von_mises_of(all));
+    return std::min(von_mises[i], von_mises_of(all + matrix_at(squeeze, i)) + scatter);
+}
+
+void LoadState::set_squeeze_aside() {
+    if (squeeze[0].empty()) return;
+    std::vector<double> eased(von_mises.size());
+    for (std::size_t i = 0; i < eased.size(); ++i) eased[i] = judged(i);
+    von_mises = std::move(eased);
+    for (std::size_t k = 0; k < 6; ++k) {
+        for (std::size_t i = 0; i < tensor[k].size(); ++i) tensor[k][i] += squeeze[k][i];
+        squeeze[k].clear();
+    }
 }
 
 double mean_tension(const LoadState& low, const LoadState& high, std::size_t i) {
