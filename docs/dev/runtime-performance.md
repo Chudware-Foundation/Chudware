@@ -535,6 +535,21 @@ best of two alternating runs:
 `make_drawing` takes as long as before: it works out the lines. The answers of the tools are the same
 word for word, there and on drawings of random parts.
 
+### Auditing the drawing of a large assembly
+
+`audit_drawing` checks that every bore has a callout. For each bore it went through every circle of every
+view, twice, compared each circle with all those already found, and compared the bore with every other
+bore. It now indexes the circles of a view by face and by position, and works out the bores that share a
+callout once per feature.
+
+| Components | Circles | Before | After |
+| ---: | ---: | ---: | ---: |
+| 48 | 480 | 3.9 s | 0.3 s |
+| 72 | 720 | 10.5 s | 0.4 s |
+| 240 | 2,400 | 352 s | 0.6 s |
+
+The reports are the same, and so are those of 6,000 random drawings.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

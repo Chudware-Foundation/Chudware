@@ -610,6 +610,7 @@ def _view_circles(view: dict, sids: Optional[set] = None,
     """
     scale = _view_scale(view)
     out: list = []
+    by_cell: dict = {}  # the circles centred in each square millimetre, in the order of `out`
     for arc in view.get("arcs") or []:
         if not isinstance(arc, dict):
             continue
@@ -628,12 +629,17 @@ def _view_circles(view: dict, sids: Optional[set] = None,
         if sids is not None and not matched:
             continue
         center = [float(c[0]), float(c[1])]
-        item = next((o for o in out
-                     if abs(o["center"][0] - center[0]) < _SAME_CIRCLE_MM
-                     and abs(o["center"][1] - center[1]) < _SAME_CIRCLE_MM
-                     and abs(o["radius"] - float(r_sheet)) < _SAME_CIRCLE_MM
-                     and o["closed"] == closed), None)
+        cells = {(math.floor(center[0] + dx), math.floor(center[1] + dy))
+                 for dx in (-_SAME_CIRCLE_MM, _SAME_CIRCLE_MM)
+                 for dy in (-_SAME_CIRCLE_MM, _SAME_CIRCLE_MM)}
+        same = [i for cell in cells for i in by_cell.get(cell, ())
+                if abs(out[i]["center"][0] - center[0]) < _SAME_CIRCLE_MM
+                and abs(out[i]["center"][1] - center[1]) < _SAME_CIRCLE_MM
+                and abs(out[i]["radius"] - float(r_sheet)) < _SAME_CIRCLE_MM
+                and out[i]["closed"] == closed]
+        item = out[min(same)] if same else None
         if item is None:
+            by_cell.setdefault((math.floor(center[0]), math.floor(center[1])), []).append(len(out))
             item = {"center": center, "radius": float(r_sheet),
                     "model_radius": float(r_sheet) / scale, "closed": closed,
                     "visible": False, "edge_sids": [], "face_sids": [], "matched": []}
@@ -650,6 +656,21 @@ def _view_circles(view: dict, sids: Optional[set] = None,
                 item["matched"].append(m)
     out.sort(key=lambda it: (round(it["center"][0], 6), round(it["center"][1], 6)))
     return out
+
+
+def _circle_finder(view: dict):
+    """``_view_circles(view, sids)`` for many *sids*, without going through every arc each time."""
+    arcs = view.get("arcs") or []
+    by_sid: dict = {}
+    for i, arc in enumerate(arcs):
+        for sid in _src_sids(arc.get("src")) if isinstance(arc, dict) else ():
+            by_sid.setdefault(sid, []).append(i)
+
+    def find(sids: set) -> list:
+        picked = sorted({i for sid in sids for i in by_sid.get(sid, ())})
+        return _view_circles({**view, "arcs": [arcs[i] for i in picked]}, sids) if picked else []
+
+    return find
 
 
 def _views_of(full: dict) -> list:
@@ -2184,21 +2205,32 @@ def _model_drawing_coverage(full: dict, source: str) -> list[dict]:
                          "candidate_view_ids": [],
                          "evidence": {"feature_ref": feature, "nominal": nominal,
                                       "source_param": proposal.get("source_param")}})
+    finders = [(view, _circle_finder(view)) for view in views]
+    by_owner: dict = {}
+    groups: dict = {}
+    for bore in bores:
+        by_owner.setdefault(bore.get("owner_feature"), []).append(bore)
     for bore in bores:
         sid = bore["sid"]
         match = None
-        for view in views:
-            circles = _view_circles(view, {sid})
-            owner = bore.get("owner_feature")
-            same_feature = {other["sid"] for other in bores
-                            if owner and other.get("owner_feature") == owner
-                            and isinstance(other.get("radius"), (int, float))
-                            and isinstance(bore.get("radius"), (int, float))
-                            and math.isclose(other["radius"], bore["radius"], abs_tol=1e-4)}
-            group = ([candidate for candidate in _view_circles(view, same_feature)
-                      if candidate["visible"] and isinstance(bore.get("radius"), (int, float))
-                      and math.isclose(candidate["model_radius"], bore["radius"], abs_tol=1e-4)]
-                     if same_feature else [])
+        for view, find_circles in finders:
+            circles = find_circles({sid})
+            if not any(circle["visible"] for circle in circles):
+                continue
+            radius = bore.get("radius")
+            group = []
+            if bore.get("owner_feature") and isinstance(radius, (int, float)):
+                # Every bore of a feature repeats this, and the copies of a part share its features.
+                key = (id(view), bore["owner_feature"], radius)
+                if key not in groups:
+                    groups[key] = [
+                        circle for circle in find_circles(
+                            {other["sid"] for other in by_owner[bore["owner_feature"]]
+                             if isinstance(other.get("radius"), (int, float))
+                             and math.isclose(other["radius"], radius, abs_tol=1e-4)})
+                        if circle["visible"]
+                        and math.isclose(circle["model_radius"], radius, abs_tol=1e-4)]
+                group = groups[key]
             for circle in circles:
                 if not circle["visible"]:
                     continue
@@ -2333,6 +2365,7 @@ def _audit_standards_sheet(full: dict, rows: list[dict]) -> dict:
 
 
     annotations = _all_annotations(full)
+    circles_in: dict = {}
     for annotation in annotations:
         if annotation.get("stale"):
             fail("annotation_anchor", "stale_dimension",
@@ -2341,14 +2374,16 @@ def _audit_standards_sheet(full: dict, rows: list[dict]) -> dict:
                  "Delete the dimension and place it again on the current model.",
                  view_id=annotation.get("view_id"), annotation_id=annotation.get("id"))
         if _canon_word(annotation.get("kind")) == "hole_callout":
-            view = _find_view(full, annotation.get("view_id")) or {}
+            view_id = annotation.get("view_id")
+            if view_id not in circles_in:
+                circles_in[view_id] = _view_circles(_find_view(full, view_id) or {})
             center, value = annotation.get("center"), annotation.get("value")
             measured = (isinstance(center, list) and len(center) == 2
                         and isinstance(value, (int, float))
                         and any(circle["visible"] and
                                 math.dist(center, circle["center"]) < 1e-3 and
                                 math.isclose(value, 2 * circle["model_radius"], abs_tol=1e-4)
-                                for circle in _view_circles(view)))
+                                for circle in circles_in[view_id]))
             if not measured:
                 fail("annotation_anchor", "hole_callout_model_mismatch",
                      f"hole callout {annotation.get('id')} no longer matches a projected model circle",
