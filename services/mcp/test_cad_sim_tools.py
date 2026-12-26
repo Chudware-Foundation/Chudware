@@ -221,7 +221,10 @@ def test_fatigue_accepts_the_polar_plural_load(bc_doc):
     [({}, "explicit kf"), ({"kf": 0.9}, "kf must be >= 1"),
      ({"kf": 2}, "stress_basis='nominal'"),
      ({"kf": 2, "stress_basis": "resolved"}, "double-counts"),
-     ({"hot_spot": "node-1"}, "location-specific")])
+     ({"hot_spot": "node-1"}, "location-specific"),
+     ({"kf": 1, "contact": {"friction": 0.2}}, "check sliding with run_fea_contact"),
+     ({"kf": 1, "contact": {"gap": 0.2}}, "unknown settings ['gap']"),
+     ({"kf": 1, "contact": 0.2}, "contact must be an object")])
 def test_fatigue_refuses_missing_or_inappropriate_notch_information(bc_doc, extra, message):
     out = json.loads(_dispatch()("run_fea_fatigue")(
         doc_id=bc_doc, fixtures=["bottom"],
@@ -250,6 +253,26 @@ def test_fatigue_nominal_kf_reaches_job_metadata_without_changing_marin(
     assert meta["kf"] == 1.8 and meta["stress_basis"] == "nominal"
     assert payload["params"]["study"]["fatigue"]["se_corrected_mpa"] == \
         meta["marin"]["se_corrected_mpa"]
+
+
+def test_fatigue_with_contact_solves_the_contact_tools_study(bc_doc, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sim_tools, "_run_solve",
+                        lambda kind, stage, payload, meta, **kw: seen.append((kind, payload, meta)) or {"ok": True})
+    monkeypatch.setattr(sim_tools, "_autosave_all_open", lambda: None)
+    out = json.loads(_dispatch()("run_fea_fatigue")(
+        doc_id=bc_doc, fixtures=["bottom"], loads=[{"face": "top", "force": [0, 0, -2000]}],
+        material="steel", kf=1, load_type="zero_based", mesh_fineness=0.3,
+        contact={"max_gap_mm": 0.2, "interface_size_mm": 1.5}))
+    assert out["ok"] is True, out
+    kind, payload, meta = seen[0]
+    study = payload["params"]["study"]
+    assert kind == meta["analysis"] == "fea_fatigue" and payload["method"] == "sim_run_fatigue"
+    assert study["contact"]["max_gap_mm"] == 0.2 and study["contact"]["interface_size_mm"] == 1.5
+    assert "friction" not in study["contact"]
+    assert study["fatigue"]["lmin"] == 0.0 and study["mesh_order"] == 2 and study["fineness"] == 0.3
+    assert study["material"]["ultimate_mpa"] == study["fatigue"]["ultimate_mpa"]
+    assert meta["setup_check"]
 
 
 @pytest.mark.parametrize("applied,explicit,expected_ultimate", [
