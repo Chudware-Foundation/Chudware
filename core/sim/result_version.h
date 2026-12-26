@@ -21,7 +21,8 @@
 //    contact read up to twice too high. Parts with fillets that fade out or with rounded pipe joints
 //    keep their edges; before, the mesh of such a part could cut them up. Glued and touching faces pass
 //    their load over the pieces that both meshes share; before, the stress at a joint of two unlike
-//    meshes could be 50 % off.
+//    meshes could be 50 % off. The bore of a boss that touches the edge of its plate stays open; in some
+//    parts it was filled in.
 #pragma once
 
 namespace chudware::sim {
