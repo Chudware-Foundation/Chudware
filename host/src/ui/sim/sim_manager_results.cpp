@@ -718,23 +718,26 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
   // An open ring, so the colour at the point itself stays visible, and the value well clear of it
   // on a leader: outwards from the middle of the view and up, or down where the view ends.
   const float line = ImGui::GetTextLineHeight(), r = line * 0.6f, pad = metrics::px(4);
-  // On the far side of the part the ring stands on the colour of another place: say so.
+  // On the far side of the part, or where the exaggerated movement draws another part over the point, the
+  // ring stands on the colour of another place: say so.
   std::array<float, 17> view;
   std::copy(vp.cam.mvp.m, vp.cam.mvp.m + 16, view.begin());
   view[16] = st.renderer->drawnDeformScale();
   if (view != extreme_.view && !vp.navigating) {
     extreme_.view = view;
-    float o[3], d[3], value = 0.0f, gap = 0.0f;
+    float o[3], d[3], value = 0.0f, gap = 0.0f, apart = 0.0f;
     Vec3 front, shift;
     simscene::screenRay(vp, at, o, d);
     if (st.renderer->probeScalar(st.activeScalarField, {o[0], o[1], o[2]}, {d[0], d[1], d[2]}, front, shift, value)) {
+      apart = std::hypot(front.x - extreme_.position[0], front.y - extreme_.position[1], front.z - extreme_.position[2]);
       front = front + shift * view[16];
       gap = (p[0] - front.x) * d[0] + (p[1] - front.y) * d[1] + (p[2] - front.z) * d[2];
     }
-    extreme_.farSide = gap > 4.0f * st.renderer->worldPerPixel(vp.vh);
+    const float reach = 4.0f * st.renderer->worldPerPixel(vp.vh);
+    extreme_.hidden = gap > reach ? " (far side)" : gap > -reach && apart > reach ? " (hidden)" : "";
   }
   extreme_.at = {at.x, at.y};
-  const std::string text = extreme_.text + (extreme_.farSide ? " (far side)" : "");
+  const std::string text = extreme_.text + extreme_.hidden;
   const ImVec2 size = ImGui::CalcTextSize(text.c_str());
   const ImVec2 box(size.x + pad * 2.0f, size.y + pad * 2.0f);
   ImVec2 lo = vp.imgMin, hi = vp.imgMax;
@@ -1313,10 +1316,13 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                                                                        : "Finite life") +
                   (lifeLoose ? std::string(", leaving out ") + lifeWords.without + "," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
                   " reliability (" + kTheoryNames[m] + ").";
-        if (lifeLoose && lifeRest >= 1e6 &&
-            std::string(loosenote::blockName(sm, "crit_sigma_a")) == "inner_corner")
+        const std::string lifeAt = lifeLoose && lifeRest >= 1e6 ? loosenote::blockName(sm, "crit_sigma_a") : "";
+        if (lifeAt == "inner_corner")
           verdict = "No verdict: a changing load cracks the part at the sharp inner corner first. Give "
                     "the corner its real radius and run again.";
+        if (lifeAt == "contact_edges")
+          verdict = "No verdict: a changing load can wear and crack the part where it presses on a sharp "
+                    "edge. Round that edge and run again.";
         if (yields)
           verdict = "The part yields the first time the full load is applied, so it has no fatigue "
                     "life. Lower the stress or use a stronger material.";

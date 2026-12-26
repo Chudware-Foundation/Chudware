@@ -656,11 +656,11 @@ public:
     const nlohmann::json& boardResult() const { return ho_.result; }
     // The mark of the highest or lowest value, while it is on screen: its place, its solved value and
     // whether it says that the part hides the point.
-    bool resultMark(float at[2], float& value, bool& farSide) const {
+    bool resultMark(float at[2], float& value, bool& hidden) const {
         if (!(extreme_.box[2] > extreme_.box[0])) return false;
         std::copy(extreme_.at.begin(), extreme_.at.end(), at);
         value = extreme_.value;
-        farSide = extreme_.farSide;
+        hidden = *extreme_.hidden != '\0';
         return true;
     }
 
@@ -740,8 +740,8 @@ private:
         std::array<float, 3> position{}, displacement{};
         std::string text;
         float value = 0.0f;          // as solved
-        std::array<float, 17> view{};  // the camera and the deformation `farSide` was found for
-        bool farSide = false;        // the part hides the point
+        std::array<float, 17> view{};  // the camera and the deformation `hidden` was found for
+        const char* hidden = "";     // words for the label when a part is drawn over the point
         std::array<float, 2> at{};   // on screen
         std::array<float, 4> box{};  // its ring and label on screen in this frame; empty when not drawn
     } extreme_;

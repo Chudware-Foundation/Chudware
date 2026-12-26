@@ -5052,13 +5052,29 @@ it is refused as before.
   xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
 - `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
 
+## Values beside sharp contact edges (2026-12-26, additive)
+
+- When `contact.edge_force_fraction` is high enough for a warning (2026-12-22 above), stresses and safety factors that lie
+  beside such an edge are marked in `summary.contact_edges`: `affected`, `at_mm`, `elsewhere` and `elsewhere_at_mm`
+  as in `summary.loose_elements`, and `left_out_mm`, the largest distance that `elsewhere` leaves out. Each affected key gets
+  `<key>_note`. A key that another block marks is not marked again. `sim_run_fatigue` marks its keys as it does for
+  `inner_corner`, and a hot spot there carries `at_contact_edge` true.
+- `contact_edge_peak:` now starts the warning only when `max_von_mises_mpa` or `min_fos` lies there, and only then is
+  `peak_stress_converges` false. Otherwise the warning starts with `contact_edge_stress:`, and both values stand.
+- The area left out is a tenth of the square root of the candidate contact area as before, and now also every element that
+  touches the edge. `max_von_mises_away_from_contact_edges_mpa` is read as `max_von_mises_mpa` is, clear of fixtures.
+- `elsewhere` in every block leaves out the places of all of them. When another block's places hold more than the value
+  elsewhere, `also_left_out` lists that block, and the note says so.
+- A study that yields is not marked. The warning is then about the plastic strain.
+
 ## A higher stress before the full load (2026-12-26, additive)
 
 - A static study with contact, without friction or yielding, looks at how the stress starts and how it ends. When it could
   have been more than 3 % higher in between, the loads that matter are solved too, up to 8.
 - `summary.higher_before` is there when the part was stressed most before the full load: `{load, max_von_mises_mpa,
   min_fos}`, with `load` as a share of the full one. 0 means that the bolts are tight and no load acts yet. All other
-  values stay those of the full load. A `stress_higher_before` warning says the same, or that such a load was not found.
+  values stay those of the full load. Loose elements and contact edges don't count, nor does an inner
+  corner when the full load marks it. A `stress_higher_before` warning says the same, or that such a load was not found.
 - With bolts, or with a part that nothing holds before a gap closes, it only looks back from the full load. A stress that
   rose, fell and rises again can then stay unnoticed.
 - A study that sets `stress_rate` itself gets no such check. With `bolts`, `stress_rate` leaves the tightening out.

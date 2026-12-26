@@ -1,20 +1,29 @@
 """Headline values that are not the part's own: those on loose elements of the mesh
-(core/sim/loose_elements.h) and those at a sharp inner corner (core/sim/inner_corner.h).
+(core/sim/loose_elements.h), those at a sharp inner corner (core/sim/inner_corner.h) and those
+beside a sharp edge that a part presses on.
 
 The solver keeps such a value, adds ``<key>_note`` beside it and gives the same value for the
-rest of the part in ``summary["loose_elements"]`` or ``summary["inner_corner"]``. Whatever copies
-one of those values takes its mark along with ``marks``.
+rest of the part in the block of that name, one of ``BLOCKS``. Whatever copies one of those
+values takes its mark along with ``marks``.
 """
 
 import math
 
+# Words for the place in running text, the note, and what the value elsewhere leaves out.
 _BLOCKS = {
     "loose_elements": ("on a loose mesh element, may be false",
-                       "Lies on or beside a loose element of the mesh and may be false."),
+                       "Lies on or beside a loose element of the mesh and may be false.",
+                       "the loose elements"),
     "inner_corner": ("at a sharp inner corner, where it follows the mesh",
                      "Lies at a sharp inner corner, where the exact stress has no limit, so it "
-                     "follows the mesh."),
+                     "follows the mesh.",
+                     "the sharp inner corners"),
+    "contact_edges": ("beside a sharp edge that a part presses on, where it follows the mesh",
+                      "Lies beside a sharp edge that a part presses on, where the exact stress has "
+                      "no limit, so it follows the mesh.",
+                      "the sharp edges where parts touch"),
 }
+BLOCKS = tuple(_BLOCKS)
 
 
 def _blocks(summary):
@@ -25,7 +34,7 @@ def _blocks(summary):
 
 
 def block_name(summary, key) -> str:
-    """The block that marks ``key``: "loose_elements", "inner_corner" or ""."""
+    """The block that marks ``key``, one of ``BLOCKS``, or ""."""
     return next((name for name, block in _blocks(summary) if key in (block.get("affected") or [])), "")
 
 
@@ -46,6 +55,15 @@ def where(summary, key) -> str:
     """A few words for a value in running text."""
     name = block_name(summary, key)
     return _BLOCKS[name][0] if name else ""
+
+
+def left_out(summary, key) -> str:
+    """What the value elsewhere leaves out."""
+    name = block_name(summary, key)
+    if not name:
+        return ""
+    also = [other for other in summary[name].get("also_left_out") or [] if other in _BLOCKS]
+    return " and ".join(_BLOCKS[place][2] for place in (name, *also))
 
 
 def note(summary, key) -> str:

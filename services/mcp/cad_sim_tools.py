@@ -2549,8 +2549,8 @@ def _collect_static(
         summary["hot_spot_cluster_radius_mm"] = res.get("hot_spot_cluster_radius_mm")
         summary["hot_spot_note"] = ("Unmasked nodal peaks separated by one delivered mesh size; "
                                     "FoS may be capped at 15 and peaks may be singular.")
-        # "Refine there" is wrong advice at a sharp inner corner: that mark says what helps.
-        at_corner = loose_elements.block_name(summary, "max_von_mises_mpa") == "inner_corner"
+        # "Refine there" is wrong advice at a sharp corner or edge: that mark says what helps.
+        at_corner = loose_elements.block_name(summary, "max_von_mises_mpa") in ("inner_corner", "contact_edges")
         unresolved = None if at_corner else _setup.peak_note(spots)
         if unresolved:
             evidence["peak_note"] = unresolved
@@ -2966,7 +2966,9 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 f"{loose_elements.where(raw['summary'], 'theories')}. `elsewhere` is the same for "
                 "the rest of the part."
                 + (" A changing load cracks the part at that corner first, so this gives no verdict: "
-                   "add the real radius and run again." if mark == "inner_corner" else ""),
+                   "add the real radius and run again." if mark == "inner_corner" else
+                   " A changing load can wear and crack the part at that edge first, so this gives no "
+                   "verdict: round the edge and run again." if mark == "contact_edges" else ""),
                 "elsewhere": fa.fatigue_summarize(rest, se, sut, theory=theory, kf=kf),
             }
             _no_life_after_yield(life[mark]["elsewhere"], loose_elements.elsewhere(raw["summary"], "yield_fos"))
@@ -2979,7 +2981,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     if no_fos := part_movement.no_safety_factor(raw["summary"]):
         for row in (life, *life["theories"].values()):
             row.update(cycles=None, regime="not_valid", fos_endurance=None)
-        for block in ("loose_elements", "inner_corner"):
+        for block in loose_elements.BLOCKS:
             life.pop(block, None)
         life["fos_note"] = no_fos
     life.update(
@@ -3012,7 +3014,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "fos_endurance": life["fos_endurance"],
                 **({"yield_fos": life["yield_fos"]} if "yield_fos" in life else {}),
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
-                **{k: life[k] for k in ("loose_elements", "inner_corner") if k in life},
+                **{k: life[k] for k in loose_elements.BLOCKS if k in life},
             },
             **_solver_warnings(raw),
         },
@@ -7728,9 +7730,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         above 0.05 a contact_pressure_coarse warning gives the interface_size_mm to try.
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
         0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in
-        its hole), a contact_edge_peak warning says the peak
-        stress and min_fos are not converged figures; quote
-        summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
+        its hole), the exact stress at those edges has no limit and follows the mesh. A
+        contact_edge_peak warning says that the peak stress lies there: judge the part by
+        summary.contact_edges.elsewhere (same shape as inner_corner), the movement and the
+        forces, and say what was left out (left_out_mm). A contact_edge_stress warning says that
+        the peak lies elsewhere, so it and min_fos stand.
         MOVEMENT ONLY: a loose pin tilts until two or three points of the mesh touch. That is
         too few for a pressure, but it settles how far the pin moves. Then the study is ok, with a
         contact_few_points warning and resolution.mode "movement_only". Quote only max_disp_mm,

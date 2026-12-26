@@ -1659,7 +1659,8 @@ def postcheck(
 
     if loose_elements.affected(results, "max_von_mises_mpa") and not no_fos:
         # The margin above rests on a value that is not the part's own, so it settles nothing.
-        at_corner = loose_elements.block_name(results, "max_von_mises_mpa") == "inner_corner"
+        place = loose_elements.block_name(results, "max_von_mises_mpa")
+        at_corner = place in ("inner_corner", "contact_edges")
         rest = loose_elements.elsewhere(results, "max_von_mises_mpa")
         finding = "Max stress: " + loose_elements.note(results, "max_von_mises_mpa")
         if rest is not None and yield_mpa is not None:
@@ -1674,8 +1675,10 @@ def postcheck(
             "numbers": {"max_stress_mpa": vm, "max_stress_elsewhere_mpa": rest},
             "candidate_fixes": [{
                 "action": "add_fillet",
-                "params": {"hint": "Give the inner edge its real radius and solve again."},
-                "basis": "The exact stress at a sharp inner corner has no limit; it rises with "
+                "params": {"hint": "Give the " + ("inner edge" if place == "inner_corner"
+                                                  else "edge that presses") +
+                                   " its real radius and solve again."},
+                "basis": "The exact stress at such a sharp edge has no limit; it rises with "
                          "every finer mesh.",
                 "predicted_effect": "The peak settles, so it can be judged.",
                 "confidence": "measured",
@@ -1688,11 +1691,11 @@ def postcheck(
             }],
             "helper_tools": ["run_fea_static"] + ([] if at_corner else ["run_fea_convergence"]),
             "source": {"kind": "calc",
-                       "detail": "summary." + loose_elements.block_name(results, "max_von_mises_mpa")},
+                       "detail": "summary." + place},
         })
     spots = results.get("hot_spots") or []
     if (spots and spots[0].get("at_sharp_edge") is True and spots[0].get("sharp_edge_warning")
-            and not spots[0].get("at_inner_corner")):
+            and not spots[0].get("at_inner_corner") and not spots[0].get("at_contact_edge")):
         peak = spots[0]
         items.append({
             "schema": "aicad.advisory/1",

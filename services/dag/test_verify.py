@@ -140,6 +140,7 @@ def test_verify_pass(check_type, tool_result):
     ("fatigue",      _tool_ok(regime="not_valid")),
     ("fatigue",      _tool_ok(regime="yields_first_cycle", fos_endurance=1.67)),
     ("fatigue",      _tool_ok(regime="infinite", inner_corner={"note": "no verdict"})),
+    ("fatigue",      _tool_ok(regime="infinite", contact_edges={"note": "no verdict"})),
     ("buckling",     _tool_ok(critical_load_factor=None)),
     ("contact",      _contact_ok(min_fos=0.8)),
     ("contact",      _contact_ok(min_fos=None)),  # loose elements or linear elements: no verdict

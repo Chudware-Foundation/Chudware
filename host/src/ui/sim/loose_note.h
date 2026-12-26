@@ -1,12 +1,13 @@
 // Headline values that are not the part's own: those on loose elements of the mesh
-// (core/sim/loose_elements.h) and those at a sharp inner corner (core/sim/inner_corner.h). The
-// solver keeps such a value, marks it, and gives the same value for the rest of the part. Every
+// (core/sim/loose_elements.h), those at a sharp inner corner (core/sim/inner_corner.h) and those
+// beside a sharp edge that a part presses on. The solver keeps such a value, marks it, and gives the same value for the rest of the part. Every
 // place that shows one shows both. No GUI types: host/tests.
 #pragma once
 
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <optional>
 #include <string>
 
@@ -21,9 +22,11 @@ inline const nlohmann::json *child(const nlohmann::json *in, const std::string &
   return it == in->end() ? nullptr : &*it;
 }
 
+inline constexpr const char *kBlocks[] = {"loose_elements", "inner_corner", "contact_edges"};
+
 // The block of `summary` that marks its value `key`, or nullptr.
 inline const char *blockName(const nlohmann::json &summary, const std::string &key) {
-  for (const char *name : {"loose_elements", "inner_corner"}) {
+  for (const char *name : kBlocks) {
     const nlohmann::json *list = child(child(&summary, name), "affected");
     if (list && list->is_array())
       for (const auto &item : *list)
@@ -37,20 +40,42 @@ inline bool affected(const nlohmann::json &summary, const std::string &key) {
   return blockName(summary, key) != nullptr;
 }
 
-// Words for a marked value: where it lies, and what the value elsewhere leaves out.
+// Words for a marked value: where it lies, what the value elsewhere leaves out, and why.
 struct Words {
-  const char *where, *without, *why;
+  const char *where;
+  std::string without;
+  const char *why;
 };
 inline Words words(const nlohmann::json &summary, const std::string &key) {
+  static constexpr struct {
+    const char *where, *without, *why;
+  } kWords[] = {{"on a loose element", "the loose elements of the mesh",
+                 "The mesh has elements here that hang on the part by their corners only, so the value "
+                 "there can be false. This is the value in the rest of the part."},
+                {"at an inner corner", "the sharp inner corners",
+                 "The exact stress at a sharp inner corner has no limit, so the value there rises with "
+                 "every finer mesh. This is the value in the rest of the part. Add the real radius to "
+                 "the corner to judge the stress there."},
+                {"beside a contact edge", "the sharp edges where parts touch",
+                 "The exact stress at a sharp edge that a part presses on has no limit, so the value there "
+                 "rises with every finer mesh. This is the value in the rest of the part. Give the edge "
+                 "its real radius to judge the stress there."}};
+  const auto at = [](const std::string &name) {
+    for (std::size_t i = 0; i < std::size(kBlocks); ++i)
+      if (name == kBlocks[i])
+        return i;
+    return std::size_t{0};
+  };
   const char *name = blockName(summary, key);
-  if (name && std::string(name) == "inner_corner")
-    return {"at an inner corner", "the sharp inner corners",
-            "The exact stress at a sharp inner corner has no limit, so the value there rises with "
-            "every finer mesh. This is the value in the rest of the part. Add the real radius to "
-            "the corner to judge the stress there."};
-  return {"on a loose element", "the loose elements of the mesh",
-          "The mesh has elements here that hang on the part by their corners only, so the value "
-          "there can be false. This is the value in the rest of the part."};
+  const auto &own = kWords[name ? at(name) : 0];
+  Words out{own.where, own.without, own.why};
+  // The value elsewhere leaves out every marked place, so name those that hold more.
+  const nlohmann::json *also = name ? child(child(&summary, name), "also_left_out") : nullptr;
+  if (also && also->is_array())
+    for (const auto &other : *also)
+      if (other.is_string())
+        out.without += std::string(" and ") + kWords[at(other.get<std::string>())].without;
+  return out;
 }
 
 // The same value over the rest of the part.
@@ -65,7 +90,7 @@ inline std::optional<double> elsewhere(const nlohmann::json &summary, const std:
 
 // The equivalent alternating stress of a fatigue theory over the rest of the part.
 inline std::optional<double> fatigueElsewhere(const nlohmann::json &summary, const char *theory) {
-  for (const char *name : {"loose_elements", "inner_corner"}) {
+  for (const char *name : kBlocks) {
     const nlohmann::json *value =
         child(child(child(child(child(&summary, name), "elsewhere"), "theories"), theory), "sa_eq_mpa");
     if (value && value->is_number())
