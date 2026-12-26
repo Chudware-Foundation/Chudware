@@ -5056,3 +5056,13 @@ it is refused as before.
 - `gap0_mm` and the clearances in `contact.resolution` are measured along the push, between the two CAD faces that face
   that way, no longer to the closest place of the other body. Where no such face is known the mesh's gap counts, and
   `gap_fallback_nodes` includes the place.
+
+## A study that can yield gives its collapse load (2026-12-25)
+
+- `plasticity.collapse_factor` is how many times all the loads together the part carries before it collapses. It is
+  there whether or not the part yields under the loads given. It is null with `hardening_mpa` above 0, on tet4 and hex8
+  meshes, and where the search did not level off, which can happen with contact.
+- The search comes before the load steps. A load past the collapse load is refused at once, with `collapse_factor` and
+  `load_fraction` both the share it carries. The plastic strain and volume of such a refusal are those of the last
+  step of the search, so they say where the part gives way and not how much.
+- The text of the refusal changed. It still contains `elastic-plastic collapse`.

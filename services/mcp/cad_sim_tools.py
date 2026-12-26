@@ -3482,13 +3482,24 @@ def _guard_error(exc: Exception) -> str:
     return _dumps(_fill_guard_advice(payload))
 
 
+def _refusal_evidence(job_id: str) -> dict:
+    """What a refused study says about the reason, never its unconverged results."""
+    refusal = simjobs.refusal_result(job_id) or {}
+    return {key: refusal[key] for key in (
+        "contact", "plasticity", "mesh_quality", "reason", "notes", "selection_spans_contact",
+        "unfixed_islands", "provenance", "n_elems", "n_nodes") if key in refusal}
+
+
 def _run_solve(
     kind: str, stage: str, payload: dict, meta: dict, *, background: bool, doc_id
 ) -> dict:
     """Start one durable solve, and either hand back its id or wait out the sync budget."""
     if background:
         return _started(simjobs.start(kind, stage, payload, meta), doc_id)
-    return _fill_guard_advice(solve_durable_or_handoff(kind, stage, payload, meta))
+    out = solve_durable_or_handoff(kind, stage, payload, meta)
+    if out.get("state") == simjobs.FAILED and out.get("job_id"):
+        out = {**_refusal_evidence(out["job_id"]), **out}
+    return _fill_guard_advice(out)
 
 
 # ---------------------------------------------- in-process (thread) jobs behind the sim_* tools
@@ -5154,22 +5165,24 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Returns a top-level "plasticity" block: {enabled, yield_mpa,
                    hardening_mpa, tol, requested_increments, increments,
                    newton_iterations_total, converged, load_fraction,
-                   max_equivalent_plastic_strain, plastic_volume_mm3,
+                   collapse_factor, max_equivalent_plastic_strain, plastic_volume_mm3,
                    plastic_fraction, yielded_nodes, permanent_disp_mm,
                    unloads_elastically}, plus the nodal fields
                    "equivalent_plastic_strain" and "permanent_displacement" (also
                    written into any vtu_path).
                    permanent_disp_mm is the largest movement that is left once the
                    whole load is taken off; with unloads_elastically false the metal
-                   yields again on the way back and it is an estimate. Report it, not
-                   min_fos: yielded metal hardly exceeds its yield strength, so min_fos
-                   near 1 says nothing about how close the part is to collapse. Raise
-                   the load until it is refused to find the collapse load. The warning
-                   that starts with "yielded:" says this with the numbers.
+                   yields again on the way back and it is an estimate.
+                   collapse_factor is how many times all the loads the part carries
+                   before it collapses, whether or not it yields yet. Report these two,
+                   not min_fos: yielded metal hardly exceeds its yield strength, so
+                   min_fos near 1 says nothing about how close the part is to collapse.
+                   The factor needs hardening_mpa=0 and quadratic elements (else it is
+                   null), leaves out buckling, and reads a few percent high on a coarse
+                   mesh (7 % with one element through a bent plate), so repeat it finer.
                    REFUSALS, both of them physics and not preference: a load past the
-                   part's LIMIT LOAD is refused as a collapse mechanism naming the
-                   load_fraction it did carry (there is no equilibrium to report, and a
-                   last Newton iterate is not a stress state); and a peak plastic
+                   part's COLLAPSE LOAD is refused naming the collapse_factor (there is
+                   no equilibrium to report); and a peak plastic
                    strain over 5 % raises a "warnings" entry, because the mesh is never
                    updated and past a few percent the geometry itself has changed.
                    Not accepted by run_fea_modal / run_fea_buckling / run_fea_thermal /
@@ -6088,17 +6101,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 elif st.get("error"):
                     out["solver_error"] = st["error"]
                 if state == "failed":
-                    refusal = simjobs.refusal_result(job_id)
-                    if refusal:
-                        # These explain why the study refused; never promote
-                        # unconverged displacement, stress, or summary fields.
-                        for key in ("contact", "mesh_quality", "reason", "notes",
-                                    "selection_spans_contact", "unfixed_islands",
-                                    "provenance", "n_elems", "n_nodes"):
-                            if key in refusal:
-                                out[key] = refusal[key]
-                        if refusal.get("error"):
-                            out["solver_error"] = refusal["error"]
+                    out.update(_refusal_evidence(job_id))
+                    refusal = simjobs.refusal_result(job_id) or {}
+                    if refusal.get("error"):
+                        out["solver_error"] = refusal["error"]
                     out["error"] = _failed_solve_error(out.get("solver_error"))
                 return _dumps(_fill_guard_advice(out) if st.get("kind") in
                               ("fea_static", "fea_contact") else out)

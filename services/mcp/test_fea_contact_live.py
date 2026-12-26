@@ -24,7 +24,6 @@ suites); the services/mcp conftest gives the run its own private hostd.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -129,9 +128,9 @@ def _contact_result(tools: dict, out: dict) -> dict:
 
 
 def _contact(tools: dict, doc: str, fz: float, vtu: str = None,
-             plasticity: dict = None, mesh_size_mm: float = 6.0) -> dict:
+             plasticity: dict = None, mesh_size_mm: float = 6.0, mesh_order: int = 1) -> dict:
     return json.loads(tools["run_fea_contact"](
-        mesh_order=1,
+        mesh_order=mesh_order,
         fixtures=["bottom"],
         load={"face": "top", "force": [0.0, 0.0, fz]},
         material="steel",
@@ -811,21 +810,21 @@ def test_yielding_caps_a_stress_peak_the_elastic_run_overstates(tools):
     assert plastic_peak < 0.85 * elastic_peak, (plastic_peak, elastic_peak)
 
 
-def test_plasticity_past_the_limit_load_is_refused_with_the_load_fraction(tools):
+@pytest.mark.parametrize("mesh_order", [1, 2])
+def test_plasticity_past_the_limit_load_is_refused_with_the_load_fraction(tools, mesh_order):
     # Perfectly plastic (no hardening) at twice the section's limit load: there is no
-    # equilibrium, so the run must refuse and say where it ran out.
-    doc = _stacked_boxes(tools, "contact_live_collapse")
+    # equilibrium, so the run must refuse and name the load that the part does carry.
+    doc = _stacked_boxes(tools, f"contact_live_collapse_{mesh_order}")
     out = _contact(tools, doc, -FORCE_N, plasticity={
         "yield_mpa": SOFT_YIELD_MPA, "hardening_mpa": 0.0, "max_increments": 6,
-    })
+    }, mesh_order=mesh_order)
     assert out.get("ok") is False, out
     err = out.get("error", "")
     assert "elastic-plastic collapse" in err, err
-    # The refusal is QUANTITATIVE: it names the load fraction that was carried, which
-    # for 4000 N over a 20 x 20 mm section at a 5 MPa yield is about half (limit load
-    # 2000 N). Without that number a collapse refusal is not actionable.
-    frac = float(re.search(r"no equilibrium exists past ([0-9.]+)%", err).group(1))
-    assert 20.0 < frac < 80.0, err
+    # A 20 x 20 mm section that yields at 5 MPa carries 2000 N, half of what is asked.
+    assert out["plasticity"]["load_fraction"] == pytest.approx(0.5, rel=0.06 if mesh_order == 1 else 0.015)
+    # Linear elements only say how far the load steps came.
+    assert (out["plasticity"].get("collapse_factor") is None) is (mesh_order == 1), out["plasticity"]
     assert "summary" not in out, "a collapsed run must not report a stress state"
 
 

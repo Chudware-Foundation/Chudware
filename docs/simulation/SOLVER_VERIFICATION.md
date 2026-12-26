@@ -433,10 +433,25 @@ The solver forms the stress that is left and compares it with the yield limit. W
 metal yields again on the way back and the result says that its value is an estimate. Real metal
 often yields earlier on the way back than going in, which the model leaves out.
 
+**The load at which the part collapses.** Metal that does not harden cannot carry any load: once it yields across
+the part, it flows on without more. The solver moves the loads further and further and solves for the size of the
+loads that this takes. That size rises and levels off. Say it levels off at `F`.
+1. The stress there balances `F` and is nowhere past the yield limit. A part that can balance a load like this does
+   not collapse under a smaller one (the static theorem of limit analysis, Drucker, Prager and Greenberg 1952).
+2. In the movement that goes on at `F`, the loads do exactly as much work as the flowing metal takes up. No larger load
+   can be carried then (the kinematic theorem).
+3. So `F` is the collapse load of the mesh, and there is one. It depends neither on the load given nor on the way
+   there. ∎
+
+A mesh can only move the way its elements let it, so its collapse load lies above that of the part and falls towards it
+as the mesh gets finer. Linear elements cannot flow at constant volume. They read 7 to 53 % too much, or never level off, so
+they give no collapse load. The search stops where twice the movement takes less than 0.7 % more load.
+
 **Checked by.** [C++] `plasticity: simple shear matches the exact J2 hardening solution`,
 `plastic: the stress shown at the surface of a bent bar stays on the yield limit`,
 `plastic: a hollow sphere yields under pressure as the exact solution says`,
-`plastic: a weak body yields beside a strong one`
+`plastic: a weak body yields beside a strong one`,
+`plastic: the collapse load is found, whatever load the study has`
 [algebra] `test_radial_return_lands_on_the_yield_surface`. Measured in [section 4](#yielding).
 
 ### P16. A settled contact solution is the right one for its springs
@@ -1171,8 +1186,35 @@ The same sphere and a long tube as CAD parts through `run_fea_static`, on the me
 |---|---|---|
 | Sphere yields to radius 27, 30, 34: outside moves | 0.01076, 0.01477, 0.02149 mm | −0.14, −0.25, −0.25 % |
 | Sphere: yielded volume, of the whole | 20.9, 33.9, 55.9 % | 21.4, 34.1, 55.5 % |
-| Sphere bursts at | 2Y ln(b/a) = 346.6 MPa | 346.9 (+0.1 %) |
-| Tube 20/40 between end planes bursts at | (2Y/√3) ln(b/a) = 200.1 MPa | 199.9 (−0.1 %) |
+| Sphere bursts at, found at 40 and at 90 % of it | 2Y ln(b/a) = 346.6 MPa | 346.9 and 346.9 (+0.1 %) |
+| Tube 20/40 between end planes bursts at, likewise | (2Y/√3) ln(b/a) = 200.1 MPa | 200.1 and 200.1 (0.0 %) |
+
+Every study without hardening gives the load at which the part collapses, whether it carries the load it was given
+or not. Against theory:
+
+| Collapse load | Theory | Chudware |
+|---|---|---|
+| Square bar, bent, at 30, 80 and 150 % of it | Yields through, `Y a³/4` | −0.2 % each time |
+| Square bar, twisted, 2, 4 and 8 elements across | Shear limit times `a³/3` (Nadai) | +2.7, +0.3, −0.1 % |
+| Strip pressed on a block between walls, 4, 8 and 12 elements across the strip | `(2 + π)` times the shear limit (Prandtl) | +2.4, +1.2, +0.8 % |
+| Hollow sphere, at 20 to 200 % of it | `2Y ln(b/a)` | 0.0 % |
+| CAD plate 40 × 4 mm with a 16 mm hole, pulled, default mesh | Rest of the section times `Y` | +2.1 % |
+| Two blocks pressed on each other, at 33, 80, 125 and 200 % of it | Section times `Y` | 0.0 to +1.0 % |
+
+The strip is the hard case, because the metal under it can only flow round corners. In bending the mesh matters more.
+A 5 mm thick beam, clamped at one end, on a roller at the other and loaded in the middle:
+
+| Element size | Default, 1 through the thickness | 2.5 mm | 1.7 mm | 1.25 mm | 1.0 mm |
+|---|---|---|---|---|---|
+| Collapse load over that of a thin beam | 1.285 | 1.262 | 1.223 | 1.205 | 1.203 |
+
+So the default mesh reads 7 % high here. What is left at 1.0 mm is real: the beam is wide, and its hinges form beside the
+clamp and the loaded block. An L-bracket with two holes gives 1.781 times its load on the default mesh and 1.783 on a
+finer one.
+
+**A third fault, found with the collapse load, also fixed.** Close to collapse the load steps could slide past it. The
+beam above, on the default mesh and 1 % over its collapse load, came back as carrying the load, with a movement of 143 mm.
+Now the collapse load is found first and a load past it is refused at once, with the number.
 
 **Two faults that this found, fixed in December 2026.** With a material per body, only the yield strength of the first
 material decided whether anything yields. A bar with one strong and one weak half, just above the
@@ -1180,7 +1222,8 @@ strength of the weak one, came back as unyielded with 276 MPa in metal that yiel
 which half was listed first. And symmetry planes were refused.
 
 A part that yields shows a factor of safety near 1 however close it is to collapse, because its stress
-cannot rise. The app now shows how much of it yields and what stays instead, and the result warns.
+cannot rise. The app now shows how much of it yields, what stays and the load at which it collapses, and the
+result warns.
 
 To run it again: `test_fea_plastic`, `test_end_to_end_theory_live.py`.
 
@@ -1869,7 +1912,7 @@ How far each solver can be relied on today:
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
-| Yielding | P15; exact bar, shear and hollow sphere with its bursting pressure, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
+| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. In bent plates that one reads up to 7 % high with a single element through the thickness: use two or more. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 8 % of the exact value |
