@@ -110,9 +110,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // store heat consistently. Time steps follow short heat pulses.
 // /52: a frequency study counts the loads and the weight that the part carries.
 // /54: a material without a yield strength gives no safety factor.
+// /56: a hole whose rim the part file lists twice is meshed as a hole.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/54";
+constexpr const char* kCacheSchema = "chudware-simcache/56";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
