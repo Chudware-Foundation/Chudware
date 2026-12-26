@@ -9302,7 +9302,7 @@ def _resolve_drawing_view_id(doc_id: str, view_id: str) -> str:
         return view_id
     # Try to resolve as an orientation string.
     try:
-        full = cb.call("drawing_get", {"doc_id": doc_id})
+        full = cb.call("drawing_get", {"doc_id": doc_id, "lines": False})
     except Exception:
         # Can't query the drawing — pass through and let the engine reject it.
         return view_id

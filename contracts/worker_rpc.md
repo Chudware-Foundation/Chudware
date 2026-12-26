@@ -5270,3 +5270,10 @@ them. Refused: `alpha_rad_s2`, `gravity_g` across the axis, `base_motion`, and a
 Every entry of `dynamics.frames` has `bodies`: one `{component, accel_m_s2, omega_rad_s, alpha_rad_s2}` for each body that is not
 fixed. `accel_m_s2` is that of its centre of mass. All are world vectors, and the reactions of the frame are solved from them.
 `motion_fea_handoff` turns them into `gravity_g` and `rotation` of the static study.
+
+## Drawing replies without the lines (2026-12-26, additive)
+
+`drawing_get` and every `drawing_*` command that answers with `view` or `drawing` take `lines` (default `true`). With
+`lines: false` each view has `visible_count` and `hidden_count`, the number of its lines, in place of `visible`, `hidden`,
+`visible_src` and `hidden_src`. Everything else is the same, `text_clearance` and `bbox` included. An older engine ignores
+`lines` and sends the full views.

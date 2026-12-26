@@ -202,6 +202,11 @@ nlohmann::json drawing_add_surface_finish(const std::string& doc_id, const std::
 nlohmann::json drawing_add_weld(const std::string& doc_id, const std::string& view_id,
                                 const nlohmann::json& spec);
 
+// Replace the lines of every view in a drawing_* reply with their number: `visible`, `hidden`,
+// `visible_src` and `hidden_src` with `visible_count` and `hidden_count`. The lines are nearly
+// all of a reply, which reaches megabytes for an assembly.
+void leave_out_lines(nlohmann::json& reply);
+
 // drawing_model_items: auto-dimension a view — overall width/height from the bbox plus a
 // diameter callout per distinct projected circle. Annotations are tagged "auto":true.
 // Returns the full drawing plus {added, view_id}.

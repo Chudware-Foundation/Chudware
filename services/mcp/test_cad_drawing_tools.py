@@ -2855,3 +2855,29 @@ def test_section_of_a_ring_dimensions_its_wall_and_end_faces():
                                    "a": outer, "b": bore})
     assert wall["ok"], wall
     assert abs(wall["value"] - 1.6) < 1e-6 and not wall.get("stale"), wall
+
+
+def test_drawing_tools_leave_the_lines_in_the_engine(monkeypatch):
+    """The lines of an assembly drawing are megabytes, so a tool that only needs to know where
+    a view is, or how many lines it has, does not ask for them."""
+    doc = _plate_with_hole()
+    made = _call("make_drawing", {"doc_id": doc, "views": ["front", "top"]})
+    dwg = made["drawing_doc_id"]
+    views = {v["view_id"]: v for v in cb.call("drawing_get", {"doc_id": dwg})["sheets"][0]["views"]}
+    real, replies = cb.call, []
+
+    def spy(method, params, *args, **kwargs):
+        reply = real(method, params, *args, **kwargs)
+        if method.startswith("drawing_"):
+            replies.append((method, json.dumps(reply)))
+        return reply
+
+    monkeypatch.setattr(cb, "call", spy)
+    top = next(k for k, v in views.items() if v["orientation"] == "top")
+    moved = _call("set_view", {"doc_id": dwg, "view_id": top, "x": 150, "y": 150})
+    assert moved["ok"], moved
+    assert moved["entities"] == len(views[top]["visible"]) + len(views[top]["arcs"])
+    assert _call("set_titleblock", {"doc_id": dwg, "title": "Plate"})["ok"]
+    assert _call("add_drawing_view", {"doc_id": dwg, "orientation": "iso"})["ok"]
+    assert any('"visible_count"' in text for _, text in replies)
+    assert [method for method, text in replies if '"visible": [' in text] == []

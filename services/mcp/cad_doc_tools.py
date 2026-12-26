@@ -11082,7 +11082,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         try:
             d = _doc(doc_id)
             if isinstance(d, str) and d.startswith("dwg-"):
-                drawing = cb.call("drawing_get", {"doc_id": d})
+                drawing = cb.call("drawing_get", {"doc_id": d, "lines": False})
                 source = drawing.get("source_doc_id") or drawing.get("source")
                 return _dumps({
                     "ok": False, "code": "drawing_requires_export",

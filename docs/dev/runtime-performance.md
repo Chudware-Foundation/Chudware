@@ -510,6 +510,31 @@ alternating runs:
 The files are the same to the last byte, also for 45 random parts with dimensions, sections, details,
 tables and second sheets. Most of what is left is building the sheet and freeing it again.
 
+### Copilot tools on a drawing of a large assembly
+
+Each drawing tool reads the sheet back one to three times to report where a view landed, and nearly all
+of a reply is the lines of the views: 5 MB for four views of 240 components on one sheet, 20 MB with
+hidden lines. Writing that as text and reading it in Python took two thirds of the time. With
+`lines: false` a view carries the number of its lines instead. `_drawing_call` in
+`services/mcp/cad_drawing_tools.py` asks for that. Only the tools that look up the drawn line of a model
+edge still read them all.
+
+A drawing of 240 components with one view that shows hidden lines, milliseconds on a Windows laptop,
+best of two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| `add_drawing_view` | 1,096 | 430 |
+| `set_view` | 654 | 273 |
+| `add_dimension` | 532 | 206 |
+| `add_hole_callout` | 960 | 481 |
+| `add_gdt` | 565 | 263 |
+| `set_titleblock` | 285 | 109 |
+| `review_drawing` | 757 | 572 |
+
+`make_drawing` takes as long as before: it works out the lines. The answers of the tools are the same
+word for word, there and on drawings of random parts.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

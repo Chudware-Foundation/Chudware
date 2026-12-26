@@ -2536,3 +2536,30 @@ TEST_CASE("exported coordinates have printf's digits without trailing zeros") {
         }
     CHECK(wrong == 0);
 }
+
+TEST_CASE("a reply without its lines keeps everything else and says how many there were") {
+    const std::string source = make_block();
+    const std::string did =
+        doc::drawing_new(json(), json(), "lines", source).at("doc_id").get<std::string>();
+    json reply = doc::drawing_add_view(did, "base", "front", "", 1.0, json::array({100, 100}), true);
+    const json view = reply.at("view");
+    REQUIRE(view.at("visible").size() > 0);
+    REQUIRE(view.at("hidden").size() > 0);
+    const auto expected = [](json full) {
+        for (const std::string layer : {"visible", "hidden"}) {
+            full[layer + "_count"] = full.at(layer).size();
+            full.erase(layer);
+            full.erase(layer + "_src");
+        }
+        return full;
+    };
+    doc::leave_out_lines(reply);
+    CHECK(reply.at("view") == expected(view));
+
+    const json full = doc::drawing_get(did);
+    json bare = {{"drawing", full}};
+    doc::leave_out_lines(bare);
+    json want = full;
+    want["sheets"][0]["views"][0] = expected(full.at("sheets")[0].at("views")[0]);
+    CHECK(bare.at("drawing") == want);
+}
