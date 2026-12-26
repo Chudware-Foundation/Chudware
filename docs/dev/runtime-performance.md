@@ -422,6 +422,29 @@ A 100 x 70 x 30 mm block, 0.5 mm chamfers, 1.5 mm wall, on the same laptop: with
 chamfered at top and foot the shell took 41 s and now takes 0.35 s (one run each), and a plain
 block with every edge chamfered went from 1.27 to 0.24 s (medians of three).
 
+### Shelling parts with counterbored holes
+
+When the seat of a counterbore is narrower than the wall, its inside vanishes behind that of the
+bore, and the kernel's quick shell fails. Its slower strategies intersect the enlarged drill points
+of all holes with each other, which takes minutes and may still fail. Such a part is now shelled
+with the seats filled, and the wall around each counterbore is kept out of the cavity
+(`shell_past_shallow_recesses` with `seats`). With two or more conical faces this comes right after
+the quick strategy; otherwise it comes last.
+
+A 101.7 x 60 x 12 mm plate, shelled to 1.2 mm with the bottom open. The holes are 3 mm wide and 5 mm
+deep with a drill point, with counterbores 5 mm wide and 1 mm deep. Milliseconds on a Windows
+laptop; medians of five runs after, and single runs before except for one hole (median of three):
+
+| Holes | Before | After |
+| ---: | ---: | ---: |
+| 1 | 117 | 98 |
+| 2 | 41,592 | 80 |
+| 3 | 108,111 | 97 |
+| 18 | stopped after 25,000 | 394 |
+
+The volumes before and after are the same. On a 6 mm plate two such holes took 73 s and were then
+refused.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

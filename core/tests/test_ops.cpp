@@ -132,6 +132,7 @@ extern char** environ;
 #include "geom/aicm.h"
 #include "geom/body_parts.h"
 #include "geom/booleans.h"
+#include "geom/hole.h"
 #include "geom/cut_builder.h"
 #include "geom/exact_volume.h"
 #include "geom/dress.h"
@@ -4375,6 +4376,61 @@ TEST_CASE("an outward shell with an opening is the exact wall around the part") 
         check(body, t, ends(body, false, true),
               (L + 2 * t) * (W + 2 * t) * (H + 2 * t) + 19 * 19 * (6 - t + low) -
                   (L * W * H + 15 * 15 * (6 + low)));
+    }
+}
+
+TEST_CASE("an inward shell passes the seats of counterbored holes with drill points") {
+    const double kPi = std::acos(-1.0), t = 1.2, bore = 1.5, wide = 2.5;
+    const auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props.Mass();
+    };
+    geom::HoleDims dims;
+    dims.diameter = 2 * bore;
+    dims.depth = 5.0;
+    dims.tip_angle_deg = 118.0;
+    dims.cbore_d = 2 * wide;
+    const std::vector<Eigen::Vector3d> at{{15, 20, 12}, {28.3, 20, 12}, {15, 32.7, 12}};
+    const auto drilled = [&](geom::HoleStyle style) {
+        const TopoDS_Shape body = geom::cut(
+            geom::make_box_at(0, 0, 0, 60, 50, 12),
+            geom::combine_tools(geom::make_hole_tools(at, -Eigen::Vector3d::UnitZ(), style, dims)));
+        return TopExp_Explorer(body, TopAbs_SOLID).Current();
+    };
+    const auto cavity = [&](const TopoDS_Shape& body, bool sealed) {
+        std::vector<TopoDS_Face> open;
+        for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More() && !sealed; ex.Next()) {
+            Bnd_Box box;
+            BRepBndLib::Add(ex.Current(), box);
+            if (box.CornerMax().Z() < 0.01) open.push_back(TopoDS::Face(ex.Current()));
+        }
+        std::string why;
+        const TopoDS_Shape wall = geom::shell_solid(body, t, false, open, &why);
+        REQUIRE_MESSAGE(!wall.IsNull(), why);
+        CHECK(BRepCheck_Analyzer(wall).IsValid());
+        return volume(body) - volume(wall);
+    };
+    // How far the inside keeps off a seat, beyond what it keeps off the bore: straight down beside
+    // the seat, then rounded about its edge until the wall around the bore takes over.
+    const auto round = [&](double x) {
+        const double s = std::sqrt(t * t - x * x);
+        return (wide * wide - (bore + t) * (bore + t)) * x +
+               wide * (x * s + t * t * std::asin(x / t)) + t * t * x - x * x * x / 3;
+    };
+    const double end = std::sqrt(t * t - (bore + t - wide) * (bore + t - wide));
+    for (const double seat : {1.0, 2.5}) {  // less deep than the wall, and deeper
+        dims.cbore_depth = seat;
+        const double beside = std::max(0.0, seat - t) *
+                              ((wide + t) * (wide + t) - (bore + t) * (bore + t));
+        const double around = kPi * (beside + round(end) - round(std::max(0.0, t - seat)));
+        for (const bool sealed : {false, true}) {
+            CAPTURE(seat);
+            CAPTURE(sealed);
+            CHECK(cavity(drilled(geom::HoleStyle::Cbore), sealed) ==
+                  doctest::Approx(cavity(drilled(geom::HoleStyle::Simple), sealed) - 3 * around)
+                      .epsilon(1e-9));
+        }
     }
 }
 
