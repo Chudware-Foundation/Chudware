@@ -53,6 +53,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include "sim/fea_contact.h"
 #include <gp_Ax1.hxx>
@@ -1475,20 +1476,25 @@ TEST_CASE("a gap narrower than the elements stays open") {
 TEST_CASE("prop guard: the full ring meshes at the sizes that folded, and solves") {
     const std::string step = chudware::source::path("core/tests/fixtures/prop_guard_ring.brep");
     REQUIRE(std::filesystem::exists(step));
-    for (const double h : {2.1, 2.8}) {
+    // OCCT's STEP reader gives one plate of the ring the rim of its boss twice. The bore of that boss
+    // used to be filled in.
+    TopoDS_Shape ring;
+    BRep_Builder builder;
+    REQUIRE(BRepTools::Read(ring, step.c_str(), builder));
+    const std::string through_step = write_step(ring, "prop_guard");
+    for (const auto& [part, h] : {std::pair{step, 2.1}, {step, 2.8}, {through_step, 2.8}}) {
         MeshOptions options;
         options.order = 2;
         options.target_size_mm = h;
         const auto started = std::chrono::steady_clock::now();
-        const MeshOut mesh = mesh_step(step, options);
+        const MeshOut mesh = mesh_step(part, options);
         const double seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        INFO("h=" << h << " " << mesh.error << " " << mesh.note);
+        INFO(part << " h=" << h << " " << mesh.error << " " << mesh.note);
         MESSAGE("prop guard h=" << h << ": " << mesh.char_len_mm << " mm delivered, "
                                 << mesh.n_elems << " elements in " << seconds << " s");
         check_mesh_quality(mesh, "prop guard");
         CHECK(mesh.connected_components == 1);
-        // The rim of one boss is stored twice on its plate. The bore of the boss used to be filled in.
         REQUIRE(mesh.departure.measured);
         CHECK_FALSE(mesh.departure.reportable());
         CHECK(seconds < wall_ceiling_sec());

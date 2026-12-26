@@ -1500,6 +1500,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/booleans.cpp
     geom/cut_builder.cpp
     geom/exact_volume.cpp
+    geom/repeated_rims.cpp
     geom/body_parts.cpp
     geom/widened_outline.cpp
     geom/op_history.cpp
