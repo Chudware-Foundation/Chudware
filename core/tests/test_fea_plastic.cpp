@@ -22,7 +22,8 @@
 //       stable: 4 increments and 16 increments have to agree,
 //   (e) a hollow sphere held by symmetry planes, with and without hardening, against the
 //       exact movement, stress, yielded volume and bursting pressure,
-//   (f) with a material per body, each body yields at its own strength.
+//   (f) with a material per body, each body yields at its own strength,
+//   (g) the load at which a part collapses, against the theory of limit loads.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -34,6 +35,7 @@
 #include <set>
 #include <vector>
 
+#include <Eigen/Dense>
 #include "sim/fea_contact.h"
 #include "sim/fea_static.h"
 #include "quadratic_mesh.h"
@@ -659,6 +661,14 @@ TEST_CASE("plastic: a hollow sphere yields under pressure as the exact solution 
     CHECK(burst.error.find("collapse") != std::string::npos);
     std::printf("sphere: collapses at %.4f of the exact limit\n", 1.2 * report.load_fraction);
     CHECK(1.2 * report.load_fraction == doctest::Approx(1.0).epsilon(0.02));
+    for (double part : {0.2, 0.7, 0.98, 1.2, 2.0}) {
+        CAPTURE(part);
+        solve(part * limit, 0.0, report);
+        std::printf("sphere: from %.2f of the exact limit, collapse at %.4f of it\n", part, part * report.collapse_factor);
+        CHECK(part * report.collapse_factor == doctest::Approx(1.0).epsilon(0.002));
+    }
+    solve(0.7 * limit, 20000.0, report);
+    CHECK(report.collapse_factor < 0.0);  // metal that hardens carries more and more
 }
 
 // ── (f) Two materials: the weak half yields, whichever of them is listed first ──
@@ -699,4 +709,93 @@ TEST_CASE("plastic: a weak body yields beside a strong one") {
         CHECK(strain == doctest::Approx(pull / kE + (pull - weak) / H).epsilon(0.01));
         CHECK(report.plastic_fraction == doctest::Approx(0.5).epsilon(0.05));
     }
+}
+
+// ── (g) The load at which a part collapses, found from any load below or above it ─
+namespace {
+Mesh with_middles(const Mesh& m) {
+    const nlohmann::json q = quadratic(nlohmann::json{{"points", m.points}, {"tets", m.tets}});
+    return {q["points"].get<std::vector<double>>(), q["tets"].get<std::vector<int>>()};
+}
+
+// The nodal forces of a load per area on the six-node faces in the plane where `axis` is `at`, by the
+// midpoints of their edges, which is exact while the load is even over each face.
+template <class Load>
+std::vector<double> load_on_plane(const Mesh& m, int axis, double at, const Load& load) {
+    std::vector<double> forces(m.points.size(), 0.0);
+    constexpr int faces[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 9, 7}, {1, 2, 3, 5, 8, 9}, {0, 2, 3, 6, 8, 7}};
+    for (std::size_t e = 0; e < m.tets.size(); e += 10)
+        for (const auto& face : faces) {
+            Eigen::Vector3d x[3];
+            for (int k = 0; k < 3; ++k) x[k] = Eigen::Vector3d::Map(&m.points[3 * static_cast<std::size_t>(m.tets[e + face[k]])]);
+            if (std::abs(x[0][axis] - at) + std::abs(x[1][axis] - at) + std::abs(x[2][axis] - at) > 1e-9) continue;
+            const Eigen::Vector3d force = load((x[0] + x[1] + x[2]) / 3) * ((x[1] - x[0]).cross(x[2] - x[0]).norm() / 6);
+            for (int k = 3; k < 6; ++k)
+                for (int d = 0; d < 3; ++d) forces[3 * static_cast<std::size_t>(m.tets[e + face[k]]) + d] += force[d];
+        }
+    return forces;
+}
+}  // namespace
+
+TEST_CASE("plastic: the collapse load is found, whatever load the study has") {
+    const double shear = kYield / std::sqrt(3.0);
+    Mesh m;
+    std::vector<int> held;
+    const auto hold = [&](auto where, std::initializer_list<int> ways) {
+        for (std::size_t i = 0; i < m.points.size() / 3; ++i)
+            if (where(&m.points[3 * i]))
+                for (int d : ways) held.push_back(static_cast<int>(3 * i) + d);
+    };
+    // `load` is that of the exact collapse. The study carries `share` of it.
+    const auto check = [&](const char* name, std::vector<double> load, double share, double within) {
+        CAPTURE(name);
+        CAPTURE(share);
+        std::sort(held.begin(), held.end());
+        held.erase(std::unique(held.begin(), held.end()), held.end());
+        for (double& f : load) f *= share;
+        FeaPlasticity pl;
+        pl.enabled = true;
+        pl.yield_mpa = kYield;
+        FeaContactReport contact;
+        FeaPlasticReport report;
+        const FeaStaticResult r = fea_static_solve_plastic(m.points, m.tets, kE, kNu, kYield, {}, load, 10, {}, {},
+                                                           FeaContactOptions{}, pl, contact, report, {}, {}, held);
+        CHECK(r.ok == (share < 1.0));
+        std::printf("collapse, %s, loaded to %.1f of it: found at %.4f\n", name, share, share * report.collapse_factor);
+        CHECK(share * report.collapse_factor == doctest::Approx(1.0).epsilon(within));
+    };
+    // Bending to the full: a quarter of a square section, pulled evenly to the yield limit.
+    add_box(m, 8, 4, 4, 0, 0, 0, 20, 5, 5);
+    m = with_middles(m);
+    hold([](const double* x) { return std::abs(x[0]) < 1e-9; }, {0});
+    hold([](const double* x) { return std::abs(x[1]) < 1e-9; }, {1});
+    hold([](const double* x) { return std::abs(x[2]) < 1e-9; }, {0, 1});
+    hold([](const double* x) { return std::abs(x[0]) + std::abs(x[1]) + std::abs(x[2]) < 1e-9; }, {2});
+    const auto bend = load_on_plane(m, 0, 20.0, [&](const Eigen::Vector3d&) { return Eigen::Vector3d(kYield, 0, 0); });
+    for (double share : {0.3, 0.8, 1.5}) check("bent bar", bend, share, 0.01);
+    // A square bar of side a, twisted until the shear is even everywhere, carries shear a^3 / 3 (Nadai).
+    m = {}, held.clear();
+    add_box(m, 4, 4, 8, -5, -5, 0, 10, 10, 20);
+    m = with_middles(m);
+    hold([](const double* x) { return std::abs(x[2]) < 1e-9; }, {0, 1});
+    hold([](const double* x) { return std::abs(x[2]) < 1e-9 && std::abs(x[0] * x[1]) < 1e-9; }, {2});
+    auto twist = load_on_plane(m, 2, 20.0, [&](const Eigen::Vector3d& x) -> Eigen::Vector3d {
+        return std::abs(x[0]) > std::abs(x[1]) ? Eigen::Vector3d(0, std::copysign(shear, x[0]), 0)
+                                               : Eigen::Vector3d(-std::copysign(shear, x[1]), 0, 0);
+    });
+    double torque = 0.0;
+    for (std::size_t i = 0; i < twist.size(); i += 3) torque += m.points[i] * twist[i + 1] - m.points[i + 1] * twist[i];
+    for (double& f : twist) f *= shear * 1000.0 / 3.0 / torque;
+    check("twisted bar", twist, 0.5, 0.01);
+    // A strip pressed on a block between two walls carries (2 + pi) times the shear limit (Prandtl). The
+    // hard case: the metal under it can only flow round corners, at constant volume.
+    m = {}, held.clear();
+    add_box(m, 12, 1, 8, 0, 0, 0, 6, 0.5, 4);
+    m = with_middles(m);
+    hold([](const double* x) { return std::abs(x[0]) < 1e-9 || std::abs(x[0] - 6.0) < 1e-9; }, {0});
+    hold([](const double*) { return true; }, {1});
+    hold([](const double* x) { return std::abs(x[2]) < 1e-9; }, {0, 2});
+    check("strip on a block", load_on_plane(m, 2, 4.0, [&](const Eigen::Vector3d& x) {
+              return Eigen::Vector3d(0, 0, x[0] < 1.0 ? -(2.0 + M_PI) * shear : 0.0);
+          }), 0.4, 0.04);
 }

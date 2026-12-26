@@ -96,9 +96,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /37: glued faces follow each other over their whole area, not from node to node.
 // /38: parts with fillets that fade out or with rounded pipe joints keep their edges.
 // /39: touching faces press on each other over the pieces they share, and gaps are read along the push.
+// /40: a study that can yield gives the load at which the part collapses.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/39";
+constexpr const char* kCacheSchema = "chudware-simcache/40";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
