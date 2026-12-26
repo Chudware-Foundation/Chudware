@@ -589,7 +589,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Runs real static FEA then S-N postprocessing. Needs the same mounted faces and "
             "non-zero N/MPa loads as run_fea_static plus material ultimate_mpa and "
             "endurance_mpa. State load_type/load_ratio, surface, reliability and theory; "
-            "regime='infinite' means >1e6-cycle runout, not immortal. Refine the static mesh."
+            "regime='infinite' means >1e6-cycle runout, not immortal. Refine the static mesh. "
+            "Parts that touch need contact={}, bolted ones bolts=[...]; run those in the background."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },

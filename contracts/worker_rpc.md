@@ -5052,6 +5052,14 @@ it is refused as before.
   xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
 - `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
 
+## A fatigue life where parts touch (2026-12-26, additive)
+
+- The tool `run_fea_fatigue` takes `contact`, an object with `run_fea_contact`'s `max_gap_mm`, `max_iterations`,
+  `mesh_size_mm`, `min_size_mm`, `interface_size_mm`, `interfaces`, `bond_gap_mm`, `penalty_scale`, `closed_fit` and
+  `closed_fit_gap_mm`, or `{}` for the defaults, and `bolts` as `run_fea_contact` does. It sends the same study with `fatigue`
+  added to `sim_run_fatigue`. Friction and unknown settings are refused.
+- Its answer then has `cycle_loads` and `crit_loads` from the summary.
+
 ## Values beside sharp contact edges (2026-12-26, additive)
 
 - When `contact.edge_force_fraction` is high enough for a warning (2026-12-22 above), stresses and safety factors that lie

@@ -2200,6 +2200,29 @@ def _build_contact_study(
     return ctx
 
 
+# The settings of run_fea_contact that a fatigue study takes too. Friction is not one of them: with it
+# the stress depends on the loads before, so there is no stress range to give a life from.
+_FATIGUE_CONTACT_KEYS = ("max_gap_mm", "max_iterations", "mesh_size_mm", "min_size_mm", "interface_size_mm",
+                         "interfaces", "bond_gap_mm", "penalty_scale", "closed_fit", "closed_fit_gap_mm")
+
+
+def _fatigue_contact_settings(contact) -> dict:
+    """The contact= argument of run_fea_fatigue as keyword arguments of _build_contact_study."""
+    contact = coerce_json_or_repr(contact)
+    if contact is None or contact is True:
+        return {}
+    if not isinstance(contact, dict):
+        raise ValueError('contact must be an object such as {"max_gap_mm": 0.2}, or {} for the defaults')
+    if any(contact.get(key) for key in ("friction", "friction_pairs", "bolt_friction")):
+        raise ValueError(
+            "fatigue cannot take friction: it gives the stress of a load applied once, not the stress range "
+            "of a repeated load. Leave it out here and check sliding with run_fea_contact.")
+    unknown = [key for key in contact if key not in _FATIGUE_CONTACT_KEYS]
+    if unknown:
+        raise ValueError(f"contact has unknown settings {unknown!r}; it takes {list(_FATIGUE_CONTACT_KEYS)}")
+    return {key: value for key, value in contact.items() if value is not None}
+
+
 def _collect_adaptive(ctx: dict, res: dict, notes: list) -> dict:
     """Collect adaptive FEA without disguising an under-resolved pass as static success."""
     if not res.get("ok"):
@@ -2984,6 +3007,8 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         for block in loose_elements.BLOCKS:
             life.pop(block, None)
         life["fos_note"] = no_fos
+    # Which loads were solved, and the pair behind the worst point, when parts touch.
+    cycle = {k: raw["summary"][k] for k in ("cycle_loads", "crit_loads") if k in raw["summary"]}
     life.update(
         {
             "ok": True,
@@ -2994,6 +3019,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "material": mat.get("name", meta.get("material_arg")),
             **_setup_fields(meta, {}),
             **_solver_warnings(raw),
+            **cycle,
         }
     )
     sid = _persist_study(
@@ -3015,6 +3041,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 **({"yield_fos": life["yield_fos"]} if "yield_fos" in life else {}),
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
                 **{k: life[k] for k in loose_elements.BLOCKS if k in life},
+                **cycle,
             },
             **_solver_warnings(raw),
         },
@@ -6655,6 +6682,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         kf: Optional[float] = None,
         stress_basis: Optional[str] = None,
         hot_spot: Optional[str] = None,
+        contact: Optional[dict] = None,
+        bolts: Optional[list] = None,
     ) -> str:
         """High-cycle fatigue life (S-N) on the current part — reuses the linear-static
         stress field, then applies mean-stress theory + Marin correction + Basquin life.
@@ -6698,11 +6727,21 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         hot_spot       : location-specific fatigue is not supported by this engine;
                          a hot spot identifier is refused rather than substituted
                          with the global maximum or an invented Kf.
+        contact        : for parts that touch: {} for the defaults, or any of run_fea_contact's
+                         max_gap_mm, max_iterations, mesh_size_mm, min_size_mm, interface_size_mm,
+                         interfaces, bond_gap_mm, penalty_scale, closed_fit, closed_fit_gap_mm.
+                         The stress is then solved at both ends of the cycle and at the loads between
+                         them where parts begin or stop touching. All bodies share one material.
+                         Friction is refused. Minutes, not seconds: pass background=True.
+        bolts          : preloaded bolts as in run_fea_contact. They stay tight through the cycle, so
+                         only the change of stress harms the part. Needs no contact=.
 
         Returns {ok, regime: infinite|finite|static_overload|yields_first_cycle, cycles, fos_endurance,
         se_corrected_mpa, yield_fos, theories{...}}. regime="infinite" ⇒ >1e6 cycles (runout).
         regime="yields_first_cycle" ⇒ the highest stress of the cycle is above the yield strength
         (yield_fos < 1): the part bends for good on the first load, so it has no fatigue life.
+        With contact or bolts, cycle_loads lists the solved shares of the load and crit_loads the two
+        that give the worst point its stress range.
         Degrades like run_fea_static when the C++ FEA mesher backend is unavailable.
         """
         try:
@@ -6839,17 +6878,28 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             }
             fat.update(lt_map[load_type])
             # Export only after all material/BC/fatigue setup checks have passed.
-            step = _tmp(".step")
-            cb.call("doc_export_step", {"doc_id": d, "path": step})
-            study = {
-                "step_path": step,
-                "material": mat,
-                "fixtures": fixture_sets,
-                "loads": load_specs,
-                "mesh_order": 2,
-                "fineness": mesh_fineness,
-                "fatigue": fat,
-            }
+            if contact is not None or bolts:
+                settings = {"max_gap_mm": 0.5, "max_iterations": 25, "mesh_size_mm": None,
+                            **_fatigue_contact_settings(contact)}
+                touching = _build_contact_study(fixtures, loads, material, mesh_order=2, doc_id=d,
+                                                notes=bc_notes, bolts=bolts, **settings)
+                study = touching["study"]
+                study.update(material=mat, fatigue=fat)
+                if settings["mesh_size_mm"] is None:
+                    study["fineness"] = mesh_fineness
+                step, check = study["step_path"], touching["setup_check"]
+            else:
+                step = _tmp(".step")
+                cb.call("doc_export_step", {"doc_id": d, "path": step})
+                study = {
+                    "step_path": step,
+                    "material": mat,
+                    "fixtures": fixture_sets,
+                    "loads": load_specs,
+                    "mesh_order": 2,
+                    "fineness": mesh_fineness,
+                    "fatigue": fat,
+                }
 
             ctx = {
                 "analysis": "fea_fatigue",

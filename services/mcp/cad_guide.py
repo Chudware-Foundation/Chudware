@@ -194,6 +194,9 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   when the local notch is not already resolved in the FEA field. For a resolved notch,
   explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as
   a verified value at a particular hot spot.
+  Parts that touch need contact={} (or run_fea_contact's settings) and bolted ones bolts=[...]: stress then
+  does not follow the load, so both ends of the cycle are solved, and the loads between them where parts
+  begin or stop touching. crit_loads names the two that count. No friction, one material for all bodies.
 
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.

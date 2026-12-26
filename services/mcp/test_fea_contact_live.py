@@ -580,6 +580,32 @@ def test_a_plate_that_can_spin_on_its_pin_is_refused(tools):
     assert "tips over or slides away" in json.dumps(spins), spins
 
 
+def test_the_life_of_an_arm_counts_the_load_at_which_it_meets_its_stop(tools):
+    # 120 x 20 x 10 mm, held at one end, over a stop 60 mm out and 0.1 mm below. Beam theory: it touches at
+    # 185.2 N with 66.7 MPa at the root, and at 296.3 N the root has 15 % less.
+    made = json.loads(tools["new_part"](name="ArmOnStop"))
+    doc = made["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Arm", "centered": False,
+            "params": {"length": 120, "width": 20, "height": 10}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Stop", "centered": False, "merge": False, "at": [50, 0, -20.1],
+            "params": {"length": 10, "width": 20, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+    out = _contact_result(tools, json.loads(tools["run_fea_fatigue"](
+        fixtures=["left", "bottom"], loads=[{"face": "right", "force": [0, 0, -296.3]}],
+        material={"name": "Test steel", "E_mpa": 200000, "nu": 0.29, "density_g_cm3": 7.85, "yield_mpa": 350,
+                  "ultimate_mpa": 500, "endurance_mpa": 250},
+        load_type="zero_based", kf=1, stress_basis="resolved", contact={"max_gap_mm": 0.3}, doc_id=doc)))
+    assert out.get("ok"), json.dumps(out)
+    assert out["crit_loads"][0] == 0 and out["crit_loads"][1] == pytest.approx(0.625, rel=0.05), out
+    assert set(out["crit_loads"]) <= set(out["cycle_loads"])
+    # Half of 66.7 MPa up and down about the same mean, by Goodman.
+    assert out["theories"]["goodman"]["sa_eq_mpa"] == pytest.approx(33.3 / (1 - 33.3 / 500), rel=0.05), out
+
+
 def test_a_glued_joint_does_not_hold_past_its_edge(tools):
     """At 5 mm the glue used to reach past the stem and read 5011 Hz; a brick mesh gives 4215."""
     doc = json.loads(tools["new_part"](name="contact_live_glued_stem"))["doc_id"]
@@ -962,6 +988,17 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     share = next(r["value"] for r in picked["results"] if r["key"] == "load_share")
     assert -0.01 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
+
+    # Pulled again and again, the tightening stays. Only the little that the pull changes counts for the life.
+    life = _contact_result(tools, json.loads(tools["run_fea_fatigue"](
+        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                  {"of": "face", "side": "right", "pick": "largest"}], material="steel", doc_id=doc,
+        loads=[{"face": "top", "force": [0.0, 0.0, pull]}], load_type="zero_based", kf=1, stress_basis="resolved",
+        contact={"mesh_size_mm": 5.0}, bolts=[bolt])))
+    assert life.get("ok"), life.get("error")
+    assert life["cycle_loads"] == [0.0, 1.0], life
+    highest = 250.0 / life["yield_fos"]  # MPa, under the bolt's head
+    assert 0.0 < life["theories"]["goodman"]["sa_eq_mpa"] < 0.1 * highest, life
 
 
 def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp_path):
