@@ -3955,6 +3955,26 @@ json drawing_remove_annotation(const std::string& doc_id, const std::string& vie
     return json{{"removed", true}, {"view_id", view_id}, {"ann_id", ann_id}, {"revision", s.revision}};
 }
 
+void leave_out_lines(json& reply) {
+    const auto strip = [](json& view) {
+        if (!view.is_object()) return;
+        for (const std::string layer : {"visible", "hidden"}) {
+            const auto lines = view.find(layer);
+            if (lines == view.end()) continue;
+            view[layer + "_count"] = lines->size();
+            view.erase(layer);
+            view.erase(layer + "_src");
+        }
+    };
+    if (!reply.is_object()) return;
+    if (const auto view = reply.find("view"); view != reply.end()) strip(*view);
+    if (const auto drawing = reply.find("drawing"); drawing != reply.end()) leave_out_lines(*drawing);
+    if (const auto sheets = reply.find("sheets"); sheets != reply.end() && sheets->is_array())
+        for (json& sheet : *sheets)
+            if (sheet.is_object() && sheet.contains("views"))
+                for (json& view : sheet["views"]) strip(view);
+}
+
 json drawing_get(const std::string& doc_id) {
     DrawingLock lk;
     return drawing_get_locked_unsafe(doc_id);

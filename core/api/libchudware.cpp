@@ -3434,6 +3434,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             auto opt = [&](const char* k) -> json {
                 return params.contains(k) ? params[k] : json(nullptr);
             };
+            // `lines: false`: views carry the number of their lines instead of the lines.
+            auto emit_views = [&](json&& reply) {
+                if (!params.value("lines", true)) chudware::doc::leave_out_lines(reply);
+                return emit(std::move(reply), out_json, 0);
+            };
             if (m == "drawing_new") {
                 // LIVE source: the host sends source_doc_id (an open part) and the
                 // drawing re-projects it associatively. INLINE source: source_doc/doc/features
@@ -3479,56 +3484,51 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("sheet_id", std::string())),
                             out_json, 0);
             if (m == "drawing_add_view")
-                return emit(chudware::doc::drawing_add_view(
+                return emit_views(chudware::doc::drawing_add_view(
                                 params.value("doc_id", std::string()),
                                 params.value("type", std::string()),
                                 params.value("orientation", std::string("front")),
                                 params.value("sheet_id", std::string()),
-                                opt("scale"), opt("position"), opt("show_hidden")),
-                            out_json, 0);
+                                opt("scale"), opt("position"), opt("show_hidden")));
             if (m == "drawing_add_section") {
                 json sopts = params.contains("opts") && params["opts"].is_object() ? params["opts"]
                                                                                    : json::object();
                 for (const char* k : {"mode", "depth", "reverse", "offset",
                                       "hatch_style", "hatch_styles"})
                     if (params.contains(k)) sopts[k] = params[k];
-                return emit(chudware::doc::drawing_add_section(
+                return emit_views(chudware::doc::drawing_add_section(
                                 params.value("doc_id", std::string()),
                                 params.value("parent_view_id", std::string()),
                                 opt("plane"), opt("cut_line"), opt("label"), opt("scale"),
                                 opt("position"), params.value("sheet_id", std::string()),
-                                opt("show_hidden"), sopts),
-                            out_json, 0);
+                                opt("show_hidden"), sopts));
             }
             if (m == "drawing_add_detail")
-                return emit(chudware::doc::drawing_add_detail(
+                return emit_views(chudware::doc::drawing_add_detail(
                                 params.value("doc_id", std::string()),
                                 params.value("parent_view_id", std::string()),
                                 opt("center"),
                                 params.contains("radius") && params["radius"].is_number()
                                     ? params["radius"].get<double>() : 0.0,
                                 opt("scale"), opt("label"), opt("position"),
-                                params.value("sheet_id", std::string()), opt("show_hidden")),
-                            out_json, 0);
+                                params.value("sheet_id", std::string()), opt("show_hidden")));
             if (m == "drawing_remove_view")
                 return emit(chudware::doc::drawing_remove_view(params.value("doc_id", std::string()),
                                                             params.value("view_id", std::string())),
                             out_json, 0);
             if (m == "drawing_set_view")
-                return emit(chudware::doc::drawing_set_view(
+                return emit_views(chudware::doc::drawing_set_view(
                                 params.value("doc_id", std::string()),
                                 params.value("view_id", std::string()),
                                 opt("scale"), opt("position"), opt("orientation"),
-                                opt("show_hidden")),
-                            out_json, 0);
+                                opt("show_hidden")));
             if (m == "drawing_add_dim")
-                return emit(chudware::doc::drawing_add_dim(
+                return emit_views(chudware::doc::drawing_add_dim(
                                 params.value("doc_id", std::string()),
                                 params.value("view_id", std::string()),
                                 params.value("type", std::string("linear_dim")),
                                 opt("a"), opt("b"), opt("c"), opt("d"), opt("pos"), opt("text"),
-                                opt("source_refs")),
-                            out_json, 0);
+                                opt("source_refs")));
             if (m == "drawing_add_chamfer_dimension" ||
                 m == "drawing_add_ordinate_dimensions") {
                 json spec = params.contains("spec") && params["spec"].is_object()
@@ -3541,10 +3541,10 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 const std::string did = params.value("doc_id", std::string());
                 const std::string vid = params.value("view_id", std::string());
                 if (m == "drawing_add_chamfer_dimension")
-                    return emit(chudware::doc::drawing_add_chamfer_dimension(
-                                    did, vid, spec), out_json, 0);
-                return emit(chudware::doc::drawing_add_ordinate_dimensions(
-                                did, vid, spec), out_json, 0);
+                    return emit_views(chudware::doc::drawing_add_chamfer_dimension(
+                                    did, vid, spec));
+                return emit_views(chudware::doc::drawing_add_ordinate_dimensions(
+                                did, vid, spec));
             }
             if (m == "drawing_remove_annotation")
                 return emit(chudware::doc::drawing_remove_annotation(
@@ -3562,22 +3562,20 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 for (const char* k : {"tol_type", "tol_upper", "tol_lower", "prefix", "suffix",
                                       "precision", "critical", "count", "pos", "value", "text"})
                     if (params.contains(k)) patch[k] = params[k];
-                return emit(chudware::doc::drawing_set_annotation(
+                return emit_views(chudware::doc::drawing_set_annotation(
                                 params.value("doc_id", std::string()),
                                 params.value("view_id", std::string()),
-                                params.value("ann_id", std::string()), patch),
-                            out_json, 0);
+                                params.value("ann_id", std::string()), patch));
             }
             if (m == "drawing_add_callout") {
                 json o = params.contains("opts") && params["opts"].is_object() ? params["opts"]
                                                                                : json::object();
                 for (const char* k : {"pos", "item", "text", "suffix"})
                     if (params.contains(k)) o[k] = params[k];
-                return emit(chudware::doc::drawing_add_callout(
+                return emit_views(chudware::doc::drawing_add_callout(
                                 params.value("doc_id", std::string()),
                                 params.value("view_id", std::string()),
-                                params.value("kind", std::string("hole")), opt("a"), o),
-                            out_json, 0);
+                                params.value("kind", std::string("hole")), opt("a"), o));
             }
             // GD&T (ASME Y14.5): the structured spec rides as "spec" (or flat keys).
             if (m == "drawing_add_gdt" || m == "drawing_add_datum" ||
@@ -3595,47 +3593,42 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 std::string did = params.value("doc_id", std::string());
                 std::string vid = params.value("view_id", std::string());
                 if (m == "drawing_add_gdt")
-                    return emit(chudware::doc::drawing_add_gdt(did, vid, spec), out_json, 0);
+                    return emit_views(chudware::doc::drawing_add_gdt(did, vid, spec));
                 if (m == "drawing_add_datum")
-                    return emit(chudware::doc::drawing_add_datum(did, vid, spec), out_json, 0);
+                    return emit_views(chudware::doc::drawing_add_datum(did, vid, spec));
                 if (m == "drawing_add_datum_target")
-                    return emit(chudware::doc::drawing_add_datum_target(did, vid, spec), out_json, 0);
+                    return emit_views(chudware::doc::drawing_add_datum_target(did, vid, spec));
                 if (m == "drawing_add_surface_finish")
-                    return emit(chudware::doc::drawing_add_surface_finish(did, vid, spec), out_json, 0);
-                return emit(chudware::doc::drawing_add_weld(did, vid, spec), out_json, 0);
+                    return emit_views(chudware::doc::drawing_add_surface_finish(did, vid, spec));
+                return emit_views(chudware::doc::drawing_add_weld(did, vid, spec));
             }
             if (m == "drawing_model_items")
-                return emit(chudware::doc::drawing_model_items(
+                return emit_views(chudware::doc::drawing_model_items(
                                 params.value("doc_id", std::string()),
-                                params.value("view_id", std::string())),
-                            out_json, 0);
+                                params.value("view_id", std::string())));
             if (m == "drawing_set_units")
-                return emit(chudware::doc::drawing_set_units(
+                return emit_views(chudware::doc::drawing_set_units(
                                 params.value("doc_id", std::string()),
-                                params.value("system", std::string())),
-                            out_json, 0);
+                                params.value("system", std::string())));
             if (m == "drawing_set_titleblock") {
                 json fields = params.contains("fields") && params["fields"].is_object()
                                   ? params["fields"]
                                   : json::object();
-                return emit(chudware::doc::drawing_set_titleblock(
+                return emit_views(chudware::doc::drawing_set_titleblock(
                                 params.value("doc_id", std::string()),
-                                params.value("sheet_id", std::string()), fields),
-                            out_json, 0);
+                                params.value("sheet_id", std::string()), fields));
             }
             if (m == "drawing_set_sheet")
-                return emit(chudware::doc::drawing_set_sheet(
+                return emit_views(chudware::doc::drawing_set_sheet(
                                 params.value("doc_id", std::string()),
                                 params.value("sheet_id", std::string()),
-                                params.value("size", std::string("A3"))),
-                            out_json, 0);
+                                params.value("size", std::string("A3"))));
             if (m == "drawing_arrange")
-                return emit(chudware::doc::drawing_arrange(
+                return emit_views(chudware::doc::drawing_arrange(
                                 params.value("doc_id", std::string()),
                                 params.value("sheet_id", std::string()),
                                 params.value("projection", std::string()),
-                                params.contains("scale") ? params["scale"] : json(nullptr)),
-                            out_json, 0);
+                                params.contains("scale") ? params["scale"] : json(nullptr)));
             if (m == "drawing_add_table") {
                 json table_spec =
                     params.contains("spec") && params["spec"].is_object()
@@ -3643,17 +3636,15 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 for (const char* key : {"position", "anchor", "title", "rows",
                                         "columns", "row_height"})
                     if (params.contains(key)) table_spec[key] = params[key];
-                return emit(chudware::doc::drawing_add_table(
+                return emit_views(chudware::doc::drawing_add_table(
                                 params.value("doc_id", std::string()),
                                 params.value("sheet_id", std::string()),
-                                params.value("kind", std::string()), table_spec),
-                            out_json, 0);
+                                params.value("kind", std::string()), table_spec));
             }
             if (m == "drawing_remove_table")
-                return emit(chudware::doc::drawing_remove_table(
+                return emit_views(chudware::doc::drawing_remove_table(
                                 params.value("doc_id", std::string()),
-                                params.value("table_id", std::string())),
-                            out_json, 0);
+                                params.value("table_id", std::string())));
             if (m == "drawing_set_table") {
                 json table_spec =
                     params.contains("spec") && params["spec"].is_object()
@@ -3661,10 +3652,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 for (const char* key : {"position", "anchor", "title", "rows",
                                         "columns", "row_height"})
                     if (params.contains(key)) table_spec[key] = params[key];
-                return emit(chudware::doc::drawing_set_table(
+                return emit_views(chudware::doc::drawing_set_table(
                                 params.value("doc_id", std::string()),
-                                params.value("table_id", std::string()), table_spec),
-                            out_json, 0);
+                                params.value("table_id", std::string()), table_spec));
             }
             if (m == "drawing_make") {
                 // One-shot copilot drawing authoring. Source is a live part session id
@@ -3679,7 +3669,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 for (const char* k : {"name", "sheet", "views", "model_items", "hole_callouts",
                                       "title", "projection", "sections", "scale"})
                     if (params.contains(k)) spec[k] = params[k];
-                return emit(chudware::doc::drawing_make(src, spec), out_json, 0);
+                return emit_views(chudware::doc::drawing_make(src, spec));
             }
             if (m == "drawing_save_standalone")
                 return emit(chudware::doc::drawing_save_standalone(
@@ -3692,16 +3682,14 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("path", std::string())),
                             out_json, 0);
             if (m == "drawing_get")
-                return emit(chudware::doc::drawing_get(params.value("doc_id", std::string())),
-                            out_json, 0);
+                return emit_views(chudware::doc::drawing_get(params.value("doc_id", std::string())));
             if (m == "drawing_bom")
                 return emit(chudware::doc::drawing_bom(params.value("doc_id", std::string())),
                             out_json, 0);
             if (m == "drawing_auto_balloon")
-                return emit(chudware::doc::drawing_auto_balloon(
+                return emit_views(chudware::doc::drawing_auto_balloon(
                                 params.value("doc_id", std::string()),
-                                params.value("view_id", std::string())),
-                            out_json, 0);
+                                params.value("view_id", std::string())));
             if (m == "drawing_list") return emit(chudware::doc::drawing_list(), out_json, 0);
             if (m == "drawing_close")
                 return emit(json{{"closed", chudware::doc::drawing_close(

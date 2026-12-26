@@ -269,7 +269,7 @@ def _is_drawing_doc(doc_id: Optional[str]) -> bool:
         return False
     try:
         from services.mcp import core_bridge as cb  # noqa: PLC0415
-        full = cb.call("drawing_get", {"doc_id": doc_id}) or {}
+        full = cb.call("drawing_get", {"doc_id": doc_id, "lines": False}) or {}
         if full.get("_is_error") or full.get("error"):
             return False
         sheets = full.get("sheets")
@@ -1036,7 +1036,7 @@ def _gap_dim_coverage(doc_id: str = None, source_doc_id: str = None, **_) -> str
             "no drawing in mission scope",
         )
     try:
-        full = cb.call("drawing_get", {"doc_id": d})
+        full = cb.call("drawing_get", {"doc_id": d, "lines": False})
         n_dims = 0
         n_views = 0
         for sh in full.get("sheets", []) or []:

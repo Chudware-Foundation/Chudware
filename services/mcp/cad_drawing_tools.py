@@ -1052,13 +1052,21 @@ def _drawing_scale_findings(full: dict) -> list[dict]:
     return findings
 
 
+def _drawing_call(method: str, params: dict) -> dict:
+    """A drawing command answered without the lines of its views, only their number.
+
+    The lines of an assembly drawing are megabytes. Call ``cb.call`` for a read that needs them.
+    """
+    return cb.call(method, {**params, "lines": False})
+
+
 def _scale_readback(doc_id: str, want: float, notes: list) -> tuple[list, list]:
     """Read back every view's applied scale after make_drawing laid the sheet out at *want*.
 
     Returns (per-view {view_id, orientation, scale}, warnings) — a view that kept another
     scale, or that the requested scale pushed past the paper, is reported, never silent.
     """
-    after = cb.call("drawing_get", {"doc_id": doc_id})
+    after = _drawing_call("drawing_get", {"doc_id": doc_id})
     sheets = after.get("sheets") or []
     size_mm = (sheets[0].get("size_mm") if sheets else None) or [0.0, 0.0]
     applied: list = []
@@ -1196,14 +1204,14 @@ def _settle_view_centre(doc_id: str, view_id: str, full: dict, want: list, *,
     if max(abs(delta[0]), abs(delta[1])) <= 1e-3:
         return full
     at = _view_position(view)
-    cb.call("drawing_set_view", {"doc_id": doc_id, "view_id": view_id,
+    _drawing_call("drawing_set_view", {"doc_id": doc_id, "view_id": view_id,
                                  "position": [at[0] + delta[0], at[1] + delta[1]]})
-    return cb.call("drawing_get", {"doc_id": doc_id})
+    return _drawing_call("drawing_get", {"doc_id": doc_id})
 
 
 def _place_view_centre(doc_id: str, view_id: Optional[str], centre: Optional[list]) -> dict:
     """Centre a just-added view's drawn geometry on *centre*; returns the drawing."""
-    full = cb.call("drawing_get", {"doc_id": doc_id})
+    full = _drawing_call("drawing_get", {"doc_id": doc_id})
     if view_id and centre is not None:
         full = _settle_view_centre(doc_id, view_id, full, [float(centre[0]), float(centre[1])],
                                    keep_on_sheet=False, notes=[])
@@ -1243,7 +1251,7 @@ def _layout_report(full: dict, view_id: str) -> tuple[dict, list]:
             warnings.append(f"view {view_id} projected no geometry — it will render blank")
         return report, warnings
     report["bbox"] = [round(x, 3) for x in bbox]
-    report["entities"] = len(me.get("visible") or []) + len(me.get("arcs") or [])
+    report["entities"] = me.get("visible_count", 0) + len(me.get("arcs") or [])
     if report["entities"] == 0 and not err:
         warnings.append(f"view {view_id} projected no geometry — it will render blank")
     if size:
@@ -1733,7 +1741,7 @@ def _engine_unsupported(tool: str, method: str, exc: Exception) -> Optional[dict
 
 def _drawing_rpc(tool: str, method: str, params: dict) -> tuple[Optional[dict], Optional[dict]]:
     try:
-        return cb.call(method, params), None
+        return _drawing_call(method, params), None
     except Exception as exc:  # noqa: BLE001 — classify only missing-RPC errors
         unsupported = _engine_unsupported(tool, method, exc)
         folded = str(exc).lower()
@@ -2858,7 +2866,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 tb["scale"] = _scale_text(want_scale)
             if tb:
                 spec["title"] = _titleblock_payload(tb)
-            r = cb.call("drawing_make", {"source_doc_id": d, "spec": spec})
+            r = _drawing_call("drawing_make", {"source_doc_id": d, "spec": spec})
             drawing_doc_id = r.get("doc_id")
             # The engine lays every view out at the explicit scale before dimensioning, so
             # offsets and alignment are right at that scale; read back what was really drawn.
@@ -2883,7 +2891,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             drawing_name = None
             if drawing_doc_id:
                 try:
-                    full = cb.call("drawing_get", {"doc_id": drawing_doc_id})
+                    full = _drawing_call("drawing_get", {"doc_id": drawing_doc_id})
                     drawing_name = (full.get("tree") or {}).get("name")
                     for sh in full.get("sheets", []):
                         if sheet_size is None:
@@ -2896,7 +2904,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                             if not vid:
                                 continue
                             view_map[vid] = ori
-                            n = len(v.get("visible") or []) + len(v.get("arcs") or [])
+                            n = v.get("visible_count", 0) + len(v.get("arcs") or [])
                             view_entities[vid] = n
                             if not n:
                                 blank.append(f"view {vid} ({ori}) projected no geometry and "
@@ -3065,7 +3073,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             if sheet_value in (None, "all") and (fmt == "svg" or "svg" in companion_formats):
                 # Both the default export RPC and sheet="all" export all sheets. Native
                 # multi-sheet SVG output derives a separate filename per sheet.
-                sheets = cb.call("drawing_get", {"doc_id": d}).get("sheets") or []
+                sheets = _drawing_call("drawing_get", {"doc_id": d}).get("sheets") or []
                 if not sheets:
                     return _dumps({"ok": False, "error": "export_drawing: the sheet roster is "
                                    "empty; no files were exported."})
@@ -3199,7 +3207,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                                                   "highlight_text": True})
             if not rd.get("ok") or not os.path.exists(png):
                 raise ValueError(f"Drawing render failed: {rd.get('reason', 'not a drawing doc?')}")
-            full = cb.call("drawing_get", {"doc_id": d})
+            full = _drawing_call("drawing_get", {"doc_id": d})
             with open(png, "rb") as image:
                 rendered = Image(data=image.read(), format="png")
             summary = _drawing_review_summary(full, rd, audit_result)
@@ -3233,7 +3241,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             rows, bad = _audit_spec_rows(spec)
             if bad:
                 return _dumps(bad)
-            full = cb.call("drawing_get", {"doc_id": drawing_doc_id})
+            full = _drawing_call("drawing_get", {"doc_id": drawing_doc_id})
             source = full.get("source_doc_id") or full.get("source")
             if source and str(source) != str(doc_id):
                 return _dumps({
@@ -3295,7 +3303,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 return _dumps({"ok": False, "error": "add_drawing_view: view_type must be "
                                "base|projected|iso. Nothing was added."})
             d = _doc(doc_id)
-            r = cb.call("drawing_add_view", {
+            r = _drawing_call("drawing_add_view", {
                 "doc_id": d, "type": view_type, "orientation": orientation,
                 "position": [x, y], "show_hidden": bool(show_hidden),
             })
@@ -3347,7 +3355,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 return _dumps({"ok": False, "error": "add_section_view: plane and multipoint "
                                "both define the cut; pass one. Nothing was added."})
             d = _doc(doc_id)
-            full = cb.call("drawing_get", {"doc_id": d})
+            full = _drawing_call("drawing_get", {"doc_id": d})
             pv = _find_view(full, parent, derived=False)
             bbox = _bbox_of(pv) if pv else None
             if bbox is None:
@@ -3418,7 +3426,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 params["position"] = position
             if label:
                 params["label"] = label
-            r = cb.call("drawing_add_section", params)
+            r = _drawing_call("drawing_add_section", params)
             out = {
                 "ok": True, "view_id": r.get("view_id"), "axis": axis_c, "mode": mode_c,
                 "cut_line": cut, "plane": resolved_plane, "offset": offset,
@@ -3466,7 +3474,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
-            full = cb.call("drawing_get", {"doc_id": d})
+            full = _drawing_call("drawing_get", {"doc_id": d})
             pv = _find_view(full, parent_view_id)
             if pv is None:
                 return _dumps({
@@ -3475,15 +3483,15 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                              f"drawing's views are {_view_handles(full)} — pass a view_id, an "
                              f"orientation or a section label. Nothing was added."})
             pid = pv.get("view_id") or pv.get("id")
-            r = cb.call("drawing_add_detail", {"doc_id": d, "parent_view_id": pid,
+            r = _drawing_call("drawing_add_detail", {"doc_id": d, "parent_view_id": pid,
                                                "center": [cx, cy], "radius": radius})
             vid = r.get("view_id")
             out = {"ok": True, "view_id": vid, "parent_view_id": pid}
             if not vid:
                 return _dumps(out)
-            report, warnings = _layout_report(cb.call("drawing_get", {"doc_id": d}), vid)
+            report, warnings = _layout_report(_drawing_call("drawing_get", {"doc_id": d}), vid)
             if not report.get("entities"):
-                cb.call("drawing_remove_view", {"doc_id": d, "view_id": vid})
+                _drawing_call("drawing_remove_view", {"doc_id": d, "view_id": vid})
                 pbb = _bbox_of(pv)
                 return _dumps({
                     "ok": False,
@@ -3539,7 +3547,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 if len(pos) != 2:
                     return _dumps({"ok": False, "error": "add_hole_callout: pos must be [x,y]. "
                                    "Nothing was added."})
-            full = cb.call("drawing_get", {"doc_id": d})
+            full = _drawing_call("drawing_get", {"doc_id": d})
             view_id = _resolve_drawing_view_id(d, view_id)
             defaults: dict = {}
             if feature_ref is not None:
@@ -3951,7 +3959,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             # diameter / center_mark snap to the nearest arc themselves and center_line / note
             # are construction, so none of them are checked here.
             if dtype in ("linear_dim", "aligned_dim") and a_pt and b_pt:
-                vbb = _bbox_of(_find_view(cb.call("drawing_get", {"doc_id": drawing_id}), view_id) or {})
+                vbb = _bbox_of(_find_view(_drawing_call("drawing_get", {"doc_id": drawing_id}), view_id) or {})
                 if vbb:
                     def _outside(p: list) -> bool:
                         return not (vbb[0] - 1e-6 <= p[0] <= vbb[2] + 1e-6
@@ -3988,7 +3996,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 params["pos"] = pos
             if text is not None:
                 params["text"] = text
-            r = cb.call("drawing_add_dim", params)
+            r = _drawing_call("drawing_add_dim", params)
             ann = r.get("annotation") or {}
             patch: dict = {}
             if tol_type != "none":
@@ -4001,11 +4009,11 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 patch["precision"] = int(precision)
             if patch and ann.get("id"):
                 try:
-                    updated = cb.call("drawing_set_annotation", {
+                    updated = _drawing_call("drawing_set_annotation", {
                         "doc_id": drawing_id, "view_id": view_id, "ann_id": ann["id"], "patch": patch})
                     ann = updated.get("annotation") or ann
                 except Exception:
-                    cb.call("drawing_remove_annotation", {
+                    _drawing_call("drawing_remove_annotation", {
                         "doc_id": drawing_id, "view_id": view_id, "ann_id": ann["id"]})
                     raise
             out = {"ok": True, "annotation": ann.get("id"), "dtype": dtype,
@@ -4131,7 +4139,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     if unsupported:
                         for annotation in annotations:
                             if isinstance(annotation, dict) and annotation.get("id"):
-                                cb.call("drawing_remove_annotation", {
+                                _drawing_call("drawing_remove_annotation", {
                                     "doc_id": d, "view_id": view_id,
                                     "ann_id": annotation["id"]})
                         return _dumps(unsupported)
@@ -4139,7 +4147,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             except Exception:
                 for annotation in annotations:
                     if isinstance(annotation, dict) and annotation.get("id"):
-                        cb.call("drawing_remove_annotation", {
+                        _drawing_call("drawing_remove_annotation", {
                             "doc_id": d, "view_id": view_id, "ann_id": annotation["id"]})
                 raise
             return _dumps({"ok": True, "annotations": [
@@ -4223,7 +4231,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     "tol_modifier": modifier, "datums": dl, "a": a, "pos": pos}
             if row2_spec is not None:
                 spec["row2"] = row2_spec
-            r = cb.call("drawing_add_gdt", {"doc_id": d, "view_id": view_id, "spec": spec})
+            r = _drawing_call("drawing_add_gdt", {"doc_id": d, "view_id": view_id, "spec": spec})
             annotation = r.get("annotation") or {}
             return _dumps({"ok": True, "annotation": annotation.get("id"),
                            "text": annotation.get("text"), "row2": annotation.get("row2")})
@@ -4250,7 +4258,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             # D7: resolve orientation strings ("front"/"top"/…) to numeric view ids.
             view_id = _resolve_drawing_view_id(d, view_id)
             spec = {"label": label, "a": a, "pos": pos}
-            r = cb.call("drawing_add_datum", {"doc_id": d, "view_id": view_id, "spec": spec})
+            r = _drawing_call("drawing_add_datum", {"doc_id": d, "view_id": view_id, "spec": spec})
             return _dumps({"ok": True, "annotation": (r.get("annotation") or {}).get("id")})
         except Exception as e:  # noqa: BLE001
             return _err(e)
@@ -4362,7 +4370,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             ]
             if missing_extended:
                 if annotation.get("id"):
-                    cb.call("drawing_remove_annotation", {
+                    _drawing_call("drawing_remove_annotation", {
                         "doc_id": d, "view_id": view_id, "ann_id": annotation["id"]})
                 return _dumps({
                     "ok": False, "reason": "engine_unsupported", "tool": "add_weld_symbol",
@@ -4401,7 +4409,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             view_id = _resolve_drawing_view_id(d, view_id)
             spec = {"value": ra, "machining": machining, "all_around": bool(all_around),
                     "a": a, "pos": pos}
-            r = cb.call("drawing_add_surface_finish", {"doc_id": d, "view_id": view_id, "spec": spec})
+            r = _drawing_call("drawing_add_surface_finish", {"doc_id": d, "view_id": view_id, "spec": spec})
             return _dumps({"ok": True, "annotation": (r.get("annotation") or {}).get("id")})
         except Exception as e:  # noqa: BLE001
             return _err(e)
@@ -4435,7 +4443,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
 
         try:
             d = _doc(doc_id)
-            before = cb.call("drawing_get", {"doc_id": d})
+            before = _drawing_call("drawing_get", {"doc_id": d})
             target = _find_view(before, view_id)
             if target is None:
                 return _dumps({
@@ -4473,8 +4481,8 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 params["orientation"] = orientation
             if show_hidden is not None:
                 params["show_hidden"] = bool(show_hidden)
-            r = cb.call("drawing_set_view", params)
-            full = cb.call("drawing_get", {"doc_id": d})
+            r = _drawing_call("drawing_set_view", params)
+            full = _drawing_call("drawing_get", {"doc_id": d})
             notes: list = []
             if want is not None:
                 full = _settle_view_centre(d, view_id, full, want,
@@ -4521,7 +4529,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 paper, bad = _canon_sheet_size(size)
                 if bad:
                     return _dumps(bad)
-                cb.call("drawing_set_sheet", {"doc_id": d, "sheet_id": sheet_id or "",
+                _drawing_call("drawing_set_sheet", {"doc_id": d, "sheet_id": sheet_id or "",
                                               "size": paper})
                 notes.append(f"sheet set to {paper}")
             if projection is not None:
@@ -4700,7 +4708,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 return _dumps({"ok": False, "error": "edit_drawing_table: table_id is "
                                "required. Nothing changed."})
             d = _doc(doc_id)
-            full = cb.call("drawing_get", {"doc_id": d}) or {}
+            full = _drawing_call("drawing_get", {"doc_id": d}) or {}
             table, ids = _find_drawing_table(full, table_id)
             if table is None:
                 return _dumps({"ok": False, "error": f"edit_drawing_table: no table "
@@ -4852,7 +4860,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             if bad:
                 return _dumps(bad)
             notes.extend(folded)
-            r = cb.call("drawing_set_titleblock",
+            r = _drawing_call("drawing_set_titleblock",
                         {"doc_id": d, "sheet_id": sheet_id or "",
                          "fields": _titleblock_payload(canon)})
             tb = r.get("title_block") or {}
@@ -4948,7 +4956,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     "ok": False,
                     "error": "edit_drawing_annotation: delete=true conflicts with edit fields; "
                              "choose delete or patch. Nothing changed."})
-            full = cb.call("drawing_get", {"doc_id": d})
+            full = _drawing_call("drawing_get", {"doc_id": d})
             view = _find_view(full, view_id)
             annotations = view.get("annotations") if isinstance(view, dict) else []
             ids = [str(ann.get("id")) for ann in (annotations or []) if ann.get("id")]
@@ -4958,7 +4966,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     "error": f"edit_drawing_annotation: no annotation {annotation_id!r} on "
                              f"view {view_id}; available ids are {ids}. Nothing changed."})
             if delete:
-                result = cb.call("drawing_remove_annotation", {
+                result = _drawing_call("drawing_remove_annotation", {
                     "doc_id": d, "view_id": view_id, "ann_id": annotation_id})
                 return _dumps({
                     "ok": True, "deleted": annotation_id, "view_id": view_id,
@@ -4968,7 +4976,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     "ok": False,
                     "error": "edit_drawing_annotation needs fields={...} or delete=true. "
                              "Nothing changed."})
-            result = cb.call("drawing_set_annotation", {
+            result = _drawing_call("drawing_set_annotation", {
                 "doc_id": d, "view_id": view_id, "ann_id": annotation_id,
                 "patch": patch})
             annotation = result.get("annotation") or {}
