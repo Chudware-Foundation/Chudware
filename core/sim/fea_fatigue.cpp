@@ -40,6 +40,8 @@ using nlohmann::json;
 
 namespace chudware::sim {
 
+static const std::string kSqueeze = "bolt_squeeze";  // of kMarkBlocks
+
 namespace {
 
 double round_nd(double v, int nd) {
@@ -341,7 +343,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 if (end.tensor[k].size() != end.von_mises.size())
                     return json{{"ok", false}, {"error", "fatigue: the stress field is incomplete"}};
             }
+            if (st.contains("bolt_squeeze"))
+                end.squeeze = st["bolt_squeeze"].get<std::array<std::vector<double>, 6>>();
             for (const char* name : kMarkBlocks) {
+                if (name == kSqueeze) continue;  // the change of stress under a bolt counts for the life
                 const json rest = st["summary"].value(name, json::object()).value("elsewhere", json::object())
                                       .value("max_von_mises_raw_mpa", json());
                 if (rest.is_number()) end.rest_von_mises = rest.get<double>() + 1e-6;
@@ -561,13 +566,13 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         double rest_peak = 0.0;
         for (const LoadState& state : states) {
             marked = marked || state.rest_von_mises >= 0.0;
-            rest_peak = std::max(rest_peak, state.rest_von_mises >= 0.0
-                                                ? state.rest_von_mises
-                                                : *std::max_element(state.von_mises.begin(), state.von_mises.end()));
+            rest_peak = std::max(rest_peak, state.rest_von_mises);
+            for (std::size_t i = 0; state.rest_von_mises < 0.0 && i < state.von_mises.size(); ++i)
+                rest_peak = std::max(rest_peak, state.judged(i));
         }
         const auto in_rest = [&](std::size_t i) {
             return std::all_of(states.begin(), states.end(), [i](const LoadState& state) {
-                return state.rest_von_mises < 0.0 || state.von_mises[i] <= state.rest_von_mises;
+                return state.rest_von_mises < 0.0 || state.judged(i) <= state.rest_von_mises;
             });
         };
 
@@ -781,9 +786,15 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         bool life_marked = false;
         for (std::size_t k = 0; k < rest.size(); ++k)
             life_marked = life_marked || whole[k] > rest[k] * (1.0 + 1e-9);
+        if (!marked && cycle_peak > rest_peak) {
+            res["summary"][kSqueeze] = {{"affected", json::array({"max_cycle_stress_mpa", "yield_fos"})},
+                                        {"elsewhere", {{"max_cycle_stress_mpa", round_nd(rest_peak, 4)},
+                                                       {"yield_fos", yield_fos(rest_peak)}}}};
+        }
         if (marked && (life_marked || cycle_peak > rest_peak)) {
             const json& static_summary = st["summary"];
-            const char* const block_name = *std::find_if(std::begin(kMarkBlocks), std::end(kMarkBlocks) - 1, [&](const char* name) {
+            // Any but the last, the squeeze of a bolt.
+            const char* const block_name = *std::find_if(std::begin(kMarkBlocks), std::end(kMarkBlocks) - 2, [&](const char* name) {
                 return static_summary.value(name, json::object()).value("elsewhere", json::object())
                     .contains("max_von_mises_raw_mpa");
             });
@@ -815,7 +826,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             res["warnings"].push_back("two_stress_cycles: the stress at the worst point rises and falls twice in each "
                                       "load cycle. It can fail after half as many load cycles as the life shown here");
         }
-        const double part_peak = marked ? std::min(rest_peak, cycle_peak) : cycle_peak;
+        const double part_peak = std::min(rest_peak, cycle_peak);
         if (Sy > 0.0 && no_life.empty() && part_peak > Sy) {
             char text[320];
             std::snprintf(text, sizeof text,

@@ -1075,6 +1075,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const char *shownFos = sm.contains(fosKey) ? fosKey : "min_fos";
   const bool fosLoose = isStatic && loosenote::affected(sm, shownFos);
   const auto fosRest = loosenote::elsewhere(sm, shownFos);
+  const bool fosOpen = isStatic && !loosenote::settled(sm, shownFos);
   const loosenote::Words fosWords = loosenote::words(sm, shownFos);
   const bool adaptShort =
       isStatic && !s.adaptPasses.empty() && !s.adaptEtaTargetMet;
@@ -1120,8 +1121,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     if (isStatic) {
       const bool fails = fosLoose ? fosRest && *fosRest < 1.0 : fosFail;
       status = fails ? kit::Status::Failed
-               : adaptShort || fosLoose || !draft.empty() ? kit::Status::Retry
-                                                          : kit::Status::Done;
+               : adaptShort || fosOpen || !draft.empty() ? kit::Status::Retry
+                                                         : kit::Status::Done;
       if (!draft.empty()) {
         chips.push_back({"Coarse mesh", "", kit::Tone::Warn});
         verdict = "No safety factor from this mesh.";  // the warning below says why
@@ -1142,7 +1143,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       } else if (fos > 0.0) {
         chips.push_back({fosLoose ? std::string("Min FoS, ") + fosWords.where : "Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
-                         fosLoose ? kit::Tone::Warn : fosFail ? kit::Tone::Err : kit::Tone::Ok,
+                         fosOpen ? kit::Tone::Warn : fosLoose ? kit::Tone::Neutral
+                         : fosFail ? kit::Tone::Err : kit::Tone::Ok,
                          fosTip.c_str()});
         if (fosLoose && fosRest)
           chips.push_back({"Min FoS elsewhere",
@@ -1171,7 +1173,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       const loosenote::Words peakWords = loosenote::words(sm, "max_von_mises_mpa");
       chips.push_back({peakLoose ? std::string("Peak stress, ") + peakWords.where : "Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
-                       vmExceeds || peakLoose ? kit::Tone::Warn : kit::Tone::Neutral,
+                       peakLoose ? (loosenote::settled(sm, "max_von_mises_mpa") ? kit::Tone::Neutral : kit::Tone::Warn)
+                       : vmExceeds ? kit::Tone::Warn : kit::Tone::Neutral,
                        peakMasked && atWelds
                            ? "Highest von Mises stress. Beside fixed faces it is read from the stress just "
                              "outside them, and the strip under each weld bead is left out, because the stress "

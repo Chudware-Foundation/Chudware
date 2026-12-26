@@ -863,6 +863,18 @@ State::Step stopPictures(AppState& st, int) {
     return State::Step::Done;
 }
 
+// ---- bolts ----
+
+// A tight bolt squeezes the metal under its head. The bolt check judges that, and the safety factor says what is left.
+State::Step boltPictures(AppState& st, int) {
+    const json summary = st.simManager->activeStudySummary();
+    const json rest = summary.value("bolt_squeeze", json::object()).value("elsewhere", json::object());
+    record("squeeze", {{"ok", rest.value("min_fos", 0.0) > 1.2 * summary.value("min_fos", 0.0)}, {"without", rest.value("min_fos", json())},
+                       {"with", summary.value("min_fos", json())}},
+           "the squeeze under the bolts was not marked");
+    return State::Step::Done;
+}
+
 // ---- parts that touch ----
 
 constexpr double kWeldLeg = 5.0;  // mm
@@ -1555,6 +1567,17 @@ void buildStates() {
         d["fatigue"]["load_type"] = 1;  // zero to full
         return onStop(st, d);
     }, true, 900, nullptr, stopPictures});
+    // Two plates of soft steel under a hard M5 bolt, which presses them past yield, and a light pull.
+    s.push_back({"bolted_plates", "sim_new_static", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-18, 200, 57.5})});
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 200, 77}), 0, 0, 1000)});
+        d["material"] = {{"name", "steel_a36"}, {"E_mpa", 200000.0}, {"nu", 0.29}, {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}};
+        d["contact"] = {{"enabled", true}, {"max_gap_mm", 0.1}};
+        d["interfaces"] = {{"default", "contact"}};
+        d["bolts"] = json::array({{{"head", {0, 200, 77}}, {"nut", {0, 200, 50}}, {"size", "M5"}, {"grade", "12.9"}, {"preload_n", 10300}}});
+        d["mesh_fineness"] = 0.5;
+        return true;
+    }, true, 900, nullptr, boltPictures});
     s.push_back({"board", nullptr, nullptr, false, 600, nullptr, boardPictures});
     s.push_back({"pipes", nullptr, nullptr, false, 900, nullptr, pipePictures});
 }
@@ -1641,6 +1664,19 @@ void simVisualTick(AppState& st) {
             sm.handleCommand(st, "sim_material");
             if (!applyModel(st, json::array({boxOp("Arm", "new", 120, 20, 10, {0, 100, 50})})) ||
                 !applyModel(st, json::array({boxOp("Stop", "new", 10, 20, 20, {-5, 100, 34.9})}))) {
+                next();
+                return;
+            }
+        }
+        if (s.name == "bolted_plates") {
+            sm.handleCommand(st, "sim_material");
+            const auto plate = [&](const char* name, double height, double z) {
+                return applyModel(st, json::array({boxOp(name, "new", 36, 36, height, {0, 200, z})})) &&
+                       applyModel(st, json::array({{{"op", "add_feature"}, {"feature", {
+                           {"type", "cylinder"}, {"name", std::string(name) + " hole"}, {"mode", "cut"}, {"at", {0, 200, z}},
+                           {"params", {{"radius", dim(2.75)}, {"height", dim(height + 2)}}}}}}}));
+            };
+            if (!plate("Lower plate", 15, 57.5) || !plate("Upper plate", 12, 71)) {
                 next();
                 return;
             }

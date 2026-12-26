@@ -10,6 +10,7 @@
 
 #include "mechanical/fasteners.h"
 #include "sim/remote_point.h"
+#include "sim/stress_path.h"
 
 namespace chudware::sim {
 namespace {
@@ -299,6 +300,33 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
     return true;
 }
 
+// The pressure that tightening alone puts on the metal between head and nut, in every direction: the seat also
+// pushes metal inwards to the hole. Tension from it, as in a plate that its bolt bends, is no part of this. Up to
+// `limits` (MPa per bolt, 0 where the head presses too hard). A tapped hole counts down to where the thread starts.
+static std::array<std::vector<double>, 6> find_squeeze(const std::vector<double>& points, const std::vector<BoltSpec>& specs,
+                                                       const std::vector<double>& limits, const FeaStaticResult& tightened) {
+    const LoadState tight = load_state_of(tightened);
+    const std::size_t n = tight.von_mises.size();
+    std::array<std::vector<double>, 6> out;
+    for (auto& part : out) part.assign(n, 0.0);
+    for (std::size_t b = 0; b < specs.size(); ++b) {
+        if (!(limits[b] > 0.0)) continue;
+        const Eigen::Vector3d span = specs[b].nut - specs[b].head, axis = span.normalized();
+        const double tol = 0.05 * specs[b].d;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Eigen::Vector3d r = RemotePoint::node(points, static_cast<int>(i)) - specs[b].head;
+            const double along = r.dot(axis);
+            if (along < -tol || along > span.norm() + tol || (r - along * axis).norm() > specs[b].seat_radius + tol) continue;
+            const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> stress(tight.at(i));
+            const Eigen::Vector3d press = (-stress.eigenvalues()).cwiseMax(0.0).cwiseMin(limits[b]);
+            const Eigen::Matrix3d s = stress.eigenvectors() * press.asDiagonal() * stress.eigenvectors().transpose();
+            const double parts[] = {s(0, 0), s(1, 1), s(2, 2), s(0, 1), s(1, 2), s(0, 2)};
+            for (std::size_t k = 0; k < 6; ++k) out[k][i] = parts[k];
+        }
+    }
+    return out;
+}
+
 FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu,
                              double yield_mpa, const std::vector<int>& fixed_nodes,
                              const std::vector<double>& nodal_forces, int nodes_per_elem,
@@ -365,6 +393,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         if (verdict != "fail") verdict = to;
     };
     double worst_proof = 0.0;
+    std::vector<double> squeeze_limits(bolts.size(), 0.0);
     for (std::size_t i = 0; i < bolts.size(); ++i) {
         const BoltSpec& s = specs[i];
         const double tension = s.preload + bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(last.displacement, 0);
@@ -383,6 +412,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             // Like the bolted_joint calculator: metal squeezed under a head is held by the metal around it.
             const double crush = part_yield[i] * bolts[i].ultimate_over_yield;
             row["head_pressure_limit_mpa"] = crush;
+            if (pressure <= crush) squeeze_limits[i] = crush;
             if (pressure > crush) {
                 lower("marginal");
                 warnings.push_back(s.name + " presses on the part with " + num(pressure) + " MPa, more than the " + num(crush) +
@@ -398,6 +428,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             lower("marginal");
         }
     }
+    last.bolt_squeeze = find_squeeze(points, specs, squeeze_limits, first);
     bool other_contact = false;
     double least_kept = 1.0, least_slip = std::numeric_limits<double>::infinity();
     for (const auto& [group, before] : tight.clamp) {
@@ -455,6 +486,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                 "Results are for the preload given. Real preload varies by about 30 % with a torque wrench; the "
                 "bolted_joint calculator checks the loosest and tightest bolt.",
                 "The pressure under a head or nut is even over the ring it covers.",
+                "The metal between head and nut may be pressed past its yield strength, because the metal around holds "
+                "it in. head_pressure_limit_mpa limits that pressure; the stress from the loads there counts against yield.",
                 "With bolts, this study does not check whether a part tips over: check tipping by hand. Use at "
                 "least 4 elements across a part that bends."}}};
     if (other_contact && !solved_friction)

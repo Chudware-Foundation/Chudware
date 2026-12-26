@@ -1,6 +1,6 @@
 // Headline values that are not the part's own: those on loose elements of the mesh
 // (core/sim/loose_elements.h), those at a sharp inner corner (core/sim/inner_corner.h) and those
-// beside a sharp edge that a part presses on. The solver keeps such a value, marks it, and gives the same value for the rest of the part. Every
+// beside a sharp edge that a part presses on, and those where a bolt squeezes the part. The solver keeps such a value, marks it, and gives the same value for the rest of the part. Every
 // place that shows one shows both. No GUI types: host/tests.
 #pragma once
 
@@ -22,7 +22,7 @@ inline const nlohmann::json *child(const nlohmann::json *in, const std::string &
   return it == in->end() ? nullptr : &*it;
 }
 
-inline constexpr const char *kBlocks[] = {"loose_elements", "inner_corner", "contact_edges"};
+inline constexpr const char *kBlocks[] = {"loose_elements", "inner_corner", "contact_edges", "bolt_squeeze"};
 
 // The block of `summary` that marks its value `key`, or nullptr.
 inline const char *blockName(const nlohmann::json &summary, const std::string &key) {
@@ -38,6 +38,13 @@ inline const char *blockName(const nlohmann::json &summary, const std::string &k
 
 inline bool affected(const nlohmann::json &summary, const std::string &key) {
   return blockName(summary, key) != nullptr;
+}
+
+// Whether the value elsewhere settles the verdict. A tight bolt squeezes the metal under its head on purpose, and
+// the bolt check judges that. Nothing vouches for the other marked places.
+inline bool settled(const nlohmann::json &summary, const std::string &key) {
+  const char *name = blockName(summary, key);
+  return !name || (std::string(name) == "bolt_squeeze" && !child(child(&summary, name), "also_left_out"));
 }
 
 // Words for a marked value: where it lies, what the value elsewhere leaves out, and why.
@@ -59,7 +66,11 @@ inline Words words(const nlohmann::json &summary, const std::string &key) {
                 {"beside a contact edge", "the sharp edges where parts touch",
                  "The exact stress at a sharp edge that a part presses on has no limit, so the value there "
                  "rises with every finer mesh. This is the value in the rest of the part. Give the edge "
-                 "its real radius to judge the stress there."}};
+                 "its real radius to judge the stress there."},
+                {"under a bolt", "the squeeze of the bolts",
+                 "The metal under a tight bolt may yield a little, because the metal around holds it in. The "
+                 "pressure under the head has its own limit in the bolt check. This is the value without that "
+                 "pressure. The stress from the loads counts there too."}};
   const auto at = [](const std::string &name) {
     for (std::size_t i = 0; i < std::size(kBlocks); ++i)
       if (name == kBlocks[i])

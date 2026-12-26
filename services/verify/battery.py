@@ -1510,7 +1510,7 @@ def _extract_score(check_name: str, reward_shape: str,
                             "machined_fraction"):
                     src = next((s for s in _sources if key in s), None)
                     if src is not None and (src[key] is not None or key == "min_fos"):
-                        val = src[key]
+                        val = loose_elements.judged(src, key)
                         if key == "match_pct":
                             score = min(float(val) / 100.0, 1.0)
                         elif key == "min_fos" and part_movement.no_safety_factor(src):
@@ -1521,7 +1521,7 @@ def _extract_score(check_name: str, reward_shape: str,
                             break
                         elif key == "min_fos":
                             score = min(float(val) / 2.0, 1.0)  # FoS 2+ → 1.0
-                            if loose_elements.affected(src, key):
+                            if loose_elements.affected(src, key) and val == src[key]:
                                 findings.append({"check": check_name, "ok": False,
                                                  "detail": f"min_fos {val}: "
                                                  + loose_elements.note(src, key)})

@@ -18,25 +18,35 @@
 
 namespace chudware::sim {
 
+// The six fields xx, yy, zz, xy, yz, xz at one node.
+inline Eigen::Matrix3d matrix_at(const std::array<std::vector<double>, 6>& t, std::size_t i) {
+    Eigen::Matrix3d m;
+    m << t[0][i], t[3][i], t[5][i],
+         t[3][i], t[1][i], t[4][i],
+         t[5][i], t[4][i], t[2][i];
+    return m;
+}
+
 // The stress of a part under one load.
 struct LoadState {
     std::vector<double> von_mises;              // as reported: the mean over each node's elements
     std::array<std::vector<double>, 6> tensor;  // node averages: xx, yy, zz, xy, yz, xz
     double rest_von_mises = -1.0;               // largest outside a marked peak, -1 without a mark
     std::vector<std::uint8_t> counted;          // 0 for nodes beside a clamp; empty when all count
+    // What tight bolts press on the metal between head and nut, to add to the tensor; empty without. The metal around
+    // holds the squeezed metal in, so the pressure under the head judges it and not the yield strength.
+    std::array<std::vector<double>, 6> squeeze;
+
+    // The von Mises stress that counts against the yield strength.
+    double judged(std::size_t i) const;
+    void set_squeeze_aside();
 
     // Whether the node is outside every marked peak and clamp.
     bool in_rest(std::size_t i) const {
-        return (rest_von_mises < 0.0 || von_mises[i] <= rest_von_mises) && (counted.empty() || counted[i]);
+        return (rest_von_mises < 0.0 || judged(i) <= rest_von_mises) && (counted.empty() || counted[i]);
     }
 
-    Eigen::Matrix3d at(std::size_t i) const {
-        Eigen::Matrix3d m;
-        m << tensor[0][i], tensor[3][i], tensor[5][i],
-             tensor[3][i], tensor[1][i], tensor[4][i],
-             tensor[5][i], tensor[4][i], tensor[2][i];
-        return m;
-    }
+    Eigen::Matrix3d at(std::size_t i) const { return matrix_at(tensor, i); }
     LoadState times(double factor) const {
         LoadState out = *this;
         for (double& v : out.von_mises) v *= std::abs(factor);
@@ -48,6 +58,9 @@ struct LoadState {
 };
 
 double von_mises_of(const Eigen::Matrix3d& s);
+
+struct FeaStaticResult;
+LoadState load_state_of(const FeaStaticResult& r);
 
 // A load that was solved, as a share of the whole one. `rate` is how its stress goes on per whole load while the
 // same places touch. It is empty without load, where nothing touches.

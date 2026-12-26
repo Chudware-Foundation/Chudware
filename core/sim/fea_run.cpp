@@ -4026,7 +4026,7 @@ static void mark_linear_draft(nlohmann::json& out) {
 
 static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
 
-static constexpr int kInnerCorner = 2;  // its bit in SummaryExtreme::marked
+static constexpr int kInnerCorner = 2, kBoltSqueeze = 8;  // their bits in SummaryExtreme::marked
 
 // Parts that press on sharp edges. The exact stress there has no limit, so it follows the mesh. Marks the
 // values that lie beside such an edge, and returns the sentence for the warnings. Past yield the stress stays at the
@@ -4092,12 +4092,12 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
             for (std::size_t i = 0; i < part.size(); ++i) part[i] *= share[i] * by;
     };
     std::vector<LoadState> states(1);
-    states[0].von_mises = r.von_mises;
-    states[0].tensor = {r.stress_xx, r.stress_yy, r.stress_zz, r.stress_xy, r.stress_yz, r.stress_xz};
+    states[0] = load_state_of(r);
+    states[0].set_squeeze_aside();
     const bool corners_count = !out["summary"].contains("inner_corner");
     std::vector<std::uint8_t> counted = r.summary_node;
     for (std::size_t i = 0; i < marked.size(); ++i)
-        if (marked[i] & (corners_count ? ~kInnerCorner : ~0)) counted[i] = 0;
+        if (marked[i] & (corners_count ? ~(kInnerCorner | kBoltSqueeze) : ~kBoltSqueeze)) counted[i] = 0;
     states[0].counted = counted;
     weigh(states[0].tensor, 1.0);
     std::vector<SolvedLoad> loads = {{1.0, 0, r.stress_rate}};
@@ -4139,6 +4139,9 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
             load.rate[k] = result["stress_rate"][k].get<std::vector<double>>();
         }
         state.von_mises = result["von_mises"].get<std::vector<double>>();
+        if (result.contains("bolt_squeeze"))
+            state.squeeze = result["bolt_squeeze"].get<std::array<std::vector<double>, 6>>();
+        state.set_squeeze_aside();
         state.counted = counted;
         weigh(state.tensor, 1.0);
         weigh(load.rate, 1.0 / applied);
@@ -6734,6 +6737,7 @@ static nlohmann::json fea_run_static_impl(
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
     if (!r.von_mises_change.empty()) out["von_mises_change"] = r.von_mises_change;
     if (study.value("stress_rate", false) && !r.stress_rate[0].empty()) out["stress_rate"] = r.stress_rate;
+    if (study.value("stress_rate", false) && !r.bolt_squeeze[0].empty()) out["bolt_squeeze"] = r.bolt_squeeze;
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);
@@ -6879,14 +6883,16 @@ static nlohmann::json fea_run_static_impl(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
-    if (!mesh_quality.loose_tets.empty() || !mesh_quality.inner_edges.empty() || !at_contact_edge.empty()) {
+    if (!mesh_quality.loose_tets.empty() || !mesh_quality.inner_edges.empty() || !at_contact_edge.empty() ||
+        !r.bolt_squeeze[0].empty()) {
         const auto n = static_cast<std::size_t>(r.n_nodes);
         std::vector<double> tresca(n), rankine(n), fos(n, 15.0), fos_tresca(n), fos_rankine(n);
+        const auto yield_at = [&](std::size_t i) {
+            return per_body_material ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa
+                                     : yield_mpa;
+        };
         for (std::size_t i = 0; i < n; ++i) {
-            const double own_yield =
-                per_body_material
-                    ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa
-                    : yield_mpa;
+            const double own_yield = yield_at(i);
             tresca[i] = r.principal1[i] - r.principal3[i];
             rankine[i] = std::max(std::abs(r.principal1[i]), std::abs(r.principal3[i]));
             fos_tresca[i] = clamp_fos(own_yield, tresca[i]);
@@ -6911,11 +6917,43 @@ static nlohmann::json fea_run_static_impl(
                     if (!corner.edge.empty() && corner.edge[node] >= 0) spot["at_inner_corner"] = true;
                     if (!at_contact_edge.empty() && at_contact_edge[node]) spot["at_contact_edge"] = true;
                 }
+        // Where a bolt squeezes the part, each value also without that squeeze.
+        std::vector<std::uint8_t> squeezed;
+        std::map<std::string, std::vector<double>> eased;
+        if (!r.bolt_squeeze[0].empty()) {
+            const chudware::sim::LoadState state = chudware::sim::load_state_of(r);
+            squeezed.assign(n, 0);
+            for (const char* key : {"max_von_mises_mpa", "max_principal_mpa", "min_principal_mpa", "max_shear_mpa",
+                                    "max_tresca_mpa", "max_abs_principal_mpa", "min_fos", "min_fos_tresca",
+                                    "min_fos_rankine"})
+                eased[key].resize(n);  // read only at squeezed nodes
+            for (std::size_t i = 0; i < n; ++i) {
+                const double von_mises = state.judged(i);
+                if (!(von_mises < r.von_mises[i])) continue;
+                squeezed[i] = 1;
+                const Eigen::Vector3d p =
+                    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(
+                        state.at(i) + chudware::sim::matrix_at(state.squeeze, i), Eigen::EigenvaluesOnly).eigenvalues();
+                const double apart = p(2) - p(0), largest = std::max(std::abs(p(0)), std::abs(p(2)));
+                eased["max_von_mises_mpa"][i] = von_mises;
+                eased["max_principal_mpa"][i] = p(2);
+                eased["min_principal_mpa"][i] = p(0);
+                eased["max_shear_mpa"][i] = 0.5 * apart;
+                eased["max_tresca_mpa"][i] = apart;
+                eased["max_abs_principal_mpa"][i] = largest;
+                eased["min_fos"][i] = clamp_fos(yield_at(i), von_mises);
+                eased["min_fos_tresca"][i] = clamp_fos(yield_at(i), apart);
+                eased["min_fos_rankine"][i] = clamp_fos(yield_at(i), largest);
+            }
+            eased["max_von_mises_raw_mpa"] = eased["max_von_mises_mpa"];
+            eased["min_fos_raw"] = eased["min_fos"];
+        }
         marked_nodes.resize(n);
         for (std::size_t i = 0; i < n; ++i)
             marked_nodes[i] = (!zone.empty() && zone[i] ? 1 : 0) |
                               (!corner.edge.empty() && corner.edge[i] >= 0 ? kInnerCorner : 0) |
-                              (!at_contact_edge.empty() && at_contact_edge[i] ? 4 : 0);
+                              (!at_contact_edge.empty() && at_contact_edge[i] ? 4 : 0) |
+                              (!squeezed.empty() && squeezed[i] ? kBoltSqueeze : 0);
         const auto* counted = &r.summary_node;
         std::vector<chudware::sim::SummaryExtreme> extremes = {
             {"max_von_mises_mpa", &r.von_mises, true, counted},
@@ -6940,6 +6978,17 @@ static nlohmann::json fea_run_static_impl(
                 x.beside = key == "min_fos" ? at_fixture.min_fos : at_fixture.von_mises_mpa;
                 x.beside_at = fixture_at;
             }
+        for (chudware::sim::SummaryExtreme& x : extremes) {
+            const auto field = eased.find(x.key);
+            if (field == eased.end()) continue;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (marked_nodes[i] != kBoltSqueeze || (x.only && !(*x.only)[i])) continue;
+                const double value = field->second[i];
+                if (std::isfinite(x.beside) && !(x.largest ? value > x.beside : value < x.beside)) continue;
+                x.beside = value;
+                x.beside_at = {points[3 * i], points[3 * i + 1], points[3 * i + 2]};
+            }
+        }
         detail::warn_loose_elements(out, mesh_quality, points, tets, nodes_per_elem,
                                     loose_at.warnings, extremes);
         // Past yield the stress stays at the material's own limit in such a corner. The plastic
@@ -6961,6 +7010,16 @@ static nlohmann::json fea_run_static_impl(
             const bool most_there = yields && at_contact_edge[static_cast<std::size_t>(most - strain.begin())];
             edge_text = report_contact_edges(out["summary"], at_contact_edge, contact_edge_share, contact_edge_off,
                                              points, extremes, yields, most_there);
+        }
+        if (!squeezed.empty()) {  // no warning: the bolts have their own check
+            std::vector<chudware::sim::SummaryExtreme> stresses;
+            for (const chudware::sim::SummaryExtreme& x : extremes)
+                if (std::string(x.key) != "max_disp_mm") stresses.push_back(x);
+            chudware::sim::mark_extremes(
+                out["summary"], "bolt_squeeze", squeezed, points, stresses, [](const std::string& spot) {
+                    return "Lies between the head and nut of a bolt, near " + spot +
+                           ". The pressure under the head judges how hard the bolt may squeeze the part there.";
+                });
         }
         for (std::string& text : {std::ref(corner_text), std::ref(edge_text)}) {
             if (text.empty()) continue;

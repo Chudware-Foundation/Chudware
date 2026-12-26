@@ -36,6 +36,7 @@ if _ROOT not in sys.path:
 
 from services.mcp import cad_animation_tools, core_bridge as cb  # noqa: E402
 from services.mcp.cad_tools import register_cad_tools  # noqa: E402
+from services.sim import loose_elements  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not cb.available(),
@@ -997,8 +998,11 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
         contact={"mesh_size_mm": 5.0}, bolts=[bolt])))
     assert life.get("ok"), life.get("error")
     assert life["cycle_loads"] == [0.0, 1.0], life
-    highest = 250.0 / life["yield_fos"]  # MPa, under the bolt's head
-    assert 0.0 < life["theories"]["goodman"]["sa_eq_mpa"] < 0.1 * highest, life
+    # The head presses past the yield strength of soft steel, within its pressure limit: no reason to deny a life.
+    assert life["yield_fos"] > 1.0, life
+    assert life["regime"] == "infinite", life
+    pressure = alone["bolts"]["bolts"][0]["head_pressure_mpa"]
+    assert 0.0 < life["theories"]["goodman"]["sa_eq_mpa"] < 0.1 * pressure, life
 
 
 def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp_path):
@@ -1118,10 +1122,11 @@ def test_overloaded_metal_between_two_bolt_holes_is_not_passed(tools, tmp_path):
         peaks[pull] = out["summary"]
     # 55 MPa between the holes is safe, also at the wall of a hole, where the clamping adds up with
     # the pull: at 9000 N that is 249 to 252 MPa on any mesh from 4 to 2 mm, the yield strength.
-    # 327 MPa is not safe, although the full strip beside it carries only 180.
+    # 327 MPa is not safe, although the full strip beside it carries only 180, and although the bolts squeeze it.
     assert peaks[6000.0]["min_fos"] > 1.0, peaks
     assert peaks[36000.0]["max_von_mises_mpa"] > 36000.0 / 110, peaks
     assert peaks[36000.0]["min_fos"] < 1.0, peaks
+    assert (loose_elements.elsewhere(peaks[36000.0], "min_fos") or 0.0) < 1.0, peaks
 
 
 # Linear elements read bending too low: 32 MPa here at 4 mm, 46 at 2 mm. Quadratic ones read 49 at 4 mm.

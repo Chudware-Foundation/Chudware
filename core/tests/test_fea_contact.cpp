@@ -31,6 +31,7 @@
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
+#include "sim/stress_path.h"
 #include "sim/fea_welds.h"
 #endif
 #include "sim/fea_selection.h"
@@ -3184,7 +3185,9 @@ TEST_CASE("bolts: the stress under the head stays near the washer pressure, howe
 TEST_CASE("bolts: a head may press as hard as the calculator allows, and no harder") {
     // Without washers an M10 head presses 28 kN on the part with more than its 250 MPa yield
     // strength and less than the 400 MPa ultimate strength that A36 has in the library.
-    const auto run = [](double preload, const char* grade, const char* material) {
+    nlohmann::json squeeze;
+    double fos = 0.0;
+    const auto run = [&](double preload, const char* grade, const char* material) {
         BoltedRings rings(24, 6, false, true);  // only quadratic elements can give a pass
         auto& bolt = rings.study["bolts"][0];
         bolt["washers"] = false;
@@ -3195,18 +3198,47 @@ TEST_CASE("bolts: a head may press as hard as the calculator allows, and no hard
         const auto out = rings.run(0, 0);
         INFO(out.value("error", std::string()));
         REQUIRE(out["ok"] == true);
+        squeeze = out["summary"].value("bolt_squeeze", nlohmann::json());
+        fos = out["summary"]["min_fos"].get<double>();
         return out["bolts"];
     };
     const auto known = run(28000, "8.8", "steel_a36");
+    // The safety factor agrees: the metal under the head is past yield, and without that squeeze nothing is.
+    CHECK(fos < 1.0);
+    REQUIRE(squeeze.is_object());
+    CHECK(squeeze["elsewhere"]["min_fos"].get<double>() > 1.5);
+    CHECK(squeeze["elsewhere"]["max_von_mises_mpa"].get<double>() ==
+          doctest::Approx(250.0 / squeeze["elsewhere"]["min_fos"].get<double>()).epsilon(1e-3));
     CHECK(known["bolts"][0]["head_pressure_mpa"].get<double>() > 250);
     CHECK(known["bolts"][0]["head_pressure_limit_mpa"].get<double>() == doctest::Approx(400).epsilon(0.02));
     CHECK(known["verdict"] == "pass");
     const auto unknown = run(28000, "8.8", "");
     CHECK(unknown["bolts"][0]["head_pressure_limit_mpa"].get<double>() == doctest::Approx(250));
     CHECK(unknown["verdict"] == "marginal");
+    CHECK(squeeze.is_null());  // pressed harder than the part can take, so nothing is set aside
+    CHECK(fos < 1.0);
     const auto crushed = run(45000, "12.9", "steel_a36");
     CHECK(crushed["verdict"] == "marginal");
     CHECK(crushed["warnings"].dump().find("can sink in") != std::string::npos);
+    CHECK(squeeze.is_null());
+    CHECK(fos < 1.0);
+}
+
+TEST_CASE("bolts: only the squeeze of the bolt is set aside, not what else stresses the metal there") {
+    // Along z: 300 MPa of pressure, of which 280 are the bolt's. Across it: a pull of the given size.
+    const auto judged = [](double pull, double pressure) {
+        chudware::sim::LoadState s;
+        const double stress[] = {pull, 0, -pressure, 0, 0, 0}, bolt[] = {0, 0, 280, 0, 0, 0};
+        for (std::size_t k = 0; k < 6; ++k) {
+            s.tensor[k] = {stress[k]};
+            s.squeeze[k] = {bolt[k]};
+        }
+        s.von_mises = {chudware::sim::von_mises_of(s.at(0))};
+        return s.judged(0);
+    };
+    CHECK(judged(0, 300) == doctest::Approx(20));
+    CHECK(judged(260, 300) == doctest::Approx(std::sqrt(260 * 260 + 20 * 20 + 260 * 20)));  // a pull past yield stays one
+    CHECK(judged(0, 100) == doctest::Approx(100));  // never more than the stress itself
 }
 
 TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
@@ -3330,6 +3362,12 @@ TEST_CASE("fatigue: a place that is pulled at both ends of the cycle is not at r
 
 TEST_CASE("bolts: a joint pressed together was stressed most by the tightening") {
     BoltedRings rings(16, 3, false, true);
+    // While the head presses within its limit, that is no harm to report.
+    const auto held = rings.run(0, -30000);
+    REQUIRE(held["ok"] == true);
+    CHECK_FALSE(held["summary"].contains("higher_before"));
+    rings = BoltedRings(16, 3, false, true);
+    rings.study["material"]["yield_mpa"] = 80;  // less than the pressure under the head
     const auto tight = rings.run(0, 0);
     const auto pressed = rings.run(0, -30000);
     REQUIRE(tight["ok"] == true);
