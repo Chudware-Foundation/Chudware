@@ -170,6 +170,12 @@ class ControlServer:
             self._socket = None
         if listener is not None:
             try:
+                # Wakes the accept thread now. It would wait out its poll otherwise, in the time that
+                # replies have to finish.
+                listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
                 listener.close()
             except OSError:
                 pass
