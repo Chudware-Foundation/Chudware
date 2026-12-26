@@ -65,7 +65,16 @@ public:
     nlohmann::json report(const FeaStaticResult& result, const ContactCandidateSet& pairs,
                           const FeaMaterials& table, double yield_mpa, const std::vector<int>& fixed_nodes) const;
 
+    // For a fatigue life: the stress along both edges of each weld, continued from the plate beside it, and the force
+    // on the weld for each millimetre. All of it grows with the load. Ten-node tets only.
+    nlohmann::json sites(const FeaStaticResult& result, const ContactCandidateSet& pairs) const;
+
 private:
+    struct LineLoad {
+        Eigen::Vector3d at, force, normal;  // N/mm, at an end of a nearly straight piece
+    };
+    std::vector<LineLoad> line_loads(std::size_t weld, const FeaStaticResult& result, const ContactCandidateSet& pairs) const;
+
     struct Near {  // distance from one weld's line, and where along it
         double distance, at;
     };
@@ -91,5 +100,14 @@ private:
     std::vector<int> component_;
     std::string error_;
 };
+
+// The welds under one load of a cycle: `factor` times what FeaWelds::sites found.
+struct WeldState {
+    const nlohmann::json* sites;
+    double factor;
+};
+// The life of each weld from its largest stress range between two of the states, by IIW-1823-07.
+nlohmann::json weld_lives(const std::vector<WeldState>& states, const std::vector<std::pair<std::size_t, std::size_t>>& ranges,
+                          double E_mpa);
 
 }  // namespace chudware::sim

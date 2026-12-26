@@ -1,4 +1,4 @@
-// SimManager joints: the bolts and welds of a Contact study. A click on a hole or a seam asks the
+// SimManager joints: the bolts and welds of a contact or fatigue study. A click on a hole or a seam asks the
 // engine (doc_joint_at) for the joint that belongs there; the study keeps it as the engine's own
 // study.bolts / study.welds entry (contracts/design_calc.md), so assistants and people edit the
 // same records. Alike joints are shown and edited as one group.
@@ -230,8 +230,12 @@ void SimManager::drawJointsForm(AppState &st, Study &s) {
   const UnitSys u = unitSys(st);
   const char *lenU = kit::unitText(u.len);
   bool changed = false;
+  const bool contact = s.type == StudyType::Contact;
   (void)takeFocus("contact");
-  if (s.bolts.empty() && s.welds.empty())
+  if (!contact && s.welds.empty())
+    kit::dimText("Is the part welded? Click Weld above, then the line where two parts meet. A weld cracks long "
+                 "before the metal around it, so the life is too long without it.");
+  if (contact && s.bolts.empty() && s.welds.empty())
     kit::emptyState("study_contact", "No bolts or welds yet",
                     "Without them the parts only press on each other and can slide or lift off. "
                     "Click Bolt or Weld above, then a hole or the line where two parts meet.");
@@ -391,9 +395,14 @@ void SimManager::drawJointsForm(AppState &st, Study &s) {
                           kit::fmtQuantity(total * u.lenFromMm, lenU).c_str());
       });
 
+  if (!contact && s.bolts.empty()) {
+    if (changed)
+      persist(st, s);
+    return;
+  }
   if (kit::cardBegin("contact", "Between the parts", studyTypeIcon(s.type))) {
     kit::FieldGroup g("ct", "Friction");
-    changed |= kit::fieldNumber(
+    if (contact) changed |= kit::fieldNumber(
         "gap", "Largest gap", &s.contactGapMm,
         kit::FieldOpts().withUnit(lenU).withScale(u.lenFromMm).withRange(0.001, 100.0).withTip(
             "Faces up to this far apart can touch under load. It must be a little more than the "
@@ -513,7 +522,38 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
     kit::cardEnd();
   }
 
-  if (!jointVerdict(s, "welds").empty()) {
+  // Under a repeated load each weld has a life of its own.
+  if (s.type == StudyType::Fatigue && s.advResult.is_object() && s.advResult.contains("welds") &&
+      s.advResult["welds"].is_object()) {
+    const json &report = s.advResult["welds"];
+    if (kit::cardBegin("weld_lives", "Welds", "study_contact")) {
+      kit::inlineStatus(textOf(report, "headline", "").c_str(),
+                        numberOf(report, "endurance_factor", 0.0) >= 1.0 ? kit::Tone::Ok : kit::Tone::Warn);
+      caveats(report);
+      json rows = rowsOf(report, "welds");
+      for (json &row : rows)  // the shortest life first
+        row["order"] = -numberOf(row, "cycles", 0.0);
+      table("weld_lives", rows, "order", {"Stress range", "Life"}, "Weld",
+            [&](const json &w, kit::MetricRow &row, std::string &tip) {
+              row.metric = textOf(w, "name", "Weld");
+              double range = 0.0, life = 0.0;
+              if (!finiteNumber(w, "stress_range_mpa", range) || !finiteNumber(w, "cycles", life)) {
+                row.values = {{"\xe2\x80\x94"}, {"Not known", kit::Tone::Warn}};
+                tip = textOf(w, "note", "");
+                return;
+              }
+              const auto stress = [&](double mpa) {
+                return kit::fmtQuantity(mpa * u.stressFromMpa, kit::unitText(u.stress));
+              };
+              row.values = {{stress(range)},
+                            {life >= 1e7 ? std::string("Over 10 million") : kit::fmtValue(life, 2) + " cycles"}};
+              tip = "Cracks " + textOf(w, "crack", "at its edge") + ". Such a weld takes a range of " +
+                    stress(numberOf(w, "fatigue_class_mpa", 0.0)) + " for 2 million cycles.";
+            });
+      assumptions(report);
+    }
+    kit::cardEnd();
+  } else if (!jointVerdict(s, "welds").empty()) {
     const json &report = s.advResult["welds"];
     const char *stressU = kit::unitText(u.stress);
     if (kit::cardBegin("weld_results", "Welds", "study_contact")) {

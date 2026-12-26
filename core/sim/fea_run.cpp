@@ -6743,6 +6743,10 @@ static nlohmann::json fea_run_static_impl(
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);
+    if (study.value("return_mesh", false))
+        out["mesh"] = {{"points", points}, {"tets", tets}, {"nodes_per_elem", nodes_per_elem}};
+    if (!weld_specs.empty() && nodes_per_elem == 10 && study.value("weld_sites", false))
+        out["weld_sites"] = welds.sites(r, contact_set);
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
         out["summary"]["contact_resolution_note"] = kClosedFitNote;
     std::vector<std::uint8_t> at_contact_edge;  // nodes beside a sharp edge that presses

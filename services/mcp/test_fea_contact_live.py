@@ -1152,5 +1152,29 @@ def test_a_rib_pushed_sideways_reads_the_hand_stress_beside_its_welds(tools, tmp
         assert summary["min_fos"] > 1.0 and out["welds"]["verdict"] == "pass", (summary, out["welds"])
 
 
+def test_a_repeated_push_on_a_welded_rib_gives_the_life_of_its_weld(tools):
+    doc = _drilled(tools, "pushed_rib_fatigue_live", [(100, 70, 8, 4), (60, 8, 40, 28)], [])
+    welds = [{"path": [[-30, y, 8], [30, y, 8]], "leg_mm": 5.5, "thickness_mm": 8} for y in (-4, 4)]
+    study = dict(fixtures=[_face_at(doc, 1, -35), _face_at(doc, 1, 35)],
+                 loads=[{"face": _face_at(doc, 2, 48), "force": [0, 450, 0]}],
+                 material={"name": "6061-T6", "E_mpa": 68900, "nu": 0.33, "yield_mpa": 276, "ultimate_mpa": 310,
+                           "endurance_mpa": 97},
+                 kf=1.0, doc_id=doc, contact={"mesh_size_mm": 4.0})
+    out = _contact_result(tools, json.loads(tools["run_fea_fatigue"](**study, welds=welds)))
+    assert out.get("ok"), out.get("error")
+    hand = 2 * 450 * 34.5 / 640  # to and fro, bending at the edge of the bead
+    for row in out["welds"]["welds"]:
+        edge = next(c for c in row["checks"] if c["crack"] == "at the edge of the weld")
+        assert edge["stress_range_mpa"] == pytest.approx(hand, rel=0.12), row
+        assert edge["fatigue_class_mpa"] == 36, row
+        assert row["cycles"] <= edge["cycles"], row
+    # The metal alone would last for good. The weld does not, and that is the answer.
+    assert out["metal"]["regime"] == "infinite", out["metal"]
+    assert out["regime"] == "finite" and out["governed_by"].startswith("weld"), out
+    assert out["cycles"] == pytest.approx(out["welds"]["cycles"], abs=1), out
+    saved = next(s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_fatigue")
+    assert saved["results"]["governed_by"] == out["governed_by"], saved["results"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

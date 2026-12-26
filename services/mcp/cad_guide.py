@@ -202,6 +202,10 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   Parts that touch need contact={} (or run_fea_contact's settings) and bolted ones bolts=[...]: stress then
   does not follow the load, so both ends of the cycle are solved, and the loads between them where parts
   begin or stop touching. crit_loads names the two that count. No friction, one material for all bodies.
+  A WELDED part needs welds=[...] as in run_fea_contact, also when it is drawn as one solid: a weld cracks at a
+  fraction of the stress that the plain metal takes, so the life without them is far too long. Then cycles is the
+  life of the first weld to crack (governed_by), and metal has the values of the plain metal. A stronger alloy does
+  not help: lower the stress at the weld, move it, or make it larger if it cracks "through the weld".
 
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.
@@ -4404,7 +4408,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  weld_fatigue gives the life under repeated load. All of them use the strength that\n"
             "  is left beside the weld. weld_haz shows it: 6061-T6 aluminum keeps about 40 %, mild\n"
             "  steel all of it. Where it is an estimate the result says so; pass that on.\n"
-            "  On the real parts: run_fea_contact(welds=...).\n\n"
+            "  On the real parts: run_fea_contact(welds=...), and run_fea_fatigue(welds=...) when the\n"
+            "  load repeats.\n\n"
             "HOW TO WORK\n"
             "  1. Get the load. If the user cannot say, estimate it from weights, pressure or\n"
             "     motor torque and say so. safety_factor tells which margin to ask for.\n"

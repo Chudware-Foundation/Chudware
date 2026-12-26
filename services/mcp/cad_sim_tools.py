@@ -2961,6 +2961,22 @@ def _life_with_mesh_error(life: dict, theories: dict, percent) -> None:
                             "off, so the part may crack in time. Use smaller elements before you rely on it"]
 
 
+def _life_with_welds(life: dict, welds: dict | None) -> None:
+    """A weld cracks at a fraction of the stress that the plain metal takes, so the shorter life counts."""
+    if not welds:
+        return
+    life["welds"] = welds
+    if life["regime"] not in ("finite", "infinite") or "cycles" not in welds:
+        return
+    limit = life["cycles"] if life["regime"] == "finite" else math.inf
+    if welds["cycles"] >= limit or (life["regime"] == "infinite" and welds["endurance_factor"] >= 1.0):
+        return
+    life["metal"] = {k: life.pop(k) for k in ("cycles", "regime", "fos_endurance", "mesh_error") if k in life}
+    life.update(cycles=round(welds["cycles"]), regime="finite", fos_endurance=round(welds["endurance_factor"], 4),
+                governed_by=welds["weld"])
+    life["warnings"] = [w for w in life.get("warnings") or [] if not str(w).startswith("life_within_mesh_error")]
+
+
 def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     """COLLECT stage for a fatigue solve: Marin-corrected endurance + Basquin life."""
     from . import fea_advanced as fa  # noqa: PLC0415
@@ -3047,6 +3063,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         mark = loose_elements.block_name(raw["summary"], "theories")
         _life_with_mesh_error(life, raw["summary"][mark]["elsewhere"]["theories"] if mark else theories,
                               raw["summary"]["peak_stress_mesh_error_percent"])
+    _life_with_welds(life, raw.get("welds"))
     sid = _persist_study(
         d,
         {
@@ -3064,7 +3081,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
                 **({"yield_fos": life["yield_fos"]} if "yield_fos" in life else {}),
-                **({"mesh_error": life["mesh_error"]} if "mesh_error" in life else {}),
+                **{k: life[k] for k in ("mesh_error", "welds", "metal", "governed_by") if k in life},
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
                 **{k: life[k] for k in loose_elements.BLOCKS if k in life},
                 **cycle,
@@ -6715,6 +6732,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         hot_spot: Optional[str] = None,
         contact: Optional[dict] = None,
         bolts: Optional[list] = None,
+        welds: Optional[list] = None,
     ) -> str:
         """High-cycle fatigue life (S-N) on the current part — reuses the linear-static
         stress field, then applies mean-stress theory + Marin correction + Basquin life.
@@ -6766,6 +6784,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          Friction is refused. Minutes, not seconds: pass background=True.
         bolts          : preloaded bolts as in run_fea_contact. They stay tight through the cycle, so
                          only the change of stress harms the part. Needs no contact=.
+        welds          : welds as in run_fea_contact. ALWAYS give them for a welded part: a weld cracks at a
+                         fraction of the stress that the plain metal takes, whatever the alloy. Each gets its own
+                         life by IIW-1823-07, from the stress range at its edge and through its throat. For
+                         steel and aluminum. Needs no contact=. Use elements of at most 0.4 of the plate thickness.
 
         Returns {ok, regime: infinite|finite|static_overload|yields_first_cycle, cycles, fos_endurance,
         se_corrected_mpa, yield_fos, theories{...}}. regime="infinite" ⇒ >1e6 cycles (runout).
@@ -6774,6 +6796,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         mesh_error gives {stress_percent, cycles, regime, fos_endurance}: the life when the stress is as much
         higher as the mesh can hide. Quote both lives; a small error of the stress is a large one of the life.
         A life_within_mesh_error warning means: infinite by less than that, so do not call it infinite.
+        With welds, `welds` has {headline, cycles, weld, welds: [...], assumptions, not_checked}. When a weld cracks
+        first, cycles, regime and fos_endurance are that weld's, governed_by names it, and metal keeps the values of
+        the plain metal. fos_endurance is then for 10 million cycles.
         With contact or bolts, cycle_loads lists the solved shares of the load and crit_loads the two
         that give the worst point its stress range.
         Degrades like run_fea_static when the C++ FEA mesher backend is unavailable.
@@ -6912,11 +6937,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             }
             fat.update(lt_map[load_type])
             # Export only after all material/BC/fatigue setup checks have passed.
-            if contact is not None or bolts:
+            if contact is not None or bolts or welds:
                 settings = {"max_gap_mm": 0.5, "max_iterations": 25, "mesh_size_mm": None,
                             **_fatigue_contact_settings(contact)}
                 touching = _build_contact_study(fixtures, loads, material, mesh_order=2, doc_id=d,
-                                                notes=bc_notes, bolts=bolts, **settings)
+                                                notes=bc_notes, bolts=bolts, welds=welds or None, **settings)
                 study = touching["study"]
                 study.update(material=mat, fatigue=fat)
                 if settings["mesh_size_mm"] is None:

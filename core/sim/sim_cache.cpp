@@ -105,7 +105,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /46: a fatigue life at a fixed face comes from the stress read there, not from the field at the clamp.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/46";
+constexpr const char* kCacheSchema = "chudware-simcache/47";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

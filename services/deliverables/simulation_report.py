@@ -183,6 +183,8 @@ def _joints(result):
             out += _records("Each weld", joint.get("welds"),
                             ("name", "type", "leg_mm", "depth_mm", "length_mm", "weld_stress_mpa",
                              "weld_allowed_mpa", "used", "leg_needed_mm"))
+            out += _records("Life of each weld", joint.get("welds"),
+                            ("name", "crack", "stress_range_mpa", "fatigue_class_mpa", "cycles", "note"))
             out += _records("Metal beside the welds", joint.get("welds"),
                             ("name", "haz_yield_mpa", "beside_stress_mpa", "beside_safety_factor", "haz_basis"))
         for note in [*(joint.get("warnings") or []), *(joint.get("assumptions") or [])]:

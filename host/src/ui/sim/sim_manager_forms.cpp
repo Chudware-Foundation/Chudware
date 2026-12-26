@@ -341,6 +341,8 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
       issue = "Make the maximum load factor exceed the minimum.";
     add("Cycle", "Load cycle", SimNode::Study, issue.empty() ? kStepReady : kStepAttention,
         issue);
+    if (!s.bolts.empty() || !s.welds.empty())
+      add("Joints", "Bolts and welds", SimNode::Study, kStepReady, {});
     break;
   }
   case StudyType::Modal:
@@ -1885,6 +1887,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
     return;
   case StudyType::Fatigue:
     drawFatigueForm(st, s);
+    drawJointsForm(st, s);
     return;
   case StudyType::Modal:
     (void)takeFocus("modes");
