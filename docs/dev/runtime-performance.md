@@ -468,6 +468,29 @@ Automatic balloons need one visible copy of each part, so `drawing_auto_balloon`
 copies of a part once one shows a line. On an assembly of 240 components with 24 distinct parts and four
 views, the engine's time went from 2,838-3,119 ms to 1,836-1,953 ms, with the same drawing.
 
+### Adding a view to a drawing of a large assembly
+
+The kernel's `HLRBRep_InternalAlgo::Hide()` takes the bodies in pairs, and for each pair whose bounds
+meet it sorted every face of the view again and marked every edge and face. `hide` in
+`core/doc/drawing.cpp` runs the kernel's own hider over the same faces in the same order, and sorts
+them once. Curved lines are turned into points on the thread pool.
+
+An assembly of 240 components with 24 distinct parts, milliseconds for `drawing_add_view` on a Windows
+laptop with the reply decoded in Python, best of 12 calls in three alternating runs:
+
+| | Spread out before | after | Stacked before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Front | 2,562 | 2,185 | 2,408 | 2,114 |
+| Top | 1,264 | 1,175 | 1,764 | 1,387 |
+| Isometric | 2,744 | 2,245 | 3,491 | 2,585 |
+| Right | 3,664 | 3,111 | 3,741 | 3,184 |
+
+Views and sections of 90 random parts and 20 random assemblies come out the same to the last bit.
+
+Hiding the bodies in groups side by side was tried and left out. Each thread needs its own copy of the
+kernel's data (it keeps a bit for every pair of edges, about 200 MB for 26,000 edges), and curves and
+crossings remember earlier questions, so line ends then depend on the grouping. It gained little more.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

@@ -18,6 +18,8 @@
 #include <IMeshData_Status.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepTools.hxx>
+#include <BRepTopAdaptor_MapOfShapeTool.hxx>
+#include <BRepTopAdaptor_Tool.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
@@ -25,6 +27,7 @@
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <HLRAlgo_EdgeIterator.hxx>
+#include <HLRAlgo_EdgesBlock.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep.hxx>
 #include <HLRBRep_Algo.hxx>
@@ -32,11 +35,13 @@
 #include <HLRBRep_EdgeData.hxx>
 #include <HLRBRep_FaceData.hxx>
 #include <HLRBRep_FaceIterator.hxx>
+#include <HLRBRep_Hider.hxx>
 #include <HLRBRep_PolyAlgo.hxx>
 #include <HLRBRep_PolyHLRToShape.hxx>
 #include <HLRBRep_ShapeBounds.hxx>
 #include <HLRTopoBRep_Data.hxx>
 #include <HLRTopoBRep_OutLiner.hxx>
+#include <Standard_Failure.hxx>
 #include <Standard_Handle.hxx>
 #include <TopAbs.hxx>
 #include <TopExp.hxx>
@@ -430,37 +435,146 @@ struct HlrLayers {
     json arcs = json::array();
 };
 
-// The exact HLR of `shapes` seen along `ax`, ready for Hide(). Call it on one thread at a time:
-// the contour search under Update() keeps the bounds of the face it samples in plain globals
+struct LoadedView {
+    Handle(HLRBRep_Algo) algo;
+    BRepTopAdaptor_MapOfShapeTool tools;  // the point tests of its faces
+};
+
+// The exact HLR of `shapes` seen along `ax`, ready for hide(). Call it on one thread at a time:
+// the contour search under Fill() keeps the bounds of the face it samples in plain globals
 // (Contap_HContTool).
-Handle(HLRBRep_Algo) load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
-    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
-    for (const auto& sh : shapes) algo->Add(sh);
-    algo->Projector(HLRAlgo_Projector(ax));
-    algo->Update();
-    return algo;
+LoadedView load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+    LoadedView view;
+    view.algo = new HLRBRep_Algo();
+    const HLRAlgo_Projector projector(ax);
+    for (const auto& sh : shapes) {
+        // Update() would find the outlines itself, but keep the point tests out of reach.
+        Handle(HLRTopoBRep_OutLiner) outliner = new HLRTopoBRep_OutLiner(sh);
+        try {
+            outliner->Fill(projector, view.tools, 0);
+        } catch (const Standard_Failure&) { /* Update() leaves the shape out */ }
+        view.algo->Load(outliner);
+    }
+    view.algo->Projector(projector);
+    view.algo->Update();
+    return view;
 }
 
-// Hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
+// The order HLRBRep_InternalAlgo::HideSelected takes the faces in: simple surfaces first, then
+// large faces. Its sort is not stable, so this is the same heap sort.
+std::vector<int> hiding_order(HLRBRep_Data& ds) {
+    const int nf = ds.NbFaces();
+    std::vector<int> rank(static_cast<std::size_t>(nf) + 1), order(rank.size());
+    std::vector<double> size(rank.size());
+    for (int f = 1; f <= nf; ++f) {
+        HLRBRep_FaceData& fd = ds.FDataArray().ChangeValue(f);
+        rank[f] = fd.Plane() ? 10 : fd.Cylinder() ? 9 : fd.Cone() ? 8 : fd.Sphere() ? 7
+                  : fd.Torus() ? 6 : 0;
+        if (fd.Cut()) rank[f] -= 10;
+        if (fd.Side()) rank[f] -= 100;
+        if (fd.WithOutL()) rank[f] -= 20;
+        size[f] = fd.Size();
+        order[f] = f;
+    }
+    if (nf <= 2) return order;
+    const auto before = [&](int a, int b) {
+        return rank[a] > rank[b] || (rank[a] == rank[b] && size[a] > size[b]);
+    };
+    for (int l = (nf >> 1) + 1, last = nf;;) {
+        int face;
+        if (l > 1) {
+            face = order[--l];
+        } else {
+            face = order[last];
+            order[last] = order[1];
+            if (--last == 1) {
+                order[1] = face;
+                return order;
+            }
+        }
+        int i = l;
+        for (int k = 2 * l; k <= last; k *= 2) {
+            if (k < last && before(order[k], order[k + 1])) ++k;
+            if (!before(face, order[k])) break;
+            order[i] = order[k];
+            i = k;
+        }
+        order[i] = face;
+    }
+}
+
+// Whether the bounds of two shapes meet, as HLRBRep_InternalAlgo::Hide(i, j) decides it.
+// `behind` may lie in front of `front` only in the last direction, which is depth.
+bool may_hide(const HLRAlgo_EdgesBlock::MinMaxIndices& behind,
+              const HLRAlgo_EdgesBlock::MinMaxIndices& front) {
+    const auto apart = [](int max, int min) { return ((max - min) & 0x80008000) != 0; };
+    for (int k = 0; k < 8; ++k) {
+        if (apart(front.Max[k], behind.Min[k])) return false;
+        if (k < 6 && apart(behind.Max[k], front.Min[k])) return false;
+    }
+    return true;
+}
+
+// HLRBRep_InternalAlgo::Hide(), which sorts every face of the view again, and marks every edge
+// and face, for each pair of bodies whose bounds meet. Once will do: the order never changes,
+// and the marks only pick out the faces of one body.
+void hide(LoadedView& view) {
+    HLRBRep_Algo& algo = *view.algo;
+    const Handle(HLRBRep_Data) ds = algo.DataStructure();
+    if (ds.IsNull()) return;
+    const int n = algo.NbShapes();
+    const std::vector<int> order = hiding_order(*ds);
+    std::vector<int> owner(order.size(), 0);
+    for (int i = 1; i <= n; ++i) {
+        int v1, v2, e1, e2, f1, f2;
+        algo.ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
+        for (int f = f1; f <= f2; ++f) owner[f] = i;
+    }
+    std::vector<std::vector<int>> hiding(static_cast<std::size_t>(n) + 1);  // faces, by shape
+    for (std::size_t k = 1; k < order.size(); ++k)
+        if (ds->FDataArray().ChangeValue(order[k]).Hiding())
+            hiding[owner[order[k]]].push_back(order[k]);
+
+    const auto hide_behind = [&](int i, int j) {
+        int v1, v2, e1, e2, f1, f2;
+        algo.ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
+        if (e2 < e1) return;
+        ds->InitBoundSort(algo.ShapeBounds(i).MinMax(), e1, e2);
+        HLRBRep_Hider hider(ds);
+        for (const int f : hiding[j]) hider.Hide(f, view.tools);
+    };
+    for (int i = 1; i <= n; ++i) {
+        algo.Select(i);
+        algo.InitEdgeStatus();
+        hide_behind(i, i);
+    }
+    for (int i = 1; i <= n; ++i)
+        for (int j = 1; j <= n; ++j)
+            if (i != j && may_hide(algo.ShapeBounds(i).MinMax(), algo.ShapeBounds(j).MinMax()))
+                hide_behind(i, j);
+    algo.Select();
+}
+
+// hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
 // hardware fault only on its own thread, so one here is caught here.
-bool try_hide(HLRBRep_Algo* algo) {
+bool try_hide(LoadedView& view) {
     try {
-        algo->Hide();
+        hide(view);
         return true;
     } catch (...) {
         return false;
     }
 }
 #ifdef _WIN32
-bool try_hide_guarded(HLRBRep_Algo* algo) {
+bool try_hide_guarded(LoadedView& view) {
     __try {
-        return try_hide(algo);
+        return try_hide(view);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 #else
-bool try_hide_guarded(HLRBRep_Algo* algo) { return try_hide(algo); }
+bool try_hide_guarded(LoadedView& view) { return try_hide(view); }
 #endif
 
 // The lines a finished HLR left, each with its source (traces[i] routes shape i back to its
@@ -506,9 +620,18 @@ void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> posi
     auto emit = [&](const std::vector<HlrPiece>& pieces, bool visible, bool with_arcs) {
         auto& pls = visible ? out.visible : out.hidden;
         json& srcs = visible ? out.visible_src : out.hidden_src;
-        for (const HlrPiece& p : pieces) {
+        std::vector<std::vector<std::array<double, 2>>> points(pieces.size());
+        const std::size_t block = 64;
+        chudware::pool::shared().parallel_for(
+            static_cast<int>((pieces.size() + block - 1) / block), [&](int b) {
+                const std::size_t end = std::min(pieces.size(), (b + 1) * block);
+                for (std::size_t i = b * block; i < end; ++i)
+                    points[i] = edge_to_polyline(pieces[i].edge, lin_defl / s, ang_defl);
+            });
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const HlrPiece& p = pieces[i];
             const json& src = lines.src[static_cast<std::size_t>(p.ie)];
-            auto raw = edge_to_polyline(p.edge, lin_defl / s, ang_defl);
+            const auto& raw = points[i];
             if (raw.size() >= 2) {
                 std::vector<std::array<double, 2>> pl;
                 pl.reserve(raw.size());
@@ -726,9 +849,9 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         HlrLayers layers;
         ViewLines own;
         if (!lines) {
-            const Handle(HLRBRep_Algo) hlr = load_hlr(shapes, ax);
-            hlr->Hide();
-            own = collect_lines(hlr, traces_of(shapes), topology);
+            LoadedView hlr = load_hlr(shapes, ax);
+            hide(hlr);
+            own = collect_lines(hlr.algo, traces_of(shapes), topology);
             lines = &own;
         }
         draw_lines(*lines, scale, position, lin_defl, ang_defl, show_hidden, layers);
@@ -767,7 +890,7 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
-    std::vector<Handle(HLRBRep_Algo)> hlr(orientations.size());
+    std::vector<LoadedView> hlr(orientations.size());
     for (std::size_t i = 0; i < hlr.size(); ++i) {
         Vec3 view_dir, screen_x;
         if (!orient_axes(orientations[i], view_dir, screen_x)) continue;
@@ -776,14 +899,14 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
         } catch (...) { /* left out; project_view reports it */ }
     }
     chudware::pool::shared().parallel_for(static_cast<int>(hlr.size()), [&](int i) {
-        if (!hlr[i].IsNull() && !try_hide_guarded(hlr[i].get())) hlr[i].Nullify();
+        if (!hlr[i].algo.IsNull() && !try_hide_guarded(hlr[i])) hlr[i].algo.Nullify();
     });
     const std::vector<BodyTrace> traces = traces_of(shapes);
     std::vector<std::shared_ptr<const ViewLines>> out(hlr.size());
     for (std::size_t i = 0; i < hlr.size(); ++i) {
-        if (hlr[i].IsNull()) continue;
+        if (hlr[i].algo.IsNull()) continue;
         try {
-            out[i] = std::make_shared<const ViewLines>(collect_lines(hlr[i], traces, topology));
+            out[i] = std::make_shared<const ViewLines>(collect_lines(hlr[i].algo, traces, topology));
         } catch (...) { /* left out; project_view reports it */ }
     }
     return out;
@@ -1102,9 +1225,9 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        const Handle(HLRBRep_Algo) hlr = load_hlr(cut_shapes, ax);
-        hlr->Hide();
-        draw_lines(collect_lines(hlr, traces, topology), scale, position, lin_defl, ang_defl,
+        LoadedView hlr = load_hlr(cut_shapes, ax);
+        hide(hlr);
+        draw_lines(collect_lines(hlr.algo, traces, topology), scale, position, lin_defl, ang_defl,
                    show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;

@@ -28,8 +28,19 @@
 #include <BRepBndLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <Bnd_Box.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <HLRBRep_Algo.hxx>
+#include <HLRBRep_HLRToShape.hxx>
+#include <TopAbs_ShapeEnum.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 
 #include "doc/annot_draw.h"
 #include "doc/drawing.h"
@@ -172,6 +183,43 @@ TEST_CASE("lines worked out together draw the same views at any scale") {
                 }
         }
     }
+}
+
+// project_view hides lines with its own loop over the bodies; the kernel's is the reference.
+TEST_CASE("a crowded view hides what the kernel's own hidden-line removal hides") {
+    std::vector<TopoDS_Shape> bodies;
+    for (int i = 0; i < 24; ++i) {
+        const double x = 17.0 * (i % 5), y = 13.0 * (i / 5), z = 7.0 * (i % 4);
+        const gp_Pnt at(x, y, z);
+        if (i % 3 == 0)
+            bodies.push_back(BRepPrimAPI_MakeBox(at, 20.0, 9.0, 11.0).Shape());
+        else if (i % 3 == 1)
+            bodies.push_back(BRepPrimAPI_MakeSphere(at, 8.0).Shape());
+        else  // a tilted ring hides part of itself
+            bodies.push_back(
+                BRepPrimAPI_MakeTorus(gp_Ax2(at, gp_Dir(1.0, 2.0, 1.5)), 9.0, 2.5).Shape());
+    }
+    Handle(HLRBRep_Algo) kernel = new HLRBRep_Algo();
+    for (const TopoDS_Shape& body : bodies) kernel->Add(body);
+    kernel->Projector(HLRAlgo_Projector(gp_Ax2(gp::Origin(), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0))));
+    kernel->Update();
+    kernel->Hide();
+    HLRBRep_HLRToShape drawn(kernel);
+    const auto count = [](const TopoDS_Shape& lines) {
+        TopTools_IndexedMapOfShape edges;
+        if (!lines.IsNull()) TopExp::MapShapes(lines, TopAbs_EDGE, edges);
+        return static_cast<std::size_t>(edges.Extent());
+    };
+    const std::size_t visible = count(drawn.VCompound()) + count(drawn.OutLineVCompound()) +
+                                count(drawn.Rg1LineVCompound());
+    const std::size_t hidden = count(drawn.HCompound()) + count(drawn.OutLineHCompound());
+    REQUIRE(visible > bodies.size());
+    REQUIRE(hidden > bodies.size());
+
+    const json view = doc::project_view(bodies, "front", 1.0, {0.0, 0.0}, true, "v1");
+    CHECK(view["error"].is_null());
+    CHECK(view["visible"].size() == visible);
+    CHECK(view["hidden"].size() == hidden);
 }
 
 TEST_CASE("drawing diameter follows its model edge and reports deletion as stale") {
