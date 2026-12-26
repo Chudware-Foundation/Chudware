@@ -7718,6 +7718,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         anything (a pin spinning in its bore, a plate swinging on its pin). It is left out of
         the movement shown, and a free_motion warning gives its size when it matters: fix or
         bolt the part if it must not move.
+        summary.higher_before {load, max_von_mises_mpa, min_fos} appears when the part was stressed
+        most BEFORE the full load, such as an arm just when it meets its stop. load is the share of
+        the full load, 0 with the bolts tight and no load. Judge the part by that min_fos and say
+        so: every other scalar is of the full load. run_fea_static gives it too.
         A pair is a point inside a face of one body, where a face of the other lies opposite.
         max_contact_pressure_mpa is an average over 0.75 of an element, so it reads low where the
         contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %);

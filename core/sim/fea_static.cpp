@@ -1573,6 +1573,21 @@ void fea_factor_cache_clear() {
 namespace {
 
 // One contact candidate, pre-normalized and pre-validated for the active-set loop.
+// The constant part of the bolts' pull, times `by`, on the nodes that they press on.
+void add_bolt_pull(const std::vector<FeaBolt>& bolts, double by, std::vector<double>& forces) {
+    const auto pull = [&](const std::vector<int>& nodes, const std::vector<std::array<double, 3>>& row, double force) {
+        for (std::size_t i = 0; i < nodes.size() && i < row.size(); ++i)
+            for (std::size_t c = 0; c < 3; ++c) {
+                const std::size_t d = static_cast<std::size_t>(nodes[i]) * 3 + c;
+                if (d < forces.size()) forces[d] -= by * force * row[i][c];
+            }
+    };
+    for (const FeaBolt& b : bolts) {
+        pull(b.seat_nodes, b.seat_pull, b.preload_n);
+        pull(b.nodes, b.rows[0], b.force_n);
+    }
+}
+
 struct ContactPair {
     int a = 0, b = 0;
     double k = 0.0;
@@ -2394,7 +2409,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     int n_free = 0;
     Eigen::VectorXd uf;
     bool solved = false;
-    std::vector<double> movement_rate;  // per load, for FeaContactOptions::stress_rate
+    std::vector<double> movement_rate, movement_rate_start;  // per load, for FeaContactOptions::stress_rate
     // Final active set of the contact loop (empty unless contact_mode) — the reaction
     // and report passes below read it, so it outlives the solve branch.
     std::vector<char> contact_active;
@@ -4708,26 +4723,38 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (set_stable && frictional && bolts.empty()) free_motion_mm = take_out_free_motion().largest_mm;
             if (contact_report) contact_report->free_motion_mm = free_motion_mm;
             if (contact_options.stress_rate && set_stable && !frictional) {
-                std::memcpy(kval, base_values.data(), knnz * sizeof(double));
-                for (std::size_t p = 0; p < pairs.size(); ++p) {
-                    if (!contact_active[p]) continue;
-                    const ContactPair& cp = pairs[p];
-                    const double sideways = std::max(cp.kt, 1e-6 * cp.k);  // holds what slides freely
-                    for (int i = 0; i < 3; ++i)
-                        for (int j = 0; j < 3; ++j)
-                            for (const auto& [row, wr] : cp.opening)
-                                for (const auto& [col, wc] : cp.opening)
-                                    add_touching(row, col, i, j,
-                                                 wr * wc * ((cp.k - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0)));
-                }
-                Eigen::VectorXd more = Eigen::VectorXd::Zero(n_free), rate;
+                std::vector<double> loads = nodal_forces;
+                add_bolt_pull(bolts, -1.0, loads);  // the bolts are tight already
+                Eigen::VectorXd more = Eigen::VectorXd::Zero(n_free);
                 for (int d = 0; d < n_dof; ++d)
-                    if (reduced[d] >= 0 && !roller[d]) more(reduced[d]) = nodal_forces[static_cast<std::size_t>(d)];
-                if (solve_iteration(more, rate) && rate.allFinite()) {
-                    movement_rate.assign(static_cast<std::size_t>(n_dof), 0.0);
+                    if (reduced[d] >= 0 && !roller[d]) more(reduced[d]) = loads[static_cast<std::size_t>(d)];
+                // The movement per load while the active pairs with a gap of at most `gap` touch.
+                const auto moves = [&](double gap, std::vector<double>& out) {
+                    std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                    for (std::size_t p = 0; p < pairs.size(); ++p) {
+                        if (!contact_active[p]) continue;
+                        const ContactPair& cp = pairs[p];
+                        const double push = cp.gap0 <= gap ? cp.k : 1e-8 * cp.k;
+                        const double sideways = std::max(cp.kt / cp.k, 1e-6) * push;  // holds what slides freely
+                        for (int i = 0; i < 3; ++i)
+                            for (int j = 0; j < 3; ++j)
+                                for (const auto& [row, wr] : cp.opening)
+                                    for (const auto& [col, wc] : cp.opening)
+                                        add_touching(row, col, i, j,
+                                                     wr * wc * ((push - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0)));
+                    }
+                    Eigen::VectorXd rate;
+                    if (!solve_iteration(more, rate) || !rate.allFinite()) return 0.0;
+                    out.assign(static_cast<std::size_t>(n_dof), 0.0);
                     for (int d = 0; d < n_dof; ++d)
-                        if (reduced[d] >= 0) movement_rate[static_cast<std::size_t>(d)] = rate(reduced[d]);
-                }
+                        if (reduced[d] >= 0) out[static_cast<std::size_t>(d)] = rate(reduced[d]);
+                    return rate.lpNorm<Eigen::Infinity>();
+                };
+                const double most = moves(std::numeric_limits<double>::infinity(), movement_rate);
+                bool closes = false;
+                for (std::size_t p = 0; p < pairs.size(); ++p) closes = closes || (contact_active[p] && pairs[p].gap0 > tol_g);
+                if (!closes) movement_rate_start = movement_rate;
+                else if (!(moves(tol_g, movement_rate_start) < 1e3 * most)) movement_rate_start.clear();
                 prof.mark("contact-stress-rate");
             }
             res.solver = solver_label;
@@ -5408,11 +5435,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         stress_of(moved, [&](int node, const NodeStress& s) { change[node] += s.vm / vm_count[node]; });
         res.von_mises_change.push_back(std::move(change));
     }
-    if (!movement_rate.empty()) {
-        for (auto& part : res.stress_rate) part.assign(n_nodes, 0.0);
-        stress_of(movement_rate, [&](int node, const NodeStress& s) {
+    for (const auto& [movement, stress] : {std::pair{&movement_rate, &res.stress_rate},
+                                           std::pair{&movement_rate_start, &res.stress_rate_start}}) {
+        if (movement->empty()) continue;
+        for (auto& part : *stress) part.assign(n_nodes, 0.0);
+        stress_of(*movement, [&, into = stress](int node, const NodeStress& s) {
             const double parts[] = {s.sx, s.sy, s.sz, s.txy, s.tyz, s.txz};
-            for (std::size_t k = 0; k < 6; ++k) res.stress_rate[k][node] += parts[k] / vm_count[node];
+            for (std::size_t k = 0; k < 6; ++k) (*into)[k][node] += parts[k] / vm_count[node];
         });
     }
     if (cancelled()) return cancel_result();
@@ -5614,17 +5643,7 @@ FeaStaticResult fea_static_solve_contact(
     // The constant part of a bolt's pull is a load like any other; its forces cancel, so the
     // applied resultant the result reports is still the study's own.
     std::vector<double> forces = nodal_forces;
-    const auto pull = [&](const std::vector<int>& nodes, const std::vector<std::array<double, 3>>& row, double force) {
-        for (std::size_t i = 0; i < nodes.size() && i < row.size(); ++i)
-            for (std::size_t c = 0; c < 3; ++c) {
-                const std::size_t d = static_cast<std::size_t>(nodes[i]) * 3 + c;
-                if (d < forces.size()) forces[d] -= force * row[i][c];
-            }
-    };
-    for (const FeaBolt& b : bolts) {
-        pull(b.seat_nodes, b.seat_pull, b.preload_n);
-        pull(b.nodes, b.rows[0], b.force_n);
-    }
+    add_bolt_pull(bolts, 1.0, forces);
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
                       nullptr, nullptr, cancel_token, materials, roller_dofs, bolts);

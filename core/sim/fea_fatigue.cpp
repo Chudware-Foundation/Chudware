@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "sim/fea_run.h"
+#include "sim/stress_path.h"
 #include "sim/mesher.h"
 #include "sim/overlay.h"
 #include "sim/sim_cancel.h"
@@ -123,197 +124,11 @@ ResolvedMesh resolve_mesh_for_overlay(const json &study) {
   return rm;
 }
 
-// The stress at one point of the load cycle: an end, or the unloaded state between them.
-struct CycleState {
-    std::vector<double> von_mises;              // as reported: the mean over each node's elements
-    std::array<std::vector<double>, 6> tensor;  // node averages: xx, yy, zz, xy, yz, xz
-    double rest_von_mises = -1.0;               // largest outside a marked peak, -1 without a mark
-
-    Eigen::Matrix3d at(std::size_t i) const {
-        Eigen::Matrix3d m;
-        m << tensor[0][i], tensor[3][i], tensor[5][i],
-             tensor[3][i], tensor[1][i], tensor[4][i],
-             tensor[5][i], tensor[4][i], tensor[2][i];
-        return m;
-    }
-    CycleState times(double factor) const {
-        CycleState out = *this;
-        for (double& v : out.von_mises) v *= std::abs(factor);
-        for (auto& part : out.tensor)
-            for (double& v : part) v *= factor;
-        if (rest_von_mises >= 0.0) out.rest_von_mises *= std::abs(factor);
-        return out;
-    }
-};
-
-double von_mises_of(const Eigen::Matrix3d& s) {
-    const Eigen::Matrix3d d = s - Eigen::Matrix3d::Identity() * (s.trace() / 3.0);
-    return std::sqrt(1.5) * d.norm();
-}
-
-// A load of the cycle that was solved. `rate` is how its stress goes on per whole load while the same places
-// touch. It is empty without load, where nothing touches.
-struct CycleLoad {
-    double factor;
-    std::size_t state;
-    std::array<std::vector<double>, 6> rate;
-};
-
 // Two states of the cycle and, per node, the von Mises stress of the difference between them.
 struct CycleRange {
     std::size_t from, to;
     std::vector<double> von_mises;
 };
-
-// The mean stress of a node over the cycle. It harms where it pulls a crack open, so it counts as the
-// largest tension in any direction, and never as more than its von Mises stress. Under a compressive
-// mean the fatigue limit is that of a reversing load (Shigley's Mechanical Engineering Design), and
-// first-cycle yielding is checked separately.
-double mean_tension(const CycleState& low, const CycleState& high, std::size_t i) {
-    const Eigen::Matrix3d a = low.at(i), b = high.at(i);
-    // Averaging the elements' von Mises values gives a little more than the von Mises value of their
-    // average. The same share is added here. By the triangle inequality the result is at most `most`.
-    const double most = 0.5 * (low.von_mises[i] + high.von_mises[i]);
-    double share = 1.0;
-    for (const auto& [reported, averaged] : {std::pair{low.von_mises[i], von_mises_of(a)},
-                                             std::pair{high.von_mises[i], von_mises_of(b)}}) {
-        if (reported > 0.0 && averaged <= 1e-9 * reported) return most;
-        if (reported > 0.0) share = std::max(share, reported / averaged);
-    }
-    const Eigen::Matrix3d mean = 0.5 * (a + b);
-    const double pull = Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(mean, Eigen::EigenvaluesOnly)
-                            .eigenvalues()(2);
-    return std::min(most, share * std::clamp(pull, 0.0, von_mises_of(mean)));
-}
-
-// Solves the loads inside the cycle that matter. Between two solved loads the stress goes straight until parts
-// begin or stop touching, and there it bends: an arm that meets a stop halfway has its root stressed most just
-// then. The straight lines from both sides meet at that load. It is solved when a node could be worse off there
-// than at the loads solved before, and both halves are looked at again. False when it stopped at `kMost` or
-// a load has no answer.
-template <class Solve>
-bool solve_between(const std::vector<CycleState>& states, const std::vector<CycleLoad>& loads, double sut,
-                   const Solve& solve_at) {
-    constexpr int kMost = 8;
-    const std::size_t nodes = states[0].von_mises.size();
-    const auto goodman = [sut](double amplitude, double mean) {
-        return amplitude / std::max(1e-6, 1.0 - mean / sut);
-    };
-    // The worst so far, everywhere and outside a marked peak: Goodman's stress and the highest one. Both are of
-    // the averaged tensor, like the ones they are compared with.
-    std::array<double, 2> worst{}, highest{};
-    std::size_t seen = 0;
-    const auto in_rest = [&](std::size_t i) {
-        return std::all_of(states.begin(), states.end(), [i](const CycleState& s) {
-            return s.rest_von_mises < 0.0 || s.von_mises[i] <= s.rest_von_mises;
-        });
-    };
-    const auto catch_up = [&] {
-        for (; seen < states.size(); ++seen)
-            for (std::size_t i = 0; i < nodes; ++i) {
-                const CycleState& b = states[seen];
-                const bool rest = in_rest(i);
-                const double here = von_mises_of(b.at(i));
-                highest[0] = std::max(highest[0], here);
-                if (rest) highest[1] = std::max(highest[1], here);
-                for (std::size_t from = 0; from < seen; ++from) {
-                    const CycleState& a = states[from];
-                    const double half = 0.5 * von_mises_of(b.at(i) - a.at(i));
-                    if (goodman(half, 0.5 * (a.von_mises[i] + b.von_mises[i])) <= worst[1]) continue;
-                    const double both = goodman(half, mean_tension(a, b, i));
-                    worst[0] = std::max(worst[0], both);
-                    if (rest) worst[1] = std::max(worst[1], both);
-                }
-            }
-    };
-    // Whether a node is worse off with the stress `at`, or with one up to `unsure` away from it.
-    const auto matters = [&](const CycleState& at, const std::vector<double>& unsure) {
-        for (std::size_t i = 0; i < nodes; ++i) {
-            const double most = at.von_mises[i] + unsure[i];
-            const std::size_t k = in_rest(i) ? 1 : 0;
-            if (most > 1.01 * highest[k]) return true;
-            for (const CycleState& s : states) {
-                const double least = 1.01 * worst[k];
-                const double half = 0.5 * (s.von_mises[i] + most);
-                if (goodman(half, half) <= least) continue;
-                if (goodman(0.5 * (von_mises_of(at.at(i) - s.at(i)) + unsure[i]), mean_tension(s, at, i)) > least)
-                    return true;
-            }
-        }
-        return false;
-    };
-    const auto goes_on = [&](const CycleLoad& from, double to) {
-        CycleState out;
-        for (std::size_t k = 0; k < 6; ++k) {
-            out.tensor[k] = states[from.state].tensor[k];
-            for (std::size_t i = 0; i < nodes; ++i) out.tensor[k][i] += from.rate[k][i] * (to - from.factor);
-        }
-        out.von_mises.resize(nodes);
-        for (std::size_t i = 0; i < nodes; ++i) out.von_mises[i] = von_mises_of(out.at(i));
-        return out;
-    };
-    const auto apart = [&](const CycleState& a, const CycleState& b) {
-        std::vector<double> out(nodes);
-        for (std::size_t i = 0; i < nodes; ++i) out[i] = von_mises_of(a.at(i) - b.at(i));
-        return out;
-    };
-    // The stress went straight from one load to the other.
-    const auto leads_to = [&](const CycleLoad& from, const CycleLoad& to) {
-        const std::vector<double> miss = apart(goes_on(from, to.factor), states[to.state]);
-        return *std::max_element(miss.begin(), miss.end()) <= 0.01 * highest[0];
-    };
-
-    std::vector<std::size_t> order(loads.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return loads[a].factor < loads[b].factor; });
-    std::vector<std::pair<std::size_t, std::size_t>> open;
-    for (std::size_t k = 0; k + 1 < order.size(); ++k) open.push_back({order[k], order[k + 1]});
-    for (int more = 0; !open.empty();) {
-        const auto [low, high] = open.back();
-        open.pop_back();
-        catch_up();
-        const CycleLoad &a = loads[low], &b = loads[high];
-        for (const CycleLoad* load : {&a, &b})
-            if (load->rate[0].empty() && load->factor != 0.0) return false;
-        const bool from_zero = a.rate[0].empty() || b.rate[0].empty();
-        double at = 0.0;
-        if (from_zero) {
-            const CycleLoad& known = a.rate[0].empty() ? b : a;
-            if (leads_to(known, a.rate[0].empty() ? a : b)) continue;
-            at = 0.02 * known.factor;  // so little load that the parts touch as they do without
-        } else {
-            if (leads_to(a, b) || leads_to(b, a)) continue;
-            // Where both lines come closest, over all nodes. When that is outside the stretch, there is more than
-            // one bend in it, and its middle shows how far the lines are apart.
-            double turn = 0.0, miss = 0.0;
-            for (std::size_t k = 0; k < 6; ++k)
-                for (std::size_t i = 0; i < nodes; ++i) {
-                    const double rate = a.rate[k][i] - b.rate[k][i];
-                    turn += rate * rate;
-                    miss += rate * (states[a.state].tensor[k][i] - a.rate[k][i] * a.factor -
-                                    states[b.state].tensor[k][i] + b.rate[k][i] * b.factor);
-                }
-            const double edge = 0.02 * (b.factor - a.factor), middle = 0.5 * (a.factor + b.factor);
-            const auto worse_at = [&](double load) {
-                const CycleState there = goes_on(a, load);
-                return matters(there, apart(there, goes_on(b, load)));
-            };
-            at = turn > 0.0 ? -miss / turn : middle;
-            if (at < a.factor - edge || at > b.factor + edge) at = middle;
-            if (!worse_at(at)) continue;
-            if (at < a.factor + edge || at > b.factor - edge) {  // as good as solved, so the bend is elsewhere
-                at = middle;
-                if (!worse_at(at)) continue;
-            }
-        }
-        if (more++ == kMost) return false;
-        if (!solve_at(at)) return false;
-        const std::size_t middle = loads.size() - 1;
-        if (!loads[low].rate[0].empty()) open.push_back({low, middle});
-        if (!loads[high].rate[0].empty()) open.push_back({middle, high});
-    }
-    return true;
-}
 
 class FatigueJobScope {
 public:
@@ -493,7 +308,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         const bool bolted = study.contains("bolts") && !study["bolts"].empty();
         bool solve_ends = bolted || (contact.is_object() && contact.value("enabled", true));
         std::string no_life;
-        const auto solve = [&](const json& at, const std::string& where, json& st, CycleState& end) -> json {
+        const auto solve = [&](const json& at, const std::string& where, json& st, LoadState& end) -> json {
             try {
                 chudware::prof::phases::PhaseScope _p("static");
                 st = detail::fea_run_static_with_cancel_token(at, post_job.token());
@@ -532,25 +347,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             }
             return nullptr;
         };
-        // The study with its loads times `factor`. Bolts stay as tight as they are.
-        const auto at_load = [&](double factor) {
-            json at = study;
-            if (factor == 0.0) at["loads"] = json::array();
-            for (json& load : at["loads"]) {
-                if (!load.is_object()) continue;  // refused by the static study
-                for (const char* key : {"vector", "moment"})
-                    if (load.contains(key) && load[key].is_array())
-                        for (json& v : load[key])
-                            if (v.is_number()) v = v.get<double>() * factor;
-                if (load.contains("magnitude") && load["magnitude"].is_number())
-                    load["magnitude"] = load["magnitude"].get<double>() * factor;
-            }
-            return at;
-        };
         json st;  // the solve that the counts, marks and warnings come from
-        std::vector<CycleState> states;
+        std::vector<LoadState> states;
         std::vector<CycleRange> ranges;
-        std::vector<CycleLoad> loads;
+        std::vector<SolvedLoad> loads;
         const auto range_from_zero = [&](std::size_t zero, std::size_t to) {
             ranges.push_back({zero, to, states[to].von_mises});
         };
@@ -563,7 +363,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             std::vector<std::size_t> moved_states;
             json failed;
             const auto solve_at = [&](double factor) {
-                CycleState state;
+                LoadState state;
                 if (factor == 0.0 && !bolted) {  // nothing presses on anything
                     states.push_back(states[0].times(0.0));
                     for (std::size_t to = 0; to + 1 < states.size(); ++to) range_from_zero(states.size() - 1, to);
@@ -574,7 +374,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 std::snprintf(where, sizeof where, "at %.4g times the loads, one point of the cycle", factor);
                 // With the bolts alone, the least load shows how the stress goes on.
                 const double applied = factor == 0.0 ? 1e-6 * std::max(std::abs(lmin), std::abs(lmax)) : factor;
-                json at = at_load(applied), more;
+                json at = at_load(study, applied), more;
                 at["stress_rate"] = true;
                 at["inside_cycle"] = factor != lmin && factor != lmax;
                 if (!states.empty()) {
@@ -584,7 +384,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 json& result = states.empty() ? st : more;
                 failed = solve(at, where, result, state);
                 if (!failed.is_null()) return false;
-                CycleLoad load{factor, states.size(), {}};
+                SolvedLoad load{factor, states.size(), {}};
                 const json rate = result.value("stress_rate", json::array());
                 for (std::size_t k = 0; k < rate.size(); ++k) {
                     load.rate[k] = json_doubles(rate[k]);
@@ -600,7 +400,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                         return false;
                     }
                 }
-                for (const CycleLoad& none : loads)
+                for (const SolvedLoad& none : loads)
                     if (none.factor == 0.0 && !bolted) range_from_zero(none.state, states.size() - 1);
                 moved.push_back(result["displacement"]);
                 moved_states.push_back(states.size() - 1);
@@ -629,7 +429,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             }
             if (solve_ends) {
                 const std::size_t before = states.size();
-                const bool all = solve_between(states, loads, pre_sut, solve_at);
+                const bool all = solve_between(states, loads, pre_sut, 0.01, solve_at);
                 if (!failed.is_null() && (post_job.cancelled() || failed.contains("code"))) return failed;
                 notes.push_back("the parts touch, so the stress is solved at each end of the load cycle" +
                                 std::string(before > 2 ? " and without load" : "") +
@@ -653,7 +453,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             } else {
                 factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
             }
-            const CycleState full = std::move(states[0]);
+            const LoadState full = std::move(states[0]);
             states = {full.times(lmin / factor), full.times(lmax / factor)};
             ranges.push_back({0, 1, full.von_mises});
             for (double& v : ranges[0].von_mises) v *= (lmax - lmin) / std::abs(factor);
@@ -661,7 +461,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
 
         // The highest stress of each node during the cycle.
         std::vector<double> peak(states[0].von_mises.size(), 0.0);
-        for (const CycleState& state : states)
+        for (const LoadState& state : states)
             for (std::size_t i = 0; i < peak.size(); ++i) peak[i] = std::max(peak[i], state.von_mises[i]);
         const std::vector<double> vm = solve_ends ? peak : json_doubles(st.value("von_mises", json::array()));
         const int n_nodes = st.contains("n_nodes") && st["n_nodes"].is_number()
@@ -758,14 +558,14 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // the rest of the part.
         bool marked = false;
         double rest_peak = 0.0;
-        for (const CycleState& state : states) {
+        for (const LoadState& state : states) {
             marked = marked || state.rest_von_mises >= 0.0;
             rest_peak = std::max(rest_peak, state.rest_von_mises >= 0.0
                                                 ? state.rest_von_mises
                                                 : *std::max_element(state.von_mises.begin(), state.von_mises.end()));
         }
         const auto in_rest = [&](std::size_t i) {
-            return std::all_of(states.begin(), states.end(), [i](const CycleState& state) {
+            return std::all_of(states.begin(), states.end(), [i](const LoadState& state) {
                 return state.rest_von_mises < 0.0 || state.von_mises[i] <= state.rest_von_mises;
             });
         };
@@ -850,7 +650,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // through two stress cycles in each load cycle.
         bool stressed_twice = false;
         const auto factor_of = [&](std::size_t state) {
-            for (const CycleLoad& load : loads)
+            for (const SolvedLoad& load : loads)
                 if (load.state == state) return load.factor;
             return state == 0 ? lmin : lmax;
         };
@@ -962,7 +762,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         res["summary"]["cycle_ends"] = solve_ends ? "solved" : "scaled";
         if (solve_ends) {
             std::vector<double> at;
-            for (const CycleLoad& load : loads) at.push_back(round_nd(load.factor, 4));
+            for (const SolvedLoad& load : loads) at.push_back(round_nd(load.factor, 4));
             std::sort(at.begin(), at.end());
             res["summary"]["cycle_loads"] = at;
             res["summary"]["crit_loads"] = {round_nd(factor_of(crit_range->from), 4),

@@ -1185,6 +1185,22 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
           chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
                            kit::Tone::Neutral, peakWords.why});
+      // Parts that begin or stop touching, or bolts that lose pull, can stress the part more on the way.
+      if (const auto before = sm.find("higher_before"); before != sm.end() && before->is_object()) {
+        const double load = before->value("load", 0.0);
+        double stress = 0.0, factor = 0.0;
+        finiteNumber(*before, "max_von_mises_mpa", stress);
+        const bool rated = finiteNumber(*before, "min_fos", factor);
+        chips.push_back({load > 0.0 ? "At " + kit::fmtValue(100.0 * load, 2) + "% of the load" : std::string("Bolts tight, no load"),
+                         kit::fmtQuantity(stress * u.stressFromMpa, stressU) + (rated ? ", FoS " + kit::fmtValue(factor, 3) : ""),
+                         rated && factor < 1.0 ? kit::Tone::Err : kit::Tone::Warn,
+                         "The part is stressed most here, before the full load. The other values and the picture "
+                         "show the full load."});
+        if (rated && factor < 1.0 && status != kit::Status::Failed) {
+          status = kit::Status::Failed;
+          verdict = "Yields before the full load is reached.";
+        }
+      }
       if (!s.adaptPasses.empty())
         chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
