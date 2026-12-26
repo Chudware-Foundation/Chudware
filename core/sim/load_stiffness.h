@@ -24,6 +24,8 @@ struct SteadyLoad {
     std::vector<double> nodal_forces;  // the whole load, three per node
     std::vector<FeaPressureFacet> pressure;
     std::vector<LeverArm> arms;
+    // rad/s. Only for frequencies: the part turns at this steady speed, and `nodal_forces` hold the pull of that.
+    Eigen::Vector3d spin = Eigen::Vector3d::Zero();
 };
 
 // integral(grad Ni . sigma . grad Nj) of an element, the same for each axis, for the stress of its

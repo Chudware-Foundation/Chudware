@@ -10,6 +10,7 @@
 #include "sim/fea_element.h"
 
 #include "sim/solver_threads.h"
+#include "sim/spin_modes.h"
 
 #include <algorithm>
 #include <array>
@@ -429,6 +430,11 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                     "force per degree of freedom";
         return res;
     }
+    const bool turns = load && !load->spin.isZero(0.0);
+    if (turns && (steady_direction || !load->spin.allFinite())) {
+        res.error = "fea_modal: a part that turns needs a finite speed, and its supports cannot shake";
+        return res;
+    }
     const bool mixed = !materials.materials.empty();
     if (materials.elem_material.size() !=
         (mixed ? tets.size() / static_cast<size_t>(nodes_per_elem) : 0)) {
@@ -639,6 +645,28 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             const int r = reduced[row * 3 + i], c = reduced[column * 3 + j];
             if (r >= 0 && c >= 0) trips.emplace_back(r, c, k);
         });
+    // A turning part also feels the centrifugal pull grow as it moves outwards, which takes w^2 (I - n n') m off its
+    // stiffness, and the Coriolis force 2 m w x v. In the units of the eigenvalues a speed counts 1e-3 of rad/s.
+    std::vector<Eigen::Triplet<double>> outward, sideways;
+    const Eigen::Vector3d w = turns ? Eigen::Vector3d(1e-3 * load->spin) : Eigen::Vector3d::Zero();
+    const Eigen::Matrix3d across = w.squaredNorm() * Eigen::Matrix3d::Identity() - w * w.transpose();
+    Eigen::Matrix3d coriolis;
+    coriolis << 0, -w(2), w(1), w(2), 0, -w(0), -w(1), w(0), 0;
+    coriolis *= 2.0;
+    if (turns) {
+        // Fixtures hold all three directions of a node, so the free ones stay in threes.
+        Eigen::SparseMatrix<double> mass(n_free, n_free);
+        mass.setFromTriplets(mtrips.begin(), mtrips.end());
+        for (int c = 0; c < n_free; c += 3)
+            for (Eigen::SparseMatrix<double>::InnerIterator it(mass, c); it; ++it)
+                if (it.row() % 3 == 0)
+                    for (int a = 0; a < 3; ++a)
+                        for (int b = 0; b < 3; ++b) {
+                            const int row = static_cast<int>(it.row()) + a;
+                            if (across(a, b) != 0.0) outward.emplace_back(row, c + b, -it.value() * across(a, b));
+                            if (coriolis(a, b) != 0.0) sideways.emplace_back(row, c + b, it.value() * coriolis(a, b));
+                        }
+    }
     // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
     for (const FeaAttachedMass& mass : attached) {
         std::vector<Eigen::Matrix3d> follow;
@@ -653,11 +681,15 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             }
             for (std::size_t j = 0; j < follow.size(); ++j) {
                 const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
+                const Eigen::Matrix3d out = -mass.mass_g * follow[i].transpose() * across * follow[j];
+                const Eigen::Matrix3d side = mass.mass_g * follow[i].transpose() * coriolis * follow[j];
                 for (int a = 0; a < 3; ++a)
                     for (int b = 0; b < 3; ++b) {
                         const int ra = reduced[mass.tie.nodes[i] * 3 + a];
                         const int rb = reduced[mass.tie.nodes[j] * 3 + b];
-                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, block(a, b));
+                        if (ra < 0 || rb < 0) continue;
+                        mtrips.emplace_back(ra, rb, block(a, b));
+                        if (turns) outward.emplace_back(ra, rb, out(a, b)), sideways.emplace_back(ra, rb, side(a, b));
                     }
             }
         }
@@ -696,7 +728,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // rigid modes, VERIFY the rigid count, enlarge + retry if short, then truncate the
     // ascending list back to the caller's k_req.
     const bool free_free = fixed_nodes.empty();
-    int k_solve = free_free ? std::min(std::max(k_req + 6, 14), n_free - 2) : k_req;
+    int k_solve = free_free ? std::min(std::max(k_req + 6, 14), n_free - 2)
+                  : turns   ? std::min(2 * k_req + 4, n_free - 2) : k_req;
     if (k_solve < k_req) k_solve = k_req;
 
     double kdiag = 0.0, mdiag = 0.0;
@@ -777,6 +810,11 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             by_turning.setFromTriplets(added.begin(), added.end());
             by_load += by_turning;
         }
+        if (turns) {
+            Eigen::SparseMatrix<double> softening(n_free, n_free);
+            softening.setFromTriplets(outward.begin(), outward.end());
+            by_load += softening;
+        }
         Kff += by_load;
         Kff.makeCompressed();
     }
@@ -798,7 +836,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     if (!solved && load && !cancelled()) {
         const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(Kff);
         res.error = pivots.info() == Eigen::Success && (pivots.vectorD().array() <= 0.0).any()
-            ? "fea_modal: the part buckles under this load, so it has no frequencies about its rest position. "
+            ? turns ? "fea_modal: the part turns at or above its first critical speed, or buckles under its load. Its "
+                      "frequencies are only solved below that."
+                    : "fea_modal: the part buckles under this load, so it has no frequencies about its rest position. "
               "A buckling study gives the load that it can carry."
             : "fea_modal: eigensolve did not converge";
         return res;
@@ -839,6 +879,20 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     }
     const int k = std::min(static_cast<int>(evals.size()), k_req);  // truncate over-request
 
+    SpinModes spun;
+    if (turns) {
+        Eigen::SparseMatrix<double> C(n_free, n_free);
+        C.setFromTriplets(sideways.begin(), sideways.end());
+        spun = spin_modes(Kff, Mff, C, evecs, k, cancel_token);
+        if (cancelled()) return cancel_result();
+        if (!spun.ok) {
+            res.error = "fea_modal: the frequencies of the turning part did not converge";
+            return res;
+        }
+        evals = spun.omega.array().square();
+        evecs = spun.now;
+    }
+
     // omega[rad/s] = sqrt(max(eig,0) * 1e6); freq[Hz] = omega / 2pi. Rank EVERY computed
     // mode ascending, then emit only the k lowest (drops the over-requested tail).
     std::vector<std::pair<double, int>> order;
@@ -854,7 +908,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     res.n_modes = k;
     res.freqs_hz.resize(k);
     res.mode_shapes.assign(static_cast<std::size_t>(k) * n_nodes * 3, 0.0);
-    res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
+    if (!turns) res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
     for (int m = 0; m < k; ++m) {
         res.freqs_hz[m] = order[m].first;
         int src = order[m].second;
@@ -879,6 +933,11 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             for (int c = 0; c < 3; ++c)
                 res.mode_shapes[(static_cast<std::size_t>(m) * n_nodes + i) * 3 + c] =
                     u_full[i * 3 + c] * inv;
+        if (turns) {
+            for (int d = 0; d < n_dof; ++d)
+                res.quarter_shapes.push_back(reduced[d] >= 0 ? spun.quarter(reduced[d], src) * inv : 0.0);
+            continue;
+        }
         // Dividing by the unscaled modal mass and by inv expresses it for the scaled shape.
         const double modal_mass = evecs.col(src).dot(Mff * evecs.col(src));
         for (int d = 0; d < n_dof; ++d)
@@ -895,12 +954,24 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (const BondSpring& tie : ties) held.insert(held.end(), {tie.a, tie.b});
         const std::vector<double> error =
             fea_mesh_energy_error(points, tets, E_mpa, nu, materials, held, res.mode_shapes);
+        const std::vector<double> later = turns
+            ? fea_mesh_energy_error(points, tets, E_mpa, nu, materials, held, res.quarter_shapes) : std::vector<double>();
         // The square of the frequency is too high by the energy the mesh leaves out (P13). A motion
         // without strain has none.
         for (std::size_t m = 0; m < error.size(); ++m)
             if (evals(order[m].second) > (free_free ? rigid_eigenvalue_tol : 1e-11 * evscale)) {
                 double part = error[m];
-                if (load) {  // the mesh adds to the energy of the strain, which the load may cancel in part
+                if (turns) {
+                    // By the first-order change of w in x* (K - w^2 M + i w C) x = 0 with an error e of K: e / (w^2 m + k) of it.
+                    double wrong = 0.0, all = 0.0;
+                    for (const auto& [shapes, off] : {std::pair{&spun.now, &error}, {&spun.quarter, &later}}) {
+                        const Eigen::VectorXd shape = shapes->col(order[m].second);
+                        const double whole = shape.dot(Kff * shape), strain = whole - shape.dot(by_load * shape);
+                        all += whole + evals(order[m].second) * shape.dot(Mff * shape);
+                        if (strain > 0.0 && std::isfinite((*off)[m])) wrong += (*off)[m] * strain;
+                    }
+                    part = std::min(0.75, 2.0 * wrong / all);
+                } else if (load) {  // the mesh adds to the energy of the strain, which the load may cancel in part
                     const Eigen::VectorXd shape = evecs.col(order[m].second);
                     const double all = shape.dot(Kff * shape);
                     part = std::min(0.75, part * std::max(0.0, all - shape.dot(by_load * shape)) / all);
@@ -908,7 +979,17 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 res.mesh_error[m] = 1.0 / std::sqrt(1.0 - part) - 1.0;
             }
     }
-    if (load && !load->pressure.empty())
+    if (turns && !load->pressure.empty())
+        for (int m = 0; m < k; ++m) {  // the same first-order change as for the mesh error
+            double less = 0.0, all = 0.0;
+            for (const Eigen::MatrixXd* shapes : {&spun.now, &spun.quarter}) {
+                const Eigen::VectorXd shape = shapes->col(order[m].second);
+                less += shape.dot(by_turning * shape);
+                all += shape.dot(Kff * shape) + evals(order[m].second) * shape.dot(Mff * shape);
+            }
+            res.fixed_direction_hz.push_back(res.freqs_hz[m] * std::max(0.0, 1.0 - less / all));
+        }
+    else if (load && !load->pressure.empty())
         for (int m = 0; m < k; ++m) {  // Rayleigh's quotient of the same shape
             const Eigen::VectorXd shape = evecs.col(order[m].second);
             const double square = evals(order[m].second) - shape.dot(by_turning * shape) / shape.dot(Mff * shape);

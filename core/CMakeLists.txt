@@ -389,6 +389,7 @@ add_library(chudware_sim STATIC
   sim/two_level.cpp
   sim/fea_modal.cpp
   sim/load_stiffness.cpp
+  sim/spin_modes.cpp
   sim/fea_thermal.cpp
   sim/spice.cpp
   sim/numpy_rng.cpp

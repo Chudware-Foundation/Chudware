@@ -24,7 +24,10 @@ namespace chudware::sim {
 struct FeaModalResult {
     std::vector<double> freqs_hz;     // n_modes, sorted ascending
     std::vector<double> mode_shapes;  // n_modes * n * 3, unit-max-normalized, row-major
-    // n_modes * 3: phi^T M r_axis / phi^T M phi for a unit rigid translation of the WHOLE
+    // Of a part that turns, its points run in ellipses. Each shape a quarter of a swing after `mode_shapes`, in the
+    // same size: a point moves as mode_shapes * cos + quarter_shapes * sin. Empty when the part does not turn.
+    std::vector<double> quarter_shapes;
+    // n_modes * 3, empty when the part turns: phi^T M r_axis / phi^T M phi for a unit rigid translation of the WHOLE
     // body along x, y, z (supports move too), with the consistent mass matrix. This times
     // the mode shape is the part of a base motion that mode carries. Mesh-independent.
     std::vector<double> participation;
@@ -57,7 +60,8 @@ struct FeaAttachedMass {
 // element type: 4 (tet4, the connectivity is 4 ints/elem) or 10 (tet10, 10 ints/elem).
 // `materials`, when not empty, gives every element its own E, nu and density in place of the
 // scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). With a `load`, the part vibrates
-// about its rest position under it; that needs supports and tet10 elements. Never throws.
+// about its rest position under it; that needs supports and tet10 elements. With `load->spin` the supports
+// turn with the part, and the frequencies are those that the part itself feels. Never throws.
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,

@@ -430,7 +430,7 @@ TEST_CASE("static pressure reports the actual loaded patch independently of equi
     }
 }
 
-TEST_CASE("a modal study with a load needs supports and quadratic elements, and refuses rotation") {
+TEST_CASE("a modal study with a load needs supports and quadratic elements") {
     json study = {{"points", {0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10}},
                   {"tets", {0, 1, 2, 3}},
                   {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"density_g_cm3", 7.85}}},
@@ -448,7 +448,7 @@ TEST_CASE("a modal study with a load needs supports and quadratic elements, and 
     study["loads"] = json::array();
     CHECK(chudware::sim::fea_run_modal(study, 1)["freqs_hz"] == plain["freqs_hz"]);
     study["rotation"] = {{"axis", {0, 0, 1}}, {"rpm", 100}};
-    CHECK(chudware::sim::fea_run_modal(study, 1).value("error", "").find("rotation") != std::string::npos);
+    CHECK(chudware::sim::fea_run_modal(study, 1).value("error", "").find("quadratic elements") != std::string::npos);
 }
 
 TEST_CASE("public FEA run wrappers return JSON failures for malformed mesh setup") {

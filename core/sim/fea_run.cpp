@@ -7556,10 +7556,16 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     BodyLoads body_loads;
     if (const std::string bad = read_body_loads(study, body_loads); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
-    if (study.contains("rotation") && !study["rotation"].is_null())
-        return json{{"ok", false},
-                    {"error", "fea_modal: rotation is a load of static studies only. The frequencies of a "
-                              "turning part also depend on forces that this study does not have."}};
+    // Seen from a part that turns, only what turns with it is steady.
+    const Eigen::Vector3d spin = body_loads.rpm * 2.0 * std::acos(-1.0) / 60.0 * body_loads.axis;
+    const bool turns = !spin.isZero(0.0);
+    const char* unsteady =
+        !body_loads.alpha.isZero(0.0) ? "rotation must have a steady speed here. Leave alpha_rad_s2 out."
+        : turns && body_loads.gravity_g.cross(body_loads.axis).norm() > 1e-6 * body_loads.gravity_g.norm()
+            ? "weight across the axis of rotation comes from another side all the time as the part turns, so it is not a "
+              "steady load. Leave gravity_g out, or point it along the axis."
+        : turns && base_motion ? "the supports of a part that turns cannot be shaken in this study." : nullptr;
+    if (unsteady) return json{{"ok", false}, {"error", std::string("fea_modal: ") + unsteady}};
     const bool has_loads = study.contains("loads") && !study["loads"].is_null() &&
                            !(study["loads"].is_array() && study["loads"].empty());
     const bool loaded = has_loads || body_loads.any();
@@ -7728,7 +7734,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 forces, body_load, &pressure.arms);
             !bad.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + bad}};
-        steady_load = SteadyLoad{std::move(forces), std::move(pressure.facets), std::move(pressure.arms)};
+        steady_load = SteadyLoad{std::move(forces), std::move(pressure.facets), std::move(pressure.arms), spin};
+        if (turns) notes.push_back("the frequencies are those that the turning part feels; its supports and loads turn with it");
     }
 
     if (job.cancelled())
@@ -7827,7 +7834,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     json out = {{"ok", true},
                 {"freqs_hz", r.freqs_hz},
                 {"mode_shapes", r.mode_shapes},
-                {"participation", r.participation},
                 {"mesh_error_percent", json::array()},
                 {"n_modes", r.n_modes},
                 {"n_nodes", r.n_nodes},
@@ -7838,6 +7844,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         if (!out.contains("warnings")) out["warnings"] = json::array();
         out["warnings"].push_back(std::move(text));
     };
+    if (turns) out["quarter_shapes"] = r.quarter_shapes;
+    else out["participation"] = r.participation;
     if (loaded) {
         std::array<double, 3> force{};
         for (std::size_t i = 0; i < steady_load->nodal_forces.size(); ++i) force[i % 3] += steady_load->nodal_forces[i];

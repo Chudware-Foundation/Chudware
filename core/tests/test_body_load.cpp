@@ -6,6 +6,7 @@
 #include <STEPControl_Writer.hxx>
 #include <gp_Pnt.hxx>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -327,4 +328,104 @@ TEST_CASE("weight and rotation that cannot be read are refused") {
     good["material"].erase("density_g_cm3");
     refused("gravity_g", {0, 0, -1}, "density_g_cm3");
     std::filesystem::remove(kStep);
+}
+
+namespace {
+
+// (omega L^2 sqrt(rho A / E I))^2 of a beam that turns about its held end and swings out of the plane in which it
+// turns, at the speed `turns` in the same unit. Its own pull at x is rho A turns^2 (L^2 - x^2) / 2. Ritz with x^2 to x^10.
+double turning_beam(double turns) {
+    constexpr int n = 9;
+    Eigen::MatrixXd stiff(n, n), mass(n, n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            const double a = i + 2, b = j + 2, s = a + b;
+            stiff(i, j) = a * (a - 1) * b * (b - 1) / (s - 3) + turns * turns * a * b * (1 / (s - 1) - 1 / (s + 1)) / 2;
+            mass(i, j) = 1 / (s + 1);
+        }
+    return Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd>(stiff, mass).eigenvalues()(0);
+}
+
+json frequencies(const json& s, int modes) {
+    const json out = fea_run_modal(s, modes);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles") {
+    const Box shaft{0, 0, 0, 10, 10, 200};
+    json s = study({shaft}, 5.0, 0.3);
+    s["fixtures"].push_back(face(shaft, 2, 0.0));
+    s["masses"] = json::array({{{"faces", face(shaft, 2, 200.0)}, {"mass_g", 2000.0}, {"at", {5, 5, 200}}}});
+    const json rest = frequencies(s, 2);
+    const double hz = 0.5 * (rest["freqs_hz"][0].get<double>() + rest["freqs_hz"][1].get<double>());
+    CHECK_FALSE(rest.contains("quarter_shapes"));
+    for (const double share : {0.2, 0.7, 0.95}) {
+        s["rotation"] = {{"axis", {0, 0, 1}}, {"at", {5, 5, 0}}, {"rpm", 60 * share * hz}};
+        const json out = frequencies(s, 2);
+        MESSAGE(share, " of the critical speed: ", out["freqs_hz"][0].get<double>() / hz, " and ", out["freqs_hz"][1].get<double>() / hz);
+        CHECK(out["freqs_hz"][0].get<double>() == doctest::Approx((1 - share) * hz).epsilon(share > 0.9 ? 0.01 : 0.002));
+        CHECK(out["freqs_hz"][1].get<double>() == doctest::Approx((1 + share) * hz).epsilon(0.002));
+        // The top runs in a circle: a quarter of a swing later it is as far out, square to where it was.
+        const auto now = out["mode_shapes"].get<std::vector<double>>(), later = out["quarter_shapes"].get<std::vector<double>>();
+        REQUIRE(now.size() == later.size());
+        double a = 0, b = 0, both = 0;
+        for (std::size_t i = 0; i < now.size() / 2; ++i) a += now[i] * now[i], b += later[i] * later[i], both += now[i] * later[i];
+        CHECK(std::sqrt(b / a) == doctest::Approx(1.0).epsilon(0.02));
+        CHECK(std::abs(both) < 0.02 * a);
+        CHECK_FALSE(out.contains("participation"));
+    }
+    s["rotation"]["rpm"] = 60 * 1.02 * hz;
+    CHECK(fea_run_modal(s, 2).value("error", "").find("critical speed") != std::string::npos);
+    s["rotation"]["rpm"] = 60 * 0.5 * hz;
+    s["gravity_g"] = {0, 0, -1};  // along the axis
+    CHECK(fea_run_modal(s, 1).value("ok", false));
+    s["gravity_g"] = {0, -1, 0};
+    CHECK(fea_run_modal(s, 1).value("error", "").find("weight across the axis") != std::string::npos);
+    s.erase("gravity_g");
+    s["rotation"]["alpha_rad_s2"] = {0, 0, 10};
+    CHECK(fea_run_modal(s, 1).value("error", "").find("steady speed") != std::string::npos);
+}
+
+TEST_CASE("a turning blade swings as fast as the theory of Southwell says, along and across its plane") {
+    CHECK(std::sqrt(turning_beam(0)) == doctest::Approx(3.51602).epsilon(1e-5));
+    CHECK(std::sqrt(turning_beam(4)) == doctest::Approx(5.5850).epsilon(1e-4));    // Wright and others, 1982
+    CHECK(std::sqrt(turning_beam(10)) == doctest::Approx(11.2023).epsilon(1e-4));
+    const double L = 200, wide = 8, thick = 4;  // turns about z, so it is thin across the plane
+    const Box blade{0, 0, 0, L, wide, thick};
+    json s = study({blade}, 4.0, 0.3);
+    s["fixtures"].push_back(face(blade, 0, 0.0));
+    const json rest = frequencies(s, 2);  // first across the plane, then in it
+    const auto unit = [&](double t) { return std::sqrt(kE * t * t / 12 / (kRho * 1e-9)) / (L * L); };  // rad/s
+    for (const double speed : {1.0, 2.0, 4.0}) {
+        const double spin = speed * unit(thick), in_plane = spin / unit(wide);
+        s["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, wide / 2, 0}}, {"rpm", spin * 60 / 6.283185307179586}};
+        const json out = frequencies(s, 2);
+        const double across = std::sqrt(turning_beam(speed) / turning_beam(0));
+        const double along = std::sqrt((turning_beam(in_plane) - in_plane * in_plane) / turning_beam(0));
+        std::vector<double> got{out["freqs_hz"][0].get<double>(), out["freqs_hz"][1].get<double>()};
+        std::vector<double> exact{across * rest["freqs_hz"][0].get<double>(), along * rest["freqs_hz"][1].get<double>()};
+        std::sort(exact.begin(), exact.end());
+        MESSAGE("speed ", speed, ": ", got[0], " and ", got[1], " Hz, theory ", exact[0], " and ", exact[1]);
+        for (int i = 0; i < 2; ++i) CHECK(got[i] == doctest::Approx(exact[i]).epsilon(0.01));
+    }
+}
+
+TEST_CASE("a mass that stands off the tip of a turning arm swings as the pull on it says") {
+    const double L = 200, off = 40, grams = 500, stiff = kE * 1e4 / 12;
+    const Box arm{0, 0, 0, L, 10, 10};
+    json s = study({arm}, 5.0, 0.3);
+    s["material"]["density_g_cm3"] = 1e-3;
+    s["fixtures"].push_back(face(arm, 0, 0.0));
+    s["masses"] = json::array({{{"faces", face(arm, 0, L)}, {"mass_g", grams}, {"at", {L + off, 5, 5}}}});
+    const double spin = 300;  // rad/s
+    s["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, 5, 5}}, {"rpm", spin * 60 / 6.283185307179586}};
+    const json out = frequencies(s, 2);
+    const double p = grams * 1e-6 * spin * spin * (L + off), a = std::sqrt(p / stiff), c = std::cosh(a * L), n = std::sinh(a * L);
+    const double square = p / (L + off - (n / a + off * c) / (c + off * a * n)) / (grams * 1e-6);
+    MESSAGE(out["freqs_hz"].dump(), " Hz, theory ", std::sqrt(square - spin * spin) / 6.283185307179586, " and ", std::sqrt(square) / 6.283185307179586);
+    CHECK(out["freqs_hz"][0].get<double>() == doctest::Approx(std::sqrt(square - spin * spin) / 6.283185307179586).epsilon(0.01));
+    CHECK(out["freqs_hz"][1].get<double>() == doctest::Approx(std::sqrt(square) / 6.283185307179586).epsilon(0.01));
 }
