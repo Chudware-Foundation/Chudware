@@ -148,6 +148,7 @@
 #include <gp_Ax2.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include "geom/repeated_rims.h"
 #include "geom/tessellate.h"
 #include "util/exchange_init.h"
 #include "util/platform_paths.h"  // mappedModulePath: the plugins beside this module
@@ -4942,6 +4943,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
             throw OpError("import_failed", "STEP reader: no shape transferred", {{"path", path}});
         auto bodies = name_bodies(split_import_bodies(shape));
         apply_step_product_names(r, bodies);
+        for (auto& body : bodies) body.second = ::geom::without_repeated_rims(body.second);
         return bodies;
     }
     if (fmt == "iges") {

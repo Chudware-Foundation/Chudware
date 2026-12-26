@@ -14,6 +14,7 @@
 #include "geom/minimum_distance.h"
 #include "geom/profile.h"
 #include "geom/profile3d.h"
+#include "geom/repeated_rims.h"
 #include "geom/self_check.h"
 #include "geom/surfacing.h"
 #include "geom/transform.h"
@@ -943,6 +944,8 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
             solids = baked_n > 0 && static_cast<long long>(children.size()) == baked_n
                          ? children
                          : split_import_bodies(baked);
+            // Documents saved before the STEP import did this hold the geometry as it was read.
+            for (TopoDS_Shape& solid : solids) solid = ::geom::without_repeated_rims(solid);
             if (embedded_error.empty()) import_cache.emplace(emb_key, solids);
         }
     }

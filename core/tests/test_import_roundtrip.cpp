@@ -37,6 +37,7 @@
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
 #include <Bnd_Box.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -47,6 +48,7 @@
 #include <IGESControl_Writer.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPCAFControl_Writer.hxx>
+#include <STEPControl_Reader.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
@@ -66,6 +68,7 @@
 #include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
 #include "doc/dwg.h"
@@ -74,6 +77,7 @@
 #include "doc/session.h"
 #include "doc/sldprt_native.h"
 #include "environment_test_support.h"
+#include "util/source_paths.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/mesher.h"
 #endif
@@ -672,6 +676,42 @@ TEST_CASE("STEP with free construction wires opens with every body") {
         CHECK_MESSAGE(st.value("ok", false), st.dump());
     CHECK(r.value("volume", 0.0) == doctest::Approx(1000.0).epsilon(1e-6));
     fs::remove(step);
+}
+
+TEST_CASE("a boss that touches the edge of its plate keeps its volume through STEP") {
+    // OCCT's reader walks the rim of one boss of this propeller guard twice.
+    const auto guard = chudware::doc::import_bodies(
+        chudware::source::path("core/tests/fixtures/prop_guard_ring.brep"), "brep");
+    REQUIRE(guard.size() == 1);
+    const double volume = vol(guard[0].second);
+    CHECK(volume == doctest::Approx(13536.55).epsilon(1e-6));
+    gp_Trsf turned;
+    turned.SetRotation(gp_Ax1(gp_Pnt(200, 0, 0), gp_Dir(0, 1, 1)), 1.0);
+    const fs::path path = tmp("guard.step");
+    chudware::doc::export_bodies({guard[0].second, guard[0].second.Moved(turned)}, path.string(), "step");
+    const auto bodies = chudware::doc::import_bodies(path.string(), "step");
+    REQUIRE(bodies.size() == 2);
+    for (const auto& body : bodies) {
+        CHECK(vol(body.second) == doctest::Approx(volume).epsilon(1e-6));
+        CHECK(BRepCheck_Analyzer(body.second).IsValid());
+    }
+
+    // A document saved before the import took the second rim out holds the part as OCCT read it.
+    STEPControl_Reader reader;
+    REQUIRE(reader.ReadFile(path.string().c_str()) == IFSelect_RetDone);
+    reader.TransferRoots();
+    fs::remove(path);
+    const json document = chudware::doc::doc_new("part", "SavedGuard");
+    const std::string id = document.at("doc_id").get<std::string>();
+    const json params{{"format", "step"}, {"source_path", "guard.step"}, {"embedded_bodies", 2},
+                      {"embedded_brep", chudware::doc::shape_to_brep_b64(reader.OneShape())}};
+    const json opened = chudware::doc::doc_apply_ops(
+        id, -1, json::array({{{"op", "add_feature"},
+                              {"feature", {{"type", "import"}, {"name", "Guards"}, {"params", params}}}}}),
+        false);
+    CHECK(opened.at("exact").at("volume_mm3").get<double>() == doctest::Approx(2 * volume).epsilon(1e-6));
+    CHECK(opened.at("exact").at("invalid_bodies").empty());
+    chudware::doc::doc_close(id);
 }
 
 TEST_CASE("mixed STEP and BREP preserve surface bodies after stable solid ordinals") {
