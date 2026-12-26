@@ -41,11 +41,24 @@ const std::set<string> SELECTOR_KINDS = {"face", "edge", "vertex", "body", "datu
 const std::set<string> FACE_SURFS = {"plane", "cylinder", "cone", "sphere", "torus", "bspline", "other"};
 const std::set<string> EDGE_SURFS = {"line", "circle", "ellipse", "bspline", "other"};
 
-const std::regex HANDLE_RE(R"(^e\d+(\.(p1|p2|mid|p|center|start|end|vertex|focus|apex|p\d+))?$)");
-const std::regex FEATURE_ID_RE(R"(^f\d+$)");
-const std::regex ENTITY_ID_RE(R"(^e\d+$)");
-const std::regex CONSTRAINT_ID_RE(R"(^c\d+$)");
-const std::regex P_SUB_RE(R"(^p\d+$)");
+// `letter` and a number: f3, e12. A std::regex takes microseconds for each, and every edit checks
+// all names of a sketch, which can have thousands.
+bool is_id(const string& s, char letter) {
+    return s.size() > 1 && s[0] == letter &&
+           std::all_of(s.begin() + 1, s.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// An entity, or a point of one: e12, e12.p1.
+bool is_handle(const string& s) {
+    static const std::set<string> points = {"p1", "p2", "mid", "p", "center", "start", "end",
+                                            "vertex", "focus", "apex"};
+    const auto dot = s.find('.');
+    if (!is_id(s.substr(0, dot), 'e')) return false;
+    if (dot == string::npos) return true;
+    const string point = s.substr(dot + 1);
+    return points.count(point) || is_id(point, 'p');
+}
+
 const std::regex IDENT_RE(R"(^[A-Za-z_]\w*$)");
 
 // equations._FUNCS keys (the whitelisted document-equation functions).
@@ -855,7 +868,7 @@ vector<string> validate_selector(const json& sel, const string& where,
     if (kind == "datum") {
         const json& feat = get(sel, "feature");
         bool ok = feat.is_string() &&
-                  (std::regex_match(feat.get<string>(), FEATURE_ID_RE) ||
+                  (is_id(feat.get<string>(), 'f') ||
                    RESERVED_DATUMS.find(feat.get<string>()) != RESERVED_DATUMS.end());
         if (!ok) {
             errs.push_back(where + ".feature: datum selector needs a feature id or reserved datum");
@@ -958,7 +971,7 @@ vector<string> validate_sel_or_datum(const json& v, const string& where) {
     if (v.is_string()) {
         string s = v.get<string>();
         if (RESERVED_DATUMS.find(s) != RESERVED_DATUMS.end() ||
-            std::regex_match(s, FEATURE_ID_RE)) {
+            is_id(s, 'f')) {
             return {};
         }
         return {where + ": '" + s + "' is neither a reserved datum nor a feature id" +
@@ -985,7 +998,7 @@ string handle_targets_entity(const string& handle,
     string etype = etypej.is_string() ? etypej.get<string>() : "";
     if (etype == "spline" || etype == "style_spline") {
         if (sub == "start" || sub == "end") return "";
-        if (std::regex_match(sub, P_SUB_RE)) {
+        if (is_id(sub, 'p')) {
             const json& pts = get(ent, "points");
             size_t npts = pts.is_array() ? pts.size() : 0;
             int idx = 0;
@@ -1028,7 +1041,7 @@ vector<string> validate_entity(const json& e, const string& where) {
                 "its shape in \"type\". Sketch entity types: " + known};
     }
     const json& id = get(e, "id");
-    if (!id.is_string() || !std::regex_match(id.get<string>(), ENTITY_ID_RE)) {
+    if (!id.is_string() || !is_id(id.get<string>(), 'e')) {
         errs.push_back(where + ".id: must match e<N>");
     }
     const json& cons = get(e, "construction");
@@ -1101,7 +1114,7 @@ vector<string> validate_constraint(const json& c, const string& where,
         return {where + ".type: " + got + " is not a constraint type. Constraint types: " + known};
     }
     const json& id = get(c, "id");
-    if (!id.is_string() || !std::regex_match(id.get<string>(), CONSTRAINT_ID_RE)) {
+    if (!id.is_string() || !is_id(id.get<string>(), 'c')) {
         errs.push_back(where + ".id: must match c<N>");
     }
     if (has(c, "auto") && !get(c, "auto").is_boolean())
@@ -1124,7 +1137,7 @@ vector<string> validate_constraint(const json& c, const string& where,
         if (h.is_string() && (h == "origin" || h == "origin.p" || h == "axis.h" || h == "axis.v")) {
             continue;
         }
-        if (!h.is_string() || !std::regex_match(h.get<string>(), HANDLE_RE)) {
+        if (!h.is_string() || !is_handle(h.get<string>())) {
             string hs = h.is_string() ? h.get<string>() : h.dump();
             errs.push_back(where + ".refs[" + std::to_string(i) + "]: '" + hs +
                            "' is not a valid handle");
@@ -1612,7 +1625,7 @@ vector<string> validate_feature(const json& f, const string& where,
     }
     const FeatureSpec& spec = spit->second;
     const json& fid = get(f, "id");
-    if (!fid.is_string() || !std::regex_match(fid.get<string>(), FEATURE_ID_RE)) {
+    if (!fid.is_string() || !is_id(fid.get<string>(), 'f')) {
         errs.push_back(where + ".id: must match f<N>");
     }
     if (!is_nonempty_string(get(f, "name"))) {
@@ -1796,7 +1809,7 @@ vector<string> validate_feature(const json& f, const string& where,
             get(v, "kind") == json("sketch_entity")) {
             const json& sketch = get(v, "sketch");
             const json& entity = get(v, "entity");
-            if (!sketch.is_string() || !std::regex_match(sketch.get<string>(), FEATURE_ID_RE) ||
+            if (!sketch.is_string() || !is_id(sketch.get<string>(), 'f') ||
                 !entity.is_string())
                 errs.push_back(loc + ": a sketch line axis is {\"kind\":\"sketch_entity\","
                                "\"sketch\":\"f2\",\"entity\":\"e5\"} (a sketch feature id and "
@@ -1843,7 +1856,7 @@ vector<string> validate_feature(const json& f, const string& where,
                             static const std::regex BATCH_PLACEHOLDER_RE(R"(^\$\d+$)");
                             const string s = v[i].get<string>();
                             if (RESERVED_DATUMS.find(s) == RESERVED_DATUMS.end() &&
-                                !std::regex_match(s, FEATURE_ID_RE) &&
+                                !is_id(s, 'f') &&
                                 !std::regex_match(s, BATCH_PLACEHOLDER_RE)) {
                                 errs.push_back(eloc + ": '" + s + "' is neither a "
                                                "reserved datum, a feature id, nor a "
@@ -1880,7 +1893,7 @@ vector<string> validate_feature(const json& f, const string& where,
                         } else if (std::regex_match(s.get<string>(), BATCH_PLACEHOLDER_RE)) {
                             // Same-batch "$<index>" placeholder — valid at validation time;
                             // session.cpp rewrites to fN before compile.
-                        } else if (!std::regex_match(s.get<string>(), FEATURE_ID_RE)) {
+                        } else if (!is_id(s.get<string>(), 'f')) {
                             errs.push_back(loc + "[" + std::to_string(i) + "]: not a feature id");
                         } else if (earlier_ids.find(s.get<string>()) == earlier_ids.end()) {
                             errs.push_back(loc + "[" + std::to_string(i) + "]: '" +
@@ -1908,7 +1921,7 @@ vector<string> validate_feature(const json& f, const string& where,
                 } else {
                     for (size_t i = 0; i < v.size(); ++i) {
                         const json& s = v[i];
-                        if (!s.is_string() || !std::regex_match(s.get<string>(), ENTITY_ID_RE)) {
+                        if (!s.is_string() || !is_id(s.get<string>(), 'e')) {
                             string ss = s.is_string() ? s.get<string>() : s.dump();
                             errs.push_back(loc + "[" + std::to_string(i) + "]: '" + ss +
                                            "' is not a sketch entity id (e<N>)");

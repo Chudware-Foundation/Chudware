@@ -100,6 +100,25 @@ Bnd_Box enclosing_box(const BRepAdaptor_Surface& surface) {
     return box;
 }
 
+// The same for a flat, cylindrical or conical face with straight and round edges, without looking
+// for the patch: any point of the face lies on a straight line in it that ends at its edges.
+Bnd_Box box_of_edges(const TopoDS_Face& face) {
+    const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, Standard_False).GetType();
+    if (type != GeomAbs_Plane && type != GeomAbs_Cylinder && type != GeomAbs_Cone) return Bnd_Box();
+    Bnd_Box box;
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+        if (BRep_Tool::Degenerated(edge)) continue;  // its end is that of a neighbour too
+        if (!BRep_Tool::IsGeometric(edge)) return Bnd_Box();
+        const BRepAdaptor_Curve curve(edge);
+        const GeomAbs_CurveType shape = curve.GetType();
+        if (shape != GeomAbs_Line && shape != GeomAbs_Circle && shape != GeomAbs_Ellipse)
+            return Bnd_Box();
+        BndLib_Add3dCurve::Add(curve, 0.0, box);
+    }
+    return box;
+}
+
 // The exact box of part of a sphere or torus, which AddOptimal finds by a particle-swarm
 // search. The face reaches furthest at an edge, or where the whole surface does if that point
 // is on the face: nowhere else does the surface turn back in every direction.
@@ -157,7 +176,9 @@ Bnd_Box optimal_box(const TopoDS_Shape& shape, bool with_tolerance) {
     std::vector<Candidate> faces;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face& face = TopoDS::Face(it.Current());
-        Bnd_Box quick = enclosing_box(BRepAdaptor_Surface(face, Standard_True));
+        Bnd_Box quick = box_of_edges(face);
+        const bool edges_counted = !quick.IsVoid();
+        if (!edges_counted) quick = enclosing_box(BRepAdaptor_Surface(face, Standard_True));
         if (quick.IsVoid() || quick.IsOpen()) {
             add(face);
             continue;
@@ -168,7 +189,7 @@ Bnd_Box optimal_box(const TopoDS_Shape& shape, bool with_tolerance) {
         for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
             const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
             tolerance = std::max(tolerance, BRep_Tool::Tolerance(edge));
-            if (!BRep_Tool::Degenerated(edge) && BRep_Tool::IsGeometric(edge))
+            if (!edges_counted && !BRep_Tool::Degenerated(edge) && BRep_Tool::IsGeometric(edge))
                 BndLib_Add3dCurve::Add(BRepAdaptor_Curve(edge), 0.0, quick);
         }
         Extent reach = extent_of(quick);

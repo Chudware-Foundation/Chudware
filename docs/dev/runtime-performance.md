@@ -332,6 +332,45 @@ Hole features and patterns pick no regions and gain little: 0 to 20 % with 100 a
 600 random plates with holes, rings, pockets, bosses and stray picks, each built and then edited,
 gave the same replies and display meshes as before.
 
+### Editing plates with hundreds of pockets
+
+A plate with n pockets has about four times as many faces and sketch lines as one with n holes.
+These steps took the most time when it was edited:
+
+* **The cut that removes nothing.** A blind cut without a direction starts on its face and first goes
+  away from the body, then turns round when nothing was removed. The first cut is now skipped when
+  boxes and one point show that the tool is outside the body (`geom::surely_apart`). Anything less
+  clear is still cut to find out.
+* **Building the solid.** The kernel looks through all edges of a face for each of them, and
+  classifies the finished solid once more. When the remaining faces form one shell that uses every
+  edge once in each direction, `geom::CutOperation` puts them together itself, in the kernel's order.
+  When they do not close up at all, the whole cut is left to the kernel.
+* **The shell check.** `surely_closed` looks at each edge once. `BRepCheck_Shell` only decides
+  about the shells that fail it.
+* **Which lines are fully defined.** The Jacobian of a large sketch is built sparse and factored once
+  for the degrees of freedom and the line colors. Four random probes find the variables that cannot
+  move, and the others take one solve along the elimination tree each (`RowSpace::freedom`).
+* **Names in a sketch.** The ids of lines, points and constraints are checked without
+  regular expressions.
+
+Changing the thickness of a plate with n rectangular blind pockets from one sketch, milliseconds until
+the reply, medians of five alternating runs on an otherwise idle 22-thread Windows laptop:
+
+| Plate | Before | After |
+|---|---:|---:|
+| 100 pockets | 353 | 207 |
+| 225 pockets | 938 | 473 |
+| 400 pockets | 1844 | 876 |
+| 900 pockets | 6098 | 2215 |
+| 100 pockets, fully dimensioned | 360 | 217 |
+| 400 pockets, fully dimensioned | 1767 | 927 |
+
+27,200 random cuts gave the same result as `BRepAlgoAPI_Cut` to the byte, with the same history,
+except one where the kernel gives either of two results from one run to the next. 540 random parts
+gave the same replies and display meshes as before, but for the last digit of one bounding box. 1,500
+random sketches gave the same degrees of freedom, statuses and redundant constraints, except one that
+gets one joined corner more in some runs of either engine: its trial solves have a time limit.
+
 ### Shelling parts with small chamfers
 
 Shelling a part with small chamfers on two or more round holes or bosses took minutes. A chamfer

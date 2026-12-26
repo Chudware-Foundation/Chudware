@@ -487,6 +487,81 @@ TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel
     CHECK(geom::faces_near(block, away).IsNull());
 }
 
+TEST_CASE("a solid whose shell does not close is told from one that does") {
+    const TopoDS_Shape plain = geom::make_box(10, 10, 10);
+    const TopoDS_Shape round = cylinder_z(gp_Pnt(0, 0, 0), 5, 10);
+    const TopoDS_Shape beside = translated(geom::make_box(10, 10, 10), 50, 0, 0);
+    TopoDS_Compound none;
+    BRep_Builder().MakeCompound(none);
+    // The faces of `from` but for the first `skip`, the next `turn` of them inside out, in a shell.
+    const auto solid = [](const std::vector<TopoDS_Shape>& from, int skip, int turn, bool twice) {
+        BRep_Builder builder;
+        TopoDS_Shell shell;
+        builder.MakeShell(shell);
+        for (const TopoDS_Shape& s : from)
+            for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+                if (skip-- > 0) continue;
+                builder.Add(shell, turn-- > 0 ? ex.Current().Reversed() : ex.Current());
+                if (twice) builder.Add(shell, ex.Current());
+                twice = false;
+            }
+        shell.Closed(Standard_True);
+        TopoDS_Solid out;
+        builder.MakeSolid(out);
+        builder.Add(out, shell);
+        return TopoDS_Shape(out);
+    };
+    struct Case {
+        const char* name;
+        TopoDS_Shape shape;
+        bool valid;
+    };
+    for (const Case& c : std::vector<Case>{
+             {"box", solid({plain}, 0, 0, false), true},
+             {"cylinder", solid({round}, 0, 0, false), true},
+             {"sphere", geom::make_sphere(5), true},
+             {"no lid", solid({plain}, 1, 0, false), false},
+             {"no side", solid({round}, 1, 0, false), false},
+             {"one face inside out", solid({plain}, 0, 1, false), false},
+             {"a face twice", solid({plain}, 0, 0, true), false},
+             {"two boxes in one shell", solid({plain, beside}, 0, 0, false), false}}) {
+        CAPTURE(std::string(c.name));
+        CHECK(BRepCheck_Analyzer(c.shape).IsValid() == c.valid);
+        CHECK(geom::valid_except_shared_faces(c.shape, none) == c.valid);
+    }
+}
+
+TEST_CASE("surely_apart: a tool that touches a body is apart from it, one that reaches in is not") {
+    const auto box = [](double x, double y, double z, double l, double w, double h) {
+        return geom::make_box_at(x, y, z, l, w, h);
+    };
+    const auto both = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+        BRep_Builder builder;
+        TopoDS_Compound out;
+        builder.MakeCompound(out);
+        builder.Add(out, a);
+        builder.Add(out, b);
+        return TopoDS_Shape(out);
+    };
+    const TopoDS_Shape block = box(0, 0, 0, 40, 30, 20);
+    const TopoDS_Shape on_top = box(5, 5, 20, 5, 5, 5), inside = box(5, 5, 5, 5, 5, 5);
+    CHECK(geom::surely_apart(block, on_top));
+    CHECK(geom::surely_apart(block, box(100, 0, 0, 5, 5, 5)));
+    CHECK(geom::surely_apart(block, cylinder_z(gp_Pnt(20, 15, 20), 3, 20)));
+    CHECK(geom::surely_apart(block, both(on_top, box(15, 5, 20, 5, 5, 5))));
+    CHECK_FALSE(geom::surely_apart(block, inside));
+    CHECK_FALSE(geom::surely_apart(block, box(5, 5, 19.99, 5, 5, 5)));
+    CHECK_FALSE(geom::surely_apart(block, box(-1, -1, -1, 50, 50, 50)));
+    CHECK_FALSE(geom::surely_apart(block, both(on_top, inside)));
+    CHECK_FALSE(geom::surely_apart(both(box(100, 0, 0, 5, 5, 5), block), inside));
+    CHECK_FALSE(geom::surely_apart(block, TopoDS_Compound()));
+
+    // In the hole of a body is outside it; in the material around the hole is not.
+    const TopoDS_Shape pipe = geom::cut(block, box(10, 10, -1, 20, 10, 30));
+    CHECK(geom::surely_apart(pipe, box(12, 12, 5, 5, 5, 5)));
+    CHECK_FALSE(geom::surely_apart(pipe, box(2, 2, 5, 5, 5, 5)));
+}
+
 // Flat faces with very many holes are checked in parts and triangulated by a sweep.
 TEST_CASE("a plate with many holes is checked and meshed like any other") {
     const auto ring = [](double x, double y, double r) {

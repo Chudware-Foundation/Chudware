@@ -133,6 +133,18 @@ double exact_volume(const TopoDS_Shape& shape, VolumeParts* known, const VolumeP
         int face, first, last;
     };
     std::vector<Batch> batches;
+    constexpr int kBatch = 16;
+    const auto integrate = [&failed](NewFace& f, BRepGProp_Face& surface, int first, int last) {
+        for (int k = first; k < last; ++k) {
+            const int e = f.todo[k];
+            if (!surface.Load(f.edges[e])) {  // no curve in the surface: OCCT gives up too
+                failed = true;
+                return;
+            }
+            integrate_edge(surface, f.patch.bounds, f.patch.origin, f.found[e].area,
+                           f.found[e].volume);
+        }
+    };
     if (!failed) {
         run(static_cast<int>(fresh.size()), 48, [&](int i) {
             NewFace& f = fresh[i];
@@ -153,10 +165,12 @@ double exact_volume(const TopoDS_Shape& shape, VolumeParts* known, const VolumeP
                 if (part) f.found[e] = *part;
                 else f.todo.push_back(static_cast<int>(e));
             }
+            // Loading a face takes longer than integrating a few edges.
+            if (f.todo.size() <= kBatch) integrate(f, surface, 0, static_cast<int>(f.todo.size()));
         });
-        constexpr int kBatch = 16;
         for (int i = 0; i < static_cast<int>(fresh.size()); ++i)
-            for (int first = 0, n = static_cast<int>(fresh[i].todo.size()); first < n; first += kBatch)
+            for (int first = 0, n = static_cast<int>(fresh[i].todo.size()); n > kBatch && first < n;
+                 first += kBatch)
                 batches.push_back({i, first, std::min(first + kBatch, n)});
     }
     if (!failed)
@@ -164,15 +178,7 @@ double exact_volume(const TopoDS_Shape& shape, VolumeParts* known, const VolumeP
             NewFace& f = fresh[batches[i].face];
             BRepGProp_Face surface;
             surface.Load(f.face);
-            for (int k = batches[i].first; k < batches[i].last; ++k) {
-                const int e = f.todo[k];
-                if (!surface.Load(f.edges[e])) {  // no curve on the surface: OCCT gives up too
-                    failed = true;
-                    return;
-                }
-                integrate_edge(surface, f.patch.bounds, f.patch.origin, f.found[e].area,
-                               f.found[e].volume);
-            }
+            integrate(f, surface, batches[i].first, batches[i].last);
         });
     if (failed) {  // and let the caller see the kernel's own exception
         GProp_GProps props;

@@ -1629,6 +1629,85 @@ TEST_CASE("validation: a sketch line is an axis only where a feature turns about
     CHECK(bad.front().find(R"("entity":"e5")") != std::string::npos);
 }
 
+TEST_CASE("validation: which names count as ids and points of a sketch") {
+    const auto errors = [](const std::string& entity, const std::string& constraint,
+                           const std::string& handle) {
+        json sketch = {{"id", "f1"}, {"type", "sketch"}, {"name", "S"}, {"suppressed", false},
+                       {"params", {{"entities", json::array({line("e1", 1, 0, 1, 9),
+                                                             line("e12", 5, 0, 5, 9)})},
+                                   {"constraints", json::array({rel("c1", "fix", {"e1.p1"})})}}},
+                       {"refs", {{"plane", "plane.front"}}}};
+        sketch["params"]["entities"][0]["id"] = entity;
+        sketch["params"]["constraints"][0]["id"] = constraint;
+        sketch["params"]["constraints"][0]["refs"][0] = handle;
+        std::string all;
+        for (const std::string& e : chudware::doc::validate_document(json{
+                 {"schema", "aicad.part/1"}, {"id", "doc1"}, {"name", "A"},
+                 {"units", json{{"system", "MMGS"}}}, {"features", json::array({sketch})}}))
+            all += e + "\n";
+        return all;
+    };
+    CHECK(errors("e1", "c1", "e12.p1") == "");
+    CHECK(errors("e007", "c34", "e12.p2") == "");
+    for (const char* id : {"", "e", "1", "c1", "E1", "e1x", "e 1", "e-1", "e1.p1", "e1\n"}) {
+        CAPTURE(std::string(id));
+        CHECK(errors(id, "c1", "e12.p1").find("must match e<N>") != std::string::npos);
+    }
+    for (const char* id : {"", "c", "e1", "c1 ", "cc1"}) {
+        CAPTURE(std::string(id));
+        CHECK(errors("e1", id, "e12.p1").find("must match c<N>") != std::string::npos);
+    }
+    for (const char* handle : {"", "e", "p1", "e12.", "e12.p1.p2", "e12.P1", "e12.middle", "e12:p1",
+                               ".p1", "e12.p1 ", "f12.p1", "e12.p1x"}) {
+        CAPTURE(std::string(handle));
+        CHECK(errors("e1", "c1", handle).find("is not a valid handle") != std::string::npos);
+    }
+    // Well formed, whatever the entity then makes of them.
+    for (const char* handle : {"e12", "e12.p", "e12.mid", "e12.center", "e12.start", "e12.end",
+                               "e12.vertex", "e12.focus", "e12.apex", "e12.p34"}) {
+        CAPTURE(std::string(handle));
+        CHECK(errors("e1", "c1", handle).find("is not a valid handle") == std::string::npos);
+    }
+}
+
+// Without a direction, a blind cut that finds nothing in front of its sketch goes the other way.
+TEST_CASE("a blind cut turns round only when there is nothing to cut in front of it") {
+    const auto box = [](const char* id, double l, double w, double h, double x, double z) {
+        return json{{"id", id}, {"type", "box"}, {"length", l}, {"width", w}, {"height", h},
+                    {"at", {x, 0, z}}};
+    };
+    // A plate from z = -5 to 5, with a roof from 15 to 20 on a post beside the sketch.
+    const json plate = json::array({box("f1", 40, 40, 10, 0, 0)});
+    json roofed = plate;
+    roofed.push_back(box("f2", 10, 40, 10, -15, 10));
+    roofed.push_back(box("f3", 40, 40, 5, 0, 17.5));
+    const auto removed = [](json features, double z, double depth, double x = 5) {
+        const double before =
+            compile_document(json{{"features", features}}, json::object()).volume;
+        features.push_back({{"id", "f8"}, {"type", "plane"}, {"method", "point_normal"},
+                            {"origin", {0, 0, z}}, {"normal", {0, 0, 1}}});
+        json sketch = sketch_feature("f9", "f8", rect_entities(x, 0, 10, 6));
+        features.push_back(sketch);
+        features.push_back({{"id", "f10"}, {"type", "extrude"}, {"mode", "cut"}, {"depth", depth},
+                            {"profile", "f9"}});
+        const CompileResult r = compile_document(json{{"features", features}}, json::object());
+        const auto* cut = status_of(r, "f10");
+        REQUIRE(cut);
+        return cut->ok ? before - r.volume : -1.0;
+    };
+    CHECK(removed(plate, 5, 3) == doctest::Approx(60 * 3));       // on the top, away from it
+    CHECK(removed(plate, 5, 100) == doctest::Approx(60 * 10));    // through
+    CHECK(removed(plate, -5, 3) == doctest::Approx(60 * 3));      // on the bottom, into the plate
+    CHECK(removed(plate, 7, 3) == doctest::Approx(60 * 1));       // above the plate
+    CHECK(removed(plate, 4, 3) == doctest::Approx(60 * 1));       // from inside, out through the top
+    CHECK(removed(plate, -2, 3) == doctest::Approx(60 * 3));      // a hollow all around
+    CHECK(removed(plate, 5, 3, 18) == doctest::Approx(12 * 3));   // over the edge of the plate
+    CHECK(removed(plate, 5, 3, 25) == -1.0);                      // beside it
+    CHECK(removed(roofed, 5, 9) == doctest::Approx(60 * 9));      // ends below the roof
+    CHECK(removed(roofed, 5, 10) == doctest::Approx(60 * 10));    // touches the roof
+    CHECK(removed(roofed, 5, 12) == doctest::Approx(60 * 2));     // cuts into the roof
+}
+
 TEST_CASE("body on a boss joins that body alone and names the others it touches") {
     // Two 20 mm cubes with a 10 mm gap; the rod reaches both.
     auto build = [](json rod_extra) {

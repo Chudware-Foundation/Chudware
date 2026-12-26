@@ -7,6 +7,7 @@
 #include <BRepCheck_ListIteratorOfListOfStatus.hxx>
 #include <BRepCheck_Shell.hxx>
 #include <BRepCheck_Solid.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
@@ -68,6 +69,7 @@
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "geom/cut_builder.h"
@@ -748,6 +750,50 @@ bool new_faces_valid(const TopoDS_Compound& faces, const TopoDS_Shape& valid) {
 }
 }  // namespace
 
+namespace {
+// Whether `shell` certainly passes BRepCheck: connected, with every edge used once in each
+// direction. BRepCheck_Shell itself walks all edges of a face again for each of them.
+bool surely_closed(const TopoDS_Shape& shell) {
+    struct Use {
+        int face;
+        TopAbs_Orientation orientation;
+        bool paired;
+    };
+    NCollection_DataMap<TopoDS_Shape, Use, TopTools_ShapeMapHasher> uses;
+    TopTools_MapOfShape seen;
+    std::vector<int> link;  // of each face, one it hangs together with
+    const auto first = [&](int face) {
+        while (link[face] != face) face = link[face] = link[link[face]];
+        return face;
+    };
+    const auto oriented = [](const TopoDS_Shape& s) {
+        return s.Orientation() == TopAbs_FORWARD || s.Orientation() == TopAbs_REVERSED;
+    };
+    for (TopExp_Explorer face(shell, TopAbs_FACE); face.More(); face.Next()) {
+        if (!oriented(face.Current()) || !seen.Add(face.Current())) return false;
+        const int at = static_cast<int>(link.size());
+        link.push_back(at);
+        for (TopExp_Explorer edge(face.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
+            if (!oriented(edge.Current())) return false;
+            const Use use{at, edge.Current().Orientation(), false};
+            Use* other = uses.ChangeSeek(edge.Current());
+            if (!other) {
+                uses.Bind(edge.Current(), use);
+                continue;
+            }
+            if (other->paired || other->orientation == use.orientation) return false;
+            other->paired = true;
+            link[first(other->face)] = first(at);
+        }
+    }
+    for (decltype(uses)::Iterator it(uses); it.More(); it.Next())
+        if (!it.Value().paired && !BRep_Tool::Degenerated(TopoDS::Edge(it.Key()))) return false;
+    for (std::size_t face = 1; face < link.size(); ++face)
+        if (first(static_cast<int>(face)) != first(0)) return false;
+    return !link.empty();
+}
+}  // namespace
+
 bool brep_valid(const TopoDS_Shape& s) {
     bool many = false;
     for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More() && !many; ex.Next())
@@ -782,12 +828,14 @@ bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& t
             for (TopoDS_Iterator shells(solid); shells.More(); shells.Next()) {
                 const TopoDS_Shape& shell = shells.Value();
                 if (shell.ShapeType() != TopAbs_SHELL) return false;
-                Handle(BRepCheck_Shell) check = new BRepCheck_Shell(TopoDS::Shell(shell));
-                check->InContext(solid);
-                if (check->Status().First() != BRepCheck_NoError) return false;
-                for (BRepCheck_ListIteratorOfListOfStatus st(check->StatusOnShape(solid)); st.More();
-                     st.Next())
-                    if (st.Value() != BRepCheck_NoError) return false;
+                if (!surely_closed(shell)) {
+                    Handle(BRepCheck_Shell) check = new BRepCheck_Shell(TopoDS::Shell(shell));
+                    check->InContext(solid);
+                    if (check->Status().First() != BRepCheck_NoError) return false;
+                    for (BRepCheck_ListIteratorOfListOfStatus st(check->StatusOnShape(solid));
+                         st.More(); st.Next())
+                        if (st.Value() != BRepCheck_NoError) return false;
+                }
                 for (TopoDS_Iterator faces(shell); faces.More(); faces.Next()) {
                     if (faces.Value().ShapeType() != TopAbs_FACE) return false;
                     if (!shared.Contains(faces.Value())) builder.Add(fresh, faces.Value());
@@ -1093,6 +1141,51 @@ TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box) {
         any = true;
     }
     return any ? TopoDS_Shape(nearby) : TopoDS_Shape();
+}
+
+bool surely_apart(const TopoDS_Shape& body, const TopoDS_Shape& tool) {
+    // The kernel takes what is closer than 1e-7 mm to be touching; boxes add that on both sides.
+    constexpr double kTouching = 1e-6;
+    try {
+        std::vector<Bnd_Box> tools;
+        Bnd_Box all_tools;
+        for (TopExp_Explorer ex(tool, TopAbs_SOLID); ex.More(); ex.Next()) {
+            Bnd_Box box;
+            gp_Pnt c[8];
+            if (!enclosing_box(ex.Current(), box) || !box_corners(box, c)) return false;
+            const gp_XYZ in(kTouching, kTouching, kTouching);
+            const gp_XYZ lo = c[0].XYZ() + in, hi = c[7].XYZ() - in;
+            if (lo.X() >= hi.X() || lo.Y() >= hi.Y() || lo.Z() >= hi.Z()) return false;
+            Bnd_Box& inner = tools.emplace_back();
+            inner.Add(gp_Pnt(lo));
+            inner.Add(gp_Pnt(hi));
+            all_tools.Add(inner);
+        }
+        if (tools.empty()) return false;
+        // With no face of the body in such a box, all of it is in the body or none.
+        Bnd_Box whole;
+        for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
+            Bnd_Box face;
+            if (!enclosing_box(ex.Current(), face)) return false;
+            whole.Add(face);
+            if (face.IsOut(all_tools)) continue;
+            for (const Bnd_Box& box : tools)
+                if (!face.IsOut(box)) return false;
+        }
+        for (TopExp_Explorer ex(body, TopAbs_SOLID); ex.More(); ex.Next()) {
+            std::optional<BRepClass3d_SolidClassifier> solid;
+            for (const Bnd_Box& box : tools) {
+                if (whole.IsOut(box)) continue;
+                if (!solid) solid.emplace(ex.Current());
+                const gp_XYZ middle = (box.CornerMin().XYZ() + box.CornerMax().XYZ()) / 2.0;
+                solid->Perform(gp_Pnt(middle), kTouching);
+                if (solid->State() != TopAbs_OUT) return false;
+            }
+        }
+        return true;
+    } catch (const Standard_Failure&) {
+        return false;
+    }
 }
 
 void install_kernel_signal_handlers() {

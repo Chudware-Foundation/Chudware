@@ -146,6 +146,11 @@ TEST_CASE("optimal box equals OCCT's for curved, nested, turned and loose geomet
     builder.Add(sloppy, rod);
     builder.Add(sloppy, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -0.005), gp_Dir(0, 0, 1)),
                                                  5.005, 20.01).Face());
+    // Slanted holes end in ellipses, cone sectors in lines and arcs.
+    TopoDS_Shape drilled = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 3)), 14, 6, 9, 4.0).Shape();
+    for (int k = 0; k < 3; ++k)
+        drilled = cut(drilled, BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(-6 + 5 * k, -3, -20), gp_Dir(0.2 * k, 0.1, 1)), 1.5, 50).Shape());
     // Revolved and extruded splines: inside the part, reaching past it, and alone.
     TColgp_Array1OfPnt poles(1, 4);
     poles.SetValue(1, gp_Pnt(4, 0, -3));
@@ -167,7 +172,7 @@ TEST_CASE("optimal box equals OCCT's for curved, nested, turned and loose geomet
         return t;
     }())));
     for (const TopoDS_Shape& shape : {TopoDS_Shape(swept), TopoDS_Shape(inside), part, TopoDS_Shape(all), TopoDS_Shape(loose),
-                                      TopoDS_Shape(sloppy)})
+                                      TopoDS_Shape(sloppy), drilled})
         for (int turn = 0; turn < 6; ++turn)
             for (const bool tolerance : {false, true}) {
                 CAPTURE(turn);

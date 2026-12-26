@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -521,6 +522,63 @@ TEST_CASE("sparse row analysis agrees with singular values") {
         }
     }
     CHECK(answered >= 10);  // the rest have rows too near the tolerance to tell
+}
+
+TEST_CASE("the freedom of variables in separate shapes is that of each shape alone") {
+    // 40 shapes of 1 to 9 variables, their columns shuffled together: some held in full, some in
+    // part and some not at all.
+    std::mt19937 gen(11);
+    std::uniform_real_distribution<double> value(0.3, 1.0);
+    std::vector<int> wide, high;
+    int n = 0, m = 0;
+    for (int s = 0; s < 40; ++s) {
+        wide.push_back(1 + s % 9);
+        high.push_back(s % 4 == 0 ? wide[s] : static_cast<int>(gen() % (wide[s] + 1)));
+        n += wide[s];
+        m += high[s];
+    }
+    std::vector<int> column(n);
+    std::iota(column.begin(), column.end(), 0);
+    std::shuffle(column.begin(), column.end(), gen);
+    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(m, n);
+    int row = 0, from = 0;
+    for (int s = 0; s < 40; ++s) {
+        for (int k = 0; k < high[s]; ++k, ++row)
+            for (int c = 0; c < wide[s]; ++c)
+                J(row, column[from + c]) = (c == k ? 3.0 : 0.0) + (gen() % 2 ? value(gen) : -value(gen));
+        from += wide[s];
+    }
+    const auto space = chudware::solver::RowSpace::of(J, 1e-7);
+    REQUIRE(space.has_value());
+    REQUIRE(space->rank() == m);
+    const Eigen::VectorXd freedom = space->freedom();
+    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(J, Eigen::ComputeFullV);
+    for (int i = 0; i < n; ++i) {
+        CAPTURE(i);
+        CHECK(std::abs(freedom(i) - svd.matrixV().row(i).tail(n - m).norm()) < 1e-10);
+    }
+}
+
+TEST_CASE("the freedom of variables in a long chain") {
+    // Every variable is held to the one before it, up to one row that is left out; the first is
+    // fixed. So the variables before the gap are held, and the rest can only move together.
+    const int n = 300, gap = 200;
+    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(n - 1, n);
+    J(0, 0) = 1.0;
+    for (int c = 1, row = 1; c < n; ++c) {
+        if (c == gap) continue;
+        J(row, c) = 1.0;
+        J(row, c - 1) = -1.0;
+        ++row;
+    }
+    const auto space = chudware::solver::RowSpace::of(J, 1e-7);
+    REQUIRE(space.has_value());
+    REQUIRE(space->rank() == n - 1);
+    const Eigen::VectorXd freedom = space->freedom();
+    for (int c = 0; c < n; ++c) {
+        CAPTURE(c);
+        CHECK(std::abs(freedom(c) - (c < gap ? 0.0 : std::sqrt(1.0 / (n - gap)))) < 1e-10);
+    }
 }
 
 // A closed outline of 80 lines: joined ends, with every line's first point fixed.

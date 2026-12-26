@@ -87,6 +87,10 @@ bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box);
 // The faces of `shape` that may reach into `box`, as a compound; null when none can.
 TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box);
 
+// Whether no solid of `tool` reaches into `body`, though they may touch. False when that takes
+// more than their boxes to tell.
+bool surely_apart(const TopoDS_Shape& body, const TopoDS_Shape& tool);
+
 // Merge co-planar/co-cylindrical adjacent faces sharing a domain into single faces
 // (ShapeUpgrade_UnifySameDomain). build123d runs this in its `.clean()` after every
 // boolean, so a combine/mirror that welds two flush blocks reports ONE merged face

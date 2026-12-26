@@ -20,12 +20,15 @@
 #include <Eigen/Dense>
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace chudware::solver {
+
+class RowSpace;
 
 // A residual function maps the sub-vector of its variables to an m-vector.
 using ResidualFunc = std::function<Eigen::VectorXd(const Eigen::VectorXd&)>;
@@ -63,6 +66,8 @@ struct Analysis {
     int rank = 0;
     int n_vars = 0;
     int n_residuals = 0;
+    // For a large system: its independent rows, which can also tell what each variable is free to do.
+    std::shared_ptr<const RowSpace> rows;
 };
 
 // A registry of variables and tagged residual blocks, plus solve/analyze.

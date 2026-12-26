@@ -1571,12 +1571,6 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
         if (tgt_id.empty())
             throw std::runtime_error("extrude cut requires an existing body");
         const TopoDS_Shape& tgt = require_solid(results, tgt_id, "target");
-        TopoDS_Shape out =
-            ::geom::cut_unify(tgt, solid, nullptr, outward_solids(tgt, solid), &valid_bodies);
-        if (out.IsNull())
-            throw std::runtime_error("extrude cut produced an empty shape");
-        const double base_mass = volumes.mass(tgt);
-        double cut_mass = volumes.mass(out);
         // BLIND-CUT DIRECTION FALLBACK (Bug J5): a blind cut whose sketch sits
         // ON a body face extrudes along the face's OUTWARD normal by default,
         // so the prism leaves the body and removes nothing. When the direction
@@ -1588,17 +1582,25 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
         // legitimately-directed cut.
         // Also skip when the user set Reverse direction (`flip`): that is an
         // explicit side choice and must not be silently undone by this heuristic.
-        const bool simple_blind = !mid_plane && !trim_to_plane &&
+        const bool may_flip = !dir_was_explicit && !flip && !mid_plane && !trim_to_plane &&
             end2 == "none" && std::abs(taper_deg) <= 1e-9 && !thin;
-        if (std::abs(cut_mass - base_mass) < 1e-9 &&
-            !dir_was_explicit && !flip && simple_blind) {
+        // Most such prisms start on the face and never reach the body: no need to cut to see that.
+        const bool missed = may_flip && ::geom::surely_apart(tgt, solid);
+        TopoDS_Shape out = missed ? tgt
+            : ::geom::cut_unify(tgt, solid, nullptr, outward_solids(tgt, solid), &valid_bodies);
+        if (out.IsNull())
+            throw std::runtime_error("extrude cut produced an empty shape");
+        const double base_mass = volumes.mass(tgt);
+        double cut_mass = missed ? base_mass : volumes.mass(out);
+        if (may_flip && std::abs(cut_mass - base_mass) < 1e-9) {
             std::vector<TopoDS_Shape> flipped_prisms;
             flipped_prisms.reserve(faces.size());
             for (const TopoDS_Face& f : faces)
                 flipped_prisms.push_back(::geom::extrude_face(f, -dir, depth, false));
             const TopoDS_Shape flipped = ::geom::fuse_all(flipped_prisms);
             if (!flipped.IsNull()) {
-                TopoDS_Shape out2 = ::geom::cut_unify(tgt, flipped);
+                TopoDS_Shape out2 = ::geom::cut_unify(tgt, flipped, nullptr,
+                                                      outward_solids(tgt, flipped), &valid_bodies);
                 if (!out2.IsNull()) {
                     const double flipped_mass = volumes.mass(out2);
                     if (std::abs(flipped_mass - base_mass) >= 1e-9) {

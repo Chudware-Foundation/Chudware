@@ -20,6 +20,7 @@ public:
     // Rows are added in order. `tol` is the length below which what is left of a row, after
     // taking out the rows before it, counts as nothing. nullopt when a row comes near that
     // limit: only the singular values can say whether such a row is independent.
+    static std::optional<RowSpace> of(const Eigen::SparseMatrix<double>& J, double tol);
     static std::optional<RowSpace> of(const Eigen::MatrixXd& J, double tol);
 
     int rank() const { return static_cast<int>(independent_.size()); }

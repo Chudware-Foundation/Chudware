@@ -3208,20 +3208,21 @@ VectorXd nullspace_projection(const MatrixXd& J) {
 
 // SVD-nullspace per-entity status coloring (port of _compute_entity_statuses).
 std::map<std::string, std::string> compute_statuses(
-    const VectorXd& x, const json& entities_list, const VarMap& var_map,
-    int n_vars, const MatrixXd& J, const std::vector<std::string>& conflicting,
+    solver::System& sys, const solver::Analysis& analysis, const VectorXd& x,
+    const json& entities_list, const VarMap& var_map,
     const std::map<std::string, std::vector<int>>& tag_vars) {
     std::map<std::string, std::string> statuses;
-    if (J.rows() == 0 || n_vars == 0) {
+    if (analysis.n_residuals == 0 || analysis.n_vars == 0) {
         for (const auto& e : entities_list)
             statuses[jid(e)] = e.value("type", std::string()) == "eq_curve" ? "full" : "under";
         return statuses;
     }
-    const VectorXd null_proj = nullspace_projection(J);
+    const VectorXd null_proj =
+        analysis.rows ? analysis.rows->freedom() : nullspace_projection(sys.real_jacobian(x));
     const double tol_null = 1e-6;
 
     std::set<int> conflicting_vars;
-    for (const auto& tag : conflicting) {
+    for (const auto& tag : analysis.conflicting_tags) {
         auto it = tag_vars.find(tag);
         if (it != tag_vars.end())
             for (int v : it->second) conflicting_vars.insert(v);
@@ -3595,10 +3596,7 @@ SketchSolution solve_sketch_monolithic(const json& sketch, const json& env,
 
     sol.entities = extract_entities(res.x, entities_list, var_map);
 
-    // Build the dense real-block Jacobian for status coloring, plus the
-    // tag->variables map needed to flag over-defined entities.
-    int n = sys.n_vars();
-    MatrixXd J = sys.real_jacobian(res.x);
+    // The tag->variables map needed to flag over-defined entities.
     for (const auto& c : constraints_list) {
         // reconstruct which variables a conflicting tag touches from refs
         // (cheap: union of referenced entity var blocks).
@@ -3616,8 +3614,7 @@ SketchSolution solve_sketch_monolithic(const json& sketch, const json& env,
             }
         tag_vars[cid] = vars;
     }
-    sol.statuses = compute_statuses(res.x, entities_list, var_map, n, J,
-                                    sol.conflicting, tag_vars);
+    sol.statuses = compute_statuses(sys, analysis, res.x, entities_list, var_map, tag_vars);
 
     // Opaque warm-start state for the next solve / drag.
     sol.state.x = res.x;
@@ -4768,8 +4765,6 @@ json drag(const SolveState& state, const std::string& handle,
     }
 
     auto analysis = sys.analyze(x);
-    int n = sys.n_vars();
-    MatrixXd J = sys.real_jacobian(x);
     std::map<std::string, std::vector<int>> tag_vars;  // (statuses below; empty refs ok)
     for (const auto& c : constraints_list) {
         if (!c.contains("id")) continue;
@@ -4785,8 +4780,7 @@ json drag(const SolveState& state, const std::string& handle,
             }
         tag_vars[cid] = vars;
     }
-    auto statuses_map = compute_statuses(x, entities_list, var_map, n, J,
-                                         analysis.conflicting_tags, tag_vars);
+    auto statuses_map = compute_statuses(sys, analysis, x, entities_list, var_map, tag_vars);
     json statuses = json::object();
     for (const auto& kv : statuses_map) statuses[kv.first] = kv.second;
 

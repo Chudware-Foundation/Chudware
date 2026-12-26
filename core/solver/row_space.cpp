@@ -4,25 +4,24 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <utility>
 
 namespace chudware::solver {
 
 std::optional<RowSpace> RowSpace::of(const Eigen::MatrixXd& J, double tol) {
+    return of(Eigen::SparseMatrix<double>(J.sparseView()), tol);
+}
+
+std::optional<RowSpace> RowSpace::of(const Eigen::SparseMatrix<double>& by_column, double tol) {
     using Row = std::vector<std::pair<int, double>>;  // (column, value) by column
-    const int n = static_cast<int>(J.cols());
+    const int n = static_cast<int>(by_column.cols()), m = static_cast<int>(by_column.rows());
     RowSpace out;
-    std::vector<Eigen::Triplet<double>> entries;
-    for (int c = 0; c < n; ++c)
-        for (int r = 0; r < J.rows(); ++r)
-            if (J(r, c) != 0.0) entries.emplace_back(r, c, J(r, c));
-    if (entries.size() > 0.1 * static_cast<double>(J.size())) return std::nullopt;
-    Eigen::SparseMatrix<double> by_column(J.rows(), n);
-    by_column.setFromTriplets(entries.begin(), entries.end());
+    if (static_cast<double>(by_column.nonZeros()) > 0.1 * m * n) return std::nullopt;
     Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, int> order;
     Eigen::COLAMDOrdering<int>()(by_column, order);
     order = order.inverse().eval();
-    std::vector<Row> rows(J.rows());
+    std::vector<Row> rows(m);
     double longest = 0.0;
     for (int c = 0; c < n; ++c) {
         const int from = order.indices()(c);
@@ -34,14 +33,14 @@ std::optional<RowSpace> RowSpace::of(const Eigen::MatrixXd& J, double tol) {
     // The margins leave no room for a dense factorization with this tolerance to disagree.
     const double nothing = 1e-13 * longest;
     const double limit = std::max({tol, tol * longest,
-        static_cast<double>(std::max(J.rows(), J.cols())) * 2.3e-16 * longest});
+        static_cast<double>(std::max(m, n)) * 2.3e-16 * longest});
     if (nothing * std::sqrt(static_cast<double>(n)) > 1e-3 * tol) return std::nullopt;
 
     // Givens rotations against the factor, column by column. The factor only takes them over
     // when the row turns out to be independent, so it is the factor of those rows alone.
     std::vector<Row> factor(n);  // by pivot column; empty where a column has no pivot
     std::vector<std::pair<int, Row>> changed;
-    for (int r = 0; r < J.rows(); ++r) {
+    for (int r = 0; r < m; ++r) {
         Row left = rows[r];
         changed.clear();
         bool independent = false;
@@ -86,7 +85,7 @@ std::optional<RowSpace> RowSpace::of(const Eigen::MatrixXd& J, double tol) {
         out.independent_.push_back(r);
     }
 
-    entries.clear();
+    std::vector<Eigen::Triplet<double>> entries;
     for (int k = 0; k < out.rank(); ++k)
         for (const auto& [c, value] : rows[out.independent_[k]])
             entries.emplace_back(k, order.indices()(c), value);
@@ -132,10 +131,56 @@ std::optional<Eigen::VectorXd> RowSpace::combination(const Eigen::VectorXd& row)
 Eigen::VectorXd RowSpace::freedom() const {
     const int n = static_cast<int>(rows_.cols());
     Eigen::VectorXd out = Eigen::VectorXd::Zero(n);
-    for (int i = 0; i < n && rank() < n; ++i) {
-        Eigen::VectorXd unit = Eigen::VectorXd::Unit(n, i);
+    if (rank() == n) return out;
+    if (rank() == 0) return Eigen::VectorXd::Ones(n);
+    // What the rows leave of a random vector is zero in the variables they determine, and in no
+    // others: four in a row below this limit would take a chance of one in 10^12.
+    std::mt19937 gen(1);
+    std::normal_distribution<double> normal;
+    Eigen::VectorXd moves = Eigen::VectorXd::Zero(n);
+    for (int k = 0; k < 4; ++k) {
+        Eigen::VectorXd v = Eigen::VectorXd::NullaryExpr(n, [&] { return normal(gen); });
+        take_out(v);
+        moves = moves.cwiseMax(v.cwiseAbs());
+    }
+    // The square of the length is 1 - a' M^-1 a, with a the variable's column and M = rows_ rows_^T
+    // = L D L'. Of L^-1 a only the few entries above those of a in the elimination tree are not zero.
+    const Eigen::SparseMatrix<double> columns = rows_;
+    const Eigen::SparseMatrix<double> L = gram_->matrixL().nestedExpression();
+    const Eigen::VectorXd D = gram_->vectorD();
+    const auto& place = gram_->permutationP().indices();
+    std::vector<double> value(rank(), 0.0);
+    std::vector<char> used(rank(), 0);
+    std::vector<int> reached;
+    for (int c = 0; c < n; ++c) {
+        if (moves(c) < 1e-9) continue;
+        reached.clear();
+        for (Eigen::SparseMatrix<double>::InnerIterator it(columns, c); it; ++it) {
+            int k = place(it.row());
+            value[k] = it.value();
+            while (!used[k]) {
+                used[k] = 1;
+                reached.push_back(k);
+                if (const Eigen::SparseMatrix<double>::InnerIterator above(L, k); above) k = above.row();
+            }
+        }
+        std::sort(reached.begin(), reached.end());
+        double held = 0.0;
+        for (const int k : reached) {
+            const double y = value[k];
+            held += y * y / D(k);
+            for (Eigen::SparseMatrix<double>::InnerIterator it(L, k); it; ++it)
+                value[it.row()] -= it.value() * y;
+            value[k] = 0.0;
+            used[k] = 0;
+        }
+        if (held < 1.0 - 1e-4) {
+            out(c) = std::sqrt(1.0 - held);
+            continue;
+        }
+        Eigen::VectorXd unit = Eigen::VectorXd::Unit(n, c);  // too small for a difference
         take_out(unit);
-        out(i) = unit.norm();
+        out(c) = unit.norm();
     }
     return out;
 }

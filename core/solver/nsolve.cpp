@@ -747,7 +747,11 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
 
     int m_total = 0;
     for (const Block* b : real) m_total += b->m;
-    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(m_total, n);
+    // Written out in full, the Jacobian of a sketch with a thousand lines takes 36 MB of zeros.
+    const bool large = n >= RowSpace::kLarge;
+    std::vector<Eigen::Triplet<double>> entries;
+    Eigen::MatrixXd J;
+    if (!large) J.setZero(m_total, n);
     Eigen::VectorXd r(m_total);
     std::vector<std::string> row_tag(m_total);
     int row = 0;
@@ -756,14 +760,28 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
         Eigen::MatrixXd jb = b->jfunc(xs);
         Eigen::VectorXd rb = b->rfunc(xs);
         for (size_t c = 0; c < b->var_idx.size(); ++c)
-            J.block(row, b->var_idx[c], b->m, 1) = jb.col(static_cast<int>(c));
+            if (large)
+                for (int k = 0; k < b->m; ++k)
+                    entries.emplace_back(row + k, b->var_idx[c], jb(k, static_cast<int>(c)));
+            else
+                J.block(row, b->var_idx[c], b->m, 1) = jb.col(static_cast<int>(c));
         r.segment(row, b->m) = rb;
         for (int k = 0; k < b->m; ++k) row_tag[row + k] = b->tag;
         row += b->m;
     }
 
-    std::optional<RowSpace> rows;
-    if (n >= RowSpace::kLarge) rows = RowSpace::of(J, tol);
+    Eigen::SparseMatrix<double, Eigen::RowMajor> sparse;
+    std::shared_ptr<const RowSpace> rows;
+    if (large) {
+        sparse.resize(m_total, n);
+        // A variable named twice keeps its last column, as in real_jacobian.
+        sparse.setFromTriplets(entries.begin(), entries.end(), [](double, double last) { return last; });
+        sparse.prune([](int, int, double value) { return value != 0.0; });
+        if (auto found = RowSpace::of(Eigen::SparseMatrix<double>(sparse), tol))
+            rows = std::make_shared<const RowSpace>(std::move(*found));
+        else
+            J = sparse;
+    }
     const int rank = rows ? rows->rank() : numeric_rank(J, tol);
     const int dof = n - rank;
     std::vector<int> redundant = rows ? rows->dependent() : dependent_rows(J, rank, tol);
@@ -788,6 +806,7 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
                 if (rows)
                     if (auto coef = rows->combination(dependent_row)) return *coef;
                 if (!qr) {
+                    if (J.size() == 0) J = sparse;
                     Eigen::MatrixXd basis_t(n, static_cast<int>(basis.size()));
                     for (size_t c = 0; c < basis.size(); ++c)
                         basis_t.col(static_cast<int>(c)) = J.row(basis[c]).transpose();
@@ -798,7 +817,8 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
             int column = 0;
             for (int ri : redundant) {
                 const std::string& tag = row_tag[ri];
-                const Eigen::VectorXd coef = combination(J.row(ri).transpose());
+                const Eigen::VectorXd coef = combination(
+                    large ? Eigen::VectorXd(sparse.row(ri).transpose()) : Eigen::VectorXd(J.row(ri).transpose()));
                 for (size_t c = 0; c < basis.size(); ++c)
                     cancels(basis[c], column) = -coef(static_cast<int>(c));
                 ++column;
@@ -874,6 +894,7 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
     a.rank = rank;
     a.n_vars = n;
     a.n_residuals = m_total;
+    a.rows = std::move(rows);
     return a;
 }
 
