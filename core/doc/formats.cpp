@@ -4772,13 +4772,12 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
 
 std::pair<std::size_t, std::size_t> estimate_tessellation(
     const std::vector<TopoDS_Shape>& bodies, const TessOptions& tess) {
-    std::size_t tris = 0, verts = 0;
-    for (const TopoDS_Shape& s : bodies) {
-        if (s.IsNull()) continue;
-        const MeshData m = shape_to_mesh(s, tess);
+    std::atomic<std::size_t> tris{0}, verts{0};
+    chudware::pool::shared().parallel_for(static_cast<int>(bodies.size()), [&](int i) {
+        const MeshData m = shape_to_mesh(bodies[i], tess);
         tris += m.triangle_count();
         verts += m.vertex_count();
-    }
+    });
     return {tris, verts};
 }
 

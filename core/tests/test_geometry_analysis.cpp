@@ -250,3 +250,35 @@ TEST_CASE("optimal box of rounded parts is their true size") {
             check(placed(cap), cap_size);
         }
 }
+
+TEST_CASE("geometry analysis of many bodies equals each body analysed alone, in order") {
+    std::vector<TopoDS_Shape> bodies;
+    std::vector<int> ids;
+    std::vector<Bnd_Box> boxes;
+    for (int i = 0; i < 30; ++i) {
+        const double thin = i % 3 == 0 ? 0.01 : 4.0;  // every third body has small faces
+        bodies.push_back(i == 7 ? TopoDS_Shape()
+                                : BRepPrimAPI_MakeBox(20.0 + i, thin, 5.0).Shape());
+        ids.push_back(100 + i);
+        boxes.emplace_back();
+        if (!bodies[i].IsNull()) BRepBndLib::AddOptimal(bodies[i], boxes[i], false, false);
+    }
+    const nlohmann::json options{{"min_face_area", 1.0}, {"min_edge_length", 0.1}};
+    const auto all = chudware::geom::geometry_analysis(bodies, ids, boxes, options);
+    auto alone = nlohmann::json::array();
+    std::size_t findings = 0;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const auto one =
+            chudware::geom::geometry_analysis({bodies[i]}, {ids[i]}, {boxes[i]}, options);
+        for (const auto& body : one.at("bodies")) {
+            findings += body.at("findings").size();
+            alone.push_back(body);
+        }
+    }
+    CHECK(alone.size() == 29);
+    CHECK(findings > 0);
+    CHECK(all.at("bodies") == alone);
+    // A bad option is still refused when many bodies are analysed at once.
+    CHECK_THROWS_AS(chudware::geom::geometry_analysis(bodies, ids, boxes, {{"gap_tol", "wide"}}),
+                    std::invalid_argument);
+}

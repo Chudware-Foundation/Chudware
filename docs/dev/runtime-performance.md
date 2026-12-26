@@ -556,6 +556,11 @@ as before, apart from the IDs and times that differ on every run:
 | 3MF | 1,942-2,779 ms | 702-738 ms |
 | OBJ | 2,450-2,591 ms | 1,131-1,243 ms |
 
+The size estimate in the export dialog (`export_tess_estimate`) meshes the bodies at the same time
+too, and `eval_geometry_analysis` checks them at the same time. On the same assembly the estimate
+went from 1,654 ms to 323 ms and the analysis from 881-902 ms to 208-211 ms, with the same
+results.
+
 ### Attachment check of long histories
 
 `eval_feature_attachment` splits the finished part by every feature, one after another. The splits
