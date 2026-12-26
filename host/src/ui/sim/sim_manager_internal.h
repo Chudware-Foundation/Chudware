@@ -122,7 +122,9 @@ inline const char *pullIssue(const Study &s) {
   if (s.pulled && !usable(s.pullG)) return "Give the pull a size and a direction, or switch it off.";
   if (s.spins && takesRotation(s.type)) {
     if (!usable(s.spinAxis)) return "Give the rotation an axis.";
-    if (!std::isfinite(s.spinRpm) || !(s.spinRpm > 0.0)) return "Set a speed above zero.";
+    if (!std::isfinite(s.spinUp[0] + s.spinUp[1] + s.spinUp[2])) return "Enter how fast the speed changes, or zero.";
+    if (!std::isfinite(s.spinRpm) || s.spinRpm < 0.0 || (s.spinRpm == 0.0 && !usable(s.spinUp)))
+      return "Set a speed above zero.";
     if (!std::isfinite(s.spinAt[0] + s.spinAt[1] + s.spinAt[2])) return "Enter a point on the axis.";
   }
   return nullptr;

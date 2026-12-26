@@ -5226,7 +5226,8 @@ quadratic elements. The result then has `shaking: {direction, damping, sine?, ra
 - `gravity_g: [x, y, z]`: what pulls on every bit of the part, in g. `[0, 0, -1]` is its own weight with Z up. A part that is
   accelerated is pulled the other way.
 - `rotation: {axis: [x, y, z], at?: [x, y, z] mm, rpm}`: steady rotation about the line through `at` (default the origin).
-  Not in buckling.
+  Not in buckling. `rotation.alpha_rad_s2: [x, y, z]` is how fast that rotation changes, about `at`; with it `axis` and `rpm`
+  can be left out for a start from rest.
 - `masses: [{faces, mass_g, at?}]`, as in `sim_run_modal`: parts bolted on that are not in the model. They are pulled at `at`.
   Without `gravity_g` or `rotation` they are refused.
 
@@ -5237,3 +5238,9 @@ multiplies it together with them.
 
 `run_fea_static`, `run_fea_contact`, `run_fea_adaptive`, `run_fea_convergence`, `run_fea_fatigue` and `run_fea_buckling` take these keys in one
 argument, `body_loads`.
+
+## Motion of each body in the dynamics of `simulate_motion` (2026-12-26, additive)
+
+Every entry of `dynamics.frames` has `bodies`: one `{component, accel_m_s2, omega_rad_s, alpha_rad_s2}` for each body that is not
+fixed. `accel_m_s2` is that of its centre of mass. All are world vectors, and the reactions of the frame are solved from them.
+`motion_fea_handoff` turns them into `gravity_g` and `rotation` of the static study.

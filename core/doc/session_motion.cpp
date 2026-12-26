@@ -2375,8 +2375,16 @@ json build_motion_dynamics(
                                      {"mate_id", mid}, {"moment_mag_nm", moment_mag}};
             }
         }
+        json motion = json::array();
+        for (size_t b = 0; b < bodies.size(); ++b)
+            if (!bodies[b].fixed)
+                motion.push_back({{"component", bodies[b].id},
+                                  {"accel_m_s2", {frame.accel[b].x(), frame.accel[b].y(), frame.accel[b].z()}},
+                                  {"omega_rad_s", {frame.omega[b].x(), frame.omega[b].y(), frame.omega[b].z()}},
+                                  {"alpha_rad_s2", {frame.alpha[b].x(), frame.alpha[b].y(), frame.alpha[b].z()}}});
         frames_j.push_back({
             {"i", static_cast<int>(f)}, {"t_s", frame.t},
+            {"bodies", std::move(motion)},
             {"residual_n", frame.force_residual_n},
             {"force_residual_n", frame.force_residual_n},
             {"moment_residual_nm", frame.moment_residual_nm},

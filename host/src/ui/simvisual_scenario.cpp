@@ -1477,7 +1477,7 @@ void buildStates() {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
         d["loads"] = json::array();
         d["gravity_g"] = {0, 0, -5};
-        d["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, 0, 0}}, {"rpm", 3000}};
+        d["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, 0, 0}}, {"rpm", 3000}, {"alpha_rad_s2", {0, 0, 4000}}};
         d["mesh_fineness"] = 0.4;
         return true;
     };

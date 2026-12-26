@@ -184,6 +184,7 @@ struct Study {
     bool pulled = false, spins = false;
     double pullG[3] = {0, 0, -1};
     double spinAxis[3] = {0, 0, 1}, spinAt[3] = {0, 0, 0}, spinRpm = 1000;
+    double spinUp[3] = {0, 0, 0};    // change of the turning speed, rad/s^2
     // Frequency response (modal superposition over the core modal solve).
     int   frDir = 2;                // base-excitation axis: 0..2 = X, Y, Z
     float frZeta = 0.02f;           // modal damping ratio (assumption, echoed back)

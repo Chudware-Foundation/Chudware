@@ -607,7 +607,11 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
       c.sign.kind = BcKind::Moment;
       c.sign.vec = c.moment = {float(s.spinAxis[0]), float(s.spinAxis[1]), float(s.spinAxis[2])};
       c.title = "Rotation";
-      c.value = kit::fmtQuantity(s.spinRpm, "rpm") + " about " + directionText(c.moment) + cycle;
+      c.value = kit::fmtQuantity(s.spinRpm, "rpm") + " about " + directionText(c.moment);
+      const float up[3] = {float(s.spinUp[0]), float(s.spinUp[1]), float(s.spinUp[2])};
+      if (const float change = std::hypot(up[0], up[1], up[2]); change > 0.0f)
+        c.value += ", changing by " + kit::fmtQuantity(change, "rad/s\xc2\xb2") + " about " + directionText({up[0], up[1], up[2]});
+      c.value += cycle;
       // The point of the axis beside the middle of the part.
       float along = 0.0f, square = 0.0f;
       for (int k = 0; k < 3; ++k) {

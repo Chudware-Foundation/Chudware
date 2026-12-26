@@ -700,17 +700,18 @@ only if that band is inside the tolerance. It is an estimate of **mesh** error a
 
 ### P19. Weight and rotation load the part exactly
 
-**In plain words.** A part that is accelerated or turns steadily feels a pull on every bit of it. The solver puts
+**In plain words.** A part that is accelerated or turned feels a pull on every bit of it. The solver puts
 that pull on the mesh without any error of its own.
 
-**Claim.** Let the pull per unit of mass be `a(x) = g + ω² (r − n (n·r))`, `r = x − x₀`: weight or steady acceleration `g`,
-and rotation at `ω` about the axis `n` through `x₀`. With `M` the mass matrix of the modal solve and `a_j = a(x_j)` at the
+**Claim.** Let the pull per unit of mass be `a(x) = g + ω² (r − n (n·r)) − α × r`, `r = x − x₀`: weight or steady
+acceleration `g`, rotation at `ω` about the axis `n` through `x₀`, and its change `α`. With `M` the mass matrix of the modal solve and `a_j = a(x_j)` at the
 nodes, the nodal forces `F = M a` do exactly the work `∫ ρ a·v` of P2 on every movement `v` of the mesh.
 
 **Proof.**
 1. Seen from the moving part, "force = mass × acceleration" is a balance with the extra force `−ρ × acceleration` on
    every bit of it. A point that turns steadily is accelerated by `ω²` times its distance towards the axis, so the pull
-   points away from the axis.
+   points away from the axis. When the rotation changes, the point is also accelerated by `α × r`. With `g` less the
+   acceleration of `x₀` these are all the terms that a rigid body has, so any motion of a rigid part is covered.
 2. `a(x)` is a constant plus a linear function of `x`.
 3. The elements describe their own shape with their shape functions: `x = Σ N_j x_j`, also when they are curved, and
    `Σ N_j = 1`. So `a(x) = Σ N_j a(x_j)` without error.
@@ -721,8 +722,11 @@ mass, and the result reports both, so a wrong density or unit is easy to see. A 
 face at its own centre of gravity, as a force with a lever arm. In a buckling study the load factor multiplies the weight
 together with the other loads. In a fatigue study it swings with them.
 
-Not included: a rotating part gets stiffer or softer by its rotation, and a part that speeds up is also pulled backwards.
-Both are small below the first critical speed and at steady speed.
+Not included: a rotating part gets stiffer or softer by its rotation. That is small far below the first critical speed.
+
+A moving part of an assembly gets these loads from its motion (`motion_fea_handoff`): the acceleration of its centre of mass,
+its rotation and the change of it, in the axes of the part. Together with the joint reactions they must balance the reaction
+of the fixed joint, in force and moment, or the study is refused.
 
 **Checked by.** [C++] `a hanging bar stretches under its own weight exactly as the theory says`
 [C++] `curved elements carry the whole weight and the whole pull of rotation`
@@ -730,6 +734,7 @@ Both are small below the first critical speed and at steady speed.
 [C++] `a column buckles under its own weight where Greenhill says`
 [C++] `a block that rests on another presses on it with its own weight`
 [C++] `weight and rotation swing with the loads of a cycle, also where parts touch`
+[C++] `a bar that is spun up bends backwards as the theory says`
 (spinning ring and bending shelf through the tools: `test_end_to_end_theory_live.py`)
 
 ## 4. What the tests measured

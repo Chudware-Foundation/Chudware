@@ -65,6 +65,7 @@ _LABELS = {
     "haz_yield_mpa": "Yield beside the weld (MPa)", "beside_stress_mpa": "Stress beside the weld (MPa)",
     "beside_safety_factor": "Safety beside the weld", "haz_basis": "Where the yield beside the weld comes from",
     "gravity_g": "Weight and acceleration, pull [X, Y, Z] (g)", "rpm": "Speed (rpm)",
+    "alpha_rad_s2": "Change of speed [X, Y, Z] (rad/s²)",
     "axis": "Axis [X, Y, Z]", "attached_g": "Attached mass (g)",
     "preload_n": "Tightening force (N)", "torque_nm": "Torque (N·m)",
 }

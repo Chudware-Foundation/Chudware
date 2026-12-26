@@ -101,7 +101,8 @@ WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
   symmetry plane: dofs = [the axis normal to the cut]. Halve the load with the part.
   own weight, acceleration, rotation: body_loads={"gravity_g":[0,0,-1]} on run_fea_static,
     run_fea_contact, run_fea_buckling and run_fea_fatigue; [0,0,-5] is 5 g, {"rotation":
-    {"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} a wheel. "masses" adds what is bolted on. Leave weight
+    {"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} a wheel;
+    "alpha_rad_s2":[0,0,50] in it adds starting or braking. "masses" adds what is bolted on. Leave weight
     out only when body_load.force_n is small against the loads.
   pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
     the end caps too, or add that force when the model is an open tube.
@@ -376,8 +377,9 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   motion → FEA (LIVE): motion_fea_handoff(component, fixtures, stop=…) runs the motion
   study WITH rigid-body dynamics (simulate_motion dynamics={} — mass/inertia from
   geometry x density, gravity/loads/damping, joint reactions via the mate constraint
-  jacobian), picks the worst-case frame (or `at`=time s), applies the joint reaction
-  forces on the selected component's mate faces and runs run_fea_static on it — "is this
+  jacobian), picks the worst-case frame (or `at`=time s), applies the joint reactions
+  (forces and moments) on the selected component's mate faces, loads every bit of it with
+  gravity and its own inertia, and runs run_fea_static on it — "is this
   link strong enough at the worst instant" in one call. Conditions are `case`-labelled
   per frame; dry_run=True builds loads + envelope without solving.
   ECAD → thermal FEA (LIVE): ecad_thermal_handoff(environment='still_air'|

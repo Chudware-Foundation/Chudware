@@ -1478,7 +1478,8 @@ def _build_mass_specs(d: str, masses) -> list:
 
 
 _BODY_LOADS_SHAPE = (
-    '{"gravity_g": [0, 0, -1], "rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 3000}, '
+    '{"gravity_g": [0, 0, -1], "rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 3000, '
+    '"alpha_rad_s2": [0, 0, 50]}, '
     '"masses": [{"face": <query>, "mass_g": 72, "at": [x, y, z]}]}, each key optional')
 
 
@@ -1494,17 +1495,25 @@ def _build_body_loads(d: str, body_loads: Any, mat: dict) -> tuple[dict, dict]:
         saved["gravity_g"] = _vec3_mm(body_loads["gravity_g"], "body_loads.gravity_g")
     if body_loads.get("rotation") is not None:
         turn = body_loads["rotation"]
+        alpha = None
+        if isinstance(turn, dict) and turn.get("alpha_rad_s2") is not None:
+            alpha = _vec3_mm(turn["alpha_rad_s2"], "body_loads.rotation.alpha_rad_s2")
+            if any(alpha):  # it can start from rest
+                turn = {"axis": alpha, "rpm": 0.0, **turn}
         if not isinstance(turn, dict) or "axis" not in turn or "rpm" not in turn:
-            raise ValueError(f"body_loads.rotation must be axis, rpm and optionally at: {_BODY_LOADS_SHAPE}.")
-        _reject_ignored_fields(turn, {"axis", "at", "rpm"}, "body_loads.rotation")
+            raise ValueError("body_loads.rotation must be axis, rpm and optionally at and alpha_rad_s2: "
+                             f"{_BODY_LOADS_SHAPE}.")
+        _reject_ignored_fields(turn, {"axis", "at", "rpm", "alpha_rad_s2"}, "body_loads.rotation")
         saved["rotation"] = {
             "axis": _vec3_mm(turn["axis"], "body_loads.rotation.axis"),
             "at": _vec3_mm(turn.get("at") or [0.0, 0.0, 0.0], "body_loads.rotation.at"),
             "rpm": _finite_float(turn["rpm"], "body_loads.rotation.rpm"),
         }
+        if any(alpha or ()):
+            saved["rotation"]["alpha_rad_s2"] = alpha
         if not any(saved["rotation"]["axis"]):
             raise ValueError("body_loads.rotation.axis must give a direction, got [0, 0, 0].")
-        if saved["rotation"]["rpm"] <= 0.0:
+        if saved["rotation"]["rpm"] < 0.0 or (saved["rotation"]["rpm"] == 0.0 and not any(alpha or ())):
             raise ValueError("body_loads.rotation.rpm must be > 0.")
     if not any(saved.get("gravity_g") or ()) and "rotation" not in saved:
         raise ValueError("body_loads needs a gravity_g that is not zero, or a rotation: a mass pulls only with one of them.")

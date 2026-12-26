@@ -2,6 +2,7 @@
 //
 //   study.gravity_g: [x, y, z]                     the pull in g; [0, 0, -1] is the own weight with Z up
 //   study.rotation: {axis: [x, y, z], at?, rpm}    steady rotation about the line through `at`
+//   study.rotation.alpha_rad_s2: [x, y, z]         how fast that rotation changes; without a speed, axis and rpm can go
 //   study.body_load_factor: number                 times the pull of both; at_load sets it for a point of a load cycle
 //
 // The pull a(x) is linear in x, and so are the shape functions' coordinates, so with the consistent mass matrix M of
@@ -25,10 +26,11 @@ struct BodyLoads {
     Eigen::Vector3d gravity_g = Eigen::Vector3d::Zero();
     Eigen::Vector3d axis = Eigen::Vector3d::Zero();  // unit length when it turns
     Eigen::Vector3d at = Eigen::Vector3d::Zero();
+    Eigen::Vector3d alpha = Eigen::Vector3d::Zero();  // rad/s^2
     double rpm = 0.0;
     double factor = 1.0;
 
-    bool any() const { return rpm > 0.0 || !gravity_g.isZero(0.0); }
+    bool any() const { return rpm > 0.0 || !gravity_g.isZero(0.0) || !alpha.isZero(0.0); }
     Eigen::Vector3d pull(const Eigen::Vector3d& x) const;  // mm/s^2, felt by the part
 };
 

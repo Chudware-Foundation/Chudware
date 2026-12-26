@@ -1442,6 +1442,35 @@ def _frame_peak(ctx, frame: dict) -> float:
     return peak
 
 
+def _inertia_loads(dyn: dict, frame: dict, cid: str, to_local) -> dict:
+    """What gravity and the motion do to every bit of the component at this frame, in its own axes:
+    the study keys of the static solver (sim/body_load.h), and their total force and moment about the origin."""
+    body = next(b for b in dyn["bodies"] if b["component"] == cid)
+    motion = next(b for b in frame["bodies"] if b["component"] == cid)
+    com = _finite_vec(body["com_local_mm"], "com_local_mm")
+    inertia = [float(x) for x in body["inertia_com_kg_m2"]]
+    omega = to_local(_finite_vec(motion["omega_rad_s"], "omega_rad_s"))
+    alpha = to_local(_finite_vec(motion["alpha_rad_s2"], "alpha_rad_s2"))
+    pull = to_local(_vsub(_finite_vec(dyn["gravity"], "gravity"),
+                          _finite_vec(motion["accel_m_s2"], "accel_m_s2")))
+
+    def times_inertia(v):
+        return [sum(inertia[3 * r + c] * v[c] for c in range(3)) for r in range(3)]
+
+    force = [float(body["mass_kg"]) * x for x in pull]
+    spin = _vadd(times_inertia(alpha), _cross(omega, times_inertia(omega)))
+    study: dict = {}
+    if _norm(pull) > 1e-12:
+        study["gravity_g"] = [x / 9.80665 for x in pull]
+    if _norm(omega) > 1e-9 or _norm(alpha) > 1e-9:
+        study["rotation"] = {"at": com, "alpha_rad_s2": alpha}
+        if _norm(omega) > 1e-9:
+            study["rotation"].update(axis=omega, rpm=_norm(omega) * 30.0 / math.pi)
+    return {"study": study, "force_n": force,
+            "moment_nm": _vsub(_cross([x * 1e-3 for x in com], force), spin),
+            "mass_g": 1e3 * float(body["mass_kg"]), "density_g_cm3": float(body["density_g_cm3"])}
+
+
 @contextmanager
 def handoff_setup(d: str, component: str, fixtures, *, mate_id, start, stop, steps,
                   dynamics, material, fixture_mate_id):
@@ -1802,23 +1831,18 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
         "omitted_fixture_reaction": fixture_reaction,
     }
 
-    # A non-fixture joint couple cannot be represented by the static solver's
-    # face-force load.  Refuse rather than silently dropping it.
-    unsupported_couples = [
-        {"mate_id": row["mate_id"], "moment_local_nm": row["joint_moment_local_nm"]}
-        for row in reaction_rows
-        if row["mate_id"] != fixture_mate_id and
-        _norm(row["joint_moment_local_nm"]) > moment_tol
-    ]
-    if unsupported_couples:
-        balance_diagnostics["unsupported_nonfixture_joint_couples"] = unsupported_couples
-        raise _HandoffRefused({
-            "ok": False,
-            "error": "non-fixture joint reactions include pure moments that the "
-                     "face-force static solver cannot apply",
-            "setup_diagnostics": setup_diagnostics,
-            "balance_diagnostics": balance_diagnostics,
-            "warnings": dyn.get("warnings")})
+    inertia = _inertia_loads(dyn, frame, cid, _world_to_local)
+    # What is left are the loads and the damping of the dynamics options.
+    rest_force = _vsub(body_force, inertia["force_n"])
+    rest_moment = _vsub(body_moment, inertia["moment_nm"])
+    rest_force_tol = 1e-6 * max(1.0, *(_norm(row["force_local_n"]) for row in reaction_rows))
+    rest_moment_tol = 1e-6 * moment_scale
+    balance_diagnostics.update({
+        "inertia_force_local_n": inertia["force_n"],
+        "inertia_moment_about_origin_local_nm": inertia["moment_nm"],
+        "other_body_force_local_n": rest_force,
+        "other_body_moment_about_origin_local_nm": rest_moment,
+    })
 
     conditions = [
         sh.condition(
@@ -1834,7 +1858,10 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
     for row in reaction_rows:
         if row["mate_id"] == fixture_mate_id:
             continue
-        if _norm(row["force_local_n"]) <= force_tol:
+        moment = row["joint_moment_local_nm"]
+        if _norm(moment) <= moment_tol:
+            moment = None
+        if _norm(row["force_local_n"]) <= force_tol and moment is None:
             continue
         mid = row["mate_id"]
         face = {"of": "face", "near": row["centroid_mm"]}
@@ -1844,6 +1871,10 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
         conditions.append(sh.condition(
             f"{mid}_reaction_force", "force", row["force_local_n"], "N",
             provenance, applied_to=f"{cid}:face@{row['centroid_mm']}", case=case))
+        if moment is not None:
+            conditions.append(sh.condition(
+                f"{mid}_reaction_moment", "moment", moment, "N*m",
+                provenance, applied_to=f"{cid}:face@{row['centroid_mm']}", case=case))
         loads.append({
             "kind": "joint_reaction",
             "source": f"mate '{mid}'",
@@ -1851,23 +1882,38 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
             "force": row["force_local_n"],
             "units": "N",
             "force_world_n": row["force_world_n"],
+            **({"at_mm": row["centroid_mm"], "moment_nm": moment} if moment is not None else {}),
             "mate_id": mid})
         represented_joint_force = _vadd(represented_joint_force, row["force_local_n"])
         represented_joint_moment = _vadd(
             represented_joint_moment,
-            _cross([x * 1e-3 for x in row["centroid_mm"]], row["force_local_n"]))
+            _vadd(_cross([x * 1e-3 for x in row["centroid_mm"]], row["force_local_n"]), moment or zero))
 
-    represented_body_moment = list(zero)
-    if _norm(body_force) > force_tol:
+    if inertia["study"]:
+        provenance = (
+            f"gravity and the motion of component '{cid}' at frame {fi} (t={ft:.6g}s), on every bit of the part")
+        conditions.append(sh.condition(
+            "inertia_force", "inertia_force", inertia["force_n"], "N", provenance,
+            applied_to=f"{cid}:body", case=case))
+        loads.append({
+            "kind": "inertia",
+            "source": "gravity and the motion of the component, on every bit of the part",
+            **inertia["study"],
+            "force": inertia["force_n"],
+            "units": "N",
+            "moment_about_origin_nm": inertia["moment_nm"]})
+
+    applied_body_force, applied_body_moment = inertia["force_n"], inertia["moment_nm"]
+    if _norm(rest_force) > rest_force_tol or _norm(rest_moment) > rest_moment_tol:
         if body_load_face is None:
             balance_diagnostics["body_load_representation_complete"] = False
             raise _HandoffRefused({
                 "ok": False,
-                "error": "body_load_face is required to apply the non-zero equivalent "
-                         "gravity/inertial/body-load resultant",
+                "error": "body_load_face is required: the loads or the damping in `dynamics` act on this "
+                         "component, and the stress study must know on which face",
                 "required_body_load": {
-                    "force_local_n": body_force,
-                    "moment_about_origin_local_nm": body_moment},
+                    "force_local_n": rest_force,
+                    "moment_about_origin_local_nm": rest_moment},
                 "setup_diagnostics": setup_diagnostics,
                 "balance_diagnostics": balance_diagnostics,
                 "warnings": warnings})
@@ -1884,51 +1930,26 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
         if body_centroid is None:
             raise ValueError(
                 "motion_fea_handoff: body_load_face lacks a finite face centroid.")
-        represented_body_moment = _cross([x * 1e-3 for x in body_centroid], body_force)
-        body_moment_error = _vsub(represented_body_moment, body_moment)
-        if _norm(body_moment_error) > moment_tol:
-            balance_diagnostics.update({
-                "body_load_representation_complete": False,
-                "body_load_face_moment_local_nm": represented_body_moment,
-                "body_load_moment_error_nm": _norm(body_moment_error),
-                "body_load_moment_tolerance_nm": moment_tol,
-            })
-            raise _HandoffRefused({
-                "ok": False,
-                "error": "body_load_face line of action does not reproduce the "
-                         "required equivalent body/inertial moment; choose a face on "
-                         "the resultant line of action",
-                "setup_diagnostics": setup_diagnostics,
-                "balance_diagnostics": balance_diagnostics,
-                "warnings": warnings})
+        face_moment = _vsub(rest_moment, _cross([x * 1e-3 for x in body_centroid], rest_force))
         setup_diagnostics["body_load_face"] = body_selector
         provenance = (
-            f"negative sum of all joint wrenches on component '{cid}' at motion "
-            f"frame {fi} (t={ft:.6g}s), representing gravity, inertia, damping "
-            "and explicit dynamics loads")
+            f"loads and damping of the dynamics options on component '{cid}' at motion "
+            f"frame {fi} (t={ft:.6g}s): joint reactions less gravity and inertia")
         conditions.append(sh.condition(
-            "equivalent_body_inertial_force", "equivalent_body_inertial_force",
-            body_force, "N", provenance,
+            "other_body_force", "force", rest_force, "N", provenance,
+            applied_to=f"{cid}:face@{body_centroid}", case=case))
+        conditions.append(sh.condition(
+            "other_body_moment", "moment", face_moment, "N*m", provenance,
             applied_to=f"{cid}:face@{body_centroid}", case=case))
         loads.append({
-            "kind": "equivalent_body_inertial",
-            "source": "inverse-dynamics joint-wrench balance",
+            "kind": "other_body_load",
+            "source": "loads and damping of the dynamics options",
             "face": body_selector,
-            "force": body_force,
+            "force": rest_force,
             "units": "N",
-            "equivalent_moment_about_origin_nm": body_moment})
-        warnings.append(
-            "equivalent gravity/inertial/body resultant is applied as a "
-            "statically equivalent face force, not a distributed body load")
-    elif _norm(body_moment) > moment_tol:
-        balance_diagnostics["body_load_representation_complete"] = False
-        raise _HandoffRefused({
-            "ok": False,
-            "error": "inverse dynamics requires a pure equivalent body/inertial "
-                     "couple, which the face-force static solver cannot apply",
-            "setup_diagnostics": setup_diagnostics,
-            "balance_diagnostics": balance_diagnostics,
-            "warnings": warnings})
+            "at_mm": body_centroid,
+            "moment_nm": face_moment})
+        applied_body_force, applied_body_moment = body_force, body_moment
 
     if not loads:
         raise _HandoffRefused({
@@ -1939,14 +1960,13 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
             "balance_diagnostics": balance_diagnostics,
             "warnings": warnings})
 
-    applied_force = _vadd(represented_joint_force, body_force)
-    applied_moment = _vadd(represented_joint_moment, represented_body_moment)
+    applied_force = _vadd(represented_joint_force, applied_body_force)
+    applied_moment = _vadd(represented_joint_moment, applied_body_moment)
     force_closure = _vadd(applied_force, fixture_reaction["force_local_n"])
     moment_closure = _vadd(
         applied_moment, fixture_reaction["wrench_moment_about_origin_local_nm"])
     balance_diagnostics.update({
         "body_load_representation_complete": True,
-        "body_load_face_moment_local_nm": represented_body_moment,
         "applied_nonfixture_force_sum_local_n": applied_force,
         "applied_nonfixture_moment_sum_about_origin_local_nm": applied_moment,
         "force_closure_residual_n": _norm(force_closure),
@@ -1956,7 +1976,7 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
         "expected_fixture_boundary_reaction_moment_about_origin_local_nm":
             fixture_reaction["wrench_moment_about_origin_local_nm"],
     })
-    if _norm(force_closure) > force_tol or _norm(moment_closure) > moment_tol:
+    if _norm(force_closure) > force_tol + rest_force_tol or _norm(moment_closure) > moment_tol + rest_moment_tol:
         raise _HandoffRefused({
             "ok": False,
             "error": "isolated static load set does not close against the omitted "
@@ -1967,6 +1987,8 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
 
     load_specs = []
     for load in loads:
+        if "face" not in load:
+            continue
         faces = _merge_face_sets(_resolve_face_points(part_doc, load["face"]))
         if not faces:
             raise _HandoffRefused({
@@ -1976,6 +1998,8 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
                 "balance_diagnostics": balance_diagnostics,
                 "warnings": warnings})
         load_specs.append({"faces": faces, "type": "force", "vector": load["force"]})
+        if "moment_nm" in load:
+            load_specs[-1].update(at=load["at_mm"], moment=[1e3 * x for x in load["moment_nm"]])
 
     env = sh.build_handoff(
         "motion_to_fea",
@@ -2012,12 +2036,14 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
         return sh.attach(result, env)
 
     mat = _resolve_material(material)
+    if inertia["study"]:
+        mat = {**mat, "density_g_cm3": inertia["density_g_cm3"]}  # the mass that the motion was solved with
     if ctx.step is None:
         # One export of the component serves every frame analysed under this setup.
         ctx.step = _tmp(".step")
         cb.call("doc_export_step", {"doc_id": part_doc, "path": ctx.step})
     study = {"step_path": ctx.step, "material": mat, "fixtures": ctx.fixture_sets,
-             "loads": load_specs, "mesh_order": 2, "fineness": mesh_fineness}
+             "loads": load_specs, "mesh_order": 2, "fineness": mesh_fineness, **inertia["study"]}
     res = cb.call("sim_run_static", {"study": study})
     if not res.get("ok"):
         result["ok"] = False
@@ -2025,7 +2051,13 @@ def handoff_frame(ctx, frame: dict, *, at, body_load_face, material, mesh_finene
         return sh.attach(result, env)
     result["fea"] = {"ok": True, "summary": res.get("summary", {}),
                      "n_dof": res.get("n_dof"),
+                     **({"body_load": res["body_load"]} if res.get("body_load") else {}),
                      "material": mat.get("name", material)}
+    meshed_g = (res.get("body_load") or {}).get("mass_g")
+    if meshed_g is not None and abs(meshed_g - inertia["mass_g"]) > 0.02 * inertia["mass_g"]:
+        warnings.append(
+            f"the mesh weighs {meshed_g:.4g} g and the component {inertia['mass_g']:.4g} g, so its inertia loads "
+            "are off by as much; use a finer mesh")
     return sh.attach(result, env)
 
 
@@ -2046,13 +2078,12 @@ def motion_fea_handoff(component: str, fixtures: list,
     deliberately omitted from the FEA loads because the fixed boundary supplies
     it.  All other joint reactions are applied at their mate faces.
 
-    Inverse dynamics also balances gravity, acceleration, damping and explicit
-    body loads.  Their combined equivalent wrench is recovered from joint
-    equilibrium and must be represented in the static study.  When its force is
-    non-zero, ``body_load_face`` is required: it names one non-fixed face on which
-    the equivalent force can be placed.  The face's line of action must reproduce
-    the equivalent moment; otherwise this face-force-only solver cannot represent
-    the snapshot and the handoff refuses instead of dropping a couple.
+    Gravity and the inertia of the motion load every bit of the part, as they do in
+    reality: acceleration, turning speed and its change are read from the frame.  A
+    joint that passes on a moment loads its face with that moment too.
+
+    ``body_load_face`` is needed only when ``dynamics`` has ``loads`` on this component
+    or damping: it names the non-fixed face on which they act.
 
     ``fixture_mate_id`` may be omitted only when the fixture face identifies one
     grounded mate unambiguously.  ``fixture_mate_id`` and ``body_load_face`` are

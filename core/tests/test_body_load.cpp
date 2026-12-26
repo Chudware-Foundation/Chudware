@@ -186,6 +186,34 @@ TEST_CASE("weight and rotation swing with the loads of a cycle, also where parts
     CHECK(out["body_load"]["force_n"][2].get<double>() == doctest::Approx(-kRho * 1e-9 * kG * 100 * 8000).epsilon(1e-4));
 }
 
+TEST_CASE("a bar that is spun up bends backwards as the theory says") {
+    const Box bar{0, 0, 0, 200, 10, 10};
+    json s = study({bar}, 5.0, 0.0);
+    s["fixtures"].push_back(face(bar, 0, 0.0));
+    const double alpha = 5000.0, line = kRho * 1e-9 * 100 * alpha;  // N/mm for each mm from the axis
+    s["rotation"] = {{"at", {0, 5, 5}}, {"alpha_rad_s2", {0, 0, alpha}}};
+    const json out = solved(s);
+    // A load that grows evenly towards the free end, and the shear of a square section.
+    const double bend = 11.0 * line * 200 * std::pow(200.0, 4) / (120.0 * kE * 1e4 / 12);
+    const double shear = line * std::pow(200.0, 3) / 3 / (5.0 / 6 * kE / 2 * 100);
+    CHECK(most(out, "max_disp_mm") == doctest::Approx(bend + shear).epsilon(0.005));
+    const std::vector<double> force = out["body_load"]["force_n"];
+    CHECK(force[1] == doctest::Approx(-line * 200 * 200 / 2).epsilon(1e-4));
+    CHECK(std::abs(force[0]) + std::abs(force[2]) < 1e-4 * std::abs(force[1]));
+
+    // Turning and speeding up at once is the sum of both.
+    BodyLoads both, turns, starts;
+    const json turn{{"axis", {1, 2, 2}}, {"at", {3, 0, 1}}, {"rpm", 700}};
+    json all = turn;
+    all["alpha_rad_s2"] = {4, 5, 6};
+    REQUIRE(read_body_loads({{"rotation", all}}, both).empty());
+    REQUIRE(read_body_loads({{"rotation", turn}}, turns).empty());
+    REQUIRE(read_body_loads({{"rotation", {{"at", {3, 0, 1}}, {"alpha_rad_s2", {4, 5, 6}}}}}, starts).empty());
+    const Eigen::Vector3d at(7, -4, 5), r = at - Eigen::Vector3d(3, 0, 1);
+    CHECK((both.pull(at) - turns.pull(at) - starts.pull(at)).norm() < 1e-9);
+    CHECK((starts.pull(at) + Eigen::Vector3d(4, 5, 6).cross(r)).norm() < 1e-9);
+}
+
 TEST_CASE("weight and rotation that cannot be read are refused") {
     const Box bar{0, 0, 0, 60, 10, 10};
     json good = study({bar}, 5.0, 0.3);
@@ -202,6 +230,8 @@ TEST_CASE("weight and rotation that cannot be read are refused") {
     refused("gravity_g", {0, 0, 0}, "at least one non-zero load");
     refused("rotation", {{"axis", {0, 0, 0}}, {"rpm", 5}}, "direction");
     refused("rotation", {{"axis", {0, 0, 1}}}, "rpm");
+    refused("rotation", {{"at", {0, 0, 1}}, {"alpha_rad_s2", {0, 0, 0}}}, "direction");
+    refused("rotation", {{"alpha_rad_s2", 3}}, "alpha_rad_s2");
     refused("rotation", {{"axis", {0, 0, 1}}, {"rpm", 5}, {"speed", 1}}, "unknown key: speed");
     refused("masses", json::array({{{"faces", face(bar, 0, 60.0)}, {"mass_g", 5.0}}}), "only with gravity_g or rotation");
     good["material"].erase("density_g_cm3");

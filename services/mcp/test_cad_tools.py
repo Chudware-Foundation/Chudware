@@ -4322,7 +4322,6 @@ def test_motion_fea_handoff_dry_run(tmp_path):
     asm, mate_id, slider = _build_sliding_block_assembly(tmp_path)
     r, _ = _call("motion_fea_handoff", {
         "doc_id": asm, "component": slider, "fixtures": ["bottom"],
-        "body_load_face": "top",
         "mate_id": mate_id, "start": 10.0, "stop": 20.0, "steps": 8,
         "dynamics": {"duration_s": 0.8, "default_density_g_cm3": 7.85},
         "dry_run": True})
@@ -4333,7 +4332,7 @@ def test_motion_fea_handoff_dry_run(tmp_path):
     assert setup["fixture_reaction_omitted_from_loads"] is True
     assert not any(load.get("mate_id") == mate_id for load in r["loads_applied"]), r
     body_loads = [load for load in r["loads_applied"]
-                  if load["kind"] == "equivalent_body_inertial"]
+                  if load["kind"] == "inertia"]
     assert len(body_loads) == 1, r
     for load in r["loads_applied"]:
         assert load["units"] == "N"
@@ -4352,24 +4351,23 @@ def test_motion_fea_handoff_dry_run(tmp_path):
     assert sh.validate_envelope(env) == [], sh.validate_envelope(env)
     conds = env["conditions"]
     assert any(c["kind"] == "fixed_support" for c in conds), conds
-    assert any(c["kind"] == "equivalent_body_inertial_force" and c["units"] == "N"
+    assert any(c["kind"] == "inertia_force" and c["units"] == "N"
                for c in conds), conds
     assert all(c.get("case") for c in conds)
     assert env["source"]["domain"] == "motion" and env["target"]["domain"] == "fea", env
     assert r["fea"] is None, r
 
 def test_motion_fea_handoff_uses_selected_body_sign_and_local_basis(tmp_path):
-    """The equivalent load closes the rotated body's omitted local fixture reaction."""
+    """The inertia load closes the rotated body's omitted local fixture reaction."""
     asm, mate_id, slider = _build_rotated_slider_assembly(tmp_path)
     r, _ = _call("motion_fea_handoff", {
         "doc_id": asm, "component": slider, "fixtures": ["right"],
-        "body_load_face": "left",
         "mate_id": mate_id, "start": 10.0, "stop": 20.0, "steps": 7,
         "dynamics": {"duration_s": 1.0, "gravity": [0, -9.81, 0]},
         "dry_run": True})
     assert r["ok"], r
     load = next(ld for ld in r["loads_applied"]
-                if ld["kind"] == "equivalent_body_inertial")
+                if ld["kind"] == "inertia")
     local_force = load["force"]
     fixture_force = r["balance_diagnostics"]["omitted_fixture_reaction"]["force_local_n"]
     assert abs(local_force[0]) > 0.0 and abs(local_force[1]) < 1e-8, load
@@ -4380,18 +4378,74 @@ def test_motion_fea_handoff_uses_selected_body_sign_and_local_basis(tmp_path):
     assert r["balance_diagnostics"]["moment_closure_residual_nm"] < 1e-8
 
 
-def test_motion_fea_handoff_requires_body_resultant_face(tmp_path):
-    """A balanced motion frame is incomplete for static FEA without its body load."""
+def test_motion_fea_handoff_asks_where_other_body_loads_act(tmp_path):
+    """Gravity and inertia need no face. A load of the dynamics options does, and its moment goes with it."""
     asm, mate_id, slider = _build_sliding_block_assembly(tmp_path)
-    r, _ = _call("motion_fea_handoff", {
-        "doc_id": asm, "component": slider, "fixtures": ["bottom"],
-        "mate_id": mate_id, "start": 10.0, "stop": 20.0, "steps": 7,
-        "dynamics": {"duration_s": 1.0},
-        "dry_run": True})
+    args = {"doc_id": asm, "component": slider, "fixtures": ["bottom"],
+            "mate_id": mate_id, "start": 10.0, "stop": 20.0, "steps": 7,
+            "dynamics": {"duration_s": 1.0, "loads": [{"component": slider, "force_n": [0, 0, -40]}]},
+            "dry_run": True}
+    r, _ = _call("motion_fea_handoff", args)
     assert r["ok"] is False, r
     assert "body_load_face is required" in r["error"], r
-    assert r["required_body_load"]["force_local_n"], r
+    assert r["required_body_load"]["force_local_n"] == pytest.approx([0, 0, -40]), r
     assert r["balance_diagnostics"]["body_load_representation_complete"] is False
+    r, _ = _call("motion_fea_handoff", {**args, "body_load_face": "right"})
+    assert r["ok"], r
+    load = next(ld for ld in r["loads_applied"] if ld["kind"] == "other_body_load")
+    assert load["force"] == pytest.approx([0, 0, -40])
+    # The force acts at the middle of the block, 5 mm from that face.
+    assert [abs(x) for x in load["moment_nm"]] == pytest.approx([0, 0.2, 0], abs=1e-6)
+
+
+def test_motion_fea_handoff_loads_a_turning_arm_with_its_real_inertia(tmp_path):
+    """An arm on a pin turns at a steady speed: the stress is that of the same part under that rotation."""
+    doc = cb.call("doc_new", {"kind": "part", "name": "TurningArm"})["doc_id"]
+    rebuilt = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        cb.feat("box", "Bar", {"length": cb.dim(120), "width": cb.dim(20), "height": cb.dim(10)}),
+        cb.feat("transform", "Out", {"translate": [50, 0, 0]}),
+        cb.feat("cylinder", "Bore", {"radius": cb.dim(5), "height": cb.dim(30), "mode": "cut"})]})
+    assert all(s["ok"] for s in rebuilt["rebuild"]["feature_status"]), rebuilt
+    path = str(tmp_path / "arm.step+")
+    cb.call("doc_save", {"doc_id": doc, "path": path})
+    asm = cb.call("doc_new", {"kind": "assembly", "name": "ArmOnPin"})["doc_id"]
+    try:
+        cb.call("doc_apply_ops", {"doc_id": asm, "with_tess": False, "ops": [
+            {"op": "asm_insert_component", "source": {"path": path}, "name": "Base", "fixed": True},
+            {"op": "asm_insert_component", "source": {"path": path}, "name": "Arm",
+             "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10, 0, 0, 0, 1]}]})
+        bore = {"of": "face", "surf": "round", "count": 1}
+        for kind, a, b, value in (("concentric", bore, bore, None), ("coincident", "top", "bottom", None),
+                                  ("angle", "right", "right", {"value": 0.0, "axis": [0, 0, 1], "axis_point": [0, 0, 0]})):
+            added, _ = _call("asm_mate", {"doc_id": asm, "mate_type": kind, **({"value": value} if value else {}),
+                                          "a": {"component": "k1", "query": a}, "b": {"component": "k2", "query": b}})
+            assert added["ok"] and added["converged"], added
+        turn = {"doc_id": asm, "component": "k2", "fixtures": [bore], "mate_id": added["mate"],
+                "start": 0.0, "stop": 90.0, "steps": 31, "at": 0.005, "material": "alu_6061"}
+        # 90 degrees in 0.01 s is 1500 rpm.
+        r, _ = _call("motion_fea_handoff", {**turn, "dynamics": {"duration_s": 0.01, "gravity": [0, 0, 0]}})
+        assert r["ok"], r
+        assert [ld["kind"] for ld in r["loads_applied"]] == ["inertia"], r["loads_applied"]
+        load = r["loads_applied"][0]
+        assert load["rotation"]["rpm"] == pytest.approx(1500, rel=1e-6)
+        by_hand, _ = _call("run_fea_static", {
+            "doc_id": doc, "fixtures": [bore], "loads": [], "material": "alu_6061",
+            "body_loads": {"rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 1500}}})
+        assert by_hand["ok"], by_hand
+        assert r["fea"]["summary"]["max_von_mises_mpa"] == pytest.approx(
+            by_hand["summary"]["max_von_mises_mpa"], rel=2e-3), (r["fea"], by_hand)
+        assert r["fea"]["body_load"]["force_n"][0] == pytest.approx(load["force"][0], rel=2e-3)
+
+        # Gravity across the arm: the drive holds it, and its moment reaches the face of the angle mate.
+        r, _ = _call("motion_fea_handoff", {
+            **turn, "dynamics": {"duration_s": 1.0, "gravity": [0, -9.81, 0]}, "dry_run": True})
+        assert r["ok"], r
+        drive = next(ld for ld in r["loads_applied"] if ld.get("mate_id") == added["mate"])
+        assert abs(drive["moment_nm"][2]) == pytest.approx(0.0626794 * 9.81 * 0.0516916, rel=1e-4), drive
+        assert r["balance_diagnostics"]["moment_closure_residual_nm"] < 1e-6
+    finally:
+        cb.call("doc_close", {"doc_id": asm})
+        cb.call("doc_close", {"doc_id": doc})
 
 
 def test_motion_fea_handoff_refuses_fixture_unrelated_to_grounded_mate(tmp_path):

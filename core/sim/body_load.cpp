@@ -30,7 +30,7 @@ bool read_vector(const json& value, Vec& out) {
 Vec BodyLoads::pull(const Vec& x) const {
     const double omega = rpm * 2.0 * std::acos(-1.0) / 60.0;
     const Vec r = x - at;
-    return factor * (kGravity * gravity_g + omega * omega * (r - axis * axis.dot(r)));
+    return factor * (kGravity * gravity_g + omega * omega * (r - axis * axis.dot(r)) - alpha.cross(r));
 }
 
 std::string read_body_loads(const json& study, BodyLoads& loads) {
@@ -43,14 +43,17 @@ std::string read_body_loads(const json& study, BodyLoads& loads) {
     }
     const auto turn = study.find("rotation");
     if (turn == study.end() || turn->is_null()) return {};
-    if (!turn->is_object()) return "rotation must be {axis: [x, y, z], at: [x, y, z], rpm: number}";
+    if (!turn->is_object()) return "rotation must be {axis: [x, y, z], at: [x, y, z], rpm: number, alpha_rad_s2: [x, y, z]}";
     for (const auto& [key, value] : turn->items())
-        if (key != "axis" && key != "at" && key != "rpm") return "rotation has an unknown key: " + key;
+        if (key != "axis" && key != "at" && key != "rpm" && key != "alpha_rad_s2") return "rotation has an unknown key: " + key;
+    if (turn->contains("at") && !read_vector((*turn)["at"], loads.at)) return "rotation.at needs three numbers, in mm";
+    if (turn->contains("alpha_rad_s2") && !read_vector((*turn)["alpha_rad_s2"], loads.alpha))
+        return "rotation.alpha_rad_s2 needs three numbers";
+    if (!loads.alpha.isZero(0.0) && !turn->contains("rpm")) return {};  // it starts from rest
     if (!turn->contains("axis") || !read_vector((*turn)["axis"], loads.axis) || !(loads.axis.norm() > 0.0) ||
         !std::isfinite(loads.axis.norm()))
         return "rotation.axis needs three numbers that give a direction";
     loads.axis.normalize();
-    if (turn->contains("at") && !read_vector((*turn)["at"], loads.at)) return "rotation.at needs three numbers, in mm";
     const auto rpm = turn->find("rpm");
     if (rpm == turn->end() || !rpm->is_number() || !std::isfinite(rpm->get<double>()) || rpm->get<double>() < 0.0)
         return "rotation.rpm needs a number of 0 or more";

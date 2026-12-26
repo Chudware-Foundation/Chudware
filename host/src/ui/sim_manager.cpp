@@ -765,8 +765,10 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
   }
   if (takesWeight(s.type)) {
     if (s.pulled) record["gravity_g"] = s.pullG;
-    if (s.spins)
+    if (s.spins) {
       record["rotation"] = {{"axis", s.spinAxis}, {"at", s.spinAt}, {"rpm", s.spinRpm}};
+      if (s.spinUp[0] || s.spinUp[1] || s.spinUp[2]) record["rotation"]["alpha_rad_s2"] = s.spinUp;
+    }
   }
   // The panel shows these beside the warnings while the result is live; the saved headline needs
   // them too.
@@ -949,6 +951,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
       s.spins = true;
       vector(j["rotation"], "axis", s.spinAxis);
       vector(j["rotation"], "at", s.spinAt);
+      if (vector(j["rotation"], "alpha_rad_s2", s.spinUp)) s.spinRpm = 0;  // it can start from rest
       finiteNumber(j["rotation"], "rpm", s.spinRpm);
     }
   }
@@ -1181,7 +1184,8 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                          {"k_w_mk", 1.0}, {"cp_j_kgk", 1.0}, {"max_load_factor", 1.0},
                          {"gravity_g", nlohmann::json::array({0.0, 0.0, 0.0})},
                          {"rotation", {{"axis", nlohmann::json::array({0.0, 0.0, 0.0})},
-                                       {"at", nlohmann::json::array({0.0, 0.0, 0.0})}, {"rpm", 1.0}}},
+                                       {"at", nlohmann::json::array({0.0, 0.0, 0.0})}, {"rpm", 1.0},
+                                       {"alpha_rad_s2", nlohmann::json::array({0.0, 0.0, 0.0})}}},
                          {"transient", {{"t_end_s", 1.0}, {"dt_s", 1.0}, {"t_init_c", 1.0},
                                         {"capacitance", "lumped"}}}},
           "", error)) return false;

@@ -1193,12 +1193,13 @@ void SimManager::drawWeightCard(AppState &st, Study &s) {
     if (turns) {
       changed |= kit::fieldCheckbox(
           "spins", "Rotation", &s.spins,
-          kit::FieldOpts().withTip("The part turns at a steady speed, like a wheel or a rotor."));
+          kit::FieldOpts().withTip("The part turns, like a wheel or a rotor."));
       if (s.spins) {
         const UnitSys u = unitSys(st);
         changed |= kit::fieldNumber("rpm", "Speed", &s.spinRpm,
                                     kit::FieldOpts().withUnit("rpm").withMin(0.0).withIssue(
-                                        s.spinRpm > 0.0 ? nullptr : "Must be greater than zero."));
+                                        s.spinRpm > 0.0 || s.spinUp[0] || s.spinUp[1] || s.spinUp[2]
+                                            ? nullptr : "Must be greater than zero."));
         changed |= kit::fieldVec3("axis", "Axis direction", s.spinAxis,
                                   kit::FieldOpts().withIssue(
                                       std::hypot(s.spinAxis[0], s.spinAxis[1], s.spinAxis[2]) > 0.0
@@ -1206,6 +1207,10 @@ void SimManager::drawWeightCard(AppState &st, Study &s) {
         changed |= kit::fieldVec3("at", "Point on the axis", s.spinAt,
                                   kit::FieldOpts().withUnit(kit::unitText(u.len)).withScale(u.lenFromMm).withTip(
                                       "Any point the axis goes through."));
+        changed |= kit::fieldVec3("spin_up", "Change of speed", s.spinUp,
+                                  kit::FieldOpts().withUnit("rad/s\xc2\xb2").withTip(
+                                      "Zero at a steady speed. A part that starts or brakes is also pulled against the "
+                                      "change. Along the axis: faster. Against it: slower."));
       }
     }
     if (s.type == StudyType::Fatigue && pullsItself(s))
