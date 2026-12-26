@@ -107,7 +107,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /49: the collapse load is found again on finer elements where the metal flows.
 // /50: no warning about the contact pressure beside a weld.
 // /51: no temperature over time leaves the range that the start and the surroundings allow, and quadratic elements
-// store heat consistently.
+// store heat consistently. Time steps follow short heat pulses.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
 constexpr const char* kCacheSchema = "chudware-simcache/51";

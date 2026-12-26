@@ -7056,7 +7056,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         omitted when `loads` has a convection face. Time schedules require transient.
 
         TRANSIENT: solves C dT/dt + K T = f(t) with implicit backward Euler.
-          transient : {"t_end_s": <s>, "dt_s": <s, optional — defaults t_end/200>,
+          transient : {"t_end_s": <s>, "dt_s": <s, optional — defaults to t_end/200, or less for short pulses>,
                        "t_init_c": <°C, default 20>, "frame_times_s": [<s>, ...],
                        "capacitance": "consistent"|"lumped" (default consistent, the more accurate)}
           hot_faces/cold_faces : Dirichlet faces held at their temperature for the whole
@@ -7079,7 +7079,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Returns frame times, per-frame maxima and the highest nodal temperature across
         the initial condition and all time steps, with its time. The solver averages
         each scheduled heat flux over the step to preserve input energy. A short pulse
-        can peak between steps. Reduce dt_s until the peak converges. The warning
+        can peak between steps: the warning pulse_between_steps says about how much is
+        missing and names a dt_s that finds it. The warning
         heat_layer_thin means that heat has not got through one element yet: use a
         smaller mesh_size_mm. Full nodal
         frames stay in the study result inside the doc.

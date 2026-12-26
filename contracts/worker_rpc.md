@@ -5189,5 +5189,9 @@ in one. It gives the same `welds` entry, with the thickness of the thinner wall.
   linear ones. A study that names one gets that one.
 - No reported temperature, steady or over time, leaves the range that physics allows. Without heat going in, that range
   ends at the hottest start, held or surrounding temperature; without heat going out, at the coldest.
+- Without `transient.dt_s` the step is a 200th of the run, or a tenth of the shortest scheduled spell of heat where that is
+  shorter, with at most 2000 steps (fewer above 20,000 nodes). `n_steps` and `solver_notes` say what was used.
+- A warning that starts with `pulse_between_steps:` means that a step is too long to follow a pulse. It says about how many
+  degrees the peak misses.
 - A warning that starts with `heat_layer_thin:` means that heat has not got through one element yet when the run, or a
   single pulse, ends.

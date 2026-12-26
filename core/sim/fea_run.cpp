@@ -9021,10 +9021,28 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         }
         for (int i = 0; plot_frames > 0 && i <= plot_frames; ++i)
             opts.frame_times.push_back(i == plot_frames ? opts.t_end : opts.t_end * i / plot_frames);
+        // Spells of steady heat, on average over each step. A step longer than a spell hides its peak.
+        struct Spell {
+            double seconds, q;
+            bool repeats;
+        };
+        std::vector<Spell> spells;
+        for (const auto& fl : flux_loads) {
+            const auto& s = fl.schedule;
+            for (std::size_t i = 0; i < s.times.size(); ++i) {
+                const double end = i + 1 < s.times.size() ? s.times[i + 1] : s.period > 0.0 ? s.period : opts.t_end;
+                const double seconds = std::min(end, opts.t_end) - s.times[i];
+                if (seconds > 0.0 && s.scales[i] * fl.q != 0.0) spells.push_back({seconds, std::abs(s.scales[i] * fl.q), s.period > 0.0});
+            }
+        }
         if (opts.dt == 0.0) {
-            opts.dt = opts.t_end / 200.0;
-            notes.push_back(
-                "transient dt_s not given — defaulted to t_end_s/200");
+            // Ten steps in the shortest spell, up to 2000 in all, or fewer on a large mesh.
+            double steps = 200.0;
+            for (const Spell& spell : spells) steps = std::max(steps, 10.0 * opts.t_end / spell.seconds);
+            const double most = std::clamp(4e7 / std::max(1.0, static_cast<double>(points.size() / 3)), 200.0, 2000.0);
+            steps = std::ceil(std::min(steps, most));
+            opts.dt = opts.t_end / steps;
+            notes.push_back("transient dt_s not given — defaulted to t_end_s/" + std::to_string(static_cast<int>(steps)));
         }
         bool excitation = flux_excitation;
         for (double temp : fixed_temps)
@@ -9040,10 +9058,8 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         {
             // The first layer of elements cannot follow heat that has not yet got through it.
             double seconds = opts.t_end;
-            for (const auto& fl : flux_loads)
-                for (std::size_t i = 1; fl.schedule.period <= 0.0 && i < fl.schedule.times.size(); ++i)
-                    if (fl.schedule.scales[i - 1] != 0.0)
-                        seconds = std::min(seconds, fl.schedule.times[i] - fl.schedule.times[i - 1]);
+            for (const Spell& spell : spells)
+                if (!spell.repeats) seconds = std::min(seconds, spell.seconds);
             const double depth = 2.0 * std::sqrt(k_cond / opts.rho_cp * seconds);
             const auto element = [&](const std::vector<int>& nodes) {
                 const std::unordered_set<int> on(nodes.begin(), nodes.end());
@@ -9081,6 +9097,25 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 convections, opts, nodes_per_elem, job.token());
         }();
         if (!r.ok) return json{{"ok", false}, {"error", r.error}, {"solver_notes", notes}};
+        {
+            // A face heated for t seconds warms by 2 q sqrt(t / (pi k rho c)) while the heat stays near it. Backward
+            // Euler with n steps gives 1 - 1/(8n) of that, and a step longer than the spell spreads the heat out.
+            double missing = 0.0, seconds = 0.0;
+            for (const Spell& spell : spells) {
+                const double rise = 2.0 * spell.q * std::sqrt(spell.seconds / (3.14159265358979 * k_cond * opts.rho_cp));
+                const double n = spell.seconds / opts.dt;
+                const double lost = rise * (n < 1.0 ? 1.0 - 0.886 * std::sqrt(n) : 0.114 / n);
+                if (lost > missing) missing = lost, seconds = spell.seconds;
+            }
+            if (missing > 0.02 * (r.max_temp - r.min_temp)) {
+                char text[300];
+                std::snprintf(text, sizeof text,
+                              "pulse_between_steps: a time step of %.3g s cannot follow a heat pulse of %.3g s. The peak at the "
+                              "heated face can be about %.2g °C higher. Use a time step of %.2g s or less.",
+                              opts.dt, seconds, missing, seconds / 10.0);
+                load_warnings.push_back(text);
+            }
+        }
 
         json frames = json::array(), plotted = json::array();
         // Plot states keep a millionth of the run's temperature range, far below one colour step.

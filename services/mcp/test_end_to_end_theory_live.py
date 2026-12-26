@@ -364,6 +364,23 @@ def test_sudden_heat_and_cold_on_a_block(tools, seconds, within, thin):
     assert cooled["summary"]["min_temp_c"] == 20
 
 
+def test_a_short_heat_pulse_is_not_averaged_away(tools):
+    """1 s of heat somewhere in a run of 100 s: 2 q sqrt(t / (pi k rho c)) at the face."""
+    q, k, rho_c = 2e5, 16.0, 7900 * 500
+    doc = _part(tools, "e2e pulse", _box("Block", (40, 40, 40), (0, 0, 0)))
+    study = {"doc_id": doc, "material": {"name": "s", "conductivity_w_mk": k, "density_g_cm3": 7.9},
+             "specific_heat_j_kgk": 500, "mesh_size_mm": 3,
+             "loads": [{"face": "+z", "flux_w_m2": q, "schedule": {"points": [[0, 0], [10, 1], [11, 0]]}}]}
+    rise = 2 * q * math.sqrt(1 / (math.pi * k * rho_c))
+    found = _run(tools, "run_fea_thermal", **study, transient={"t_end_s": 100, "t_init_c": 20})
+    assert found["n_steps"] == 1000
+    assert found["summary"]["max_temp_c"] - 20 == pytest.approx(rise, rel=0.03)
+    coarse = _run(tools, "run_fea_thermal", **study, transient={"t_end_s": 100, "t_init_c": 20, "dt_s": 5})
+    warning = next(w for w in coarse["warnings"] if "pulse_between_steps" in w)
+    missing = float(warning.split("can be about ")[1].split(" ")[0])
+    assert coarse["summary"]["max_temp_c"] - 20 + missing == pytest.approx(rise, rel=0.1)
+
+
 @pytest.mark.parametrize("joint", [{}, {"interfaces": {"contact": [[1, 2]]}}], ids=["welded", "resting"])
 def test_a_roller_carries_its_share_with_a_block_resting_on_the_beam(tools, joint):
     """Clamped at one end, on a roller at the other, loaded in the middle: 7 P L^3 / (768 E I)."""

@@ -882,6 +882,7 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Tube crushed by outside pressure | von Mises, 1914 | between his value and the most that clamped ends can add |
 | Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80 |
 | Sudden heat on one face of a steel block, after 0.1, 1 and 10 s | 2q√(t/πkρc) | 8, 4 and 0.2 % |
+| One second of heat somewhere in 100 s, same block | the same formula | 3 % |
 | The same block at 200 °C, one face suddenly at 20 °C | never above 200 °C | exact |
 | Fatigue, zero to full load | Goodman by hand | 0.5 % |
 | Fatigue, the same load pressing instead of pulling | Same amplitude, no penalty | 0.001 % |
@@ -982,6 +983,17 @@ Error of the highest temperature rise, against 2q√(t/πkρc):
 | Lumped | −12.0 % | +3.6 % | +0.1 % |
 
 The error is large while the heat has not got through the first element. The result then warns with `heat_layer_thin`.
+**Heat pulses.** Each step spreads the heat of its time evenly, so a step longer than a pulse hides the peak. The engine
+takes ten steps in the shortest pulse, up to 2000 in all. Peak rise of a 5 mm aluminium plate, 50 W/cm² on one face:
+
+| Heat | 200 steps, as before | Chosen by the engine | 10,000 steps |
+|---|---|---|---|
+| Once for 1 s, in 100 s | 45.26 °C | 45.59 | 45.67 |
+| 0.25 s of every second, 60 s | 235.9 | 239.1 | 239.6 |
+| 1 s of every 10 s, 300 s | 123.1 | 125.5 | 125.7 |
+
+With a time step of your own that is too long for a pulse, the result says about how many degrees are missing.
+
 Steady heat has no such layer. The highest temperature of a finned heat sink and of a steel plate with a small hot pad, and
 the lowest of a bracket, were within 0.4 % of a mesh with 10 to 90 times as many nodes.
 
@@ -2070,7 +2082,7 @@ How far each solver can be relied on today:
 |---|---|---|
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
 | Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
-| Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warning `heat_layer_thin` for short pulses, and halve the time step to check a peak |
+| Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
