@@ -114,6 +114,38 @@ TEST_CASE("a static result says whether it grows in proportion to the load") {
   CHECK(proportional_to_load(with("plasticity", json{{"max_equivalent_plastic_strain", 0.0}})));
 }
 
+TEST_CASE("a modal study with shaking supports reports stress, and refuses what it cannot read") {
+  json shaken = study();
+  shaken["base_motion"] = {{"direction", {0, 0, 3}}, {"accel_g", 2.0}, {"sweep_hz", {20.0, 5000.0}}};
+  const json out = fea_run_modal(shaken, 3);
+  REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+  const json& sine = out["shaking"]["sine"];
+  CHECK(sine["von_mises"].size() == out["n_nodes"].get<std::size_t>());
+  CHECK(sine["movement"].size() == 3 * sine["von_mises"].size());
+  double highest = 0.0;
+  for (const json& s : sine["von_mises"]) highest = std::max(highest, s.get<double>());
+  CHECK(sine["max_von_mises_raw_mpa"].get<double>() == highest);
+  CHECK(sine["max_von_mises_mpa"].get<double>() <= highest);
+  CHECK(sine.contains("min_fos"));
+  CHECK_FALSE(sine.contains("endurance_fos"));  // the material has no fatigue strength
+  CHECK_FALSE(out["shaking"].contains("random"));
+
+  for (const auto& [text, says] : {std::pair{R"({"direction": [0, 0, 0], "sweep_hz": [20]})", "direction"},
+                                   {R"({"damping": 0, "sweep_hz": [20]})", "damping"},
+                                   {R"({"accel_g": -1, "sweep_hz": [20]})", "accel_g"},
+                                   {R"({"sweep_hz": [0, 20]})", "sweep_hz"},
+                                   {R"({"psd": [[20, 0.01]]})", "psd"},
+                                   {R"({"psd": [[20, 0.01], [20, 0.02]]})", "psd"},
+                                   {R"({"level": 2, "sweep_hz": [20]})", "unknown key: level"},
+                                   {R"({"accel_g": 1})", "sweep_hz, psd or both"}}) {
+    CAPTURE(text);
+    shaken["base_motion"] = json::parse(text);
+    const json refused = fea_run_modal(shaken, 3);
+    CHECK_FALSE(refused.value("ok", true));
+    CHECK(has(refused.value("error", ""), says));
+  }
+}
+
 TEST_CASE("the file of a modal study names the frequency of each shape") {
   const json out = fea_run_modal(study(), 2);
   REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));

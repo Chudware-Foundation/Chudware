@@ -120,6 +120,8 @@ void SimManager::applyResultField(AppState &st, Study &s) {
             st.activeScalarField !=
                 shapeChunk(s.type, shapeModeOf(st.activeScalarField))))
     st.activeScalarField = shapeChunk(s.type, 1);
+  else if (s.type == StudyType::FreqResponse && !supports(kShakingFields))
+    st.activeScalarField = "shaking_sine";
   else if (s.type == StudyType::ThermalFea && st.activeScalarField != "temperature_peak")
     st.activeScalarField = "temperature";
   else if (isFlowFamily(s.type) && (!supports(kFlowFields) ||
@@ -1688,7 +1690,7 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       }
     }
     if (s.type == StudyType::Modal || s.type == StudyType::Buckling ||
-        (s.type == StudyType::ThermalFea && st.docMeshFields.size() > 1)) {
+        ((s.type == StudyType::ThermalFea || s.type == StudyType::FreqResponse) && st.docMeshFields.size() > 1)) {
       // One entry per mode shape (or temperature field) the result holds.
       std::vector<std::string> names;
       int cur = 0;
@@ -1709,13 +1711,16 @@ void SimManager::drawViewportCard(AppState &st, Study &s) {
       }
       std::vector<const char *> labels;
       for (const auto &name : names) labels.push_back(name.c_str());
-      const bool shapes = s.type != StudyType::ThermalFea;
+      const bool shapes = s.type == StudyType::Modal || s.type == StudyType::Buckling;
       if (!labels.empty() &&
           kit::fieldEnum("shape", shapes ? "Mode shape" : "Viewport field", &cur, labels.data(),
                          (int)labels.size(),
                          kit::FieldOpts().withTip(
                              shapes ? "Which mode is drawn. A mode has a shape but no size: the "
                                       "colors compare points of one mode, they are not millimetres."
+                             : s.type == StudyType::FreqResponse
+                                    ? "The highest stress of each point in one cycle of the steady vibration, or "
+                                      "three times its root mean square in the random one."
                                     : "The final temperature, or the highest temperature each point "
                                       "reached during the run.")))
         show(st.docMeshFields[cur]);
@@ -1909,6 +1914,18 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
           vibration::limits(haveRes ? res.value("verdict", nlohmann::json()) : nlohmann::json());
       const auto tone = [&](bool over) { return over ? kit::Tone::Err : kit::Tone::Neutral; };
       const auto peakIt = std::max_element(s.frAccel.begin(), s.frAccel.end());
+      const vibration::Strength strength =
+          vibration::strength(haveRes ? res.value("shaking", nlohmann::json()) : nlohmann::json());
+      if (strength.fos)
+        chips.push_back({"Safety factor", factorText(*strength.fos),
+                         *strength.fos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
+                         "Yield strength against the highest stress while the part shakes. The part's weight and "
+                         "the pull of bolts are not in it."});
+      if (strength.endures)
+        chips.push_back({"Endless-life factor", factorText(*strength.endures),
+                         *strength.endures < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
+                         "What the material stands for ever, with a machined surface, against the highest stress "
+                         "while the part shakes. Below 1 it cracks after some time."});
       chips.push_back({"Peak response",
                        kit::fmtQuantity(*peakIt, kit::unitText(kit::Unit::gAccel)), tone(limits.peakOver)});
       const size_t at = (size_t)(peakIt - s.frAccel.begin());
@@ -1921,9 +1938,11 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                          tone(limits.randomOver),
                          "Overall (RMS) acceleration at the point that moves most, in the random vibration "
                          "entered."});
+      if (!strength.text.empty())
+        verdict = strength.text + " " + verdict;
       if (!limits.text.empty())
         verdict = limits.text + " " + verdict;
-      if (limits.over || limits.open)
+      if (limits.over || limits.open || strength.fails)
         status = kit::Status::Failed;
     } else if (s.type == StudyType::ThermalFea && haveRes) {
       const auto sm = res.value("summary", nlohmann::json::object());
@@ -1996,6 +2015,35 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       kit::cardEnd();
     }
   } else if (s.type == StudyType::FreqResponse && haveRes) {
+    const auto shaking = res.value("shaking", nlohmann::json::object());
+    for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}}) {
+      if (!shaking.is_object() || !shaking.contains(kind)) continue;
+      const auto &block = shaking[kind];
+      std::vector<kit::KeyValueItem> rows;
+      double v = 0.0;
+      if (finiteNumber(block, "max_von_mises_mpa", v))
+        rows.push_back({loosenote::affected(block, "max_von_mises_mpa")
+                            ? "Peak stress, " + std::string(loosenote::words(block, "max_von_mises_mpa").where)
+                            : "Peak stress",
+                        kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress))});
+      if (const auto rest = loosenote::elsewhere(block, "max_von_mises_mpa"))
+        rows.push_back({"Peak stress elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, kit::unitText(u.stress))});
+      // The picture shows the elements beside the supports too, where the stress is partly the rigid clamp's own error.
+      double raw = 0.0;
+      if (finiteNumber(block, "max_von_mises_raw_mpa", raw) && raw > 1.05 * block.value("max_von_mises_mpa", 0.0))
+        rows.push_back({"Peak incl. fixtures", kit::fmtQuantity(raw * u.stressFromMpa, kit::unitText(u.stress))});
+      if (finiteNumber(block, "peak_stress_hz", v))
+        rows.push_back({"Frequency of the peak", kit::fmtQuantity(v, "Hz", 4)});
+      if (finiteNumber(block, "max_disp_mm", v)) rows.push_back({"Largest movement", kit::fmtQuantity(v * u.lenFromMm, kit::unitText(u.len))});
+      for (const auto &[key, name] : {std::pair{"min_fos", "Safety factor"}, {"endurance_fos", "Endless-life factor"}})
+        if (const auto own = vibration::lowest(nlohmann::json{{kind, block}}, key))
+          rows.push_back({name, factorText(*own)});
+      if (finiteNumber(block, "peak_stress_mesh_error_percent", v))
+        rows.push_back({"Mesh error of the peak", "about " + kit::fmtValue(v, 2) + " %"});
+      kit::keyValueCard(kind, title, "study_vibration", rows);
+    }
+    if (shaking.contains("random"))
+      kit::dimText("Random values are three times the root mean square. The part stays below them 99.7 % of the time.");
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)
@@ -2004,9 +2052,8 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       kit::keyValueCard("modes", "Natural frequencies", "study_vibration", rows);
     }
     kit::dimText(res.value("damping_assumption", std::string()).c_str());
-    kit::dimText("Random (PSD) response needs a qualification-spec PSD: ask "
-                 "the copilot for a random-vibration response with your PSD "
-                 "breakpoints.");
+    if (!shaking.contains("random"))
+      kit::dimText("For random vibration, enter the test spectrum under Random vibration in the study's parameters.");
   } else if (s.type == StudyType::ThermalFea && haveRes) {
     const auto sm = res.value("summary", nlohmann::json::object());
     std::vector<kit::KeyValueItem> rows;

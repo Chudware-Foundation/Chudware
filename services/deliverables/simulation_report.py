@@ -41,6 +41,9 @@ _LABELS = {
     "draft": "Not for design",
     "peak_stress_mesh_error_percent": "Mesh error of the peak stress, about (%)",
     "min_fos": "Minimum von Mises factor of safety",
+    "endurance_fos": "Endless-life factor", "endurance_fos_raw": "Unfiltered endless-life factor",
+    "peak_stress_hz": "Frequency of the peak stress (Hz)", "peak_disp_hz": "Frequency of the largest movement (Hz)",
+    "peak_at_mm": "Peak stress is near (mm)", "rms_von_mises_mpa": "Root mean square of the stress (MPa)",
     "min_fos_masked": "Minimum factor of safety away from fixtures",
     "min_fos_raw": "Unfiltered minimum factor of safety",
     "fixed_face_at_mm": "Peak stress is at the fixed face near (mm)",
@@ -140,7 +143,7 @@ def _rows(data, prefix="", depth=0):
             if value and len(value) <= 12 and all(not isinstance(v, (list, dict)) for v in value):
                 yield name, value
         else:
-            if key.startswith(("min_fos", "factor_of_safety")) and _number(value) and value == 15:
+            if key.startswith(("min_fos", "endurance_fos", "factor_of_safety")) and _number(value) and value == 15:
                 value = "15 or more"
             yield name, value
 
@@ -434,7 +437,16 @@ def _build(params):
         parts.append("<aside>This contact study uses the two-block proxy model.</aside>")
     data = {k: v for k, v in result.items() if k not in {"bolts", "welds"}}
     summary = data.pop("summary", {})
+    shaking = data.pop("shaking", None) or {}
     parts.append("<h2>Results</h2>")
+    for key, title in (("sine", "Steady vibration"), ("random", "Random vibration, three times the root mean square")):
+        if shaking.get(key):
+            block = {"fr_base_g" if k == "accel_g" else k: v for k, v in shaking[key].items()}
+            parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
+    if shaking.get("sine") or shaking.get("random"):
+        parts.append("<p>Stress while the supports shake, without the part's own weight and the pull of bolts. Movement is "
+                     "relative to the supports. The endless-life factor is for a machined surface. Below 1 the part cracks "
+                     "after some time.</p>")
     if isinstance(summary, dict):
         parts.append(_table(_rows(summary)))
         scope = summary or result

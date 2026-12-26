@@ -518,6 +518,18 @@ inline const ResultField kFatigueFields[] = {
 inline const int kNFatigueFields =
     (int)(sizeof(kFatigueFields) / sizeof(kFatigueFields[0]));
 
+// A safety factor in words: the engine reports every factor above 15 as 15 (clamp_fos in core/sim/fea_run.cpp).
+inline std::string factorText(double factor) {
+  return factor >= 15.0 - 1e-6 ? std::string("15 or more") : kit::fmtValue(factor, 3);
+}
+
+// Fields a VIBRATION study's overlay carries: the highest von Mises stress of the cycle, and three times
+// the root mean square of random shaking.
+inline const ResultField kShakingFields[] = {
+    {"shaking_sine", "Peak stress, steady vibration", 0},
+    {"shaking_random", "Peak stress, random vibration", 0},
+};
+
 // Fields a FLOW study's overlay carries. kind 3 = velocity (m/s,
 // unit-agnostic); kind 2 = dimensionless.
 inline const ResultField kFlowFields[] = {
@@ -643,6 +655,8 @@ inline void fieldMeta(const AppState &st, const std::string &chunk, std::string 
   if (scan(kFatigueFields, kNFatigueFields))
     return;
   if (scan(kFlowFields, kNFlowFields))
+    return;
+  if (scan(kShakingFields, 2))
     return;
   label = chunk;
   unit = "";

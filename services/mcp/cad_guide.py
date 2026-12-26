@@ -318,10 +318,14 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
               assumes a default vibration profile).
-  vibration_spec {"max_peak_accel_g": g, "max_grms": g} → pass/fail verdict (DAG-gateable).
-  zeta damping default 0.02 (2%) — an ASSUMPTION, always echoed in the result.
-  Response is acceleration amplification only: mode shapes are unit-normalized, so physical
-  displacement/stress amplitudes are NOT recovered (see result.limitations).
+    Stress:   shaking.sine (at base_accel_g) and shaking.random (three times the root mean
+              square): max_von_mises_mpa and where, max_disp_mm against the supports, min_fos
+              against yield, endurance_fos against endless life of a machined surface. Below 1
+              it yields, or cracks in time. Weight and bolt preload are not in it.
+  vibration_spec {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
+    "min_endurance_factor": x} → pass/fail verdict (DAG-gateable).
+  zeta damping default 0.02 (2%) — an ASSUMPTION, always echoed in the result. Stress at a
+  resonance scales with 1/zeta: use a measured value before you rely on it.
 
 HUMAN HYDRAULICS (Simulate -> Hydraulics):
   New Circuit -> Start: choose a power unit, cylinder circuit, motor circuit or blank.

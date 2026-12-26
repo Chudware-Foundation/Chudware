@@ -14,7 +14,7 @@ enum class Kind {
     None,
     Load,    // static result: from no load to full load
     Shape,   // buckling: from the straight part to the buckled shape
-    Swing,   // vibration mode: one full cycle
+    Swing,   // vibration: one full cycle of a mode, or of a shaken part
     Time,    // transient heat: the solved states, each at its time
     Motion,  // motion study: the solved positions
 };
@@ -22,6 +22,7 @@ enum class Kind {
 struct Clip {
     Kind kind = Kind::None;
     bool back = true;           // Load and Shape: return to the start
+    bool sized = false;         // Swing: the movement was solved in millimetres
     std::vector<double> times;  // Time: seconds of each solved state, ascending
     int states = 0;             // Time and Motion: how many solved states there are
     // The last frame leads into the first one, so a loop does not jump or stop.

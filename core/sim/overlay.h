@@ -151,6 +151,11 @@ struct ThermalFrame {
 // "temperature_peak" the highest temperature each node reached in a transient run (optional).
 // `frames` become the fields "temperature@<seconds>" that the viewport plays in order; when they
 // would make the file too large, evenly spaced ones are left out and the last one is kept.
+// A vibration study with "base_motion": the stress and the movement of the `shaking` block of its result, one field for
+// the sine ("shaking_sine") and one for random shaking ("shaking_random").
+std::string shaking_overlay(const std::vector<double>& vol_points, const std::vector<int>& tets, int nodes_per_elem,
+                            const nlohmann::json& shaking, std::string& why);
+
 std::string thermal_overlay(const std::vector<double>& vol_points,
                             const std::vector<int>& tets, int nodes_per_elem,
                             const std::vector<double>& temperature,

@@ -141,6 +141,21 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
     return out;
 }
 
+bool clamp_was_read(const std::vector<double>& points, const std::vector<int>& fixed_nodes,
+                    const std::vector<std::uint8_t>& read, std::size_t node, double edge_mm, int& nearest) {
+    double best = -1.0, best_read = -1.0;
+    nearest = -1;
+    for (const int fixed : fixed_nodes) {
+        const std::size_t f = static_cast<std::size_t>(fixed);
+        if (3 * f + 2 >= points.size() || 3 * node + 2 >= points.size()) continue;
+        const double d = std::hypot(points[3 * node] - points[3 * f], points[3 * node + 1] - points[3 * f + 1],
+                                    points[3 * node + 2] - points[3 * f + 2]);
+        if (nearest < 0 || d < best) best = d, nearest = fixed;
+        if (f < read.size() && read[f] && (best_read < 0.0 || d < best_read)) best_read = d;
+    }
+    return best_read >= 0.0 && best_read <= best + edge_mm;
+}
+
 ClampShares clamp_shares(const std::vector<int>& tets, const std::vector<double>& von_mises,
                          const std::vector<int>& fixed_nodes, const std::vector<std::uint8_t>& counted,
                          const FixedFaceStress& at_face) {

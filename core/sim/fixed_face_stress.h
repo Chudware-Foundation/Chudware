@@ -29,6 +29,12 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                                   const std::array<const std::vector<double>*, 6>& stress,
                                   const std::function<double(int)>& yield_of);
 
+// Whether the stress at the clamp nearest to `node` was read, no farther than one element `edge_mm` past the nearest
+// fixed node, which goes to `nearest`. Where it was not, nobody can tell how much of the stress in the left-out rows is
+// real.
+bool clamp_was_read(const std::vector<double>& points, const std::vector<int>& fixed_nodes,
+                    const std::vector<std::uint8_t>& read, std::size_t node, double edge_mm, int& nearest);
+
 // The share of its stress that counts at each node beside a fixed face, where the field grows with every finer mesh:
 // as much as `at_face` allows. Only nodes with a share below 1 are listed. A node keeps its full stress where the
 // face near it could not be read, and where it is stressed more than that face, because then it is no error of the

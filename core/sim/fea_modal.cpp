@@ -391,7 +391,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                int nodes_per_elem, const SimCancelToken& cancel_token,
                                const std::vector<FeaAttachedMass>& attached,
                                const FeaMaterials& materials,
-                               const std::vector<BondSpring>& ties) {
+                               const std::vector<BondSpring>& ties,
+                               const std::optional<Eigen::Vector3d>& steady_direction) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -814,6 +815,23 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (std::size_t m = 0; m < error.size(); ++m)
             if (evals(order[m].second) > (free_free ? rigid_eigenvalue_tol : 1e-11 * evscale))
                 res.mesh_error[m] = 1.0 / std::sqrt(1.0 - error[m]) - 1.0;
+    }
+    if (steady_direction && !free_free) {
+        // In the units of the eigenvalues, a mass counts 1e-6 of what it does here.
+        Eigen::VectorXd u = -9806.65e-6 * (translated_mass * *steady_direction);
+        const Eigen::VectorXd load = u;
+        SupernodalLLT factor;
+        if (!(factor.analyze(Kff) && factor.factorize(Kff) && factor.solve_in_place(u.data())) || !u.allFinite()) {
+            const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
+            if (ldlt.info() == Eigen::Success) u = ldlt.solve(load);
+        }
+        if (!u.allFinite() || (Kff * u - load).norm() > 1e-6 * load.norm()) {
+            res.error = "fea_modal: the movement under a steady acceleration could not be solved";
+            return res;
+        }
+        res.steady_shape.assign(static_cast<std::size_t>(n_dof), 0.0);
+        for (int d = 0; d < n_dof; ++d)
+            if (reduced[d] >= 0) res.steady_shape[static_cast<std::size_t>(d)] = u(reduced[d]);
     }
     res.ok = true;
     return res;

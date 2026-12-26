@@ -212,6 +212,13 @@ void addVibration(std::vector<Setting> &out) {
   out.push_back(form::number("/vibration_spec/max_grms", "Random response", "g")
                     .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
                     .tip("Overall (RMS) acceleration in the random vibration test."));
+  out.push_back(form::number("/vibration_spec/min_safety_factor", "Safety factor", "")
+                    .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
+                    .tip("Lowest safety factor against yielding while the part shakes."));
+  out.push_back(form::number("/vibration_spec/min_endurance_factor", "Endless-life factor", "")
+                    .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
+                    .tip("Lowest factor between the stress its material stands for ever and the stress "
+                         "while it shakes. Below 1 the part cracks after some time."));
 }
 
 std::vector<Setting> studySettings(const Study &s, const json &record,
@@ -316,8 +323,9 @@ void addMaterial(const Study &s, const json &record, const std::string &root,
   }
   add("density_g_cm3", "Density", "g/cm3", true, "Needed for modes, vibration and heating over time.");
   add("yield_mpa", "Yield strength", "MPa", !thermal, "Stress at which the material yields.");
-  add("ultimate_mpa", "Ultimate strength", "MPa", s.type == StudyType::Fatigue, "Stress at which it breaks.");
-  add("endurance_mpa", "Endurance limit", "MPa", s.type == StudyType::Fatigue,
+  const bool repeated = s.type == StudyType::Fatigue || s.type == StudyType::FreqResponse;
+  add("ultimate_mpa", "Ultimate strength", "MPa", repeated, "Stress at which it breaks.");
+  add("endurance_mpa", "Endurance limit", "MPa", repeated,
       "Stress it survives for any number of cycles.");
   // Conductivity and specific heat of a thermal study are on its Conduction card.
   if (!thermal) {
