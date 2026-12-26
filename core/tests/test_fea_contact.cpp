@@ -429,13 +429,13 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     opts.default_interface = chudware::sim::InterfaceKind::Free;
     auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, opts);
     REQUIRE(candidates.error.empty());
-    REQUIRE(candidates.bonded.size() == 16);
+    double glued = 0.0;
+    for (const auto& s : candidates.bonded) glued += s.area_mm2;
+    CHECK(glued == doctest::Approx(400.0));
     CHECK(candidates.candidate_area_mm2 == doctest::Approx(400.0));  // the pin's whole face, once
     for (const auto& s : candidates.springs) CHECK(s.at.value()[2] >= 20.0);
     CHECK(candidates.min_gap0_mm == doctest::Approx(0.05));
     CHECK(chudware::sim::fea_contact_resolution(candidates).resolved);
-    std::vector<chudware::sim::BondSpring> bonds;
-    for (const auto& s : candidates.bonded) bonds.push_back({s.a, s.b, s.k});
 
     // Load only the sleeve in tension, with the pin independently restrained:
     // none of the unilateral springs can be mistaken for the tensile tie.
@@ -446,13 +446,11 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     const auto sleeve_top = nodes_at_z(m, 20);
     for (int i : sleeve_top) force[i * 3 + 2] = 4000.0 / sleeve_top.size();
     auto tension = chudware::sim::fea_static_solve(
-        m.points, m.tets, kE, kNu, kYield, fixed, force, 4, bonds);
+        m.points, m.tets, kE, kNu, kYield, fixed, force, 4, candidates.bond_springs);
     REQUIRE(tension.ok);
     CHECK(tension.reaction_force_n[2] == doctest::Approx(-4000).epsilon(0.01));
     double tensile_tie_force = 0;
-    for (const auto& s : bonds)
-        tensile_tie_force += s.k * (tension.displacement[s.b * 3 + 2] -
-                                    tension.displacement[s.a * 3 + 2]);
+    for (const auto& s : candidates.bonded) tensile_tie_force += s.force_on_a(tension.displacement)[2];
     CHECK(tensile_tie_force == doctest::Approx(4000).epsilon(0.01));
     CHECK(tension.max_disp_mm < 0.01);
 
@@ -475,7 +473,7 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     auto packet = chudware::sim::fea_run_static(study);
     INFO(packet.dump());
     REQUIRE(packet["ok"] == true);
-    CHECK(packet["contact"]["interfaces"]["bonded"][0]["pairs"] == 16);
+    CHECK(packet["contact"]["interfaces"]["bonded"][0]["area_mm2"] == doctest::Approx(400.0));
     CHECK(packet["contact"]["interfaces"]["contact"][0]["area_mm2"] == doctest::Approx(400.0));
     CHECK(packet["contact"]["interfaces"]["bonded"][0]["a"] == 1);
     CHECK(packet["contact"]["interfaces"]["contact"][0]["b"] == 3);
@@ -546,13 +544,6 @@ TEST_CASE("bonded faces with different meshes pass on moments as well as forces"
     const auto bonded = pull(m, tilt, joint.bond_springs);
     CHECK(bonded.moment_error_pct < 1e-4);
     CHECK(tilt == doctest::Approx(expected).epsilon(0.05));
-
-    // Tied node to nearest node, the same joint swallows the moment.
-    std::vector<chudware::sim::BondSpring> nearest;
-    for (const auto& s : joint.bonded) nearest.push_back({s.a, s.b, s.k});
-    double stuck = 0;
-    CHECK(pull(m, stuck, nearest).moment_error_pct > 5.0);
-    MESSAGE("tilt mm: one piece " << expected << ", bonded " << tilt << ", nearest node " << stuck);
 }
 
 TEST_CASE("touching faces with different meshes pass on moments as well as forces") {
@@ -609,8 +600,8 @@ TEST_CASE("a bond tie does not resist rigid motion, on curved tet10 edges too") 
     for (const auto& s : springs) {
         // Rotation about z, and a shift of the tied node alone.
         const double du = points[s.b * 3 + 1] - points[s.a * 3 + 1];
-        turned += s.k * du * du;
-        if (s.a == 10 || s.b == 10) moved += s.k;
+        turned += s.k[0] * du * du;
+        if (s.a == 10 || s.b == 10) moved += s.k[0];
     }
     CHECK(std::abs(turned) < 1e-6);
     CHECK(moved == doctest::Approx(1000.0));
@@ -631,11 +622,9 @@ TEST_CASE("contact: concentric plate bushing pin keeps both declared interfaces"
     REQUIRE(candidates.error.empty());
     REQUIRE_FALSE(candidates.bonded.empty());
     REQUIRE_FALSE(candidates.springs.empty());
-    std::vector<chudware::sim::BondSpring> bonds;
     for (const auto& s : candidates.bonded) {
         CHECK(candidates.component[s.a] == 0);
         CHECK(candidates.component[s.b] == 1);
-        bonds.push_back({s.a, s.b, s.k});
     }
     for (const auto& s : candidates.springs) {
         CHECK(candidates.component[s.a] == 1);
@@ -656,7 +645,7 @@ TEST_CASE("contact: concentric plate bushing pin keeps both declared interfaces"
     solver_options.max_iterations = 100;
     FeaContactReport report;
     auto solved = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield,
-        fixed, forces, 4, bonds, candidates.springs, solver_options, report);
+        fixed, forces, 4, candidates.bond_springs, candidates.springs, solver_options, report);
     INFO(solved.error);
     REQUIRE(solved.ok);
     REQUIRE(report.converged);
@@ -664,7 +653,7 @@ TEST_CASE("contact: concentric plate bushing pin keeps both declared interfaces"
     CHECK(solved.reaction_force_n[1] == doctest::Approx(4000).epsilon(0.01));
     CHECK(report.groups[0].force_n[1] == doctest::Approx(4000).epsilon(0.02));
     std::printf("mixed concentric: %zu bonds, %d/%d active contacts, %d iterations, Ry=%.3f N\n",
-        bonds.size(), report.active_pairs, report.candidate_pairs,
+        candidates.bonded.size(), report.active_pairs, report.candidate_pairs,
         report.contact_iterations, solved.reaction_force_n[1]);
 }
 
@@ -2083,10 +2072,153 @@ Mesh quadratic(const Mesh& m, bool tubes) {
     return out;
 }
 
+// The energy in the glue when the whole model turns and shifts, as a share of the sum of its parts.
+double glue_against_turning(const Mesh& m, const std::vector<chudware::sim::BondSpring>& glue) {
+    const Eigen::Vector3d turn(0.7, -0.4, 0.5), shift(0.3, 0.2, -0.6);
+    const auto moved = [&](int n) { return Eigen::Vector3d(turn.cross(Eigen::Vector3d::Map(&m.points[n * 3])) + shift); };
+    double energy = 0.0, parts = 0.0;
+    for (const auto& s : glue)
+        s.stiffness([&](int row, int i, int column, int j, double k) {
+            const double e = k * moved(row)(i) * moved(column)(j);
+            energy += e;
+            parts += std::abs(e);
+        });
+    return std::abs(energy) / parts;
+}
+
 constexpr const char* kTipsWords = "tips over or slides away";
 constexpr const char* kSqueezeWords = "more than 100 times the load";
 
 }  // namespace
+
+TEST_CASE("glued faces with different meshes pass on an even pull evenly") {
+    // 100 MPa through two blocks whose meshes do not fit together. Every point must read 100 MPa.
+    for (const auto [upper, gap] : {std::pair{3, 0.0}, std::pair{4, 0.0}, std::pair{5, 0.3}, std::pair{8, 0.3}}) {
+        CAPTURE(upper);
+        CAPTURE(gap);
+        Mesh m;
+        add_box(m, 3, 3, 3, 0, 0, 0, 10, 10, 10);
+        add_box(m, upper, upper, upper, 0, 0, 10 + gap, 10, 10, 10);
+        for (std::size_t i = 0; i < m.points.size(); i += 3) {  // and the joint is tilted in space
+            const double y = m.points[i + 1], z = m.points[i + 2];
+            m.points[i + 1] = 0.8 * y - 0.6 * z;
+            m.points[i + 2] = 0.6 * y + 0.8 * z;
+        }
+        m = quadratic(m, false);
+        ContactCandidateOptions options;
+        options.max_gap_mm = 0.5;
+        options.default_interface = chudware::sim::InterfaceKind::Bonded;
+        const auto joint = fea_contact_candidates(m.points, m.tets, 10, kE, options);
+        REQUIRE_MESSAGE(joint.error.empty(), joint.error);
+        double area = 0.0;
+        for (const auto& s : joint.bonded) area += s.area_mm2;
+        CHECK(area == doctest::Approx(100.0));
+
+        CHECK(glue_against_turning(m, joint.bond_springs) < 1e-12);
+
+        const double along[3] = {0.0, -0.6, 0.8};
+        std::vector<double> force(m.points.size(), 0.0);
+        for (std::size_t e = 0; e < m.tets.size(); e += 10) {
+            const int* el = &m.tets[e];
+            static const int face[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 9, 7}, {1, 2, 3, 5, 8, 9}, {0, 2, 3, 6, 8, 7}};
+            for (const auto& f : face) {
+                const auto height = [&](int n) {
+                    return along[1] * m.points[el[n] * 3 + 1] + along[2] * m.points[el[n] * 3 + 2];
+                };
+                for (const double end : {0.0, 20.0 + gap}) {
+                    if (std::abs(height(f[0]) - end) + std::abs(height(f[1]) - end) + std::abs(height(f[2]) - end) > 1e-6) continue;
+                    const auto at = [&](int n) { return Eigen::Vector3d(Eigen::Vector3d::Map(&m.points[el[n] * 3])); };
+                    const double a = 0.5 * (at(f[1]) - at(f[0])).cross(at(f[2]) - at(f[0])).norm();
+                    for (int k = 3; k < 6; ++k)  // an even pull on a quadratic face sits on its mid-edge nodes
+                        for (int c = 0; c < 3; ++c) force[el[f[k]] * 3 + c] += (end > 10.0 ? 100.0 : -100.0) * a / 3.0 * along[c];
+                }
+            }
+        }
+        std::vector<int> held;
+        const Eigen::Vector3d corners[3] = {{0, 0, 0}, {10, 0, 0}, {0, 8, 6}};
+        for (const auto& corner : corners)
+            for (int i = 0; i < static_cast<int>(m.points.size() / 3); ++i)
+                if ((Eigen::Vector3d::Map(&m.points[i * 3]) - corner).norm() < 1e-6) held.push_back(i);
+        REQUIRE(held.size() == 3);
+        const std::vector<int> rollers = {held[1] * 3 + 1, held[1] * 3 + 2, held[2] * 3 + 1};  // against turning
+        const auto r = chudware::sim::fea_static_solve(m.points, m.tets, kE, 0.0, kYield, {held[0]}, force, 10,
+                                                       joint.bond_springs, {}, {}, rollers);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(*std::min_element(r.von_mises.begin(), r.von_mises.end()) == doctest::Approx(100.0).epsilon(0.001));
+        CHECK(*std::max_element(r.von_mises.begin(), r.von_mises.end()) == doctest::Approx(100.0).epsilon(0.001));
+    }
+}
+
+TEST_CASE("glued faces cover a round joint once, whichever mesh is finer") {
+    // Flat facets of 12 and 31 sides that cut into each other, or leave a gap.
+    for (const double clearance : {0.0, 0.02}) {
+        Mesh m;
+        add_tube(m, 1, 12, 2, 5.0, 8.0, 0.0, 6.0, 0.0, 0.0);
+        add_tube(m, 1, 31, 5, 2.0, 5.0 - clearance, 0.0, 6.0, 0.0, 0.0);
+        ContactCandidateOptions options;
+        options.max_gap_mm = 0.05;
+        options.default_interface = chudware::sim::InterfaceKind::Bonded;
+        const auto joint = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+        REQUIRE_MESSAGE(joint.error.empty(), joint.error);
+        double area = 0.0;
+        for (const auto& s : joint.bonded) {
+            area += s.area_mm2;
+        }
+        CHECK(area == doctest::Approx(2.0 * M_PI * 5.0 * 6.0).epsilon(0.03));
+        CHECK(glue_against_turning(m, joint.bond_springs) < 1e-12);
+    }
+}
+
+TEST_CASE("glued rings carry pressure like one ring") {
+    // 100 MPa inside a ring of 10 to 20 mm radius that is glued together at 15 mm, against Lame.
+    for (const auto [inner, outer, gap] :
+         {std::tuple{32, 32, 0.0}, std::tuple{32, 52, 0.0}, std::tuple{48, 28, 0.0}, std::tuple{32, 52, 0.1}}) {
+        CAPTURE(inner);
+        CAPTURE(outer);
+        CAPTURE(gap);
+        Mesh m;
+        add_tube(m, inner / 12, inner, 1, 10.0, 15.0, 0.0, 2.0, 0.0, 0.0);
+        const double seam = double(m.points.size() / 3);
+        add_tube(m, outer / 12, outer, 1, 15.0 + gap, 20.0 + gap, 0.0, 2.0, 0.0, 0.0);
+        m = quadratic(m, true);
+        std::vector<char> outside(m.points.size() / 3, 0);
+        for (std::size_t e = 0; e < m.tets.size(); e += 10)
+            for (int v = 0; v < 10; ++v) outside[m.tets[e + v]] = m.tets[e] >= seam;
+        const auto where = [&](const std::function<bool(double, double, double)>& take) {
+            nlohmann::json points = nlohmann::json::array();
+            for (std::size_t i = 0; i < m.points.size(); i += 3)
+                if (take(std::hypot(m.points[i], m.points[i + 1]), std::atan2(m.points[i + 1], m.points[i]), m.points[i + 2]))
+                    points.push_back({m.points[i], m.points[i + 1], m.points[i + 2]});
+            return nlohmann::json{{"points", points}, {"tol_mm", 1e-4}};
+        };
+        auto flat = where([](double, double, double z) { return z < 1e-9; });
+        flat["dofs"] = {2};
+        // Two points of the bore, one each way, stop it from drifting and turning.
+        auto across = where([](double r, double a, double z) { return z < 1e-9 && r < 10.001 && std::abs(std::sin(a)) < 1e-9; });
+        across["dofs"] = {1};
+        auto along = where([](double r, double a, double z) { return z < 1e-9 && r < 10.001 && std::abs(std::cos(a)) < 1e-9; });
+        along["dofs"] = {0};
+        const auto out = chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 1000.0}}}, {"fixtures", {flat, across, along}},
+             {"loads", {{{"type", "pressure"}, {"magnitude", 100.0}, {"faces", where([](double r, double, double) { return r < 10.001; })}}}},
+             {"interfaces", {{"default", "bonded"}}}, {"contact", {{"max_gap_mm", 0.5}}}});
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        double worst = 0.0;
+        for (std::size_t i = 0; i < outside.size(); ++i) {
+            const double x = m.points[3 * i], y = m.points[3 * i + 1], r = std::hypot(x, y);
+            if (std::abs(r - 15.0 - (outside[i] ? gap : 0.0)) > 1e-6) continue;
+            const double c = x / r, s = y / r, xx = out["stress_xx"][i].get<double>(), yy = out["stress_yy"][i].get<double>(),
+                         xy = out["stress_xy"][i].get<double>();
+            const double grow = 400.0 / (r * r) * 100.0 / 3.0;
+            worst = std::max({worst, std::abs(xx * c * c + yy * s * s + 2 * xy * c * s - (100.0 / 3.0 - grow)),
+                              std::abs(xx * s * s + yy * c * c - 2 * xy * c * s - (100.0 / 3.0 + grow))});
+        }
+        MESSAGE("glued rings ", inner, " in ", outer, " gap ", gap, ": worst stress error at the joint ", worst, " MPa");
+        CHECK(worst < 2.5);
+    }
+}
 
 TEST_CASE("contact: a leaning block stands only above its limit") {
     // 1000 N down on a 20 mm foot, 500 N sideways into a wall that starts at 80 mm: without
@@ -3313,7 +3445,8 @@ TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
         REQUIRE(out["ok"] == true);
         CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
         for (const auto& w : out["welds"]["welds"]) {
-            CHECK(w["force_n"].get<double>() == doctest::Approx(4000).epsilon(0.03));
+            // The plate bends and pulls each weld sideways too: 4060 N in all on finer meshes.
+            CHECK(w["force_n"].get<double>() == doctest::Approx(4060).epsilon(0.03));
             // 4000 N on 40 mm: 100 N/mm over a 0.707 x 3 mm throat.
             CHECK(w["weld_stress_mpa"].get<double>() == doctest::Approx(100 / (0.707 * 3)).epsilon(0.1));
             CHECK(w["haz_yield_mpa"].get<double>() == doctest::Approx(250));

@@ -1214,7 +1214,7 @@ inline uint64_t factor_system_key(const std::vector<double>& points, const std::
     for (const BondSpring& s : bs) {
         h = factor_fnv1a(&s.a, sizeof s.a, h);
         h = factor_fnv1a(&s.b, sizeof s.b, h);
-        h = factor_fnv1a(&s.k, sizeof s.k, h);
+        h = factor_fnv1a(s.k.data(), sizeof s.k, h);
     }
     return h;
 }
@@ -2159,7 +2159,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     }
     for (const BondSpring& s : bond_springs) {
         if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b ||
-            !std::isfinite(s.k) || s.k == 0.0) {
+            !s.valid()) {
             res.error = "fea_static: invalid bond spring";
             return res;
         }
@@ -2622,21 +2622,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             return res;
         }
         prof.mark("assemble-elements");
-        // Bonded gap ties (asm-fea): penalty-spring stiffness scattered AFTER element
-        // assembly — 3 diagonal DOF springs per pair, off-diagonal coupling only when
-        // both sides are free. A tie into a fixed node grounds the free side, which is
+        // Bonded ties: penalty-spring stiffness scattered AFTER element assembly. A tie into a fixed node grounds the free side, which is
         // the correct penalty behaviour. Default-empty, so single-part solves are
         // untouched.
         if (!bond_springs.empty()) {
             std::size_t n_applied = 0;
             for (const BondSpring& s : bond_springs) {
                 if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
-                for (int d = 0; d < 3; ++d) {
-                    add_entry(bp, kval, s.a, s.a, d, d, s.k);
-                    add_entry(bp, kval, s.b, s.b, d, d, s.k);
-                    add_entry(bp, kval, s.a, s.b, d, d, -s.k);
-                    add_entry(bp, kval, s.b, s.a, d, d, -s.k);
-                }
+                s.stiffness([&](int row, int i, int column, int j, double k) {
+                    add_entry(bp, kval, row, column, i, j, k);
+                });
                 ++n_applied;
             }
             prof.note("bond springs: %zu applied (of %zu requested)", n_applied,
@@ -3289,19 +3284,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes ||
                         s.a == s.b)
                         continue;
-                    for (int d = 0; d < 3; ++d) {
-                        if (want_tangent) {
-                            add_entry(bp, kval, s.a, s.a, d, d, s.k);
-                            add_entry(bp, kval, s.b, s.b, d, d, s.k);
-                            add_entry(bp, kval, s.a, s.b, d, d, -s.k);
-                            add_entry(bp, kval, s.b, s.a, d, d, -s.k);
-                        }
-                        const double stretch =
-                            s.k * (u[static_cast<std::size_t>(s.a) * 3 + d] -
-                                   u[static_cast<std::size_t>(s.b) * 3 + d]);
-                        f_int[static_cast<std::size_t>(s.a) * 3 + d] += stretch;
-                        f_int[static_cast<std::size_t>(s.b) * 3 + d] -= stretch;
-                    }
+                    s.stiffness([&](int row, int i, int column, int j, double k) {
+                        if (want_tangent) add_entry(bp, kval, row, column, i, j, k);
+                        f_int[static_cast<std::size_t>(row) * 3 + static_cast<std::size_t>(i)] +=
+                            k * u[static_cast<std::size_t>(column) * 3 + static_cast<std::size_t>(j)];
+                    });
                 }
                 for (int p = 0; p < n_pairs; ++p) {
                     if (!contact_active[static_cast<std::size_t>(p)]) continue;
@@ -4879,13 +4866,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // of that support's reaction.
         for (const BondSpring& s : bond_springs) {
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
-            for (int d = 0; d < 3; ++d) {
-                const std::size_t da = static_cast<std::size_t>(s.a) * 3 + d;
-                const std::size_t db = static_cast<std::size_t>(s.b) * 3 + d;
-                const double stretch = s.k * (u_full[da] - u_full[db]);
-                if (fixed_dof[da]) f_int[da] += stretch;
-                if (fixed_dof[db]) f_int[db] -= stretch;
-            }
+            s.stiffness([&](int row, int i, int column, int j, double k) {
+                const std::size_t at = static_cast<std::size_t>(row) * 3 + static_cast<std::size_t>(i);
+                if (fixed_dof[at]) f_int[at] += k * u_full[static_cast<std::size_t>(column) * 3 + static_cast<std::size_t>(j)];
+            });
         }
         for (const FeaBolt& b : bolts)
             for (int row = 0; row < 3; ++row) {

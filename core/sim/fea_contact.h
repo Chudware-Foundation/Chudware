@@ -93,11 +93,23 @@ struct ContactCandidateOptions {
     bool closed_fit = false;
     double closed_fit_gap_mm = -1.0;
     // Directions held at single nodes, as node * 3 + axis. A flat face held straight across is a
-    // symmetry plane: the part goes on behind it. It is then no surface, its rim no edge, and a
-    // glued node on it belongs half to the part behind.
+    // symmetry plane: the part goes on behind it. It is then no surface, and its rim no edge.
     std::vector<int> roller_dofs;
     // Spacing (mm) of ContactCandidateSet::interface_points. 0 = none.
     double interface_sample_mm = 0.0;
+};
+
+// Two glued faces where they lie over each other: a piece inside one mesh face of either body.
+struct GluedPiece {
+    int a = 0, b = 0;  // the surface node nearest to it, on the body with the lower and the higher number
+    std::array<double, 3> at{};
+    std::array<double, 3> normal{};  // unit, from a to b
+    double area_mm2 = 0.0;
+    double gap_mm = 0.0;
+    // The glue's force on the first body as a sum of stiffness (row by row, N/mm) times movement.
+    std::vector<std::pair<int, std::array<double, 9>>> pull;
+
+    std::array<double, 3> force_on_a(const std::vector<double>& displacement) const;
 };
 
 struct ContactCandidateSet {
@@ -110,26 +122,15 @@ struct ContactCandidateSet {
     // a row. The springs of a coarse mesh are too far apart to mark the interface.
     std::vector<double> interface_points;
     int support_normal_analytic_pairs = 0;
-    // Nodes on one body glued to the point of the other they sit at: they carry all three components
-    // of relative displacement, including tension, through the BondSpring kernel.
-    std::vector<ContactSpring> bonded;
-    // The springs that carry `bonded` in the solve: see BondTies.
+    std::vector<GluedPiece> bonded;
+    // The springs that carry `bonded` in the solve.
     std::vector<BondSpring> bond_springs;
-    // One per entry of `bonded`: the node tied, and where its springs start in `bond_springs`.
-    struct BondTie {
-        int node;
-        std::size_t first;
-    };
-    std::vector<BondTie> bond_ties;
     // Dense component ordinal per node (0..n_components-1); -1 for a node no element
     // references. Stable: ordinals follow ascending lowest-node-id per component.
     std::vector<int> component;
     int n_components = 0;
     // group id (ContactSpring::group) -> the two component ordinals it joins, ascending.
     std::vector<std::array<int, 2>> group_components;
-    // Mean first-edge length of the mesh (mm) — the scale of the glue, and how far apart two glued
-    // nodes may lie sideways.
-    double char_len_mm = 0.0;
     int surface_nodes = 0;
     // ── Interface resolution facts, measured ON the candidate set ───────────────
     // The element size AT THE INTERFACE, not the study's background size: the median
@@ -363,6 +364,9 @@ inline constexpr double kMaxPointError = 0.05;
 // contact 4 % low, three times as much took more rounds and changed it by 1 %
 // (docs/simulation/SOLVER_VERIFICATION.md, "Contact against Hertz").
 inline constexpr double kContactStiffness = 10.0;
+// The same for glued faces. A joint then gives by a thirtieth of what an element stretches. Much more
+// than that disturbs the stress at a round joint with a gap (docs/simulation, "Glued joints").
+inline constexpr double kBondStiffness = 30.0;
 // Elements across the candidate patch required when the faces touch (gap <= 0):
 // h_interface <= sqrt(candidate_area) / 3, i.e. three elements across a square
 // patch of the same area. Below that a "pressure" is one or two nodes wide.

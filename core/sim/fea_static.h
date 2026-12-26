@@ -13,6 +13,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -275,17 +276,45 @@ void fea_factor_cache_clear();
 //   nodal_forces   : n*3 flat applied nodal force vector (N); same length as points
 //   nodes_per_elem : 4 (tet4, parity path), 10 (tet10), or 8 (hex8, structured grid)
 //
-// Penalty tie between two mesh nodes (asm-fea bonded contact across a small assembly
-// gap): couples all 3 DOFs of node a to node b with stiffness k (N/mm per DOF). Springs
+// Penalty tie between two mesh nodes (bonded contact, also across a small assembly gap). Springs
 // to a FIXED node ground the free side (correct penalty behaviour). Used by fea_run to
 // bond disconnected mesh components (an imported assembly whose parts have design
 // clearances) so the load path crosses the joints instead of the system going singular.
 // A tie to a point INSIDE an element is a set of these springs, some with k < 0
-// (BondTies in fea_contact.h); the set as a whole is positive semi-definite.
+// (BondTies in fea_contact.h), and glued faces make a set too; the set as a whole is symmetric and
+// positive semi-definite.
 struct BondSpring {
     int a = 0;
     int b = 0;
-    double k = 0.0;
+    // N/mm, row by row: the force on a is k (u_b - u_a), the one on b is k transposed (u_a - u_b).
+    std::array<double, 9> k{};
+
+    BondSpring() = default;
+    BondSpring(int from, int to, double every_way)
+        : a(from), b(to), k{every_way, 0.0, 0.0, 0.0, every_way, 0.0, 0.0, 0.0, every_way} {}
+
+    bool same_every_way() const {
+        return k[0] == k[4] && k[0] == k[8] && k[1] == 0.0 && k[2] == 0.0 && k[3] == 0.0 && k[5] == 0.0 &&
+               k[6] == 0.0 && k[7] == 0.0;
+    }
+    bool valid() const {
+        double sum = 0.0;
+        for (const double x : k) sum += std::abs(x);
+        return std::isfinite(sum) && sum > 0.0;
+    }
+    // Calls add(node, axis, other node, other axis, stiffness) for each entry of the stiffness matrix.
+    template <class Add>
+    void stiffness(const Add& add) const {
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) {
+                const double x = k[static_cast<std::size_t>(3 * r + c)];
+                if (x == 0.0) continue;
+                add(a, r, a, c, x);
+                add(b, c, b, r, x);
+                add(a, r, b, c, -x);
+                add(b, c, a, r, -x);
+            }
+    }
 };
 
 // A bolt (or stud) as the solver sees it: a force between two seats, each the mean motion of

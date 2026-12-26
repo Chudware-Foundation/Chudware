@@ -5191,7 +5191,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    system, written immediately before the solve: {points [[x,y,z] mm],
                    elems [[node ids]], nodes_per_elem, fixed_nodes [flat node-index list,
                    each pinning all 3 DOFs], nodal_forces [[fx,fy,fz] N per node],
-                   E_mpa, nu, bond_springs, contact_springs}. For an independent
+                   E_mpa, nu, bond_springs (k one number, or 3x3 row by row),
+                   contact_springs}. For an independent
                    cross-solve (CalculiX etc.); a write failure fails the run. A relative
                    path is project-root relative.
 

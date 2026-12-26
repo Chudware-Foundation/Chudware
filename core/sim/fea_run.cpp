@@ -4719,16 +4719,15 @@ static nlohmann::json fea_run_static_impl(
                 return contact_opts.node_body_ordinal ? contact_opts.node_body_ordinal(node)
                     : contact_set.component[static_cast<size_t>(node)] + 1;
             };
-            auto describe_interfaces = [&](const char* kind, const std::vector<ContactSpring>& springs,
+            auto describe_interfaces = [&](const char* kind, const auto& springs,
                                            const std::vector<std::array<int, 2>>& declared) {
-                struct Facts { int pairs = 0; double area = 0; std::set<int> nodes; };
+                struct Facts { int pairs = 0; double area = 0; };
                 std::map<std::array<int, 2>, Facts> facts;
                 for (const auto& s : springs) {
                     const int a = body_ordinal(s.a), b = body_ordinal(s.b);
                     auto& f = facts[{std::min(a, b), std::max(a, b)}];
                     ++f.pairs;
-                    // Glue is counted by the nodes it holds; a contact point has an area of its own.
-                    if (s.group >= 0 || f.nodes.insert(s.a).second) f.area += s.area_mm2;
+                    f.area += s.area_mm2;
                 }
                 for (const auto& [pair, f] : facts)
                     interface_packet[kind].push_back(json{{"a", pair[0]}, {"b", pair[1]},
@@ -4940,6 +4939,23 @@ static nlohmann::json fea_run_static_impl(
                 gap_mm = parsed;
             }
             if (gap_mm > 0.0) {
+                // Faces that lie over each other are glued over those faces.
+                ContactCandidateOptions over_faces;
+                over_faces.max_gap_mm = gap_mm;
+                over_faces.default_interface = InterfaceKind::Bonded;
+                over_faces.roller_dofs = all_roller_dofs;
+                if (per_body_material) over_faces.pair_modulus = pair_modulus;
+                ContactCandidateSet glued = fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, over_faces);
+                if (!glued.error.empty())
+                    return json{{"ok", false}, {"error", "fea_static: " + glued.error}, {"notes", notes}};
+                bond_springs = std::move(glued.bond_springs);
+                const auto parts_of = [&](int a, int b) {
+                    const int ra = find(a), rb = find(b);
+                    return std::pair<int, int>{std::min(ra, rb), std::max(ra, rb)};
+                };
+                std::set<std::pair<int, int>> joined;
+                for (const GluedPiece& s : glued.bonded) joined.insert(parts_of(s.a, s.b));
+                // Parts that only meet along an edge or at a corner are tied from node to node.
                 // Characteristic element length for the tie stiffness scale: mean first-edge
                 // length over a sample of elements (corner 0 -> corner 1).
                 double h_sum = 0.0;
@@ -4987,7 +5003,7 @@ static nlohmann::json fea_run_static_impl(
                                 if (it == grid.end()) continue;
                                 for (int j : it->second) {
                                     const int cj = find(j);
-                                    if (cj == ci) continue;
+                                    if (cj == ci || joined.count(parts_of(i, j)) != 0) continue;
                                     const double dx2 = points[j * 3] - xi;
                                     const double dy2 = points[j * 3 + 1] - yi;
                                     const double dz2 = points[j * 3 + 2] - zi;
@@ -5006,7 +5022,7 @@ static nlohmann::json fea_run_static_impl(
                             ties.add(i, best, pair_modulus(i, best) * char_len, bond_springs);
                     }
                 }
-                bond_ties = tied.size();
+                bond_ties = glued.bonded.size() + tied.size();
                 notes.push_back(
                     "assembly mesh has " + std::to_string(roots.size()) +
                     " disconnected component(s): " +
@@ -5657,7 +5673,7 @@ static nlohmann::json fea_run_static_impl(
         if (!roller_dofs.empty()) dump["roller_dofs"] = roller_dofs;
         json bonds = json::array();
         for (const BondSpring& s : bond_springs)
-            bonds.push_back(json{{"a", s.a}, {"b", s.b}, {"k", s.k}});
+            bonds.push_back(json{{"a", s.a}, {"b", s.b}, {"k", s.same_every_way() ? json(s.k[0]) : json(s.k)}});
         dump["bond_springs"] = std::move(bonds);
         json contacts = json::array();
         for (const ContactSpring& s : contact_set.springs)
@@ -7249,7 +7265,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             return mesh_quality.bodies.empty() ? found.component[static_cast<size_t>(node)] + 1
                                                : ordinal_of(node);
         };
-        for (const ContactSpring& tie : found.bonded) {
+        for (const GluedPiece& tie : found.bonded) {
             const int a = name(tie.a), b = name(tie.b);
             ++pairs[{std::min(a, b), std::max(a, b)}];
             group[static_cast<size_t>(root(found.component[static_cast<size_t>(tie.a)]))] =

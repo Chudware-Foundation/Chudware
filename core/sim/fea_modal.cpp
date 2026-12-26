@@ -455,7 +455,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
     for (const BondSpring& tie : ties)
         if (tie.a < 0 || tie.a >= n_nodes || tie.b < 0 || tie.b >= n_nodes ||
-            !std::isfinite(tie.k) || tie.k == 0.0) {
+            !tie.valid()) {
             res.error = "fea_modal: invalid bonded tie";
             return res;
         }
@@ -628,15 +628,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
     }
     for (const BondSpring& tie : ties)
-        for (int k = 0; k < 3; ++k) {
-            const int a = reduced[tie.a * 3 + k], b = reduced[tie.b * 3 + k];
-            if (a >= 0) trips.emplace_back(a, a, tie.k);
-            if (b >= 0) trips.emplace_back(b, b, tie.k);
-            if (a >= 0 && b >= 0) {
-                trips.emplace_back(a, b, -tie.k);
-                trips.emplace_back(b, a, -tie.k);
-            }
-        }
+        tie.stiffness([&](int row, int i, int column, int j, double k) {
+            const int r = reduced[row * 3 + i], c = reduced[column * 3 + j];
+            if (r >= 0 && c >= 0) trips.emplace_back(r, c, k);
+        });
     // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
     for (const FeaAttachedMass& mass : attached) {
         std::vector<Eigen::Matrix3d> follow;

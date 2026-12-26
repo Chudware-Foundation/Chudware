@@ -1385,7 +1385,7 @@ in both arrays refuses naming the pair; a nonexistent mesh ordinal refuses namin
 the ordinal. Every interfaces declaration preserves separate bodies during meshing
 rather than fusing touching solids. Candidate faces are paired only within
 `contact.max_gap_mm` (default 0.5 mm). Bonded pairs use bilateral three-axis
-`BondSpring` ties at their measured gap; an optional nonnegative `bond_gap_mm`
+`BondSpring` ties over the shared area of their faces; an optional nonnegative `bond_gap_mm`
 further limits that measured bonded gap. Contact pairs use the compression-only
 active set; free pairs contribute neither ties nor contact. A global
 `bond_gap_mm` plus contact without `interfaces` remains contradictory and refuses.
@@ -5036,3 +5036,13 @@ it is refused as before.
 - `material.plasticity` is refused: a life from an S-N curve holds only for a part that stays elastic.
 - `sim_run_static` with contact accepts `stress_change_from`, a list with the `displacement` of other loads on the same
   mesh. It then returns `von_mises_change`, for each of them the von Mises stress of the difference per node.
+
+## Glued faces carry load over their area (2026-12-25)
+
+- Bonded faces, and faces joined by `bond_gap_mm` or a weld, follow each other over the whole area where they lie over
+  each other. Before, single nodes were tied, and the stress at a joint of two unlike meshes could be 50 % off.
+- `pairs` of a bonded interface counts the pieces that the two meshes share. `area_mm2` is their area.
+- `bond_gap_mm` without contact also joins faces whose nodes are further apart than that, as long as the faces are
+  not. Parts that only meet along a line or at a corner are still tied from node to node.
+- In the file of `export_system_path`, `k` of a bond spring is one number, or nine when it couples directions: row by
+  row, with the force on `a` being `k (u_b - u_a)` and the one on `b` its transpose times `(u_a - u_b)`.

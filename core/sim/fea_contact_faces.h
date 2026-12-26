@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -47,9 +48,31 @@ public:
     std::vector<Hit> across(const Eigen::Vector3d& from, const Eigen::Vector3d& line, const ContactFace& own,
                             double opposition) const;
 
+    // A piece where two faces of different bodies lie over each other, inside one face of either.
+    struct Shared {
+        const ContactFace* low = nullptr;   // on the body with the lower number
+        const ContactFace* high = nullptr;
+        Eigen::Vector3d normal;  // unit, from low to high
+        struct Point {
+            Eigen::Vector3d at;  // halfway between the two faces
+            double gap = 0.0;    // from low to high along the normal, mm
+            double area = 0.0;   // the part of the piece it stands for, mm^2
+            std::array<double, 6> low_weights{}, high_weights{};
+            // How fast the weights grow along the face, square to the normal, 1/mm.
+            std::array<Eigen::Vector3d, 6> low_slopes, high_slopes;
+        };
+        std::vector<Point> points;
+    };
+    // Every such piece whose faces lie within reach and face each other. Its points add up any product
+    // of two movements over the piece exactly, so an even pull stays even whatever the two meshes are.
+    void shared(double opposition, const std::function<void(const Shared&)>& visit) const;
+
     const std::vector<ContactFace>& faces() const { return faces_; }
 
 private:
+    // Where the line meets the face or its continuation.
+    bool meet(const ContactFace& face, const Eigen::Vector3d& from, const Eigen::Vector3d& line, double& u,
+              double& v, Hit& hit) const;
     Eigen::Vector3d node(int id) const {
         return Eigen::Vector3d::Map(&points_[static_cast<std::size_t>(id) * 3]);
     }

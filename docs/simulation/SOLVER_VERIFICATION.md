@@ -1709,6 +1709,42 @@ Found and fixed. Each could make a part look safer than it is:
 tooth, and overload. The gear results say so. Some textbook tables were typed from memory and not compared with
 the printed page; the interference table and the gear notch factor are two of them.
 
+### Glued joints
+
+Parts declared as bonded keep their own meshes, and the two meshes rarely fit together at the joint. The faces are
+cut against each other, and each shared piece is held together by a stiffness of `30 E/h` per unit of area, in every
+direction. `h` is the element size and `E` the modulus of the softer part.
+
+*Why an even pull stays even.* On one flat piece the movement of either side is a polynomial of degree 2, and the
+points in the piece add up products of two of them exactly. An even pull `t` therefore puts exactly the forces on both
+faces that `t` itself would. The state "both parts stretch evenly, the joint opens by `t h / 30E`" then balances
+at every node, and by P3 it is the answer.
+
+*Why the joint does not resist a turn.* Across a gap `g` a turn of the whole joint moves one face past the other. The
+glue takes that part off, using the slope of each face: `u₂ − u₁ + ½ g (∇(u₁·n) + ∇(u₂·n))`. Under a shift this
+is zero, and under a turn `ω` it is `g ω×n − g ω×n = 0`. So force and moment both cross the joint.
+
+Steel, tet10, measured on 10 mm blocks and on a ring of 10 to 20 mm radius glued together at 15 mm:
+
+| Case | Exact answer | Largest error at the joint before | Now |
+|---|---|---|---|
+| Even pull, 6 pairs of meshes | 100 MPa everywhere | 17 to 53 MPa | below 0.01 MPa |
+| Bending | 100 MPa at the edge | 12 to 32 MPa | 0.3 to 0.5 MPa |
+| Bending across a gap of 0.3 mm | 100 MPa at the edge | 62 to 175 MPa, growing with finer meshes | 0.4 to 0.5 MPa |
+| Pressure in the ring, 32 to 96 elements around | Lamé, 33 to 167 MPa | 3.6 to 9.5 MPa | 0.3 to 2.0 MPa |
+| The same with a gap of 0.1 mm | Lamé for the ring without the gap | 13 and 28 MPa | 2.0 and 1.7 MPa |
+
+A joint gives by a thirtieth of what one element stretches: 0.6 % on two blocks with three elements each.
+
+This costs time, because every node at the joint is tied to all nodes of the faces opposite it. A plate and bushing with a pin
+took 25 % longer, and two thin slabs glued over their whole face 50 to 60 % longer, with 37 % more memory.
+
+Not covered: whether the glue itself holds. The result shows the stress in the parts, not in the glue line. At the
+outer edge of a joint between unlike materials the stress has no finite value, as at a sharp corner. Parts that
+only meet along a line are tied from node to node.
+
+To run it again: `ctest -R fea_contact`, the cases that start with "glued".
+
 ### Bolts and welds in a contact study
 
 Here the bolts and welds hold real meshed parts together. A bolt is a spring between its head and nut,
@@ -1723,9 +1759,9 @@ on a plate with a 3 mm fillet weld on each side.
 | Share of a pull the bolt takes, pulled right at its head and nut | Two springs side by side | below 0.1 % |
 | Stiffness of the clamped parts | Shigley, equation 8-20, itself an approximation | 14 % stiffer |
 | Friction needed under a twist, two meshes | Each other | 1.0 % |
-| Force in each weld, rib pulled off with 8 kN, three meshes | Half of the pull | 1.3 to 2.3 % high |
-| Stress in the weld throat, same cases | Force over throat area | 5 to 7 % high |
-| Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 3, 21 and 20 % above it |
+| Force in each weld, rib pulled off with 8 kN, seven meshes | Half of the pull | 0.6 to 4.1 % high. The plate bends and pulls the welds sideways too, 1.5 % on the finest |
+| Stress in the weld throat, same cases | Force over throat area | 1 to 8 % high |
+| Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 49, 22 and 26 % above it, on the safe side |
 | Peak stress at a tightened M8 bolt, 4 and 2.5 mm mesh, and 4 mm quadratic | The pressure under its head, 167 MPa | 15 % and 7 % below, 10 % above |
 | Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 14 % and 5 % below, 3 % above |
 
@@ -1831,6 +1867,7 @@ How far each solver can be relied on today:
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear and hollow sphere with its bursting pressure, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
+| Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 14 % of the exact value |
 | Flow inside pipes and ducts (3-D) | Exact laminar flow, correlations, two bend measurements that disagree by 42 %, [section 4](#flow-inside-pipes-and-ducts) | Straight pipe and duct: design work. Bends and area changes: only with the error the result states. "Unchecked" means that no comparable case was measured: use published loss data |

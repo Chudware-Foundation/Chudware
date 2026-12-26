@@ -189,7 +189,7 @@ bool FeaWelds::in_part(const Weld& w, std::size_t element) const {
 std::string FeaWelds::joined(const ContactCandidateSet& pairs, bool separate_parts) {
     component_ = pairs.component;
     for (std::size_t t = 0; t < pairs.bonded.size(); ++t) {
-        const std::vector<std::size_t> held_by = welds_at(RemotePoint::node(points_, pairs.bond_ties[t].node));
+        const std::vector<std::size_t> held_by = welds_at(Vector3d::Map(pairs.bonded[t].at.data()));
         for (std::size_t at : held_by) {
             Weld& w = welds_[at];
             w.ties.push_back({t, 1.0 / static_cast<double>(held_by.size())});
@@ -332,18 +332,10 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
             std::map<std::pair<std::size_t, std::pair<int, int>>, Piece> found;  // piece, joined parts
             Vector3d total = Vector3d::Zero();
             for (const auto& [t, share] : w.ties) {
-                const auto& tie = pairs.bond_ties[t];
-                const ContactSpring& pair = pairs.bonded[t];
-                const std::size_t end = t + 1 < pairs.bond_ties.size() ? pairs.bond_ties[t + 1].first : pairs.bond_springs.size();
-                Vector3d force = Vector3d::Zero();
-                for (std::size_t k = tie.first; k < end; ++k) {
-                    const BondSpring& b = pairs.bond_springs[k];
-                    if (b.a == tie.node)
-                        force += b.k * (RemotePoint::node(result.displacement, b.a) - RemotePoint::node(result.displacement, b.b));
-                }
-                force *= share;
-                if (tie.node == pair.b) force = -force;  // always the first part's pull on the second
-                const double at = nearest(i, RemotePoint::node(points_, tie.node)).at;
+                const GluedPiece& pair = pairs.bonded[t];
+                const std::array<double, 3> back = pair.force_on_a(result.displacement);
+                const Vector3d force = -share * Vector3d::Map(back.data());  // the first part's pull on the second
+                const double at = nearest(i, Vector3d::Map(pair.at.data())).at;
                 std::size_t piece = 0;
                 while (piece + 2 < cuts.size() && at > cuts[piece + 1]) ++piece;
                 Piece& p = found[{piece, {component_[static_cast<std::size_t>(pair.a)], component_[static_cast<std::size_t>(pair.b)]}}];
