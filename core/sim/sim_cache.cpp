@@ -96,10 +96,16 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /37: glued faces follow each other over their whole area, not from node to node.
 // /38: parts with fillets that fade out or with rounded pipe joints keep their edges.
 // /39: touching faces press on each other over the pieces they share, and gaps are read along the push.
-// /40: the bore of a boss that touches the edge of its plate stays open.
+// /40: a study that can yield gives the load at which the part collapses.
+// /41: a fatigue study with contact also counts the loads between the ends of its cycle.
+// /42: a static study with contact says when the stress was higher before the full load.
+// /43: values beside a sharp edge that a part presses on are marked, with the value elsewhere.
+// /44: values where a bolt squeezes the part are marked, with the value without that squeeze.
+// /45: a static study says how far the mesh can throw its peak stress off.
+// /46: a fatigue life at a fixed face comes from the stress read there, not from the field at the clamp.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/40";
+constexpr const char* kCacheSchema = "chudware-simcache/47";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
