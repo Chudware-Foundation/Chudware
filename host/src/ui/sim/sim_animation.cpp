@@ -34,7 +34,8 @@ Clip clipOf(const AppState& st, const Study& s) {
         if (clip.states > 1) clip.kind = Kind::Time;
 #endif
     } else if (st.docMeshHasDisp) {
-        clip.kind = s.type == StudyType::Modal      ? Kind::Swing
+        clip.sized = s.type == StudyType::FreqResponse;
+        clip.kind = s.type == StudyType::Modal || clip.sized ? Kind::Swing
                     : s.type == StudyType::Buckling ? Kind::Shape
                     : isStaticFamily(s.type)        ? Kind::Load
                                                     : Kind::None;
@@ -67,6 +68,16 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
     case Kind::Shape:
         return "The shape the part starts to buckle into. A buckling shape has no real size.";
     case Kind::Swing: {
+        if (clip.sized) {
+            double hz = 0.0;
+            const bool sine = field == "shaking_sine" && s.advResult.contains("shaking") &&
+                              finiteNumber(s.advResult["shaking"].value("sine", nlohmann::json::object()),
+                                           "peak_stress_hz", hz);
+            return sine ? "One full swing at " + kit::fmtQuantity(hz, "Hz", 4) +
+                              ", where the stress is highest, slowed down. The movement is relative to the supports."
+                        : "The movement that adds most to the stress, at three times its root mean square. Random "
+                          "shaking mixes it with others.";
+        }
         const int mode = shapeModeOf(field);
         std::string text = "One full swing";
         if (mode > 0 && mode <= (int)s.freqs.size())
@@ -81,10 +92,12 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
     }
 }
 
+// A mode or buckling shape, which has no size of its own.
+bool shapeOnly(const Clip& clip) { return clip.kind == Kind::Shape || (clip.kind == Kind::Swing && !clip.sized); }
+
 std::string scaleNote(const Clip& clip, float scale) {
-    if (clip.kind == Kind::Shape || clip.kind == Kind::Swing)
-        return "The movement is drawn at a size chosen for this picture.";
-    if (clip.kind != Kind::Load) return {};
+    if (shapeOnly(clip)) return "The movement is drawn at a size chosen for this picture.";
+    if (clip.kind != Kind::Load && !clip.sized) return {};
     if (scale == 0.0f) return "The deformation is not drawn.";
     if (scale == 1.0f) return "The deformation is drawn at its real size.";
     return "The deformation is drawn " + kit::fmtValue(scale, 3) +
@@ -305,10 +318,10 @@ void Player::drawNote(const AppState& st, const simscene::ViewportCtx& vp, ImDra
     if (!active_) return;
     std::vector<std::string> lines;
     if (std::string now = moment(poseAt(clip_, phase_)); !now.empty()) lines.push_back(std::move(now));
-    if (clip_.kind == Kind::Load && st.renderer)
+    if ((clip_.kind == Kind::Load || clip_.sized) && st.renderer)
         lines.push_back(scaleNote(clip_, st.renderer->deformScale()));
     if (note_ == kIllustration) lines.push_back("Illustration between 0 % and 100 %, not solved states");
-    if (clip_.kind == Kind::Shape || clip_.kind == Kind::Swing) lines.push_back("Shape only, no real size");
+    if (shapeOnly(clip_)) lines.push_back("Shape only, no real size");
     if (lines.empty()) return;
     ImVec2 lo = vp.imgMin, hi = vp.imgMax;
     ui::viewportClearRect(lo, hi);
@@ -341,7 +354,7 @@ bool Player::film(AppState& st, const Study& s, Film& out) {
     out.seconds = seconds_ / kSpeeds[speed_];
     out.stillPhase = active_ ? phase_ : solvedPhase(clip_);
     nameFilm(st, s.name, out);
-    const bool must = note_ == kIllustration || clip_.kind == Kind::Shape || clip_.kind == Kind::Swing;
+    const bool must = note_ == kIllustration || shapeOnly(clip_);
     if (must) out.always = note_;
     if (std::string scale = scaleNote(clip_, st.renderer->deformScale()); !scale.empty())
         out.caption.notes.push_back(std::move(scale));

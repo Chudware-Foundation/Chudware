@@ -4,6 +4,7 @@
 #include "vibration_limits.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -149,6 +150,24 @@ std::string simExportPath(const std::string &docId,
   // Relative paths are intentionally server-owned in daemon/WASM mode.
   return engine::daemonMode() ? leaf : appdataAppDir() + "/cache/" + leaf;
 }
+
+// The base motion of a vibration study as the user set it.
+struct Shake {
+  std::array<double, 3> axis{};
+  double damping = 0.02, accelG = 1.0;
+};
+Shake shakeOf(const nlohmann::json &record) {
+  Shake out;
+  int direction = 2;
+  if (const auto adv = record.find("adv"); adv != record.end() && adv->is_object()) {
+    if (adv->contains("fr_dir") && (*adv)["fr_dir"].is_number_integer()) direction = (*adv)["fr_dir"].get<int>();
+    finiteNumber(*adv, "fr_zeta", out.damping);
+    finiteNumber(*adv, "fr_base_g", out.accelG);
+  }
+  out.axis[(size_t)(direction < 0 || direction > 2 ? 2 : direction)] = 1.0;
+  return out;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- run (ported
@@ -621,6 +640,11 @@ void SimManager::runStaticOrModal(AppState &st, Study &s) {
                       {"nu", material.nu},
                       {"density_g_cm3", material.density_g_cm3},
                       {"yield_mpa", material.yield_mpa}};
+    // Whether a shaken part cracks after some time. Zero means the library does not know it.
+    if (s.type == StudyType::FreqResponse && material.ultimate_mpa > 0.0 && material.endurance_mpa > 0.0) {
+      prep->material["ultimate_mpa"] = material.ultimate_mpa;
+      prep->material["endurance_mpa"] = material.endurance_mpa;
+    }
   }
 
   beginExportPrep(st, s, prep);
@@ -1153,6 +1177,18 @@ void SimManager::finishStaticModalPrep(
     }
     if (prep->type == StudyType::Modal || prep->type == StudyType::FreqResponse)
       copyNativeKeys(study, record, {"masses"});
+    if (prep->type == StudyType::FreqResponse) {
+      const Shake shake = shakeOf(record);
+      auto &motion = study["base_motion"];
+      motion = {{"direction", record.value("excitation_dir", nlohmann::json(shake.axis))},
+                {"damping", record.value("zeta", nlohmann::json(shake.damping))},
+                {"accel_g", record.value("base_accel_g", nlohmann::json(shake.accelG))},
+                {"sweep_hz", record.value("sweep_hz", nlohmann::json{10.0, 2000.0})}};
+      // One point has no width, so there is no random stress.
+      if (const auto psd = record.find("psd_breakpoints");
+          psd != record.end() && psd->is_array() && psd->size() > 1)
+        motion["psd"] = *psd;
+    }
     // Canonical mesh aliases are used only when the native key was not explicitly authored.
     for (const auto &alias : {std::pair<const char *, const char *>{"mesh_fineness", "fineness"},
                               {"mesh_target_mm", "target_size_mm"},
@@ -1994,9 +2030,6 @@ void SimManager::drainSimClientJob(AppState &st) {
         }
       } else if (!s.resultSummary.empty()) {
         const auto &sm = s.resultSummary;
-        const auto fosText = [](double fos) {
-          return fos >= 15.0 - 1e-6 ? std::string("15 or more") : kit::fmtValue(fos, 3);
-        };
         // A marked value carries the value elsewhere with it.
         const auto rest = [&](const char *key, const auto &text) {
           if (!loosenote::affected(sm, key)) return std::string();
@@ -2014,8 +2047,8 @@ void SimManager::drainSimClientJob(AppState &st) {
         s.summary += !noFos.empty()          ? "min FoS " + noFos
                      : yieldedShare(s) > 0.0 ? kit::fmtValue(100.0 * yieldedShare(s), 3) + " % of the part yields"
                      : !draftNote(s).empty() ? std::string("coarse mesh, no safety factor")
-                                             : "min FoS " + fosText(sm.value("min_fos", 0.0)) +
-                                                   rest("min_fos", fosText);
+                                             : "min FoS " + factorText(sm.value("min_fos", 0.0)) +
+                                                   rest("min_fos", factorText);
       }
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
@@ -2173,26 +2206,21 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
     failNow("Vibration: modal basis dimensions or values are invalid");
     return;
   }
-  double dir[3] = {0, 0, 0};
-  int direction = s.frDir;
-  double zeta = s.frZeta, baseG = s.frBaseG;
-  if (record.contains("adv") && record["adv"].is_object()) {
-    const auto &adv = record["adv"];
-    if (adv.contains("fr_dir") && adv["fr_dir"].is_number_integer())
-      direction = adv["fr_dir"].get<int>();
-    finiteNumber(adv, "fr_zeta", zeta);
-    finiteNumber(adv, "fr_base_g", baseG);
-  }
-  dir[direction < 0 || direction > 2 ? 2 : direction] = 1.0;
+  const Shake shake = shakeOf(record);
   nlohmann::json params = {
       {"freqs_hz", modalRes["freqs_hz"]},
       {"mode_shapes", modalRes["mode_shapes"]},
       {"participation", modalRes.value("participation", nlohmann::json::array())},
       {"n_nodes", modalRes.value("n_nodes", 0)},
-      {"excitation_dir", {dir[0], dir[1], dir[2]}},
-      {"zeta", zeta},
-      {"base_accel_g", baseG},
+      {"excitation_dir", shake.axis},
+      {"zeta", shake.damping},
+      {"base_accel_g", shake.accelG},
   };
+  nlohmann::json shaking = modalRes.value("shaking", nlohmann::json::object());
+  for (const char *kind : {"sine", "random"})
+    if (shaking.contains(kind))
+      for (const char *field : {"von_mises", "movement"}) shaking[kind].erase(field); // in the overlay
+  params["shaking"] = shaking;
   copyNativeKeys(params, record,
                  {"excitation_dir", "zeta", "base_accel_g",
                   "sweep_hz", "psd_breakpoints", "vibration_spec"});
@@ -2202,10 +2230,12 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   s.summary = "Post-processing (modal superposition)\xe2\x80\xa6";
   const std::string sid = s.id;
   nlohmann::json modalEvidence = nlohmann::json::object();
-  copyNativeKeys(modalEvidence, modalRes, {"provenance", "mesh_quality", "input_hash", "warnings"});
+  copyNativeKeys(modalEvidence, modalRes,
+                 {"provenance", "mesh_quality", "input_hash", "warnings", "overlay_aicm"});
   st.rpc.call(
       "sim_freq_response", params,
-      [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence)](const core::RpcResult &r) {
+      [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence),
+       shaking = std::move(shaking)](const core::RpcResult &r) {
         advRunning_ = false;
         if (staticModalPrep_ == prep)
           staticModalPrep_.reset();
@@ -2280,16 +2310,21 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
           }
           stu.advResult = r.result;
           stu.advResult["modal_evidence"] = modalEvidence;
+          stu.advResult["shaking"] = shaking;
           stu.advisor = parseAdvisor(r.result);
           stu.warnings = savedresult::warnings(modalEvidence);
           if (const std::string band = r.result.value("band_warning", std::string()); !band.empty())
             stu.warnings.push_back("vibration_band: " + band);
           const vibration::Limits limits = vibration::limits(r.result.value("verdict", nlohmann::json()));
-          stu.summary = "Peak " + kit::fmtValue(peakAccel, 3) + " g at " +
+          const vibration::Strength strength = vibration::strength(shaking);
+          stu.summary = (strength.fos ? "Safety factor " + factorText(*strength.fos) + " \xc2\xb7 " : "") +
+                        "Peak " + kit::fmtValue(peakAccel, 3) + " g at " +
                         kit::fmtQuantity(peakFreq, "Hz", 4) + " \xc2\xb7 " +
                         (limits.text.empty() ? "" : limits.text + " \xc2\xb7 ") +
                         simJsonText(r.result, "damping_assumption", "damping_assumption", "assumed damping");
           stu.hasResult = true;
+          if (shaking.contains("sine"))
+            showSolvedField(st, stu, modalEvidence, "shaking_sine", simOriginActive(st, this, docId));
           persist(st, docId, stu);
           node_ = SimNode::Results;
           st.addLog("[sim] frequency response done: " + stu.summary);

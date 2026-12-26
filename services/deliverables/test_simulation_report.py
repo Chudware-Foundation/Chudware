@@ -82,6 +82,16 @@ def test_solver_charts(kind, result, expected):
     assert expected in html and "<svg" in html and "<polyline" in html
 
 
+def test_a_shaken_part_reports_its_stress_and_both_factors():
+    sine = {"accel_g": 2.5, "max_von_mises_mpa": 41.2, "min_fos": 6.07, "endurance_fos": 3.8, "peak_stress_hz": 204.5,
+            "inner_corner": {"affected": ["max_von_mises_mpa"], "elsewhere": {"max_von_mises_mpa": 30.5}}}
+    html = report("fea_frequency_response", {"shaking": {"damping": 0.02, "sine": sine}, "harmonic": {
+        "sweep_hz": [4, 5], "accel_g": [7, 8]}})["html"]
+    for text in ("Steady vibration", "Base acceleration (g)", "2.5", "41.2", "30.5", "sharp inner corner", "Endless-life factor", "204.5", "own weight"):
+        assert text in html, text
+    assert "Random vibration" not in html
+
+
 def test_no_fixture_mask_claim_when_no_nodes_excluded():
     env = report("static", {"summary": {"max_von_mises_raw_mpa": 77, "summary_nodes_excluded": 0}})
     assert "excludes two element rings" not in env["html"]

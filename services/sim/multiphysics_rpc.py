@@ -350,7 +350,7 @@ def _sim_freq_response(params: dict) -> dict:
         if spec is not None and not isinstance(spec, dict):
             raise ValueError("vibration_spec must be an object")
         verdict = evaluate_vibration_spec(
-            spec, harmonic, random if random.get("ok") else None)
+            spec, harmonic, random if random.get("ok") else None, params.get("shaking"))
     except (TypeError, ValueError, OverflowError) as exc:
         return {"ok": False, "error": f"invalid frequency-response setup: {exc}"}
 

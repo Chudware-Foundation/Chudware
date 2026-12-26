@@ -1,12 +1,16 @@
 // What a vibration response says about the limits the user set, in words for the results card.
 // `verdict` is the block of services/sim/vibration.py: checks of {check, limit, actual, passed,
-// reason}. No GUI types: host/tests.
+// reason}. No GUI types: host/tests. `shaking` is the engine's block with the stress and the safety
+// factors (contracts/worker_rpc.md, "Stress while the supports shake").
 #pragma once
 
 #include <cstdio>
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
+
+#include "loose_note.h"
 
 namespace ui::vibration {
 
@@ -25,34 +29,79 @@ inline Limits limits(const nlohmann::json &verdict) {
   for (const auto &c : verdict["checks"]) {
     if (!c.is_object() || !c.contains("limit") || !c["limit"].is_number())
       continue;
-    const bool random = c.value("check", std::string()) == "max_grms";
-    const std::string name = random ? "random response" : "peak response";
+    const std::string check = c.value("check", std::string());
+    const bool random = check == "max_grms";
+    const bool factor = check == "min_safety_factor" || check == "min_endurance_factor";
+    const std::string name = random                          ? "random response"
+                             : check == "min_safety_factor" ? "safety factor"
+                             : factor                       ? "endless-life factor"
+                                                            : "peak response";
     char limit[32], actual[32];
-    std::snprintf(limit, sizeof limit, "%.4g g", c["limit"].get<double>());
+    std::snprintf(limit, sizeof limit, factor ? "%.4g" : "%.4g g", c["limit"].get<double>());
     const auto add = [](std::string &list, const std::string &item) { list += (list.empty() ? "" : ", ") + item; };
     if (!c.contains("actual") || !c["actual"].is_number()) {
       out.open = true;
-      add(open, random ? "the random response has a limit but no random vibration was entered"
-                       : "the peak response was not calculated");
+      add(open, factor   ? "the " + name + " could not be calculated"
+                : random ? "the random response has a limit but no random vibration was entered"
+                         : "the peak response was not calculated");
       continue;
     }
-    std::snprintf(actual, sizeof actual, "%.4g g", c["actual"].get<double>());
-    if (c["actual"].get<double>() > c["limit"].get<double>()) {
-      out.over = (random ? out.randomOver : out.peakOver) = true;
+    std::snprintf(actual, sizeof actual, factor ? "%.4g" : "%.4g g", c["actual"].get<double>());
+    const double beyond = c["actual"].get<double>() - c["limit"].get<double>();
+    if (factor ? beyond < 0.0 : beyond > 0.0) {
+      out.over = true;
+      if (!factor) (random ? out.randomOver : out.peakOver) = true;
       add(over, name + " " + actual + ", limit " + limit);
     } else if (!c.value("passed", false)) {
       out.open = true;
-      add(open, name + " " + actual + " is under " + limit + ", but resonances are missing");
+      add(open, name + " " + actual + " is " + (factor ? "above " : "under ") + limit + ", but resonances are missing");
     } else {
       add(held, name + " " + actual + ", limit " + limit);
     }
   }
   if (out.over)
-    out.text = "Over the limit: " + over + ".";
+    out.text = "Outside the limits: " + over + ".";
   if (out.open)
     out.text += (out.text.empty() ? "" : " ") + ("Not confirmed: " + open + ".");
   if (!out.over && !out.open && !held.empty())
     out.text = "Within the limits: " + held + ".";
+  return out;
+}
+
+// The lowest value of `key` over the sine and the random shaking, each by the part's own places: a value at
+// a sharp inner corner or a loose element follows the mesh.
+inline std::optional<double> lowest(const nlohmann::json &shaking, const char *key) {
+  std::optional<double> least;
+  for (const char *kind : {"sine", "random"}) {
+    if (!shaking.is_object() || !shaking.contains(kind)) continue;
+    const auto &block = shaking[kind];
+    auto value = loosenote::elsewhere(block, key);
+    if (!value && block.contains(key) && block[key].is_number()) value = block[key].get<double>();
+    if (!value) return std::nullopt;
+    if (!least || *value < *least) least = value;
+  }
+  return least;
+}
+
+// Whether the part survives, in words. Empty when the study has no safety factor.
+struct Strength {
+  std::optional<double> fos, endures;
+  bool fails = false;
+  std::string text;
+};
+inline Strength strength(const nlohmann::json &shaking) {
+  Strength out;
+  out.fos = lowest(shaking, "min_fos");
+  out.endures = lowest(shaking, "endurance_fos");
+  if (!out.fos) return out;
+  if (*out.fos < 1.0)
+    out.text = "The part yields while it shakes.";
+  else if (out.endures && *out.endures < 1.0)
+    out.text = "The part does not yield, but it cracks after some time at this level.";
+  else
+    out.text = out.endures ? "The part carries this vibration for as long as it lasts."
+                           : "The part does not yield while it shakes.";
+  out.fails = *out.fos < 1.0 || (out.endures && *out.endures < 1.0);
   return out;
 }
 

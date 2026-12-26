@@ -194,6 +194,44 @@ def test_first_frequencies_of_a_clamped_bar(tools):
         assert got == pytest.approx(thin, rel=0.02)
 
 
+def test_stress_of_a_bar_whose_support_shakes(tools):
+    """Euler-Bernoulli: for one g the clamp carries 3 rho g L^2 / h, of which the first mode has 2.672.
+    At its resonance that share is 1 / (2 zeta) times as high, a quarter of a cycle late."""
+    length, high, zeta, level = 200.0, 10.0, 0.02, 2.0
+    doc = _part(tools, "e2e shaken", _box("Bar", (length, 20, high), (0, 0, 0)))
+    unit = RHO * 1e-9 * 9806.65 * length**2 / high  # MPa
+    first = _frequencies(_run(tools, "run_fea_modal", doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=1))[0]
+    density = 0.01
+    out = _run(tools, "run_fea_frequency_response", doc_id=doc, fixtures=["-x"], zeta=zeta, base_accel_g=level,
+               material=STEEL | {"ultimate_mpa": 400.0, "endurance_mpa": 200.0}, sweep_hz=[20, 2000],
+               psd_breakpoints=[[20, density], [2000, density]], vibration_spec={"min_safety_factor": 1.5})
+    sine, random = out["shaking"]["sine"], out["shaking"]["random"]
+    exact = level * unit * math.hypot(3 - 2.672, 2.672 / (2 * zeta))
+    assert sine["peak_stress_hz"] == pytest.approx(first, rel=0.01)
+    assert sine["peak_at_fixed_face"] is True
+    assert sine["max_von_mises_mpa"] == pytest.approx(exact, rel=0.05)
+    assert sine["min_fos"] == pytest.approx(YIELD / exact, rel=0.05)
+    machined = 200 * 0.85 * 4.51 * 400**-0.265
+    assert sine["endurance_fos"] == pytest.approx(machined / exact, rel=0.05)
+    # Miles: the mean square of a mode in a flat spectrum. The other modes add little.
+    miles = 3 * unit * 2.672 * math.sqrt(math.pi / 2 * first * density / (2 * zeta))
+    assert random["max_von_mises_mpa"] == pytest.approx(miles, rel=0.05)
+    assert "von_mises" not in sine and "movement" not in sine
+    assert out["verdict"]["passed"] is True, out["verdict"]
+
+
+def test_shaking_that_breaks_a_bar_says_so(tools):
+    doc = _part(tools, "e2e shaken hard", _box("Bar", (200, 20, 10), (0, 0, 0)))
+    study = {"doc_id": doc, "fixtures": ["-x"], "sweep_hz": [20, 2000],
+             "material": STEEL | {"ultimate_mpa": 400.0, "endurance_mpa": 200.0}}
+    cracks = _run(tools, "run_fea_frequency_response", **study, base_accel_g=10)
+    assert cracks["shaking"]["sine"]["endurance_fos"] < 1 < cracks["shaking"]["sine"]["min_fos"]
+    assert any(w.startswith("cracks_while_shaking:") for w in cracks["warnings"]), cracks["warnings"]
+    yields = _run(tools, "run_fea_frequency_response", **study, base_accel_g=30)
+    assert yields["shaking"]["sine"]["min_fos"] < 1
+    assert any(w.startswith("yields_while_shaking:") for w in yields["warnings"]), yields["warnings"]
+
+
 def _frequencies(out) -> list[float]:
     found = out.get("freqs_hz") or out.get("frequencies_hz") or out.get("summary", {}).get("freqs_hz")
     assert found, out

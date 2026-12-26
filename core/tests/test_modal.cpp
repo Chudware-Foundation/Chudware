@@ -8,12 +8,14 @@
 
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <map>
 #include <utility>
 #include <vector>
 
 #include "sim/fea_modal.h"
+#include "sim/fea_vibration.h"
 
 namespace {
 
@@ -381,8 +383,14 @@ TEST_CASE("modal: an attached mass lowers a cantilever's frequency as beam theor
         CAPTURE(e);
         const Eigen::Vector3d at = tie->centroid + Eigen::Vector3d(e, 0, 0);
         const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.30, rho, m.fixed, 2, 10,
-                                                   {}, {{grams, at, *tie}});
+                                                   {}, {{grams, at, *tie}}, {}, {}, Eigen::Vector3d::UnitY());
         REQUIRE(r.ok);
+        if (e == 0.0) {  // one g sideways bends the beam by the weight at its tip and its own
+            double most = 0.0;
+            for (std::size_t i = 1; i < r.steady_shape.size(); i += 3) most = std::max(most, std::abs(r.steady_shape[i]));
+            const double g = 9806.65e-6;  // N per gram
+            CHECK(most == doctest::Approx(g * (grams / 3.0 + beam_g / 8.0) * L * L * L / (E * I)).epsilon(0.03));
+        }
         const double k = 3.0 * E * I / (std::pow(L + e, 3) - std::pow(e, 3));  // N/mm
         const double moving = grams + (e == 0.0 ? 33.0 / 140.0 * beam_g : 0.0);
         CHECK(r.freqs_hz[0] ==
@@ -463,4 +471,94 @@ TEST_CASE("modal: bonded bodies vibrate as one part") {
                                                  {}, ties);
     REQUIRE(two.ok);
     CHECK(two.freqs_hz[0] == doctest::Approx(one.freqs_hz[0]).epsilon(0.02));
+}
+
+namespace {
+
+// A clamped slender beam whose support shakes across it, from the exact modes of Euler-Bernoulli theory:
+// the moment at `x` for one g, as a complex number.
+struct ShakenBeam {
+    double L, h, E, rho, zeta;  // mm, MPa, tonne/mm^3
+    double omega(int n) const {
+        static const double root[] = {1.875104068711961, 4.694091132974175, 7.854757438237613, 10.99554073487547, 14.13716839104647};
+        const double k = root[n] / L;
+        return k * k * std::sqrt(E * h * h / 12 / rho);
+    }
+    std::complex<double> stress(double hz, double x) const {  // at the outer fibre
+        const double g = 9806.65, pi = 3.14159265358979;
+        std::complex<double> moment = -rho * g * (L - x) * (L - x) / 2;  // per unit of area
+        for (int n = 0; n < 5; ++n) {
+            const double w = omega(n), k = std::sqrt(w / std::sqrt(E * h * h / 12 / rho)), kL = k * L;
+            const double s = (std::sinh(kL) - std::sin(kL)) / (std::cosh(kL) + std::cos(kL));
+            const double shape2 = k * k * (std::cosh(k * x) + std::cos(k * x) - s * (std::sinh(k * x) + std::sin(k * x)));
+            const double gamma = 2 * s / kL;  // mean of the shape over the mean of its square, which is 1
+            const double r = 2 * pi * hz / w;
+            const std::complex<double> gain = 1.0 / std::complex<double>(1 - r * r, 2 * zeta * r);
+            moment += E * h * h / 12 * shape2 * (-gamma * g / (w * w)) * (gain - 1.0);
+        }
+        return moment * 6.0 / h;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
+    const double L = 100, h = 5, zeta = 0.02;
+    const auto m4 = beam_mesh_rect(L, 10, h, 40, 4, 2);
+    const auto m = to_tet10(m4);
+    const Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+    const auto modes = chudware::sim::fea_modal_solve(m.pts, m.tets, 200000, 0.3, 7.85, m.fixed, 6, 10, {}, {}, {}, {}, up);
+    REQUIRE_MESSAGE(modes.ok, modes.error);
+    REQUIRE(modes.steady_shape.size() == m.pts.size());
+    const ShakenBeam beam{L, h, 200000, 7.85e-9, zeta};
+    double tip = 0;
+    for (std::size_t i = 2; i < m.pts.size(); i += 3) tip = std::max(tip, std::abs(modes.steady_shape[i]));
+    CHECK(tip == doctest::Approx(7.85e-9 * 9806.65 * 12 * std::pow(L, 4) / (8 * 200000 * h * h)).epsilon(0.01));
+
+    const chudware::sim::FeaMaterials one;
+    const chudware::sim::ShakenPart part{m.pts, m.tets, 200000, 0.3, one, m.fixed, modes.freqs_hz,
+                                         modes.mode_shapes, modes.participation, modes.steady_shape};
+    // The outer fibre at a quarter of the length, on the middle line.
+    std::size_t quarter = m.pts.size();
+    for (std::size_t i = 0; i < m.pts.size() / 3; ++i)
+        if (std::abs(m.pts[3 * i] - 25) < 1e-6 && std::abs(m.pts[3 * i + 1] - 5) < 1e-6 && std::abs(m.pts[3 * i + 2] - h) < 1e-6) quarter = i;
+    REQUIRE(quarter < m.pts.size());
+
+    chudware::sim::BaseMotion motion;
+    motion.damping = zeta;
+    motion.accel_g = 3;
+    for (const double hz : {50.0, 300.0, 1200.0}) {  // well below, near and between resonances
+        motion.sweep_hz = {hz};
+        const auto sine = chudware::sim::shaken_by_sine(part, motion);
+        REQUIRE_MESSAGE(sine.error.empty(), sine.error);
+        MESSAGE(hz, " Hz: ", sine.von_mises[quarter], " against ", 3 * std::abs(beam.stress(hz, 25)), ", clamp ",
+                sine.held_mpa, " against ", 3 * std::abs(beam.stress(hz, 0)));
+        CHECK(sine.von_mises[quarter] == doctest::Approx(3 * std::abs(beam.stress(hz, 25))).epsilon(0.03));
+        if (hz > 1000) continue;  // the clamp then carries next to nothing
+        CHECK(sine.held_mpa == doctest::Approx(3 * std::abs(beam.stress(hz, 0))).epsilon(0.04));
+        CHECK(sine.peak_mpa == sine.held_mpa);
+    }
+    motion.sweep_hz = {100, 1000};  // the resonance between the two is found
+    const auto peak = chudware::sim::shaken_by_sine(part, motion);
+    const double first = beam.omega(0) / 6.283185307;
+    CHECK(peak.at_hz == doctest::Approx(first).epsilon(0.02));
+    MESSAGE("resonance: clamp ", peak.held_mpa, " against ", 3 * std::abs(beam.stress(first, 0)));
+    CHECK(peak.held_mpa == doctest::Approx(3 * std::abs(beam.stress(first, 0))).epsilon(0.05));
+
+    motion.psd = {{20, 0.01}, {80, 0.04}, {350, 0.04}, {2000, 0.007}};
+    const auto random = chudware::sim::shaken_at_random(part, motion);
+    REQUIRE_MESSAGE(random.error.empty(), random.error);
+    const auto root_mean_square = [&](double x) {
+        double sum = 0;
+        for (double hz = 20.05; hz < 2000; hz += 0.1) {
+            std::size_t i = 1;
+            while (hz > motion.psd[i][0]) ++i;
+            const auto &a = motion.psd[i - 1], &b = motion.psd[i];
+            sum += 0.1 * a[1] * std::pow(b[1] / a[1], std::log(hz / a[0]) / std::log(b[0] / a[0])) * std::norm(beam.stress(hz, x));
+        }
+        return std::sqrt(sum);
+    };
+    MESSAGE("random: ", random.von_mises[quarter], " against ", root_mean_square(25), ", clamp ", random.held_mpa, " against ", root_mean_square(0));
+    CHECK(random.von_mises[quarter] == doctest::Approx(root_mean_square(25)).epsilon(0.03));
+    CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
 }

@@ -3191,8 +3191,13 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "(e.g. from the qualification spec) for random-"
             "vibration GRMS via Miles' equation.",
         }
+    # The value at every node is for the app's picture.
+    shaking = {
+        k: {n: x for n, x in v.items() if n not in ("von_mises", "movement")} if isinstance(v, dict) else v
+        for k, v in (raw.get("shaking") or {}).items()
+    }
     verdict = evaluate_vibration_spec(
-        meta.get("vibration_spec"), harm, rand if rand.get("ok") else None
+        meta.get("vibration_spec"), harm, rand if rand.get("ok") else None, shaking
     )
     sid = _persist_study(
         d,
@@ -3209,6 +3214,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
                 "peak_accel_g": harm.get("peak_accel_g"),
                 "peak_freq_hz": harm.get("peak_freq_hz"),
                 "total_grms": rand.get("total_grms"),
+                "shaking": shaking,
                 "verdict": verdict,
             },
             **_evidence_fields(raw),
@@ -3219,6 +3225,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "doc_id": d,
         "material": mat.get("name", meta.get("material_arg")),
         "freqs_hz": freqs,
+        "shaking": shaking,
         "harmonic": harm,
         "random": rand,
         "verdict": verdict,
@@ -6263,7 +6270,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         background: bool = False,
     ) -> str:
-        """Harmonic + random (PSD) vibration response of the held part vs a base excitation.
+        """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
         Extends run_fea_modal into a frequency-response solve by modal superposition:
         each mode becomes an SDOF oscillator (participation-factor weighted); harmonic
@@ -6283,13 +6290,19 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         psd_breakpoints: [[f_hz, psd_g2_per_hz], ...] random-vibration input (log-log
                          interpolated). OMITTED → the random field returns
                          {ok:false, reason:"no_psd_provided"} — no default profile is assumed.
-        vibration_spec : {"max_peak_accel_g": g} and/or {"max_grms": g} → pass/fail `verdict`
+        vibration_spec : any of {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
+                         "min_endurance_factor": x} → pass/fail `verdict`
                          (the DAG verify-node end condition). Omitted → verdict is null.
 
-        Returns {ok, freqs_hz, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
+        Returns {ok, freqs_hz, shaking, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
         per_mode, citation, limitations}, random:{per_mode, total_grms, ...} | degraded,
-        verdict, damping_assumption}. Response is acceleration amplification (g) —
-        physical displacement/stress are NOT recovered (unit-normalized mode shapes).
+        verdict, damping_assumption}. `shaking` says whether the part survives: shaking.sine at
+        base_accel_g and, with a PSD, shaking.random at three times its root mean square, each
+        with max_von_mises_mpa, max_disp_mm (relative to the supports), min_fos (against yield)
+        and endurance_fos (against endless life of a machined surface; below 1 it cracks in
+        time). max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
+        a held face: use them where a "peak excluded near fixtures" warning says so. Damping sets the size of every resonance, so state where zeta comes from. The
+        part's own weight and bolt preload are not in it: add those stresses from a static study.
         """
         try:
             n_modes = _positive_int(n_modes, "n_modes")
@@ -6370,13 +6383,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 vibration_spec = require_mapping(
                     vibration_spec,
                     "vibration_spec",
-                    'a dict like {"max_peak_accel_g": g} and/or {"max_grms": g}',
+                    'a dict like {"max_peak_accel_g": g} and/or {"min_safety_factor": x}',
                 )
-                unknown = set(vibration_spec) - {"max_peak_accel_g", "max_grms"}
+                allowed = ("max_peak_accel_g", "max_grms", "min_safety_factor", "min_endurance_factor")
+                unknown = set(vibration_spec) - set(allowed)
                 if unknown:
                     raise ValueError(
                         f"vibration_spec has unsupported keys {sorted(unknown)!r}; use "
-                        "max_peak_accel_g and/or max_grms."
+                        + ", ".join(allowed) + "."
                     )
                 if not vibration_spec:
                     raise ValueError("vibration_spec cannot be empty when supplied.")
@@ -6403,6 +6417,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "fixtures": fixture_sets,
                 "mesh_order": 2,
                 "fineness": mesh_fineness,
+                "base_motion": {
+                    "direction": ex_dir,
+                    "damping": zeta,
+                    "accel_g": base_accel_g,
+                    "sweep_hz": sweep,
+                    # One point has no width, so there is no random stress.
+                    **({"psd": psd} if psd and len({f for f, _ in psd}) > 1 else {}),
+                },
             }
             ctx = {
                 "analysis": "fea_frequency_response",

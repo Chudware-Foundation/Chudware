@@ -2378,6 +2378,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // mode shapes (best-effort; an overlay failure NEVER fails the solve).
             attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
                                                     std::string& why) {
+                if (const json& shaking = field_or_empty(res, "shaking"); shaking.contains("sine") || shaking.contains("random"))
+                    return chudware::sim::shaking_overlay(mesh.points, mesh.tets, mesh.nodes_per_elem, shaking, why);
                 return chudware::sim::modal_overlay(
                     step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,
                     flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why);

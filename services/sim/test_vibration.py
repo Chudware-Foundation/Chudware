@@ -373,6 +373,24 @@ def test_a_limit_cannot_pass_while_resonances_in_the_band_are_missing():
     assert band_warning(harmonic, random) == "" == band_warning(None, None)
 
 
+def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
+    harmonic = {"sweep_hz": [10.0, 900.0], "peak_accel_g": 10.0, "per_mode": [{"freq_hz": 900.0}]}
+    limits = {"min_safety_factor": 1.5, "min_endurance_factor": 1.0}
+    shaking = {"sine": {"min_fos": 3.0, "endurance_fos": 1.4}, "random": {"min_fos": 2.0, "endurance_fos": 0.8}}
+    fos, endless = evaluate_vibration_spec(limits, harmonic, None, shaking)["checks"]
+    assert (fos["actual"], fos["passed"]) == (2.0, True)
+    assert (endless["actual"], endless["passed"]) == (0.8, False)
+    # At a sharp inner corner the factor follows the mesh, so the rest of the part is judged.
+    shaking = {"sine": {"min_fos": 0.5, "inner_corner": {"affected": ["min_fos"], "elsewhere": {"min_fos": 2.5}}}}
+    assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, shaking)["passed"] is True
+    # Nothing passes without the number, or with resonances missing from the band.
+    for missing in (None, {}, {"error": "x"}, {"sine": {"min_fos": 3.0}, "random": {}}):
+        assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, missing)["passed"] is False
+    harmonic["sweep_hz"] = [10.0, 2000.0]
+    late = evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, {"sine": {"min_fos": 3.0}})
+    assert late["passed"] is False and "resonances above it are missing" in late["checks"][0]["reason"]
+
+
 def test_spec_verdict_none_when_no_spec():
     assert evaluate_vibration_spec(None, {"peak_accel_g": 1.0}, None) is None
     assert evaluate_vibration_spec({}, {"peak_accel_g": 1.0}, None) is None

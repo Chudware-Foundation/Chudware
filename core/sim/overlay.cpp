@@ -739,6 +739,42 @@ std::string modal_overlay(const std::string& step_path,
     }
 }
 
+std::string shaking_overlay(const std::vector<double>& vol_points, const std::vector<int>& tets, int nodes_per_elem,
+                            const nlohmann::json& shaking, std::string& why) {
+    try {
+        chudware::prof::phases::StudyScope _study("overlay_shaking");
+        why = "the outer surface of the mesh could not be built";
+        const FeaSurface fs = fea_surface_body(vol_points, tets, nodes_per_elem);
+        const size_t vol_nodes = vol_points.size() / 3;
+        if (fs.body.pos.empty() || fs.surf_to_vol.empty()) return {};
+        why = "the mesh surface has too many triangles to draw; use a coarser mesh";
+        if (!overlay_within_cap(fs.body, "shaking_overlay")) return {};
+        why = "a result field is incomplete or holds invalid values";
+        const double diagonal = bbox_diag(surface_verts(fs.body));
+        std::vector<std::vector<uint8_t>> chunks;
+        for (const std::string kind : {"sine", "random"}) {
+            if (!shaking.contains(kind)) continue;
+            std::vector<double> stress, movement;
+            if (!map_to_surface_direct(fs.surf_to_vol, shaking[kind].at("von_mises").get<std::vector<double>>(), vol_nodes, 1, stress) ||
+                !map_to_surface_direct(fs.surf_to_vol, shaking[kind].at("movement").get<std::vector<double>>(), vol_nodes, 3, movement))
+                return {};
+            double most = 0.0;
+            for (size_t i = 0; i < movement.size(); i += 3)
+                most = std::max(most, std::hypot(movement[i], std::hypot(movement[i + 1], movement[i + 2])));
+            if (!append_scalar(chunks, ("shaking_" + kind).c_str(), stress, true) ||
+                !append_displacement(chunks, most > 1e-12 ? 0.15 * diagonal / most : 1.0, movement))
+                return {};
+        }
+        if (chunks.empty()) return {};
+        why = "the plot could not be stored";
+        const std::string uri = publish_surface(fs, chunks);
+        if (!uri.empty()) why.clear();
+        return uri;
+    } catch (...) {
+        return {};
+    }
+}
+
 std::string thermal_overlay(const std::vector<double>& vol_points,
                             const std::vector<int>& tets, int nodes_per_elem,
                             const std::vector<double>& temperature,

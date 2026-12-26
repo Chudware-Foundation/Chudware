@@ -46,9 +46,8 @@ References
 Units: mm / kg / N internally; frequencies Hz; accelerations g; PSD g^2/Hz.
 
 Known limitations (stated honestly in every result payload):
-  * Mode shapes are unit-max-normalized, NOT mass-normalized — physical displacement /
-    stress amplitudes are NOT recovered (that is the CalculiX *STEADY STATE DYNAMICS
-    seam). Response is reported as acceleration amplification only.
+  * This module gives accelerations only. Stress, movement and safety factors come from the
+    engine (``sim_run_modal`` with ``base_motion``, core/sim/fea_vibration.h).
   * Modes above the solved ones contribute only their static part (harmonic) or nothing
     (random), so solve modes to well above the highest excitation frequency.
   * SRSS combination of random modes assumes well-separated modes.
@@ -60,12 +59,14 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
+from . import loose_elements
+
 _CITATION_HARMONIC = ("Craig & Kurdila 2006, Fundamentals of Structural Dynamics 2e, "
                       "Sec. 12.3 (modal participation); Harris & Piersol 2002, Harris' "
                       "Shock and Vibration Handbook 5e, Ch. 2 Eq. 2.41 (transmissibility)")
 _CITATION_MILES = ("Steinberg 2000, Vibration Analysis for Electronic Equipment 3e, "
                    "Eq. 6.6 (Miles' equation)")
-_LIMITATIONS = ("Acceleration only (no displacement/stress recovery); solve modes to well above "
+_LIMITATIONS = ("Accelerations; stress and movement are in `shaking`. Solve modes to well above "
                 "the highest excitation frequency; random modes are combined by SRSS, which "
                 "assumes they are well separated; Miles assumes flat input PSD near each "
                 "resonance.")
@@ -359,13 +360,26 @@ def band_warning(harmonic: Optional[dict[str, Any]], random: Optional[dict[str, 
             "(n_modes) until the last one is past the band. Before that no limit on it can pass.")
 
 
+#: Limits of a vibration spec on the engine's safety factors, and where those are in its block.
+SAFETY_LIMITS = {"min_safety_factor": "min_fos", "min_endurance_factor": "endurance_fos"}
+
+
+def _own_factor(block: dict[str, Any], name: str) -> Optional[float]:
+    """A safety factor of the part's own places: elsewhere, where the lowest one follows the mesh."""
+    rest = loose_elements.elsewhere(block, name)
+    value = rest if rest is not None else block.get(name)
+    return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
 def evaluate_vibration_spec(
     spec: Optional[dict[str, Any]],
     harmonic: Optional[dict[str, Any]],
     random: Optional[dict[str, Any]],
+    shaking: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
-    """Evaluate finite, non-negative acceleration limits and fail closed, also when the input
-    reaches past the solved modes: the missing resonances could be the ones over the limit."""
+    """Evaluate finite, non-negative limits and fail closed, also when the input reaches past the
+    solved modes: the missing resonances could be the ones over the limit. ``shaking`` is the
+    engine's block with the safety factors."""
     if not spec:
         return None
     checks: list[dict[str, Any]] = []
@@ -425,8 +439,23 @@ def evaluate_vibration_spec(
                     check["reason"] = gap
                 checks.append(check)
                 passed = passed and ok
+    for key, name in SAFETY_LIMITS.items():
+        if key not in spec or (limit := limit_value(key)) is None:
+            continue
+        blocks = [(shaking or {}).get(kind) for kind in ("sine", "random")]
+        values = [_own_factor(block, name) for block in blocks if block is not None]
+        ok = bool(values) and all(v is not None and v >= limit for v in values)
+        known = [v for v in values if v is not None]
+        check = {"check": key, "limit": limit, "actual": min(known) if known else None, "passed": ok}
+        if not values or len(known) < len(values):
+            check["reason"] = (shaking or {}).get("no_safety_factor") or "no such safety factor was computed"
+        elif ok and (gap := _harmonic_gap(harmonic) or _random_gap(random)):
+            ok = check["passed"] = False
+            check["reason"] = gap
+        checks.append(check)
+        passed = passed and ok
     if not checks:
         return {"passed": False, "checks": [],
-                "reason": "vibration_spec had no recognized keys "
-                          "(use max_peak_accel_g and/or max_grms)"}
+                "reason": "vibration_spec had no recognized keys (use max_peak_accel_g, max_grms, "
+                          "min_safety_factor and/or min_endurance_factor)"}
     return {"passed": passed, "checks": checks}

@@ -375,12 +375,27 @@ acceleration `a(t)` along the unit rigid motion `r`.
    `A (r + Σ Γ_i φ_i ρ² / (1 − ρ² + 2iζρ))`. The terms are complex: they must be added with their
    phases, not as magnitudes. ∎
 
+**Stress while it shakes.** Stress needs the relative motion `v`, and all of it, not only what the solved modes hold.
+1. For the same `a`, `v = −A g Σ Γ_i φ_i H_i / ω_i²` with `H_i = 1 / (1 − ρ² + 2iζρ)`, over all modes.
+2. At `ω = 0` every `H_i` is 1, and `v` is the static movement `u_s = −K⁻¹ M r g`. So
+   `v = A [u_s − g Σ Γ_i φ_i (H_i − 1) / ω_i²]`. A mode far above `ω` has `H_i − 1 ≈ ρ²`, so leaving it out of the sum
+   costs almost nothing. Its static part is in `u_s`, which the solver finds with one more solve.
+3. Stress is linear in `v`, so it is the same sum over the stresses of `u_s` and of the modes.
+4. The von Mises stress squared is a quadratic form `B(σ, σ)`. With `σ(t) = R cos ωt − I sin ωt` its largest value in a
+   cycle is `(P + Q)/2 + √((P − Q)²/4 + B(R, I)²)`, `P = B(R, R)`, `Q = B(I, I)`.
+5. Random shaking with the spectrum `W(f)` gives the mean square `Σ G_ij B(σ_i, σ_j)`, `G_ij = ∫ W Re(c_i c̄_j) df`,
+   where `c_i` are the factors in step 2. The integral has 160 points around every resonance. ∎
+
+Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
+The part's own weight and the pull of its bolts are not in the stress.
+
 `Γ_i` must use the full mass matrix `M`, supported nodes included. Guessing it from nodal averages
 gave answers up to four times wrong, depending on how the mesh was graded (section 4).
 
 **Checked by.** [C++] `modal: exact 3-D axial mode converges from above at order 2k`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
+[C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [algebra] `test_eigenvalue_error_identity`
 
 ### P14. The buckling load is the first one that makes the part unstable
@@ -827,7 +842,8 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 |---|---|---|
 | Static, tet10 | CalculiX, same mesh, three parts | displacement 0.00003 %; stress 0.3 to 1.1 % rms of the peak |
 | Modal, tet10 | CalculiX, same mesh, three parts, six modes | 0.004 % |
-| Vibration of a shaken beam | Closed form, three gradings | 0.5 % |
+| Vibration of a shaken beam: acceleration | Closed form, three gradings | 0.5 % |
+| The same: stress, steady and random | Closed form with five modes | 0.6 % along the beam; 2.5 % at the clamp |
 | Fatigue, five mean-stress rules | Hand calculation | none to 6 digits |
 | Circuits: operating points | ngspice 47 | 0.01 % |
 | Circuits: frequency response | ngspice 47 | below 0.01 % |
@@ -2084,7 +2100,7 @@ How far each solver can be relied on today:
 | Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
 | Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
-| Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
+| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Add the stress of weight and bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |

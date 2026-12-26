@@ -1242,7 +1242,7 @@
   "run_fea_contact": "Unilateral CONTACT FEA on the real meshed bodies, with friction, preloaded bolts and welds.",
   "run_fea_convergence": "Mesh-convergence study: ONE static setup solved at N stated discretizations.",
   "run_fea_fatigue": "High-cycle fatigue life (S-N) on the current part — reuses the linear-static stress field, then applies mean-stress theory + Marin …",
-  "run_fea_frequency_response": "Harmonic + random (PSD) vibration response of the held part vs a base excitation.",
+  "run_fea_frequency_response": "Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.",
   "run_fea_modal": "Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes. A coarse mesh reads too high. mesh_error_percent …",
   "run_fea_static": "Linear-static stress FEA on the current part. Returns max stress, displacement, and FoS.",
   "run_fea_thermal": "Thermal conduction on the real part tet mesh using the C++ engine.",
@@ -3068,7 +3068,7 @@
    "timeout_s": 420
   },
   "run_fea_frequency_response": {
-   "prompt_note": "Base-excited modal superposition. fixtures must represent the mount; excitation_dir is a unit direction, base_accel_g is g, damping zeta is assumed, and material density drives Hz. Response peaks should align with returned modal Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no vibration_spec means verdict=null. Output is acceleration only, not stress/deflection.",
+   "prompt_note": "Base-excited modal superposition. fixtures must represent the mount; excitation_dir is a unit direction, base_accel_g is g, damping zeta is assumed, and material density drives Hz. Response peaks should align with returned modal Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no vibration_spec means verdict=null. shaking.sine / shaking.random answer whether it survives: min_fos against yield, endurance_fos against cracking in time, max_disp_mm. State the damping you assumed: every resonance scales with 1/zeta.",
    "timeout_s": 420
   },
   "run_fea_modal": {

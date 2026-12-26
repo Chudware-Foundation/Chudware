@@ -85,6 +85,7 @@
 #include "sim/fixed_face_stress.h"
 #include "sim/inner_corner.h"
 #include "sim/loose_elements.h"
+#include "sim/shaking_study.h"
 #include "sim/part_movement.h"
 #include "sim/mesher.h"
 #include "materials/isotropic_refusal.h"
@@ -6551,22 +6552,8 @@ static nlohmann::json fea_run_static_impl(
         r.max_von_mises_raw_node >= 0 &&
         r.max_von_mises_raw_mpa > 1.05 * r.max_von_mises_mpa) {
         const std::size_t peak = static_cast<std::size_t>(r.max_von_mises_raw_node);
-        double best_d2 = -1.0, read_d2 = -1.0;  // to any fixed node, to one whose stress was read
         int nearest = -1;
-        for (int nid : fixed_nodes) {
-            const std::size_t f = static_cast<std::size_t>(nid);
-            if (3 * f + 2 >= points.size() || 3 * peak + 2 >= points.size()) continue;
-            double d2 = 0.0;
-            for (int c = 0; c < 3; ++c) {
-                const double d = points[3 * peak + static_cast<std::size_t>(c)] -
-                                 points[3 * f + static_cast<std::size_t>(c)];
-                d2 += d * d;
-            }
-            if (nearest < 0 || d2 < best_d2) { best_d2 = d2; nearest = nid; }
-            if (f < at_fixture.read.size() && at_fixture.read[f] && (read_d2 < 0.0 || d2 < read_d2)) read_d2 = d2;
-        }
-        const bool read_there =
-            read_d2 >= 0.0 && std::sqrt(read_d2) <= std::sqrt(best_d2) + mesh_quality.edge_median_mm;
+        const bool read_there = clamp_was_read(points, fixed_nodes, at_fixture.read, peak, mesh_quality.edge_median_mm, nearest);
         const bool under_bead = std::find(weld_nodes.begin(), weld_nodes.end(), r.max_von_mises_raw_node) != weld_nodes.end();
         char at[96] = {0};
         std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm",
@@ -7462,6 +7449,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (study.contains("fixtures") && !study["fixtures"].is_array())
         return json{{"ok", false},
                     {"error", "fea_modal: fixtures must be an array"}};
+    std::optional<chudware::sim::BaseMotion> base_motion;
+    if (const std::string bad = chudware::sim::read_base_motion(study, base_motion); !bad.empty())
+        return json{{"ok", false}, {"error", "fea_modal: " + bad}};
     if (study.contains("fixtures")) {
         for (size_t i = 0; i < study["fixtures"].size(); ++i) {
             const auto& fixture = study["fixtures"][i];
@@ -7721,7 +7711,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         chudware::prof::phases::PhaseScope _p("solve");
         return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3,
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
-                               element_materials, ties);
+                               element_materials, ties,
+                               base_motion ? std::optional(base_motion->direction) : std::nullopt);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
 
@@ -7762,6 +7753,34 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (!too_coarse.empty()) {
         if (!out.contains("warnings")) out["warnings"] = json::array();
         out["warnings"].push_back(too_coarse);
+    }
+    if (base_motion) {
+        chudware::prof::phases::PhaseScope _p("post");
+        std::vector<chudware::sim::NodeStrength> strengths(loose_at.no_verdict.empty() ? points.size() / 3 : 0);
+        for (std::size_t i = 0; i < strengths.size(); ++i) {
+            const json* m = &material;
+            if (per_body_material) {
+                const std::size_t body = body_index_of(mesh_quality, static_cast<int>(i));
+                const std::string key = body < mesh_quality.bodies.size() && !mesh_quality.bodies[body].source_ordinals.empty()
+                                            ? std::to_string(mesh_quality.bodies[body].source_ordinals.front()) : "";
+                const json& own = material_input["per_body"];
+                m = own.contains(key) ? &own[key] : material_input.contains("default") ? &material_input["default"] : &material;
+            }
+            const auto strength = [&](const char* name) {
+                return m->contains(name) && (*m)[name].is_number() ? (*m)[name].get<double>() : 0.0;
+            };
+            strengths[i] = {strength("yield_mpa"), strength("endurance_mpa"), strength("ultimate_mpa")};
+        }
+        std::vector<std::string> texts;
+        out["shaking"] = chudware::sim::shaking_report(
+            {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
+             r.steady_shape, {}, mesh_quality.edge_median_mm},
+            *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts);
+        if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
+        for (const std::string& text : texts) {
+            if (!out.contains("warnings")) out["warnings"] = json::array();
+            out["warnings"].push_back(text);
+        }
     }
     out["provenance"] = detail::provenance_json("chudware/fea_modal");
     {

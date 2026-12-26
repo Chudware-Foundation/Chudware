@@ -5195,3 +5195,26 @@ in one. It gives the same `welds` entry, with the thickness of the thinner wall.
   degrees the peak misses.
 - A warning that starts with `heat_layer_thin:` means that heat has not got through one element yet when the run, or a
   single pulse, ends.
+
+## Stress while the supports shake (2026-12-26, additive)
+
+`sim_run_modal` takes `study.base_motion`: `{direction?: [x, y, z], damping?: 0.02, accel_g?: 1, sweep_hz?: [Hz, …], psd?:
+[[Hz, g²/Hz], …]}`, with `sweep_hz`, `psd` or both. Two rising values in `sweep_hz` are a band. It needs a support and
+quadratic elements. The result then has `shaking: {direction, damping, sine?, random?}`, or `shaking.error`:
+
+- `sine` is the steady vibration at `accel_g`, at the frequency where the stress is highest. `random` is three times the root
+  mean square under `psd` (`sigmas`, `rms_von_mises_mpa`).
+- Both have `max_von_mises_mpa`, `max_disp_mm` relative to the supports, `peak_at_mm`, `peak_at_fixed_face`,
+  `peak_stress_mesh_error_percent`, and per node `von_mises` and `movement`. `sine` has `accel_g`, `peak_stress_hz` and
+  `peak_disp_hz`.
+- `min_fos` is against yield. `endurance_fos` is against the endurance limit of the material times 0.85 for size and Shigley's
+  factor for a machined surface. Each is there when the material has the numbers, and is at most 15.
+- `max_von_mises_raw_mpa`, `min_fos_raw` and `endurance_fos_raw` are the same over all nodes. The others leave out the two rows
+  of elements beside a support and read the stress at the support from the field behind them, as a static study does. Where that
+  cannot be read, a warning starts with `peak excluded near fixtures:`.
+- Marks (`inner_corner`, `loose_elements`) are inside `sine` and `random` as they are in the summary of a static study.
+- Warnings start with `yields_while_shaking:`, `cracks_while_shaking:` or `peak_stress_coarse:`.
+- With a `step_path`, `overlay_aicm` holds the fields `shaking_sine` and `shaking_random` instead of the mode shapes.
+
+`run_fea_frequency_response` returns `shaking` without the values per node. `vibration_spec` also takes `min_safety_factor` and
+`min_endurance_factor`, in the tool and in `sim_freq_response`, which reads them from its parameter `shaking`.

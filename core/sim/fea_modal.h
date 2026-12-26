@@ -11,6 +11,7 @@
 // MPa / g, so omega[rad/s] = sqrt(eigenvalue * 1e6), freq[Hz] = omega / 2pi.
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 #include "sim/fea_static.h"
@@ -29,6 +30,8 @@ struct FeaModalResult {
     // How much too high each frequency reads because of the mesh, as a fraction of it. An estimate
     // (fea_mesh_energy_error), too low itself on a very coarse mesh. NaN for a rigid motion and tet4.
     std::vector<double> mesh_error;
+    // n*3, mm: how the part moves when its supports accelerate steadily by one g along `steady_direction`.
+    std::vector<double> steady_shape;
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;
@@ -55,6 +58,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const SimCancelToken& cancel_token = {},
                                const std::vector<FeaAttachedMass>& attached = {},
                                const FeaMaterials& materials = {},
-                               const std::vector<BondSpring>& ties = {});
+                               const std::vector<BondSpring>& ties = {},
+                               const std::optional<Eigen::Vector3d>& steady_direction = {});
 
 }  // namespace chudware::sim

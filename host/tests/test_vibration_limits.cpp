@@ -26,7 +26,7 @@ int main() {
 
   r = verdict(json::array({entry("max_peak_accel_g", 10.0, 39.2, false), entry("max_grms", 9.0, 8.0, true)}));
   check(r.over && r.peakOver && !r.randomOver && !r.open, "only the peak is over");
-  check(r.text == "Over the limit: peak response 39.2 g, limit 10 g.", "over", r.text);
+  check(r.text == "Outside the limits: peak response 39.2 g, limit 10 g.", "over", r.text);
 
   // Under the limit, but the solver says that resonances in the band are missing.
   r = verdict(json::array({entry("max_peak_accel_g", 50.0, 39.2, false)}));
@@ -35,8 +35,28 @@ int main() {
 
   r = verdict(json::array({entry("max_peak_accel_g", 10.0, 39.2, false), entry("max_grms", 9.0, json(), false)}));
   check(r.over && r.open, "over and not checked");
-  check(r.text == "Over the limit: peak response 39.2 g, limit 10 g. Not confirmed: the random response has a "
+  check(r.text == "Outside the limits: peak response 39.2 g, limit 10 g. Not confirmed: the random response has a "
                   "limit but no random vibration was entered.", "both", r.text);
+
+  // A safety factor is a lower limit.
+  r = verdict(json::array({entry("min_safety_factor", 1.5, 1.2, false), entry("min_endurance_factor", 1.0, 2.0, true)}));
+  check(r.over && !r.peakOver && !r.randomOver, "too low a factor");
+  check(r.text == "Outside the limits: safety factor 1.2, limit 1.5.", "factor", r.text);
+  r = verdict(json::array({entry("min_safety_factor", 1.5, 3.0, false)}));
+  check(r.text == "Not confirmed: safety factor 3 is above 1.5, but resonances are missing.", "open factor", r.text);
+
+  using ui::vibration::strength;
+  check(strength(json::object()).text.empty(), "no stress, no words");
+  auto part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}});
+  check(!part.fails && part.text == "The part carries this vibration for as long as it lasts.", "holds", part.text);
+  part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}, {"random", {{"min_fos", 2.0}, {"endurance_fos", 0.8}}}});
+  check(part.fails && *part.fos == 2.0 && part.text == "The part does not yield, but it cracks after some time at this level.",
+        "cracks", part.text);
+  part = strength({{"sine", {{"min_fos", 0.5}, {"endurance_fos", 0.2}}}});
+  check(part.fails && part.text == "The part yields while it shakes.", "yields", part.text);
+  // At a sharp inner corner the value follows the mesh: the rest of the part decides.
+  part = strength({{"sine", {{"min_fos", 0.5}, {"inner_corner", {{"affected", {"min_fos"}}, {"elsewhere", {{"min_fos", 2.5}}}}}}}});
+  check(!part.fails && *part.fos == 2.5 && part.text == "The part does not yield while it shakes.", "corner", part.text);
 
   if (failures == 0) std::printf("vibration limits: all checks passed\n");
   return failures == 0 ? 0 : 1;

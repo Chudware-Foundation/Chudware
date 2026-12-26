@@ -1,0 +1,34 @@
+// The "base_motion" of a vibration study and what it reports (contracts/worker_rpc.md, "Stress while the
+// supports shake").
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "sim/fea_vibration.h"
+#include "sim/inner_corner.h"
+#include "sim/loose_elements.h"
+
+namespace chudware::sim {
+
+// Reads study["base_motion"]. Returns why it cannot be used, empty when it can or is not there.
+std::string read_base_motion(const nlohmann::json& study, std::optional<BaseMotion>& motion);
+
+struct NodeStrength {
+    double yield_mpa = 0.0;      // 0: not known
+    double endurance_mpa = 0.0;  // of a polished specimen, 0: not known
+    double ultimate_mpa = 0.0;
+};
+
+// The endurance limit that a machined part of ordinary size has, from that of a polished specimen.
+double machined_endurance(double endurance_mpa, double ultimate_mpa);
+
+// The result's "shaking" block. `part` gets its strengths from `of_node`. Texts for the reader go to `warnings`.
+nlohmann::json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
+                              const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges,
+                              const SimCancelToken& cancel, std::vector<std::string>& warnings);
+
+}  // namespace chudware::sim

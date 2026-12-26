@@ -1005,6 +1005,83 @@ std::vector<Eigen::Matrix3d> free_surface_projections(const std::vector<double>&
 
 }  // namespace
 
+namespace {
+
+// Stress of a ten-node element that moves by `u`: at its four Gauss points, and carried on to its nodes.
+struct Tet10Stress {
+    Eigen::Matrix<double, 6, 1> gauss[4], at[10];
+    double weight[4], volume = 0.0;
+};
+
+bool tet10_stress(const std::vector<double>& points, const int* el, const Eigen::Matrix<double, 6, 6>& C,
+                  const double* u, Tet10Stress& out) {
+    Eigen::Vector3d x[10];
+    Eigen::Matrix<double, 30, 1> ue;
+    for (int j = 0; j < 10; ++j) {
+        x[j] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(el[j])]);
+        ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(u + 3 * static_cast<std::size_t>(el[j]));
+    }
+    Eigen::Matrix<double, 6, 1> sum = Eigen::Matrix<double, 6, 1>::Zero();
+    out.volume = 0.0;
+    for (int g = 0; g < 4; ++g) {
+        Eigen::Matrix<double, 6, 30> B;
+        if (!fea_element_gauss_b(10, x, g, B, out.weight[g])) return false;
+        sum += out.gauss[g] = C * (B * ue);
+        out.volume += out.weight[g];
+    }
+    for (int k = 0; k < 4; ++k)
+        out.at[k] = TET10_EXTRAP_SCALE * (out.gauss[TET10_GP_AT_CORNER[k]] - TET10_EXTRAP_B * sum);
+    for (int k = 0; k < 6; ++k) out.at[4 + k] = 0.5 * (out.at[TET10_MID_EDGE[k][0]] + out.at[TET10_MID_EDGE[k][1]]);
+    return true;
+}
+
+}  // namespace
+
+std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<double>& points, const std::vector<int>& tets,
+                                                          double E_mpa, double nu, const FeaMaterials& materials,
+                                                          const double* u, std::vector<double>* scatter) {
+    std::vector<Eigen::Matrix<double, 6, 6>> C;
+    const auto add = [&](double E, double poisson) {
+        const double mu = E / (2.0 * (1.0 + poisson));
+        C.push_back(elasticity(2.0 * mu * poisson / (1.0 - 2.0 * poisson), mu));
+    };
+    for (const FeaMaterial& m : materials.materials) add(m.E_mpa, m.nu);
+    if (C.empty()) add(E_mpa, nu);
+    std::vector<Eigen::Matrix<double, 6, 1>> mean(points.size() / 3, Eigen::Matrix<double, 6, 1>::Zero());
+    std::vector<double> share(mean.size(), 0.0), squares(scatter ? mean.size() : 0, 0.0);
+    std::vector<int> material(squares.size(), -1);
+    const auto von_mises_squared = [](const Eigen::Matrix<double, 6, 1>& s) {
+        return 0.5 * ((s(0) - s(1)) * (s(0) - s(1)) + (s(1) - s(2)) * (s(1) - s(2)) + (s(2) - s(0)) * (s(2) - s(0))) +
+               3.0 * s.tail<3>().squaredNorm();
+    };
+    Tet10Stress element;
+    for (std::size_t e = 0; e < tets.size() / 10; ++e) {
+        const int* el = &tets[e * 10];
+        const int own = materials.elem_material.empty() ? 0 : materials.elem_material[e];
+        if (!tet10_stress(points, el, C[static_cast<std::size_t>(own)], u, element)) return {};
+        for (int k = 0; k < 10; ++k) {
+            const auto node = static_cast<std::size_t>(el[k]);
+            mean[node] += element.volume * element.at[k];
+            share[node] += element.volume;
+            if (!scatter) continue;
+            squares[node] += element.volume * von_mises_squared(element.at[k]);
+            if (material[node] >= 0 && material[node] != own) squares[node] = std::numeric_limits<double>::quiet_NaN();
+            material[node] = own;
+        }
+    }
+    for (std::size_t i = 0; i < mean.size(); ++i)
+        if (share[i] > 0.0) mean[i] /= share[i];
+    if (scatter) {
+        scatter->assign(mean.size(), 0.0);
+        for (std::size_t i = 0; i < mean.size(); ++i)
+            if (share[i] > 0.0) {
+                const double apart = squares[i] / share[i] - von_mises_squared(mean[i]);
+                (*scatter)[i] = apart < 0.0 ? 0.0 : std::sqrt(apart);
+            }
+    }
+    return mean;
+}
+
 std::vector<double> fea_mesh_energy_error(const std::vector<double>& points, const std::vector<int>& tets,
                                           double E_mpa, double nu, const FeaMaterials& materials,
                                           const std::vector<int>& held, const std::vector<double>& shapes) {
@@ -1029,28 +1106,13 @@ std::vector<double> fea_mesh_energy_error(const std::vector<double>& points, con
             for (std::size_t e = 0; e < count; ++e) {
                 if (of_another(e)) continue;
                 const int* el = &tets[e * 10];
-                Eigen::Vector3d x[10];
-                Eigen::Matrix<double, 30, 1> ue;
-                for (int j = 0; j < 10; ++j) {
-                    x[j] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(el[j])]);
-                    ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(u + 3 * static_cast<std::size_t>(el[j]));
-                }
-                Six sum = Six::Zero();
-                double volume = 0.0;
-                for (int g = 0; g < 4; ++g) {
-                    Eigen::Matrix<double, 6, 30> B;
-                    if (!fea_element_gauss_b(10, x, g, B, weight[e][g]))
-                        return std::vector<double>(shapes.size() / points.size(), std::numeric_limits<double>::quiet_NaN());
-                    sum += stress[e][g] = C * (B * ue);
-                    volume += weight[e][g];
-                }
-                Six at[10];
-                for (int k = 0; k < 4; ++k)
-                    at[k] = TET10_EXTRAP_SCALE * (stress[e][TET10_GP_AT_CORNER[k]] - TET10_EXTRAP_B * sum);
-                for (int k = 0; k < 6; ++k) at[4 + k] = 0.5 * (at[TET10_MID_EDGE[k][0]] + at[TET10_MID_EDGE[k][1]]);
+                Tet10Stress element;
+                if (!tet10_stress(points, el, C, u, element))
+                    return std::vector<double>(shapes.size() / points.size(), std::numeric_limits<double>::quiet_NaN());
+                for (int g = 0; g < 4; ++g) stress[e][g] = element.gauss[g], weight[e][g] = element.weight[g];
                 for (int k = 0; k < 10; ++k) {
-                    mean[static_cast<std::size_t>(el[k])] += volume * at[k];
-                    share[static_cast<std::size_t>(el[k])] += volume;
+                    mean[static_cast<std::size_t>(el[k])] += element.volume * element.at[k];
+                    share[static_cast<std::size_t>(el[k])] += element.volume;
                 }
             }
             for (std::size_t node = 0; node < nodes; ++node) {

@@ -11,6 +11,13 @@ struct FeaMaterials;
 bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* points, int gauss_point,
                          Eigen::Matrix<double, 6, 30>& B, double& weight);
 
+// Stress of the movement `u` (three values per node) of a tet10 mesh, averaged at the nodes: xx, yy, zz, xy,
+// yz, xz in MPa. Empty when an element is folded. `materials`, when not empty, replaces E and nu.
+// `scatter` gets for every node how much the elements around it differ (FeaResult::stress_scatter).
+std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<double>& points, const std::vector<int>& tets,
+                                                          double E_mpa, double nu, const FeaMaterials& materials,
+                                                          const double* u, std::vector<double>* scatter = nullptr);
+
 // Zienkiewicz-Zhu estimate of what a tet10 mesh leaves out of each shape in `shapes` (one after the
 // other, three values per node): the strain energy of the difference between its stress and the same
 // stress averaged at the nodes, over its own strain energy. About this fraction of a frequency squared

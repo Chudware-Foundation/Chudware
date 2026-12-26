@@ -600,7 +600,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "excitation_dir is a unit direction, base_accel_g is g, damping zeta is assumed, "
             "and material density drives Hz. Response peaks should align with returned modal "
             "Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no "
-            "vibration_spec means verdict=null. Output is acceleration only, not stress/deflection."
+            "vibration_spec means verdict=null. shaking.sine / shaking.random answer whether it "
+            "survives: min_fos against yield, endurance_fos against cracking in time, max_disp_mm. "
+            "State the damping you assumed: every resonance scales with 1/zeta."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },
