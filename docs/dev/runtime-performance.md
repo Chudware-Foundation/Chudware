@@ -564,6 +564,22 @@ The samples are now sorted by face once, and the angles and hole faces are kept.
 The rows are the same, also on random parts with walls, bridges and gaps that fail. What is left is mostly
 the wall measurement in the engine.
 
+### Stress risers around holes
+
+`find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
+hole of the part. The kernel's distance search takes about 14 ms per pair of faces, and it ran for every
+pair and for every copy of a part. Parallel holes now use the distance of their axes, walls are measured
+nearest first until the rest are farther, on all threads, and copies of a part reuse its result.
+
+| Components | Holes | Before | After |
+| ---: | ---: | ---: | ---: |
+| 6 | 100 | 17.5 s | 0.2 s |
+| 12 | 216 | 56 s | 0.5 s |
+| 60 | 648 | not finished in 60 s | 0.6 s |
+
+Times are for `eval_edge_analysis` with `include_ligaments`. The distances agree to 1e-13 mm on 69 random
+drilled parts and turned copies. Where several points or walls are equally near, another one may be named.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

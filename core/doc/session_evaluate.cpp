@@ -429,6 +429,8 @@ json doc_eval_edge_analysis(const std::string& doc_id, const json& params) {
     std::vector<BlendCandidate> blend_candidates;
     struct LigamentBody { int body_id; std::size_t shape_index; json report; };
     std::vector<LigamentBody> ligament_bodies;
+    // Copies of a part share their geometry: measure the first and move its points.
+    std::vector<std::pair<TopoDS_Shape, json>> measured;
     json bodies = json::array();
     json unclassified = json::array();
     long long unclassified_count = 0;
@@ -437,10 +439,29 @@ json doc_eval_edge_analysis(const std::string& doc_id, const json& params) {
     for (const std::size_t k : selected) {
         const int body_id = shapes.body_ids[k];
         json analysis;
+        const TopoDS_Shape& shape = shapes.compiled.shapes[k];
+        const bool ligaments = include_ligaments && cursor == 0;
+        const auto copy = !ligaments ? measured.end()
+            : std::find_if(measured.begin(), measured.end(), [&](const auto& m) {
+                  return m.first.IsPartner(shape) && m.first.Orientation() == shape.Orientation();
+              });
         try {
             json geom_options{{"min_dihedral_dev_deg", min_dev},
-                              {"include_ligaments", include_ligaments && cursor == 0}};
-            analysis = chudware::geom::edge_analysis(shapes.compiled.shapes[k], geom_options);
+                              {"include_ligaments", ligaments && copy == measured.end()}};
+            analysis = chudware::geom::edge_analysis(shape, geom_options);
+            if (copy != measured.end()) {
+                const gp_Trsf move = (shape.Location() * copy->first.Location().Inverted()).Transformation();
+                json report = copy->second;
+                for (json& row : report["rows"])
+                    for (const char* key : {"point", "other_point"}) {
+                        json& at = row[key];
+                        const gp_Pnt p = gp_Pnt(at[0], at[1], at[2]).Transformed(move);
+                        at = json::array({p.X(), p.Y(), p.Z()});
+                    }
+                analysis["ligaments"] = std::move(report);
+            } else if (ligaments) {
+                measured.emplace_back(shape, analysis["ligaments"]);
+            }
         } catch (const std::invalid_argument& e) {
             throw bad(e.what());
         } catch (const Standard_Failure& e) {

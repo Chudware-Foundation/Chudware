@@ -6,10 +6,13 @@
 #include <vector>
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepGProp.hxx>
@@ -233,6 +236,45 @@ TEST_CASE("ligaments measure finite bore faces against nonincident faces and oth
     REQUIRE(boundary_distances.size() == 2);
     CHECK(boundary_distances[0] == doctest::Approx(2).epsilon(1e-6));
     CHECK(boundary_distances[1] == doctest::Approx(8).epsilon(1e-6));
+}
+
+TEST_CASE("ligament distances are those the kernel measures between the faces") {
+    // Through, blind and upside-down bores side by side, and one across.
+    TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 60, 40, 12).Shape();
+    const auto drill = [&](gp_Pnt at, gp_Dir along, double radius, double depth) {
+        BRepAlgoAPI_Cut cut(plate, BRepPrimAPI_MakeCylinder(gp_Ax2(at, along), radius, depth).Shape());
+        REQUIRE(cut.IsDone());
+        plate = cut.Shape();
+    };
+    drill(gp_Pnt(8, 8, -1), gp_Dir(0, 0, 1), 2.0, 14);
+    drill(gp_Pnt(20, 9, 5), gp_Dir(0, 0, 1), 3.0, 8);
+    drill(gp_Pnt(31, 8, 4), gp_Dir(0, 0, -1), 1.5, 5);
+    drill(gp_Pnt(-1, 32, 6), gp_Dir(1, 0, 0), 2.5, 62);
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(plate, TopAbs_FACE, faces);
+    const json ligaments = edge_analysis(plate, json{{"include_ligaments", true}})["ligaments"];
+    REQUIRE(ligaments["bore_count"] == 4);
+    CHECK_FALSE(ligaments["incomplete"].get<bool>());
+    REQUIRE(ligaments["rows"].size() == 10);  // 4 to a wall and 6 pairs
+    const auto point = [](const json& at) { return gp_Pnt(at[0], at[1], at[2]); };
+    for (const json& row : ligaments["rows"]) {
+        const int face = row["face_id"], other = row["other_face_id"];
+        CAPTURE(face);
+        CAPTURE(other);
+        const double distance = row["distance_mm"];
+        CHECK(std::abs(BRepExtrema_DistShapeShape(faces(face), faces(other)).Value() - distance) < 1e-9);
+        const gp_Pnt on = point(row["point"]), on_other = point(row["other_point"]);
+        CHECK(std::abs(on.Distance(on_other) - distance) < 1e-9);
+        CHECK(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(on).Vertex(), faces(face)).Value() < 1e-7);
+        CHECK(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(on_other).Vertex(), faces(other)).Value() < 1e-7);
+        if (row["kind"] != "bore_boundary") continue;
+        // No other wall that the bore does not touch is nearer.
+        for (int i = 1; i <= faces.Extent(); ++i) {
+            if (i == face || BRepAdaptor_Surface(TopoDS::Face(faces(i))).GetType() == GeomAbs_Cylinder) continue;
+            const double gap = BRepExtrema_DistShapeShape(faces(face), faces(i)).Value();
+            CHECK((gap < 1e-7 || gap > distance - 1e-9));
+        }
+    }
 }
 
 TEST_CASE("ligaments do not classify exterior bosses or partial fillets as bores") {
