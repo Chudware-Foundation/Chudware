@@ -625,7 +625,7 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
       out.push_back(std::move(c));
     }
   if (isStaticFamily(s.type) || s.type == StudyType::Fatigue)
-    for (const auto &bolt : s.type == StudyType::Contact ? s.bolts : list("bolts")) {
+    for (const auto &bolt : takesJoints(s.type) ? s.bolts : list("bolts")) {
       Condition c;
       c.sign.kind = BcKind::Bolt;
       if (!bolt.is_object()) continue;
@@ -650,7 +650,7 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
   const std::size_t bodies = mesh ? mesh->bodies.size() : 0;
   if (joins && bodies >= 2 && bodies <= 24) {
     const json &d = s.definition;
-    const bool hasContact = s.type == StudyType::Contact ||
+    const bool hasContact = s.type == StudyType::Contact || (takesJoints(s.type) && !(s.bolts.empty() && s.welds.empty())) ||
                             (d.is_object() && d.contains("contact") && d["contact"].is_object() &&
                              d["contact"].value("enabled", json(true)) != json(false));
     const json rules = d.is_object() && d.contains("interfaces") && d["interfaces"].is_object()
@@ -659,7 +659,8 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     finiteNumber(d, "bond_gap_mm", glue);
     if (hasContact) {
       gap = s.contactGapMm;  // 0.5 unless a contact study sets it
-      if (s.type != StudyType::Contact) finiteNumber(d["contact"], "max_gap_mm", gap);
+      if (s.type != StudyType::Contact && d.is_object() && d.contains("contact"))
+        finiteNumber(d["contact"], "max_gap_mm", gap);
     }
     const float reach = float(std::max({glue, gap, 0.02}));
     const auto listed = [&](const char *key, std::size_t a, std::size_t b) {
@@ -669,6 +670,32 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
             ((pair[0] == json(a + 1) && pair[1] == json(b + 1)) ||
              (pair[0] == json(b + 1) && pair[1] == json(a + 1))))
           return true;
+      return false;
+    };
+    // A weld runs along the edge of the faces that touch.
+    const auto welded = [&](const auto &patch) {
+      for (const auto &weld : takesJoints(s.type) ? s.welds : list("welds")) {
+        const json path = weld.is_object() ? weld.value("path", json()) : json();
+        double size = 3.0;
+        for (const char *key : {"leg_mm", "depth_mm"}) finiteNumber(weld, key, size);
+        for (std::size_t i = 1; path.is_array() && i < path.size(); ++i) {
+          const auto from = point3({{"at", path[i - 1]}}, "at"), to = point3({{"at", path[i]}}, "at");
+          if (!from || !to) continue;
+          for (const auto &at : patch.points) {
+            double along = 0.0, length = 0.0, off = 0.0;
+            for (int k = 0; k < 3; ++k) {
+              along += (at.point[k] - (*from)[k]) * ((*to)[k] - (*from)[k]);
+              length += ((*to)[k] - (*from)[k]) * ((*to)[k] - (*from)[k]);
+            }
+            const double t = length > 0.0 ? std::clamp(along / length, 0.0, 1.0) : 0.0;
+            for (int k = 0; k < 3; ++k) {
+              const double d = at.point[k] - (*from)[k] - t * ((*to)[k] - (*from)[k]);
+              off += d * d;
+            }
+            if (off < 4.0 * size * size) return true;
+          }
+        }
+      }
       return false;
     };
     for (std::size_t a = 0; a < bodies; ++a)
@@ -689,7 +716,8 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
         c.node = SimNode::Study;
         c.sign.kind = mode == "contact" ? BcKind::Contact : BcKind::Bond;
         c.title = "Body" + std::to_string(ids.first) + " and Body" + std::to_string(ids.second);
-        c.value = mode == "contact"  ? "contact: push, but can separate"
+        c.value = mode == "contact" && welded(c.patch) ? "welded together"
+                  : mode == "contact" ? "contact: push, but can separate"
                   : mode == "bonded" ? "bonded together"
                   : mode == "free"   ? "not connected"
                                      : "solved as one piece";

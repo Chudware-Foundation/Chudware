@@ -37,6 +37,20 @@ double haz_width(const HazStrength& s, double net_heat, double thickness, double
 // Distance from the weld's own line inside which the metal is taken as softened.
 double haz_reach(const HazStrength& s, double leg, double thickness, const std::string& process);
 
+// Fatigue of welds in steel and aluminum, IIW-1823-07. A class is the stress range that nearly all such welds take
+// for 2 million cycles, MPa.
+struct WeldLife {
+    double cycles;
+    double endures_mpa;  // the range for 10 million cycles
+};
+WeldLife weld_life(double fatigue_class, double range_mpa);
+struct WeldClasses {
+    double edge;        // by the structural stress, table 3.3
+    double lengthwise;  // a load along the weld, detail 323
+    double throat;      // by the stress in the weld itself, detail 414
+};
+WeldClasses weld_structural_classes(bool aluminum, bool butt);
+
 inline constexpr double kThroat = 0.707;         // throat / leg of an equal-leg fillet weld
 inline constexpr double kWeldAllowed = 0.30;     // of the filler's strength (AWS D1.1; Shigley Table 9-4)
 inline constexpr double kBaseShearAllowed = 0.40;  // of yield, shear beside a fillet weld

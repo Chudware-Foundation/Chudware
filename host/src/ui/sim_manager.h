@@ -506,7 +506,7 @@ public:
     // True while the pointer is on a callout: the click is not for the model behind it.
     bool overCallout(const ImVec2& mouse) const;
 
-    // Welds of the selected Contact study, as GL_LINES segments. Bolts are drawn with the conditions.
+    // Welds of the selected study, as GL_LINES segments. Bolts are drawn with the conditions.
     void collectWeldSegments(std::vector<float>& segs) const;
 
     // Mesh-preview wireframe (surface element edges from the last "Preview mesh") for the selected

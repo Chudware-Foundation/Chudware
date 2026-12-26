@@ -1292,7 +1292,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                  : lifeLoose ? kit::Status::Retry : kit::Status::Done;
         fatigueTip = std::string("Fatigue factor of safety (") +
                      kTheoryNames[m] + " mean-stress theory).";
-        chips.push_back({lifeLoose ? std::string("Fatigue FoS, ") + lifeWords.where : "Fatigue FoS",
+        // With welds these are the metal's, and the welds have their own.
+        const bool ofMetal = s.advResult.is_object() && s.advResult.contains("welds");
+        chips.push_back({lifeLoose ? std::string("Fatigue FoS, ") + lifeWords.where : ofMetal ? "Metal fatigue FoS" : "Fatigue FoS",
                          saeq > 1e-9 ? kit::fmtValue(ffos, 3) : std::string("15 or more"),
                          lifeLoose ? kit::Tone::Warn : ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          fatigueTip.c_str()});
@@ -1311,7 +1313,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         } else {
           if (lifeLoose)
             chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, lifeWords.why});
-          chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : "Life", lifeText(life),
+          chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : ofMetal ? "Metal life" : "Life", lifeText(life),
                            lifeLoose ? kit::Tone::Warn
                                      : infinite ? kit::Tone::Ok : kit::Tone::Neutral,
                            infinite ? "Runout: the alternating stress is below the "
@@ -1328,6 +1330,19 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                              infiniteByLess ? kit::Tone::Warn : kit::Tone::Neutral,
                              "The mesh can throw the stress off by about this much, up or down. Smaller elements lower it."});
         }
+        // A weld cracks at a fraction of the stress that the plain metal takes.
+        const auto welds = s.advResult.is_object() ? s.advResult.find("welds") : s.advResult.end();
+        double weldLife = 0.0, weldFos = 0.0;
+        const bool welded = !yields && welds != s.advResult.end() && welds->is_object();
+        const bool weldKnown = welded && finiteNumber(*welds, "cycles", weldLife) &&
+                               finiteNumber(*welds, "endurance_factor", weldFos);
+        if (weldKnown)
+          chips.push_back({"Weld life", weldFos >= 1.0 ? std::string("Over 10 million cycles") : kit::fmtValue(weldLife, 2) + " cycles",
+                           weldFos >= 1.0 ? kit::Tone::Ok : kit::Tone::Warn,
+                           "The first weld to crack, by the rules for welds (IIW-1823-07). About 98 of 100 such welds "
+                           "last longer."});
+        else if (welded)
+          chips.push_back({"Weld life", "Not known", kit::Tone::Warn, "No life can be given for these welds. The note below says why."});
         // Parts that begin or stop touching can stress the worst point most between the ends of the cycle.
         const auto loads = sm.find("cycle_loads"), worst = sm.find("crit_loads");
         if (loads != sm.end() && worst != sm.end() && !loads->empty())
@@ -1352,6 +1367,14 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (lifeAt == "contact_edges")
           verdict = "No verdict: a changing load can wear and crack the part where it presses on a sharp "
                     "edge. Round that edge and run again.";
+        // The weld comes first when the metal would last longer. Without a life for it there is no verdict.
+        if (weldKnown && weldFos < 1.0 && (infinite || weldLife < life)) {
+          status = lifeLoose ? kit::Status::Retry : kit::Status::Failed;
+          verdict = sim::jstr(*welds, "headline");
+        } else if (welded && !weldKnown) {
+          status = kit::Status::Retry;
+          verdict = "The metal has a life, but the welds could not be judged, and they crack first.";
+        }
         if (yields)
           verdict = "The part yields the first time the full load is applied, so it has no fatigue "
                     "life. Lower the stress or use a stronger material.";
@@ -1500,7 +1523,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       }
     }
     kit::cardEnd();
-    if (s.type == StudyType::Contact)
+    if (takesJoints(s.type))
       drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
     std::vector<kit::KeyValueItem> rows;

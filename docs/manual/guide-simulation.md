@@ -150,6 +150,10 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   Parts that touch need contact={} (or run_fea_contact's settings) and bolted ones bolts=[...]: stress then
   does not follow the load, so both ends of the cycle are solved, and the loads between them where parts
   begin or stop touching. crit_loads names the two that count. No friction, one material for all bodies.
+  A WELDED part needs welds=[...] as in run_fea_contact, also when it is drawn as one solid: a weld cracks at a
+  fraction of the stress that the plain metal takes, so the life without them is far too long. Then cycles is the
+  life of the first weld to crack (governed_by), and metal has the values of the plain metal. A stronger alloy does
+  not help: lower the stress at the weld, move it, or make it larger if it cracks "through the weld".
 
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.

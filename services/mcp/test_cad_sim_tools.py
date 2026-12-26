@@ -2719,3 +2719,24 @@ def test_friction_pairs_take_names_or_ordinals_and_refuse_the_rest(monkeypatch):
         with pytest.raises(ValueError) as refused:
             sim_tools._friction_pairs(rows, "doc")
         assert needle in str(refused.value), (rows, str(refused.value))
+
+
+def test_the_life_of_a_weld_replaces_that_of_the_metal_only_when_it_is_shorter():
+    from services.mcp.cad_sim_tools import _life_with_welds
+
+    welds = {"cycles": 204464.2, "endurance_factor": 0.273, "weld": "weld 1", "welds": []}
+    metal = {"cycles": None, "regime": "infinite", "fos_endurance": 3.2, "mesh_error": {"stress_percent": 1.0},
+             "warnings": ["life_within_mesh_error: x", "other: y"]}
+    life = dict(metal)
+    _life_with_welds(life, welds)
+    assert (life["cycles"], life["regime"], life["fos_endurance"], life["governed_by"]) == (204464, "finite", 0.273, "weld 1")
+    assert life["metal"] == {k: metal[k] for k in ("cycles", "regime", "fos_endurance", "mesh_error")}
+    assert "mesh_error" not in life and life["warnings"] == ["other: y"]
+    # The metal goes first, the weld lasts more than 10 million cycles, or the part yields: the metal's answer stands.
+    for before, weld in (({"cycles": 5000, "regime": "finite", "fos_endurance": 0.4}, welds),
+                         ({"cycles": None, "regime": "infinite", "fos_endurance": 3.2},
+                          {**welds, "cycles": 2e7, "endurance_factor": 1.2}),
+                         ({"cycles": None, "regime": "yields_first_cycle", "fos_endurance": 1.0}, welds)):
+        life = dict(before)
+        _life_with_welds(life, weld)
+        assert life == {**before, "welds": weld}

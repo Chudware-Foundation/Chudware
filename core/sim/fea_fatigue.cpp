@@ -3,9 +3,8 @@
 // Strategy: reuse fea_run_static(study) for the per-node stress and the
 // n_nodes/n_elems/n_dof counts. Where stress is proportional to load, one solve gives both
 // ends of the cycle. With contact or bolts it is not, and each end is solved. A load that turns round
-// then also passes the unloaded state, where contact changes over. Re-resolve the mesh points
-// (inline or re-mesh the STEP, exactly as the libchudware overlay path does) so the
-// fatigue overlay can map per-node results to the surface. The static numerics are
+// then also passes the unloaded state, where contact changes over. The first solve hands over
+// the mesh it used, so the fatigue overlay can map per-node results to the surface. The static numerics are
 // untouched — this layer only post-processes the stress field.
 //
 // The host owns Marin correction + reliability + life. The engine evaluates EVERY
@@ -22,12 +21,14 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <list>
 #include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "sim/fea_run.h"
+#include "sim/fea_welds.h"
 #include "sim/loose_elements.h"
 #include "sim/stress_path.h"
 #include "sim/mesher.h"
@@ -74,57 +75,6 @@ std::vector<int> json_ints(const json& j) {
         }
     }
     return v;
-}
-
-// Recover the volume mesh for the overlay: node coordinates (n*3) PLUS the tet
-// connectivity + element order (the boundary-surface overlay needs all three).
-// Inline if the study carries them, else re-mesh the STEP deterministically (same
-// density/order the solve used) so the mesh matches the solved result. .ok=false on
-// failure.
-struct ResolvedMesh {
-    std::vector<double> points;
-    std::vector<int> tets;
-    int nodes_per_elem = 4;
-    bool ok = false;
-};
-
-ResolvedMesh resolve_mesh_for_overlay(const json &study) {
-  ResolvedMesh rm;
-  const bool has_step = study.contains("step_path") &&
-                        study["step_path"].is_string() &&
-                        !study["step_path"].get<std::string>().empty();
-  if (!has_step && study.contains("points") && study["points"].is_array() &&
-      !study["points"].empty()) {
-    for (const auto &p : study["points"]) {
-      if (p.is_array()) {
-        for (const auto &c : p)
-          rm.points.push_back(c.get<double>());
-      } else if (p.is_number()) {
-        rm.points.push_back(p.get<double>());
-      }
-    }
-    rm.tets = json_ints(study.value("tets", json::array()));
-    rm.nodes_per_elem = study.value("nodes_per_elem", 4);
-    rm.ok = !rm.points.empty() && !rm.tets.empty();
-    return rm;
-  }
-  if (has_step) {
-    MeshOptions options;
-    options.fineness = study.value("fineness", 0.5);
-    options.order = mesh_order_of(study);
-    options.target_size_mm = study.value("target_size_mm", 0.0);
-    options.min_size_mm = study.value("min_size_mm", 0.0);
-    options.max_size_mm = study.value("max_size_mm", 0.0);
-    const auto mesh =
-        mesh_step_cached(study["step_path"].get<std::string>(), options);
-    if (mesh->ok) {
-      rm.points = mesh->points;
-      rm.tets = mesh->tets;
-      rm.nodes_per_elem = mesh->nodes_per_elem;
-      rm.ok = true;
-    }
-  }
-  return rm;
 }
 
 // Two states of the cycle and, per node, the von Mises stress of the difference between them.
@@ -273,6 +223,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                         {"error", "fatigue: linear elements read stress far too low, so a life from "
                                   "them would be far too long. Solve with quadratic elements "
                                   "(mesh_order 2)."}};
+        if (!from_step && study.contains("welds") && study.value("nodes_per_elem", 4) != 10)
+            return json{{"ok", false}, {"error", "fatigue: welds need ten-node elements"}};
         if (!pre_material.value("plasticity", json()).is_null())
             return json{{"ok", false},
                         {"error", "fatigue: a life from an S-N curve holds only while the part stays elastic. "
@@ -309,12 +261,17 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // ── 1. Static stress field (reuse the existing parity-proven path) ────
         // Contact opens and closes, and bolts stay tight when the load is gone.
         const bool bolted = study.contains("bolts") && !study["bolts"].empty();
+        const bool welded = study.contains("welds") && !study["welds"].empty();
         bool solve_ends = bolted || (contact.is_object() && contact.value("enabled", true));
         std::string no_life;
+        json solved_mesh;  // of the first solve, for the picture: contact and thin walls can have refined it
         const auto solve = [&](const json& at, const std::string& where, json& st, LoadState& end) -> json {
             try {
                 chudware::prof::phases::PhaseScope _p("static");
-                st = detail::fea_run_static_with_cancel_token(at, post_job.token());
+                json asked = at;
+                if (welded) asked["weld_sites"] = true;
+                if (from_step && solved_mesh.is_null()) asked["return_mesh"] = true;
+                st = detail::fea_run_static_with_cancel_token(asked, post_job.token());
             } catch (const std::exception& e) {
                 return json{{"ok", false},
                             {"error", std::string("fatigue: static threw: ") + e.what()}};
@@ -323,6 +280,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             if (!st.value("ok", false)) {  // propagate {ok:false,error}
                 if (!where.empty()) st["error"] = "fatigue: " + where + ": " + st.value("error", std::string());
                 return st;
+            }
+            if (const auto mesh = st.find("mesh"); mesh != st.end()) {
+                solved_mesh = std::move(*mesh);
+                st.erase(mesh);
             }
             // A life comes from this stress alone, so without a valid stress there is none.
             if (st["plausibility"]["flag"] == "implausible")
@@ -363,6 +324,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             return share;
         };
         std::vector<std::vector<double>> clamp;  // one list for each state
+        std::list<json> weld_sites;
+        std::vector<WeldState> weld_states;  // one for each state
         json mesh_error;  // of the static peak: the largest of all states, null when one has none to give
         bool states_error = false;
         const auto ease = [&](const json& result, LoadState& state, SolvedLoad* load) {
@@ -371,6 +334,14 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 states_error = true;
             }
             clamp.push_back(shares_of(result, state.von_mises.size()));
+            if (const auto at = result.find("weld_sites"); at != result.end()) {
+                weld_sites.push_back(*at);
+                weld_states.push_back({&weld_sites.back(), 1.0});
+                // The bead is not in the mesh, and the stress under it grows with every finer mesh. The weld is judged
+                // there, by its own rules.
+                for (const json& weld : *at)
+                    for (const json& node : weld["nodes"]) clamp.back().at(node.get<std::size_t>()) = 0.0;
+            }
             for (std::size_t i = 0; i < clamp.back().size(); ++i) {
                 const double share = clamp.back()[i];
                 if (share == 1.0) continue;
@@ -402,6 +373,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     for (std::size_t to = 0; to + 1 < states.size(); ++to) range_from_zero(states.size() - 1, to);
                     loads.push_back({0.0, states.size() - 1, {}});
                     clamp.emplace_back(states[0].von_mises.size(), 1.0);
+                    if (welded) weld_states.push_back({weld_states[0].sites, 0.0});
                     return true;
                 }
                 char where[96];
@@ -495,6 +467,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             } else {
                 factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
             }
+            if (welded) weld_states = {{weld_states[0].sites, lmin / factor}, {weld_states[0].sites, lmax / factor}};
             const LoadState full = std::move(states[0]);
             states = {full.times(lmin / factor), full.times(lmax / factor)};
             ranges.push_back({0, 1, full.von_mises});
@@ -506,7 +479,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         for (const LoadState& state : states)
             for (std::size_t i = 0; i < peak.size(); ++i) peak[i] = std::max(peak[i], state.von_mises[i]);
         const bool eased = std::any_of(clamp.begin(), clamp.end(), [](const std::vector<double>& share) {
-            return std::any_of(share.begin(), share.end(), [](double s) { return s < 1.0; });
+            return std::any_of(share.begin(), share.end(), [](double s) { return s > 0.0 && s < 1.0; });
         });
         if (eased)
             notes.push_back("beside a fixed face the stress is read from further in, as in a static study, because a rigid "
@@ -745,6 +718,22 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             }
         }
 
+        json welds;
+        if (welded) {
+            std::vector<std::pair<std::size_t, std::size_t>> pairs;
+            for (const CycleRange& range : ranges) pairs.push_back({range.from, range.to});
+            welds = weld_lives(weld_states, pairs, pre_material.value("E_mpa", 0.0));
+            for (std::size_t w = 0; w < welds["welds"].size(); ++w) {  // show the weld's life under its bead
+                const json& row = welds["welds"][w];
+                if (!row.contains("cycles")) continue;
+                for (const json& node : (*weld_states[0].sites)[w]["nodes"]) {
+                    const auto i = node.get<std::size_t>();
+                    fatigue_fos.at(i) = std::min(fatigue_fos.at(i), row["endurance_factor"].get<double>());
+                    life_log10.at(i) = std::clamp(std::min(life_log10.at(i), std::log10(row["cycles"].get<double>())), 0.0, 6.0);
+                }
+            }
+        }
+
         chudware::prof::phases::add(
             "damage", std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t_damage0).count());
@@ -755,23 +744,17 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             return json{{"ok", false}, {"error", "fatigue: cancelled"}};
         if (study.contains("step_path") && study["step_path"].is_string()) {
             chudware::prof::phases::PhaseScope _p("overlay");
-            ResolvedMesh rm = resolve_mesh_for_overlay(study);
-            if (post_job.cancelled())
-                return json{{"ok", false}, {"error", "fatigue: cancelled"}};
-            if (rm.ok && rm.points.size() / 3 == vm.size()) {
+            if (!solved_mesh.is_null()) {
                 std::string why;
                 if (!no_life.empty()) {
                     fatigue_fos.clear();
                     life_log10.clear();
                 }
                 overlay_path = fatigue_overlay(study["step_path"].get<std::string>(),
-                                               rm.points, rm.tets, rm.nodes_per_elem,
+                                               json_doubles(solved_mesh["points"]), json_ints(solved_mesh["tets"]),
+                                               solved_mesh["nodes_per_elem"].get<int>(),
                                                fatigue_fos, life_log10, vm, why);
                 if (overlay_path.empty()) notes.push_back(overlay_note(why));
-            } else if (rm.ok) {
-                notes.push_back("overlay skipped: node count mismatch (" +
-                                std::to_string(rm.points.size() / 3) + " pts vs " +
-                                std::to_string(vm.size()) + " nodes)");
             }
         }
 
@@ -826,6 +809,14 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // its mesh holds for the life computed from it.
         for (const char* key : {"warnings", "mesh_quality"})
             if (st.contains(key)) res[key] = st[key];
+        if (welded && no_life.empty()) {
+            for (const json& w : welds["warnings"]) {
+                if (!res["warnings"].is_array()) res["warnings"] = json::array();
+                res["warnings"].push_back(w);
+            }
+            welds.erase("warnings");
+            res["welds"] = welds;
+        }
         // The worst node for life can lie outside the marked place even when the highest stress does not.
         const double whole[] = {max_goodman, max_gerber, max_soderberg, max_asme, max_morrow};
         bool life_marked = false;

@@ -1908,13 +1908,32 @@ value. A weld on a part with only one linear element through it does not get a p
 for tipping: check that by hand. The results say both.
 
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
-along their length, butt welds, the peak stress at the ends of a weld, and the width of the zone that the heat of
+along their length, butt welds under a steady load, the peak stress at the ends of a weld, and the width of the zone that the heat of
 welding softens. Its strength comes from EN 1999-1-1 for common aluminum alloys and is an estimate, marked as one,
 for cold-worked and high-strength steels. No case was compared with another program or a physical test.
 
+**Welds under a repeated load.** A fatigue study gives each weld a life of its own by the rules of the International
+Institute of Welding (IIW-1823-07). Before, it gave a welded part the life of plain metal, which can be endless where the
+weld lasts 200,000 cycles. The cases are the `welds:` tests named above and one in
+`services/mcp/test_fea_contact_live.py`: an 8 mm aluminum rib with 5.5 mm welds, 450 N to and fro at its top.
+
+| Quantity | Reference | Difference |
+|---|---|---|
+| Stress range at the edge of the weld, elements of 5, 4, 3 and 2.2 mm, separate parts and one solid | Bending by hand, 48.5 MPa | 2 to 4 % above |
+| Stress range through the throat, same meshes | Each other, 25.0 to 26.0 MPa | 4 % |
+| Life of the first weld to crack, same meshes | Each other | 196,000 to 220,000 cycles |
+| The same with 8 mm elements, one through the plate | The finer meshes | throat 20 % low and the life twice as long. The result warns |
+| 6 mm steel rib with 3 mm welds, pushed to and fro and pulled, two meshes | Bending and pull by hand, 112.5 and 33.3 MPa | 3 to 5 % above, and within 2 % |
+| Butt weld through a pulled and a bent plate | 50 and 63 MPa by hand | below 0.3 % |
+| Butt weld half through a plate, pulled | Force over the area of the weld, 100 MPa | below 1 % |
+
+The rules hold for steel and aluminum; other metals get no weld life. They describe welds that nearly all last longer, and
+no case was compared with a fatigue test. A crack from the root of a weld on one side only is not checked, and for parts
+drawn as one solid neither is a crack through the weld.
+
 The results list what they leave out next to the verdict: bending and side shear in the bolt itself, stripped
 threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
-root, repeated loads, flaws, and a one-sided weld being bent open.
+root, repeated loads (run a fatigue study for those), flaws, and a one-sided weld being bent open.
 
 The bead of a weld is not in the mesh, and the stress right at its line grows as the mesh gets finer. The peak
 stress and safety factor of the parts leave out the strip that the bead covers, one leg wide. The force on the

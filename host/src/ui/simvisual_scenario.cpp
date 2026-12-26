@@ -875,6 +875,18 @@ State::Step boltPictures(AppState& st, int) {
     return State::Step::Done;
 }
 
+// The metal of a welded rib lasts for good under this load. Its weld does not, and the result has to say so.
+State::Step weldPictures(AppState& st, int) {
+    const json result = st.simManager->activeStudyResult();
+    const json welds = result.value("welds", json::object());
+    record("weld_life", {{"ok", welds.value("cycles", 0.0) > 1e4 && welds.value("endurance_factor", 9.0) < 1.0},
+                         {"headline", welds.value("headline", json())}},
+           "the weld has no life of its own");
+    // Contact refines the mesh, and the picture has to be drawn on that mesh.
+    record("weld_colors", {{"ok", st.docMeshHasScalar}, {"field", st.activeScalarField}}, "the result has no colors");
+    return State::Step::Done;
+}
+
 // ---- parts that touch ----
 
 constexpr double kWeldLeg = 5.0;  // mm
@@ -1578,6 +1590,18 @@ void buildStates() {
         d["mesh_fineness"] = 0.5;
         return true;
     }, true, 900, nullptr, boltPictures});
+    // A rib on a plate, welded along both sides and pushed to and fro.
+    s.push_back({"welded_rib", "sim_new_fatigue", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {0, 0, -1}, {0, 300, 50})});
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 300, 98}), 0, 450, 0)});
+        d["material"] = {{"name", "6061-T6"}, {"E_mpa", 68900.0}, {"nu", 0.33}, {"density_g_cm3", 2.7},
+                         {"yield_mpa", 276.0}, {"ultimate_mpa", 310.0}, {"endurance_mpa", 97.0}};
+        d["welds"] = json::array();
+        for (const double y : {296.0, 304.0})
+            d["welds"].push_back({{"path", {{-30, y, 58}, {30, y, 58}}}, {"leg_mm", 5.5}, {"thickness_mm", 8}});
+        d["mesh_fineness"] = 0.5;
+        return true;
+    }, true, 900, nullptr, weldPictures});
     s.push_back({"board", nullptr, nullptr, false, 600, nullptr, boardPictures});
     s.push_back({"pipes", nullptr, nullptr, false, 900, nullptr, pipePictures});
 }
@@ -1677,6 +1701,14 @@ void simVisualTick(AppState& st) {
                            {"params", {{"radius", dim(2.75)}, {"height", dim(height + 2)}}}}}}}));
             };
             if (!plate("Lower plate", 15, 57.5) || !plate("Upper plate", 12, 71)) {
+                next();
+                return;
+            }
+        }
+        if (s.name == "welded_rib") {
+            sm.handleCommand(st, "sim_material");
+            if (!applyModel(st, json::array({boxOp("Welded plate", "new", 100, 70, 8, {0, 300, 54})})) ||
+                !applyModel(st, json::array({boxOp("Rib", "new", 60, 8, 40, {0, 300, 78})}))) {
                 next();
                 return;
             }

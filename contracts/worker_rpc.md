@@ -5095,6 +5095,22 @@ it is refused as before.
   added to `sim_run_fatigue`. Friction and unknown settings are refused.
 - Its answer then has `cycle_loads` and `crit_loads` from the summary.
 
+## The fatigue life of welds (2026-12-26, additive)
+
+- `sim_run_fatigue` takes `study.welds` (`contracts/design_calc.md`) and adds `welds`: `headline`, `cycles` and
+  `endurance_factor` of the first weld to crack, its name in `weld`, `welds[]`, `assumptions` and `not_checked`. It needs
+  ten-node elements. `endurance_factor` is the stress range for 10 million cycles over the range at hand.
+- Each of `welds[]` has `name`, `type` and `checks[]`, one for each way to crack: `crack`, `at_mm`, `stress_range_mpa`,
+  `fatigue_class_mpa` and `cycles`. The one with the shortest life is repeated on the row. A row without `cycles` has a `note`.
+- The classes and curves are those of IIW-1823-07 for structural stress, for steel and aluminum. The stress at the edge of a
+  bead is continued from 0.4 and 1.0 plate thicknesses beside it. The stress in the throat comes from the force on the weld.
+- The metal under a bead has no life in `summary`. The picture shows the weld's life there.
+- Warnings: `weld_life_coarse`, `weld_life_missing`.
+- The tool `run_fea_fatigue` takes `welds`. When a weld cracks before the metal, `cycles`, `regime` and `fos_endurance` are
+  the weld's, `governed_by` names it, and `metal` has the metal's own, with its `mesh_error`.
+- `study.return_mesh` makes a static result carry `mesh`: `points`, `tets` and `nodes_per_elem`, as solved. The picture of a
+  fatigue result is drawn on that mesh. Before, it was missing when contact had refined the mesh.
+
 ## Values beside sharp contact edges (2026-12-26, additive)
 
 - When `contact.edge_force_fraction` is high enough for a warning (2026-12-22 above), stresses and safety factors that lie

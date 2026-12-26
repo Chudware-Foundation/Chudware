@@ -416,6 +416,8 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
   if (s.type == StudyType::Contact)
     out.insert(out.end(), {"/contact/max_gap_mm", "/bolts", "/bolt_friction", "/welds", "/L_mm",
                            "/b_mm", "/h_mm"});
+  if (s.type == StudyType::Fatigue)
+    out.insert(out.end(), {"/bolts", "/bolt_friction", "/welds"});
   if (s.type == StudyType::Topology)
     return {"/id", "/type", "/runs", "/last_job", "/results", "/result"};
   json typed = typedStudyJson(Study{});
