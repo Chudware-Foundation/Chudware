@@ -733,17 +733,9 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                         wEngrave || wChamfer || wDrill || w3d;
     if (!anyReq) { wFace = true; wContour = true; wDrill = true; }
 
-    // --- export the part to a temp STEP, then extract what the chosen ops need ------
-    std::error_code ec;
-    std::filesystem::path step =
-        std::filesystem::temp_directory_path(ec) / ("chudware_cam_" + part_doc_id + ".step");
-    try {
-        chudware::doc::doc_export_step(part_doc_id, step.string());
-    } catch (const std::exception& e) {
-        return json{{"ok", false}, {"error", std::string("export failed: ") + e.what()}};
-    }
+    // --- extract what the chosen ops need from the part ------------------------------
     auto extract = [&](const char* kind, double z, bool useZ) -> json {
-        json p = {{"path", step.string()}, {"kind", kind}, {"deflection", 0.1}};
+        json p = {{"doc_id", part_doc_id}, {"kind", kind}, {"deflection", 0.1}};
         if (useZ) p["z"] = z;
         try { return chudware::cam::cam_extract(p); } catch (...) { return json::object(); }
     };
@@ -751,6 +743,7 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     json ex = extract("all", 0, false);
     if (ex.is_null() || ex.empty())
         return json{{"ok", false}, {"error", "extract failed (OCCT geometry unavailable)"}};
+    if (ex.contains("error")) return json{{"ok", false}, {"error", ex["error"]}};
     json boxSrc;
     if (ex.contains("stock") && ex["stock"].contains("box")) boxSrc = ex["stock"]["box"];
     else if (ex.contains("bbox")) boxSrc = ex["bbox"];
@@ -988,6 +981,7 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     const std::string gcode = post.value("gcode", std::string());
     std::string ncPath;
     try {
+        std::error_code ec;
         std::filesystem::path nc = std::filesystem::temp_directory_path(ec) /
                                    ("chudware_cam_" + part_doc_id + "." + dialect + ".nc");
         std::ofstream f(nc);
@@ -1027,26 +1021,15 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     return out;
 }
 
-// Server-side STEP export + cam_extract. The GUI used to export_file to a CLIENT temp
-// path then call cam_extract on the SERVER with that path — on web/daemon the server
-// cannot see the client's filesystem, so extract always failed. Compose export+extract
-// here (same pattern as cam_program_from_part ~611-621) and return cam_extract's shape.
+// cam_extract of an open document. The GUI used to export_file to a CLIENT temp path then
+// call cam_extract on the SERVER with that path — on web/daemon the server cannot see the
+// client's filesystem, so extract always failed.
 static json cam_extract_from_doc(const std::string& part_doc_id, const json& params) {
     if (part_doc_id.empty())
         return json{{"error", "cam_extract_from_doc: 'doc_id' is required"}};
-    std::error_code ec;
-    std::filesystem::path step =
-        std::filesystem::temp_directory_path(ec) /
-        ("chudware_cam_extract_" + part_doc_id + ".step");
-    try {
-        chudware::doc::doc_export_step(part_doc_id, step.string());
-    } catch (const std::exception& e) {
-        return json{{"error", std::string("export failed: ") + e.what()}};
-    }
     json p = params.is_object() ? params : json::object();
-    p["path"] = step.string();
-    // cam_extract only understands path/kind/z/... — drop the doc_id we were given.
-    if (p.contains("doc_id")) p.erase("doc_id");
+    p.erase("path");
+    p["doc_id"] = part_doc_id;
     try {
         return chudware::cam::cam_extract(p);
     } catch (const std::exception& e) {

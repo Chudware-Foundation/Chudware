@@ -14,6 +14,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepIntCurveSurface_Inter.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -44,6 +45,7 @@
 
 #include "cam/turn/plan.h"
 #include "doc/formats.h"
+#include "doc/session_internal.h"
 
 namespace chudware {
 namespace cam {
@@ -55,13 +57,43 @@ namespace {
 // merge all imported bodies into one bbox + a representative compound
 struct Loaded {
     std::vector<TopoDS_Shape> shapes;
+    json bounds;  // an open document's exact box
     bool ok = false;
     std::string error;
 };
+// The solids of an open document, as private copies without the display's mesh: a shape with a
+// mesh is measured by it.
+Loaded load_document(const std::string& doc_id) {
+    Loaded L;
+    try {
+        L.bounds = doc::doc_bbox(doc_id);
+        doc::session_detail::DocLock lk;
+        for (const TopoDS_Shape& body :
+             doc::session_detail::gather_export_shapes(doc::session_detail::require_session(doc_id))) {
+            if (body.IsNull()) continue;
+            const TopoDS_Shape copy = BRepBuilderAPI_Copy(body, /*copyGeom=*/Standard_False,
+                                                          /*copyMesh=*/Standard_False).Shape();
+            const std::size_t before = L.shapes.size();
+            for (TopExp_Explorer ex(copy, TopAbs_SOLID); ex.More(); ex.Next())
+                L.shapes.push_back(ex.Current());
+            if (L.shapes.size() == before) L.shapes.push_back(copy);  // a surface body
+        }
+        L.ok = !L.shapes.empty();
+        if (!L.ok) L.error = "cam_extract: the document has no solid bodies";
+    } catch (const std::exception& e) {
+        L.error = std::string("cam_extract: ") + e.what();
+    } catch (const Standard_Failure& e) {
+        L.error = std::string("cam_extract: ") + e.GetMessageString();
+    }
+    return L;
+}
+
 Loaded load(const json& params) {
     Loaded L;
     std::string path = params.value("path", std::string());
-    if (path.empty()) { L.error = "cam_extract: 'path' is required"; return L; }
+    if (path.empty() && params.contains("doc_id"))
+        return load_document(params["doc_id"].get<std::string>());
+    if (path.empty()) { L.error = "cam_extract: 'path' or 'doc_id' is required"; return L; }
     try {
         std::string fmt = doc::detect_format(path);
         auto bodies = doc::import_bodies(path, fmt);
@@ -787,7 +819,15 @@ json cam_extract(const json& params) {
     std::string kind = params.value("kind", std::string("all"));
     double defl = params.value("deflection", 0.1);
     double xmin, ymin, zmin, xmax, ymax, zmax;
-    bbox_of(L.shapes, xmin, ymin, zmin, xmax, ymax, zmax);
+    if (L.bounds.is_null()) {
+        bbox_of(L.shapes, xmin, ymin, zmin, xmax, ymax, zmax);
+    } else {
+        // As much larger as the box of a file's shapes, so that a plane at its end misses the part.
+        const double gap = Precision::Confusion();
+        const json &lo = L.bounds["min"], &hi = L.bounds["max"];
+        xmin = lo[0].get<double>() - gap; ymin = lo[1].get<double>() - gap; zmin = lo[2].get<double>() - gap;
+        xmax = hi[0].get<double>() + gap; ymax = hi[1].get<double>() + gap; zmax = hi[2].get<double>() + gap;
+    }
     json bbox{{"min", json::array({xmin, ymin, zmin})}, {"max", json::array({xmax, ymax, zmax})}};
 
     json out;

@@ -483,6 +483,23 @@ Milliseconds on a Windows laptop, medians of three calls, lower of two alternati
 | CAM reading, 100 countersunk holes | 2,264 | 868 |
 | CAM reading, 400 plain holes | stopped after 25,000 | 2,257 |
 
+### CAM reading an open part directly
+
+The CAM panel, `cam_program_from_part` and the agents' CAM tools wrote the open part to a STEP file
+and read it back, which took two thirds of the time. `cam_extract` now also takes a `doc_id` and
+reads private copies of the document's solids, without the display's mesh. It uses the document's
+exact box: the one measured from the file's shapes was up to 1.4 mm too large where a hole breaks
+out of a side, and so was the stock. The file was also named after the document alone, so two
+engines reading documents with the same id could get each other's part. On 80 random parts the
+holes, pockets, sections and triangle counts were the same both ways.
+
+Milliseconds on a Windows laptop, fastest of at least nine calls, lower of two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 100 countersunk holes | 459 | 125 |
+| 400 plain holes | 1,394 | 301 |
+
 ### Mesh exports of plates with many holes
 
 STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part

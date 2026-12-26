@@ -657,8 +657,8 @@ def test_resolve_extract_kind_vocabulary_and_aliases():
     assert "bogus_kind" in msg and "section" in msg and "profile" in msg, msg
 
 
-def test_cam_extract_rejects_unknown_kind_before_exporting_anything(monkeypatch):
-    """A bad kind must cost nothing: no STEP export, no cam_extract RPC."""
+def test_cam_extract_rejects_unknown_kind_before_reading_the_part(monkeypatch):
+    """A bad kind must cost nothing: no engine call."""
     from services.mcp import cam_tools as ct
     from mcp.server.fastmcp import FastMCP
 
@@ -666,9 +666,8 @@ def test_cam_extract_rejects_unknown_kind_before_exporting_anything(monkeypatch)
 
     def fake_call(method, params=None):
         seen.append(method)
-        if method == "export_file":
-            return {"path": params["path"]}
-        if method == "cam_extract":
+        if method == "cam_extract_from_doc":
+            assert params["doc_id"] == "part-1"
             return {"bbox": {}, "kind_seen": params["kind"]}
         raise AssertionError(f"unexpected method {method}")
 
@@ -685,7 +684,7 @@ def test_cam_extract_rejects_unknown_kind_before_exporting_anything(monkeypatch)
     # A mapped equivalent reaches the engine as the kind it means.
     out = _call_tool(mcp, "cam_extract", {"kind": "regions"})
     assert out.get("kind_seen") == "section", out
-    assert seen == ["export_file", "cam_extract"], seen
+    assert seen == ["cam_extract_from_doc"], seen
 
 
 def test_cam_simulate_forwards_extracted_mesh_and_gouge_evidence(monkeypatch):
@@ -699,12 +698,9 @@ def test_cam_simulate_forwards_extracted_mesh_and_gouge_evidence(monkeypatch):
         if method == "cam_tree":  # the job has no bound part: the current part is used
             return {"tree": {"part": {}}}
         calls.append((method, params))
-        if method == "export_file":
+        if method == "cam_extract_from_doc":
             assert params["doc_id"] == "part"
-            return {}
-        if method == "cam_extract":
             assert params["kind"] == "mesh"
-            assert params["path"] == calls[0][1]["path"]
             return {"mesh": mesh}
         assert method == "cam_simulate"
         assert params["part_mesh"] == mesh
@@ -721,7 +717,7 @@ def test_cam_simulate_forwards_extracted_mesh_and_gouge_evidence(monkeypatch):
     assert row["gouge_evaluated"] is True
     assert row["gouges"] == 2 and row["max_gouge_mm"] == 1.5
     assert row["gouge_hits"] == [{"op_id": "op"}]
-    assert [method for method, _ in calls] == ["export_file", "cam_extract", "cam_simulate"]
+    assert [method for method, _ in calls] == ["cam_extract_from_doc", "cam_simulate"]
 
 
 @pytest.mark.parametrize("failure", ["no_part", "extract_error", "empty_mesh", "disabled",
@@ -736,9 +732,7 @@ def test_cam_simulate_unavailable_gouge_is_not_zero(monkeypatch, failure):
         if method == "cam_tree":
             return {"tree": {"part": {}}}
         calls.append(method)
-        if method == "export_file":
-            return {}
-        if method == "cam_extract":
+        if method == "cam_extract_from_doc":
             if failure == "extract_error":
                 return {"error": "cannot extract"}
             if failure == "empty_mesh":
@@ -1187,9 +1181,7 @@ def test_cam_add_setup_resolves_the_default_offset_stock_against_the_part(monkey
     seen: dict = {}
 
     def fake_call(method, params=None):
-        if method == "export_file":
-            return {"ok": True}
-        if method == "cam_extract":
+        if method == "cam_extract_from_doc":
             return {"stock": {"box": {"min": [-50.0, -30.0, -10.0],
                                       "max": [50.0, 30.0, 10.0]}}}
         if method == "cam_apply_ops":
@@ -1329,15 +1321,13 @@ def test_cam_extract_and_simulate_read_the_jobs_bound_part(monkeypatch):
     from services.mcp import cam_tools as ct
     from mcp.server.fastmcp import FastMCP
 
-    exported: list = []
+    read: list = []
 
     def fake_call(method, params=None):
         if method == "cam_tree":
             return {"tree": {"part": {"doc_id": "plate"}}}
-        if method == "export_file":
-            exported.append(params["doc_id"])
-            return {}
-        if method == "cam_extract":
+        if method == "cam_extract_from_doc":
+            read.append(params["doc_id"])
             return {"bbox": {}, "mesh": {"verts": [0, 0, 0, 1, 0, 0, 0, 1, 0], "tris": [0, 1, 2]}}
         if method == "cam_simulate":
             return {"results": [{"gouge_evaluated": True, "gouges": 0, "max_gouge_mm": 0}]}
@@ -1350,7 +1340,7 @@ def test_cam_extract_and_simulate_read_the_jobs_bound_part(monkeypatch):
     ct.register_cam_tools(mcp)
     _call_tool(mcp, "cam_extract", {"kind": "stock"})
     _call_tool(mcp, "cam_simulate", {})
-    assert exported == ["plate", "plate"], exported
+    assert read == ["plate", "plate"], read
 
 
 def test_cam_new_job_binds_the_current_part(monkeypatch):

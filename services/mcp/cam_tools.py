@@ -353,17 +353,6 @@ def _job_part_doc() -> Optional[str]:
     return _CUR.get("doc_id")
 
 
-def _current_part_step() -> Optional[str]:
-    """Export the CAM job's part to a temp STEP for the cam_extract RPC, or None when there
-    is no part. Same export cam_extract itself performs."""
-    doc = _job_part_doc()
-    if not doc:
-        return None
-    p = scratch_file("cam_stock.step")
-    cb.call("export_file", {"doc_id": doc, "path": p, "format": "step"})
-    return p
-
-
 def _step_from_document_file(path: str) -> str:
     """A .step+ (Chudware document) exported to a temp STEP the extractor reads. The file
     is opened privately (internal, detached: no GUI tab, no claim on its save path)."""
@@ -392,13 +381,13 @@ def _materialize_offset_stock(st: dict) -> tuple[dict, Optional[str]]:
     if st.get("min") is not None and st.get("max") is not None:
         return st, None            # the caller already pinned the extent
     try:
-        path = _current_part_step()
-        if not path:
+        doc = _job_part_doc()
+        if not doc:
             return st, ("stock type 'box_offset' needs a part to offset and there is no "
                         "current part — simulation will report 'stock has zero extent'. "
                         "Build/open the part first, or pass an explicit "
                         "stock={'type':'box','min':[...],'max':[...]}.")
-        box = ((cb.call("cam_extract", {"path": path, "kind": "stock"})
+        box = ((cb.call("cam_extract_from_doc", {"doc_id": doc, "kind": "stock"})
                 .get("stock") or {}).get("box") or {})
         lo, hi = box.get("min"), box.get("max")
         if not (isinstance(lo, list) and isinstance(hi, list) and len(lo) == 3 == len(hi)):
@@ -983,25 +972,25 @@ def register_cam_tools(mcp: FastMCP) -> None:
         Returns stock bounds, a mesh, planar Z-section regions, Z-axis drill points, and/or a
         turning profile — feed these straight into cam_add_setup/cam_add_operation geometry."""
         try:
-            # Validate BEFORE the STEP export below: a bad kind should cost nothing.
+            # Validate before anything else: a bad kind should cost nothing.
             kind = _resolve_extract_kind(kind)
-            p = path
-            if p and str(p).lower().endswith(".step+"):
-                p = _step_from_document_file(str(p))
-            elif not p:
-                # export the job's part to a temp STEP, then extract
+            params: dict = {"kind": kind, "deflection": deflection}
+            method = "cam_extract"
+            if path:
+                params["path"] = (_step_from_document_file(str(path))
+                                  if str(path).lower().endswith(".step+") else path)
+            else:
                 doc = _job_part_doc()
                 if not doc:
                     raise ValueError("No CAM job part, no current part and no path=. Build/open a "
                                      "part first, or pass path=.")
-                p = scratch_file("cam_extract.step")
-                cb.call("export_file", {"doc_id": doc, "path": p, "format": "step"})
-            params: dict = {"path": p, "kind": kind, "deflection": deflection}
+                method = "cam_extract_from_doc"
+                params["doc_id"] = doc
             if z is not None:
                 params["z"] = z
             if z_levels is not None:
                 params["z_levels"] = z_levels
-            return _dumps(cb.call("cam_extract", params))
+            return _dumps(cb.call(method, params))
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
@@ -1140,11 +1129,11 @@ def register_cam_tools(mcp: FastMCP) -> None:
             reason = None
             if check_gouge:
                 try:
-                    path = _current_part_step()
-                    if not path:
+                    part = _job_part_doc()
+                    if not part:
                         raise ValueError("no current part document")
-                    extracted = cb.call("cam_extract", {"path": path, "kind": "mesh",
-                                                         "deflection": 0.1})
+                    extracted = cb.call("cam_extract_from_doc", {"doc_id": part, "kind": "mesh",
+                                                                 "deflection": 0.1})
                     if not isinstance(extracted, dict):
                         raise ValueError("mesh extraction returned no result")
                     if extracted.get("error"):
