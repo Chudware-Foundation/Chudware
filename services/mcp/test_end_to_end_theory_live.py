@@ -306,6 +306,19 @@ def test_buckling_load_of_a_clamped_column(tools):
     assert out["critical_load_factor"] == pytest.approx(exact / 1000, rel=0.02)
 
 
+@pytest.mark.parametrize(("height", "factor"), [(200.0, 0.740174), (100.0, 1.159658), (-100.0, 6.045275)])
+def test_a_load_above_a_column_buckles_it_sooner(tools, height, factor):
+    """Timoshenko and Gere: a load on a rigid arm of height h above the free end buckles the column at
+    P = factor E I / L^2, with factor = x^2 and cos(x) = x h / L sin(x). At the end itself it is 2.467."""
+    length, side = 200.0, 10.0
+    x = math.sqrt(factor)
+    assert math.cos(x) == pytest.approx(x * height / length * math.sin(x), abs=1e-5)
+    doc = _part(tools, "e2e arm", _box("Column", (side, side, length), (-side / 2, -side / 2, 0)))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, material=STEEL, fixtures=["bottom"], n_modes=1,
+               load=[{"face": "top", "force": [0, 0, -1000], "at": [0, 0, length + height]}])
+    assert out["critical_load_n"] == pytest.approx(factor * E * side**4 / 12 / length**2, rel=0.015)
+
+
 def test_outside_pressure_that_crushes_a_tube(tools):
     """R. von Mises (1914), for a tube of middle radius r whose ends stay round, the lowest over the
     number of waves n round it. It lets the ends tilt; clamping them stiffens the lengthwise half-wave,

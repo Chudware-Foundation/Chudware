@@ -47,8 +47,8 @@ std::string add_body_loads(const BodyLoads& loads, const std::vector<double>& po
                            int nodes_per_elem, const std::function<double(std::size_t)>& density_of,
                            std::vector<double>& nodal_forces, BodyLoadSum& sum);
 
-// Adds the pull of a mass that sits at `at` and is tied to a face.
-void add_attached_mass(const BodyLoads& loads, double mass_g, const Eigen::Vector3d& at, const RemotePoint& tie,
+// Adds the pull of a mass that sits at `at` and is tied to a face. Returns it, in N.
+Eigen::Vector3d add_attached_mass(const BodyLoads& loads, double mass_g, const Eigen::Vector3d& at, const RemotePoint& tie,
                        const std::vector<double>& points, std::vector<double>& nodal_forces, BodyLoadSum& sum);
 
 }  // namespace chudware::sim

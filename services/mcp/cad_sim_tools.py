@@ -7592,7 +7592,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         fixtures : mounted face queries, with the same syntax as run_fea_static.
         load : reference face forces in N or pressures in MPa, using the static
-               load dialect, including magnitude/direction and plural faces.
+               load dialect, including magnitude/direction and plural faces. Give "at" for a
+               load that stands above or hangs below its face: its height changes the factor a lot.
         body_loads : own weight as in run_fea_static, without rotation. The load factor multiplies
                it together with the loads.
         material : named material or explicit elastic material dict.

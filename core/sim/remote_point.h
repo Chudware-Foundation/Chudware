@@ -5,9 +5,11 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace chudware::sim {
@@ -75,6 +77,56 @@ struct RemotePoint {
     static Eigen::Vector3d node(const std::vector<double>& points, int id) {
         const std::size_t at = static_cast<std::size_t>(id) * 3;
         return {points[at], points[at + 1], points[at + 2]};
+    }
+};
+
+// A force that keeps its direction and acts at a point off its face pushes further out of line as the face tilts.
+// For the tilt t of the face, its work beyond the nodal forces is -1/2 t' stiffness t (SOLVER_VERIFICATION.md, P14).
+struct LeverArm {
+    RemotePoint tie;  // an even sample of the face: it has the same tilt, and couples few enough nodes to factor
+    Eigen::Matrix3d stiffness = Eigen::Matrix3d::Zero();  // N mm
+
+    static std::optional<LeverArm> build(const std::vector<double>& points, const RemotePoint& face,
+                                         const Eigen::Vector3d& at, const Eigen::Vector3d& force) {
+        const Eigen::Vector3d r = at - face.centroid;
+        Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
+        for (std::size_t i = 0; i < face.nodes.size(); ++i) {
+            const Eigen::Vector3d x = RemotePoint::node(points, face.nodes[i]) - face.centroid;
+            spread += face.share[i] * (x * x.transpose());
+        }
+        // The point moves by t x r + 1/2 t x (t x r). The mean rotation of the nodes, which carries the moment of
+        // the force, reads 1/2 inverse_inertia (spread t) x t more than t.
+        const Eigen::Matrix3d turn = spread * RemotePoint::skew(face.inverse_inertia * r.cross(force));
+        LeverArm arm;
+        arm.stiffness = r.dot(force) * Eigen::Matrix3d::Identity() -
+                        0.5 * (force * r.transpose() + r * force.transpose() + turn + turn.transpose());
+        if (!(arm.stiffness.norm() > 1e-12 * force.norm() * std::sqrt(spread.trace()))) return std::nullopt;
+        constexpr std::size_t kNodes = 250;
+        const std::size_t n = std::min(kNodes, face.nodes.size());
+        std::vector<int> nodes;
+        std::vector<double> shares;
+        for (std::size_t i = 0; i < n; ++i) {
+            nodes.push_back(face.nodes[i * face.nodes.size() / n]);
+            shares.push_back(face.share[i * face.nodes.size() / n]);
+        }
+        auto tie = RemotePoint::build(points, nodes, shares);
+        arm.tie = tie ? std::move(*tie) : face;
+        return arm;
+    }
+
+    // add(node a, axis i, node b, axis j, value)
+    template <class Add>
+    void add_stiffness(const std::vector<double>& points, Add add) const {
+        std::vector<Eigen::Matrix3d> tilt;
+        for (std::size_t n = 0; n < tie.nodes.size(); ++n)
+            tilt.push_back(tie.share[n] * tie.inverse_inertia *
+                           RemotePoint::skew(RemotePoint::node(points, tie.nodes[n]) - tie.centroid));
+        for (std::size_t a = 0; a < tilt.size(); ++a)
+            for (std::size_t b = 0; b < tilt.size(); ++b) {
+                const Eigen::Matrix3d block = tilt[a].transpose() * stiffness * tilt[b];
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) add(tie.nodes[a], i, tie.nodes[b], j, block(i, j));
+            }
     }
 };
 

@@ -420,12 +420,24 @@ part. Elsewhere, `φᵀ(K + sG)φ > 0` for all `φ` still rules out a second res
 presses keeps its direction instead, and has no such term. The part is solved both ways, and the lower
 factor is reported.
 
+**A load off its face.** A force `F` that acts at a point `r` from the middle of its face, or the weight of a mass there,
+sits on a rigid arm that tilts with the face. When the face tilts by `t`, the point moves by `t × r + ½ t × (t × r)` and
+further terms of third order. The nodal forces already do the work of the first part. The second is
+`½ [(t·r)(t·F) − |t|² (r·F)]`, less what the same nodal forces already do in their own second-order movement. So `G` gets
+the symmetric 3 × 3 matrix `(r·F) I − ½ (F rᵀ + r Fᵀ)`, with that correction, in terms of the mean tilt of the face. A
+load that stands above a column tips it over sooner, and one that hangs below its top holds it up longer. Before December
+2026 the term was missing: a load one column length above the top of a column read 3.3 times too high. A `moment` that is
+given on its own has no such term, because its answer to a tilt depends on what makes it.
+
 **Limit.** This is the perfect part. Real ones have dents and eccentricity and buckle earlier,
 thin shells sometimes at a fraction of this load. Use a design-code knockdown factor.
 
 **Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`,
 `buckling: a tube under outside pressure fails at von Mises' load`,
-`buckling: pressure on the end of a column does not hold it up`. Measured in [section 4](#buckling).
+`buckling: pressure on the end of a column does not hold it up`,
+`a load above a column buckles it sooner, and one that hangs below its top later`,
+`the work of a force on a rigid arm is exact to second order in the tilt of its face`.
+Measured in [section 4](#buckling).
 
 ### P15. The yielding law is solved exactly at each point
 
@@ -1354,6 +1366,15 @@ CAD parts in steel through `run_fea_buckling`, on the element size that the engi
 The first value of von Mises is for ends that stay round but may tilt. The second is the most that clamped
 ends can add. With pressure that keeps its direction, as before December 2026, the 400 mm tubes would have
 read 34.5 and 37.7 MPa.
+
+**A load off the top of a column**, 10 × 10 and 200 mm high, held at the bottom. Timoshenko and Gere: a load on a rigid arm
+of height `h` buckles it at `x² EI/L²`, where `cos x = (h/L) x sin x`. Without the arm it is 10.28 kN.
+
+| Height of the load above the top | 200 | 100 | −100 mm |
+|---|---|---|---|
+| Theory | 3084 N | 4832 N | 25,189 N |
+| Chudware | 3089 (+0.2 %) | 4841 (+0.2 %) | 25,084 (−0.4 %) |
+| Before December 2026 | 10,302 | 10,302 | 10,302 |
 
 **A thin beam that tips sideways**, 30 high and 3 thick, held at one end, force at the other, against
 Timoshenko's 4.013 √(EI·GJ)/L²:

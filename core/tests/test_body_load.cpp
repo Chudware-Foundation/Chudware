@@ -10,9 +10,10 @@
 #include <cmath>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include <Eigen/Core>
+#include <Eigen/Dense>
 #include <nlohmann/json.hpp>
 
 #include "sim/body_load.h"
@@ -141,6 +142,55 @@ TEST_CASE("a column buckles under its own weight where Greenhill says") {
 
     s["rotation"] = {{"axis", {0, 0, 1}}, {"rpm", 100}};
     CHECK(fea_run_buckling(s, 2).value("error", "").find("rotation") != std::string::npos);
+}
+
+TEST_CASE("a load above a column buckles it sooner, and one that hangs below its top later") {
+    const Box column{0, 0, 0, 10, 10, 200};
+    json s = study({column}, 5.0, 0.3);
+    s["fixtures"].push_back(face(column, 2, 0.0));
+    const double euler = kE * 1e4 / 12 / 4e4;  // E I / L^2
+    // The force follows the lean of a rigid arm of height h: cos(k L) = k h sin(k L).
+    for (const auto& [height, exact] : {std::pair{200.0, 0.740174}, {100.0, 1.159658}, {-100.0, 6.045275}}) {
+        double x = std::sqrt(exact);
+        CHECK(std::cos(x) == doctest::Approx(x * height / 200.0 * std::sin(x)).epsilon(1e-4));
+        json push = s, weigh = s;
+        push["loads"] = json::array({{{"type", "force"}, {"vector", {0, 0, -100}}, {"at", {5, 5, 200 + height}}, {"faces", face(column, 2, 200.0)}}});
+        weigh["material"]["density_g_cm3"] = 1e-9;  // only the attached mass counts
+        weigh["gravity_g"] = {0, 0, -100 / (1e-6 * kG * 5000)};
+        weigh["masses"] = json::array({{{"faces", face(column, 2, 200.0)}, {"mass_g", 5000.0}, {"at", {5, 5, 200 + height}}}});
+        for (const json& load : {push, weigh}) {
+            const json out = fea_run_buckling(load, 2);
+            REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+            CHECK(100 * out["critical_load_factor"].get<double>() == doctest::Approx(exact * euler).epsilon(0.015));
+        }
+    }
+}
+
+TEST_CASE("the work of a force on a rigid arm is exact to second order in the tilt of its face") {
+    // Four nodes of unequal share, so no symmetry hides a term.
+    const std::vector<double> points{0, 0, 0, 9, 1, 0, 2, 7, 1, 8, 8, -1};
+    const auto tie = RemotePoint::build(points, {0, 1, 2, 3}, {1.0, 2.0, 1.5, 0.7});
+    REQUIRE(tie);
+    const Eigen::Vector3d force(3, -5, -11), at(12, -4, 30), r = at - tie->centroid;
+    const auto arm = LeverArm::build(points, *tie, at, force);
+    REQUIRE(arm);
+    for (const Eigen::Vector3d& way : {Eigen::Vector3d(1, 0, 0), Eigen::Vector3d(0, 1, 0), Eigen::Vector3d(0.3, -0.5, 0.8)}) {
+        const auto left_out = [&](double size) {
+            const Eigen::Matrix3d turn = Eigen::AngleAxisd(size, way.normalized()).toRotationMatrix() - Eigen::Matrix3d::Identity();
+            double work = force.dot(turn * r);
+            for (std::size_t i = 0; i < tie->nodes.size(); ++i)
+                work -= tie->nodal_force(points, i, force, r.cross(force)).dot(turn * (RemotePoint::node(points, tie->nodes[i]) - tie->centroid));
+            return -work;
+        };
+        const double t = 1e-3, second = (left_out(t) + left_out(-t)) / (t * t);
+        CHECK(way.normalized().dot(arm->stiffness * way.normalized()) == doctest::Approx(second).epsilon(1e-5));
+        // The matrix over the nodes gives the same for the same tilt.
+        std::vector<Eigen::Vector3d> u;
+        for (int id : tie->nodes) u.push_back(way.normalized().cross(RemotePoint::node(points, id) - tie->centroid));
+        double energy = 0.0;
+        arm->add_stiffness(points, [&](int a, int i, int b, int j, double k) { energy += u[a][i] * k * u[b][j]; });
+        CHECK(energy == doctest::Approx(second).epsilon(1e-5));
+    }
 }
 
 TEST_CASE("a block that rests on another presses on it with its own weight") {
