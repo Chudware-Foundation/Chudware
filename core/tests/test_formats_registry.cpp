@@ -39,6 +39,7 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -687,4 +688,67 @@ TEST_CASE("STL continues to export ordinary open surface bodies") {
         chudware::doc::export_bodies({sheet}, output.path.string(), "stl", tess);
         CHECK(raw_stl(output.path, ascii).size() == 2);
     }
+}
+
+TEST_CASE("an export counts every solid, valid or not, of an assembly with repeated parts") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "chudware_export_copies";
+    fs::create_directories(folder);
+    // A prism on a figure-eight outline is a closed solid that the checker rejects.
+    BRepBuilderAPI_MakePolygon bowtie;
+    bowtie.Add(gp_Pnt(0, 0, 0));
+    bowtie.Add(gp_Pnt(40, 20, 0));
+    bowtie.Add(gp_Pnt(40, 0, 0));
+    bowtie.Add(gp_Pnt(0, 5, 0));
+    bowtie.Close();
+    const std::string sound = (folder / "sound.brep").string();
+    const std::string folded = (folder / "folded.brep").string();
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeCylinder(4.0, 6.0).Shape(), sound.c_str()));
+    REQUIRE(BRepTools::Write(
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(bowtie.Wire()).Face(),
+                              gp_Vec(0, 0, 10)).Shape(), folded.c_str()));
+    const auto assembly = [&](int copies, bool with_folded) {
+        json ops = json::array();
+        for (int i = 0; i < copies; ++i)
+            ops.push_back({{"op", "asm_insert_component"}, {"fixed", true},
+                           {"source", {{"path", with_folded && i % 3 == 1 ? folded : sound}}},
+                           {"transform", {1, 0, 0, 60.0 * i, 0, 1, 0, 0, 0, 0, 1, 0,
+                                          0, 0, 0, 1}}});
+        const std::string id = doc_new("assembly", "Copies").at("doc_id");
+        doc_apply_ops(id, -1, ops, false);
+        return id;
+    };
+    const auto exported = [&](const std::string& id, const std::string& fmt) {
+        return doc_export_file(id, (folder / ("out." + fmt)).string(), fmt);
+    };
+
+    const std::string mixed = assembly(7, true);
+    const json meta = exported(mixed, "brep");
+    CHECK(meta.at("solid_count") == 7);
+    CHECK(meta.at("valid_solids") == 5);
+    CHECK(meta.at("source_invalid_solids") == 2);
+    CHECK(meta.at("validated") == true);
+    REQUIRE(doc_close(mixed));
+
+    // More solids than a drawing's reader takes at once come back complete and in order.
+    const std::string many = assembly(70, false);
+    for (const std::string fmt : {"dxf", "step"}) {
+        CAPTURE(fmt);
+        const json written = exported(many, fmt);
+        CHECK(written.at("solid_count") == 70);
+        CHECK(written.at("valid_solids") == 70);
+        CHECK(written.at("validated") == true);
+    }
+    const auto bodies = import_bodies((folder / "out.dxf").string(), "dxf");
+    REQUIRE(bodies.size() == 70);
+    for (int i = 0; i < 70; ++i) {
+        CAPTURE(i);
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(bodies[i].second, props);
+        CHECK(props.CentreOfMass().X() == doctest::Approx(60.0 * i).epsilon(1e-6));
+    }
+    REQUIRE(doc_close(many));
+    std::error_code ec;
+    fs::remove_all(folder, ec);
 }

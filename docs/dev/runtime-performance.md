@@ -530,6 +530,30 @@ wall thickness, are the same byte for byte.
 | Contact sheet of four views | 9,829-10,165 ms | 681-811 ms |
 | One view | 2,565-2,642 ms | 507-538 ms |
 
+### Exports of assemblies
+
+A STEP, IGES, BREP, DXF, DWG or SAT export checks every solid it writes and every solid it reads
+back. Each distinct solid is now checked once, and the checks run at the same time. The DXF reader
+decodes and heals up to 64 ACIS bodies at a time; the size budget still counts them in file order.
+On 360 exports of random parts and assemblies the reports and the solids read back were the same.
+
+240 components of 24 different parts on a Windows laptop, fastest of two calls, two alternating
+runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| BREP | 1,148-1,334 ms | 101-120 ms |
+| DXF | 5,121-5,404 ms | 1,978-2,222 ms |
+| SAT | 4,332-5,836 ms | 3,070-3,966 ms |
+| STEP | 5,628-6,128 ms | 4,247-4,514 ms |
+
+### Attachment check of long histories
+
+`eval_feature_attachment` splits the finished part by every feature, one after another. The splits
+now run at the same time, one batch ahead of the verdicts, which keep their order. The reports of
+150 random parts were the same. A part with 120 features went from 4,490-4,708 ms to
+1,770-2,240 ms.
+
 ### Solid health of repeated parts
 
 `eval_solid_health` checked every copy of a part in an assembly. A placed copy now takes the report

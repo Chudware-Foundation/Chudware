@@ -17,6 +17,7 @@
 #include "util/platform_paths.h"
 #include "util/portable_ref.h"
 #include "util/sha256.h"
+#include "util/thread_pool.h"
 
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -666,6 +667,47 @@ static json non_manifold_mesh_edges(Session& s, const std::vector<TopoDS_Shape>&
     return found;
 }
 
+namespace {
+struct SolidCheck {
+    bool valid = false;
+    double volume = 0.0;
+};
+
+std::vector<TopoDS_Shape> solids_in(const TopoDS_Shape& shape) {
+    std::vector<TopoDS_Shape> out;
+    if (!shape.IsNull())
+        for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
+            out.push_back(ex.Current());
+    return out;
+}
+
+// One result per solid. The solids are independent, so they are checked on the pool, and a
+// solid that is only another placement of an earlier one takes its result.
+std::vector<SolidCheck> check_solids(const std::vector<TopoDS_Shape>& solids, bool with_volume) {
+    std::map<std::pair<const TopoDS_TShape*, TopAbs_Orientation>, std::size_t> first;
+    std::vector<std::size_t> same_as(solids.size()), distinct;
+    for (std::size_t k = 0; k < solids.size(); ++k) {
+        same_as[k] = k;
+        const gp_Trsf& at = solids[k].Location().Transformation();
+        if (at.ScaleFactor() == 1.0 && !at.IsNegative())
+            same_as[k] = first.try_emplace({solids[k].TShape().get(), solids[k].Orientation()}, k)
+                             .first->second;
+        if (same_as[k] == k) distinct.push_back(k);
+    }
+    std::vector<SolidCheck> out(solids.size());
+    chudware::pool::shared().parallel_for(static_cast<int>(distinct.size()), [&](int n) {
+        const std::size_t k = distinct[n];
+        out[k].valid = BRepCheck_Analyzer(solids[k]).IsValid();
+        if (!with_volume) return;
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(solids[k], props);
+        out[k].volume = std::abs(props.Mass());
+    });
+    for (std::size_t k = 0; k < solids.size(); ++k) out[k] = out[same_as[k]];
+    return out;
+}
+}  // namespace
+
 json doc_export_file(const std::string& doc_id, const std::string& path, const std::string& fmt,
                      double lin_deflection, double ang_deflection, bool relative, bool ascii,
                      const std::string& units) {
@@ -826,20 +868,20 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
     // Solid round-trip: ACIS formats re-read natively; an NX part NX itself wrote is re-read with
     // the native NX reader, which checks NX's own file rather than the STEP it was given.
     if (acis_fmt || fmt == "nx") {
-        auto solid_stats = [](const TopoDS_Shape& shape, std::size_t* n, std::size_t* valid,
-                              double* volume) {
-            for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
-                ++*n;
-                if (BRepCheck_Analyzer(ex.Current()).IsValid()) ++*valid;
-                GProp_GProps props;
-                BRepGProp::VolumeProperties(ex.Current(), props);
-                *volume += std::abs(props.Mass());
+        auto solid_stats = [](const std::vector<TopoDS_Shape>& solids, std::size_t* n,
+                              std::size_t* valid, double* volume) {
+            *n = solids.size();
+            for (const SolidCheck& check : check_solids(solids, /*with_volume=*/true)) {
+                *valid += check.valid;
+                *volume += check.volume;
             }
         };
         std::size_t want = 0, want_valid = 0;
         double want_volume = 0.0;
+        std::vector<TopoDS_Shape> solids;
         for (const TopoDS_Shape& b : shapes)
-            if (!b.IsNull()) solid_stats(b, &want, &want_valid, &want_volume);
+            for (TopoDS_Shape& solid : solids_in(b)) solids.push_back(std::move(solid));
+        solid_stats(solids, &want, &want_valid, &want_volume);
         // Without dwg2dxf a DWG re-read yields its ACIS solids natively (dwg_native.h), so only a
         // solid-free (2D) DWG cannot be re-read here.
         if (fmt == "dwg" && want == 0 && libredwg_tool("dwg2dxf").empty()) {
@@ -849,8 +891,11 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
             std::size_t got = 0, got_valid = 0;
             double got_volume = 0.0;
             try {
+                solids.clear();
                 for (const auto& nb : import_bodies(out, fmt))
-                    if (!nb.second.IsNull()) solid_stats(nb.second, &got, &got_valid, &got_volume);
+                    for (TopoDS_Shape& solid : solids_in(nb.second))
+                        solids.push_back(std::move(solid));
+                solid_stats(solids, &got, &got_valid, &got_volume);
             } catch (const std::exception& e) {
                 if (fmt == "nx") {
                     // NX wrote the part; only Chudware's reader of it is missing or failed.
@@ -899,35 +944,41 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
             // With solids in the export, compare SOLIDS: the re-read splits non-solid remnants
             // (a drawing profile's faces and construction wires) into several bodies, so a
             // body count would reject a correct file. Without solids, compare bodies.
-            std::size_t src_solids = 0, src_valid = 0;
+            std::vector<TopoDS_Shape> solids;
             for (const TopoDS_Shape& b : shapes)
-                if (!b.IsNull())
-                    for (TopExp_Explorer ex(b, TopAbs_SOLID); ex.More(); ex.Next()) {
-                        ++src_solids;
-                        if (BRepCheck_Analyzer(ex.Current()).IsValid()) ++src_valid;
-                    }
+                for (TopoDS_Shape& solid : solids_in(b)) solids.push_back(std::move(solid));
+            const std::size_t src_solids = solids.size();
+            std::size_t src_valid = 0;
+            for (const SolidCheck& check : check_solids(solids, /*with_volume=*/false))
+                src_valid += check.valid;
             std::size_t got = 0, valid = 0, tolerance_fixed = 0;
             if (src_solids > 0) {
+                solids.clear();
                 for (const auto& nb : reread)
-                    if (!nb.second.IsNull())
-                        for (TopExp_Explorer ex(nb.second, TopAbs_SOLID); ex.More(); ex.Next()) {
-                            ++got;
-                            if (BRepCheck_Analyzer(ex.Current()).IsValid()) {
-                                ++valid;
-                                continue;
-                            }
-                            // A STEP re-read can fail the strict analyzer only through tolerance
-                            // growth on read, which every receiving CAD repairs on import (HERC
-                            // rover: check_geometry_health sound, re-read "1/1 solids (0 valid)",
-                            // and the agent rebuilt a correct part from scratch). Count it valid
-                            // when ShapeFix makes it so, and say that it needed the fix.
-                            ShapeFix_Shape fix(ex.Current());
-                            fix.Perform();
-                            if (BRepCheck_Analyzer(fix.Shape()).IsValid()) {
-                                ++valid;
-                                ++tolerance_fixed;
-                            }
-                        }
+                    for (TopoDS_Shape& solid : solids_in(nb.second))
+                        solids.push_back(std::move(solid));
+                got = solids.size();
+                const std::vector<SolidCheck> checks = check_solids(solids, /*with_volume=*/false);
+                for (std::size_t k = 0; k < got; ++k) {
+                    if (checks[k].valid) {
+                        ++valid;
+                        continue;
+                    }
+                    // A BREP file reads back exactly as written, so there is nothing to
+                    // repair, and ShapeFix can crash on a face whose outline crosses itself.
+                    if (kernel == "brep") continue;
+                    // A STEP re-read can fail the strict analyzer only through tolerance
+                    // growth on read, which every receiving CAD repairs on import (HERC
+                    // rover: check_geometry_health sound, re-read "1/1 solids (0 valid)",
+                    // and the agent rebuilt a correct part from scratch). Count it valid
+                    // when ShapeFix makes it so, and say that it needed the fix.
+                    ShapeFix_Shape fix(solids[k]);
+                    fix.Perform();
+                    if (BRepCheck_Analyzer(fix.Shape()).IsValid()) {
+                        ++valid;
+                        ++tolerance_fixed;
+                    }
+                }
             } else {
                 got = reread.size();
                 for (const auto& nb : reread)

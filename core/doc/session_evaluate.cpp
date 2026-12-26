@@ -2398,6 +2398,53 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         out["not_checked_reasons"][fid] = why;
     };
     const char* const kOutOfTime = "the check's time budget was exhausted";
+    // The splits are independent and take nearly all of the time, so they run on the pool, one
+    // batch ahead of the loop that judges them in tree order.
+    struct Split {
+        TopoDS_Shape tool, common, rest;
+        double tool_vol = 0.0, kept = 0.0;
+        bool out_of_time = false;
+        std::string raised;
+    };
+    std::vector<Split> splits;
+    std::map<const ToolRec*, std::size_t> first_split;
+    for (const ToolRec& tr : r.tool_recs) {
+        if (tr.role != "add" || (has_filter && !filter.count(tr.feature_id)) ||
+            tr.feature_id == base_fid || authored_new(tr.feature_id))
+            continue;
+        first_split[&tr] = splits.size();
+        for (const TopoDS_Shape& t : solids_of(tr.tool)) {
+            splits.emplace_back();
+            splits.back().tool = t;
+        }
+    }
+    const auto run_split = [&](Split& job) {
+        try {
+            Handle(SelfIntersectBudget) limit = new SelfIntersectBudget(seconds_left());
+            ::geom::PairSplit split = ::geom::split_pair(
+                part, job.tool, /*fuzzy=*/0.0, /*want_b_minus_a=*/false, limit->Start());
+            job.out_of_time = limit->broke();
+            if (job.out_of_time || split.common.IsNull() || split.a_minus_b.IsNull()) return;
+            job.tool_vol = eval_vol_or_zero(job.tool);
+            job.kept = eval_vol_or_zero(split.common);
+            job.common = std::move(split.common);
+            job.rest = std::move(split.a_minus_b);
+        } catch (const Standard_Failure& ex) {
+            job.raised = std::string("the boolean common/cut raised: ") +
+                         (ex.GetMessageString() ? ex.GetMessageString() : "unknown");
+        }
+    };
+    std::size_t split_end = 0;
+    const auto split_of = [&](std::size_t index) {
+        if (index >= split_end) {
+            const std::size_t begin = index;
+            split_end = std::min(splits.size(),
+                begin + std::max(1, chudware::pool::shared().max_workers()));
+            chudware::pool::shared().parallel_for(static_cast<int>(split_end - begin),
+                                                  [&](int k) { run_split(splits[begin + k]); });
+        }
+        return std::move(splits[index]);
+    };
     for (const ToolRec& tr : r.tool_recs) {
         if (tr.role != "add") continue;
         if (has_filter && !filter.count(tr.feature_id)) continue;
@@ -2414,31 +2461,23 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 break;
             }
             const TopoDS_Shape& t = instances[inst];
-            const double tool_vol = eval_vol_or_zero(t);
-            TopoDS_Shape X, Y;
-            try {
-                Handle(SelfIntersectBudget) limit = new SelfIntersectBudget(seconds_left());
-                ::geom::PairSplit split = ::geom::split_pair(
-                    part, t, /*fuzzy=*/0.0, /*want_b_minus_a=*/false, limit->Start());
-                if (limit->broke()) {
-                    mark_not_checked(tr.feature_id, kOutOfTime);
-                    break;
-                }
-                if (split.common.IsNull() || split.a_minus_b.IsNull()) {
-                    mark_not_checked(tr.feature_id,
-                                     "the boolean common/cut of the part with this feature's "
-                                     "tool did not complete");
-                    continue;
-                }
-                X = std::move(split.common);
-                Y = std::move(split.a_minus_b);
-            } catch (const Standard_Failure& ex) {
-                mark_not_checked(tr.feature_id,
-                                 std::string("the boolean common/cut raised: ") +
-                                     (ex.GetMessageString() ? ex.GetMessageString() : "unknown"));
+            const Split split = split_of(first_split.at(&tr) + inst);
+            if (split.out_of_time) {
+                mark_not_checked(tr.feature_id, kOutOfTime);
+                break;
+            }
+            if (!split.raised.empty()) {
+                mark_not_checked(tr.feature_id, split.raised);
                 continue;
             }
-            const double kept = eval_vol_or_zero(X);
+            const TopoDS_Shape &X = split.common, &Y = split.rest;
+            if (X.IsNull() || Y.IsNull()) {
+                mark_not_checked(tr.feature_id,
+                                 "the boolean common/cut of the part with this feature's "
+                                 "tool did not complete");
+                continue;
+            }
+            const double tool_vol = split.tool_vol, kept = split.kept;
             // Fully consumed downstream (eval_feature_overlap's dead/swallowed case) or the
             // feature IS the whole remaining part: attachment is not the question.
             if (kept < std::max(1e-3, 1e-4 * tool_vol)) continue;
