@@ -95,7 +95,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /36: a fatigue study with contact or bolts solves both ends of the load cycle, and a mean stress counts where it pulls.
 // /37: glued faces follow each other over their whole area, not from node to node.
 // /38: parts with fillets that fade out or with rounded pipe joints keep their edges.
-// /39: the bore of a boss that touches the edge of its plate stays open.
+// /39: touching faces press on each other over the pieces they share, and gaps are read along the push.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
 constexpr const char* kCacheSchema = "chudware-simcache/39";
