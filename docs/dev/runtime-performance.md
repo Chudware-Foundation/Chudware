@@ -445,6 +445,25 @@ laptop; medians of five runs after, and single runs before except for one hole (
 The volumes before and after are the same. On a 6 mm plate two such holes took 73 s and were then
 refused.
 
+### Drawings of parts with many holes
+
+Every command on a drawing answers with the whole sheet, and `drawing_make` runs several commands.
+It now asks for the sheet only where it reads it, not after setting the paper, the layout and the
+title block. Building the sheet copied the lines of each view about six times. They are now copied
+once, from the shared projection cache, and moved from there on. Use `items(object, key)` to loop
+over views, arcs or lines: `json::value()` returns a copy of all of them.
+
+A plate with a square grid of plain holes, milliseconds on a Windows laptop, medians of three
+alternating runs (each the median of five to seven calls, except for the first drawing):
+
+| | 100 holes before | after | 400 holes before | after |
+| --- | ---: | ---: | ---: | ---: |
+| First drawing of the part | 563 | 265 | 2,152 | 1,290 |
+| Another drawing of it | 390 | 119 | 1,257 | 379 |
+| Edit the title block | 102 | 67 | 303 | 183 |
+| Add a dimension | 108 | 71 | 321 | 195 |
+| Render to PNG | 207 | 158 | 392 | 241 |
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

@@ -3527,7 +3527,7 @@ json drawing_render_png(const std::string& doc_id, const std::string& out_path,
         // drawing_get works on the drawing-session registry (its own locking); it throws
         // unknown_doc if doc_id isn't an open drawing.
         json full = chudware::doc::drawing_get(doc_id);
-        const json& sheets = full.value("sheets", json::array());
+        const json& sheets = full["sheets"];
         if (!sheets.is_array() || sheets.empty())
             return json{{"ok", false},
                         {"reason", "drawing has no view geometry to render — add views, then Rebuild"}};
