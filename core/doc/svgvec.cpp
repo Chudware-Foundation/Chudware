@@ -4,8 +4,6 @@
 #include "doc/native_policy.h"
 
 #include <cmath>
-#include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -18,13 +16,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kCapHeightEm = 0.718;  // Helvetica / Arial cap height per em
 
 std::string num(double v) {
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "%.3f", v);
-    std::size_t n = std::strlen(buf);
-    while (n > 0 && buf[n - 1] == '0') --n;
-    if (n > 0 && buf[n - 1] == '.') --n;
-    std::string s(buf, n);
-    if (s.empty() || s == "-0") return "0";
+    std::string s;
+    ink_number(s, v, 3);
     return s;
 }
 
@@ -53,9 +46,12 @@ struct Xf {
 };
 
 void path_data(std::string& d, const InkPolyline& pl, const Xf& xf) {
-    d += "M" + xf.x(pl[0][0]) + " " + xf.y(pl[0][1]);
-    for (std::size_t i = 1; i < pl.size(); ++i)
-        d += " L" + xf.x(pl[i][0]) + " " + xf.y(pl[i][1]);
+    for (std::size_t i = 0; i < pl.size(); ++i) {
+        d += i ? " L" : "M";
+        ink_number(d, pl[i][0] + xf.dx, 3);
+        d += ' ';
+        ink_number(d, xf.page_h - (pl[i][1] + xf.dy), 3);
+    }
 }
 
 // One stroke class inside a layer: a <g> carrying width/dash, one <path> per polyline.
@@ -77,9 +73,9 @@ void stroke_group(std::string& out, const std::vector<InkPolyline>& pls,
     out += ">\n";
     for (const auto& pl : pls) {
         if (pl.size() < 2) continue;
-        std::string d;
-        path_data(d, pl, xf);
-        out += "      <path d=\"" + d + "\"/>\n";
+        out += "      <path d=\"";
+        path_data(out, pl, xf);
+        out += "\"/>\n";
         ++paths;
     }
     if (arcs)

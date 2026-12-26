@@ -403,6 +403,13 @@ std::string annotation_in_words(const json& ann) {
     return words;
 }
 
+// The array under `key`, in place: json::value() would copy it, the lines of every view and all.
+const json& items(const json& object, const char* key) {
+    static const json kNone = json::array();
+    const auto it = object.find(key);
+    return it == object.end() ? kNone : *it;
+}
+
 // Refuses before any output is written, naming every annotation that has to be seen to.
 void refuse_stale_annotations(const std::string& doc_id, const std::vector<const json*>& sheets) {
     constexpr std::size_t kNamed = 6;
@@ -410,8 +417,8 @@ void refuse_stale_annotations(const std::string& doc_id, const std::vector<const
     std::string list;
     for (const json* sheet : sheets) {
         const std::string sheet_id = sheet->value("id", std::string());
-        for (const json& view : sheet->value("views", json::array()))
-            for (const json& ann : view.value("annotations", json::array())) {
+        for (const json& view : items(*sheet, "views"))
+            for (const json& ann : items(view, "annotations")) {
                 if (!lost_annotation_reference(ann)) continue;
                 const std::string reason = text_or(ann, "stale_reason", "unresolved reference");
                 const std::string view_id = view.value("view_id", std::string());

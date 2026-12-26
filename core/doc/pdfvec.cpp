@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -90,17 +89,7 @@ double winansi_width_em(const std::string& bytes) {
     return static_cast<double>(sum) / 1000.0;
 }
 
-// Compact fixed-point number: %.3f with trailing zeros stripped ("-0" → "0").
-void num(std::string& out, double v) {
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "%.3f", v);
-    std::size_t n = std::strlen(buf);
-    while (n > 0 && buf[n - 1] == '0') --n;
-    if (n > 0 && buf[n - 1] == '.') --n;
-    buf[n] = '\0';
-    if (std::strcmp(buf, "-0") == 0 || n == 0) out += '0';
-    else out.append(buf, n);
-}
+void num(std::string& out, double v) { ink_number(out, v, 3); }
 
 std::string f3(double v) {
     char buf[48];

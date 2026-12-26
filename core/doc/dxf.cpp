@@ -35,13 +35,10 @@ struct Out {
     void tag(int code, const char* v) { tag(code, std::string(v)); }
     void real(int code, double v) {
         if (!(v == v)) { tag(code, "0"); return; }
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.6f", v);
-        std::string t(buf);
-        while (!t.empty() && t.back() == '0') t.pop_back();
-        if (!t.empty() && t.back() == '.') t.pop_back();
-        if (t.empty() || t == "-0") t = "0";
-        tag(code, t);
+        s += std::to_string(code);
+        s += "\r\n";
+        ink_number(s, v, 6);
+        s += "\r\n";
     }
     void xy(int code, const std::array<double, 2>& p, bool z = true) {
         real(code, p[0]);

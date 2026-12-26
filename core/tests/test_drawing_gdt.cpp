@@ -15,13 +15,16 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -30,6 +33,7 @@
 #include "doc/export2d.h"
 #include "doc/native_policy.h"
 #include "doc/session.h"
+#include "doc/sheet_ink.h"
 #include "doc/stepplus.h"
 
 using json = nlohmann::json;
@@ -2506,4 +2510,29 @@ TEST_CASE("A section through a filleted hub keeps its section faces" *
         REQUIRE(view->at("section_faces").size() >= 1);
         for (const json& polygon : view->at("section_faces")) CHECK(polygon.front() == polygon.back());
     }
+}
+
+TEST_CASE("exported coordinates have printf's digits without trailing zeros") {
+    const auto printed = [](double v, int decimals) {
+        char buf[400];
+        std::snprintf(buf, sizeof(buf), "%.*f", decimals, v);
+        std::string s(buf);
+        s.erase(s.find_last_not_of('0') + 1);
+        if (s.back() == '.') s.pop_back();
+        return s == "-0" ? std::string("0") : s;
+    };
+    std::vector<double> values = {0.0,    -0.0,   -0.0004, 0.0005,    0.0015, 0.0625, -0.0625,
+                                  0.9995, 2.0005, 100.0,   -1200.5,   1e-9,   -1e-9,  999999.9999996,
+                                  1e22,   1e300,  -1e300,  123456789.123456789};
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> mantissa(-1.0, 1.0);
+    for (int i = 0; i < 20000; ++i) values.push_back(mantissa(rng) * std::pow(10.0, i % 9 - 3));
+    int wrong = 0;
+    for (const double v : values)
+        for (const int decimals : {3, 6}) {
+            std::string written = "x";
+            doc::ink_number(written, v, decimals);
+            if (written != "x" + printed(v, decimals)) ++wrong;
+        }
+    CHECK(wrong == 0);
 }

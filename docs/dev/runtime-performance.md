@@ -491,6 +491,25 @@ Hiding the bodies in groups side by side was tried and left out. Each thread nee
 kernel's data (it keeps a bit for every pair of edges, about 200 MB for 26,000 edges), and curves and
 crossings remember earlier questions, so line ends then depend on the grouping. It gained little more.
 
+### Exporting a drawing of a large assembly
+
+Before it wrote anything, an export looked for stale annotations through `json::value()`, which copied
+the lines of every view. It now reads them in place. The PDF, SVG and DXF writers put each number
+straight into the file text with `ink_number` in `core/doc/sheet_ink.h`, which gives the same digits as
+`printf`.
+
+Four views of an assembly of 240 components, milliseconds on a Windows laptop, best of 12 calls in two
+alternating runs:
+
+| | Before | After | File |
+| --- | ---: | ---: | ---: |
+| PDF | 499 | 233 | 4.5 MB |
+| DXF | 634 | 313 | 22.7 MB |
+| SVG | 507 | 218 | 5.7 MB |
+
+The files are the same to the last byte, also for 45 random parts with dimensions, sections, details,
+tables and second sheets. Most of what is left is building the sheet and freeing it again.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

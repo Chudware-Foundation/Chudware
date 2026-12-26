@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -167,6 +168,16 @@ inline InkBounds ink_bounds(const InkSheet& s) {
     InkBounds b;
     s.for_each_layer([&](const InkLayer& l) { ink_bounds_add(b, l); });
     return b;
+}
+
+// Append `v` with at most `decimals` decimals and no trailing zeros: printf's digits, "0" for "-0".
+inline void ink_number(std::string& out, double v, int decimals) {
+    char buf[400];  // the largest double has 309 digits before the point
+    char* end = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, decimals).ptr;
+    while (end[-1] == '0') --end;
+    if (end[-1] == '.') --end;
+    if (end - buf == 2 && buf[0] == '-' && buf[1] == '0') out += '0';
+    else out.append(buf, end);
 }
 
 // Decode one UTF-8 code point at `i` (advancing it). Malformed bytes yield U+FFFD.
