@@ -18,18 +18,6 @@ jobs:
           python -m venv .venv-mcp
           $py = "$PWD\.venv-mcp\Scripts\python.exe"
           & $py -m pip install -q -r requirements.txt pytest pytest-xdist pytest-timeout psutil
-          Invoke-WebRequest https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z -OutFile $env:RUNNER_TEMP\m.7z
-          7z e $env:RUNNER_TEMP\m.7z "-o$env:RUNNER_TEMP\m" x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
-          "===== no driver, no Mesa: expect a refusal"
-          & $py scripts\probe_fix.py 2>&1 | Out-String -Width 220; "exit $LASTEXITCODE"
-          "===== no driver, no Mesa: expect one failure, not a crash"
-          & $py -m pytest -q -n 2 --dist loadfile services/mcp/test_animation_tools.py scripts/test_run_release_ctest.py -k "film_a_cell or result_is or release" 2>&1 | Select-Object -Last 12 | Out-String -Width 220
-          $root = & $py -c "from services.installer.tool_setup import tools_root; print(tools_root())"
-          New-Item -ItemType Directory -Force "$root\mesa" | Out-Null; Copy-Item $env:RUNNER_TEMP\m\*.dll "$root\mesa"
-          "===== no driver, setup's Mesa: expect llvmpipe"
-          & $py scripts\probe_fix.py 2>&1 | Out-String -Width 220; "exit $LASTEXITCODE"
-          Remove-Item -Recurse "$root\mesa"
-          exit 0
       - uses: ./.github/actions/software-opengl
       - run: |
           $py = "$PWD\.venv-mcp\Scripts\python.exe"
