@@ -878,7 +878,7 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Fatigue, a block pushed to and fro in the hole of a strip | Goodman from the stresses of separate static studies, 307 MPa. The two ends alone would give 167 | 0.001 % |
 | Fatigue, an arm that meets a stop under its middle at 62 to 77 % of the load | Beam theory: 66.7 MPa at the root when it touches, 15 % less at full load in the second case | 2 % |
 | Static, an arm that meets a stop at 62 % of the load: the higher stress before | Beam theory: 66.7 MPa at 62 % of the load, 15 % less at the end | 2 % |
-| Static, 40 arms over one to three stops at random places and gaps, once through (two of them kept in the tests) | The highest of 40 loads solved one by one | 1.6 % below to 0.8 % above |
+| Static, 40 arms over one to three stops at random places and gaps, once through (two of them kept in the tests) | The highest of 40 loads solved one by one, clear of sharp contact edges | 1.9 % below to 0.8 % above |
 | Static, bolted rings pressed together: stressed most by the tightening | A study without load | 0.01 % |
 | Fatigue, 24 arms over one to three stops at random places and gaps, once through (one of them kept in the tests) | Goodman for every pair of 41 loads solved one by one | never below; 1.2 % above, 9 % in one arm where a stop's sharp edge counts |
 | Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
@@ -892,7 +892,7 @@ A load that turns round also passes the unloaded state, where contact changes fr
 beside a pin is pulled whichever way the pin is pushed, so its two ends look alike although it goes slack between
 them. That state therefore counts as a third point of the cycle, and each place gets the worst of its three pairs.
 Between parts that touch without clearance stress follows load on either side of zero, so these three points
-are exact. With clearance or bolts, stress can bend in between, and that is not looked at.
+are exact. With clearance or bolts, stress can bend in between. The loads where it does are found and solved too.
 A steel arm of 100 x 20 x 10 mm, held at one end and resting on a stop at the other, with 1000 N going down and
 up: scaling one solve gave a factor of 4.5, and both ends give 2.2. Lifted off the stop it moves 0.372 mm, and
 beam theory gives 0.375 mm.
@@ -1100,6 +1100,22 @@ the edge, where the stress rises again, stays in. The convergence study never ca
 - Not marked: point loads, the edges of a fixed face, and the edge where two bonded bodies meet.
 
 To run it again: `test_inner_corner`.
+
+### Parts that press on a sharp edge
+
+The same holds where a part bends over the sharp edge of another one. A steel arm of 120 x 20 x 10 mm, held at one end,
+bends over a square stop with 2000 N at its tip. Beam theory gives 360 MPa over the edge of the stop:
+
+| Elements | Peak | Factor of safety | Peak in the rest of the part | Factor of safety there |
+|---|---|---|---|---|
+| 10 mm | 350.0 MPa | 1.06 | 348.4 MPa | 1.06 |
+| 5 mm | 452.3 MPa | 0.82 | 359.2 MPa | 1.03 |
+
+The peak is marked in the same way when more than three quarters of the contact force sit on such edges, or more than half
+where the edges are a small part of the contact. The rest leaves out the elements that touch the edge. When the peak lies
+elsewhere, the result says so and its safety factor stands.
+
+To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it".
 
 ### The stress at a fixed face
 

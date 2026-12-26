@@ -4026,11 +4026,65 @@ static void mark_linear_draft(nlohmann::json& out) {
 
 static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
 
+static constexpr int kInnerCorner = 2;  // its bit in SummaryExtreme::marked
+
+// Parts that press on sharp edges. The exact stress there has no limit, so it follows the mesh. Marks the
+// values that lie beside such an edge, and returns the sentence for the warnings. Past yield the stress stays at the
+// material's own limit and the plastic strain has none, so nothing is marked.
+static std::string report_contact_edges(json& summary, const std::vector<std::uint8_t>& beside, double force_share,
+                                        double off_mm, const std::vector<double>& points,
+                                        const std::vector<SummaryExtreme>& extremes, bool yields, bool most_strain) {
+    char text[640];
+    if (yields) {
+        std::snprintf(text, sizeof text,
+                      "%s: %.0f %% of the contact force sits on sharp edges. The plastic strain there keeps rising "
+                      "with a finer mesh and has no real value.%s A real edge is rounded: model its radius to judge "
+                      "the strain there",
+                      most_strain ? "contact_edge_peak" : "contact_edge_stress", 100.0 * force_share,
+                      most_strain ? " The largest strain of this result is there." : " The largest strain of this "
+                                                                                      "result is elsewhere.");
+        if (most_strain) summary["peak_stress_converges"] = false;
+        return text;
+    }
+    std::vector<SummaryExtreme> follow_the_mesh;
+    for (const SummaryExtreme& x : extremes)
+        if (std::string(x.key) != "max_disp_mm") follow_the_mesh.push_back(x);
+    mark_extremes(summary, "contact_edges", beside, points, follow_the_mesh, [](const std::string& spot) {
+        return "Lies beside a sharp edge that a part presses on, near " + spot +
+               ". The exact stress there has no limit, so it follows the mesh.";
+    });
+    const json elsewhere = summary.value("contact_edges", json::object()).value("elsewhere", json::object());
+    if (summary.contains("contact_edges")) summary["contact_edges"]["left_out_mm"] = round_nd(off_mm, 4);
+    if (!elsewhere.contains("max_von_mises_mpa") && !elsewhere.contains("min_fos")) {
+        std::snprintf(text, sizeof text,
+                      "contact_edge_stress: %.0f %% of the contact force sits on sharp edges. The stress right at "
+                      "those edges keeps rising with a finer mesh and has no real value. The peak stress of this "
+                      "result lies elsewhere. A real edge is rounded: model its radius to judge the stress there",
+                      100.0 * force_share);
+        return text;
+    }
+    summary["peak_stress_converges"] = false;
+    char factor[60] = "";
+    const json peak = elsewhere.value("max_von_mises_mpa", summary["max_von_mises_away_from_contact_edges_mpa"]);
+    if (const json fos = elsewhere.value("min_fos", json()); fos.is_number())
+        std::snprintf(factor, sizeof factor, " and the factor of safety %.3g", fos.get<double>());
+    std::snprintf(text, sizeof text,
+                  "contact_edge_peak: %.0f %% of the contact force sits on sharp edges, and the peak stress lies there. "
+                  "It keeps rising with a finer mesh, so neither it nor a factor of safety from it is a real figure. "
+                  "%.4g mm away from those edges the peak is %.4g MPa%s%s. A real edge is rounded: model its radius to "
+                  "judge the stress there, or a closer fit to stop the part tilting",
+                  100.0 * force_share, off_mm, peak.is_number() ? peak.get<double>() : 0.0, factor,
+                  summary["contact_edges"].contains("also_left_out") ? ", leaving out the other marked places too" : "");
+    return text;
+}
+
 // Touching parts can be stressed more on the way to the full load than there (sim/stress_path.h). The straight lines
 // from no load and from the full one say whether a load between them matters. Only then is it solved. `share`
-// turns the stress of a node into a share of its own strength.
+// turns the stress of a node into a share of its own strength. `marked` has the nodes of every mark. They
+// don't count, except inner corners that the full load says nothing about.
 static void report_higher_before(const json& study, const SimCancelToken& token, const FeaStaticResult& r,
-                                 const std::vector<double>& share, json& out) {
+                                 const std::vector<double>& share, const std::vector<std::uint8_t>& marked,
+                                 json& out) {
     const bool bolted = study.contains("bolts") && !study["bolts"].empty();
     if (!bolted && r.stress_rate_start == r.stress_rate) return;  // no gap closes, so stress follows load
     const auto weigh = [&](std::array<std::vector<double>, 6>& tensor, double by) {
@@ -4040,7 +4094,11 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
     std::vector<LoadState> states(1);
     states[0].von_mises = r.von_mises;
     states[0].tensor = {r.stress_xx, r.stress_yy, r.stress_zz, r.stress_xy, r.stress_yz, r.stress_xz};
-    states[0].counted = r.summary_node;
+    const bool corners_count = !out["summary"].contains("inner_corner");
+    std::vector<std::uint8_t> counted = r.summary_node;
+    for (std::size_t i = 0; i < marked.size(); ++i)
+        if (marked[i] & (corners_count ? ~kInnerCorner : ~0)) counted[i] = 0;
+    states[0].counted = counted;
     weigh(states[0].tensor, 1.0);
     std::vector<SolvedLoad> loads = {{1.0, 0, r.stress_rate}};
     weigh(loads[0].rate, 1.0);
@@ -4050,12 +4108,15 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
     const auto worse = [](const json& a, const json& b) {
         if (a["min_fos"].is_number() && b["min_fos"].is_number())
             return a["min_fos"].get<double>() < 0.98 * b["min_fos"].get<double>();
-        return a["max_von_mises_mpa"].get<double>() > 1.02 * b["max_von_mises_mpa"].get<double>();
+        return a["max_von_mises_mpa"].is_number() && b["max_von_mises_mpa"].is_number() &&
+               a["max_von_mises_mpa"].get<double>() > 1.02 * b["max_von_mises_mpa"].get<double>();
     };
-    const auto headline = [](const json& result, double factor) {
-        const json& summary = result["summary"];
-        return json{{"load", round_nd(factor, 4)}, {"max_von_mises_mpa", summary["max_von_mises_mpa"]},
-                    {"min_fos", summary.value("min_fos", json())}};
+    const auto headline = [&](const json& result, double factor) {
+        json summary = result["summary"];
+        if (corners_count) summary.erase("inner_corner");
+        return json{{"load", round_nd(factor, 4)},
+                    {"max_von_mises_mpa", own_value(summary, "max_von_mises_mpa")},
+                    {"min_fos", own_value(summary, "min_fos")}};
     };
     const json full = headline(out, 1.0);
     json worst = full;
@@ -4078,7 +4139,7 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
             load.rate[k] = result["stress_rate"][k].get<std::vector<double>>();
         }
         state.von_mises = result["von_mises"].get<std::vector<double>>();
-        state.counted = r.summary_node;
+        state.counted = counted;
         weigh(state.tensor, 1.0);
         weigh(load.rate, 1.0 / applied);
         states.push_back(std::move(state));
@@ -6678,11 +6739,15 @@ static nlohmann::json fea_run_static_impl(
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
         out["summary"]["contact_resolution_note"] = kClosedFitNote;
+    std::vector<std::uint8_t> at_contact_edge;  // nodes beside a sharp edge that presses
+    double contact_edge_share = 0.0, contact_edge_off = 0.0;
+    std::vector<std::uint8_t> marked_nodes;  // SummaryExtreme::marked
     if (contact_enabled) {
-        // A part that bites at sharp edges has no converged peak stress: it rises with every
-        // refinement. Say so, and give the peak a fixed distance away from those edges.
+        // A part that bites at sharp edges has a stress there that rises with every refinement. Say
+        // so, and give the peak a fixed distance away from those edges.
         double pushed = 0.0, on_edges = 0.0, area = 0.0, edge_area = 0.0;
         std::vector<int> bites;
+        std::vector<char> pressed(r.von_mises.size());  // nodes of the element faces in those places
         for (size_t p = 0; p < contact_set.springs.size(); ++p) {
             const ContactSpring& s = contact_set.springs[p];
             area += s.area_mm2;
@@ -6696,10 +6761,14 @@ static nlohmann::json fea_run_static_impl(
             for (const auto& [node, weight] : s.opening) move(node, weight);
             if (gap >= 0.0) continue;
             pushed -= s.k * gap;
+            const bool edge = contact_set.edge_node[p] >= 0;
             if (few_points_error >= 0.0) bites.push_back(s.a);
-            if (contact_set.edge_node[p] < 0) continue;
-            on_edges -= s.k * gap;
-            bites.push_back(contact_set.edge_node[p]);
+            if (edge) {
+                on_edges -= s.k * gap;
+                bites.push_back(contact_set.edge_node[p]);
+            }
+            if (edge || few_points_error >= 0.0)
+                for (const auto& [node, weight] : s.opening) pressed[static_cast<size_t>(node)] = 1;
         }
         std::sort(bites.begin(), bites.end());
         bites.erase(std::unique(bites.begin(), bites.end()), bites.end());
@@ -6728,21 +6797,38 @@ static nlohmann::json fea_run_static_impl(
         // with a coarse mesh they are most of it.
         if (few_points_error >= 0.0 || fraction > kEdgeBiteFraction ||
             (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
-            const double away = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
-            double peak = 0.0;
-            for (size_t i = 0; i < r.von_mises.size(); ++i) {
-                bool beside_edge = false;
-                for (const int n : bites) {
-                    const double* q = &points[static_cast<size_t>(n) * 3];
-                    beside_edge = beside_edge || std::hypot(points[i * 3] - q[0], points[i * 3 + 1] - q[1],
-                                              points[i * 3 + 2] - q[2]) < away;
-                }
-                if (!beside_edge) peak = std::max(peak, r.von_mises[i]);
+            // Averaging to the nodes spreads that stress over every element that touches such an edge.
+            std::vector<std::uint8_t> beside(r.von_mises.size());
+            const auto stride = static_cast<size_t>(nodes_per_elem);
+            for (size_t t = 0; t + stride <= tets.size(); t += stride) {
+                const int* const e = &tets[t];
+                const bool touches =
+                    std::any_of(e, e + stride, [&](int n) { return std::binary_search(bites.begin(), bites.end(), n); }) ||
+                    std::count_if(e, e + 4, [&](int n) { return pressed[static_cast<size_t>(n)] != 0; }) > 2;
+                if (touches)
+                    for (size_t j = 0; j < stride; ++j) beside[static_cast<size_t>(e[j])] = 1;
             }
-            out["summary"]["peak_stress_converges"] = false;
+            const double least = 0.1 * std::sqrt(contact_set.candidate_area_mm2);
+            double peak = at_fixture.node >= 0 ? at_fixture.von_mises_mpa : 0.0, away = least;
+            for (size_t i = 0; i < beside.size(); ++i) {
+                double off = std::numeric_limits<double>::infinity();
+                for (const int n : bites) {
+                    double square = 0.0;
+                    for (size_t c = 0; c < 3; ++c) {
+                        const double d = points[i * 3 + c] - points[static_cast<size_t>(n) * 3 + c];
+                        square += d * d;
+                    }
+                    off = std::min(off, square);
+                }
+                off = std::sqrt(off);
+                if (off < least) beside[i] = 1;
+                if (beside[i]) away = std::max(away, off);
+                else if (r.summary_node[i]) peak = std::max(peak, r.von_mises[i]);
+            }
             out["summary"]["max_von_mises_away_from_contact_edges_mpa"] = round_nd(peak, 4);
-            char text[640];
-            if (few_points_error >= 0.0)
+            if (few_points_error >= 0.0) {
+                out["summary"]["peak_stress_converges"] = false;
+                char text[640];
                 std::snprintf(text, sizeof(text),
                     "contact_few_points: the parts touch at only %d points of the mesh. The forces hold, "
                     "and the largest movement is good to about %.0f %%. There is no contact pressure and no "
@@ -6751,17 +6837,14 @@ static nlohmann::json fea_run_static_impl(
                     "(contact.interface_size_mm) to about %.2g mm",
                     contact_resolution.active_nodes, std::max(1.0, std::ceil(100.0 * few_points_error)),
                     away, peak, contact_resolution.required_interface_size_mm);
-            else
-                std::snprintf(text, sizeof(text),
-                "contact_edge_peak: %.0f %% of the contact force sits on sharp edges, so the peak "
-                "stress there keeps rising with a finer mesh and neither it nor the factor of "
-                "safety from it is a real figure. %.4g mm away from those edges the peak is %.4g "
-                "MPa. A real edge is rounded: model "
-                "its radius to judge the stress there, or a closer fit to stop the part tilting",
-                100.0 * fraction, away, peak);
-            if (!out.contains("warnings") || !out["warnings"].is_array())
-                out["warnings"] = json::array();
-            out["warnings"].push_back(text);
+                if (!out.contains("warnings") || !out["warnings"].is_array())
+                    out["warnings"] = json::array();
+                out["warnings"].push_back(text);
+            } else {  // marked below, with the other places
+                at_contact_edge = std::move(beside);
+                contact_edge_share = fraction;
+                contact_edge_off = away;
+            }
         } else if (nodes_per_elem == 10) {  // linear elements are a draft and give no figure to settle
             constexpr double kSettled = 0.05;
             const double size = contact_interface_size > 0.0 ? contact_interface_size : contact_set.interface_h_mm;
@@ -6796,7 +6879,7 @@ static nlohmann::json fea_run_static_impl(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
     detail::warn_mesh_shape(out, mesh_quality);
-    if (!mesh_quality.loose_tets.empty() || !mesh_quality.inner_edges.empty()) {
+    if (!mesh_quality.loose_tets.empty() || !mesh_quality.inner_edges.empty() || !at_contact_edge.empty()) {
         const auto n = static_cast<std::size_t>(r.n_nodes);
         std::vector<double> tresca(n), rankine(n), fos(n, 15.0), fos_tresca(n), fos_rankine(n);
         for (std::size_t i = 0; i < n; ++i) {
@@ -6826,7 +6909,13 @@ static nlohmann::json fea_run_static_impl(
                     const auto node = spot["node"].get<std::size_t>();
                     if (!zone.empty() && zone[node]) spot["on_loose_element"] = true;
                     if (!corner.edge.empty() && corner.edge[node] >= 0) spot["at_inner_corner"] = true;
+                    if (!at_contact_edge.empty() && at_contact_edge[node]) spot["at_contact_edge"] = true;
                 }
+        marked_nodes.resize(n);
+        for (std::size_t i = 0; i < n; ++i)
+            marked_nodes[i] = (!zone.empty() && zone[i] ? 1 : 0) |
+                              (!corner.edge.empty() && corner.edge[i] >= 0 ? kInnerCorner : 0) |
+                              (!at_contact_edge.empty() && at_contact_edge[i] ? 4 : 0);
         const auto* counted = &r.summary_node;
         std::vector<chudware::sim::SummaryExtreme> extremes = {
             {"max_von_mises_mpa", &r.von_mises, true, counted},
@@ -6842,6 +6931,8 @@ static nlohmann::json fea_run_static_impl(
                                              {"min_fos_raw", &fos, false},
                                              {"min_fos_tresca", &fos_tresca, false},
                                              {"min_fos_rankine", &fos_rankine, false}});
+        for (chudware::sim::SummaryExtreme& x : extremes)
+            if (std::string(x.key) != "max_disp_mm") x.marked = &marked_nodes;
         if (at_fixture.node >= 0)
             for (chudware::sim::SummaryExtreme& x : extremes) {
                 const std::string key = x.key;
@@ -6864,10 +6955,18 @@ static nlohmann::json fea_run_static_impl(
                 "inner_corner_peak: the largest plastic strain lies at a sharp inner corner, where it "
                 "keeps rising with every finer mesh. A real corner has a radius: add it to the part "
                 "to judge the strain there.";
-        if (!corner_text.empty()) {
+        std::string edge_text;
+        if (!at_contact_edge.empty()) {
+            const bool yields = most != strain.end() && *most > 0.0;
+            const bool most_there = yields && at_contact_edge[static_cast<std::size_t>(most - strain.begin())];
+            edge_text = report_contact_edges(out["summary"], at_contact_edge, contact_edge_share, contact_edge_off,
+                                             points, extremes, yields, most_there);
+        }
+        for (std::string& text : {std::ref(corner_text), std::ref(edge_text)}) {
+            if (text.empty()) continue;
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
-            out["warnings"].push_back(corner_text);
+            out["warnings"].push_back(text);
         }
     }
     if (out["mesh_quality"].contains("underresolved_wall")) {
@@ -7069,7 +7168,7 @@ static nlohmann::json fea_run_static_impl(
                 per_body_material ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa : yield_mpa;
             share[i] = 1.0 / (strength > 0.0 ? strength : 1.0);
         }
-        report_higher_before(study, job.token(), r, share, out);
+        report_higher_before(study, job.token(), r, share, marked_nodes, out);
     }
     {
         std::string vtu_path, vtu_error;

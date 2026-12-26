@@ -561,8 +561,8 @@ void record(const char* what, json result, const char* failure) {
 void checkMark(AppState& st) {
     simscene::ViewportCtx vp;
     float at[2], solved = 0.0f, vmin = 0.0f, vmax = 1.0f, off = FLT_MAX;
-    bool farSide = false;
-    if (!st.simManager->resultMark(at, solved, farSide) || !st.renderer->scalarRange(vmin, vmax) ||
+    bool hidden = false;
+    if (!st.simManager->resultMark(at, solved, hidden) || !st.renderer->scalarRange(vmin, vmax) ||
         !scenario_detail::sceneShotViewport(st, vp))
         return;
     for (int y = -3; y <= 3; ++y)
@@ -573,7 +573,7 @@ void checkMark(AppState& st) {
             if (st.renderer->probeScalar(st.activeScalarField, {o[0], o[1], o[2]}, {d[0], d[1], d[2]}, point, offset, value))
                 off = std::min(off, std::fabs(std::clamp(value, vmin, vmax) - std::clamp(solved, vmin, vmax)) / (vmax - vmin));
         }
-    record("mark", {{"ok", farSide || off < 0.1f}, {"far_side", farSide}, {"off_share", off}},
+    record("mark", {{"ok", hidden || off < 0.1f}, {"hidden", hidden}, {"off_share", off}},
            "the mark of the highest value stands on another value");
 }
 
@@ -846,6 +846,14 @@ State::Step stopPictures(AppState& st, int) {
         const json before = summary.value("higher_before", json::object());
         record("before", {{"ok", std::fabs(before.value("load", 0.0) * 1.6 - 1.0) < 0.05}, {"told", before}},
                "the higher stress on the way was not found");
+        return State::Step::Done;
+    }
+    if (g.states[g.index].name == "static_edge") {
+        // Beam theory over the edge of the stop, 60 mm from the load: 333 MPa, a factor of 1.05.
+        const json rest = summary.value("contact_edges", json::object()).value("elsewhere", json::object());
+        record("edge", {{"ok", std::fabs(rest.value("min_fos", 0.0) - 1.05) < 0.08}, {"elsewhere", rest.value("min_fos", json())},
+                        {"at_edge", summary.value("min_fos", json())}},
+               "the stress beside the edge was not marked");
         return State::Step::Done;
     }
     const json worst = summary.value("crit_loads", json::array());
@@ -1528,10 +1536,10 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, reopenedPictures});
-    const auto onStop = [](AppState& st, json& d) {
+    const auto onStop = [](AppState& st, json& d, double load = 1.6) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-60, 100, 50}),
                                      flat(st, {0, 0, -1}, {-5, 100, 24.9})});
-        d["loads"] = json::array({force(flat(st, {1, 0, 0}, {60, 100, 50}), 0, 0, -1.6 * kTouchLoad)});
+        d["loads"] = json::array({force(flat(st, {1, 0, 0}, {60, 100, 50}), 0, 0, -load * kTouchLoad)});
         d["material"] = {{"name", "Test steel"}, {"E_mpa", kStopModulus}, {"nu", 0.3}, {"density_g_cm3", 7.85},
                          {"yield_mpa", 350.0}, {"ultimate_mpa", 500.0}, {"endurance_mpa", 250.0}};
         d["contact"] = {{"enabled", true}, {"max_gap_mm", 0.5}};
@@ -1539,7 +1547,10 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     };
-    s.push_back({"static_stop", "sim_new_static", onStop, true, 900, nullptr, stopPictures});
+    s.push_back({"static_stop", "sim_new_static", [onStop](AppState& st, json& d) { return onStop(st, d); }, true, 900,
+                 nullptr, stopPictures});
+    s.push_back({"static_edge", "sim_new_static", [onStop](AppState& st, json& d) { return onStop(st, d, 10.0); }, true,
+                 900, nullptr, stopPictures});
     s.push_back({"fatigue_stop", "sim_new_fatigue", [onStop](AppState& st, json& d) {
         d["fatigue"]["load_type"] = 1;  // zero to full
         return onStop(st, d);
@@ -1626,7 +1637,7 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if ((s.name == "static_stop" || s.name == "fatigue_stop") && !std::exchange(g.arm, true)) {
+        if ((s.name == "static_stop" || s.name == "static_edge" || s.name == "fatigue_stop") && !std::exchange(g.arm, true)) {
             sm.handleCommand(st, "sim_material");
             if (!applyModel(st, json::array({boxOp("Arm", "new", 120, 20, 10, {0, 100, 50})})) ||
                 !applyModel(st, json::array({boxOp("Stop", "new", 10, 20, 20, {-5, 100, 34.9})}))) {

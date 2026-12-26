@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <set>
@@ -219,12 +220,21 @@ LooseSelections check_loose_selections(const json& study, const LooseTets& loose
     return out;
 }
 
+json own_value(const json& summary, const char* key) {
+    for (const char* block : kMarkBlocks) {
+        const json elsewhere = summary.value(block, json::object()).value("elsewhere", json::object());
+        if (elsewhere.contains(key)) return elsewhere[key];
+    }
+    return summary.value(key, json());
+}
+
 MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector<std::uint8_t>& zone,
                              const std::vector<double>& points,
                              const std::vector<SummaryExtreme>& extremes,
                              const std::function<std::string(const std::string&)>& why) {
     MarkedExtremes first;
     if (zone.empty()) return first;
+    unsigned also = 0;
     json affected = json::array(), outside = json::object(), places = json::object(),
          reported = json::object();
     const auto at = [&](std::size_t n) {
@@ -244,7 +254,7 @@ MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector
             if (x.only && !(*x.only)[i]) continue;
             if (!std::isfinite((*x.field)[i])) continue;
             if (beats(i, all)) all = i;
-            if (!zone[i] && beats(i, rest)) rest = i;
+            if (!zone[i] && !(x.marked && (*x.marked)[i]) && beats(i, rest)) rest = i;
         }
         const auto better = [&](double a, double b) { return x.largest ? a > b : a < b; };
         const bool beside = std::isfinite(x.beside) && (rest == none || better(x.beside, (*x.field)[rest]));
@@ -267,6 +277,15 @@ MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector
             std::snprintf(text, sizeof text, "%.4g", value);
             note += std::string(" Elsewhere in the part: ") + text + " near " +
                     place(where) + ".";
+            unsigned others = 0;
+            for (std::size_t i = 0; x.marked && i < zone.size(); ++i)
+                if (!zone[i] && (*x.marked)[i] && !(x.only && !(*x.only)[i]) && better((*x.field)[i], rest_value))
+                    others |= (*x.marked)[i];
+            const char* const names[] = {"the loose elements of the mesh", "the sharp inner corners",
+                                         "the sharp edges where parts touch"};
+            for (std::size_t b = 0; b < std::size(kMarkBlocks); ++b)
+                if (others >> b & 1U) note += std::string(" That also leaves out ") + names[b] + ".";
+            also |= others;
         }
         summary[note_key] = note;
         if (first.first_key.empty()) first = {x.key, note, all};
@@ -276,6 +295,8 @@ MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector
                           {"at_mm", reported},
                           {"elsewhere", outside},
                           {"elsewhere_at_mm", places}};
+    for (std::size_t b = 0; b < std::size(kMarkBlocks); ++b)
+        if (also >> b & 1U) summary[block]["also_left_out"].push_back(kMarkBlocks[b]);
     return first;
 }
 

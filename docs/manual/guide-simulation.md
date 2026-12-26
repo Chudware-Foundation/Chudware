@@ -197,8 +197,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
-  warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
-  can make movement and stress far too low.
+  warning its peak stress and FoS follow the mesh. Judge the part by
+  summary.contact_edges.elsewhere, and round those edges to judge the stress there.
+  closed_fit=True closes the clearances and can make movement and stress far too low.
+  summary.higher_before gives a load on the way at which the part was stressed more than at the
+  end (an arm that then meets a stop): judge the part by that min_fos.
   A contact_pressure_coarse warning says how much too low the peak contact pressure of a small
   contact (a ball, a roller) can read: solve again with the interface_size_mm it gives.
   With a contact_few_points warning only the largest movement and the forces hold; pressures and

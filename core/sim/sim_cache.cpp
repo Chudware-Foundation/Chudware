@@ -99,9 +99,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /40: a study that can yield gives the load at which the part collapses.
 // /41: a fatigue study with contact also counts the loads between the ends of its cycle.
 // /42: a static study with contact says when the stress was higher before the full load.
+// /43: values beside a sharp edge that a part presses on are marked, with the value elsewhere.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/42";
+constexpr const char* kCacheSchema = "chudware-simcache/43";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

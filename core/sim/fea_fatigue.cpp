@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "sim/fea_run.h"
+#include "sim/loose_elements.h"
 #include "sim/stress_path.h"
 #include "sim/mesher.h"
 #include "sim/overlay.h"
@@ -340,7 +341,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 if (end.tensor[k].size() != end.von_mises.size())
                     return json{{"ok", false}, {"error", "fatigue: the stress field is incomplete"}};
             }
-            for (const char* name : {"inner_corner", "loose_elements"}) {
+            for (const char* name : kMarkBlocks) {
                 const json rest = st["summary"].value(name, json::object()).value("elsewhere", json::object())
                                       .value("max_von_mises_raw_mpa", json());
                 if (rest.is_number()) end.rest_von_mises = rest.get<double>() + 1e-6;
@@ -417,7 +418,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                                          [&](const json& have) { return code(have) == code(w); }))
                             st["warnings"].push_back(w);
                 }
-                for (const char* name : {"loose_elements", "inner_corner"})
+                for (const char* name : kMarkBlocks)
                     if (states[0].rest_von_mises < 0.0 && more["summary"].contains(name))
                         st["summary"][name] = more["summary"][name];
                 return true;
@@ -782,9 +783,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             life_marked = life_marked || whole[k] > rest[k] * (1.0 + 1e-9);
         if (marked && (life_marked || cycle_peak > rest_peak)) {
             const json& static_summary = st["summary"];
-            const char* const block_name =
-                static_summary.value("loose_elements", json::object()).value("elsewhere", json::object())
-                        .contains("max_von_mises_raw_mpa") ? "loose_elements" : "inner_corner";
+            const char* const block_name = *std::find_if(std::begin(kMarkBlocks), std::end(kMarkBlocks) - 1, [&](const char* name) {
+                return static_summary.value(name, json::object()).value("elsewhere", json::object())
+                    .contains("max_von_mises_raw_mpa");
+            });
             const json loose = static_summary[block_name];
             static constexpr const char* kTheories[] = {"goodman", "gerber", "soderberg", "asme",
                                                         "morrow"};
@@ -805,7 +807,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             }
             block["affected"] = std::move(affected);
             block["elsewhere"] = std::move(elsewhere);
-            for (const char* fact : {"material_angle_deg", "rise_per_halving_pct", "left_out_mm"})
+            for (const char* fact : {"material_angle_deg", "rise_per_halving_pct", "left_out_mm", "also_left_out"})
                 if (loose.contains(fact)) block[fact] = loose[fact];
         }
         if (stressed_twice && max_goodman > Se && no_life.empty()) {

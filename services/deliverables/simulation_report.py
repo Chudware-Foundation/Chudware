@@ -67,7 +67,7 @@ _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "
           "bar": "bar", "m3h": "m³/h", "lpm": "L/min", "ghz": "GHz", "db": "dB", "v": "V",
     "deg": "°", "pct": "%", "um": "µm", "g": "g", "mps": "m/s"}
 # Omit transport state, paths, large field data and panel-only fields from the printed report.
-_SKIP = {"driver_samples", "loose_elements", "inner_corner", "reduction_masked_keys", "reduction_unmasked_keys",
+_SKIP = {"driver_samples", *loose_elements.BLOCKS, "reduction_masked_keys", "reduction_unmasked_keys",
          "max_von_mises_reduction", "reynolds_note", "overlay_aicm", "lines_aicm", "ok", "result_summary", "artifacts", "runs", "last_job", "overlay", "fields",
          "frames", "trajectory", "passes", "modes", "freqs_hz", "drag_trace", "sweep_hz",
          "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner",
