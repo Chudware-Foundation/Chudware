@@ -232,6 +232,8 @@ static void test_packaged_server_pins_daemon_and_engine() {
 // that started it from the old place follow it; an entry naming another server stays.
 static void test_entries_follow_the_moved_server() {
     const fs::path home = freshHome("moved");
+    _putenv_s("APPDATA", "");  // never this machine's own Claude Desktop config
+    _putenv_s("LOCALAPPDATA", "");
     const fs::path bin = home / "app";
     const ServerSpec old = spec(utf8(bin / "chudware-mcp.exe"));
     const ServerSpec moved = spec(utf8(bin / "sidecars" / "chudware-mcp.exe"));
@@ -253,6 +255,40 @@ static void test_entries_follow_the_moved_server() {
     CHECK(connect(Client::ClaudeCode, old, h, err));
     updateMovedServer(unavailable, utf8(bin), h);
     CHECK(status(Client::ClaudeCode, old, h).current);
+}
+
+// Claude Desktop keeps its own config, in a different place for each kind of install.
+static void test_claude_desktop_follows_the_moved_server() {
+    const fs::path home = freshHome("desktop");
+    _putenv_s("APPDATA", "");
+    _putenv_s("LOCALAPPDATA", "");
+    const fs::path bin = home / "app";
+    const std::string old = utf8(bin / "chudware-mcp.exe");
+    const ServerSpec moved = spec(utf8(bin / "sidecars" / "chudware-mcp.exe"));
+    const char* file = "claude_desktop_config.json";
+    const fs::path local = home / "AppData" / "Local";
+    const fs::path cfgs[] = {
+        home / "AppData" / "Roaming" / "Claude" / file,
+        local / "Claude-Data" / "claude_abc" / file,
+        local / "Packages" / "Claude_abc" / "LocalCache" / "Roaming" / "Claude" / file};
+    json before = {{"preferences", {{"a", 1}}}};
+    before["mcpServers"]["other"]["command"] = "x";
+    before["mcpServers"]["chudware"] = {{"command", old}, {"args", {"--module", "mcp"}},
+                                        {"cwd", "C:/keep"}, {"env", {{"MINE", "1"}}}};
+    for (const fs::path& p : cfgs) write(p, before.dump());
+
+    updateMovedServer(moved, utf8(bin), utf8(home));
+    json want = before;
+    want["mcpServers"]["chudware"]["command"] = moved.command;
+    for (const fs::path& p : cfgs) CHECK(json::parse(read(p)) == want);
+
+    // Another server's entry stays byte for byte, and no config is created.
+    before["mcpServers"]["chudware"]["command"] = "D:/elsewhere/chudware-mcp.exe";
+    write(cfgs[1], before.dump());
+    fs::remove(cfgs[0]);
+    updateMovedServer(moved, utf8(bin), utf8(home));
+    CHECK(read(cfgs[1]) == before.dump());
+    CHECK(!fs::exists(cfgs[0]));
 }
 #endif
 
@@ -282,6 +318,7 @@ int main() {
     test_packaged_server_pins_daemon_and_engine();
 #ifdef _WIN32
     test_entries_follow_the_moved_server();
+    test_claude_desktop_follows_the_moved_server();
 #endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     test_linux_package_registers_its_launcher();

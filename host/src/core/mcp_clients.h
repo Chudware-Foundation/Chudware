@@ -61,7 +61,8 @@ bool disconnect(Client c, const std::string& home, std::string& err);
 // Windows releases before the standalone sidecars folder kept chudware-mcp.exe beside the
 // executable in `exeDir`, and an upgrade removes it. Every client entry that still starts the
 // server from there is rewritten to `spec`; entries naming any other server are left alone,
-// and so is everything when `spec` is unavailable. A no-op elsewhere.
+// and so is everything when `spec` is unavailable. Claude Desktop's entry, which the installer
+// scripts write, gets the new command and keeps the rest. A no-op elsewhere.
 void updateMovedServer(const ServerSpec& spec, const std::string& exeDir,
                        const std::string& home);
 
