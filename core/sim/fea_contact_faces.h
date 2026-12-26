@@ -27,16 +27,6 @@ public:
     // `reach`: how far apart two surfaces may be, mm. The faces may be apart by their sag on top.
     ContactFaces(const std::vector<double>& points, std::vector<ContactFace> faces, double reach);
 
-    // A point inside a face. Values given at the nodes are carried there by `weights`.
-    struct Point {
-        Eigen::Vector3d at;
-        double area = 0.0;  // the part of the face it stands for, mm^2
-        std::array<double, 6> weights{};
-    };
-    // Enough of them to add up any push that varies over the face like the movement does. On a rim
-    // they reach the edge, because that is what holds a part that is about to tip.
-    std::vector<Point> points_of(const ContactFace& face) const;
-
     struct Hit {
         const ContactFace* face = nullptr;
         double gap = 0.0;  // from the point to the face along the line, mm
@@ -63,9 +53,15 @@ public:
         };
         std::vector<Point> points;
     };
-    // Every such piece whose faces lie within reach and face each other. Its points add up any product
-    // of two movements over the piece exactly, so an even pull stays even whatever the two meshes are.
-    void shared(double opposition, const std::function<void(const Shared&)>& visit) const;
+    // Every such piece whose faces lie within reach and face each other. Its points add up any movement
+    // over the piece exactly, so an even push or pull stays even whatever the two meshes are.
+    // Glue: also any product of two movements. Contact: as few as can be, because each may open alone,
+    // and in the corners at a rim, because those hold a part that is about to tip.
+    enum class Use { Glue, Contact };
+    void shared(double opposition, Use use, const std::function<void(const Shared&)>& visit) const;
+    // The two faces where the line through `from` meets them. false: it runs along one of them.
+    bool between(const ContactFace& low, const ContactFace& high, const Eigen::Vector3d& from,
+                 const Eigen::Vector3d& line, Shared::Point& p) const;
 
     const std::vector<ContactFace>& faces() const { return faces_; }
 

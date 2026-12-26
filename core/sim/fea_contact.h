@@ -40,8 +40,11 @@ namespace chudware::sim {
 // inline mesh, a study with no STEP); the caller then keeps what the mesh says.
 struct ContactGapProbe {
     virtual ~ContactGapProbe() = default;
-    // Clearance at p (mm, signed like ContactSpring::gap0_mm).
-    virtual bool gap_at(int node, const double* p, int other, const double* q, double& gap_mm) const = 0;
+    // Clearance at p (mm, signed like ContactSpring::gap0_mm), along the mesh normal `toward` and between
+    // the CAD faces that face that way. false also when there is no such face. The closest place of the
+    // other body would not do: it can lie to the side, round a shoulder or under an edge.
+    virtual bool gap_at(int node, const double* p, int other, const double* q, const double* toward,
+                        double& gap_mm) const = 0;
     // Direction from p to the closest point of the other body, for the support-cone proof.
     // false also where they touch.
     virtual bool normal_at(int, const double*, int, const double*, std::array<double, 3>&) const {

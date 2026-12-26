@@ -929,12 +929,44 @@ TEST_CASE("contact: a node off its own round face still reads the true gap") {
             const double on_seat[3] = {seat + seat_off, 0.0, 0.0};
             const double on_inner[3] = {seat - gap + inner_off, 0.0, 0.0};
             double read = -1.0;
-            REQUIRE(probe->gap_at(node, on_seat, 100 + node, on_inner, read));
+            const double out[3] = {1.0, 0.0, 0.0}, in[3] = {-1.0, 0.0, 0.0};
+            REQUIRE(probe->gap_at(node, on_seat, 100 + node, on_inner, in, read));
             CHECK(read == doctest::Approx(gap).epsilon(0.001));
-            REQUIRE(probe->gap_at(100 + node, on_inner, node, on_seat, read));
+            REQUIRE(probe->gap_at(100 + node, on_inner, node, on_seat, out, read));
             CHECK(read == doctest::Approx(gap).epsilon(0.001));
             ++node;
         }
+}
+
+TEST_CASE("contact: a gap is measured the way the push goes") {
+    // A shaft of radius 5 in a bore 0.02 mm larger. Its shoulder is 0.4 mm above the face round the bore,
+    // and its lower end lies inside the bore.
+    TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-15, -15, -10), 30, 30, 10).Shape();
+    block = BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -11), gp_Dir(0, 0, 1)), 5.02, 12).Shape()).Shape();
+    const TopoDS_Shape shaft =
+        BRepAlgoAPI_Fuse(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -6), gp_Dir(0, 0, 1)), 5.0, 6.4).Shape(),
+                         BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0.4), gp_Dir(0, 0, 1)), 9.0, 5).Shape()).Shape();
+    TopoDS_Compound assembly;
+    BRep_Builder builder;
+    builder.MakeCompound(assembly);
+    builder.Add(assembly, block);
+    builder.Add(assembly, shaft);
+    std::string note;
+    const auto probe = detail::make_cad_gap_probe(write_step(assembly, "shoulder_gap"), 1.0, note,
+                                                  [](int node) { return node < 100 ? 1 : 2; });
+    REQUIRE_MESSAGE(probe, note);
+    const double up[3] = {0.0, 0.0, 1.0}, in[3] = {-1.0, 0.0, 0.0};
+    const auto gap = [&](std::array<double, 3> on_block, std::array<double, 3> on_shaft, const double* push) {
+        double read = -1.0;
+        REQUIRE(probe->gap_at(1, on_block.data(), 101, on_shaft.data(), push, read));
+        return read;
+    };
+    // Beside the bore the shaft itself is closest, and at its lower edge its flat end is. A point of a flat
+    // facet lies up to 0.05 mm inside the bore.
+    CHECK(gap({5.1, 0, 0}, {5.1, 0, 0.4}, up) == doctest::Approx(0.4));
+    for (const double z : {-3.0, -5.99, -6.0, -6.0001})
+        for (const double off : {0.0, 0.01, 0.05})
+            CHECK(gap({5.02 - off, 0, z}, {5.0, 0, z}, in) == doctest::Approx(0.02));
 }
 
 TEST_CASE("thin fins retain the full base and cooling faces at default fineness") {

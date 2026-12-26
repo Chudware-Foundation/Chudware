@@ -147,8 +147,8 @@ bool vtu_evidence_missing(const nlohmann::json& study);
 
 // ── The CAD-face gap oracle a contact study measures its clearance with ────────
 // Loads `geometry_path` (STEP or BREP — the same file the mesher meshed), explodes
-// it into solids, and answers ContactGapProbe with the SIGNED distance from a point of
-// one body to the other body's own analytic faces. That is the clearance a fit actually
+// it into solids, and answers ContactGapProbe with the SIGNED distance between the analytic
+// faces of the two bodies at a point, along the push. That is the clearance a fit actually
 // has; the gap between the flat facets differs from it by a good part of the fit on a
 // curved interface (fea_contact.h ContactGapProbe).
 //

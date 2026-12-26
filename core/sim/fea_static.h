@@ -12,10 +12,13 @@
 // kernel: assemble -> constrain -> solve -> recover stress.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -395,6 +398,37 @@ struct ContactSpring {
     std::optional<std::array<double, 3>> at;  // where the push acts; empty: node a
     // Direction of the push on the CAD face, for judging whether contact can hold the part.
     std::optional<std::array<double, 3>> support;  // empty: `normal`; zero: no push here
+};
+
+// The surface nodes that touching points lie at, on the body with more of them.
+class TouchedNodes {
+public:
+    void add(int a, int b, const std::vector<std::pair<int, double>>& opening) {
+        nearest_[0].insert(a);
+        nearest_[1].insert(b);
+        // The node in the middle of an edge is never the nearest one. It counts where both ends do. The
+        // nodes of a face come corners first, and those of body B before those of body A.
+        if (opening.size() == 12)
+            for (std::size_t side = 0; side < 2; ++side)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto node = [&](std::size_t i) { return opening[6 * (1 - side) + i].first; };
+                    edges_[side][node(3 + k)] = {node(k), node((k + 1) % 3)};
+                }
+    }
+    int count() const {
+        std::size_t most = 0;
+        for (std::size_t side = 0; side < 2; ++side) {
+            std::size_t n = nearest_[side].size();
+            for (const auto& [middle, ends] : edges_[side])
+                n += !nearest_[side].count(middle) && nearest_[side].count(ends[0]) && nearest_[side].count(ends[1]);
+            most = std::max(most, n);
+        }
+        return static_cast<int>(most);
+    }
+
+private:
+    std::array<std::set<int>, 2> nearest_;
+    std::array<std::map<int, std::array<int, 2>>, 2> edges_;  // middle node: its ends
 };
 
 // Appends every pair of nodes the spring couples.
