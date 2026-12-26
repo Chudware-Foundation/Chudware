@@ -333,8 +333,14 @@ which cools or heats too slowly.
 5. The computed decay rate is `λ − λ²Δt/2 + …`, so the error is proportional to `Δt`. ∎
 
 Step 3 is about each shape, not each node: near a sudden change a coarse mesh can still
-overshoot locally. Lumped capacitance (the default) makes that rarer but reduces tet10 to
-second order in `h`.
+overshoot locally. The exact temperature cannot. Without heat going in, no point gets hotter than the
+hottest start, held or surrounding temperature, and without heat going out none gets colder than the
+coldest (the maximum principle). A reported temperature outside that range is moved to its edge. That
+brings it closer to the exact one at every point, because the exact one lies inside. The next step
+starts from the unmoved values, so no heat is lost.
+
+`M` is the consistent capacitance with tet10. Lumping it, the default up to version 0.4.2, reduces tet10
+to second order in `h`. Section 4 has both.
 
 **Checked by.** [C++] `thermal transient: decaying eigenmode converges in space and time together`
 [algebra] `test_heat_fields_and_backward_euler`
@@ -875,6 +881,8 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Buckling of a clamped column | Euler | 2 % |
 | Tube crushed by outside pressure | von Mises, 1914 | between his value and the most that clamped ends can add |
 | Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80 |
+| Sudden heat on one face of a steel block, after 0.1, 1 and 10 s | 2q√(t/πkρc) | 8, 4 and 0.2 % |
+| The same block at 200 °C, one face suddenly at 20 °C | never above 200 °C | exact |
 | Fatigue, zero to full load | Goodman by hand | 0.5 % |
 | Fatigue, the same load pressing instead of pulling | Same amplitude, no penalty | 0.001 % |
 | Fatigue, pulled along one side and pressed along the other | Mean = half the pull | 0.001 % |
@@ -950,6 +958,32 @@ Found in the second round, and fixed:
 | Large models, Linux | A factor past 2³¹ entries (about 1.4 million unknowns in a solid) crashed the program |
 | Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
 | Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment, while a cube read 61 to 66 % high. The set-up has since been replaced; see [Airflow](#airflow) |
+
+### Sudden heating and cooling
+
+A steel bar of 40 × 10 × 10 mm at 200 °C with one end suddenly at 20 °C. Largest error of any
+node against the exact error function, and the highest temperature before it is limited (P12):
+
+| Elements | 5 mm | 2.5 mm | 1.25 mm |
+|---|---|---|---|
+| Consistent, after 1 s | 5.8 °C | 1.3 | 0.6 |
+| Lumped, after 1 s | 13.9 | 7.8 | 2.8 |
+| Consistent, after 5 s | 0.8 | 0.15 | 0.13 |
+| Lumped, after 5 s | 6.0 | 1.8 | 0.6 |
+| Highest temperature, consistent | 206.8 | 205.5 | 200.9 |
+| Highest temperature, lumped | 215.7 | 214.0 | 209.4 |
+
+The same block through `run_fea_thermal`, on the element size that the engine picks, heated on one face with 200 kW/m².
+Error of the highest temperature rise, against 2q√(t/πkρc):
+
+| After | 0.1 s | 1 s | 10 s |
+|---|---|---|---|
+| Consistent | +6.2 % | +2.7 % | 0.0 % |
+| Lumped | −12.0 % | +3.6 % | +0.1 % |
+
+The error is large while the heat has not got through the first element. The result then warns with `heat_layer_thin`.
+Steady heat has no such layer. The highest temperature of a finned heat sink and of a steel plate with a small hot pad, and
+the lowest of a bracket, were within 0.4 % of a mesh with 10 to 90 times as many nodes.
 
 ### Parts that do not lie along the axes
 
@@ -2036,7 +2070,7 @@ How far each solver can be relied on today:
 |---|---|---|
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
 | Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
-| Steady and transient heat | P11, P12, exact orders | Design work within A9 |
+| Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warning `heat_layer_thin` for short pulses, and halve the time step to check a peak |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |

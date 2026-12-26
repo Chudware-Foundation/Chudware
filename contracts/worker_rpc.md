@@ -5182,3 +5182,12 @@ it is refused as before.
 
 `doc_joint_at` with `kind: "weld"` also takes an inner corner of a part drawn as one solid, as an edge or as a face that ends
 in one. It gives the same `welds` entry, with the thickness of the thinner wall. Such a pick was refused before.
+
+## Heating over time is more accurate (2026-12-26, additive)
+
+- `transient.capacitance` of `sim_run_thermal` is `consistent` by default with quadratic elements. It stays `lumped` with
+  linear ones. A study that names one gets that one.
+- No reported temperature, steady or over time, leaves the range that physics allows. Without heat going in, that range
+  ends at the hottest start, held or surrounding temperature; without heat going out, at the coldest.
+- A warning that starts with `heat_layer_thin:` means that heat has not got through one element yet when the run, or a
+  single pulse, ends.

@@ -8978,7 +8978,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
             return json{{"ok", false},
                         {"error", "transient capacitance must be a string"}};
         const std::string capacitance =
-            tr.value("capacitance", std::string("lumped"));
+            tr.value("capacitance", std::string(nodes_per_elem == 10 ? "consistent" : "lumped"));
         if (capacitance != "lumped" && capacitance != "consistent")
             return json{{"ok", false},
                         {"error", "transient capacitance must be 'lumped' or "
@@ -9037,6 +9037,43 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                   "thermal excitation relative to t_init_c"}};
         if (job.cancelled())
             return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};
+        {
+            // The first layer of elements cannot follow heat that has not yet got through it.
+            double seconds = opts.t_end;
+            for (const auto& fl : flux_loads)
+                for (std::size_t i = 1; fl.schedule.period <= 0.0 && i < fl.schedule.times.size(); ++i)
+                    if (fl.schedule.scales[i - 1] != 0.0)
+                        seconds = std::min(seconds, fl.schedule.times[i] - fl.schedule.times[i - 1]);
+            const double depth = 2.0 * std::sqrt(k_cond / opts.rho_cp * seconds);
+            const auto element = [&](const std::vector<int>& nodes) {
+                const std::unordered_set<int> on(nodes.begin(), nodes.end());
+                double sum = 0.0;
+                std::size_t edges = 0;
+                for (std::size_t e = 0; e < tets.size(); e += static_cast<std::size_t>(nodes_per_elem))
+                    for (int i = 0; i < 4; ++i)
+                        for (int j = i + 1; j < 4; ++j) {
+                            const int a = tets[e + i], b = tets[e + j];
+                            if (!on.count(a) || !on.count(b)) continue;
+                            sum += std::hypot(points[3 * a] - points[3 * b], points[3 * a + 1] - points[3 * b + 1],
+                                              points[3 * a + 2] - points[3 * b + 2]);
+                            ++edges;
+                        }
+                return edges ? sum / static_cast<double>(edges) : 0.0;
+            };
+            double size = element(fixed_nodes);
+            for (const auto& fl : flux_loads) size = std::max(size, element(fl.nodes));
+            for (const auto& cv : convections)
+                if (const double edge = element(cv.nodes); cv.h * edge > 0.1 * k_cond) size = std::max(size, edge);
+            if (depth < size) {
+                char text[400];
+                std::snprintf(text, sizeof text,
+                              "heat_layer_thin: in %.3g s heat gets only about %.2g mm into the part, less than the size of one "
+                              "element there (%.2g mm). Temperatures near the heated or cooled faces can be about 10 %% off. "
+                              "Use smaller elements.",
+                              seconds, depth, size);
+                load_warnings.push_back(text);
+            }
+        }
         chudware::sim::ThermalTransientResult r = [&] {
             chudware::prof::phases::PhaseScope _p("solve.transient");
             return chudware::sim::fea_thermal_transient(

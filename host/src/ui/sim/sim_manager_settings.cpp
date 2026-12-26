@@ -179,9 +179,9 @@ void addThermal(const Study &s, const json &record, std::vector<Setting> &out) {
                     .in("Heating over time").atLeast(0.0).startingFrom(times).empty("Auto")
                     .tip("Times to keep a temperature field for."));
   out.push_back(form::choice("/transient/capacitance", "Heat storage model",
-                             {{"lumped", "Lumped", "Stable, no overshoot. The usual choice."},
-                              {"consistent", "Consistent", "Smoother in space, can overshoot."}})
-                    .in("Heating over time").usually("lumped").startingFrom(times));
+                             {{"consistent", "Consistent", "The more accurate one. The usual choice."},
+                              {"lumped", "Lumped", "As in earlier versions of Chudware."}})
+                    .in("Heating over time").usually("consistent").startingFrom(times));
   const json loads = record.value("loads", json::array());
   for (std::size_t i = 0; i < loads.size(); ++i) {
     const json &load = loads[i];

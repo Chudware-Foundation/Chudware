@@ -17,6 +17,7 @@
 #include <map>
 #include <limits>
 #include <utility>
+#include <string>
 #include <vector>
 
 #include "sim/fea_thermal.h"
@@ -367,6 +368,44 @@ TEST_CASE("thermal transient: long-time limit matches the steady solve (tet10)")
     CHECK(max_dev < 0.001 * (T_hot - T_amb));  // within 0.1% of the temperature span
 }
 
+// ── Case T3b: a sudden change on elements far larger than the layer it has reached. ──────
+TEST_CASE("thermal transient: a quenched part never gets hotter than it started (tet10)") {
+    const double L = 40.0, k = 0.016, rho_cp = 0.00395, hot = 200.0, cold = 20.0;
+    for (const bool lumped : {false, true}) {
+        const Box10 m = to_tet10(box_mesh(L, 10.0, 10.0, 16, 4, 4));
+        chudware::sim::ThermalTransientOptions opts;
+        opts.rho_cp = rho_cp;
+        opts.t_init = hot;
+        opts.t_end = 5.0;
+        opts.dt = 0.025;
+        opts.lumped = lumped;
+        const auto r = chudware::sim::fea_thermal_transient(m.pts, m.tets, k, m.x0, uniform(m.x0.size(), cold), {}, {}, opts, 10);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(r.max_temp == hot);
+        CHECK(r.min_temp == cold);
+        double worst = 0.0;  // against a body without an end: the far face has not cooled yet
+        const auto& T = r.frames.back().temperature;
+        for (std::size_t i = 0; i < T.size(); ++i)
+            worst = std::max(worst, std::abs(T[i] - cold - (hot - cold) * std::erf(m.pts[3 * i] / (2 * std::sqrt(k / rho_cp * opts.t_end)))));
+        MESSAGE(std::string(lumped ? "lumped" : "consistent"), ": at most ", worst, " degrees from the exact answer");
+        CHECK(worst < (lumped ? 2.0 : 0.2));
+    }
+}
+
+TEST_CASE("thermal: a steady part stays between the temperatures around it (tet10)") {
+    // Water takes the heat out within a tenth of an element.
+    const Box10 m = to_tet10(box_mesh(40.0, 10.0, 10.0, 8, 2, 2));
+    chudware::sim::ThermalConvection water;
+    for (int n = 0; n < static_cast<int>(m.pts.size() / 3); ++n)
+        if (m.pts[3 * n + 2] < 1e-9 || m.pts[3 * n + 2] > 10.0 - 1e-9) water.nodes.push_back(n);
+    water.h = 0.003;
+    water.t_amb = 20.0;
+    const auto r = chudware::sim::fea_thermal_solve(m.pts, m.tets, 0.0002, m.x0, uniform(m.x0.size(), 100.0), {}, 0.0, {water}, 10);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.max_temp == 100.0);
+    CHECK(r.min_temp >= 20.0);
+}
+
 // ── Case T4: duty-cycled flux — envelope peaks above the average-power steady state. ────
 // A 50% duty flux on the hot face with a fixed cold face. The cycle-averaged response must
 // straddle the steady solve with q_avg = duty·q, and the envelope max must exceed the
@@ -632,8 +671,12 @@ TEST_CASE("thermal transient: scheduled flux conserves energy across switches an
                 chudware::sim::ThermalFluxLoad flux;
                 flux.nodes = npe == 4 ? std::vector<int>{0, 1, 2}
                                       : std::vector<int>{0, 1, 2, 4, 5, 6};
-                flux.q = 2.0;
                 flux.schedule = c.schedule;
+                // Heat in and heat out, 2 together: then no limit applies to the reported temperatures,
+                // which on one element would hide part of the energy.
+                auto out = flux;
+                flux.q = 3.0;
+                out.q = -1.0;
                 chudware::sim::ThermalTransientOptions opts;
                 opts.rho_cp = 3.0;
                 opts.t_init = 7.0;
@@ -642,7 +685,7 @@ TEST_CASE("thermal transient: scheduled flux conserves energy across switches an
                 opts.lumped = lumped;
                 const auto r = chudware::sim::fea_thermal_transient(
                     npe == 4 ? m.pts : quadratic.pts, npe == 4 ? m.tets : quadratic.tets,
-                    1.0, {}, {}, {flux}, {}, opts, npe);
+                    1.0, {}, {}, {flux, out}, {}, opts, npe);
                 REQUIRE_MESSAGE(r.ok, r.error);
                 REQUIRE_FALSE(r.frames.empty());
                 const auto& T = r.frames.back().temperature;

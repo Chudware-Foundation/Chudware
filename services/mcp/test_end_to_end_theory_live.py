@@ -344,6 +344,26 @@ def test_heat_through_a_tube_wall(tools, tmp_path):
     assert np.abs(heat - (100 - 80 * np.log(radius / a) / math.log(b / a))).max() < 0.8
 
 
+@pytest.mark.parametrize("seconds, within, thin", [(0.1, 0.08, True), (1, 0.04, True), (10, 0.002, False)])
+def test_sudden_heat_and_cold_on_a_block(tools, seconds, within, thin):
+    """Before the far side feels it, a heated face warms by 2 q sqrt(t / (pi k rho c)), and a part that
+    is cooled never gets hotter than it started."""
+    q, k, rho_c = 2e5, 16.0, 7900 * 500
+    doc = _part(tools, f"e2e sudden {seconds}", _box("Block", (40, 40, 40), (0, 0, 0)))
+    study = {"doc_id": doc, "material": {"name": "s", "conductivity_w_mk": k, "density_g_cm3": 7.9},
+             "specific_heat_j_kgk": 500}
+    heated = _run(tools, "run_fea_thermal", **study, loads=[{"face": "+z", "flux_w_m2": q}],
+                  transient={"t_end_s": seconds, "t_init_c": 20})
+    rise = 2 * q * math.sqrt(seconds / (math.pi * k * rho_c))
+    assert heated["summary"]["max_temp_c"] - 20 == pytest.approx(rise, rel=within)
+    assert heated["summary"]["min_temp_c"] == 20
+    assert any("heat_layer_thin" in w for w in heated.get("warnings", [])) is thin, heated.get("warnings")
+    cooled = _run(tools, "run_fea_thermal", **study, cold_faces=[{"face": "+z", "temperature": 20}],
+                  transient={"t_end_s": seconds, "t_init_c": 200})
+    assert cooled["summary"]["max_temp_c"] == 200
+    assert cooled["summary"]["min_temp_c"] == 20
+
+
 @pytest.mark.parametrize("joint", [{}, {"interfaces": {"contact": [[1, 2]]}}], ids=["welded", "resting"])
 def test_a_roller_carries_its_share_with_a_block_resting_on_the_beam(tools, joint):
     """Clamped at one end, on a roller at the other, loaded in the middle: 7 P L^3 / (768 E I)."""

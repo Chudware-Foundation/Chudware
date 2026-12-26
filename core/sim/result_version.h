@@ -25,6 +25,8 @@
 //    touching; before, a life came from the two ends of the cycle alone and could be too long. The bore
 //    of a boss that touches the edge of its plate stays open; in some parts it was filled in. The load at
 //    which a thin bent part collapses is found on finer elements; before, it could read 8 % too high.
+//    Heating over time stores heat in the way that suits quadratic elements; before, a part that cools
+//    could show a peak 20 degrees above its start, and one just heated could read 12 % too cold.
 #pragma once
 
 namespace chudware::sim {

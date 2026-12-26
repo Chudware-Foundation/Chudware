@@ -7058,7 +7058,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         TRANSIENT: solves C dT/dt + K T = f(t) with implicit backward Euler.
           transient : {"t_end_s": <s>, "dt_s": <s, optional — defaults t_end/200>,
                        "t_init_c": <°C, default 20>, "frame_times_s": [<s>, ...],
-                       "capacitance": "lumped"|"consistent" (default lumped)}
+                       "capacitance": "consistent"|"lumped" (default consistent, the more accurate)}
           hot_faces/cold_faces : Dirichlet faces held at their temperature for the whole
                        run, e.g. [{"face": "+x", "temperature": 100}]. May be EMPTY for
                        transient (a flux-only adiabatic heat-up is well-posed) — but then
@@ -7079,7 +7079,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Returns frame times, per-frame maxima and the highest nodal temperature across
         the initial condition and all time steps, with its time. The solver averages
         each scheduled heat flux over the step to preserve input energy. A short pulse
-        can peak between steps. Reduce dt_s until the peak converges. Full nodal
+        can peak between steps. Reduce dt_s until the peak converges. The warning
+        heat_layer_thin means that heat has not got through one element yet: use a
+        smaller mesh_size_mm. Full nodal
         frames stay in the study result inside the doc.
 
         conductivity_w_mk : thermal conductivity override (W/m·K); else from material
@@ -7200,7 +7202,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         "transient.frame_times_s must be strictly ascending."
                     )
                 capacitance = (
-                    str(transient.get("capacitance", "lumped")).strip().lower()
+                    str(transient.get("capacitance", "consistent")).strip().lower()
                 )
                 if capacitance not in ("lumped", "consistent"):
                     raise ValueError(

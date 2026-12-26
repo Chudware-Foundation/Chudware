@@ -265,6 +265,26 @@ bool tri_surface_terms(const std::array<Vec3, 6>& p, bool tet10,
            mass.allFinite();
 }
 
+// Without heat going in, no point gets hotter than the hottest start, held or surrounding temperature, and
+// without heat going out none gets colder than the coldest. Near a sudden change the elements can show a
+// value outside that range. The nearest value inside it is always closer to the truth.
+struct PossibleRange {
+    double low = std::numeric_limits<double>::infinity(), high = -low;
+    void include(double t) {
+        low = std::min(low, t);
+        high = std::max(high, t);
+    }
+    void include(const std::vector<ThermalConvection>& convections) {
+        for (const auto& cv : convections)
+            if (cv.h > 0.0) include(cv.t_amb);
+    }
+    void heat(double q) {
+        if (q > 0.0) high = std::numeric_limits<double>::infinity();
+        if (q < 0.0) low = -std::numeric_limits<double>::infinity();
+    }
+    double nearest(double t) const { return std::min(std::max(t, low), high); }
+};
+
 }  // namespace
 
 ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::vector<int>& tets,
@@ -675,6 +695,11 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
         res.temperature[i] = is_fixed[i] ? pres_temp[i] : Tf(reduced[i]);
     for (double v : res.temperature)
         if (!std::isfinite(v)) { res.error = "fea_thermal: solve produced a non-finite temperature"; return res; }
+    PossibleRange possible;
+    for (double t : fixed_temps) possible.include(t);
+    possible.include(convections);
+    for (const auto& fl : fluxes) possible.heat(fl.q);
+    for (double& v : res.temperature) v = possible.nearest(v);
 
     set_extrema();
     res.n_dof = n_free;
@@ -1394,6 +1419,11 @@ ThermalTransientResult fea_thermal_transient(
     }
     if (cancelled()) return cancel_result();
 
+    PossibleRange possible;
+    possible.include(gmin);
+    possible.include(gmax);
+    possible.include(convections);
+
     Eigen::VectorXd Tf(n_free);
     for (int i = 0; i < n_nodes; ++i)
         if (reduced[i] >= 0) Tf(reduced[i]) = T_full[i];
@@ -1414,6 +1444,7 @@ ThermalTransientResult fea_thermal_transient(
             const double scale =
                 schedule_mean(fluxes[k].schedule, t_prev, t_next, cycle_means[k]);
             if (scale != 0.0) rhs += scale * flux_vecs[k];
+            possible.heat(scale * fluxes[k].q);
         }
         bool step_ok = false;
         if (partial_step) {
@@ -1492,8 +1523,8 @@ ThermalTransientResult fea_thermal_transient(
                 std::to_string(n);
             return res;
         }
-        for (int i = 0; i < n_nodes; ++i)
-            if (reduced[i] >= 0) T_full[i] = Tf(reduced[i]);
+        for (int i = 0; i < n_nodes; ++i)  // the next step starts from Tf, so no heat is lost
+            if (reduced[i] >= 0) T_full[i] = possible.nearest(Tf(reduced[i]));
         for (int i = 0; i < n_nodes; ++i) {
             if (T_full[i] > res.envelope_max[i])
                 res.envelope_max[i] = T_full[i];

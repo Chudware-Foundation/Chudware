@@ -43,8 +43,9 @@
 // Capacitance is LUMPED by default (row-sum for tet4, HRZ diagonal scaling for
 // tet10): a diagonal C keeps A in
 // K's sparsity pattern. Backward Euler is unconditionally stable for this linear
-// diffusion problem. A consistent C is available (lumped=false) for
-// accuracy studies. rho·cp arrives VOLUMETRIC in J/(L^3·K) (the glue converts
+// diffusion problem. A consistent C (lumped=false) is the more accurate one for
+// tet10, and sim_run_thermal uses it there. Reported temperatures stay in the range
+// that the start, the held faces and the surroundings allow. rho·cp arrives VOLUMETRIC in J/(L^3·K) (the glue converts
 // kg/m^3 · J/(kg·K) → J/(mm^3·K)).
 #pragma once
 
