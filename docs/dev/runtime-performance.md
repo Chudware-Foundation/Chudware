@@ -500,6 +500,21 @@ Milliseconds on a Windows laptop, fastest of at least nine calls, lower of two a
 | 100 countersunk holes | 459 | 125 |
 | 400 plain holes | 1,394 | 301 |
 
+### BREP files without the display's mesh
+
+A BREP export wrote the display's triangles and every edge's polygons into the file as text. They
+are left out now, unless a face has no surface and is only a mesh. An imported file gets a new
+display mesh, as a STEP file does.
+
+A plate with 400 holes on a Windows laptop, lower of two alternating runs, imports the fastest of
+four calls:
+
+| | Before | After |
+| --- | ---: | ---: |
+| File size | 20,961 KB | 378 KB |
+| Export | 1,990 ms | 663 ms |
+| Import | 2,811 ms | 234 ms |
+
 ### Mesh exports of plates with many holes
 
 STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part

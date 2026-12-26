@@ -31,6 +31,8 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 #include <gp.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopLoc_Location.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -404,6 +406,43 @@ TEST_CASE("STL exports a plate with many holes as closed oriented raw facets") {
         CHECK(actual > expected * (1 - 1e-6));
         CHECK(actual - expected < 100 * 2 * pi * 2 * 6 * deflection);
     }
+}
+
+TEST_CASE("BREP exports the exact shape without its mesh, and keeps faces that are only a mesh") {
+    const auto path = std::filesystem::temp_directory_path() / "chudware_test_mesh_free.brep";
+    const auto mesh_faces = [](const TopoDS_Shape& shape) {
+        int count = 0;
+        for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            TopLoc_Location loc;
+            count += !BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc).IsNull();
+        }
+        return count;
+    };
+    const auto round_trip = [&](const TopoDS_Shape& shape) {
+        chudware::doc::export_bodies({shape}, path.string(), "brep", {});
+        TopoDS_Shape back;
+        BRep_Builder builder;
+        REQUIRE(BRepTools::Read(back, path.string().c_str(), builder));
+        std::filesystem::remove(path);
+        return back;
+    };
+    const TopoDS_Shape solid = BRepPrimAPI_MakeCylinder(5, 10).Shape();
+    BRepMesh_IncrementalMesh(solid, 0.1);
+    REQUIRE(mesh_faces(solid) == 3);
+    const TopoDS_Shape back = round_trip(solid);
+    CHECK(mesh_faces(back) == 0);
+    CHECK(mesh_faces(solid) == 3);
+    CHECK(source_volume(back) == doctest::Approx(source_volume(solid)).epsilon(1e-12));
+
+    TopoDS_Face only_mesh;
+    BRep_Builder builder;
+    Handle(Poly_Triangulation) triangle = new Poly_Triangulation(3, 1, Standard_False);
+    triangle->SetNode(1, gp_Pnt(0, 0, 0));
+    triangle->SetNode(2, gp_Pnt(1, 0, 0));
+    triangle->SetNode(3, gp_Pnt(0, 1, 0));
+    triangle->SetTriangle(1, Poly_Triangle(1, 2, 3));
+    builder.MakeFace(only_mesh, triangle);
+    CHECK(mesh_faces(round_trip(only_mesh)) == 1);
 }
 
 TEST_CASE("STL exports a vanishing fillet whose pole BRepMesh folds as closed oriented raw facets") {

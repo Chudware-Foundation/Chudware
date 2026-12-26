@@ -4567,7 +4567,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             return out;
         }
         if (fmt == "brep") {
-            if (!BRepTools::Write(shape, out.c_str()))
+            // The display's mesh would make the file ten times larger and slower to read. Only a
+            // face without a surface needs its triangles.
+            bool with_mesh = false;
+            for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More() && !with_mesh; ex.Next()) {
+                TopLoc_Location loc;
+                with_mesh = BRep_Tool::Surface(TopoDS::Face(ex.Current()), loc).IsNull();
+            }
+            if (!BRepTools::Write(shape, out.c_str(), with_mesh, /*theWithNormals=*/Standard_False,
+                                  TopTools_FormatVersion_CURRENT))
                 throw OpError("export_failed", "BREP writer returned failure", {{"path", out}});
             return out;
         }
