@@ -466,7 +466,8 @@ def test_fs_read_corrupt_step_plus_is_a_failed_preview_pointing_at_import_part()
 def test_fs_read_draw_plus_names_import_part():
     t = _tools()
     with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, "x.draw+")
+        # The hint names the resolved path; a Windows temp folder can be a short name.
+        p = os.path.join(os.path.realpath(d), "x.draw+")
         with open(p, "wb") as fh:
             fh.write(b"PK\x03\x04" + b"\x00" * 64)
         r = t["fs_read"](p)

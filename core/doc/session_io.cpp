@@ -231,14 +231,18 @@ static void rebase_component_paths(json& doc, const std::filesystem::path& old_b
                                    const std::filesystem::path& target_base,
                                    const std::filesystem::path& project_dir = {}) {
     if (!doc.is_object() || !doc.contains("components")) return;
-    const auto dest = std::filesystem::absolute(target_base).lexically_normal();
     const bool rooted = native_policy::rooted();
+    auto dest = std::filesystem::absolute(target_base).lexically_normal();
+    // Folders get the disk's spelling like the files below: a short name ("RUNNER~1") and
+    // the long name of one folder would otherwise look like two unrelated folders.
+    if (!rooted) dest = chudware::platform::onDiskSpelling(dest);
     const auto old_root = old_base.empty() || rooted ? std::filesystem::path()
                                                      : stored_project_root(doc, old_base);
     std::filesystem::path new_root;
     if (!rooted) {
         const auto given = project_dir.empty() ? std::filesystem::path()
-            : std::filesystem::absolute(project_dir).lexically_normal();
+            : chudware::platform::onDiskSpelling(
+                  std::filesystem::absolute(project_dir).lexically_normal());
         new_root = !given.empty() && !chudware::util::projectClimb(dest, given).empty()
                        ? given : chudware::util::findProjectRoot(dest);
     }

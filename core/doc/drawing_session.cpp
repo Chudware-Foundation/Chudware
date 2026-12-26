@@ -4331,7 +4331,8 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
                     namespace fs = std::filesystem;
                     const auto model = chudware::platform::onDiskSpelling(
                         fs::absolute(fs::u8path(source_path)).lexically_normal());
-                    const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
+                    const auto folder = chudware::platform::onDiskSpelling(
+                        fs::absolute(fs::u8path(path)).parent_path().lexically_normal());
                     source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
                     const auto root = chudware::util::findProjectRoot(folder);
                     if (const auto in_project = chudware::util::projectRef(model, root);

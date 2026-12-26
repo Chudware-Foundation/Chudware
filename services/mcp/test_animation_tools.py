@@ -924,6 +924,36 @@ def test_fea_frames_film_a_cell_only_von_mises_warped_by_the_same_case(tmp_path)
     assert len(rec["frames"]) == 2 and all(os.path.exists(p) for p in rec["frames"])
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' OpenGL fallback")
+@pytest.mark.parametrize("asked, driver, loads", [
+    (None, True, False), (None, False, True), ("1", True, True)])
+def test_a_result_is_drawn_with_setups_mesa_without_a_graphics_driver(monkeypatch, asked, driver, loads):
+    import ctypes
+    from services.installer import tool_setup
+    if asked is None:
+        monkeypatch.delenv("CHUDWARE_SOFTWARE_GL", raising=False)
+    else:
+        monkeypatch.setenv("CHUDWARE_SOFTWARE_GL", asked)
+    monkeypatch.setenv("GALLIUM_DRIVER", "llvmpipe")
+    monkeypatch.setattr(anim, "_has_opengl_driver", lambda: driver)
+    monkeypatch.setattr(tool_setup, "managed", lambda name, file: Path("C:/tools") / name / file)
+    loaded = []
+    monkeypatch.setattr(ctypes, "WinDLL", lambda path, winmode=None: loaded.append((Path(path), winmode)))
+    anim._prepare_opengl()
+    assert loaded == ([(Path("C:/tools/mesa/opengl32.dll"), 8)] if loads else [])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' OpenGL fallback")
+def test_a_result_is_refused_instead_of_crashing_without_opengl():
+    class Window:
+        def __init__(self, name):
+            self.GetClassName = lambda: name
+
+    anim._require_opengl(Window("vtkWin32OpenGLRenderWindow"))
+    with pytest.raises(ValueError, match="OpenGL 3.2.*Mesa software graphics is not ready yet"):
+        anim._require_opengl(Window("vtkOSOpenGLRenderWindow"))
+
+
 def test_fea_field_prefers_point_data_and_refusal_names_the_fields():
     pv = pytest.importorskip("pyvista")
     import numpy as np

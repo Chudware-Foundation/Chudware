@@ -405,6 +405,35 @@ def pytest_xdist_make_scheduler(config, log):
         def _split_scope(self, nodeid):
             return _xdist_scope(nodeid)
 
+        # A crashed worker's test is reported as failed, and the rest of its work goes to the
+        # others. xdist 3.8 hands out the crashed test again too, which kills every
+        # replacement, and leaves a worker that gets a single test waiting for ever: a worker
+        # starts its last test only once it has another one or is told to stop.
+        def remove_node(self, node):
+            left = {scope: {test: False for test, done in unit.items() if not done}
+                    for scope, unit in self.assigned_work.pop(node).items()}
+            left = {scope: unit for scope, unit in left.items() if unit}
+            if not left:
+                return None
+            scope, unit = next(iter(left.items()))
+            crashed = next(iter(unit))
+            del unit[crashed]
+            if not unit:
+                del left[scope]
+            self.workqueue.update(left)
+            for other in self.nodes:
+                self._reschedule(other)
+            return crashed
+
+        def _reschedule(self, node):
+            if node not in self.registered_collections:
+                return  # a replacement that is still starting; it gets work when it is ready
+            super()._reschedule(node)
+            while self.workqueue and not node.shutting_down and self._pending_of(self.assigned_work[node]) < 2:
+                self._assign_work_unit(node)
+            if not self.workqueue and not node.shutting_down:
+                node.shutdown()
+
     return SplitFileScheduling(config, log)
 
 
