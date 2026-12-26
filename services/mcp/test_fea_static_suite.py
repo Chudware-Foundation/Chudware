@@ -12,11 +12,8 @@ Coverage:
   * analytic accuracy anchors — Euler-Bernoulli cantilever deflection (Roark 8th
     T8.1-1a), Peterson/Kirsch stress concentration, and Lamé thick-wall response;
   * element-order hierarchy (tet10 beats tet4 on bending);
-  * pressure-load/force-load consistency — regression witness for the core
-    defect FIXED 2026-07-12 (core/sim/fea_run.cpp accumulate_face_weights used
-    unoriented fan normals; now flipped outward vs element centroid). PASSES
-    against a fixed .so; the dynamic xfail remains as a regression tripwire —
-    do not delete it.
+  * pressure-load/force-load consistency — fails when the face normals in
+    core/sim/fea_run.cpp accumulate_face_weights do not all point outward.
 
 Skips honestly when the staged libchudware.so lacks the FEA RPCs. Meshes are kept coarse;
 the timing baseline lives in benchmarks/simsuite/.
@@ -161,20 +158,10 @@ def test_annulus_lame_hoop_stress_bracket():
 
 def test_pressure_load_matches_equivalent_force():
     """An axial pressure p on the bar end and an axial force p·A on the SAME face
-    must produce the same tip displacement (δ = σL/E, uniaxial Hooke). Regression
-    witness for the core defect FIXED 2026-07-12: fea_run.cpp
-    accumulate_face_weights used kTetFaces fan normals without outward
-    orientation, so the consistent-pressure deposit p·∫N n̂ dA carried mixed signs
-    (δ ratio 3.5× tet4 / 6.9× tet10). Now oriented outward vs element centroid;
-    the dynamic xfail below stays as a tripwire should the fix regress."""
+    must produce the same tip displacement (δ = σL/E, uniaxial Hooke). Face normals
+    that do not all point outward give 3.5 times (tet4) or 6.9 times (tet10) as much."""
     c = _cached(("press_native",), lambda: fsc.case_pressure_native_bar("t"))
     rel = c["rel_err"]
-    if rel is not None and rel > 0.05:
-        pytest.xfail(
-            f"KNOWN core bug: native pressure path off by {rel:.1%} vs δ=σL/E "
-            f"(unoriented fan normals in core/sim/fea_run.cpp "
-            f"accumulate_face_weights ~L230-284; fix: orient n̂ outward against "
-            f"the element centroid before depositing p·∫N n̂ dA)")
     assert rel is not None and rel <= 0.05, c
 
 

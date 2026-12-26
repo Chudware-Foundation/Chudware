@@ -500,9 +500,6 @@ def _resolve_study_material(
                 if key in resolved:
                     raise ValueError(f"material.per_body repeats body ordinal {key}.")
                 leaf = coerce_json_or_repr(value)
-                if isinstance(leaf, dict):
-                    leaf = dict(leaf)
-                    leaf.setdefault("yield_mpa", 250.0)
                 if isinstance(leaf, dict) and "per_body" in leaf:
                     raise ValueError(
                         f"material.per_body[{key}] must be a material name or property object, "
@@ -518,9 +515,6 @@ def _resolve_study_material(
             out = {"per_body": resolved}
             if "default" in raw:
                 leaf = coerce_json_or_repr(raw["default"])
-                if isinstance(leaf, dict):
-                    leaf = dict(leaf)
-                    leaf.setdefault("yield_mpa", 250.0)
                 if isinstance(leaf, dict) and "per_body" in leaf:
                     raise ValueError(
                         "material.default must be a material name or property object, "

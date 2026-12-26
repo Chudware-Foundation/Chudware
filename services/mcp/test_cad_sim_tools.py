@@ -2689,6 +2689,18 @@ def test_modal_takes_a_material_per_body_and_bonds_what_touches(two_faces, monke
             sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
 
 
+def test_a_body_without_a_yield_strength_is_refused_like_a_part_without_one():
+    """250 MPa was put in for it, and the safety factor of a weak plastic read five times too high."""
+    plastic = {"E_mpa": 2100, "nu": 0.37, "density_g_cm3": 1.27}
+    steel = {"E_mpa": 200000, "nu": 0.3, "density_g_cm3": 7.85, "yield_mpa": 250}
+    resolve = sim_tools._resolve_study_material
+    for bad in (plastic, {"per_body": {"1": plastic}, "default": steel},
+                {"per_body": {"1": steel}, "default": plastic}):
+        with pytest.raises(ValueError, match="yield_mpa"):
+            resolve(bad, "static")
+    assert "yield_mpa" not in resolve({"per_body": {"1": plastic}}, "modal")["per_body"]["1"]
+
+
 def test_joints_from_faces_use_the_picked_part_and_refuse_vague_records(monkeypatch):
     """Clamped plates touch, so both can carry a face with the same sid."""
     asked = []

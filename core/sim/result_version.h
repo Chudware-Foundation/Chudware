@@ -27,6 +27,7 @@
 //    which a thin bent part collapses is found on finer elements; before, it could read 8 % too high.
 //    Heating over time stores heat in the way that suits quadratic elements; before, a part that cools
 //    could show a peak 20 degrees above its start, and one just heated could read 12 % too cold.
+//    A material without a yield strength gives no safety factor; before, 250 MPa was put in for it.
 #pragma once
 
 namespace chudware::sim {
