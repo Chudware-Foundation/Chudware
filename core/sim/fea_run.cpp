@@ -2,6 +2,7 @@
 #include "sim/fea_run.h"
 
 #include "prof/phases.h"
+#include "sim/flow_zone.h"
 #include "doc/native_policy.h"
 #include "util/time_local.h"
 
@@ -1103,7 +1104,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
                   std::string &mesh_type_used, std::string &note,
                   std::optional<MeshAdvisor> &advisor,
                   detail::MeshQualityFacts &quality, std::string &err,
-                  bool iterative_solver = false) {
+                  bool iterative_solver = false, const MeshLocalRefine *finer = nullptr) {
   nodes_per_elem = 4;
   mesh_type_used.clear();
   note.clear();
@@ -1191,6 +1192,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
   if (has_step) {
     MeshOptions options = mesh_options_from_study(study);
     options.iterative_solver = iterative_solver;
+    if (finer) options.local_refine = *finer;
     const std::string step_path = study["step_path"].get<std::string>();
     auto mesh = mesh_step_cached(step_path, options);
     quality.governor = mesh_governor_json(*mesh);
@@ -4024,7 +4026,15 @@ static void mark_linear_draft(nlohmann::json& out) {
     out["warnings"].insert(out["warnings"].begin(), kLinearDraft);
 }
 
-static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
+static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token,
+                                          const MeshLocalRefine* finer = nullptr);
+
+// Where a part flows as it collapses. A size of a wall over 2.25 comes out as three to four elements through it, and
+// 1 mm3 takes up to 100 nodes at a size of 1 mm.
+static constexpr double kFlowParts = 2.25, kFlowNodes = 100.0, kFlowBudget = 40000.0;
+// How much too high a mesh puts the collapse load, in percent, on the parts measured: with one or two elements
+// through the wall, with enough of them, and at best, because the search stops a little early.
+static constexpr double kCoarseCollapse = 8.0, kFineCollapse = 3.0, kLeastCollapse = 2.0;
 
 static constexpr int kInnerCorner = 2, kBoltSqueeze = 8;  // their bits in SummaryExtreme::marked
 
@@ -4187,7 +4197,7 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
 }
 
 static nlohmann::json fea_run_static_impl(
-    const nlohmann::json& study, const SimCancelToken& inherited_token) {
+    const nlohmann::json& study, const SimCancelToken& inherited_token, const MeshLocalRefine* finer) {
     SimJobScope job(study, inherited_token);
     if (!study.is_object())
         return json{{"ok", false}, {"error", "fea_static: study must be an object"}};
@@ -4355,7 +4365,7 @@ static nlohmann::json fea_run_static_impl(
     const std::string input_hash =
         chudware::sim::cache::hash_fea_study(
             chudware::sim::cache::Kind::FeaStatic, cache_study);
-    {
+    if (!finer) {
         auto hit = chudware::sim::cache::lookup(chudware::sim::cache::Kind::FeaStatic, input_hash);
         // A hit whose promised .vtu evidence file no longer exists re-solves: the
         // file IS the request, so echoing a path the filesystem lost would be a lie.
@@ -4395,7 +4405,7 @@ static nlohmann::json fea_run_static_impl(
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(study, points, tets, nodes_per_elem, mesh_type_used,
                           mesh_note, mesh_advisor, mesh_quality, err,
-                          fea_static_uses_iccg())) {
+                          fea_static_uses_iccg(), finer)) {
             if (job.cancelled())
                 return json{{"ok", false}, {"error", "fea_static: cancelled"}};
             return json{{"ok", false}, {"error", err},
@@ -4453,6 +4463,7 @@ static nlohmann::json fea_run_static_impl(
         plasticity.hardening_mpa = pl.value("hardening_mpa", 0.0);
         plasticity.max_increments = pl.value("max_increments", 10);
         plasticity.tol = pl.value("tol", 1e-3);
+        plasticity.only_collapse = finer != nullptr;
     }
     const bool plastic_enabled = plasticity.enabled;
 
@@ -5931,6 +5942,44 @@ static nlohmann::json fea_run_static_impl(
                    : fea_static_solve(points, tets, E_mpa, nu, yield_mpa, fixed_nodes,
                                       nodal_forces, nodes_per_elem, bond_springs,
                                       job.token(), element_materials, roller_dofs));
+    // How much too high the mesh can put the collapse load, in percent.
+    double collapse_error = kCoarseCollapse;
+    if (finer) {
+        if (!(plastic_report.collapse_factor > 0.0)) return json{{"ok", false}, {"error", r.error}};
+        if (plastic_report.collapse_factor > 1.0) return json{{"ok", true}, {"collapse_factor", plastic_report.collapse_factor}};
+    } else if (plastic_report.collapse_factor > 0.0 && !plastic_report.flow_work.empty()) {
+        // The load at which a mesh collapses lies above that of the part, most of all where a thin wall bends.
+        // So it is found once more on finer elements in the metal that flows, and the lower one counts.
+        const FlowZone zone = flow_zone(points, tets, plastic_report.flow_work);
+        const double wanted = zone.wall_mm / kFlowParts;
+        MeshLocalRefine more;
+        more.points = zone.points;
+        more.size_mm = std::max(wanted, std::cbrt(zone.volume_mm3 * kFlowNodes / kFlowBudget));
+        more.band_mm = zone.size_mm;
+        more.label = "metal that flows";
+        if (0.8 * zone.size_mm <= wanted) {
+            collapse_error = kFineCollapse;
+        } else if (more.size_mm < 0.8 * zone.size_mm && study.contains("step_path") && !(contact_interface_size_mm(study) > 0.0)) {
+            json again = study;
+            for (const char* file : {"vtu_path", "export_system_path"}) again.erase(file);
+            const json found = fea_run_static_impl(again, inherited_token, &more);
+            if (job.cancelled()) return json{{"ok", false}, {"error", "fea_static: cancelled"}};
+            const json factor = found.contains("collapse_factor") ? found["collapse_factor"]
+                              : found.contains("plasticity") ? found["plasticity"]["collapse_factor"] : json();
+            if (factor.is_number()) {
+                // What is left was less than this on every part measured (docs/simulation/SOLVER_VERIFICATION.md).
+                const double lower = std::min(plastic_report.collapse_factor, factor.get<double>());
+                collapse_error = std::max(100.0 * (plastic_report.collapse_factor / lower - 1.0),
+                                          more.size_mm <= 1.25 * wanted ? kLeastCollapse : kFineCollapse);
+                plastic_report.collapse_factor = lower;
+                if (factor.get<double>() <= 1.0) {
+                    json refusal = found;
+                    refusal["plasticity"]["collapse_mesh_error_percent"] = round_nd(collapse_error, 1);
+                    return refusal;
+                }
+            }
+        }
+    }
     if (r.iterative.iteration_limit > 0) {
         // Keep the mesh-count evidence, but never label a direct-factor
         // extrapolation as the memory estimate governing this iterative solve.
@@ -6291,6 +6340,8 @@ static nlohmann::json fea_run_static_impl(
             {"load_fraction", round_nd(plastic_report.load_fraction, 6)},
             {"collapse_factor", plastic_report.collapse_factor > 0.0
                                     ? json(round_nd(plastic_report.collapse_factor, 4)) : json()},
+            {"collapse_mesh_error_percent", plastic_report.collapse_factor > 0.0
+                                                ? json(round_nd(collapse_error, 1)) : json()},
             {"max_equivalent_plastic_strain",
              round_nd(plastic_report.max_equivalent_plastic_strain, 8)},
             {"plastic_volume_mm3", round_nd(plastic_report.plastic_volume_mm3, 6)},
@@ -7223,9 +7274,9 @@ static nlohmann::json fea_run_static_impl(
     if (plastic_report.max_equivalent_plastic_strain > 0.0) {
         char text[760], stays[200] = "", collapse[320];
         if (plastic_report.collapse_factor > 0.0)
-            std::snprintf(collapse, sizeof collapse, "It collapses at %.3g times this load. A coarse mesh puts that a few "
-                          "percent too high, and buckling is left out. The factor of safety does not show it",
-                          plastic_report.collapse_factor);
+            std::snprintf(collapse, sizeof collapse, "It collapses at %.3g times this load. The mesh can put that up to "
+                          "%.1f %% too high, and buckling is left out. The factor of safety does not show it",
+                          plastic_report.collapse_factor, collapse_error);
         else if (plasticity.hardening_mpa > 0.0)
             std::snprintf(collapse, sizeof collapse, "With a hardening modulus there is no load at which it "
                           "collapses. Set that to 0 to get one. The factor of safety does not show it");
@@ -7248,6 +7299,15 @@ static nlohmann::json fea_run_static_impl(
                       100.0 * plastic_report.plastic_fraction, stays, collapse);
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
+        out["warnings"].push_back(text);
+    }
+    if (plastic_report.collapse_factor > 1.0 && plastic_report.collapse_factor < 1.0 + collapse_error / 100.0) {
+        char text[256];
+        std::snprintf(text, sizeof text,
+                      "collapse_within_mesh_error: the part collapses at %.3f times this load, and the mesh can put that up "
+                      "to %.1f %% too high, so it may not carry the load. Use smaller elements before you rely on it",
+                      plastic_report.collapse_factor, collapse_error);
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         out["warnings"].push_back(text);
     }
     // ── Is the plastic strain still a SMALL strain? ──────────────────────────
@@ -7296,7 +7356,7 @@ static nlohmann::json fea_run_static_impl(
     }
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_static: cancelled"}};
-    chudware::sim::cache::store(chudware::sim::cache::Kind::FeaStatic, input_hash, out);
+    if (!finer) chudware::sim::cache::store(chudware::sim::cache::Kind::FeaStatic, input_hash, out);
     out["cache_hit"] = false;
     out["cache_reason"] = "miss";
     out["input_hash"] = input_hash;

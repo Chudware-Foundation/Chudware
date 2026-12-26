@@ -5167,3 +5167,13 @@ it is refused as before.
   `load_fraction` both the share it carries. The plastic strain and volume of such a refusal are those of the last
   step of the search, so they say where the part gives way and not how much.
 - The text of the refusal changed. It still contains `elastic-plastic collapse`.
+
+## The collapse load is found on finer elements (2026-12-26, additive)
+
+- With a `step_path`, `plasticity.collapse_factor` is found a second time on finer elements in the metal that flows as the
+  part collapses. The lower value is reported. Fields, stresses and mesh facts stay those of the mesh of the study, except
+  when the finer mesh cannot carry the load and the first one can: then the refusal is that of the finer mesh.
+- `plasticity.collapse_mesh_error_percent` is how much too high the mesh can still put that factor. It is null when the
+  factor is.
+- A warning that starts with `collapse_within_mesh_error:` means that the part carries the load by less than this.
+- There is no second search for an inline mesh, with `contact.interface_size_mm`, or where the first mesh is fine enough.

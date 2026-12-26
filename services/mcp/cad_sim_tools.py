@@ -5237,7 +5237,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Returns a top-level "plasticity" block: {enabled, yield_mpa,
                    hardening_mpa, tol, requested_increments, increments,
                    newton_iterations_total, converged, load_fraction,
-                   collapse_factor, max_equivalent_plastic_strain, plastic_volume_mm3,
+                   collapse_factor, collapse_mesh_error_percent,
+                   max_equivalent_plastic_strain, plastic_volume_mm3,
                    plastic_fraction, yielded_nodes, permanent_disp_mm,
                    unloads_elastically}, plus the nodal fields
                    "equivalent_plastic_strain" and "permanent_displacement" (also
@@ -5250,8 +5251,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    not min_fos: yielded metal hardly exceeds its yield strength, so
                    min_fos near 1 says nothing about how close the part is to collapse.
                    The factor needs hardening_mpa=0 and quadratic elements (else it is
-                   null), leaves out buckling, and reads a few percent high on a coarse
-                   mesh (7 % with one element through a bent plate), so repeat it finer.
+                   null) and leaves out buckling. It is found a second time on finer
+                   elements where the metal flows, and the lower value is reported.
+                   collapse_mesh_error_percent is how much too high it can still be.
+                   With a collapse_within_mesh_error warning the part carries the load by
+                   less than that: do not call it safe before a smaller mesh_size_mm does.
                    REFUSALS, both of them physics and not preference: a load past the
                    part's COLLAPSE LOAD is refused naming the collapse_factor (there is
                    no equilibrium to report); and a peak plastic

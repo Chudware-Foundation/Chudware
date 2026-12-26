@@ -3690,12 +3690,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const std::vector<char> elastic_active = active_committed = contact_active;
                 const int newton_before = newton_total, last_before = last_newton_iters;
                 std::vector<double> u_before(u_committed.size(), 0.0);
+                std::vector<double> flowed;
                 double load = 0.95 / yield_used, travel = 0.0, before = 0.0, longer = 2.0;
                 Inc st = run_increment(load);  // as far as it stays elastic
                 int steps = 0;
                 for (; collapse < 0.0 && steps < 20 && longer > 1.05; ++steps) {
                     if (st == Inc::Fatal) return cancelled() ? cancel_result() : res;
                     if (st == Inc::Converged) {
+                        flowed = eq_plastic;
                         if (!assemble_state(u_cur, kCommit)) break;
                         const double reached = load_travel(u_cur);
                         prof.note("collapse search: loads x %.6f at travel %.5g, %d iterations", target, reached,
@@ -3718,6 +3720,18 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     for (std::size_t d = 0; d < u_cur.size(); ++d)
                         u_cur[d] = u_committed[d] + on * (u_committed[d] - u_before[d]);
                     st = run_increment(load, &next);
+                }
+                if (collapse > 0.0 && plastic_report) {
+                    plastic_report->flow_work.assign(static_cast<std::size_t>(n_tets), 0.0);
+                    for (std::size_t g = 0; g < eq_plastic.size(); ++g) {
+                        const std::size_t e = g / static_cast<std::size_t>(plastic_ngp);
+                        plastic_report->flow_work[e] += (eq_plastic[g] - flowed[g]) * gp_volume[g] *
+                            (heterogeneous ? element_material(static_cast<int>(e)).yield_mpa : plastic_yield);
+                    }
+                    if (plasticity->only_collapse && collapse > 1.0) {
+                        plastic_report->collapse_factor = collapse;
+                        return res;
+                    }
                 }
                 if (collapse > 0.0 && collapse <= 1.0) {
                     lambda = collapse;

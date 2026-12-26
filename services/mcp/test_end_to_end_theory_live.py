@@ -311,6 +311,25 @@ def test_a_tube_bursts_at_the_same_pressure_whatever_the_study_asks(tools):
         assert share * out["plasticity"]["collapse_factor"] == pytest.approx(1.0, rel=0.005)
 
 
+def test_a_thin_part_that_bends_is_not_said_to_carry_too_much(tools):
+    """Clamped at one end, pushed at the other. The clamp also holds the width, so it takes 1.122 times M_p / L (measured
+    on 1 mm elements, 0.75 mm in the metal that flows). The default mesh alone puts that at 1.156 times."""
+    length, width, height = 80.0, 10.0, 4.0
+    doc = _part(tools, "e2e thin", _box("Strip", (length, width, height), (0, 0, 0)))
+    hand = YIELD * width * height**2 / 4 / length
+    for share in (0.5, 1.14):  # the default mesh alone would carry the second one
+        out = json.loads(tools["run_fea_static"](
+            doc_id=doc, material=STEEL, fixtures=["-x"], loads=[{"face": "+x", "force": [0, 0, -share * hand]}],
+            plasticity={"tol": 1e-3}))
+        assert out["ok"] is (share < 1), out
+        law = out["plasticity"]
+        collapse = share * law["collapse_factor"]
+        assert 1.115 < collapse < 1.14, law
+        assert collapse / (1 + law["collapse_mesh_error_percent"] / 100) <= 1.122, law
+        assert law["collapse_mesh_error_percent"] < 5, law
+    assert "elastic-plastic collapse" in out["error"], out
+
+
 def test_heat_through_a_tube_wall(tools, tmp_path):
     """T falls with the logarithm of the radius; the flux is highest at the bore, k dT / (a ln(b/a))."""
     a, b, k = 20.0, 40.0, 50.0

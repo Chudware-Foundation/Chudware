@@ -447,6 +447,10 @@ A mesh can only move the way its elements let it, so its collapse load lies abov
 as the mesh gets finer. Linear elements cannot flow at constant volume. They read 7 to 53 % too much, or never level off, so
 they give no collapse load. The search stops where twice the movement takes less than 0.7 % more load.
 
+One or two elements through a thin wall read 2 to 8 % too much where it bends. So the load is found a second time, on finer
+elements in the metal that flows, three to four of them through the thinnest wall there. By the kinematic theorem the lower of
+the two is the nearer one, and it is the one reported.
+
 **Checked by.** [C++] `plasticity: simple shear matches the exact J2 hardening solution`,
 `plastic: the stress shown at the surface of a bent bar stays on the yield limit`,
 `plastic: a hollow sphere yields under pressure as the exact solution says`,
@@ -1287,18 +1291,35 @@ or not. Against theory:
 | Square bar, twisted, 2, 4 and 8 elements across | Shear limit times `a³/3` (Nadai) | +2.7, +0.3, −0.1 % |
 | Strip pressed on a block between walls, 4, 8 and 12 elements across the strip | `(2 + π)` times the shear limit (Prandtl) | +2.4, +1.2, +0.8 % |
 | Hollow sphere, at 20 to 200 % of it | `2Y ln(b/a)` | 0.0 % |
-| CAD plate 40 × 4 mm with a 16 mm hole, pulled, default mesh | Rest of the section times `Y` | +2.1 % |
+| CAD plate 40 × 4 mm with a 16 mm hole, pulled, default mesh | Rest of the section times `Y` | +1.5 % |
 | Two blocks pressed on each other, at 33, 80, 125 and 200 % of it | Section times `Y` | 0.0 to +1.0 % |
 
 The strip is the hard case, because the metal under it can only flow round corners. In bending the mesh matters more.
 A 5 mm thick beam, clamped at one end, on a roller at the other and loaded in the middle:
 
-| Element size | Default, 1 through the thickness | 2.5 mm | 1.7 mm | 1.25 mm | 1.0 mm |
+| Element size, the same everywhere | Default, 1 through the thickness | 2.5 mm | 1.7 mm | 1.25 mm | 1.0 mm |
 |---|---|---|---|---|---|
 | Collapse load over that of a thin beam | 1.285 | 1.262 | 1.223 | 1.205 | 1.203 |
 
 So the default mesh reads 7 % high here. What is left at 1.0 mm is real: the beam is wide, and its hinges form beside the
-clamp and the loaded block. An L-bracket with two holes gives 1.781 times its load on the default mesh and 1.783 on a
+clamp and the loaded block. The second search, on finer elements only where the metal flows, gives nearly the same for a
+fraction of the time. Each load is over the one from the plastic moment of the section:
+
+| Part, default mesh | First search | Second, reported | Much finer mesh | Reported is high by | Said to be at most |
+|---|---|---|---|---|---|
+| Beam above | 1.285 | 1.217 | 1.203 | 1.1 % | 5.6 % |
+| Strip 80 × 10 × 4 mm, clamped, pushed at its end | 1.156 | 1.130 | 1.122 | 0.7 % | 2.3 % |
+| Plate 60 long, 80 wide, 4 mm thick, likewise | 1.111 | 1.052 | 1.040 | 1.2 % | 5.6 % |
+| Angle of 3 mm sheet, one leg clamped | 1.071 | 1.028 | 1.027 | 0.1 % | 4.2 % |
+| Strip 3 mm thick, clamped at both ends, loaded on a block | 1.319 | 1.265 | 1.225 | 3.3 % | 4.3 % |
+| Plate with a hole, pulled, from the table before | 1.021 | 1.015 | 1 (theory) | 1.5 % | 2 % |
+
+What was left in the bent parts was less than the step from the first search to the second. So that step is reported as how
+much too high the load can still be, but never less than 2 %, because the search itself stops a little early. Without a second search it is 3 % where the mesh was fine enough at
+first, and 8 % where it was not. A part that carries its load by less than this gets a warning. Halving the elements everywhere
+is a poor test: the wide plate gave 1.111 and then 1.112.
+
+An L-bracket with two holes gives 1.781 times its load on the default mesh and 1.783 on a
 finer one.
 
 **A third fault, found with the collapse load, also fixed.** Close to collapse the load steps could slide past it. The
@@ -2020,7 +2041,7 @@ How far each solver can be relied on today:
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
-| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. In bent plates that one reads up to 7 % high with a single element through the thickness: use two or more. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
+| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 8 % of the exact value |

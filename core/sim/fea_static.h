@@ -592,6 +592,8 @@ struct FeaPlasticity {
     int max_increments = 10;
     // Newton convergence tolerance on ||residual|| / ||applied load|| (relative).
     double tol = 1e-3;
+    // Stop once the collapse load is known, when that is more than the load.
+    bool only_collapse = false;
 };
 
 // What the plastic integration did, as evidence rather than as a footnote.
@@ -613,6 +615,8 @@ struct FeaPlasticReport {
     // known: on other elements than tet10, where the loads never level off, and with hardening,
     // which leaves no such load.
     double collapse_factor = -1.0;
+    // What each element takes up in the last movement before it collapses (N mm). Empty when that load is not known.
+    std::vector<double> flow_work;
     double max_equivalent_plastic_strain = 0.0;
     // Integration volume whose Gauss point has yielded (mm^3), and its share of the
     // model volume.

@@ -1117,7 +1117,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     kit::Status status = kit::Status::Done;
     std::vector<OutcomeChip> chips;
     std::string verdict;
-    std::string fatigueTip;
+    std::string fatigueTip, collapseTip;
     if (isStatic) {
       const bool fails = fosLoose ? fosRest && *fosRest < 1.0 : fosFail;
       status = fails ? kit::Status::Failed
@@ -1170,11 +1170,21 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         verdict = noFos + ". No verdict can be given.";
       }
       if (double times = 0.0; draft.empty() && s.advResult.is_object() && s.advResult.contains("plasticity") &&
-                              finiteNumber(s.advResult["plasticity"], "collapse_factor", times))
-        chips.push_back({"Collapses at", kit::fmtValue(times, 3) + " times this load", kit::Tone::Neutral,
-                         "Once every load is this many times as large, the yielded metal reaches across the "
-                         "part and it gives way. A coarse mesh reads this a few percent high. The part can "
-                         "buckle before that, which this study does not see."});
+                              finiteNumber(s.advResult["plasticity"], "collapse_factor", times)) {
+        double off = 0.0;
+        finiteNumber(s.advResult["plasticity"], "collapse_mesh_error_percent", off);
+        const bool close = times < 1.0 + off / 100.0;
+        if (close) {
+          status = kit::Status::Retry;
+          verdict = "Carries this load by less than the mesh error, so it may collapse.";
+        }
+        collapseTip = "Once every load is this many times as large, the yielded metal reaches across the part and it "
+                      "gives way. " +
+                      (off > 0.0 ? "The mesh can read this up to " + kit::fmtValue(off, 2) + " % high. " : std::string()) +
+                      "The part can buckle before that, which this study does not see.";
+        chips.push_back({"Collapses at", kit::fmtValue(times, 3) + " times this load",
+                         close ? kit::Tone::Warn : kit::Tone::Neutral, collapseTip.c_str()});
+      }
       const bool peakLoose = loosenote::affected(sm, "max_von_mises_mpa");
       const loosenote::Words peakWords = loosenote::words(sm, "max_von_mises_mpa");
       chips.push_back({peakLoose ? std::string("Peak stress, ") + peakWords.where : "Peak stress",

@@ -23,7 +23,8 @@
 //    their load over the pieces that both meshes share; before, the stress at a joint of two unlike
 //    meshes could be 50 % off. Fatigue with contact counts the loads at which parts begin or stop
 //    touching; before, a life came from the two ends of the cycle alone and could be too long. The bore
-//    of a boss that touches the edge of its plate stays open; in some parts it was filled in.
+//    of a boss that touches the edge of its plate stays open; in some parts it was filled in. The load at
+//    which a thin bent part collapses is found on finer elements; before, it could read 8 % too high.
 #pragma once
 
 namespace chudware::sim {
