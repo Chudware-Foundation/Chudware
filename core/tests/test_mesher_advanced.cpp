@@ -1456,6 +1456,9 @@ TEST_CASE("prop guard: the full ring meshes at the sizes that folded, and solves
                                 << mesh.n_elems << " elements in " << seconds << " s");
         check_mesh_quality(mesh, "prop guard");
         CHECK(mesh.connected_components == 1);
+        // The rim of one boss is stored twice on its plate. The bore of the boss used to be filled in.
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
         CHECK(seconds < wall_ceiling_sec());
     }
 

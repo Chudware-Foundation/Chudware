@@ -19,7 +19,8 @@
 //    study with resting parts left them out without a word.
 // 3: after 0.4.2. Touching faces share their push as a pressure; the peak stress under a round
 //    contact read up to twice too high. Parts with fillets that fade out or with rounded pipe joints
-//    keep their edges; before, the mesh of such a part could cut them up.
+//    keep their edges; before, the mesh of such a part could cut them up. The bore of a boss that
+//    touches the edge of its plate stays open; in some parts it was filled in.
 #pragma once
 
 namespace chudware::sim {
