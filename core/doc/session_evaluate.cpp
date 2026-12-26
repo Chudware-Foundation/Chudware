@@ -1136,12 +1136,33 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
         if (it.Key().TShape()->GetRefCount() == 1) unused.Append(it.Key());
     for (const TopoDS_Shape& solid : unused) s.self_checks.UnBind(solid);
 
+    // A placed copy of a body is as healthy as the first one. Only faults are reported by
+    // where they are, so copies of a body with a fault are checked for themselves.
+    std::map<std::pair<const TopoDS_TShape*, TopAbs_Orientation>, std::size_t> faultless;
+    const auto placed_only = [](const TopoDS_Shape& shape) {
+        const gp_Trsf& at = shape.Location().Transformation();
+        return at.ScaleFactor() == 1.0 && !at.IsNegative();
+    };
+
     json bodies = json::array();
     bool all_watertight = shapes.complete;
     bool all_sound = shapes.complete;
     for (std::size_t index : want) {
         const int bid = shapes.body_ids[index];
         const TopoDS_Shape& shape = shapes.compiled.shapes[index];
+        const auto same = std::make_pair(shape.TShape().get(), shape.Orientation());
+        if (const auto known = faultless.find(same);
+            known != faultless.end() && placed_only(shape)) {
+            json copy = bodies[known->second];
+            copy["body_id"] = bid;
+            json& self = copy["self_intersection"];
+            self["reused_solids"] = self["constituents_checked"];
+            self["elapsed_ms"] = 0.0;
+            all_watertight = all_watertight && copy["watertight"].get<bool>();
+            all_sound = all_sound && copy["sound"].get<bool>();
+            bodies.push_back(std::move(copy));
+            continue;
+        }
         json b = json::object();
         b["body_id"] = bid;
 
@@ -1424,6 +1445,9 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
         b["sound"] = sound;
         all_watertight = all_watertight && watertight;
         all_sound = all_sound && sound;
+        if (has_solid && brep_checked && si_checked && free_sids.empty() && nm_sids.empty() &&
+            tiny_sids.empty() && sliver_sids.empty() && placed_only(shape))
+            faultless.emplace(same, bodies.size());
         bodies.push_back(std::move(b));
     }
 

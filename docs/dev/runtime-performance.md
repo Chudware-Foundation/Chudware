@@ -515,6 +515,28 @@ four calls:
 | Export | 1,990 ms | 663 ms |
 | Import | 2,811 ms | 234 ms |
 
+### Pictures of assemblies
+
+`doc_render_view` and `doc_render_contact_sheet` shaded and projected every triangle of every body
+before finding out that most of them cover no pixel. A picture now projects each vertex once and
+leaves out the triangles between pixel centres first. The views of a contact sheet are drawn at the
+same time. 128 pictures of parts and assemblies, with sections, cutaways, cameras, close-ups and
+wall thickness, are the same byte for byte.
+
+100 brackets (1.7 million triangles) on a Windows laptop, two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Contact sheet of four views | 9,829-10,165 ms | 681-811 ms |
+| One view | 2,565-2,642 ms | 507-538 ms |
+
+### Solid health of repeated parts
+
+`eval_solid_health` checked every copy of a part in an assembly. A placed copy now takes the report
+of the first one under its own body ID. A part with free, non-manifold or tiny edges or sliver
+faces is still checked copy by copy, because its report names places in the assembly. The check of
+300 copies of a bracket went from about 5 s to 0.04 s.
+
 ### Mesh exports of plates with many holes
 
 STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part

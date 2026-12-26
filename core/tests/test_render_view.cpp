@@ -776,6 +776,33 @@ TEST_CASE("doc_render_contact_sheet: tiles multiple labelled views into one PNG"
     CHECK(is_png(read_bytes(ps2)));
 }
 
+TEST_CASE("doc_render_contact_sheet: every tile is that view drawn alone") {
+    const std::string id = make_box_doc();
+    const json views = json::array({"front", "right", "top", "iso"});
+    const std::string path = tmp_png("sheet_tiles");
+    REQUIRE(chudware::doc::doc_render_contact_sheet(id, path, views).value("ok", false));
+    const Rgb sheet = decode_png(path);
+    REQUIRE(sheet.ok());
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        const std::string single = tmp_png("sheet_tile");
+        REQUIRE(chudware::doc::doc_render_contact_sheet(id, single, json::array({views[i]}))
+                    .value("ok", false));
+        const Rgb tile = decode_png(single);
+        REQUIRE(tile.ok());
+        REQUIRE(tile.w == 384);
+        REQUIRE(tile.h == 300);
+        bool same = true;
+        for (int y = 0; y < tile.h; ++y) {
+            const auto from = sheet.px.begin() +
+                ((size_t)((i / 2) * (300 + 4) + y) * sheet.w + (i % 2) * (384 + 4)) * 3;
+            same = same && std::equal(from, from + tile.w * 3,
+                                      tile.px.begin() + (size_t)y * tile.w * 3);
+        }
+        CHECK(same);
+    }
+}
+
 // --- optional [r,g,b] background --------------------------------------------------------
 // The engine used to hard-code a 245 light-grey field, so anything wanting a dark plate had
 // to colour-key that constant back out of a finished frame. The parameter renders it.
