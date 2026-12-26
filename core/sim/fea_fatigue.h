@@ -1,7 +1,7 @@
 // Fatigue (high-cycle / S-N) study — a mechanical-engineering-grade layer on top
-// of the existing linear-static FEA. It reuses the static stress field (von Mises
-// per node = the peak/operating stress sigma_peak), then for each node converts to
-// an alternating/mean stress pair (sigma_a, sigma_m) per the load case and computes
+// of the existing linear-static FEA. It takes the static stress at both ends of the
+// load cycle, then for each node converts to
+// an alternating/mean stress pair (sigma_a, sigma_m) and computes
 // a fatigue factor of safety n (Goodman / Gerber / Soderberg) plus a Basquin S-N
 // life estimate N (cycles to failure).
 //
@@ -30,9 +30,12 @@ namespace chudware::sim {
 //                      stress. Fully reversed = {-1,1}; zero-based = {0,1};
 //                      ratio R = {R,1}. If absent, derived from legacy keys
 //                      load_type ("reversed"->{-1,1}, "zero_based"->{0,1},
-//                      "ratio"+load_ratio R ->{R,1}). Default {-1,1}. The mean stress is
-//                      |lmin+lmax|/2 times von Mises, always taken as tensile: von Mises
-//                      has no sign, so {-1,0} is scored exactly like {0,1}.
+//                      "ratio"+load_ratio R ->{R,1}). Default {-1,1}. One solve is scaled to
+//                      both ends. With contact or bolts each end is solved: contact opens and
+//                      closes, and bolts stay tight. If the load turns round, the unloaded
+//                      state counts too. sigma_a is the von Mises stress of half
+//                      the difference. sigma_m is the largest tension of the mean stress in any
+//                      direction, at most its von Mises stress, and 0 where the mean only presses.
 //   se_corrected_mpa:  corrected endurance limit Se (host applied Marin). REQUIRED>0
 //                      (falls back to material.endurance_mpa, then 0.5*Sut).
 //   se_base_mpa:       uncorrected Se' (echo only).

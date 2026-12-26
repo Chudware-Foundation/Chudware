@@ -854,7 +854,29 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Tube crushed by outside pressure | von Mises, 1914 | between his value and the most that clamped ends can add |
 | Heat through a tube wall: flux, and every temperature | logarithmic profile | 5 %, 0.8 °C of 80 |
 | Fatigue, zero to full load | Goodman by hand | 0.5 % |
+| Fatigue, the same load pressing instead of pulling | Same amplitude, no penalty | 0.001 % |
+| Fatigue, pulled along one side and pressed along the other | Mean = half the pull | 0.001 % |
+| Fatigue, two posts that touch only when pushed down: 110 MPa of tension to 200 MPa of compression | 155 MPa by hand | 1 % |
+| Fatigue, a block pushed to and fro in the hole of a strip | Goodman from the stresses of separate static studies, 307 MPa. The two ends alone would give 167 | 0.001 % |
 | Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
+
+**The two ends of a load cycle.** An alternating stress is half the difference between the stresses at the
+two ends. Where the parts neither touch nor open, stress follows load, and one solve scaled to both ends is
+exact. Contact opens and closes, and a bolt stays tight when the load is gone. Such a study is solved
+at both ends, and the alternating stress is the von Mises stress of half the difference, taken in each element
+before averaging. If a part flies off at one end, the study is refused and the error names that end.
+A load that turns round also passes the unloaded state, where contact changes from one side to the other. A bridge
+beside a pin is pulled whichever way the pin is pushed, so its two ends look alike although it goes slack between
+them. That state therefore counts as a third point of the cycle, and each place gets the worst of its three pairs.
+Between parts that touch without clearance stress follows load on either side of zero, so these three points
+are exact. With clearance or bolts, stress can bend in between, and that is not looked at.
+A steel arm of 100 x 20 x 10 mm, held at one end and resting on a stop at the other, with 1000 N going down and
+up: scaling one solve gave a factor of 4.5, and both ends give 2.2. Lifted off the stop it moves 0.372 mm, and
+beam theory gives 0.375 mm.
+The mean stress counts as its largest tension in any direction, at most its von Mises stress. Under a
+compressive mean, Shigley's rule is the fatigue limit of a reversing load together with a check for
+yielding, and both are applied. Residual stress is not known to the study: a weld that was not
+stress-relieved holds tension of its own, so do not count on a compressive mean there.
 
 **How large a movement is still small (A3).** A cantilever pushed sideways at its tip, linear theory
 against the exact bending curve:
@@ -889,7 +911,8 @@ Found in the second round, and fixed:
 | Vibration response | Up to 4 times wrong, depending on mesh grading |
 | Contact pressure | Between 68 % low and 93 % high with tet10 |
 | Modal | Accepted folded tet10 elements |
-| Fatigue | A load cycled −1 to 0 got no mean-stress penalty, though it is the same cycle as 0 to 1 |
+| Fatigue | The mean-stress penalty depended on how the load was written, and compression got it too. It now counts where the mean pulls |
+| Fatigue | With contact or bolts one solve was scaled to both ends of the cycle. A part that rests on a stop one way and is free the other way got the stress of the supported end twice, 29 % too low in the example below. Both ends are now solved |
 | Fatigue | A part that yields on the first load could still get an infinite life. A36 steel between 140 and 260 MPa showed a safety factor of 1.67, though it yields at 250. The highest stress is now checked against yield, and such a part gets no life |
 | Buckling | A stocky part got only its buckling factor, although it yields long before. The result now also gives the load factor at which it yields, and says which comes first |
 | Buckling | The pressure on a wall kept its direction while the wall moved. A long tube under outside pressure then stood up to a third more than it really does |
@@ -1805,7 +1828,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
-| Fatigue | Mean-stress rules and first-load yielding checked by hand | Screening. Mean stress is taken as tensile everywhere |
+| Fatigue | Mean-stress rules, contact at both ends of the cycle and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear and hollow sphere with its bursting pressure, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |

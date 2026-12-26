@@ -1,7 +1,9 @@
 // fea_fatigue.cpp — see fea_fatigue.h. High-cycle fatigue on top of the static FEA.
 //
-// Strategy: reuse fea_run_static(study) for the per-node von Mises field (the peak
-// operating stress) and the n_nodes/n_elems/n_dof counts. Re-resolve the mesh points
+// Strategy: reuse fea_run_static(study) for the per-node stress and the
+// n_nodes/n_elems/n_dof counts. Where stress is proportional to load, one solve gives both
+// ends of the cycle. With contact or bolts it is not, and each end is solved. A load that turns round
+// then also passes the unloaded state, where contact changes over. Re-resolve the mesh points
 // (inline or re-mesh the STEP, exactly as the libchudware overlay path does) so the
 // fatigue overlay can map per-node results to the surface. The static numerics are
 // untouched — this layer only post-processes the stress field.
@@ -27,6 +29,8 @@
 #include "sim/mesher.h"
 #include "sim/overlay.h"
 #include "sim/sim_cancel.h"
+
+#include <Eigen/Dense>
 
 using nlohmann::json;
 
@@ -115,6 +119,61 @@ ResolvedMesh resolve_mesh_for_overlay(const json &study) {
     }
   }
   return rm;
+}
+
+// The stress at one point of the load cycle: an end, or the unloaded state between them.
+struct CycleState {
+    std::vector<double> von_mises;              // as reported: the mean over each node's elements
+    std::array<std::vector<double>, 6> tensor;  // node averages: xx, yy, zz, xy, yz, xz
+    double rest_von_mises = -1.0;               // largest outside a marked peak, -1 without a mark
+
+    Eigen::Matrix3d at(std::size_t i) const {
+        Eigen::Matrix3d m;
+        m << tensor[0][i], tensor[3][i], tensor[5][i],
+             tensor[3][i], tensor[1][i], tensor[4][i],
+             tensor[5][i], tensor[4][i], tensor[2][i];
+        return m;
+    }
+    CycleState times(double factor) const {
+        CycleState out = *this;
+        for (double& v : out.von_mises) v *= std::abs(factor);
+        for (auto& part : out.tensor)
+            for (double& v : part) v *= factor;
+        if (rest_von_mises >= 0.0) out.rest_von_mises *= std::abs(factor);
+        return out;
+    }
+};
+
+double von_mises_of(const Eigen::Matrix3d& s) {
+    const Eigen::Matrix3d d = s - Eigen::Matrix3d::Identity() * (s.trace() / 3.0);
+    return std::sqrt(1.5) * d.norm();
+}
+
+// Two states of the cycle and, per node, the von Mises stress of the difference between them.
+struct CycleRange {
+    std::size_t from, to;
+    std::vector<double> von_mises;
+};
+
+// The mean stress of a node over the cycle. It harms where it pulls a crack open, so it counts as the
+// largest tension in any direction, and never as more than its von Mises stress. Under a compressive
+// mean the fatigue limit is that of a reversing load (Shigley's Mechanical Engineering Design), and
+// first-cycle yielding is checked separately.
+double mean_tension(const CycleState& low, const CycleState& high, std::size_t i) {
+    const Eigen::Matrix3d a = low.at(i), b = high.at(i);
+    // Averaging the elements' von Mises values gives a little more than the von Mises value of their
+    // average. The same share is added here. By the triangle inequality the result is at most `most`.
+    const double most = 0.5 * (low.von_mises[i] + high.von_mises[i]);
+    double share = 1.0;
+    for (const auto& [reported, averaged] : {std::pair{low.von_mises[i], von_mises_of(a)},
+                                             std::pair{high.von_mises[i], von_mises_of(b)}}) {
+        if (reported > 0.0 && averaged <= 1e-9 * reported) return most;
+        if (reported > 0.0) share = std::max(share, reported / averaged);
+    }
+    const Eigen::Matrix3d mean = 0.5 * (a + b);
+    const double pull = Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(mean, Eigen::EigenvaluesOnly)
+                            .eigenvalues()(2);
+    return std::min(most, share * std::clamp(pull, 0.0, von_mises_of(mean)));
 }
 
 class FatigueJobScope {
@@ -257,32 +316,178 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                         {"error", "fatigue: linear elements read stress far too low, so a life from "
                                   "them would be far too long. Solve with quadratic elements "
                                   "(mesh_order 2)."}};
-        // ── 1. Static stress field (reuse the existing parity-proven path) ────
-        json st;
-        try {
-            chudware::prof::phases::PhaseScope _p("static");
-            st = detail::fea_run_static_with_cancel_token(study, post_job.token());
-        } catch (const std::exception& e) {
+        if (!pre_material.value("plasticity", json()).is_null())
             return json{{"ok", false},
-                        {"error", std::string("fatigue: static threw: ") + e.what()}};
+                        {"error", "fatigue: a life from an S-N curve holds only while the part stays elastic. "
+                                  "Leave material.plasticity out. The result says whether the part yields "
+                                  "on the first load."}};
+        std::vector<std::string> notes;
+
+        // Load factors lmin..lmax. Prefer explicit factors; otherwise derive from the
+        // legacy load_type/load_ratio keys; default fully reversed {-1, 1}.
+        double lmin = -1.0, lmax = 1.0;
+        if (pre_fat.contains("lmin") && pre_fat["lmin"].is_number() && pre_fat.contains("lmax") &&
+            pre_fat["lmax"].is_number()) {
+            lmin = pre_fat["lmin"].get<double>();
+            lmax = pre_fat["lmax"].get<double>();
+        } else {
+            std::string load_type = pre_fat.value("load_type", std::string("reversed"));
+            std::transform(load_type.begin(), load_type.end(),
+                           load_type.begin(), [](unsigned char c) {
+                               return static_cast<char>(std::tolower(c));
+                           });
+            if (load_type == "zero_based") {
+                lmin = 0.0;
+                lmax = 1.0;
+            } else if (load_type == "ratio") {
+                lmin = pre_fat.value("load_ratio", 0.0);
+                lmax = 1.0;
+            } else {
+                lmin = -1.0;
+                lmax = 1.0;
+            }
+            notes.push_back("load factors derived from legacy load_type=" + load_type);
         }
-        if (!st.value("ok", false)) return st;  // propagate {ok:false,error}
-        if (post_job.cancelled())
-            return json{{"ok", false}, {"error", "fatigue: cancelled"}};
-        // A life comes from this stress alone, so without a valid stress there is none.
-        if (st["plausibility"]["flag"] == "implausible")
-            return json{{"ok", false},
-                        {"code", "movement_too_large"},
-                        {"error", "fatigue: no life can be given, because the part moves more "
-                                  "than its own size under this load. Run a static study with the "
-                                  "same setup to see where it moves."},
-                        {"plausibility", st["plausibility"]}};
 
-        // A face that hangs on loose elements only (sim/loose_elements.h): stresses, but no safety
-        // factor and no life.
-        const std::string no_life = st["summary"].value("fos_note", "");
+        // ── 1. Static stress field (reuse the existing parity-proven path) ────
+        // Contact opens and closes, and bolts stay tight when the load is gone.
+        const bool bolted = study.contains("bolts") && !study["bolts"].empty();
+        bool solve_ends = bolted || (contact.is_object() && contact.value("enabled", true));
+        std::string no_life;
+        const auto solve = [&](const json& at, const std::string& where, json& st, CycleState& end) -> json {
+            try {
+                chudware::prof::phases::PhaseScope _p("static");
+                st = detail::fea_run_static_with_cancel_token(at, post_job.token());
+            } catch (const std::exception& e) {
+                return json{{"ok", false},
+                            {"error", std::string("fatigue: static threw: ") + e.what()}};
+            }
+            if (post_job.cancelled()) return json{{"ok", false}, {"error", "fatigue: cancelled"}};
+            if (!st.value("ok", false)) {  // propagate {ok:false,error}
+                if (!where.empty()) st["error"] = "fatigue: " + where + ": " + st.value("error", std::string());
+                return st;
+            }
+            // A life comes from this stress alone, so without a valid stress there is none.
+            if (st["plausibility"]["flag"] == "implausible")
+                return json{{"ok", false},
+                            {"code", "movement_too_large"},
+                            {"error", "fatigue: no life can be given, because the part moves more "
+                                      "than its own size under this load. Run a static study with the "
+                                      "same setup to see where it moves."},
+                            {"plausibility", st["plausibility"]}};
+            // A face that hangs on loose elements only (sim/loose_elements.h): stresses, but no safety
+            // factor and no life.
+            if (no_life.empty()) no_life = st["summary"].value("fos_note", "");
+            end.von_mises = json_doubles(st.value("von_mises", json::array()));
+            const char* const parts[] = {"stress_xx", "stress_yy", "stress_zz",
+                                         "stress_xy", "stress_yz", "stress_xz"};
+            for (std::size_t k = 0; k < end.tensor.size(); ++k) {
+                end.tensor[k] = json_doubles(st.value(parts[k], json::array()));
+                if (end.tensor[k].size() != end.von_mises.size())
+                    return json{{"ok", false}, {"error", "fatigue: the stress field is incomplete"}};
+            }
+            for (const char* name : {"inner_corner", "loose_elements"}) {
+                const json rest = st["summary"].value(name, json::object()).value("elsewhere", json::object())
+                                      .value("max_von_mises_raw_mpa", json());
+                if (rest.is_number()) end.rest_von_mises = rest.get<double>() + 1e-6;
+            }
+            return nullptr;
+        };
+        // The study with its loads times `factor`. Bolts stay as tight as they are.
+        const auto at_load = [&](double factor) {
+            json at = study;
+            if (factor == 0.0) at["loads"] = json::array();
+            for (json& load : at["loads"]) {
+                if (!load.is_object()) continue;  // refused by the static study
+                for (const char* key : {"vector", "moment"})
+                    if (load.contains(key) && load[key].is_array())
+                        for (json& v : load[key])
+                            if (v.is_number()) v = v.get<double>() * factor;
+                if (load.contains("magnitude") && load["magnitude"].is_number())
+                    load["magnitude"] = load["magnitude"].get<double>() * factor;
+            }
+            return at;
+        };
+        json st;  // the solve that the counts, marks and warnings come from
+        std::vector<CycleState> states;
+        std::vector<CycleRange> ranges;
+        const auto range_from_zero = [&](std::size_t zero, std::size_t to) {
+            ranges.push_back({zero, to, states[to].von_mises});
+        };
+        if (solve_ends) {
+            const bool high_first = std::abs(lmax) >= std::abs(lmin);
+            // The larger end first: its loads are never zero.
+            std::vector<double> factors = {high_first ? lmax : lmin, high_first ? lmin : lmax};
+            if (lmin < 0.0 && lmax > 0.0) factors.push_back(0.0);
+            json moved = json::array();
+            for (const double factor : factors) {
+                CycleState state;
+                if (factor == 0.0 && !bolted) {  // nothing presses on anything
+                    states.push_back(states[0].times(0.0));
+                    for (std::size_t to = 0; to + 1 < states.size(); ++to) range_from_zero(states.size() - 1, to);
+                    continue;
+                }
+                char where[96];
+                std::snprintf(where, sizeof where, "at %.4g times the loads, one point of the cycle", factor);
+                json at = at_load(factor), more;
+                if (!states.empty()) {
+                    at["stress_change_from"] = moved;
+                    for (const char* file : {"vtu_path", "export_system_path"}) at.erase(file);
+                }
+                json& result = states.empty() ? st : more;
+                if (json failed = solve(at, where, result, state); !failed.is_null()) return failed;
+                moved.push_back(result["displacement"]);
+                states.push_back(std::move(state));
+                if (states.size() == 1) {
+                    solve_ends = st.contains("contact");  // welds can leave no contact, and stress follows load
+                    if (!solve_ends) break;
+                    continue;
+                }
+                const json changes = more.value("von_mises_change", json::array());
+                for (std::size_t from = 0; from + 1 < states.size(); ++from) {
+                    ranges.push_back({from, states.size() - 1, json_doubles(changes.at(from))});
+                    if (ranges.back().von_mises.size() != states[0].von_mises.size())
+                        return json{{"ok", false}, {"error", "fatigue: the mesh changed during the cycle"}};
+                }
+                // A warning that only this state has. The code before the colon tells them apart.
+                if (more.contains("warnings") && more["warnings"].is_array()) {
+                    if (!st.contains("warnings") || !st["warnings"].is_array()) st["warnings"] = json::array();
+                    const auto code = [](const json& w) {
+                        const std::string text = w.is_string() ? w.get<std::string>() : w.dump();
+                        return text.substr(0, text.find(':'));
+                    };
+                    for (const json& w : more["warnings"])
+                        if (std::none_of(st["warnings"].begin(), st["warnings"].end(),
+                                         [&](const json& have) { return code(have) == code(w); }))
+                            st["warnings"].push_back(w);
+                }
+                for (const char* name : {"loose_elements", "inner_corner"})
+                    if (states[0].rest_von_mises < 0.0 && more["summary"].contains(name))
+                        st["summary"][name] = more["summary"][name];
+            }
+            if (solve_ends)
+                notes.push_back("the parts touch, so the stress is solved at each end of the load cycle" +
+                                std::string(states.size() > 2 ? " and without load" : ""));
+        }
+        if (!solve_ends) {  // one solve, scaled to both ends
+            double factor = 1.0;
+            if (states.empty()) {
+                states.emplace_back();
+                if (json failed = solve(study, "", st, states[0]); !failed.is_null()) return failed;
+            } else {
+                factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
+            }
+            const CycleState full = std::move(states[0]);
+            states = {full.times(lmin / factor), full.times(lmax / factor)};
+            ranges.push_back({0, 1, full.von_mises});
+            for (double& v : ranges[0].von_mises) v *= (lmax - lmin) / std::abs(factor);
+        }
 
-        std::vector<double> vm = json_doubles(st.value("von_mises", json::array()));
+        // The highest stress of each node during the cycle.
+        std::vector<double> peak(states[0].von_mises.size(), 0.0);
+        for (const CycleState& state : states)
+            for (std::size_t i = 0; i < peak.size(); ++i) peak[i] = std::max(peak[i], state.von_mises[i]);
+        const std::vector<double> vm = solve_ends ? peak : json_doubles(st.value("von_mises", json::array()));
         const int n_nodes = st.contains("n_nodes") && st["n_nodes"].is_number()
                                 ? st["n_nodes"].get<int>()
                                 : 0;
@@ -306,36 +511,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // The host now owns Marin correction + reliability + method selection; the
         // engine just needs Sut, Sy and a corrected Se to evaluate every mean-stress
         // theory and report each theory's worst equivalent-fully-reversed stress.
-        const json fat = study.value("fatigue", json::object());
-        const json material = study.value("material", json::object());
-
-        std::vector<std::string> notes;
-
-        // Load factors lmin..lmax. Prefer explicit factors; otherwise derive from the
-        // legacy load_type/load_ratio keys; default fully reversed {-1, 1}.
-        double lmin = -1.0, lmax = 1.0;
-        if (fat.contains("lmin") && fat["lmin"].is_number() && fat.contains("lmax") &&
-            fat["lmax"].is_number()) {
-            lmin = fat["lmin"].get<double>();
-            lmax = fat["lmax"].get<double>();
-        } else {
-            std::string load_type = fat.value("load_type", std::string("reversed"));
-            std::transform(load_type.begin(), load_type.end(),
-                           load_type.begin(), [](unsigned char c) {
-                               return static_cast<char>(std::tolower(c));
-                           });
-            if (load_type == "zero_based") {
-                lmin = 0.0;
-                lmax = 1.0;
-            } else if (load_type == "ratio") {
-                lmin = fat.value("load_ratio", 0.0);
-                lmax = 1.0;
-            } else {
-                lmin = -1.0;
-                lmax = 1.0;
-            }
-            notes.push_back("load factors derived from legacy load_type=" + load_type);
-        }
+        const json& fat = pre_fat;
+        const json& material = pre_material;
 
         // Sut (required).
         double Sut = fat.value("ultimate_mpa", 0.0);
@@ -376,18 +553,9 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         notes.push_back("load factors lmin=" + std::to_string(lmin) + " lmax=" +
                         std::to_string(lmax));
 
-        const double amplitude_factor = (lmax - lmin) / 2.0;
-        // Von Mises stress has no sign, so nothing here says which side of the part is in
-        // tension when the cycle's mean load is negative. A load of -F cycled 0..1 and a
-        // load of F cycled -1..0 are the same cycle: both get the tensile-mean penalty.
-        const double mean_factor = std::abs((lmax + lmin) / 2.0);
-        if (!std::isfinite(amplitude_factor) || !std::isfinite(mean_factor))
-            return json{{"ok", false},
-                        {"error", "fatigue: load-factor range is not numerically "
-                                  "representable"}};
-        if (mean_factor > 0.0)
-            notes.push_back("mean stress is taken as tensile at every node (von Mises stress "
-                            "has no sign), which is conservative where the mean is compressive");
+        if (lmax + lmin != 0.0 || solve_ends)
+            notes.push_back("a mean stress counts as the largest tension in any direction, at most its von "
+                            "Mises stress. Where it only presses, it brings no penalty and no benefit");
         // ── 3. Per-node mean-stress theories ─────────────────────────────────
         // For each theory track the max equivalent-fully-reversed stress (worst node).
         // Remember the Goodman-critical node for crit_sigma_a / crit_sigma_m.
@@ -407,26 +575,29 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         bool limit_goodman = false, limit_gerber = false;
         bool limit_soderberg = false, limit_asme = false, limit_morrow = false;
         size_t crit_i = 0;
+        bool stressed_twice = false;  // the worst point sees the load at both ends, and none between them
         double crit_sa = 0.0, crit_sm = 0.0;
 
-        // Largest static stress for the rest of the part, when the peak lies on a loose element of
-        // the mesh (sim/loose_elements.h) or at a sharp inner corner (sim/inner_corner.h). Every
-        // theory grows with the static stress, so the nodes up to that value give the same five
-        // numbers for the rest of the part.
-        const auto marks = [&](const char* name) {
-            const json block = st["summary"].value(name, json::object());
-            return block.value("elsewhere", json::object()).contains("max_von_mises_raw_mpa");
+        // When the peak lies on a loose element of the mesh (sim/loose_elements.h) or at a sharp inner
+        // corner (sim/inner_corner.h), the nodes up to the largest stress elsewhere give the numbers for
+        // the rest of the part.
+        bool marked = false;
+        double rest_peak = 0.0;
+        for (const CycleState& state : states) {
+            marked = marked || state.rest_von_mises >= 0.0;
+            rest_peak = std::max(rest_peak, state.rest_von_mises >= 0.0
+                                                ? state.rest_von_mises
+                                                : *std::max_element(state.von_mises.begin(), state.von_mises.end()));
+        }
+        const auto in_rest = [&](std::size_t i) {
+            return std::all_of(states.begin(), states.end(), [i](const CycleState& state) {
+                return state.rest_von_mises < 0.0 || state.von_mises[i] <= state.rest_von_mises;
+            });
         };
-        const char* const block_name = marks("loose_elements") ? "loose_elements" : "inner_corner";
-        const json loose = st["summary"].value(block_name, json::object());
-        const json rest_peak =
-            loose.value("elsewhere", json::object()).value("max_von_mises_raw_mpa", json());
-        const double rest_vm = rest_peak.is_number() ? rest_peak.get<double>() + 1e-6 : -1.0;
 
         // An S-N curve holds while the part stays elastic. A cycle with a high mean load can pass
         // every mean-stress theory and still yield the part the first time the load is applied.
-        const double cycle_factor = std::max(std::abs(lmin), std::abs(lmax));
-        const double cycle_peak = *std::max_element(vm.begin(), vm.end()) * cycle_factor;
+        const double cycle_peak = *std::max_element(peak.begin(), peak.end());
         const auto yield_fos = [&](double stress) -> json {
             if (Sy <= 0.0 || !no_life.empty()) return nullptr;
             return round_nd(stress > 0.0 ? std::min(Sy / stress, 15.0) : 15.0, 4);
@@ -442,59 +613,63 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         for (size_t i = 0; i < vm.size(); ++i) {
             if ((i & 1023U) == 0U && post_job.cancelled())
                 return json{{"ok", false}, {"error", "fatigue: cancelled"}};
-            const double sigma = std::max(vm[i], 0.0);  // sigma_peak
-            const double sa = sigma * amplitude_factor;
-            const double sm = sigma * mean_factor;
-            if (!std::isfinite(sa) || !std::isfinite(sm))
-                return json{{"ok", false},
-                            {"error", "fatigue: stress cycle overflowed"}};
+            double between_ends = 0.0;
+            for (const CycleRange& range : ranges) {
+                const double sa = 0.5 * range.von_mises[i];
+                const double sm = mean_tension(states[range.from], states[range.to], i);
+                if (!std::isfinite(sa) || !std::isfinite(sm))
+                    return json{{"ok", false},
+                                {"error", "fatigue: stress cycle overflowed"}};
 
-            double sa_goodman, sa_gerber, sa_soderberg, sa_asme, sa_morrow;
-            if (sa <= 0.0) {
-                sa_goodman = sa_gerber = sa_soderberg = sa_asme = sa_morrow = 0.0;
-            } else {
-                sa_goodman =
-                    sa_eq_div(sa, 1.0 - sm / Sut, limit_goodman);
-                sa_gerber = sa_eq_div(
-                    sa, 1.0 - (sm / Sut) * (sm / Sut),
-                    limit_gerber);
-                sa_soderberg =
-                    sa_eq_div(sa, 1.0 - sm / Sy_eff, limit_soderberg);
-                const double asme_rad =
-                    1.0 - (sm / Sy_eff) * (sm / Sy_eff);
-                if (asme_rad <= 1e-6) {
-                    limit_asme = true;
-                    sa_asme = BIG;
+                double sa_goodman, sa_gerber, sa_soderberg, sa_asme, sa_morrow;
+                if (sa <= 0.0) {
+                    sa_goodman = sa_gerber = sa_soderberg = sa_asme = sa_morrow = 0.0;
                 } else {
-                    sa_asme = sa / std::sqrt(asme_rad);
+                    sa_goodman =
+                        sa_eq_div(sa, 1.0 - sm / Sut, limit_goodman);
+                    sa_gerber = sa_eq_div(
+                        sa, 1.0 - (sm / Sut) * (sm / Sut),
+                        limit_gerber);
+                    sa_soderberg =
+                        sa_eq_div(sa, 1.0 - sm / Sy_eff, limit_soderberg);
+                    const double asme_rad =
+                        1.0 - (sm / Sy_eff) * (sm / Sy_eff);
+                    if (asme_rad <= 1e-6) {
+                        limit_asme = true;
+                        sa_asme = BIG;
+                    } else {
+                        sa_asme = sa / std::sqrt(asme_rad);
+                    }
+                    sa_morrow =
+                        sa_eq_div(sa, 1.0 - sm / Sf, limit_morrow);
                 }
-                sa_morrow =
-                    sa_eq_div(sa, 1.0 - sm / Sf, limit_morrow);
-            }
-            if (!std::isfinite(sa_goodman) || !std::isfinite(sa_gerber) ||
-                !std::isfinite(sa_soderberg) || !std::isfinite(sa_asme) ||
-                !std::isfinite(sa_morrow))
-                return json{{"ok", false},
-                            {"error", "fatigue: mean-stress correction overflowed"}};
+                if (!std::isfinite(sa_goodman) || !std::isfinite(sa_gerber) ||
+                    !std::isfinite(sa_soderberg) || !std::isfinite(sa_asme) ||
+                    !std::isfinite(sa_morrow))
+                    return json{{"ok", false},
+                                {"error", "fatigue: mean-stress correction overflowed"}};
 
-            goodman_eq[i] = sa_goodman;
-            if (sigma <= rest_vm) {
-                const double found[] = {sa_goodman, sa_gerber, sa_soderberg, sa_asme, sa_morrow};
-                for (size_t k = 0; k < rest.size(); ++k) rest[k] = std::max(rest[k], found[k]);
-                rest_sa = std::max(rest_sa, sa);
-                rest_sm = std::max(rest_sm, sm);
-            }
+                if (&range == &ranges[0]) between_ends = sa_goodman;
+                goodman_eq[i] = std::max(goodman_eq[i], sa_goodman);
+                if (marked && in_rest(i)) {
+                    const double found[] = {sa_goodman, sa_gerber, sa_soderberg, sa_asme, sa_morrow};
+                    for (size_t k = 0; k < rest.size(); ++k) rest[k] = std::max(rest[k], found[k]);
+                    rest_sa = std::max(rest_sa, sa);
+                    rest_sm = std::max(rest_sm, sm);
+                }
 
-            if (sa_goodman > max_goodman) {
-                max_goodman = sa_goodman;
-                crit_i = i;
-                crit_sa = sa;
-                crit_sm = sm;
+                if (sa_goodman > max_goodman) {
+                    max_goodman = sa_goodman;
+                    crit_i = i;
+                    crit_sa = sa;
+                    crit_sm = sm;
+                    stressed_twice = sa_goodman > 1.02 * between_ends;
+                }
+                if (sa_gerber > max_gerber) max_gerber = sa_gerber;
+                if (sa_soderberg > max_soderberg) max_soderberg = sa_soderberg;
+                if (sa_asme > max_asme) max_asme = sa_asme;
+                if (sa_morrow > max_morrow) max_morrow = sa_morrow;
             }
-            if (sa_gerber > max_gerber) max_gerber = sa_gerber;
-            if (sa_soderberg > max_soderberg) max_soderberg = sa_soderberg;
-            if (sa_asme > max_asme) max_asme = sa_asme;
-            if (sa_morrow > max_morrow) max_morrow = sa_morrow;
         }
 
         // ── 4. Per-node overlay fields (Goodman sa_eq vs corrected Se) ────────
@@ -590,6 +765,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                   {"status", limit_morrow ? "mean_stress_limit_exceeded" : "ok"}}}}}}},
             {"solver_notes", notes}};
         (void)crit_i;
+        res["summary"]["cycle_ends"] = solve_ends ? "solved" : "scaled";
         res["summary"]["max_cycle_stress_mpa"] = round_nd(cycle_peak, 4);
         res["summary"]["yield_fos"] = yield_fos(cycle_peak);
         if (!no_life.empty()) res["summary"]["fos_note"] = no_life;
@@ -597,27 +773,46 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         // its mesh holds for the life computed from it.
         for (const char* key : {"warnings", "mesh_quality"})
             if (st.contains(key)) res[key] = st[key];
-        if (rest_vm >= 0.0) {
+        // The worst node for life can lie outside the marked place even when the highest stress does not.
+        const double whole[] = {max_goodman, max_gerber, max_soderberg, max_asme, max_morrow};
+        bool life_marked = false;
+        for (std::size_t k = 0; k < rest.size(); ++k)
+            life_marked = life_marked || whole[k] > rest[k] * (1.0 + 1e-9);
+        if (marked && (life_marked || cycle_peak > rest_peak)) {
             const json& static_summary = st["summary"];
+            const char* const block_name =
+                static_summary.value("loose_elements", json::object()).value("elsewhere", json::object())
+                        .contains("max_von_mises_raw_mpa") ? "loose_elements" : "inner_corner";
+            const json loose = static_summary[block_name];
             static constexpr const char* kTheories[] = {"goodman", "gerber", "soderberg", "asme",
                                                         "morrow"};
-            json elsewhere = {{"crit_sigma_a", round_nd(rest_sa, 4)},
-                              {"crit_sigma_m", round_nd(rest_sm, 4)},
-                              {"max_cycle_stress_mpa", round_nd(rest_vm * cycle_factor, 4)},
-                              {"yield_fos", yield_fos(rest_vm * cycle_factor)}};
-            for (size_t k = 0; k < rest.size(); ++k)
-                elsewhere["theories"][kTheories[k]]["sa_eq_mpa"] = round_nd(rest[k], 4);
-            json affected = json::array({"crit_sigma_a", "crit_sigma_m", "theories",
-                                         "max_cycle_stress_mpa", "yield_fos"});
+            json affected = json::array({"max_cycle_stress_mpa", "yield_fos"});
+            json elsewhere = {{"max_cycle_stress_mpa", round_nd(rest_peak, 4)},
+                              {"yield_fos", yield_fos(rest_peak)}};
             json& block = res["summary"][block_name];
-            block = {{"affected", std::move(affected)}, {"elsewhere", std::move(elsewhere)}};
-            for (const char* where : {"at_mm", "elsewhere_at_mm"})
-                block[where]["crit_sigma_a"] = loose[where]["max_von_mises_raw_mpa"];
+            block = json::object();
+            if (life_marked) {
+                for (const char* key : {"crit_sigma_a", "crit_sigma_m", "theories"}) affected.push_back(key);
+                elsewhere["crit_sigma_a"] = round_nd(rest_sa, 4);
+                elsewhere["crit_sigma_m"] = round_nd(rest_sm, 4);
+                for (size_t k = 0; k < rest.size(); ++k)
+                    elsewhere["theories"][kTheories[k]]["sa_eq_mpa"] = round_nd(rest[k], 4);
+                for (const char* where : {"at_mm", "elsewhere_at_mm"})
+                    block[where]["crit_sigma_a"] = loose[where]["max_von_mises_raw_mpa"];
+                res["summary"]["crit_sigma_a_note"] = static_summary["max_von_mises_raw_mpa_note"];
+            }
+            block["affected"] = std::move(affected);
+            block["elsewhere"] = std::move(elsewhere);
             for (const char* fact : {"material_angle_deg", "rise_per_halving_pct", "left_out_mm"})
                 if (loose.contains(fact)) block[fact] = loose[fact];
-            res["summary"]["crit_sigma_a_note"] = static_summary["max_von_mises_raw_mpa_note"];
         }
-        const double part_peak = rest_vm >= 0.0 ? rest_vm * cycle_factor : cycle_peak;
+        if (stressed_twice && max_goodman > Se && no_life.empty()) {
+            if (!res["warnings"].is_array()) res["warnings"] = json::array();
+            res["warnings"].push_back("two_stress_cycles: the worst point is stressed at both ends of the load cycle "
+                                      "and free in between. It can fail after half as many load cycles as the "
+                                      "life shown here");
+        }
+        const double part_peak = marked ? std::min(rest_peak, cycle_peak) : cycle_peak;
         if (Sy > 0.0 && no_life.empty() && part_peak > Sy) {
             char text[320];
             std::snprintf(text, sizeof text,

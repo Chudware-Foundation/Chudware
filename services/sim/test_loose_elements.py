@@ -142,6 +142,10 @@ def test_a_part_that_yields_on_the_first_load_gets_no_life(monkeypatch):
         "elsewhere": {"yield_fos": 1.5, "theories": {"goodman": {"sa_eq_mpa": 60.0}}}}})
     assert corner["regime"] == "yields_first_cycle"
     assert corner["inner_corner"]["elsewhere"]["regime"] == "infinite"
+    # The worst point for life lies elsewhere: only the highest stress is at the corner.
+    pressed = life({"yield_fos": 0.9, "inner_corner": {
+        "affected": ["max_cycle_stress_mpa", "yield_fos"], "elsewhere": {"yield_fos": 1.5}}})
+    assert pressed["regime"] == "infinite" and pressed["yield_fos"] == 1.5
 
 
 def test_study_description_and_evidence_checklist_name_it(monkeypatch):

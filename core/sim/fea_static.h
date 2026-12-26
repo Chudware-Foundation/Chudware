@@ -124,6 +124,8 @@ struct FeaStaticResult {
     std::vector<double> displacement;    // n*3, row-major (node i -> [3i,3i+1,3i+2]) mm
     std::vector<double> disp_magnitude;  // n,  ||u|| per node, mm
     std::vector<double> von_mises;       // n,  node-averaged von Mises stress, MPa
+    // For each of FeaContactOptions::change_from: n, the same of the difference in stress.
+    std::vector<std::vector<double>> von_mises_change;
     // Scalar mode: yield / node-averaged von Mises. Table mode: minimum incident
     // element factor of safety. Values are clamped to [0,15]; zero stress gives 15.
     std::vector<double> factor_of_safety;
@@ -475,6 +477,8 @@ struct FeaContactOptions {
     // Nodes under a weld bead, where the weld ties the parts. Like an ideal fixture the ties make a
     // peak that grows as the mesh gets finer, so the summary leaves these nodes out too.
     std::vector<int> weld_nodes;
+    // The movement under other loads (n*3 each), to report the stress of the difference. Elastic studies only.
+    std::vector<std::vector<double>> change_from;
     FeaFrictionStart friction_start;
 };
 

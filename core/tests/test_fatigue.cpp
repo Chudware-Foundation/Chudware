@@ -534,9 +534,9 @@ TEST_CASE("zero-based: positive mean -> mean-stress penalty; gerber < goodman") 
     check_summary_shape(res);
     CHECK(res["summary"]["crit_sigma_m"].get<double>() > 0.0);
     CHECK(res["summary"]["crit_sigma_a"].get<double>() > 0.0);
-    // crit_sigma_a == crit_sigma_m for a zero-based cycle.
-    CHECK(res["summary"]["crit_sigma_a"].get<double>() ==
-          doctest::Approx(res["summary"]["crit_sigma_m"].get<double>()));
+    // The peak lies at the clamped edge, where the stress acts in several directions: the mean pulls
+    // with less than its von Mises stress, which equals the amplitude for a zero-based cycle.
+    CHECK(res["summary"]["crit_sigma_m"].get<double>() < res["summary"]["crit_sigma_a"].get<double>());
 
     const json& t = res["summary"]["theories"];
     const double sa = res["summary"]["crit_sigma_a"].get<double>();
@@ -577,13 +577,137 @@ TEST_CASE("the same cycle scores the same whichever way the load is written") {
         {"soderberg", sa / (1.0 - sm / sy)},
         {"asme", sa / std::sqrt(1.0 - sm * sm / (sy * sy))},
         {"morrow", sa / (1.0 - sm / (sut + 345.0))}};
-    for (const json& out : {run(200.0, 0.0, 1.0), run(-200.0, -1.0, 0.0),
-                            run(200.0, -1.0, 0.0)}) {
+    for (const json& out : {run(200.0, 0.0, 1.0), run(-200.0, -1.0, 0.0)}) {
+        CHECK(out["summary"]["cycle_ends"] == "scaled");
         CHECK(out["summary"]["crit_sigma_m"].get<double>() == doctest::Approx(sm).epsilon(1e-6));
         for (const auto& [name, value] : exact)
             CHECK_MESSAGE(out["summary"]["theories"][name]["sa_eq_mpa"].get<double>() ==
                               doctest::Approx(value).epsilon(1e-6), name);
     }
+    // Pressed from 0 to 200 MPa, the mean opens no crack: the same amplitude, without the penalty.
+    for (const json& out : {run(-200.0, 0.0, 1.0), run(200.0, -1.0, 0.0)}) {
+        CHECK(out["summary"]["crit_sigma_a"].get<double>() == doctest::Approx(sa).epsilon(1e-6));
+        CHECK(std::abs(out["summary"]["crit_sigma_m"].get<double>()) < 1e-4);
+        CHECK(out["summary"]["max_cycle_stress_mpa"].get<double>() == doctest::Approx(200.0).epsilon(1e-6));
+        for (const char* name : kTheories)
+            CHECK_MESSAGE(out["summary"]["theories"][name]["sa_eq_mpa"].get<double>() ==
+                              doctest::Approx(sa).epsilon(1e-5), name);
+    }
+}
+
+TEST_CASE("a mean stress counts as far as it pulls") {
+    // Pulled along x and pressed along y. The mean pulls with half the pull on x, less than half the
+    // von Mises stress. With the load turned round, the pull is the one along y.
+    const auto face = [](int axis, double at) {
+        json points = json::array();
+        for (double a : {0.0, 0.5, 1.0})
+            for (double b : {0.0, 0.5, 1.0}) {
+                std::array<double, 3> p{};
+                p[axis] = at;
+                p[(axis + 1) % 3] = a;
+                p[(axis + 2) % 3] = b;
+                points.push_back(p);
+            }
+        return json{{"points", points}, {"tol_mm", 0.01}};
+    };
+    const double pull = 120.0, press = 80.0, sut = 800.0;
+    const double mises = std::sqrt(pull * pull + pull * press + press * press);
+    for (const double sign : {1.0, -1.0}) {
+        json study = cube_study(json{{"se_corrected_mpa", 300.0}, {"ultimate_mpa", sut}, {"yield_mpa", 600.0},
+                                     {"lmin", 0.0}, {"lmax", 1.0}});
+        study["fixtures"] = json::array();
+        for (int axis = 0; axis < 3; ++axis) {
+            json roller = face(axis, 0.0);
+            roller["dofs"] = json::array({axis});
+            study["fixtures"].push_back(roller);
+        }
+        study["loads"] = {{{"type", "pressure"}, {"magnitude", -sign * pull}, {"faces", face(0, 1.0)}},
+                          {{"type", "pressure"}, {"magnitude", sign * press}, {"faces", face(1, 1.0)}}};
+        const json out = fea_run_fatigue(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        const double mean = 0.5 * (sign > 0.0 ? pull : press);
+        CHECK(out["summary"]["crit_sigma_a"].get<double>() == doctest::Approx(0.5 * mises).epsilon(1e-5));
+        CHECK(out["summary"]["crit_sigma_m"].get<double>() == doctest::Approx(mean).epsilon(1e-5));
+        CHECK(out["summary"]["theories"]["goodman"]["sa_eq_mpa"].get<double>() ==
+              doctest::Approx(0.5 * mises / (1.0 - mean / sut)).epsilon(1e-5));
+    }
+}
+
+TEST_CASE("parts that touch: both ends of the load cycle are solved") {
+    // Two posts of 1 mm^2 and 10 mm in line, 0.001 mm apart. The lower one stands on the ground, the
+    // upper one hangs from the ceiling, and 200 N act on the end of the upper one.
+    //   down: the gap closes and both carry: 110 MPa of tension above, 90 MPa of compression below
+    //   up:   the upper post alone: 200 MPa of compression
+    const double gap = 0.001;
+    const Tet10Box post = make_tet10_box(1, 1, 5, 1.0, 1.0, 10.0);
+    const auto study = [&](double force, double lmin, double lmax, bool hangs = true) {
+        json s = cube_study(json{{"se_corrected_mpa", 300.0}, {"ultimate_mpa", 800.0}, {"yield_mpa", 600.0},
+                                 {"lmin", lmin}, {"lmax", lmax}});
+        std::vector<double> points = post.points;
+        std::vector<int> tets = post.tets;
+        const int n = int(post.points.size() / 3);
+        for (int i = 0; i < n; ++i)
+            points.insert(points.end(), {post.points[3 * i], post.points[3 * i + 1], post.points[3 * i + 2] + 10.0 + gap});
+        for (int t : post.tets) tets.push_back(t + n);
+        const auto picked = [&](int axis, double at, int from) {
+            json chosen = json::array();
+            for (int i = from; i < from + n; ++i)
+                if (std::abs(points[3 * i + axis] - at) < 1e-9)
+                    chosen.push_back({points[3 * i], points[3 * i + 1], points[3 * i + 2]});
+            return json{{"points", chosen}, {"tol_mm", 1e-4}};
+        };
+        s["fixtures"] = json::array({picked(2, 0.0, 0)});
+        if (hangs) s["fixtures"].push_back(picked(2, 20.0 + gap, n));
+        for (int axis = 0; !hangs && axis < 2; ++axis) {  // free to move along z only
+            json roller = picked(axis, 0.0, n);
+            roller["dofs"] = json::array({axis});
+            s["fixtures"].push_back(roller);
+        }
+        s["loads"] = {{{"type", "force"}, {"vector", {0.0, 0.0, -force}}, {"faces", picked(2, 10.0 + gap, n)}}};
+        s["material"]["nu"] = 0.0;
+        s["contact"] = {{"enabled", true}, {"max_gap_mm", 0.01}};
+        s["points"] = points;
+        s["tets"] = tets;
+        return s;
+    };
+    const auto run = [&](double force, double lmin, double lmax) {
+        const json out = fea_run_fatigue(study(force, lmin, lmax));
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+        CHECK(out["summary"]["cycle_ends"] == "solved");
+        return out["summary"];
+    };
+    const auto goodman = [](const json& s) { return s["theories"]["goodman"]["sa_eq_mpa"].get<double>(); };
+    // From 110 MPa of tension to 200 MPa of compression. Turning the first solve round gave 110.
+    for (const double force : {200.0, -200.0}) {
+        const json s = run(force, -1.0, 1.0);
+        CHECK(s["crit_sigma_a"].get<double>() == doctest::Approx(155.0).epsilon(0.01));
+        CHECK(std::abs(s["crit_sigma_m"].get<double>()) < 0.5);
+        CHECK(goodman(s) == doctest::Approx(155.0).epsilon(0.01));
+        CHECK(s["max_cycle_stress_mpa"].get<double>() == doctest::Approx(200.0).epsilon(0.01));
+    }
+    // Load and no load: nothing presses at the unloaded end.
+    CHECK(goodman(run(200.0, 0.0, 1.0)) == doctest::Approx(55.0 / (1.0 - 55.0 / 800.0)).epsilon(0.01));
+    CHECK(goodman(run(-200.0, 0.0, 1.0)) == doctest::Approx(100.0).epsilon(0.01));
+    // Half the load closes the gap too: 60 MPa of tension, not half of 110.
+    const json half = run(200.0, 0.5, 1.0);
+    CHECK(half["crit_sigma_a"].get<double>() == doctest::Approx(25.0).epsilon(0.01));
+    CHECK(half["crit_sigma_m"].get<double>() == doctest::Approx(85.0).epsilon(0.01));
+
+    // Only resting on the lower post, the upper one flies off when the load turns round.
+    const json rests = fea_run_fatigue(study(200.0, 0.0, 1.0, false));
+    CHECK_MESSAGE(rests.value("ok", false), rests.value("error", std::string()));
+    const json off = fea_run_fatigue(study(200.0, -1.0, 1.0, false));
+    CHECK_FALSE(off.value("ok", true));
+    CHECK_MESSAGE(off.value("error", std::string()).find("at -1 times the loads") != std::string::npos,
+                  off.value("error", std::string()));
+}
+
+TEST_CASE("a fatigue study refuses a material that yields") {
+    json study = cube_study(json{{"ultimate_mpa", 440.0}, {"yield_mpa", 370.0}});
+    study["material"]["plasticity"] = {{"yield_mpa", 370.0}, {"hardening_mpa", 1000.0}};
+    const json out = fea_run_fatigue(study);
+    CHECK_FALSE(out.value("ok", true));
+    CHECK(out.value("error", std::string()).find("stays elastic") != std::string::npos);
 }
 
 TEST_CASE("a part that yields on the first load gets no fatigue life") {

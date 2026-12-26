@@ -5695,6 +5695,17 @@ static nlohmann::json fea_run_static_impl(
                         "roller_dofs pins one DOF node*3+axis)");
     }
     if (!weld_specs.empty()) contact_solver_opts.weld_nodes = welds.under_beads();
+    if (study.contains("stress_change_from")) {
+        bool fits = study["stress_change_from"].is_array() && !plastic_enabled && contact_enabled;
+        for (const json& from : study["stress_change_from"]) {
+            contact_solver_opts.change_from.push_back(json_doubles(from));
+            fits = fits && contact_solver_opts.change_from.back().size() == points.size();
+        }
+        if (!fits)
+            return json{{"ok", false},
+                        {"error", "fea_static: stress_change_from needs a list with the displacement of other loads "
+                                  "on this mesh, in an elastic study with contact"}};
+    }
     const std::vector<int>& weld_nodes = contact_solver_opts.weld_nodes;
     const char* masked_reduction = weld_nodes.empty() ? "node_averaged_excluding_fixture_ring2"
                                                       : "node_averaged_excluding_fixture_ring2_and_weld_bead";
@@ -6528,6 +6539,7 @@ static nlohmann::json fea_run_static_impl(
     // Contact rides BESIDE summary/reactions/mesh_quality, like every other evidence
     // block: the equilibrium check and the contact resultants have to be read together.
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
+    if (!r.von_mises_change.empty()) out["von_mises_change"] = r.von_mises_change;
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);

@@ -2954,7 +2954,11 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
         if kf < 1.0:
             raise ValueError("kf must be >= 1")
         life = fa.fatigue_summarize(theories, se, sut, theory=theory, kf=kf)
-        _no_life_after_yield(life, raw["summary"].get("yield_fos"))
+        yield_fos = raw["summary"].get("yield_fos")
+        if not loose_elements.affected(raw["summary"], "theories"):
+            # Only the highest stress may lie at a marked place. The life then comes from the rest.
+            yield_fos = loose_elements.elsewhere(raw["summary"], "yield_fos") or yield_fos
+        _no_life_after_yield(life, yield_fos)
         if mark := loose_elements.block_name(raw["summary"], "theories"):
             rest = raw["summary"][mark]["elsewhere"]["theories"]
             life[mark] = {
@@ -6661,7 +6665,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          an explicit material is required.
         load_type      : "reversed" (R=-1, default) | "zero_based" (R=0) | "ratio" (use
                          load_ratio) — the cyclic load spectrum on the static result.
-                         Any mean stress is taken as tensile (von Mises has no sign).
+                         A mean stress counts where it pulls: the largest tension in any
+                         direction, at most its von Mises stress. Where it only presses it
+                         brings no penalty and no benefit.
         surface        : "ground"|"machined"|"hot_rolled"|"as_forged" (Marin ka).
         reliability_pct: design reliability for ke (50/90/99/99.9...).
         theory         : which mean-stress theory to report at top level (default goodman).

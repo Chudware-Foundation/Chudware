@@ -5166,7 +5166,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     };
     // One element's recovered stress AT EACH OF ITS NODES, for whichever order this
     // mesh carries.
-    auto elem_stress = [&](int e) -> ElemStress {
+    auto elem_stress = [&](int e, const std::vector<double>& u) -> ElemStress {
         ElemStress out{};
         if (hex8) {
             std::array<Eigen::Vector3d, 8> ep;
@@ -5174,7 +5174,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (int j = 0; j < 8; ++j) { tn[j] = tets[e * 8 + j]; ep[j] = node_pt(tn[j]); }
             Eigen::Matrix<double, 24, 1> ue;
             for (int j = 0; j < 8; ++j)
-                for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u_full[tn[j] * 3 + k];
+                for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u[tn[j] * 3 + k];
             Eigen::Matrix<double, 6, 8> gp;
             for (int g = 0; g < 8; ++g) {
                 Eigen::Matrix<double, 6, 24> B;
@@ -5204,7 +5204,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             for (int j = 0; j < 10; ++j) { tn[j] = tets[e * 10 + j]; ep[j] = node_pt(tn[j]); }
             Eigen::Matrix<double, 30, 1> ue;
             for (int j = 0; j < 10; ++j)
-                for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u_full[tn[j] * 3 + k];
+                for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u[tn[j] * 3 + k];
             Eigen::Matrix<double, 6, 4> gp = Eigen::Matrix<double, 6, 4>::Zero();
             int ngp = 0;
             for (int g = 0; g < 4; ++g) {
@@ -5254,7 +5254,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (!tet4_B(ep, B, vol)) return out;
             Eigen::Matrix<double, 12, 1> ue;
             for (int j = 0; j < 4; ++j)
-                for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u_full[tn[j] * 3 + k];
+                for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u[tn[j] * 3 + k];
             const NodeStress st = node_state(plastic_stress(e, 0, B * ue));
             for (int j = 0; j < 4; ++j) out.n[j] = st;
         }
@@ -5267,7 +5267,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
 #pragma omp parallel for schedule(static) num_threads(st_threads) if (st_threads > 1)
 #endif
         for (int e = c0; e < c1; ++e)
-            es[static_cast<std::size_t>(e - c0)] = elem_stress(e);
+            es[static_cast<std::size_t>(e - c0)] = elem_stress(e, u_full);
         for (int e = c0; e < c1; ++e) {
             const ElemStress& s = es[static_cast<std::size_t>(e - c0)];
             if (!s.ok) {
@@ -5302,6 +5302,25 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.von_mises.assign(n_nodes, 0.0);
     for (int i = 0; i < n_nodes; ++i)
         if (vm_count[i] > 0) res.von_mises[i] = vm_accum[i] / vm_count[i];
+    for (const std::vector<double>& from : contact_options.change_from) {
+        std::vector<double> moved(u_full.size()), change(n_nodes, 0.0);
+        for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = u_full[i] - from[i];
+        for (int c0 = 0; c0 < n_tets; c0 += stress_chunk) {
+            const int c1 = std::min(n_tets, c0 + stress_chunk);
+#if defined(CHUDWARE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static) num_threads(st_threads) if (st_threads > 1)
+#endif
+            for (int e = c0; e < c1; ++e)
+                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, moved);
+            for (int e = c0; e < c1; ++e)
+                for (int j = 0; j < stride; ++j) {
+                    const int nid = tets[static_cast<std::size_t>(e) * stride + j];
+                    change[nid] += es[static_cast<std::size_t>(e - c0)].n[j].vm / vm_count[nid];
+                }
+            if (cancelled()) return cancel_result();
+        }
+        res.von_mises_change.push_back(std::move(change));
+    }
     if (!heterogeneous)
         for (int i = 0; i < n_nodes; ++i)
             res.factor_of_safety[i] = safety_factor(yield_mpa, res.von_mises[i]);

@@ -3033,6 +3033,148 @@ TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
           doctest::Approx(bolt["load_share"].get<double>()).epsilon(0.02));
 }
 
+TEST_CASE("fatigue: a place that is pulled at both ends of the cycle is not at rest in between") {
+    // A block pushed to and fro in the hole of a strip that is held at both ends. The bridges beside the
+    // hole are pulled both times, so the two ends of the cycle alone show little change there.
+    Mesh m;
+    const auto grid = [&](const std::vector<double>& xs, const std::vector<double>& ys, double height, bool hole) {
+        const int nx = int(xs.size()), ny = int(ys.size());
+        std::vector<int> id(std::size_t(nx * ny * 2), -1);
+        const auto node = [&](int x, int y, int z) {
+            int& n = id[std::size_t((z * ny + y) * nx + x)];
+            if (n < 0) {
+                n = int(m.points.size() / 3);
+                m.points.insert(m.points.end(), {xs[x], ys[y], z * height});
+            }
+            return n;
+        };
+        static const int cut[6][4] = {{0, 1, 2, 6}, {0, 2, 3, 6}, {0, 3, 7, 6}, {0, 7, 4, 6}, {0, 4, 5, 6}, {0, 5, 1, 6}};
+        for (int y = 0; y + 1 < ny; ++y)
+            for (int x = 0; x + 1 < nx; ++x) {
+                if (hole && std::abs(xs[x] + xs[x + 1]) < 8.0 && std::abs(ys[y] + ys[y + 1]) < 8.0) continue;
+                const int c[8] = {node(x, y, 0), node(x + 1, y, 0), node(x + 1, y + 1, 0), node(x, y + 1, 0),
+                                  node(x, y, 1), node(x + 1, y, 1), node(x + 1, y + 1, 1), node(x, y + 1, 1)};
+                for (const auto& tet : cut)
+                    for (int v : tet) m.tets.push_back(c[v]);
+            }
+    };
+    grid({-200, -100, -50, -25, -12, -7, -5, -4, -2, 0, 2, 4, 5, 7, 12, 25, 50, 100, 200}, {-4.5, -4, -2, 0, 2, 4, 4.5}, 2.0, true);
+    const double strip = double(m.points.size() / 3);
+    grid({-4, -2, 0, 2, 4}, {-3, 0, 3}, 2.0, false);
+    m = quadratic(m, false);
+    std::vector<char> of_block(m.points.size() / 3, 0);
+    for (std::size_t e = 0; e < m.tets.size(); e += 10)
+        for (int v = 0; v < 10; ++v) of_block[m.tets[e + v]] = m.tets[e] >= strip;
+    const auto where = [&](const std::function<bool(double, double, double, bool)>& take) {
+        nlohmann::json points = nlohmann::json::array();
+        for (std::size_t i = 0; i < of_block.size(); ++i)
+            if (take(m.points[3 * i], m.points[3 * i + 1], m.points[3 * i + 2], of_block[i]))
+                points.push_back({m.points[3 * i], m.points[3 * i + 1], m.points[3 * i + 2]});
+        return nlohmann::json{{"points", points}, {"tol_mm", 1e-3}};
+    };
+    auto flat = where([](double x, double, double z, bool block) { return block && z < 1e-6 && std::abs(x) < 3.9; });
+    flat["dofs"] = {2};
+    auto level = where([](double x, double y, double z, bool block) {
+        return block && z < 1e-6 && std::abs(x) < 3.9 && std::abs(y) < 1e-6;
+    });
+    level["dofs"] = {1};
+    nlohmann::json study = {
+        {"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
+        {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 2000.0}, {"ultimate_mpa", 3000.0}}},
+        {"fixtures", {where([](double x, double, double, bool) { return std::abs(x) > 199.999; }), flat, level}},
+        {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}}};
+    const auto push = [&](double fx) {
+        study["loads"] = {{{"type", "force"}, {"vector", {fx, 0.0, 0.0}},
+                           {"faces", where([](double x, double, double z, bool block) { return block && z > 1.999 && std::abs(x) < 3.9; })}}};
+    };
+    std::array<nlohmann::json, 3> state;
+    for (int k = 0; k < 2; ++k) {
+        push(k == 0 ? 2000.0 : -2000.0);
+        state[k] = chudware::sim::fea_run_static(study);
+        INFO(state[k].value("error", std::string()));
+        REQUIRE(state[k]["ok"] == true);
+    }
+    // Goodman by hand, from the nodal stress of the two studies.
+    const char* const parts[] = {"stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz"};
+    const auto worst = [&](double sut, bool with_rest) {
+        double most = 0.0;
+        for (std::size_t i = 0; i < of_block.size(); ++i)
+            for (const auto& [a, b] : {std::pair{0, 1}, std::pair{0, 2}, std::pair{1, 2}}) {
+                if (b == 2 && !with_rest) continue;
+                std::array<double, 6> d{}, mean{};
+                for (int c = 0; c < 6; ++c) {
+                    const double x = state[a][parts[c]][i].get<double>(), y = b == 2 ? 0.0 : state[b][parts[c]][i].get<double>();
+                    d[c] = 0.5 * (x - y);
+                    mean[c] = 0.5 * (x + y);
+                }
+                const auto mises = [](const std::array<double, 6>& t) {
+                    return std::sqrt(0.5 * ((t[0] - t[1]) * (t[0] - t[1]) + (t[1] - t[2]) * (t[1] - t[2]) + (t[2] - t[0]) * (t[2] - t[0])) +
+                                     3.0 * (t[3] * t[3] + t[4] * t[4] + t[5] * t[5]));
+                };
+                Eigen::Matrix3d s;
+                s << mean[0], mean[3], mean[5], mean[3], mean[1], mean[4], mean[5], mean[4], mean[2];
+                const double pull = Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(s).eigenvalues()(2);
+                most = std::max(most, mises(d) / (1.0 - std::min(mises(mean), std::max(pull, 0.0)) / sut));
+            }
+        return most;
+    };
+    const double sut = 1000.0;
+    study["fatigue"] = {{"se_corrected_mpa", 60.0}, {"ultimate_mpa", sut}, {"yield_mpa", 2000.0}, {"lmin", -1.0}, {"lmax", 1.0}};
+    const auto life = chudware::sim::fea_run_fatigue(study);
+    INFO(life.value("error", std::string()));
+    REQUIRE(life["ok"] == true);
+    const double found = life["summary"]["theories"]["goodman"]["sa_eq_mpa"].get<double>();
+    CHECK(found == doctest::Approx(worst(sut, true)).epsilon(0.02));
+    CHECK(worst(sut, false) < 0.6 * found);
+    CHECK(life["warnings"].dump().find("two_stress_cycles") != std::string::npos);
+}
+
+TEST_CASE("bolts: the tension that stays is no part of the stress that cycles") {
+    BoltedRings rings(16, 3, false, true);
+    const auto tight = rings.run(0, 0);
+    const auto loaded = rings.run(0, 2000);
+    REQUIRE(tight["ok"] == true);
+    REQUIRE(loaded["ok"] == true);
+    rings.study["material"]["ultimate_mpa"] = 600.0;
+    rings.study["fatigue"] = {{"se_corrected_mpa", 200.0}, {"lmin", -0.5}, {"lmax", 1.0}};
+    const auto life = chudware::sim::fea_run_fatigue(rings.study);
+    INFO(life.value("error", std::string()));
+    REQUIRE(life["ok"] == true);
+    const auto &a = tight["von_mises"], &b = loaded["von_mises"];
+    double peak = 0.0, most = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        double difference = 0.0;  // von Mises stress of what the load changes
+        const auto d = [&](const char* key) { return loaded[key][i].get<double>() - tight[key][i].get<double>(); };
+        const double x = d("stress_xx"), y = d("stress_yy"), z = d("stress_zz");
+        for (const char* shear : {"stress_xy", "stress_yz", "stress_xz"}) difference += 3.0 * d(shear) * d(shear);
+        difference = std::sqrt(difference + 0.5 * ((x - y) * (x - y) + (y - z) * (y - z) + (z - x) * (z - x)));
+        most = std::max(most, 0.5 * difference);
+        peak = std::max({peak, a[i].get<double>(), b[i].get<double>()});
+    }
+    const auto& s = life["summary"];
+    CHECK(s["cycle_ends"] == "solved");
+    CHECK(s["max_cycle_stress_mpa"].get<double>() == doctest::Approx(peak).epsilon(1e-3));
+    CHECK(s["crit_sigma_a"].get<double>() >= most);  // between no load and full load
+    CHECK(s["crit_sigma_a"].get<double>() <= 1.8 * most);  // and half as much the other way, with the scatter between elements
+    CHECK(s["crit_sigma_a"].get<double>() < 0.1 * peak);    // half the peak when one solve was scaled
+    CHECK(life["solver_notes"].dump().find("and without load") != std::string::npos);
+}
+
+TEST_CASE("the stress of the difference to a part of the same movement is the rest of the stress") {
+    BoltedRings rings(24, 6);
+    const auto whole = rings.run(0, 2000);
+    REQUIRE(whole["ok"] == true);
+    std::vector<double> from = whole["displacement"];
+    for (double& u : from) u *= 0.25;
+    rings.study["stress_change_from"] = nlohmann::json::array({from});
+    const auto out = rings.run(0, 2000);
+    REQUIRE(out["ok"] == true);
+    double off = 0.0;
+    for (std::size_t i = 0; i < whole["von_mises"].size(); ++i)
+        off = std::max(off, std::abs(out["von_mises_change"][0][i].get<double>() - 0.75 * whole["von_mises"][i].get<double>()));
+    CHECK(off < 1e-6 * whole["summary"]["max_von_mises_raw_mpa"].get<double>());
+}
+
 TEST_CASE("bolts: the clamp force adds up when the two parts have different meshes") {
     auto out = BoltedRings(44).run(0, 0);
     INFO(out.value("error", std::string()));

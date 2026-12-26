@@ -4364,6 +4364,7 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
   depended on mesh grading. A request without `participation` is refused.
 - `sim_run_fatigue` takes the mean stress as `|lmin + lmax| / 2` times von Mises, always tensile, so
   a cycle of `-1` to `0` scores the same as `0` to `1`. `crit_sigma_m` is therefore never negative.
+  Superseded by [Both ends of a fatigue cycle](#both-ends-of-a-fatigue-cycle-2026-12-25-additive).
 
 ## Mixed-material modal studies (2026-12-22, additive)
 
@@ -5016,3 +5017,22 @@ it is refused as before.
 - The safety factors are null with `summary.fos_note`, and `summary.peak_stress_converges` is false beside
   `summary.max_von_mises_away_from_contact_edges_mpa`.
 - A `contact_few_points` warning says so.
+
+## Both ends of a fatigue cycle (2026-12-25, additive)
+
+- `sim_run_fatigue` solves a study with `contact` or `bolts` at `lmin` and at `lmax` times its loads. Bolts keep
+  their tightening. Before, one solve was scaled to both ends, which is only right without contact.
+- `summary.cycle_ends` is `"solved"` for such a study and `"scaled"` for every other one.
+- When such a load turns round (`lmin < 0 < lmax`), the unloaded state counts as a third point of the cycle. Each node
+  gets the worst of the three pairs. When the worst node is stressed at both ends and free in between, a
+  `two_stress_cycles` warning says that it can fail after half as many load cycles.
+- The alternating stress is the von Mises stress of half the difference between two points of the cycle.
+- `crit_sigma_m` is the largest tension of the mean stress in any direction, at most its von Mises stress, and
+  never negative. A mean that only presses is 0. `crit_sigma_a` and `crit_sigma_m` belong to the worst node for
+  Goodman, which need not have the highest stress.
+- When only the highest stress lies at a marked place, `affected` in `loose_elements` or `inner_corner` names
+  `max_cycle_stress_mpa` and `yield_fos` alone, and `elsewhere` has no `theories`.
+- If the study has no answer at one of them, the error starts with `fatigue: at <factor> times the loads`.
+- `material.plasticity` is refused: a life from an S-N curve holds only for a part that stays elastic.
+- `sim_run_static` with contact accepts `stress_change_from`, a list with the `displacement` of other loads on the same
+  mesh. It then returns `von_mises_change`, for each of them the von Mises stress of the difference per node.
