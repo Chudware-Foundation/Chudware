@@ -1483,6 +1483,22 @@ void buildStates() {
     };
     s.push_back({"weight", "sim_new_static", weight, true});
     s.push_back({"weight_settings", "sim_new_static", weight, false, 60, "@Loads"});
+    // Something bolted to the top of the bracket's wall that is not in the model, saved the way an assistant saves it.
+    const auto motor = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["masses"] = json::array({{{"face", {{"of", "face"}, {"side", "top"}, {"count", 1}}}, {"mass_g", 2500.0}, {"at", {-44, 0, 74}}}});
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"modal_mass", "sim_new_modal", motor, true});
+    s.push_back({"modal_mass_settings", "sim_new_modal", motor, false, 60, "@Attached masses"});
+    s.push_back({"weight_mass", "sim_new_static", [motor](AppState& st, json& d) {
+        d["loads"] = json::array();
+        d["gravity_g"] = {0, 0, -5};
+        if (!motor(st, d)) return false;
+        d["masses"] = json::array({{{"faces", json::array({wallInner(st)})}, {"mass_g", 2500.0}, {"at", {-15, 0, 35}}}});
+        return true;
+    }, true});
     s.push_back({"buckling", "sim_new_buckling", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bottom(st)});
         d["loads"] = json::array({force(wallTop(st), 0, 0, -1000)});

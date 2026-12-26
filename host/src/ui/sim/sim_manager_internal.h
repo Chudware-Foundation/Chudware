@@ -110,6 +110,13 @@ inline bool isStaticFamily(StudyType t) {
 inline bool takesWeight(StudyType t) {
   return isStaticFamily(t) || t == StudyType::Fatigue || t == StudyType::Buckling;
 }
+inline bool takesMasses(StudyType t) {
+  return takesWeight(t) || t == StudyType::Modal || t == StudyType::FreqResponse;
+}
+// The loads that are not attached masses.
+inline std::size_t forceCount(const Study &s) {
+  return (std::size_t)std::count_if(s.loads.begin(), s.loads.end(), [](const SimLoad &ld) { return !ld.mass; });
+}
 inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling; }
 
 // What is wrong with the weight and rotation settings, or null.
@@ -850,6 +857,7 @@ struct SimManager::StaticModalPrep {
     nlohmann::json definition; // canonical row, retained with its selectors through resolution
     std::vector<nlohmann::json> selectors;
     std::vector<nlohmann::json> resolved;
+    bool mass = false; // a row of study.masses
   };
 
   core::SimClient *sim = nullptr;
@@ -1331,19 +1339,20 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   static const SetupTool kForce = {"force", "Force",
                                    "One total force, shared by the faces you click."};
   static const SetupTool kPressure = {"pressure", "Pressure", "Uniform pressure on faces."};
+  static const SetupTool kMass = {"mass", "Mass", "Something bolted on that is not in the model, such as a motor."};
   switch (s.type) {
   case StudyType::Static:
-    return {kFixture, kRoller, kForce, kPressure};
+    return {kFixture, kRoller, kForce, kPressure, kMass};
   case StudyType::Fatigue:
   case StudyType::Contact:
-    return {kFixture, kRoller, kForce, kPressure,
+    return {kFixture, kRoller, kForce, kPressure, kMass,
             {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},
             {"weld", "Weld", "Join two parts along the line where they meet."}};
   case StudyType::Buckling:
-    return {kFixture, kForce, kPressure};
+    return {kFixture, kForce, kPressure, kMass};
   case StudyType::Modal:
   case StudyType::FreqResponse:
-    return {kFixture};
+    return {kFixture, kMass};
   case StudyType::ThermalFea:
     return {{"temperature", "Fixed temperature", "Hold faces at a temperature."},
             {"flux", "Heat flux", "Heat flowing into faces."},
@@ -1404,6 +1413,15 @@ inline bool nativeLoadHasFaces(const SimLoad &load) {
   if (faces != load.definition.end()) return nativeBoundaryReady(*faces);
   const auto face = load.definition.find("face");
   return face != load.definition.end() && nativeBoundaryReady(*face);
+}
+
+// What is wrong with attached mass `n`, or "".
+inline std::string massIssue(const Study &s, const SimLoad &ld, const std::string &n) {
+  if (!nativeLoadHasFaces(ld)) return "Pick faces for mass " + n + ".";
+  if (!std::isfinite(ld.massG) || ld.massG <= 0.0f) return "Give mass " + n + " a value above zero.";
+  if (ld.placed && !std::isfinite(ld.at[0] + ld.at[1] + ld.at[2])) return "Enter the centre of gravity of mass " + n + ".";
+  if (takesWeight(s.type) && !pullsItself(s)) return "Mass " + n + " only pulls with weight or rotation: switch one on, or remove it.";
+  return {};
 }
 
 inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
@@ -1666,6 +1684,9 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     }
     return true;
   }
+  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse)
+    for (int i = 0; i < (int)s.loads.size(); ++i)
+      if (blocker = massIssue(s, s.loads[i], std::to_string(i + 1)); !blocker.empty()) return false;
   if (s.type == StudyType::FreqResponse) {
     if (!finite(s.frBaseG) || s.frBaseG <= 0.0f || !finite(s.frZeta) ||
         s.frZeta <= 0.0f || s.frZeta >= 1.0f) {
@@ -1687,13 +1708,18 @@ inline bool studyReady(const Study &s, std::string &blocker) {
   }
   // Tightening the bolts is a load of its own, and so are weight and rotation.
   const bool alone = pullsItself(s) || (s.type == StudyType::Contact && !s.bolts.empty());
-  if (s.loads.empty() && !alone) {
+  if (!forceCount(s) && !alone) {
     blocker = takesWeight(s.type) ? "Add a force, a pressure or the part's own weight." : "Add a force or pressure load.";
     return false;
   }
   bool driving = alone;
   for (int i = 0; i < (int)s.loads.size(); ++i) {
     const SimLoad &ld = s.loads[i];
+    if (ld.mass) {
+      blocker = massIssue(s, ld, std::to_string(i + 1));
+      if (!blocker.empty()) return false;
+      continue;
+    }
     if (!nativeLoadHasFaces(ld)) {
       blocker = "Pick faces for load " + std::to_string(i + 1) + ".";
       return false;

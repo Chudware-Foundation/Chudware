@@ -510,13 +510,15 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
   }
   float maxForce = 0.0f, maxPressure = 0.0f;
   for (const SimLoad &load : s.loads) {
+    if (load.mass) continue;
     if (load.pressure) maxPressure = std::max(maxPressure, std::fabs(load.pressureMpa));
     else maxForce = std::max(maxForce, length3({load.vec[0], load.vec[1], load.vec[2]}));
   }
   const bool loaded = isStaticFamily(s.type) || s.type == StudyType::Buckling ||
                       s.type == StudyType::Fatigue || thermal;
-  for (int i = 0; loaded && i < (int)s.loads.size(); ++i) {
+  for (int i = 0; i < (int)s.loads.size(); ++i) {
     const SimLoad &load = s.loads[i];
+    if (!loaded && !load.mass) continue;
     const std::string n = " " + std::to_string(i + 1);
     Condition c;
     c.node = SimNode::Load;
@@ -540,6 +542,14 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
                            !load.definition["schedule"].is_null()
                        ? ", on a schedule" : "");
       else c.missing = "No heat flux set";
+    } else if (load.mass) {
+      c.sign.kind = BcKind::Mass;
+      c.title = "Mass" + n;
+      if (std::isfinite(load.massG) && load.massG > 0.0f)
+        c.value = kit::fmtQuantity(load.massG, kit::unitText(kit::Unit::g));
+      else c.missing = "No mass set";
+      if (load.placed) c.point = P3{load.at[0], load.at[1], load.at[2]};
+      else if (load.faces.picks.size() == 1 && nativeFacesetLoad(load)) c.point = middleOf(load.faces.picks[0].selector);
     } else if (load.pressure) {
       c.sign.kind = BcKind::Pressure;
       c.title = "Pressure" + n;
@@ -651,29 +661,11 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     out.push_back(std::move(c));
   }
 
-  // ---- what a study can carry beyond the pages: masses, bolts, joints between bodies
+  // ---- what a study can carry beyond the pages: bolts, joints between bodies
   const auto list = [&](const char *key) -> json {
     return s.definition.is_object() && s.definition.contains(key) && s.definition[key].is_array()
                ? s.definition[key] : json::array();
   };
-  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse || pullsItself(s))
-    for (const auto &entry : list("masses")) {
-      Condition c;
-      c.sign.kind = BcKind::Mass;
-      c.title = "Mass";
-      double grams = 0.0;
-      if (finiteNumber(entry, "mass_g", grams) && grams > 0.0)
-        c.value = kit::fmtQuantity(grams, kit::unitText(kit::Unit::g));
-      else c.missing = "No mass set";
-      const json faces = entry.is_object() ? entry.value("faces", json()) : json();
-      if (faces.is_array())
-        for (const auto &face : faces)
-          if (const auto key = faceKeyOf(face)) c.faces.push_back(key);
-      if (const auto key = faceKeyOf(faces)) c.faces.push_back(key);
-      c.point = point3(entry, "at");
-      if (!c.point && c.faces.empty()) c.point = middleOf(faces);
-      out.push_back(std::move(c));
-    }
   if (isStaticFamily(s.type) || s.type == StudyType::Fatigue)
     for (const auto &bolt : takesJoints(s.type) ? s.bolts : list("bolts")) {
       Condition c;

@@ -155,12 +155,14 @@ bool dropUntouchedEntry(nlohmann::json &study, const std::string &faces) {
 const char *loadToken(const Study &s, const SimLoad &load) {
   if (s.type == StudyType::ThermalFea)
     return load.thermalKind == 1 ? "convection" : "flux";
-  return load.pressure ? "pressure" : "force";
+  return load.mass ? "mass" : load.pressure ? "pressure" : "force";
 }
 
 bool sameValues(const Study &s, const SimLoad &a, const SimLoad &b) {
   if (s.type == StudyType::ThermalFea)
     return a.thermalKind == 1 ? a.hWm2k == b.hWm2k && a.tAmbC == b.tAmbC : a.fluxWm2 == b.fluxWm2;
+  if (a.mass)
+    return a.massG == b.massG && a.placed == b.placed && std::equal(std::begin(a.at), std::end(a.at), std::begin(b.at));
   return a.pressure ? a.pressureMpa == b.pressureMpa
                     : std::equal(std::begin(a.vec), std::end(a.vec), std::begin(b.vec));
 }
@@ -212,12 +214,14 @@ SimLoad SimManager::newToolLoad(AppState &st, const Study &s, const std::string 
     load.pressureMpa = 0.689476f; // 100 psi
   }
   load.pressure = token == "pressure";
+  load.mass = token == "mass";
   load.thermalKind = token == "convection" ? 1 : 0;
   // Start from the values last used in this study.
   for (auto it = s.loads.rbegin(); it != s.loads.rend(); ++it)
     if (!nativeFacesetLoad(*it) && token == loadToken(s, *it)) {
       std::copy(std::begin(it->vec), std::end(it->vec), std::begin(load.vec));
       load.pressureMpa = it->pressureMpa;
+      load.massG = it->massG;
       load.fluxWm2 = it->fluxWm2;
       load.hWm2k = it->hWm2k;
       load.tAmbC = it->tAmbC;

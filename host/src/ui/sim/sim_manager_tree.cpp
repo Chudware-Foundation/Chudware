@@ -813,7 +813,7 @@ void SimManager::drawStudyRow(AppState &st, int i) {
           const SimLoad &ld = s.loads[li];
           const char *kind = s.type == StudyType::ThermalFea
                                  ? (ld.thermalKind == 1 ? "Convection " : "Heat flux ")
-                                 : (ld.pressure ? "Pressure " : "Force ");
+                                 : ld.mass ? "Mass " : (ld.pressure ? "Pressure " : "Force ");
           const bool noFaces = !nativeLoadHasFaces(ld);
           std::string title = kind + std::to_string(li + 1), value;
           for (const Condition &c : conditions)

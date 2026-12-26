@@ -118,6 +118,11 @@ struct SimLoad {
     bool pressure = false;          // false = force vector, true = pressure
     float vec[3] = {0, 0, -100};    // N (force)
     float pressureMpa = 0.1f;       // MPa (pressure)
+    // A part that is bolted on but not in the model (study.masses). It loads the faces only through what pulls on it.
+    bool mass = false;
+    float massG = 100.0f;
+    bool placed = false;            // its centre of gravity is given; otherwise it sits on the faces
+    float at[3] = {0, 0, 0};        // mm
     // ThermalFea loads only (structural studies ignore these): heat flux or convection.
     int   thermalKind = 0;          // 0 = heat flux (W/m^2), 1 = convection (h, t_amb)
     float fluxWm2 = 1000.0f;        // W/m^2 (thermalKind 0)
@@ -179,8 +184,7 @@ struct Study {
     double boltFriction = 0.15;     // between the bolted faces
     nlohmann::json bolts = nlohmann::json::array();
     nlohmann::json welds = nlohmann::json::array();
-    // What pulls on every bit of the part: the engine's gravity_g and rotation. `masses` are parts
-    // bolted on that are not in the model; they are pulled along.
+    // What pulls on every bit of the part: the engine's gravity_g and rotation.
     bool pulled = false, spins = false;
     double pullG[3] = {0, 0, -1};
     double spinAxis[3] = {0, 0, 1}, spinAt[3] = {0, 0, 0}, spinRpm = 1000;

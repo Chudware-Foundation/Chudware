@@ -431,7 +431,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     if (const char *wrong = pullIssue(s)) {
       status = kStepAttention;
       issue = wrong;
-    } else if (s.loads.empty() && !pulled) {
+    } else if (!forceCount(s) && !pulled) {
       if (thermal) {
         status = s.fixtures.empty() ? kStepAttention : kStepOptional;
         issue = s.fixtures.empty() ? "Add a fixed-temp face or heat load."
@@ -448,7 +448,9 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     for (int i = 0; i < (int)s.loads.size() && issue.empty(); ++i) {
       const SimLoad &ld = s.loads[i];
       const std::string n = std::to_string(i + 1);
-      if (!nativeLoadHasFaces(ld)) {
+      if (ld.mass) {
+        issue = massIssue(s, ld, n);
+      } else if (!nativeLoadHasFaces(ld)) {
         issue = "Pick faces for load " + n + ".";
       } else if (thermal) {
         if (ld.thermalKind == 1 && (!finiteF(ld.hWm2k) || ld.hWm2k <= 0.0f || !finiteF(ld.tAmbC)))
@@ -475,6 +477,15 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     }
     add(thermal ? "Heat" : "Loads", thermal ? "Heat loads" : "Loads", SimNode::Load, status,
         issue);
+  }
+
+  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse) {
+    std::string issue;
+    for (int i = 0; i < (int)s.loads.size() && issue.empty(); ++i)
+      issue = massIssue(s, s.loads[i], std::to_string(i + 1));
+    add("Masses", "Attached masses", SimNode::Load,
+        !issue.empty() ? kStepAttention : s.loads.empty() ? kStepOptional : kStepReady,
+        issue.empty() && s.loads.empty() ? "Optional: parts that are bolted on but not in the model." : issue);
   }
 
   // ---- mesh ----
@@ -517,8 +528,10 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         step.value = count(s.fixtures.picks.size(), "face", "faces");
       break;
     case SimNode::Load:
-      if (!s.loads.empty())
-        step.value = count(s.loads.size(), "load", "loads");
+      if (const std::size_t forces = forceCount(s))
+        step.value = count(forces, "load", "loads");
+      if (const std::size_t masses = s.loads.size() - forceCount(s))
+        step.value += (step.value.empty() ? "" : ", ") + count(masses, "mass", "masses");
       if (pullsItself(s)) {
         const char *own = !s.pulled ? "rotation" : s.spins && takesRotation(s.type) ? "weight and rotation" : "weight";
         step.value += (step.value.empty() ? "" : ", ") + std::string(own);
@@ -957,6 +970,21 @@ bool SimManager::drawLoadFields(AppState &st, const Study &s, SimLoad &ld) {
     }
     return changed;
   }
+  if (ld.mass) {
+    changed |= kit::fieldNumber("m", "Mass", &ld.massG,
+                                kit::FieldOpts()
+                                    .withUnit(kit::Unit::g)
+                                    .withMin(0.0)
+                                    .withIssue(finiteF(ld.massG) && ld.massG > 0.0f ? nullptr : "Must be greater than zero.")
+                                    .withTip("Of everything that is bolted to these faces and not in the model."));
+    changed |= kit::fieldCheckbox("placed", "Away from the faces", &ld.placed,
+                                  kit::FieldOpts().withTip("Its centre of gravity is not on the faces, so it also bends the "
+                                                           "part. Off: it sits at the middle of the faces."));
+    if (ld.placed)
+      changed |= kit::fieldVec3("at", "Centre of gravity", ld.at,
+                                kit::FieldOpts().withUnit(kit::unitText(u.len)).withScale(u.lenFromMm));
+    return changed;
+  }
   if (ld.pressure)
     return kit::fieldNumber(
         "p", "Pressure", &ld.pressureMpa,
@@ -1109,16 +1137,18 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
 
 void SimManager::drawLoadsForm(AppState &st, Study &s) {
   const bool thermal = s.type == StudyType::ThermalFea;
+  const bool onlyMasses = s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
   // Focus anchors ABOVE what it reveals (SetScrollHereY targets the previous line): the first
   // load (or none) lands with the section header in view, a later one under its predecessor.
   if (s.loads.empty() || loadIdx_ <= 0 || loadIdx_ >= (int)s.loads.size())
     (void)takeFocus("load");
-  kit::sectionHeader(thermal ? "Heat loads" : "Loads", thermal ? "load_heat" : "load_force",
+  kit::sectionHeader(thermal ? "Heat loads" : onlyMasses ? "Attached masses" : "Loads", thermal ? "load_heat" : "load_force",
                      nullptr, (int)s.loads.size(), true);
   if (s.loads.empty() && !pullsItself(s))
     kit::emptyState(thermal ? "load_heat" : "load_force",
-                    thermal ? "No heat loads yet" : "No loads yet",
+                    thermal ? "No heat loads yet" : onlyMasses ? "No attached masses" : "No loads yet",
                     thermal ? "Click Heat flux or Convection above, then the faces it acts on."
+                    : onlyMasses ? "Something bolted on lowers the frequencies. Click Mass above, then the faces it sits on."
                             : "Click Force or Pressure above, then the faces it acts on.");
 
   int removeIdx = -1;
@@ -1126,7 +1156,7 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     SimLoad &ld = s.loads[li];
     char title[48];
     const char *kind = thermal ? (ld.thermalKind == 1 ? "Convection" : "Heat flux")
-                               : (ld.pressure ? "Pressure" : "Force");
+                               : ld.mass ? "Mass" : (ld.pressure ? "Pressure" : "Force");
     std::snprintf(title, sizeof(title), "%s %d", kind, li + 1);
     if (armedWell_ == li + 1) {
       kit::dimText((std::string(title) + " is open in Setup tools above.").c_str());
@@ -1143,14 +1173,14 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
       kit::FieldGroup g("ld", "Film coefficient h");
       if (nativeFacesetLoad(ld)) {
         kit::fieldReadout("native_faces", "Faces", "Set outside this form");
-        kit::dimText("An agent or script chose where this load acts. Remove the load and add a "
-                     "new one to pick faces yourself.");
+        kit::dimText("An agent or script chose the faces. Remove this and add a new one to pick them "
+                     "yourself.");
       } else {
         const std::size_t count = s.loads.size();
-        drawWellRow(st, "Faces", ld.faces, li + 1, "Faces this load acts on.");
+        drawWellRow(st, "Faces", ld.faces, li + 1, ld.mass ? "Faces it is bolted to." : "Faces this load acts on.");
         moved = s.loads.size() != count; // adopting the selection emptied another load: `ld` is stale
         if (!moved && ld.faces.empty())
-          kit::inlineStatus("Pick the faces this load acts on.", kit::Tone::Warn);
+          kit::inlineStatus(ld.mass ? "Pick the faces it is bolted to." : "Pick the faces this load acts on.", kit::Tone::Warn);
       }
       if (!moved && drawLoadFields(st, s, ld))
         persist(st, s);
@@ -2358,8 +2388,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
       break;
     case SimNode::Fixtures:
       drawFixturesForm(st, s);
-      if (isStaticFamily(s.type) || s.type == StudyType::Buckling ||
-          s.type == StudyType::Fatigue || s.type == StudyType::ThermalFea)
+      if (takesMasses(s.type) || s.type == StudyType::ThermalFea)
         drawLoadsForm(st, s);
       break;
     case SimNode::Load:

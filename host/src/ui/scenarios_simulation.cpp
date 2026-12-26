@@ -1916,6 +1916,8 @@ static bool siFacePoint(AppState& st, bool other = false) {
 struct SiToolShot { const char *command, *tool, *name; };
 static constexpr SiToolShot kSiToolShots[] = {
     {"sim_new_modal", "Fixture", "tool_modal"},
+    {"sim_new_modal", "Mass", "tool_modal_mass"},
+    {"sim_new_static", "Mass", "tool_static_mass"},
     {"sim_new_static", "Pressure", "tool_static"},
     {"sim_new_buckling", "Force", "tool_buckling"},
     {"sim_new_fatigue", "Roller", "tool_fatigue"},
@@ -2161,6 +2163,15 @@ void simInteractiveTick(AppState& st) {
         }
         siNext(); break;
     case 40020:
+        if (kSiToolShots[I.fidelityCase].tool && std::strcmp(kSiToolShots[I.fidelityCase].tool, "Mass") == 0) {
+            nlohmann::json persisted;
+            if (!siStudy(st, I.doc, st.simManager->activeStudyId(), persisted)) return;
+            const auto masses = persisted.value("masses", nlohmann::json::array());
+            if (!check("mass_tool_applies", masses.size() == 1 && masses[0].value("mass_g", 0.0) > 0.0 &&
+                       masses[0]["faces"].size() == 1 && masses[0]["faces"][0]["_pick"] ==
+                           nlohmann::json({{"body", I.face.body_id}, {"topo", I.face.topo_id}}) &&
+                       persisted.value("loads", nlohmann::json::array()).empty(), persisted)) return;
+        }
         I.capture = I.dir + "/" + kSiToolShots[I.fidelityCase].name + ".png";
         ++I.fidelityCase;
         siGo(40017); break;

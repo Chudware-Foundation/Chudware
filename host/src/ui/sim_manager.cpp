@@ -629,11 +629,22 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
   nlohmann::json fixtures = nlohmann::json::array();
   for (const auto &p : s.fixtures.picks)
     fixtures.push_back(p.selector);
-  nlohmann::json loads = nlohmann::json::array();
+  nlohmann::json loads = nlohmann::json::array(), masses = nlohmann::json::array();
   for (const auto &ld : s.loads) {
     nlohmann::json faces = nlohmann::json::array();
     for (const auto &p : ld.faces.picks)
       faces.push_back(p.selector);
+    if (ld.mass) {
+      nlohmann::json row = {{"faces", faces}, {"mass_g", ld.massG}};
+      if (ld.placed) row["at"] = ld.at;
+      if (ld.definition.is_object()) {
+        auto native = ld.definition;
+        applyTypedChanges(native, ld.typedBaseline, row);
+        row = std::move(native);
+      }
+      masses.push_back(std::move(row));
+      continue;
+    }
     nlohmann::json l = {{"faces", faces}};
     if (ld.pressure) {
       l["type"] = "pressure";
@@ -763,6 +774,7 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
     if (!s.welds.empty())
       record["welds"] = s.welds;
   }
+  if (!masses.empty()) record["masses"] = std::move(masses);
   if (takesWeight(s.type)) {
     if (s.pulled) record["gravity_g"] = s.pullG;
     if (s.spins) {
@@ -1057,6 +1069,30 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
       projection.loads.back().definition = nlohmann::json();
       saved.typedBaseline = typedStudyJson(projection)["loads"][0];
     }
+  if (takesMasses(s.type) && j.contains("masses") && j["masses"].is_array())
+    for (const auto &row : j["masses"]) {
+      if (!row.is_object()) continue;
+      SimLoad l;
+      l.mass = true;
+      l.massG = 0.0f;  // until the record gives one
+      double grams = 0.0;
+      if (finiteNumber(row, "mass_g", grams)) l.massG = float(grams);
+      if (const auto at = row.find("at"); at != row.end() && at->is_array() && at->size() == 3) {
+        l.placed = true;
+        for (int k = 0; k < 3; ++k)
+          if ((*at)[k].is_number()) l.at[k] = (*at)[k].get<float>();
+      }
+      const auto faces = row.contains("faces") ? row["faces"] : row.value("face", nlohmann::json());
+      if (faces.is_array())
+        for (const auto &sel : faces) l.faces.picks.push_back(selFromJson(sel));
+      else if (!faces.is_null())
+        l.faces.picks.push_back(selFromJson(faces));
+      Study projection;
+      projection.loads.push_back(l);
+      l.typedBaseline = typedStudyJson(projection)["masses"][0];
+      l.definition = row;
+      s.loads.push_back(std::move(l));
+    }
   s.typedBaseline = typedStudyJson(s);
   return s;
 }
@@ -1189,7 +1225,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                          {"transient", {{"t_end_s", 1.0}, {"dt_s", 1.0}, {"t_init_c", 1.0},
                                         {"capacitance", "lumped"}}}},
           "", error)) return false;
-      for (const char* collection : {"fixtures", "loads"})
+      for (const char* collection : {"fixtures", "loads", "masses"})
         if (definition.contains(collection) && !definition[collection].is_array()) {
           error = std::string("/") + collection + " must be an array."; return false;
         }

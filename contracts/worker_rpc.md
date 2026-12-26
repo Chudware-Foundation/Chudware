@@ -5229,7 +5229,8 @@ quadratic elements. The result then has `shaking: {direction, damping, sine?, ra
   Not in buckling. `rotation.alpha_rad_s2: [x, y, z]` is how fast that rotation changes, about `at`; with it `axis` and `rpm`
   can be left out for a start from rest.
 - `masses: [{faces, mass_g, at?}]`, as in `sim_run_modal`: parts bolted on that are not in the model. They are pulled at `at`.
-  Without `gravity_g` or `rotation` they are refused.
+  Without `gravity_g` or `rotation` they are refused. A saved study may hold `face`, a query, in place of `faces`; the app
+  looks the faces up before each run and shows and edits both kinds under Loads (Attached masses in a frequency study).
 
 With `gravity_g` or `rotation`, `loads` may be empty, and every material needs `density_g_cm3`. The mesh must be of
 tetrahedra. `body_load_factor` (default 1) multiplies both; the solver sets it for the points of a load cycle. The result has `body_load: {mass_g, force_n: [x, y, z], attached_g?}`: the mass of the mesh, the sum of the forces

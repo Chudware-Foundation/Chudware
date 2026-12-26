@@ -655,7 +655,7 @@ void SimManager::beginExportPrep(
   const std::string docId = st.docMirror.docId();
   if (!isFlowFamily(s.type) && s.type != StudyType::Topology) {
     prep->canonical = studyToJson(s);
-    for (const char *key : {"fixtures", "loads"})
+    for (const char *key : {"fixtures", "loads", "masses"})
       if (prep->canonical.contains(key) && !prep->canonical[key].is_array()) {
         st.toast(ui::ToastLevel::Error, "Simulation boundaries must be arrays.");
         return;
@@ -712,11 +712,12 @@ void SimManager::beginExportPrep(
       }
     prep->fixtures.resize(prep->fixtureSelectors.size());
     prep->loads.clear();
-    if (s.type != StudyType::Modal && s.type != StudyType::FreqResponse &&
-        prep->canonical.contains("loads") && prep->canonical["loads"].is_array())
-      for (const auto &row : prep->canonical["loads"]) {
+    const auto gather = [&](const char *list, bool mass) {
+      if (!prep->canonical.contains(list) || !prep->canonical[list].is_array()) return;
+      for (const auto &row : prep->canonical[list]) {
         StaticModalPrep::Load load;
         load.definition = row;
+        load.mass = mass;
         if (row.is_object()) {
           const auto faces = row.find("faces");
           if (faces != row.end()) {
@@ -732,6 +733,9 @@ void SimManager::beginExportPrep(
         load.resolved.resize(load.selectors.size());
         prep->loads.push_back(std::move(load));
       }
+    };
+    if (s.type != StudyType::Modal && s.type != StudyType::FreqResponse) gather("loads", false);
+    if (takesMasses(s.type)) gather("masses", true);
   }
   staticModalPrep_ = prep;
   prepInFlight_ = true;
@@ -1107,6 +1111,27 @@ void SimManager::finishStaticModalPrep(
         applyFacesetSettings(face, prep->fixtureDefinitions[i]);
       fixtures.push_back(std::move(face));
     });
+  // One faceset for all faces of a load or a mass. Null when none was found.
+  const auto facesOf = [](const StaticModalPrep::Load &load) {
+    nlohmann::json facesets = nlohmann::json::array();
+    const auto &row = load.definition;
+    for (std::size_t i = 0; i < load.resolved.size(); ++i)
+      forEachBoundaryFaceset(load.resolved[i], [&](const nlohmann::json &resolved) {
+        auto face = resolved;
+        if (i < load.selectors.size())
+          applyFacesetSettings(face, load.selectors[i]);
+        if (row.contains("faces")) {
+          const auto &authored = row["faces"];
+          if (authored.is_array() && i < authored.size())
+            applyFacesetSettings(face, authored[i]);
+          else if (authored.is_object())
+            applyFacesetSettings(face, authored);
+        }
+        facesets.push_back(std::move(face));
+      });
+    if (facesets.empty()) return nlohmann::json();
+    return facesets.size() == 1 ? nlohmann::json(facesets[0]) : nlohmann::json{{"facesets", std::move(facesets)}};
+  };
   nlohmann::json study = {{"step_path", prep->resolvedStepPath},
                           {"material", prep->type == StudyType::ThermalFea
                                            ? prep->thermalMaterial : prep->material},
@@ -1178,10 +1203,13 @@ void SimManager::finishStaticModalPrep(
     if (takesWeight(prep->type)) {
       copyNativeKeys(study, record, {"gravity_g"});
       if (takesRotation(prep->type)) copyNativeKeys(study, record, {"rotation"});
-      if (study.contains("gravity_g") || study.contains("rotation")) copyNativeKeys(study, record, {"masses"});
     }
-    if (prep->type == StudyType::Modal || prep->type == StudyType::FreqResponse)
-      copyNativeKeys(study, record, {"masses"});
+    for (const auto &load : prep->loads)
+      if (load.mass) {
+        nlohmann::json mass = {{"faces", facesOf(load)}};
+        copyNativeKeys(mass, load.definition, {"mass_g", "at"});
+        study["masses"].push_back(std::move(mass));
+      }
     if (prep->type == StudyType::FreqResponse) {
       const Shake shake = shakeOf(record);
       auto &motion = study["base_motion"];
@@ -1212,30 +1240,15 @@ void SimManager::finishStaticModalPrep(
       prep->type == StudyType::Fatigue || prep->type == StudyType::ThermalFea) {
     nlohmann::json loads = nlohmann::json::array();
     for (const auto &load : prep->loads) {
-      nlohmann::json facesets = nlohmann::json::array();
+      if (load.mass) continue;
       const auto &row = load.definition;
-      for (std::size_t i = 0; i < load.resolved.size(); ++i)
-        forEachBoundaryFaceset(load.resolved[i], [&](const nlohmann::json &resolved) {
-          auto face = resolved;
-          if (i < load.selectors.size())
-            applyFacesetSettings(face, load.selectors[i]);
-          if (row.contains("faces")) {
-            const auto &authored = row["faces"];
-            if (authored.is_array() && i < authored.size())
-              applyFacesetSettings(face, authored[i]);
-            else if (authored.is_object())
-              applyFacesetSettings(face, authored);
-          }
-          facesets.push_back(std::move(face));
-        });
-      if (prep->type == StudyType::ThermalFea && facesets.empty()) {
+      nlohmann::json points = facesOf(load);
+      if (prep->type == StudyType::ThermalFea && points.is_null()) {
         failStaticModalPrep(st, prep,
                             "Every thermal load needs at least one resolved face");
         return;
       }
-      nlohmann::json points = facesets.size() == 1
-                                  ? std::move(facesets[0])
-                                  : nlohmann::json{{"facesets", std::move(facesets)}};
+      if (points.is_null()) points = {{"facesets", nlohmann::json::array()}};
       nlohmann::json item = {{"faces", std::move(points)}};
       if (prep->type == StudyType::ThermalFea) {
         const bool convection =

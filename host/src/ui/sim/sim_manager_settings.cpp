@@ -409,6 +409,9 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
       "/provenance",   "/advisor",    "/reactions", "/n_dof",   "/mesh_quality",
       "/n_nodes",      "/n_elems",    "/freqs_hz",  "/material", "/fixtures",
       "/loads/*/faces", "/loads/*/face"};
+  if (takesMasses(s.type))
+    for (const char *key : {"faces", "face", "mass_g", "at"})
+      out.push_back(std::string("/masses/*/") + key);
   // Other names the setup pages read and keep in step with their own.
   for (const char *path :
        {"/fineness", "/target_size_mm", "/min_size_mm", "/order", "/adapt/max_passes",
@@ -427,7 +430,7 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
   if (s.type == StudyType::Fatigue)
     out.insert(out.end(), {"/bolts", "/bolt_friction", "/welds"});
   if (takesWeight(s.type)) // the Weight and rotation card
-    out.insert(out.end(), {"/gravity_g", "/rotation/axis", "/rotation/at", "/rotation/rpm"});
+    out.insert(out.end(), {"/gravity_g", "/rotation/axis", "/rotation/at", "/rotation/rpm", "/rotation/alpha_rad_s2"});
   if (s.type == StudyType::Topology)
     return {"/id", "/type", "/runs", "/last_job", "/results", "/result"};
   json typed = typedStudyJson(Study{});
