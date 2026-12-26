@@ -410,6 +410,16 @@ TEST_CASE("contact: a load that lifts the part off is refused, not solved") {
     CHECK(report.contact_iterations >= 2);  // one solve to discover the tension
     // No fabricated field came back with the refusal.
     CHECK(r.max_disp_mm == 0.0);
+    // Nothing stops the block, so the exact step is a whole one. Rounding makes it a little less for some loads.
+    for (int pull = 1; pull <= 40; ++pull) {
+        CAPTURE(pull);
+        std::vector<double> other = forces;
+        for (double& f : other) f *= 0.07 * pull;
+        const FeaStaticResult s = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, base, other, 4, {},
+                                                           cand.springs, FeaContactOptions{}, report);
+        CHECK(s.error.find("contact separated") != std::string::npos);
+        CHECK(report.contact_iterations < 15);
+    }
     std::printf("(b) refused after %d iteration(s): %s\n", report.contact_iterations,
                 r.error.c_str());
 }
