@@ -6125,6 +6125,8 @@ static nlohmann::json fea_run_static_impl(
             {"newton_iterations_total", plastic_report.newton_iterations_total},
             {"converged", plastic_report.converged},
             {"load_fraction", round_nd(plastic_report.load_fraction, 6)},
+            {"collapse_factor", plastic_report.collapse_factor > 0.0
+                                    ? json(round_nd(plastic_report.collapse_factor, 4)) : json()},
             {"max_equivalent_plastic_strain",
              round_nd(plastic_report.max_equivalent_plastic_strain, 8)},
             {"plastic_volume_mm3", round_nd(plastic_report.plastic_volume_mm3, 6)},
@@ -6902,7 +6904,21 @@ static nlohmann::json fea_run_static_impl(
         out["warnings"].push_back(excluded_peak_warning);
     }
     if (plastic_report.max_equivalent_plastic_strain > 0.0) {
-        char text[640], stays[200] = "";
+        char text[760], stays[200] = "", collapse[320];
+        if (plastic_report.collapse_factor > 0.0)
+            std::snprintf(collapse, sizeof collapse, "It collapses at %.3g times this load. A coarse mesh puts that a few "
+                          "percent too high, and buckling is left out. The factor of safety does not show it",
+                          plastic_report.collapse_factor);
+        else if (plasticity.hardening_mpa > 0.0)
+            std::snprintf(collapse, sizeof collapse, "With a hardening modulus there is no load at which it "
+                          "collapses. Set that to 0 to get one. The factor of safety does not show it");
+        else if (nodes_per_elem != 10)
+            std::snprintf(collapse, sizeof collapse, "On these elements a yielding part can seem to carry half as much "
+                          "again as it does. Quadratic ones give the load at which it collapses. The factor of "
+                          "safety does not show that");
+        else
+            std::snprintf(collapse, sizeof collapse, "The load at which it collapses was not found, and the "
+                          "factor of safety does not show it");
         if (stays_known)
             std::snprintf(stays, sizeof stays, "It stays deformed by %s %.3g mm once the load is gone%s. ",
                           plastic_report.unloads_elastically ? "up to" : "roughly",
@@ -6910,11 +6926,9 @@ static nlohmann::json fea_run_static_impl(
                           plastic_report.unloads_elastically
                               ? "" : " (an estimate, because the metal yields again as the load comes off)");
         std::snprintf(text, sizeof text,
-                      "yielded: the part carries this load, but %.3g %% of it yields. %sThe factor of safety "
-                      "compares the stress with the yield strength, which yielded metal hardly exceeds, so it "
-                      "does not say how close the part is to collapse. To find that, raise the load until the "
-                      "study refuses it.",
-                      100.0 * plastic_report.plastic_fraction, stays);
+                      "yielded: the part carries this load, but %.3g %% of it yields. %s%s, because the stress "
+                      "in yielded metal hardly exceeds the yield strength.",
+                      100.0 * plastic_report.plastic_fraction, stays, collapse);
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
         out["warnings"].push_back(text);

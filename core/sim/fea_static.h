@@ -596,6 +596,10 @@ struct FeaPlasticReport {
     // converged run). Without it a partial result is uninterpretable, so it is
     // reported even on the refusal.
     double load_fraction = 0.0;
+    // The part collapses once all its loads are this many times as large. Negative when it is not
+    // known: on other elements than tet10, where the loads never level off, and with hardening,
+    // which leaves no such load.
+    double collapse_factor = -1.0;
     double max_equivalent_plastic_strain = 0.0;
     // Integration volume whose Gauss point has yielded (mm^3), and its share of the
     // model volume.

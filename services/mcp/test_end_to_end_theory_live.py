@@ -275,8 +275,22 @@ def test_hollow_sphere_that_yields(tools, tmp_path):
     assert law["plastic_volume_mm3"] == pytest.approx(math.pi / 6 * (c**3 - a**3), rel=0.1)
     assert law["unloads_elastically"] is True
     assert law["permanent_disp_mm"] > stays_outside
+    assert law["collapse_factor"] * pressure == pytest.approx(2 * YIELD * math.log(b / a), rel=0.01)
     assert out["summary"]["max_von_mises_mpa"] <= YIELD * 1.0001
     assert any(w.startswith("yielded:") for w in out["warnings"])
+
+
+def test_a_tube_bursts_at_the_same_pressure_whatever_the_study_asks(tools):
+    """Between two planes that hold its length: 2 Y / sqrt(3) ln(b/a)."""
+    a, b = 20.0, 40.0
+    doc = _quarter_tube(tools, "e2e burst", a, b, 30)
+    bursts = 2 * YIELD / math.sqrt(3) * math.log(b / a)
+    for share in (0.4, 1.4):
+        out = json.loads(tools["run_fea_static"](
+            doc_id=doc, material=STEEL, fixtures=[*CORNER, _roller("+z", 2)],
+            loads=[{"face": _round_face(doc, a), "pressure": share * bursts}], plasticity={"tol": 1e-3}))
+        assert out["ok"] is (share < 1), out
+        assert share * out["plasticity"]["collapse_factor"] == pytest.approx(1.0, rel=0.005)
 
 
 def test_heat_through_a_tube_wall(tools, tmp_path):
