@@ -353,6 +353,33 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             }
             return nullptr;
         };
+        // Beside a rigid clamp the field grows with every finer mesh. There a static study reads the stress from
+        // further in, and the life must come from that stress too.
+        const auto shares_of = [](const json& result, std::size_t n) {
+            std::vector<double> share(n, 1.0);
+            if (const auto beside = result.find("clamp_shares"); beside != result.end())
+                for (std::size_t k = 0; k < (*beside)["nodes"].size(); ++k)
+                    share.at((*beside)["nodes"][k].get<std::size_t>()) = (*beside)["shares"][k].get<double>();
+            return share;
+        };
+        std::vector<std::vector<double>> clamp;  // one list for each state
+        json mesh_error;  // of the static peak: the largest of all states, null when one has none to give
+        bool states_error = false;
+        const auto ease = [&](const json& result, LoadState& state, SolvedLoad* load) {
+            if (const auto at = result["summary"].find("peak_stress_mesh_error_percent"); at != result["summary"].end()) {
+                if (!states_error || (mesh_error.is_number() && (!at->is_number() || *at > mesh_error))) mesh_error = *at;
+                states_error = true;
+            }
+            clamp.push_back(shares_of(result, state.von_mises.size()));
+            for (std::size_t i = 0; i < clamp.back().size(); ++i) {
+                const double share = clamp.back()[i];
+                if (share == 1.0) continue;
+                state.ease(i, share);
+                if (load)
+                    for (auto& part : load->rate)
+                        if (!part.empty()) part[i] *= share;
+            }
+        };
         json st;  // the solve that the counts, marks and warnings come from
         std::vector<LoadState> states;
         std::vector<CycleRange> ranges;
@@ -374,6 +401,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     states.push_back(states[0].times(0.0));
                     for (std::size_t to = 0; to + 1 < states.size(); ++to) range_from_zero(states.size() - 1, to);
                     loads.push_back({0.0, states.size() - 1, {}});
+                    clamp.emplace_back(states[0].von_mises.size(), 1.0);
                     return true;
                 }
                 char where[96];
@@ -396,6 +424,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     load.rate[k] = json_doubles(rate[k]);
                     for (double& v : load.rate[k]) v /= applied;
                 }
+                ease(result, state, &load);
                 loads.push_back(std::move(load));
                 states.push_back(std::move(state));
                 const json changes = result.value("von_mises_change", json::array());
@@ -404,6 +433,12 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     if (ranges.back().von_mises.size() != states[0].von_mises.size()) {
                         failed = {{"ok", false}, {"error", "fatigue: the mesh changed during the cycle"}};
                         return false;
+                    }
+                    // The change is off as much as the higher of its two ends.
+                    const std::size_t a = moved_states[k], b = states.size() - 1;
+                    for (std::size_t i = 0; i < clamp[a].size(); ++i) {
+                        const double at_a = states[a].von_mises[i] / clamp[a][i], at_b = states[b].von_mises[i] / clamp[b][i];
+                        ranges.back().von_mises[i] *= at_a > at_b ? clamp[a][i] : clamp[b][i];
                     }
                 }
                 for (const SolvedLoad& none : loads)
@@ -456,6 +491,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             if (states.empty()) {
                 states.emplace_back();
                 if (json failed = solve(study, "", st, states[0]); !failed.is_null()) return failed;
+                ease(st, states[0], nullptr);
             } else {
                 factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
             }
@@ -469,7 +505,15 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         std::vector<double> peak(states[0].von_mises.size(), 0.0);
         for (const LoadState& state : states)
             for (std::size_t i = 0; i < peak.size(); ++i) peak[i] = std::max(peak[i], state.von_mises[i]);
-        const std::vector<double> vm = solve_ends ? peak : json_doubles(st.value("von_mises", json::array()));
+        const bool eased = std::any_of(clamp.begin(), clamp.end(), [](const std::vector<double>& share) {
+            return std::any_of(share.begin(), share.end(), [](double s) { return s < 1.0; });
+        });
+        if (eased)
+            notes.push_back("beside a fixed face the stress is read from further in, as in a static study, because a rigid "
+                            "clamp makes the field there grow with every finer mesh");
+        std::vector<double> vm = solve_ends ? peak : json_doubles(st.value("von_mises", json::array()));
+        if (!solve_ends)
+            for (std::size_t i = 0; i < std::min(vm.size(), clamp[0].size()); ++i) vm[i] *= clamp[0][i];
         const int n_nodes = st.contains("n_nodes") && st["n_nodes"].is_number()
                                 ? st["n_nodes"].get<int>()
                                 : 0;
@@ -776,6 +820,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         }
         res["summary"]["max_cycle_stress_mpa"] = round_nd(cycle_peak, 4);
         res["summary"]["yield_fos"] = yield_fos(cycle_peak);
+        if (states_error) res["summary"]["peak_stress_mesh_error_percent"] = mesh_error;
         if (!no_life.empty()) res["summary"]["fos_note"] = no_life;
         // The stress field came from a static solve, so what that solve says about
         // its mesh holds for the life computed from it.

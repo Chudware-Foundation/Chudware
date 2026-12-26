@@ -2940,6 +2940,27 @@ def _no_life_after_yield(life: dict, yield_fos) -> None:
                 row.update(cycles=None, regime="yields_first_cycle")
 
 
+def _life_with_mesh_error(life: dict, theories: dict, percent) -> None:
+    """What the life is when the stress is as much higher as the mesh can hide. A life falls with a high
+    power of the stress, so a small error of the stress is a large one of the life."""
+    from . import fea_advanced as fa  # noqa: PLC0415
+
+    if percent is None:
+        life["mesh_error"] = {"stress_percent": None}
+        return
+    theory = life["selected_theory"]
+    worse = fa.fatigue_summarize(
+        {theory: {"sa_eq_mpa": theories[theory]["sa_eq_mpa"] * (1 + percent / 100)}},
+        life["se_corrected_mpa"], life["ultimate_mpa"], theory=theory, kf=life["kf"])
+    life["mesh_error"] = {"stress_percent": percent, **{k: worse[k] for k in ("cycles", "regime", "fos_endurance")}}
+    judged = fa.fatigue_summarize({theory: theories[theory]}, life["se_corrected_mpa"], life["ultimate_mpa"],
+                                  theory=theory, kf=life["kf"])
+    if judged["regime"] == "infinite" and worse["regime"] != "infinite":
+        life["warnings"] = [*(life.get("warnings") or []),
+                            "life_within_mesh_error: the life is infinite by less than the mesh can throw the stress "
+                            "off, so the part may crack in time. Use smaller elements before you rely on it"]
+
+
 def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     """COLLECT stage for a fatigue solve: Marin-corrected endurance + Basquin life."""
     from . import fea_advanced as fa  # noqa: PLC0415
@@ -3022,6 +3043,10 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             **cycle,
         }
     )
+    if "peak_stress_mesh_error_percent" in raw["summary"] and life["regime"] not in ("not_valid", "yields_first_cycle"):
+        mark = loose_elements.block_name(raw["summary"], "theories")
+        _life_with_mesh_error(life, raw["summary"][mark]["elsewhere"]["theories"] if mark else theories,
+                              raw["summary"]["peak_stress_mesh_error_percent"])
     sid = _persist_study(
         d,
         {
@@ -3039,11 +3064,12 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
                 **({"yield_fos": life["yield_fos"]} if "yield_fos" in life else {}),
+                **({"mesh_error": life["mesh_error"]} if "mesh_error" in life else {}),
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
                 **{k: life[k] for k in loose_elements.BLOCKS if k in life},
                 **cycle,
             },
-            **_solver_warnings(raw),
+            **_solver_warnings(life),
         },
     )
     life["saved_to_study"] = bool(sid)
@@ -6745,6 +6771,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         se_corrected_mpa, yield_fos, theories{...}}. regime="infinite" ⇒ >1e6 cycles (runout).
         regime="yields_first_cycle" ⇒ the highest stress of the cycle is above the yield strength
         (yield_fos < 1): the part bends for good on the first load, so it has no fatigue life.
+        mesh_error gives {stress_percent, cycles, regime, fos_endurance}: the life when the stress is as much
+        higher as the mesh can hide. Quote both lives; a small error of the stress is a large one of the life.
+        A life_within_mesh_error warning means: infinite by less than that, so do not call it infinite.
         With contact or bolts, cycle_loads lists the solved shares of the load and crit_loads the two
         that give the worst point its stress range.
         Degrades like run_fea_static when the C++ FEA mesher backend is unavailable.

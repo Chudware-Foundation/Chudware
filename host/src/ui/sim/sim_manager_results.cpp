@@ -1318,6 +1318,16 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                                       "endurance limit."
                                     : "Cycles to failure from the S-N curve."});
         }
+        // A small error of the stress is a large one of the life.
+        bool infiniteByLess = false;
+        if (double off = 0.0; !yields && finiteNumber(sm, "peak_stress_mesh_error_percent", off) && off >= 1.0) {
+          const double lifeWorse = sn_life(saRest * (1.0 + off / 100.0), SeD, Sut);
+          infiniteByLess = lifeRest >= 1e6 && lifeWorse < 1e6;
+          if (lifeRest < 1e6 || infiniteByLess)
+            chips.push_back({"Life with " + kit::fmtValue(off, 2) + " % more stress", lifeText(lifeWorse),
+                             infiniteByLess ? kit::Tone::Warn : kit::Tone::Neutral,
+                             "The mesh can throw the stress off by about this much, up or down. Smaller elements lower it."});
+        }
         // Parts that begin or stop touching can stress the worst point most between the ends of the cycle.
         const auto loads = sm.find("cycle_loads"), worst = sm.find("crit_loads");
         if (loads != sm.end() && worst != sm.end() && !loads->empty())
@@ -1331,6 +1341,10 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                                                                        : "Finite life") +
                   (lifeLoose ? std::string(", leaving out ") + lifeWords.without + "," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
                   " reliability (" + kTheoryNames[m] + ").";
+        if (infiniteByLess) {
+          status = kit::Status::Retry;
+          verdict = "Infinite life by less than the mesh error, so the part may crack in time.";
+        }
         const std::string lifeAt = lifeLoose && lifeRest >= 1e6 ? loosenote::blockName(sm, "crit_sigma_a") : "";
         if (lifeAt == "inner_corner")
           verdict = "No verdict: a changing load cracks the part at the sharp inner corner first. Give "

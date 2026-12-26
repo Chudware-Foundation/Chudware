@@ -1199,6 +1199,22 @@ a warning, with both numbers and the place.
 
 To run it again: `ctest -R fixed_face_stress`.
 
+A fatigue life uses the same reading. Before, it took the field at the clamp, and the life fell with every finer mesh. A
+steel bar of 30 x 10 x 10 mm, held at one end, with 2000 N to and fro at the other: 360 MPa and 75,400 load cycles by
+beam theory.
+
+| Mesh fineness | Stress before | Life before | Stress now | Life now |
+|---|---|---|---|---|
+| 0.25 | 364 MPa | 71,600 | 360 MPa | 75,800 |
+| 0.5 | 371 MPa | 63,900 | 354 MPa | 82,700 |
+| 0.75 | 418 MPa | 33,900 | 352 MPa | 84,800 |
+| 0.9 | 431 MPa | 29,000 | 354 MPa | 82,100 |
+
+A small error of the stress is a large one of the life. So a fatigue result also gives the life for as much more stress as
+the mesh can hide, here 5.8 % and 61,400 cycles on fineness 0.5.
+
+To run it again: `ctest -R fixed_face_stress`, "the life of a bar held at one end settles with finer meshes".
+
 ### Buckling
 
 CAD parts in steel through `run_fea_buckling`, on the element size that the engine picks:

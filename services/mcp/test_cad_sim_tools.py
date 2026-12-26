@@ -350,6 +350,23 @@ def test_fatigue_collector_applies_and_persists_kf(monkeypatch):
     assert "kf" in missing["error"]
 
 
+@pytest.mark.parametrize("sa, percent, infinite, warned", [
+    (240, 6.0, False, False), (195, 6.0, True, True), (150, 6.0, True, False), (240, None, False, False)])
+def test_a_fatigue_life_says_what_the_mesh_error_means_for_it(monkeypatch, sa, percent, infinite, warned):
+    monkeypatch.setattr(sim_tools, "_persist_study", lambda doc, study: "study")
+    meta = {"doc": "doc", "theory": "goodman", "marin": {"se_corrected_mpa": 200}, "ultimate_mpa": 400, "kf": 1}
+    raw = {"ok": True, "summary": {"theories": {"goodman": {"sa_eq_mpa": sa}}, "peak_stress_mesh_error_percent": percent}}
+    out = sim_tools._collect_job_fatigue({"meta": meta}, raw)
+    assert (out["regime"] == "infinite") is infinite
+    assert bool([w for w in out.get("warnings") or [] if w.startswith("life_within_mesh_error")]) is warned
+    if percent is None:
+        assert out["mesh_error"] == {"stress_percent": None}
+    else:
+        assert out["mesh_error"]["fos_endurance"] == pytest.approx(200 / (sa * 1.06), abs=1e-3)
+    if percent and not infinite:
+        assert out["mesh_error"]["cycles"] < out["cycles"]
+
+
 def test_transient_thermal_accepts_plural_hot_and_cold_faces(bc_doc):
     out = json.loads(_dispatch()("run_fea_thermal")(
         hot_faces=[{"faces": ["+x"], "temperature": 100}],

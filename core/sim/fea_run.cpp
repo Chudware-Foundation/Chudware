@@ -6738,6 +6738,8 @@ static nlohmann::json fea_run_static_impl(
     if (!r.von_mises_change.empty()) out["von_mises_change"] = r.von_mises_change;
     if (study.value("stress_rate", false) && !r.stress_rate[0].empty()) out["stress_rate"] = r.stress_rate;
     if (study.value("stress_rate", false) && !r.bolt_squeeze[0].empty()) out["bolt_squeeze"] = r.bolt_squeeze;
+    if (const auto beside = chudware::sim::clamp_shares(tets, r.von_mises, fixed_nodes, r.summary_node, at_fixture); !beside.nodes.empty())
+        out["clamp_shares"] = {{"nodes", beside.nodes}, {"shares", beside.shares}};
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);

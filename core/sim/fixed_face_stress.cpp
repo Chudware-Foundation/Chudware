@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <unordered_map>
@@ -244,6 +245,38 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                 out.read[static_cast<std::size_t>(field.node(e, kMid[m][1]))])
                 out.read[middle] = 1;
         }
+    return out;
+}
+
+ClampShares clamp_shares(const std::vector<int>& tets, const std::vector<double>& von_mises,
+                         const std::vector<int>& fixed_nodes, const std::vector<std::uint8_t>& counted,
+                         const FixedFaceStress& at_face) {
+    ClampShares out;
+    if (at_face.node < 0 || !(at_face.von_mises_mpa > 0.0)) return out;
+    constexpr double kUnread = std::numeric_limits<double>::infinity(), kFar = -1.0;
+    std::vector<double> face(von_mises.size(), kFar);  // the highest stress of the fixed nodes near a node
+    for (const int n : fixed_nodes) {
+        const auto i = static_cast<std::size_t>(n);
+        face[i] = at_face.read[i] ? von_mises[i] : kUnread;
+    }
+    for (int row = 0; row < 2; ++row) {
+        const std::vector<double> before = face;
+        for (std::size_t e = 0; e < tets.size() / 10; ++e) {
+            double near_it = kFar;
+            for (std::size_t j = 0; j < 10; ++j) near_it = std::max(near_it, before[static_cast<std::size_t>(tets[10 * e + j])]);
+            if (near_it == kFar) continue;
+            for (std::size_t j = 0; j < 10; ++j) {
+                double& at = face[static_cast<std::size_t>(tets[10 * e + j])];
+                at = std::max(at, near_it);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < face.size(); ++i) {
+        if (counted[i] || face[i] == kFar || face[i] == kUnread) continue;
+        if (von_mises[i] <= at_face.von_mises_mpa || von_mises[i] > face[i]) continue;
+        out.nodes.push_back(static_cast<int>(i));
+        out.shares.push_back(at_face.von_mises_mpa / von_mises[i]);
+    }
     return out;
 }
 

@@ -5052,6 +5052,18 @@ it is refused as before.
   xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
 - `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
 
+## A fatigue life at a fixed face, and its mesh error (2026-12-26, additive)
+
+- `sim_run_static` returns `clamp_shares`, `{nodes, shares}`, when the field beside a fixed face is higher than the stress read
+  there: the share of its stress that counts at each of these nodes. The field itself stays as solved. The key is absent
+  otherwise.
+- `sim_run_fatigue` uses these shares, so the life, `crit_sigma_a`, `max_cycle_stress_mpa` and `yield_fos` at a fixed face come from
+  the same stress as a static study's `max_von_mises_mpa`. A node that is stressed more than the face near it keeps all of
+  its stress. Its `summary.peak_stress_mesh_error_percent` is the largest of the solved loads.
+- `run_fea_fatigue` adds `mesh_error`, `{stress_percent, cycles, regime, fos_endurance}`: the same life with that much more
+  stress. Only `stress_percent`, null, when the mesh is too coarse to tell. A warning that starts with
+  `life_within_mesh_error:` means that the life is infinite by less than that.
+
 ## The mesh error of a peak stress (2026-12-26, additive)
 
 - An elastic static study with quadratic elements, with or without contact, gives `summary.peak_stress_mesh_error_percent`: about

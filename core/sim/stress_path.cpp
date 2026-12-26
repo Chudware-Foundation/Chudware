@@ -41,6 +41,13 @@ void LoadState::set_squeeze_aside() {
     }
 }
 
+void LoadState::ease(std::size_t i, double share) {
+    von_mises[i] *= share;
+    for (auto* parts : {&tensor, &squeeze})
+        for (auto& part : *parts)
+            if (!part.empty()) part[i] *= share;
+}
+
 double mean_tension(const LoadState& low, const LoadState& high, std::size_t i) {
     const Eigen::Matrix3d a = low.at(i), b = high.at(i);
     // Averaging the elements' von Mises values gives a little more than the von Mises value of their

@@ -197,6 +197,8 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   when the local notch is not already resolved in the FEA field. For a resolved notch,
   explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as
   a verified value at a particular hot spot.
+  mesh_error gives the life when the stress is as much higher as the mesh can hide: quote it beside the life. With
+  life_within_mesh_error do not call the life infinite before a finer mesh does.
   Parts that touch need contact={} (or run_fea_contact's settings) and bolted ones bolts=[...]: stress then
   does not follow the load, so both ends of the cycle are solved, and the loads between them where parts
   begin or stop touching. crit_loads names the two that count. No friction, one material for all bodies.

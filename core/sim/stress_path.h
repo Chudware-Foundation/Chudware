@@ -40,6 +40,8 @@ struct LoadState {
     // The von Mises stress that counts against the yield strength.
     double judged(std::size_t i) const;
     void set_squeeze_aside();
+    // Lowers the stress of a node to a share of it.
+    void ease(std::size_t i, double share);
 
     // Whether the node is outside every marked peak and clamp.
     bool in_rest(std::size_t i) const {

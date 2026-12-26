@@ -17,7 +17,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
+#include "sim/fixed_face_stress.h"
 
 using nlohmann::json;
 
@@ -85,6 +87,60 @@ TEST_CASE("a short cantilever: the stress at the clamp is reported, with its saf
     CHECK(s["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_plus_fixed_face");
     CHECK_FALSE(warned(out, "peak excluded near fixtures"));
   }
+}
+
+TEST_CASE("the life of a bar held at one end settles with finer meshes") {
+  const TopoDS_Shape shape = BRepPrimAPI_MakeBox(30.0, 10.0, 10.0).Shape();
+  const auto path = std::filesystem::temp_directory_path() / "chudware_fixed_face_life.step";
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
+  REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+  const double exact = 2000.0 * 30.0 * 6.0 / 1000.0;
+  // Only the face is held. The 0.5 mm of face() would also hold the middles of small elements behind it.
+  const auto end = [](double x) {
+    json picked = face([x](double u, double v) { return json{x, 10 * u, 10 * v}; });
+    picked["tol_mm"] = 0.2;
+    return picked;
+  };
+  for (const double size : {2.5, 1.2}) {
+    json study{{"step_path", path.string()}, {"mesh_order", 2}, {"target_size_mm", size},
+               {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 700.0}, {"ultimate_mpa", 900.0}, {"density_g_cm3", 7.85}}},
+               {"fixtures", json::array({end(0.0)})},
+               {"loads", json::array({json{{"faces", end(30.0)}, {"type", "force"}, {"vector", {0.0, 0.0, -2000.0}}}})}};
+    const json fixed = chudware::sim::fea_run_static(study);
+    study["fatigue"] = {{"se_corrected_mpa", 220.0}, {"ultimate_mpa", 900.0}, {"yield_mpa", 700.0}, {"lmin", -1.0}, {"lmax", 1.0}};
+    const json life = chudware::sim::fea_run_fatigue(study);
+    REQUIRE_MESSAGE(life.value("ok", false), life.value("error", std::string()));
+    const json &s = life["summary"], &f = fixed["summary"];
+    if (size < 2.0) CHECK(f["max_von_mises_raw_mpa"].get<double>() > 1.2 * f["max_von_mises_mpa"].get<double>());
+    CHECK(s["crit_sigma_a"].get<double>() == doctest::Approx(exact).epsilon(0.05));
+    CHECK(s["crit_sigma_a"].get<double>() == doctest::Approx(f["max_von_mises_mpa"].get<double>()).epsilon(1e-4));
+    CHECK(s["max_cycle_stress_mpa"].get<double>() == doctest::Approx(s["crit_sigma_a"].get<double>()).epsilon(1e-6));
+    CHECK(s["yield_fos"].get<double>() == doctest::Approx(f["min_fos"].get<double>()).epsilon(1e-3));
+    CHECK(s["peak_stress_mesh_error_percent"] == f["peak_stress_mesh_error_percent"]);
+  }
+  std::filesystem::remove(path);
+}
+
+TEST_CASE("a hole beside a fixed face keeps its stress for the life") {
+  const std::vector<int> tets{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+  const std::vector<int> fixed{0, 1, 2};
+  std::vector<double> stress(11, 50.0);
+  stress[0] = stress[1] = stress[2] = 200.0;
+  stress[3] = 125.0;
+  stress[4] = 250.0;   // more than the face near it: no error of the clamp
+  stress[10] = 180.0;  // far from the face
+  std::vector<std::uint8_t> counted(11, 0);
+  counted[10] = 1;
+  chudware::sim::FixedFaceStress at;
+  at.von_mises_mpa = 100.0;
+  at.node = 0;
+  at.read.assign(11, 1);
+  const auto found = chudware::sim::clamp_shares(tets, stress, fixed, counted, at);
+  CHECK(found.nodes == std::vector<int>{0, 1, 2, 3});
+  CHECK(found.shares == std::vector<double>{0.5, 0.5, 0.5, 0.8});
+  at.read[1] = 0;  // the face could not be read there, so nobody knows how much is real
+  CHECK(chudware::sim::clamp_shares(tets, stress, fixed, counted, at).nodes.empty());
 }
 
 TEST_CASE("a safety factor above 1 by less than the mesh error is no pass") {
