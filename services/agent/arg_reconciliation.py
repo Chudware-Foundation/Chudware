@@ -34,6 +34,8 @@ from typing import Any, Mapping, Sequence
 ARG_SYNONYMS: dict[str, str] = {
     "format": "fmt",
     "fileformat": "fmt",
+    # Next to body_loads the affix rule finds two parameters for it.
+    "loads": "load",
 }
 
 # The spellings of `n_modes` (a COUNT) that the affix heuristic cannot reach. Shared by the

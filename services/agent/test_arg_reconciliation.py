@@ -987,3 +987,12 @@ def test_result_cap_spelling_beside_max_results_is_refused():
     kwargs, _notes, err = _agent_reconcile("research_web_search", query="x", max_results=3,
                                            limit=8)
     assert err is not None and err["status"] == "unknown_argument", kwargs
+
+
+def test_loads_means_load_next_to_body_loads():
+    for tool in ("run_fea_buckling", "run_fea_contact", "render_study_setup"):
+        params = ["fixtures", "load", "doc_id", "body_loads"]
+        assert recon.resolve_unknown("loads", [{}], params, {}, {"fixtures"}, recon.synonyms_for(tool)) == "load"
+    # Where loads is a parameter of its own, it stays that one.
+    assert recon.resolve_unknown("load", [{}], ["loads", "body_loads"], {}, set(),
+                                 recon.synonyms_for("run_fea_static")) == "loads"
