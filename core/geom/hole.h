@@ -20,6 +20,8 @@
 #include <Eigen/Dense>
 #include <TopoDS_Shape.hxx>
 
+#include <vector>
+
 namespace geom {
 
 // The three drilled-hole geometries (SolidWorks Hole Wizard, simplified — no tap).
@@ -51,5 +53,12 @@ struct HoleDims {
 TopoDS_Shape make_hole_tool(const Eigen::Vector3d& origin,
                             const Eigen::Vector3d& drill_dir,
                             HoleStyle style, const HoleDims& dims);
+
+// The tools for the same hole at every one of `origins`. A tool fused from several pieces
+// is built once, at the world origin, and copied to each place: the fuse costs about a
+// hundred times the copy. Empty when a tool cannot be built.
+std::vector<TopoDS_Shape> make_hole_tools(const std::vector<Eigen::Vector3d>& origins,
+                                          const Eigen::Vector3d& drill_dir,
+                                          HoleStyle style, const HoleDims& dims);
 
 }  // namespace geom

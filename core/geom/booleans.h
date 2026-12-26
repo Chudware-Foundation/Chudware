@@ -51,6 +51,11 @@ TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b);
 // remain, empty shape on kernel failure.
 TopoDS_Shape fuse_many(const TopoDS_Shape& base, const std::vector<TopoDS_Shape>& tools);
 
+// One cutting tool from several. Solids that lie apart are only collected in a compound, which
+// is what the kernel's fuse makes of them; otherwise this is fuse_many. For tools and records of
+// tools only: a fuse may order the faces inside a solid differently.
+TopoDS_Shape combine_tools(const std::vector<TopoDS_Shape>& tools);
+
 // Multi-tool difference: base − (tools[0] ∪ tools[1] ∪ …) in ONE pass (BRepAlgoAPI_Cut
 // with all tools as Tools). Same O(N²)→O(N)-pass win as fuse_many for a patterned cut.
 // Null tools are skipped; returns `base` if no live tools remain, empty on failure.

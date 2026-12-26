@@ -474,7 +474,9 @@ void DocumentCompiler::apply_pattern(const std::string& id, const char* what,
             throw std::runtime_error(std::string(what) + " instance " +
                                      (cut ? "cut" : "fuse") + " failed");
         if (cut) {
-            const TopoDS_Shape field = ::geom::fuse_many(seed_tool, copies);
+            std::vector<TopoDS_Shape> all{seed_tool};
+            all.insert(all.end(), copies.begin(), copies.end());
+            const TopoDS_Shape field = ::geom::combine_tools(all);
             cut_tools.push_back(field.IsNull() ? seed_tool : field);
         } else {
             // build123d's `+` runs .clean() (UnifySameDomain), so abutting instances
@@ -487,14 +489,10 @@ void DocumentCompiler::apply_pattern(const std::string& id, const char* what,
         if (!copies.empty()) {
             // The seed is already a feature of its own. Record only new
             // instances, without subtracting any real overlap with the seed.
-            TopoDS_Shape overlap_tool = copies.front();
-            copies.erase(copies.begin());
-            if (!copies.empty()) {
-                try {
-                    overlap_tool = ::geom::fuse_many(overlap_tool, copies);
-                } catch (const Standard_Failure&) {
-                    overlap_tool.Nullify();
-                }
+            TopoDS_Shape overlap_tool;
+            try {
+                overlap_tool = ::geom::combine_tools(copies);
+            } catch (const Standard_Failure&) {
             }
             if (overlap_tool.IsNull())
                 result.tool_recs.push_back(
@@ -1756,23 +1754,16 @@ void DocumentCompiler::build_hole(const json& feat, const std::string& id, const
     if (style == ::geom::HoleStyle::Cbore) tool_dims.cbore_depth = dims.cbore_depth + lift;
     tool_dims.csink_lift = lift;
 
-    // Build every position's tool, then union them in ONE BOPDS pass (fuse_many)
-    // rather than folding pairwise fuse over a growing union (~O(N²) for a
-    // multi-position hole). A single position skips the boolean entirely.
-    std::vector<TopoDS_Shape> tools;
-    tools.reserve(mouths.size());
-    for (const Eigen::Vector3d& world : mouths) {
-        Eigen::Vector3d lifted = world + lift * normal;  // just above the face
-        TopoDS_Shape t =
-            ::geom::make_hole_tool(lifted, drill_dir, style, tool_dims);
-        if (t.IsNull())
-            throw std::runtime_error("hole: failed to build a hole tool");
-        tools.push_back(t);
-    }
-    if (tools.empty())
+    if (mouths.empty())
         throw std::runtime_error("hole: no positions to drill");
-    TopoDS_Shape tool_union = ::geom::fuse_many(
-        tools.front(), std::vector<TopoDS_Shape>(tools.begin() + 1, tools.end()));
+    std::vector<Eigen::Vector3d> lifted;  // just above the face
+    lifted.reserve(mouths.size());
+    for (const Eigen::Vector3d& world : mouths) lifted.push_back(world + lift * normal);
+    const std::vector<TopoDS_Shape> tools =
+        ::geom::make_hole_tools(lifted, drill_dir, style, tool_dims);
+    if (tools.empty())
+        throw std::runtime_error("hole: failed to build a hole tool");
+    TopoDS_Shape tool_union = ::geom::combine_tools(tools);
     if (tool_union.IsNull())
         throw std::runtime_error("hole: tool union (fuse) failed");
 
@@ -1804,24 +1795,9 @@ void DocumentCompiler::build_hole(const json& feat, const std::string& id, const
         thru_dims.depth = chudware::doc::bbox_diag(body) * 1.1 + lift;
         if (style == ::geom::HoleStyle::Cbore)
             thru_dims.cbore_depth = dims.cbore_depth + lift;
-        TopoDS_Shape thru_union;
-        bool thru_ok = true;
-        std::vector<TopoDS_Shape> thru_tools;
-        thru_tools.reserve(mouths.size());
-        for (const Eigen::Vector3d& world : mouths) {
-            Eigen::Vector3d lifted = world + lift * normal;
-            TopoDS_Shape t =
-                ::geom::make_hole_tool(lifted, drill_dir, style, thru_dims);
-            if (t.IsNull()) { thru_ok = false; break; }
-            thru_tools.push_back(t);
-        }
-        if (thru_ok && !thru_tools.empty()) {
-            thru_union = ::geom::fuse_many(
-                thru_tools.front(),
-                std::vector<TopoDS_Shape>(thru_tools.begin() + 1, thru_tools.end()));
-            if (thru_union.IsNull()) thru_ok = false;
-        }
-        if (thru_ok && !thru_union.IsNull()) {
+        const TopoDS_Shape thru_union = ::geom::combine_tools(
+            ::geom::make_hole_tools(lifted, drill_dir, style, thru_dims));
+        if (!thru_union.IsNull()) {
             TopoDS_Shape thru_out = ::geom::cut(body, thru_union);
             if (!thru_out.IsNull()) {
                 GProp_GProps gp_thru;
@@ -1977,23 +1953,20 @@ void DocumentCompiler::build_bolt_circle(const json& feat, const std::string& id
     if (style == ::geom::HoleStyle::Cbore) tool_dims.cbore_depth = dims.cbore_depth + lift;
     tool_dims.csink_lift = lift;
 
-    // Build every hole tool first, then union them in ONE BOPDS pass (fuse_many)
-    // instead of folding pairwise fuse over a growing union (~O(N²) for N holes —
-    // this is the bolt-ring hot path). tool_union is kept (not just cut straight
-    // through) because it's stored as the nesting tool body an outer pattern reuses.
-    std::vector<TopoDS_Shape> tools;
-    tools.reserve((size_t)count);
+    // tool_union is kept (not just cut straight through) because it's stored as the
+    // nesting tool body an outer pattern reuses.
+    std::vector<Eigen::Vector3d> lifted;
+    lifted.reserve((size_t)count);
     for (int k = 0; k < count; ++k) {
         const double ang = a0 + 2.0 * PI * static_cast<double>(k) / static_cast<double>(count);
         Eigen::Vector3d world = ring_c + (ring_r * std::cos(ang)) * fr.uAxis +
                                          (ring_r * std::sin(ang)) * fr.vAxis;
-        Eigen::Vector3d lifted = world + lift * normal;
-        TopoDS_Shape t = ::geom::make_hole_tool(lifted, drill_dir, style, tool_dims);
-        if (t.IsNull()) throw std::runtime_error("bolt_circle: failed to build a hole tool");
-        tools.push_back(t);
+        lifted.push_back(world + lift * normal);
     }
-    TopoDS_Shape tool_union = ::geom::fuse_many(
-        tools.front(), std::vector<TopoDS_Shape>(tools.begin() + 1, tools.end()));
+    const std::vector<TopoDS_Shape> tools =
+        ::geom::make_hole_tools(lifted, drill_dir, style, tool_dims);
+    if (tools.empty()) throw std::runtime_error("bolt_circle: failed to build a hole tool");
+    TopoDS_Shape tool_union = ::geom::combine_tools(tools);
     if (tool_union.IsNull()) throw std::runtime_error("bolt_circle: tool union (fuse) failed");
     TopoDS_Shape out = ::geom::cut(body, tool_union);
     if (out.IsNull())

@@ -371,6 +371,32 @@ gave the same replies and display meshes as before, but for the last digit of on
 random sketches gave the same degrees of freedom, statuses and redundant constraints, except one that
 gets one joined corner more in some runs of either engine: its trial solves have a time limit.
 
+### Countersunk, counterbored and pointed holes
+
+A hole feature needs one cutting tool per hole, and all but plain flat ones are fused from two or
+three pieces. That fuse took two thirds of the time for a plate with 100 countersunk holes.
+
+* **One tool.** `geom::make_hole_tools` fuses the tool once, at the origin, and copies it to each hole.
+* **No fuse for tools that lie apart.** `geom::combine_tools` collects them in a compound when their
+  boxes miss each other. The kernel's fuse gives the same solids in the same order; 800 random plates
+  cut with either came out the same to the byte. Tools that may touch are still fused. Patterns of
+  cuts use it for the tools they keep for later features.
+
+Changing the thickness of a plate, milliseconds until the reply, medians of five alternating
+runs on an otherwise idle 22-thread Windows laptop:
+
+| Plate | Before | After |
+|---|---:|---:|
+| 25 countersunk holes | 141 | 77 |
+| 100 countersunk holes | 505 | 219 |
+| 400 countersunk holes | 2075 | 799 |
+| 100 counterbored holes | 390 | 211 |
+| 100 blind, pointed, counterbored holes | 1151 | 392 |
+| 400 plain holes from a pattern | 498 | 393 |
+
+A copied tool can differ from one built in place in the last digit of its position. 500 random parts
+with hole features kept their volumes, faces and messages; only rounding differed.
+
 ### Shelling parts with small chamfers
 
 Shelling a part with small chamfers on two or more round holes or bosses took minutes. A chamfer

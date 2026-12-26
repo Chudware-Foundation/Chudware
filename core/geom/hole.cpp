@@ -18,6 +18,7 @@
 #include <gp_Pnt.hxx>
 
 #include "geom/booleans.h"
+#include "geom/transform.h"
 
 namespace geom {
 
@@ -78,6 +79,25 @@ TopoDS_Shape make_hole_tool(const Eigen::Vector3d& origin,
     }
 
     return tool;
+}
+
+std::vector<TopoDS_Shape> make_hole_tools(const std::vector<Eigen::Vector3d>& origins,
+                                          const Eigen::Vector3d& drill_dir,
+                                          HoleStyle style, const HoleDims& dims) {
+    const bool fused = style != HoleStyle::Simple || dims.tip_angle_deg > 0.0;
+    TopoDS_Shape first;
+    if (fused && origins.size() > 1) {
+        first = make_hole_tool(Eigen::Vector3d::Zero(), drill_dir, style, dims);
+        if (first.IsNull()) return {};
+    }
+    std::vector<TopoDS_Shape> tools;
+    tools.reserve(origins.size());
+    for (const Eigen::Vector3d& origin : origins) {
+        tools.push_back(first.IsNull() ? make_hole_tool(origin, drill_dir, style, dims)
+                                       : translate_copy(first, origin));
+        if (tools.back().IsNull()) return {};
+    }
+    return tools;
 }
 
 }  // namespace geom

@@ -319,6 +319,55 @@ TopoDS_Shape fuse_many(const TopoDS_Shape& base, const std::vector<TopoDS_Shape>
     return op.Shape();
 }
 
+namespace {
+
+// Adds the solids of `shape`, looking into compounds; false when it holds anything else.
+bool collect_solids(const TopoDS_Shape& shape, std::vector<TopoDS_Shape>& solids) {
+    if (shape.IsNull()) return false;
+    if (shape.ShapeType() == TopAbs_SOLID) {
+        solids.push_back(shape);
+        return true;
+    }
+    if (shape.ShapeType() != TopAbs_COMPOUND) return false;
+    for (TopoDS_Iterator it(shape); it.More(); it.Next())
+        if (!collect_solids(it.Value(), solids)) return false;
+    return true;
+}
+
+// Whether the boxes of the solids all miss each other.
+bool all_apart(const std::vector<TopoDS_Shape>& solids) {
+    std::vector<Bnd_Box> boxes(solids.size());
+    for (std::size_t i = 0; i < solids.size(); ++i)
+        if (!enclosing_box(solids[i], boxes[i]) || boxes[i].IsOpen()) return false;
+    std::sort(boxes.begin(), boxes.end(), [](const Bnd_Box& a, const Bnd_Box& b) {
+        return a.CornerMin().X() < b.CornerMin().X();
+    });
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const double end = boxes[i].CornerMax().X();
+        for (std::size_t j = i + 1; j < boxes.size() && boxes[j].CornerMin().X() <= end; ++j)
+            if (!boxes[i].IsOut(boxes[j])) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+TopoDS_Shape combine_tools(const std::vector<TopoDS_Shape>& tools) {
+    if (tools.empty()) return TopoDS_Shape();
+    if (tools.size() == 1) return tools.front();
+    std::vector<TopoDS_Shape> solids;
+    if (std::all_of(tools.begin(), tools.end(),
+                    [&](const TopoDS_Shape& t) { return collect_solids(t, solids); }) &&
+        all_apart(solids)) {
+        TopoDS_Compound together;
+        BRep_Builder builder;
+        builder.MakeCompound(together);
+        for (const TopoDS_Shape& solid : solids) builder.Add(together, solid);
+        return together;
+    }
+    return fuse_many(tools.front(), std::vector<TopoDS_Shape>(tools.begin() + 1, tools.end()));
+}
+
 TopoDS_Shape cut_many(const TopoDS_Shape& base, const std::vector<TopoDS_Shape>& tools) {
     TopTools_ListOfShape args, tls;
     args.Append(base);

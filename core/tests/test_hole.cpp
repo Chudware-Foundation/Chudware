@@ -32,12 +32,15 @@
 #include <nlohmann/json.hpp>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <gp_Cone.hxx>
 
 #include "doc/document.h"
 #include "doc/selectors.h"
+#include "geom/booleans.h"
 #include "geom/features.h"
 #include "geom/hole.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
@@ -415,4 +418,62 @@ TEST_CASE("make_hole_tool drill point opens along its own axis") {
         CHECK(c.Apex().Z() == doctest::Approx(80.0 - tip_h).epsilon(1e-9));
     }
     CHECK(cones == 1);
+}
+
+TEST_CASE("make_hole_tools places the same tool at every hole") {
+    geom::HoleDims dims;
+    dims.diameter = 5.0;
+    dims.depth = 12.0;
+    dims.cbore_d = 9.0;
+    dims.cbore_depth = 3.0;
+    dims.csink_d = 10.0;
+    dims.csink_lift = 0.05;
+    const std::vector<Eigen::Vector3d> at{{0.1, 0.2, 10.05}, {31.7, -4.3, 10.05}, {-20.0, 55.5, 8.0}};
+    const auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props;
+    };
+    for (const geom::HoleStyle style :
+         {geom::HoleStyle::Simple, geom::HoleStyle::Cbore, geom::HoleStyle::Csink}) {
+        for (const double tip : {0.0, 118.0}) {
+            dims.tip_angle_deg = tip;
+            const Eigen::Vector3d drill(0.0, 0.6, -0.8);
+            const std::vector<TopoDS_Shape> tools = geom::make_hole_tools(at, drill, style, dims);
+            REQUIRE(tools.size() == at.size());
+            for (std::size_t i = 0; i < at.size(); ++i) {
+                const TopoDS_Shape alone = geom::make_hole_tool(at[i], drill, style, dims);
+                const GProp_GProps a = volume(tools[i]), b = volume(alone);
+                CHECK(a.Mass() == doctest::Approx(b.Mass()).epsilon(1e-12));
+                CHECK(a.CentreOfMass().Distance(b.CentreOfMass()) < 1e-9);
+            }
+        }
+    }
+    dims.diameter = 0.0;
+    CHECK(geom::make_hole_tools(at, -Eigen::Vector3d::UnitZ(), geom::HoleStyle::Csink, dims).empty());
+}
+
+TEST_CASE("combine_tools collects tools that lie apart and fuses the others") {
+    geom::HoleDims dims;
+    dims.diameter = 6.0;
+    dims.depth = 10.0;
+    const auto tools = [&](double pitch) {
+        return geom::make_hole_tools({{0, 0, 0}, {pitch, 0, 0}, {2 * pitch, 0, 0}},
+                                     -Eigen::Vector3d::UnitZ(), geom::HoleStyle::Simple, dims);
+    };
+    const auto solids = [](const TopoDS_Shape& s) {
+        std::vector<TopoDS_Shape> found;
+        for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) found.push_back(ex.Current());
+        return found;
+    };
+    const std::vector<TopoDS_Shape> apart = tools(6.5);
+    const std::vector<TopoDS_Shape> kept = solids(geom::combine_tools(apart));
+    REQUIRE(kept.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) CHECK(kept[i].IsSame(apart[i]));
+
+    CHECK(solids(geom::combine_tools(tools(4.0))).size() == 1);       // overlapping
+    CHECK(solids(geom::combine_tools({apart[0], apart[0]})).size() == 1);  // the same place twice
+    // A compound among the tools is looked into.
+    CHECK(solids(geom::combine_tools({geom::combine_tools({apart[0], apart[1]}), apart[2]})).size() == 3);
+    CHECK(geom::combine_tools({}).IsNull());
 }
