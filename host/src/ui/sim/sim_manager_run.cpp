@@ -594,6 +594,10 @@ void SimManager::runFatigue(AppState &st, Study &s) {
                    {"ultimate_mpa", sutUsed},
                    {"yield_mpa", matSy},
                    {"marin", {{"ka", ka}, {"kb", kb}, {"kc", kc}, {"kd", kd}}}};
+  // The ends of the cycle in the record count for a cycle given by its ends. With any other load type they can
+  // be left over from the one before it.
+  if (s.fatigueLoadType == 3 && record.contains("fatigue"))
+    copyNativeKeys(prep->fatigue, record["fatigue"], {"lmin", "lmax"});
   beginExportPrep(st, s, prep);
 }
 
@@ -1228,7 +1232,7 @@ void SimManager::finishStaticModalPrep(
       if (prep->canonical.contains("fatigue")) {
         const auto &fatigue = prep->canonical["fatigue"];
         copyNativeKeys(study["fatigue"], fatigue,
-                       {"lmin", "lmax", "load_ratio", "se_corrected_mpa", "se_base_mpa",
+                       {"load_ratio", "se_corrected_mpa", "se_base_mpa",
                         "ultimate_mpa", "yield_mpa"});
         if (fatigue.contains("load_type") && fatigue["load_type"].is_string()) {
           study["fatigue"]["load_type"] = fatigue["load_type"];
