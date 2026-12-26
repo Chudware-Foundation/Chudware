@@ -34,3 +34,19 @@ elif group == 'files':
     for name in ('simple_weave', 'weave', 'waterline', 'fiber', 'interval', 'batchpushcutter'):
         run(f'only_{name}_at_Od', {**base, name: off[name]})
         run(f'only_{name}_at_O2', {**off, name: base[name]})
+elif group == 'flags':
+    base = objs('release', rel)
+    def weave(tag, flags):
+        global files
+        keep, files = files, [f for f in files if os.path.basename(f) == 'weave.cpp']
+        o = objs(tag, flags); files = keep
+        run(tag, {**base, **o})
+    n = ['/DNDEBUG', '/openmp']
+    weave('O2_listing', ['/O2', '/Ob2', *n, '/FAs', '/Faweave.asm'])
+    weave('O1', ['/O1', *n]); weave('O2_Ob0', ['/O2', '/Ob0', *n]); weave('Ob2_no_g', ['/Ob2', '/Oi', '/Ot', *n])
+    weave('Os', ['/O2', '/Os', *n]); weave('no_intrin', ['/O2', '/Oi-', *n])
+    weave('no_strict', ['/O2', '/d2FH4-', *n]); weave('guard', ['/O2', '/GS-', *n])
+    weave('reducedopt', ['/O2', '/d2ReducedOptimizeHugeFunctions', *n]); weave('novec', ['/O2', '/d2Qvec-', *n]); weave('noslp', ['/O2', '/d2Qslp-', *n])
+    text = open('weave.asm', encoding='utf-8', errors='replace').read()
+    at = text.find('?face_traverse@Weave@weave@ocl@@'); at = text.index('PROC', at)
+    print('LISTING'); print(text[at-200:text.index('ENDP', at)])
