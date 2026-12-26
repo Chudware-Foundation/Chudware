@@ -28,6 +28,10 @@
 
 #include "doc/formats.h"
 #include "doc/session.h"
+#include <TopoDS_Compound.hxx>
+#include <gp_Ax2.hxx>
+#include <gp.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -360,6 +364,45 @@ TEST_CASE("STL exports native tangent cusps and sphere poles as closed oriented 
             CHECK(source_volume(shape) == doctest::Approx(expected).epsilon(1e-12));
             CHECK(BRepCheck_Analyzer(shape).IsValid());
         }
+    }
+}
+
+TEST_CASE("STL exports a plate with many holes as closed oriented raw facets") {
+    const double pi = std::acos(-1.0);
+    const auto cylinder = [](double x, double y, double z, double radius, double height) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, z), gp::DZ()), radius, height).Shape();
+    };
+    TopoDS_Compound holes;
+    BRep_Builder builder;
+    builder.MakeCompound(holes);
+    for (int i = 0; i < 10; ++i)
+        for (int j = 0; j < 10; ++j)
+            builder.Add(holes, cylinder(5 + 10 * i, 5 + 10 * j, -1, 2, (i + j) % 3 ? 10 : 4));
+    TopoDS_Shape plate = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(100, 100, 6).Shape(), holes).Shape();
+    plate = BRepAlgoAPI_Fuse(plate, cylinder(50, 50, 6, 2.5, 4)).Shape();  // a round island
+    REQUIRE(BRepCheck_Analyzer(plate).IsValid());
+    const double expected = source_volume(plate);
+    for (double deflection : {0.1, 0.005}) {
+        CAPTURE(deflection);
+        StlFile output;
+        chudware::doc::TessOptions tess;
+        tess.lin_deflection = deflection;
+        chudware::doc::export_bodies({plate}, output.path.string(), "stl", tess);
+        const auto facets = raw_stl(output.path, false);
+        double flattest = 1;  // height over longest side
+        for (const auto& facet : facets) {
+            const gp_Pnt p[3] = {{facet[0][0], facet[0][1], facet[0][2]},
+                                 {facet[1][0], facet[1][1], facet[1][2]},
+                                 {facet[2][0], facet[2][1], facet[2][2]}};
+            const double longest = std::max({p[0].Distance(p[1]), p[1].Distance(p[2]), p[2].Distance(p[0])});
+            const double area2 = gp_Vec(p[0], p[1]).Crossed(gp_Vec(p[0], p[2])).Magnitude();
+            flattest = std::min(flattest, area2 / (longest * longest));
+        }
+        CHECK(flattest > 1e-4);
+        const double actual = raw_closed_volume(facets);
+        // Chords inside the holes leave a little more material: at most the sagitta around them.
+        CHECK(actual > expected * (1 - 1e-6));
+        CHECK(actual - expected < 100 * 2 * pi * 2 * 6 * deflection);
     }
 }
 

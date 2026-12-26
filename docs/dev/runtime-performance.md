@@ -483,6 +483,28 @@ Milliseconds on a Windows laptop, medians of three calls, lower of two alternati
 | CAM reading, 100 countersunk holes | 2,264 | 868 |
 | CAM reading, 400 plain holes | stopped after 25,000 | 2,257 |
 
+### Mesh exports of plates with many holes
+
+STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part
+at the requested quality. The kernel takes seconds for a flat face with hundreds of holes, so these
+faces now go through the display's method for them (`mesh_with_flat_faces_apart`). It uses exactly
+the nodes on the face's edges, as the kernel does. Clipping ears can leave needles between nodes of
+different holes that are almost in line, so exports swap diagonals until the triangles are as well
+shaped as the kernel's (`even_out`). On 60 random plates the exports had the same nodes, triangle
+counts and volumes as before, and every one was closed.
+
+Milliseconds on a Windows laptop for a plate with 400 holes, fastest of several calls in
+alternating runs. Other work was running, so only the ratios count:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Size estimate | 2,234 | 342 |
+| STL | 2,347 | 500 |
+| 3MF | 2,262 | 456 |
+| GLB | 2,360 | 398 |
+| OBJ | 2,577 | 588 |
+| CAM reading | 5,449 | 3,173 |
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

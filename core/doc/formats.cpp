@@ -148,6 +148,7 @@
 #include <gp_Ax2.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include "geom/tessellate.h"
 #include "util/exchange_init.h"
 #include "util/platform_paths.h"  // mappedModulePath: the plugins beside this module
 #include <IGESControl_Controller.hxx>
@@ -541,13 +542,21 @@ TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = Te
     TopoDS_Shape target = shape;
     for (int attempt = 0;; ++attempt) {
         if (attempt > 0) BRepTools::Clean(target);
-        BRepMesh_IncrementalMesh m;
-        m.SetShape(target);
-        m.ChangeParameters().Deflection = deflection;
-        m.ChangeParameters().Relative = tess.relative;
-        m.ChangeParameters().Angle = tess.ang_deflection;
-        m.ChangeParameters().InParallel = Standard_True;
-        m.Perform(new ExportMeshContext);
+        IMeshTools_Parameters params;
+        params.Deflection = deflection;
+        params.Relative = tess.relative;
+        params.Angle = tess.ang_deflection;
+        params.InParallel = Standard_True;
+        const auto mesh = [](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+            BRepMesh_IncrementalMesh m;
+            m.SetShape(part);
+            m.ChangeParameters() = asked;
+            m.Perform(new ExportMeshContext);
+        };
+        if (attempt == 0 && !tess.relative)
+            geom::mesh_with_flat_faces_apart(target, params, mesh);
+        else
+            mesh(target, params);
         if (attempt == 3) return shape;
         target = faces_to_mesh_again(target);
         if (target.IsNull()) return shape;
