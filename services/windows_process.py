@@ -83,6 +83,8 @@ def process_tree(root: int, maximum: int) -> dict[int, tuple[int, int]]:
     Toolhelp supplies the parent graph without opening protected system processes.
     Query identity only for this tree, fail closed on inaccessible descendants, and
     keep traversing the captured graph if an intermediate parent exits during sampling.
+    A process keeps the number of a parent that is gone, and Windows gives that number to
+    new processes: one that started before its "parent" is not its child, and is left out.
     This does not attest escaped desktop SDK tools; the caller retains that refusal.
     """
     kernel = _kernel()
@@ -111,14 +113,16 @@ def process_tree(root: int, maximum: int) -> dict[int, tuple[int, int]]:
         children.setdefault(parent, []).append(pid)
     records: dict[int, tuple[int, int]] = {}
     visited: set[int] = set()
-    pending = [root]
+    pending = [(root, 0)]
     while pending:
-        pid = pending.pop()
+        pid, parent_start = pending.pop()
         if pid in visited:
             continue
-        visited.add(pid)
-        pending.extend(children.get(pid, ()))
         start = process_start(pid)
+        if start is not None and start < parent_start:
+            continue
+        visited.add(pid)
+        pending.extend((child, parent_start if start is None else start) for child in children.get(pid, ()))
         if start is not None:
             records[pid] = (parents[pid], start)
     if root not in records:
