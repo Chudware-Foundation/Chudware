@@ -6062,7 +6062,7 @@ static nlohmann::json fea_run_static_impl(
         } else if (more.size_mm < 0.8 * zone.size_mm && study.contains("step_path") && !(contact_interface_size_mm(study) > 0.0)) {
             json again = study;
             for (const char* file : {"vtu_path", "export_system_path"}) again.erase(file);
-            const json found = fea_run_static_impl(again, inherited_token, &more);
+            const json found = fea_run_static_impl(again, job.token(), &more);
             if (job.cancelled()) return json{{"ok", false}, {"error", "fea_static: cancelled"}};
             const json factor = found.contains("collapse_factor") ? found["collapse_factor"]
                               : found.contains("plasticity") ? found["plasticity"]["collapse_factor"] : json();

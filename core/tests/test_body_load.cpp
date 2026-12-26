@@ -304,6 +304,20 @@ TEST_CASE("a bar that is spun up bends backwards as the theory says") {
     CHECK((starts.pull(at) + Eigen::Vector3d(4, 5, 6).cross(r)).norm() < 1e-9);
 }
 
+TEST_CASE("a yielding part is not stopped by its own second pass when the run has a name to cancel it by") {
+    const Box bar{0, 0, 0, 120, 20, 6};
+    json s = study({bar}, 6.0, 0.3);
+    s["fixtures"].push_back(face(bar, 0, 0.0));
+    s["loads"] = json::array({{{"type", "force"}, {"vector", {0, 0, -340}}, {"faces", face(bar, 0, 120.0)}}});
+    s["material"]["plasticity"] = {{"enabled", true}};
+    s["job_id"] = "yielding bar";  // as the app gives it
+    const json out = solved(s);
+    // The whole section flows at 250 b h^2 / 4 = 45 N m, against 340 N at 120 mm. The mesh and the held end carry more.
+    const double factor = out["plasticity"]["collapse_factor"].get<double>();
+    CHECK(factor > 1.10);
+    CHECK(factor < 1.40);
+}
+
 TEST_CASE("weight and rotation that cannot be read are refused") {
     const Box bar{0, 0, 0, 60, 10, 10};
     json good = study({bar}, 5.0, 0.3);
