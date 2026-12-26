@@ -10,6 +10,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -108,7 +109,37 @@ TEST_CASE("weld: a rib on a plate, by edge, by its side and by the plate") {
     CHECK(welds_at(parts, at(parts[1], TopAbs_FACE, 3, 20, 25), 0.5, why).size() == 1);
     CHECK(welds_at(parts, at(parts[0], TopAbs_FACE, 0, 20, 10), 0.5, why).size() == 4);  // all around
     CHECK(welds_at(parts, at(parts[1], TopAbs_FACE, 0, 20, 40), 0.5, why).empty());
-    CHECK(why.find("No other part touches here") != std::string::npos);
+    CHECK(why.find("No weld fits here") != std::string::npos);
+}
+
+TEST_CASE("weld: the same rib drawn as one solid with its plate") {
+    const auto parts = solid_parts({BRepAlgoAPI_Fuse(box(-30, 0, 0, 60, 40, 10), box(-3, 5, 10, 6, 30, 30)).Shape()});
+    REQUIRE(parts.size() == 1);
+    std::string why;
+    const auto one = welds_at(parts, at(parts[0], TopAbs_EDGE, 3, 20, 10), 0.5, why);
+    INFO(why);
+    REQUIRE(one.size() == 1);
+    CHECK_FALSE(one[0].butt);
+    CHECK(one[0].thickness == Approx(6).epsilon(1e-3));
+    REQUIRE(one[0].path.size() == 2);
+    CHECK(one[0].path[0].Distance(one[0].path[1]) == Approx(30));
+    CHECK(one[0].path[0].X() == Approx(3));
+    CHECK(welds_at(parts, at(parts[0], TopAbs_FACE, 3, 20, 25), 0.5, why).size() == 1);
+    CHECK(welds_at(parts, at(parts[0], TopAbs_FACE, 0, 20, 0), 0.5, why).empty());  // its edges all point outwards
+    CHECK(welds_at(parts, at(parts[0], TopAbs_EDGE, 3, 20, 40), 0.5, why).empty());
+    // A tube is welded round here too.
+    const TopoDS_Shape boss = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 10), gp_Dir(0, 0, 1)), 20, 50).Shape();
+    const auto round = solid_parts({drill(BRepAlgoAPI_Fuse(box(-40, -40, 0, 80, 80, 10), boss).Shape(), 0, 0, -1, 17, 80)});
+    REQUIRE(round.size() == 1);
+    TopoDS_Shape outside;
+    for (TopExp_Explorer e(round[0], TopAbs_FACE); e.More(); e.Next()) {
+        const BRepAdaptor_Surface s(TopoDS::Face(e.Current()));
+        if (s.GetType() == GeomAbs_Cylinder && s.Cylinder().Radius() > 19) outside = e.Current();
+    }
+    const auto ring = welds_at(round, outside, 0.5, why);
+    REQUIRE(ring.size() == 1);
+    CHECK(ring[0].path.size() == 25);
+    CHECK(ring[0].thickness == Approx(3).epsilon(1e-2));
 }
 
 TEST_CASE("weld: only the part of an edge that touches") {

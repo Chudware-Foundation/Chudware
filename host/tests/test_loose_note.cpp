@@ -73,6 +73,14 @@ int main() {
     // peak, which includes the fixtures, is on a loose element.
     CHECK(*ln::legendElsewhere(summary, "von_mises") == 9.572 && !ln::legendElsewhere(summary, "fos"));
     CHECK(*ln::legendElsewhere(summary, "displacement_mag") == 0.0064);
+    // A warning loses its code and the input names, and ends like a sentence.
+    CHECK(ln::sentence("contact_pressure_coarse: the peak is low. Set Element size at contact (contact.interface_size_mm) to "
+                       "about 1.7 mm (or less)") ==
+          "The peak is low. Set Element size at contact to about 1.7 mm (or less).");
+    CHECK(ln::sentence("closed_gap: solve again with mesh_size_mm below the gap (delivered here: 3 mm), or raise "
+                       "contact.max_gap_mm") ==
+          "Solve again with Element size below the gap (delivered here: 3 mm), or raise Largest gap.");
+    CHECK(ln::sentence("Use a pin (dowel) at x: 3.") == "Use a pin (dowel) at x: 3." && ln::sentence("").empty());
     // A part that moves more than its own size has a reason instead of a safety factor.
     CHECK(ln::noSafetyFactor({{"min_fos", nullptr}, {"fos_note", "Not valid: x"}}) == "Not valid: x");
     CHECK(ln::noSafetyFactor(summary).empty() && ln::noSafetyFactor(json(3)).empty());

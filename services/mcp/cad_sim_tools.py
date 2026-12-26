@@ -7628,7 +7628,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
           welds=[{"path":[[x,y,z],[x,y,z],...], "leg_mm":5}, ...]
         path runs along the line where the parts meet, one entry per weld (a rib welded on
         both sides is two). A plate welded edge to edge is "type":"butt" with "depth_mm".
-        Or {"face": <a side face that ends where the parts meet>} finds the line and a size.
+        Or {"face": <a side face that ends where the parts meet>} finds the line and a size,
+        also in the inner corner of a part drawn as one solid.
         Optional: thickness_mm of the metal, process ("mig", "tig", "stick"), filler_mpa,
         haz_yield_mpa. The parts are tied along the welds only. The metal beside them gets the
         lower strength welding leaves: a published value for common aluminum, otherwise an

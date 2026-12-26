@@ -5177,3 +5177,8 @@ it is refused as before.
   factor is.
 - A warning that starts with `collapse_within_mesh_error:` means that the part carries the load by less than this.
 - There is no second search for an inline mesh, with `contact.interface_size_mm`, or where the first mesh is fine enough.
+
+## A weld in an inner corner of one solid (2026-12-26, additive)
+
+`doc_joint_at` with `kind: "weld"` also takes an inner corner of a part drawn as one solid, as an edge or as a face that ends
+in one. It gives the same `welds` entry, with the thickness of the thinner wall. Such a pick was refused before.

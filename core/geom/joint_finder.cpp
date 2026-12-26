@@ -310,6 +310,29 @@ void welds_on(const Parts& parts, int part, const TopoDS_Edge& edge, const TopTo
     }
 }
 
+// The weld in an inner corner of one part: its plates were drawn as one solid.
+void weld_in_corner(const Parts& parts, int part, const TopoDS_Edge& edge, const TopTools_ListOfShape& faces,
+                    std::vector<FoundWeld>& out) {
+    if (BRep_Tool::Degenerated(edge) || faces.Extent() != 2) return;
+    const BRepAdaptor_Curve curve(edge);
+    const double a = curve.FirstParameter(), b = curve.LastParameter(), middle = 0.5 * (a + b);
+    if (GCPnts_AbscissaPoint::Length(curve, a, b) < 1.0) return;
+    const gp_Pnt p = curve.Value(middle);
+    const auto n1 = normal_at(edge, TopoDS::Face(faces.First()), middle);
+    const auto n2 = normal_at(edge, TopoDS::Face(faces.Last()), middle);
+    if (!n1 || !n2 || std::abs(n1->Dot(*n2)) > 0.9) return;
+    const auto by = [&](double s1, double s2) { return p.Translated(0.05 * (gp_Vec(*n1) * s1 + gp_Vec(*n2) * s2)); };
+    if (parts.inside(part, by(1, 1)) || !parts.inside(part, by(1, -1)) || !parts.inside(part, by(-1, 1))) return;
+    FoundWeld w;
+    w.part = w.other = part;
+    const double t1 = parts.thickness(part, by(-0.1, 1), n1->Reversed()), t2 = parts.thickness(part, by(1, -0.1), n2->Reversed());
+    w.thickness = t1 > 0.0 && t2 > 0.0 ? std::min(t1, t2) : std::max(t1, t2);
+    if (!(w.thickness > 0.0)) return;
+    const int points = curve.GetType() == GeomAbs_Line ? 1 : 24;
+    for (int k = 0; k <= points; ++k) w.path.push_back(curve.Value(a + (b - a) * k / points));
+    out.push_back(std::move(w));
+}
+
 }  // namespace
 
 std::vector<TopoDS_Shape> solid_parts(const std::vector<TopoDS_Shape>& bodies) {
@@ -402,7 +425,14 @@ std::vector<FoundWeld> welds_at(const std::vector<TopoDS_Shape>& shapes, const T
             along(other, theirs, part, &pick);
         }
     }
-    if (out.empty()) why = "No other part touches here. Click the edge, or a side face, where two parts meet.";
+    if (out.empty()) {
+        TopTools_IndexedDataMapOfShapeListOfShape faces;
+        TopExp::MapShapesAndAncestors(shapes[static_cast<std::size_t>(part)], TopAbs_EDGE, TopAbs_FACE, faces);
+        for (int i = 1; i <= edges.Extent(); ++i)
+            if (faces.Contains(edges(i))) weld_in_corner(parts, part, TopoDS::Edge(edges(i)), faces.FindFromKey(edges(i)), out);
+    }
+    if (out.empty())
+        why = "No weld fits here. Click the line where two parts meet, or an inner corner of a part drawn as one solid.";
     return out;
 }
 

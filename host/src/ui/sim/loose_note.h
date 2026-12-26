@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -197,6 +198,43 @@ inline std::optional<double> legendElsewhere(const nlohmann::json &summary,
   if (!value || !value->is_number())
     return {};
   return value->get<double>();
+}
+
+// An engine warning as people read it. "mesh_shape: the mesh ..." starts with a code for agents, and
+// "(contact.interface_size_mm)" names an input that the text has just named in words. Other inputs get the
+// labels that the app gives them.
+inline std::string sentence(std::string text) {
+  static constexpr const char *kName = "abcdefghijklmnopqrstuvwxyz_";
+  const std::size_t code = text.find_first_not_of(kName);
+  if (code != std::string::npos && code > 0 && text.compare(code, 2, ": ") == 0)
+    text.erase(0, code + 2);
+  for (std::size_t open = text.find(" ("); open != std::string::npos; open = text.find(" (", open + 1)) {
+    const std::size_t close = text.find_first_not_of(std::string(kName) + ".", open + 2);
+    if (close != std::string::npos && text[close] == ')' &&
+        text.substr(open, close - open).find_first_of("._") != std::string::npos)
+      text.erase(open, close + 1 - open);
+  }
+  static constexpr const char *kLabels[][2] = {
+      {"contact.interface_size_mm", "Element size at contact"},
+      {"interface_size_mm", "Element size at contact"},
+      {"contact.max_gap_mm", "Largest gap"},
+      {"max_gap_mm", "Largest gap"},
+      {"contact.closed_fit", "Ignore small gaps"},
+      {"closed_fit", "Ignore small gaps"},
+      {"bond_gap_mm", "Join bodies across gaps up to"},
+      {"mesh_size_mm", "Element size"},
+      {"mesh_order 2 (tet10)", "quadratic elements"},
+      {"summary.max_von_mises_raw_mpa", "Peak incl. fixtures"},
+      {"reactions.moment_error_pct", "The error of the reaction moment in percent"}};
+  for (const auto &[name, label] : kLabels)
+    for (std::size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1))
+      text.replace(at, std::string(name).size(), label);
+  if (!text.empty()) {
+    text[0] = (char)std::toupper((unsigned char)text[0]);
+    if (std::isalnum((unsigned char)text.back()) || text.back() == ')' || text.back() == '%')
+      text += '.';
+  }
+  return text;
 }
 
 } // namespace ui::loosenote

@@ -233,7 +233,7 @@ void SimManager::drawJointsForm(AppState &st, Study &s) {
   const bool contact = s.type == StudyType::Contact;
   (void)takeFocus("contact");
   if (!contact && s.welds.empty())
-    kit::dimText("Is the part welded? Click Weld above, then the line where two parts meet. A weld cracks long "
+    kit::dimText("Is the part welded? Click Weld above, then the line where two plates meet. A weld cracks long "
                  "before the metal around it, so the life is too long without it.");
   if (contact && s.bolts.empty() && s.welds.empty())
     kit::emptyState("study_contact", "No bolts or welds yet",

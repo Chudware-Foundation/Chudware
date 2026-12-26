@@ -642,14 +642,7 @@ void simmgr::drawEngineWarnings(const nlohmann::json &warnings) {
   for (const auto &item : warnings) {
     if (!item.is_string())
       continue;
-    const std::string w = item.get<std::string>();
-    // "mesh_shape: the mesh ..." carries a code for agents; people read the sentence.
-    std::size_t start = w.find_first_not_of("abcdefghijklmnopqrstuvwxyz_");
-    start = start != std::string::npos && start > 0 && w.compare(start, 2, ": ") == 0 ? start + 2 : 0;
-    std::string text = w.substr(start);
-    if (start > 0 && !text.empty())
-      text[0] = (char)std::toupper((unsigned char)text[0]);
-    kit::inlineStatus(text.c_str(), kit::Tone::Warn);
+    kit::inlineStatus(loosenote::sentence(item.get<std::string>()).c_str(), kit::Tone::Warn);
   }
 }
 

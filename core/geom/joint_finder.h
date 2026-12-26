@@ -37,7 +37,8 @@ std::vector<FoundBolt> bolts_at(const std::vector<TopoDS_Shape>& parts, const To
                                 std::string& why);
 
 // `pick` is an edge where two parts meet, or a face: its edges that touch another part, or the
-// outline of the parts standing on it.
+// outline of the parts standing on it. Where no other part touches, its inner corners: the plates may be
+// drawn as one solid.
 std::vector<FoundWeld> welds_at(const std::vector<TopoDS_Shape>& parts, const TopoDS_Shape& pick, double max_gap,
                                 std::string& why);
 

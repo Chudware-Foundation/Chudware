@@ -1026,7 +1026,7 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
           std::string(tool.help) +
           (pressed         ? " Click to stop applying it."
            : bolt          ? " Click it, then click a hole."
-           : joint         ? " Click it, then click the line where two parts meet."
+           : joint         ? " Click it, then click the line where two parts meet, or an inner corner."
            : topologyStudy ? " Click it, then click model faces."
                            : " Click it, then click model faces, or drag it onto one.");
       kit::itemTooltip(tip.c_str());
@@ -1044,7 +1044,7 @@ void SimManager::drawSetupTools(AppState &st, Study &s, bool locked) {
       kit::dimText("Click a hole that goes through the parts. Click it again to remove the bolt. "
                    "Esc to finish.");
     } else if (armedWell_ == kArmWeld) {
-      kit::dimText("Click the line where two parts meet. Click it again to remove the weld. "
+      kit::dimText("Click the line where two parts meet, or an inner corner of one part. Click it again to remove the weld. "
                    "Esc to finish.");
     } else if (topologyStudy) {
       kit::dimText("Click faces in the viewport to add or remove them. The values are in the "

@@ -3611,6 +3611,8 @@ TEST_CASE("welds: a repeated load gives each weld the life of its own class") {
         INFO(out.value("error", std::string()));
         REQUIRE(out["ok"] == true);
         REQUIRE(out["welds"]["welds"].size() == 2);
+        // The faces beside a weld press on each other as the mesh has it. No size of element settles that.
+        CHECK(out.value("warnings", nlohmann::json::array()).dump().find("contact_pressure_coarse") == std::string::npos);
         for (const auto& w : out["welds"]["welds"])
             for (const auto& c : w["checks"])
                 MESSAGE(across, " across, ", fx, " N aside, ", fz, " N up: ", c.dump());

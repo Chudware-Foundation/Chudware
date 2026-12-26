@@ -196,7 +196,7 @@ std::string SimManager::pickHint(AppState &st) const {
   if (armedWell_ == kArmBolt)
     return "Bolt: click holes to add or remove bolts. Esc to finish.";
   if (armedWell_ == kArmWeld)
-    return "Weld: click the lines where two parts meet to add or remove welds. Esc to finish.";
+    return "Weld: click the lines where two parts or plates meet to add or remove welds. Esc to finish.";
   const Study &s = studies_[sel_];
   const std::string token = armedTool(s);
   for (const SetupTool &tool : setupTools(s, node_))

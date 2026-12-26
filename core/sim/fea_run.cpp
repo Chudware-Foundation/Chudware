@@ -6909,7 +6909,13 @@ static nlohmann::json fea_run_static_impl(
         } else if (nodes_per_elem == 10) {  // linear elements are a draft and give no figure to settle
             constexpr double kSettled = 0.05;
             const double size = contact_interface_size > 0.0 ? contact_interface_size : contact_set.interface_h_mm;
+            // A weld holds its parts at a line, and the mesh alone decides how hard they press beside it.
+            const std::unordered_set<int> under_bead(weld_nodes.begin(), weld_nodes.end());
+            std::unordered_set<int> welded;
+            for (const ContactSpring& s : contact_set.springs)
+                if (under_bead.count(s.a) || under_bead.count(s.b)) welded.insert(s.group);
             for (const FeaContactGroup& g : contact_report.groups) {
+                if (welded.count(g.group)) continue;
                 if (g.peak_pressure_loss <= kSettled || g.contact_force_n < 0.01 * pushed) continue;
                 const std::array<int, 2> bodies = group_bodies(g.group);
                 char text[480];

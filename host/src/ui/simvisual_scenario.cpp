@@ -35,6 +35,7 @@
 #include "doc_tabs.h"
 #include "legend.h"
 #include "scenarios_internal.h"
+#include "sim/loose_note.h"
 #include "sim/sim_scene.h"
 #include "sim_manager.h"
 #include "viewport_panel.h"
@@ -979,13 +980,9 @@ State::Step reopenedPictures(AppState& st, int step) {
     static std::string study;
     static int saved;
     const std::string file = g.states[g.index].name + ".step+", path = g.dir + "/" + file;
-    // The panel shows a warning without its code, from a capital letter on.
     const auto shown = [&] {
         for (const json& warning : warnings) {
-            std::string text = warning.get<std::string>();
-            const std::size_t code = text.find(": ");
-            if (code != std::string::npos && text.find(' ') > code) text.erase(0, code + 2);
-            text[0] = char(std::toupper((unsigned char)text[0]));
+            const std::string text = loosenote::sentence(warning.get<std::string>());
             if (!scenario_detail::shotItem(text.c_str(), false)) return false;
         }
         return !warnings.empty();
