@@ -446,6 +446,10 @@ public:
         return sel_ >= 0 && sel_ < static_cast<int>(studies_.size()) ?
                studies_[sel_].advResult : nlohmann::json();
     }
+    nlohmann::json activeStudySummary() const {
+        return sel_ >= 0 && sel_ < static_cast<int>(studies_.size()) ?
+               studies_[sel_].resultSummary : nlohmann::json();
+    }
     bool configureActiveStudy(AppState& st, const nlohmann::json& definition, std::string& error);
     nlohmann::json activeEmParameters() const;
     bool configureEmParameters(const nlohmann::json& parameters, std::string& error);

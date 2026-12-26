@@ -5037,6 +5037,21 @@ it is refused as before.
 - `sim_run_static` with contact accepts `stress_change_from`, a list with the `displacement` of other loads on the same
   mesh. It then returns `von_mises_change`, for each of them the von Mises stress of the difference per node.
 
+## The worst load inside a fatigue cycle (2026-12-26, additive)
+
+- `sim_run_fatigue` with `contact` or `bolts` also solves the loads between `lmin` and `lmax` where parts begin or stop
+  touching, when a node is worse off there. It takes up to 8 more solves, and none where the stress goes straight from
+  one end to the other.
+- `summary.cycle_loads` lists the solved loads in rising order, as factors like `lmin` and `lmax`.
+  `summary.crit_loads` has the two between which the worst node for Goodman swings. Both are absent when
+  `cycle_ends` is `"scaled"`.
+- `two_stress_cycles` now holds for every load at which the stress of the worst node turns back, not only for no load.
+- A `cycle_not_searched_through` warning says that 8 were not enough, or that one of these loads has no answer. The
+  result then comes from the loads that were solved.
+- `sim_run_static` with contact accepts `stress_rate: true`. It then returns `stress_rate`, six lists (xx, yy, zz, xy, yz,
+  xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
+- `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
+
 ## Glued faces carry load over their area (2026-12-25)
 
 - Bonded faces, and faces joined by `bond_gap_mm` or a weld, follow each other over the whole area where they lie over

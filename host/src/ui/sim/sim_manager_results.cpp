@@ -1284,6 +1284,15 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                                       "endurance limit."
                                     : "Cycles to failure from the S-N curve."});
         }
+        // Parts that begin or stop touching can stress the worst point most between the ends of the cycle.
+        const auto loads = sm.find("cycle_loads"), worst = sm.find("crit_loads");
+        if (loads != sm.end() && worst != sm.end() && !loads->empty())
+          for (const auto &at : *worst)
+            if (at != loads->front() && at != loads->back() && at != 0.0)
+              chips.push_back({"Worst at", kit::fmtValue(100.0 * at.get<double>(), 2) + "% of the load",
+                               kit::Tone::Neutral,
+                               "Parts begin or stop touching at this load, and the stress at the worst point turns "
+                               "there. The life counts with it."});
         verdict = std::string((lifeLoose ? lifeRest >= 1e6 : infinite) ? "Infinite life"
                                                                        : "Finite life") +
                   (lifeLoose ? std::string(", leaving out ") + lifeWords.without + "," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +

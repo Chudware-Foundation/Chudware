@@ -5734,6 +5734,7 @@ static nlohmann::json fea_run_static_impl(
                         {"error", "fea_static: stress_change_from needs a list with the displacement of other loads "
                                   "on this mesh, in an elastic study with contact"}};
     }
+    contact_solver_opts.stress_rate = contact_enabled && !plastic_enabled && study.value("stress_rate", false);
     const std::vector<int>& weld_nodes = contact_solver_opts.weld_nodes;
     const char* masked_reduction = weld_nodes.empty() ? "node_averaged_excluding_fixture_ring2"
                                                       : "node_averaged_excluding_fixture_ring2_and_weld_bead";
@@ -6238,7 +6239,9 @@ static nlohmann::json fea_run_static_impl(
                                                       r.displacement, softest, nu, yields);
         if (off <= kMaxPointError * r.max_disp_mm) few_points_error = off / r.max_disp_mm;
     }
-    if (contact_enabled && !contact_resolution.resolved && few_points_error < 0.0) {
+    // Inside a load cycle every contact begins at a few points (fea_fatigue.cpp).
+    const bool begins = contact_resolution.few_points && study.value("inside_cycle", false);
+    if (contact_enabled && !contact_resolution.resolved && few_points_error < 0.0 && !begins) {
         json fail{{"ok", false},
                   {"error", "fea_static: " + contact_resolution.reason},
                   {"contact", contact_json()},
@@ -6570,6 +6573,7 @@ static nlohmann::json fea_run_static_impl(
     // block: the equilibrium check and the contact resultants have to be read together.
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
     if (!r.von_mises_change.empty()) out["von_mises_change"] = r.von_mises_change;
+    if (!r.stress_rate[0].empty()) out["stress_rate"] = r.stress_rate;
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);
