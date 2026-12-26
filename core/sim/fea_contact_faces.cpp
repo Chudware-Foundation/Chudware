@@ -79,6 +79,59 @@ Polygon common(Polygon out, const Polygon& other) {
     return out;
 }
 
+// Points of a convex polygon and the area each stands for.
+using Points = std::vector<std::pair<Eigen::Vector2d, double>>;
+
+Points glue_points(const Polygon& p) {
+    Points out;
+    for (std::size_t i = 2; i < p.size(); ++i) {
+        const Eigen::Vector2d a = p[i - 1] - p[0], b = p[i] - p[0];
+        for (const auto& q : kTriangle) out.emplace_back(p[0] + q[0] * a + q[1] * b, 0.5 * cross(a, b) * q[2]);
+    }
+    return out;
+}
+
+// Exact for one quadratic movement. The corners of the polygon and the middles of its triangles:
+Points rim_points(const Polygon& p) {
+    Points out;
+    for (const Eigen::Vector2d& corner : p) out.emplace_back(corner, 0.0);
+    for (std::size_t i = 2; i < p.size(); ++i) {
+        const double area = 0.5 * cross(p[i - 1] - p[0], p[i] - p[0]);
+        for (const std::size_t corner : {std::size_t{0}, i - 1, i}) out[corner].second += area / 12.0;
+        out.emplace_back((p[0] + p[i - 1] + p[i]) / 3.0, 0.75 * area);
+    }
+    return out;
+}
+
+// Or three of equal weight round the middle, as far out as the polygon is wide each way. The first lies
+// towards the furthest corner, so that a mirrored mesh has mirrored points.
+Points three_points(const Polygon& p) {
+    Eigen::Vector2d middle = Eigen::Vector2d::Zero();
+    Eigen::Matrix2d spread = Eigen::Matrix2d::Zero();
+    double area = 0.0;
+    for (std::size_t i = 2; i < p.size(); ++i) {
+        const double part = 0.5 * cross(p[i - 1] - p[0], p[i] - p[0]);
+        const Eigen::Vector2d sum = p[0] + p[i - 1] + p[i];
+        area += part;
+        middle += part * sum / 3.0;
+        spread += part / 12.0 * (sum * sum.transpose() + p[0] * p[0].transpose() + p[i - 1] * p[i - 1].transpose() +
+                                 p[i] * p[i].transpose());
+    }
+    middle /= area;
+    spread = spread / area - middle * middle.transpose();
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> width(spread);
+    const Eigen::Matrix2d reach = width.operatorSqrt(), back = width.operatorInverseSqrt();
+    Eigen::Vector2d first = Eigen::Vector2d::Zero();
+    for (const Eigen::Vector2d& corner : p)
+        if (const Eigen::Vector2d out = back * (corner - middle); out.norm() > (1.0 + 1e-6) * first.norm()) first = out;
+    Points out;
+    for (int k = 0; k < 3; ++k) {
+        const double turn = std::atan2(first(1), first(0)) + 2.0 * 3.14159265358979323846 / 3.0 * k;
+        out.emplace_back(middle + std::sqrt(2.0) * reach * Eigen::Vector2d(std::cos(turn), std::sin(turn)), area / 3.0);
+    }
+    return out;
+}
+
 }  // namespace
 
 ContactFaces::ContactFaces(const std::vector<double>& points, std::vector<ContactFace> faces, double reach)
@@ -97,49 +150,6 @@ ContactFaces::ContactFaces(const std::vector<double>& points, std::vector<Contac
         auto& grid = grids_[cell];
         each_cell(low, high, cell, [&](long long key) { grid[key].push_back(static_cast<int>(i)); });
     }
-}
-
-std::vector<ContactFaces::Point> ContactFaces::points_of(const ContactFace& face) const {
-    // u, v and share of the area.
-    using Rule = std::vector<std::array<double, 3>>;
-    static const double g = 0.5 / std::sqrt(3.0);
-    static const Rule kThree = {{1.0 / 6, 1.0 / 6, 1.0 / 3}, {2.0 / 3, 1.0 / 6, 1.0 / 3}, {1.0 / 6, 2.0 / 3, 1.0 / 3}};
-    static const Rule kSix = [] {
-        Rule rule;
-        for (const auto& q : kTriangle) rule.push_back({q[0], q[1], q[2]});
-        return rule;
-    }();
-    static const Rule kQuad = {{0.5 - g, 0.5 - g, 0.25}, {0.5 + g, 0.5 - g, 0.25}, {0.5 + g, 0.5 + g, 0.25}, {0.5 - g, 0.5 + g, 0.25}};
-    // The same with points in the corners, a hair inside so that they face what the face faces.
-    const auto inside = [](Rule rule, double middle) {
-        for (auto& q : rule)
-            for (std::size_t c = 0; c < 2; ++c) q[c] += 1e-3 * (middle - q[c]);
-        return rule;
-    };
-    static const Rule kThreeRim = inside({{0, 0, 1.0 / 12}, {1, 0, 1.0 / 12}, {0, 1, 1.0 / 12}, {1.0 / 3, 1.0 / 3, 0.75}}, 1.0 / 3);
-    static const Rule kSixRim = inside({{0, 0, 0.05}, {1, 0, 0.05}, {0, 1, 0.05}, {0.5, 0, 2.0 / 15}, {0.5, 0.5, 2.0 / 15},
-                                        {0, 0.5, 2.0 / 15}, {1.0 / 3, 1.0 / 3, 0.45}}, 1.0 / 3);
-    static const Rule kQuadRim = inside({{0, 0, 1.0 / 36}, {1, 0, 1.0 / 36}, {1, 1, 1.0 / 36}, {0, 1, 1.0 / 36},
-                                         {0.5, 0, 1.0 / 9}, {1, 0.5, 1.0 / 9}, {0.5, 1, 1.0 / 9}, {0, 0.5, 1.0 / 9},
-                                         {0.5, 0.5, 4.0 / 9}}, 0.5);
-    std::vector<Point> out;
-    for (const auto& q : face.count == 3 ? (face.rim ? kThreeRim : kThree)
-                       : face.count == 4 ? (face.rim ? kQuadRim : kQuad) : (face.rim ? kSixRim : kSix)) {
-        const FaceShape s = face_shape(face.count, q[0], q[1]);
-        Point p;
-        p.at.setZero();
-        Vector3d du = Vector3d::Zero(), dv = Vector3d::Zero();
-        for (std::size_t k = 0; k < static_cast<std::size_t>(face.count); ++k) {
-            const Vector3d x = node(face.nodes[k]);
-            p.at += s.n[k] * x;
-            du += s.du[k] * x;
-            dv += s.dv[k] * x;
-        }
-        p.area = (face.count == 4 ? 1.0 : 0.5) * du.cross(dv).norm() * q[2];
-        p.weights = s.n;
-        out.push_back(p);
-    }
-    return out;
 }
 
 bool ContactFaces::meet(const ContactFace& f, const Vector3d& from, const Vector3d& line, double& u, double& v,
@@ -173,7 +183,33 @@ bool ContactFaces::meet(const ContactFace& f, const Vector3d& from, const Vector
     return false;
 }
 
-void ContactFaces::shared(double opposition, const std::function<void(const Shared&)>& visit) const {
+bool ContactFaces::between(const ContactFace& low, const ContactFace& high, const Vector3d& from, const Vector3d& line,
+                           Shared::Point& p) const {
+    const auto side = [&](const ContactFace& f, Hit& hit, std::array<Vector3d, 6>& slopes) {
+        double u = 0.0, v = 0.0;
+        if (!meet(f, from, line, u, v, hit)) return false;
+        const FaceShape s = face_shape(f.count, u, v);
+        Eigen::Matrix3d along = Eigen::Matrix3d::Zero();
+        for (std::size_t k = 0; k < static_cast<std::size_t>(f.count); ++k) {
+            along.row(0) += s.du[k] * node(f.nodes[k]).transpose();
+            along.row(1) += s.dv[k] * node(f.nodes[k]).transpose();
+        }
+        along.row(2) = line.transpose();
+        const Eigen::Matrix3d back = along.inverse();
+        for (std::size_t k = 0; k < static_cast<std::size_t>(f.count); ++k)
+            slopes[k] = back * Vector3d(s.du[k], s.dv[k], 0.0);
+        return true;
+    };
+    Hit on_low, on_high;
+    if (!side(low, on_low, p.low_slopes) || !side(high, on_high, p.high_slopes)) return false;
+    p.gap = on_high.gap - on_low.gap;
+    p.at = 0.5 * (on_low.at + on_high.at);
+    p.low_weights = on_low.weights;
+    p.high_weights = on_high.weights;
+    return true;
+}
+
+void ContactFaces::shared(double opposition, Use use, const std::function<void(const Shared&)>& visit) const {
     const auto look = [&](const ContactFace& one, const ContactFace& two) {
         if (one.body == two.body || one.outward.dot(two.outward) > -opposition) return;
         Shared both;
@@ -194,39 +230,17 @@ void ContactFaces::shared(double opposition, const std::function<void(const Shar
         };
         const Polygon low = seen(*both.low), high = seen(*both.high);
         const Polygon piece = common(low, high);
-        if (piece.size() < 3 || !(area_of(piece) > 1e-9 * std::min(area_of(low), area_of(high)))) return;
+        const double smallest = 1e-9 * std::min(area_of(low), area_of(high));
+        if (piece.size() < 3 || !(area_of(piece) > smallest)) return;
         const double reach = reach_ + one.sag + two.sag;
-        const auto side = [&](const ContactFace& f, const Vector3d& from, Hit& hit, std::array<Vector3d, 6>& slopes) {
-            double u = 0.0, v = 0.0;
-            if (!meet(f, from, both.normal, u, v, hit)) return false;
-            const FaceShape s = face_shape(f.count, u, v);
-            Eigen::Matrix3d along = Eigen::Matrix3d::Zero();
-            for (std::size_t k = 0; k < static_cast<std::size_t>(f.count); ++k) {
-                along.row(0) += s.du[k] * node(f.nodes[k]).transpose();
-                along.row(1) += s.dv[k] * node(f.nodes[k]).transpose();
-            }
-            along.row(2) = both.normal.transpose();
-            const Eigen::Matrix3d back = along.inverse();
-            for (std::size_t k = 0; k < static_cast<std::size_t>(f.count); ++k)
-                slopes[k] = back * Vector3d(s.du[k], s.dv[k], 0.0);
-            return true;
-        };
-        for (std::size_t i = 2; i < piece.size(); ++i) {
-            const Eigen::Vector2d a = piece[i - 1] - piece[0], b = piece[i] - piece[0];
-            for (const auto& q : kTriangle) {
-                const Eigen::Vector2d at = piece[0] + q[0] * a + q[1] * b;
-                const Vector3d from = origin + at(0) * across + at(1) * up;
-                Shared::Point p;
-                Hit on_low, on_high;
-                if (!side(*both.low, from, on_low, p.low_slopes) || !side(*both.high, from, on_high, p.high_slopes)) continue;
-                p.gap = on_high.gap - on_low.gap;
-                if (std::abs(p.gap) > reach) continue;
-                p.at = 0.5 * (on_low.at + on_high.at);
-                p.area = 0.5 * cross(a, b) * q[2];
-                p.low_weights = on_low.weights;
-                p.high_weights = on_high.weights;
+        for (const auto& [at, area] : use == Use::Glue       ? glue_points(piece)
+                                      : one.rim || two.rim ? rim_points(piece)
+                                                           : three_points(piece)) {
+            Shared::Point p;
+            p.area = area;
+            if (area > smallest && between(*both.low, *both.high, origin + at(0) * across + at(1) * up, both.normal, p) &&
+                std::abs(p.gap) <= reach)
                 both.points.push_back(p);
-            }
         }
         if (!both.points.empty()) visit(both);
     };

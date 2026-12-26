@@ -2026,8 +2026,8 @@ namespace {
 //   1. which solid does this node belong to?  -> the one the mesh names. Where it
 //      names none, the one whose boundary is nearest: a midside node on a chord can
 //      be nearer to the other body than to its own when the clearance is small,
-//   2. how far is the node from the OTHER solid's boundary, signed?
-// Both are the same primitive, so one memo table serves both.
+//   2. how far is the point from the face of either solid that the push goes through?
+// Answers are kept, because the same point is asked about more than once.
 class CadGapProbe final : public ContactGapProbe {
 public:
     CadGapProbe(std::vector<TopoDS_Solid> solids, double reach_mm,
@@ -2057,17 +2057,15 @@ public:
 
     std::size_t bodies() const { return bodies_.size(); }
 
-    bool gap_at(int node, const double* p, int other, const double* q, double& gap_mm) const override {
+    bool gap_at(int node, const double* p, int other, const double* q, const double* toward,
+                double& gap_mm) const override {
         const int own = owner(node, p), across = owner(other, q);
         if (own < 0 || across < 0 || own == across) return false;
-        const Measurement& to_other = measurement(p, across);
-        if (!std::isfinite(to_other.gap)) return false;
-        gap_mm = to_other.gap;
         // A point of a flat facet lies off its own round face, on a coarse mesh by several hundredths
         // of a millimetre. That is not part of the gap.
-        const Measurement& to_own = measurement(p, own);
-        if (std::isfinite(to_own.gap)) gap_mm += to_own.gap;
-        return true;
+        const double gap = facing(p, across, toward).away - facing(p, own, toward).away;
+        if (std::isfinite(gap)) gap_mm = gap;
+        return std::isfinite(gap);
     }
 
     bool normal_at(int node, const double* p, int other, const double* q,
@@ -2088,32 +2086,7 @@ public:
         // Without a name from the mesh, both nodes can read as one body's where the gap closes.
         for (int b = 0; own_p == own_q && b < body; ++b)
             if (std::isfinite(measurement(p, b).gap) && std::isfinite(measurement(q, b).gap)) body = b;
-        const gp_Pnt pnt(p[0], p[1], p[2]);
-        const gp_Vec wanted(toward[0], toward[1], toward[2]);
-        const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(pnt);
-        direction = {0.0, 0.0, 0.0};
-        double best = 0.5;
-        for (const Facet& facet : bodies_[static_cast<std::size_t>(body)].faces) {
-            if (facet.box.IsOut(pnt)) continue;
-            BRepExtrema_DistShapeShape dss(vertex, facet.face, Extrema_ExtFlag_MIN);
-            if (!dss.IsDone() || dss.NbSolution() < 1 || dss.Value() > reach_) continue;
-            // The whole surface, not the face's edge: at a rim that is still along the radius.
-            GeomAPI_ProjectPointOnSurf foot(pnt, BRep_Tool::Surface(facet.face));
-            if (foot.NbPoints() < 1) continue;
-            double u = 0.0, v = 0.0;
-            foot.LowerDistanceParameters(u, v);
-            gp_Pnt on;
-            gp_Vec du, dv;
-            BRep_Tool::Surface(facet.face)->D1(u, v, on, du, dv);
-            gp_Vec normal = du.Crossed(dv);
-            if (normal.Magnitude() < 1e-12) continue;
-            normal.Normalize();
-            const double facing = normal.Dot(wanted) / std::max(wanted.Magnitude(), 1e-12);
-            if (std::abs(facing) <= best) continue;
-            best = std::abs(facing);
-            for (int axis = 0; axis < 3; ++axis)
-                direction[axis] = std::copysign(1.0, facing) * normal.Coord(axis + 1);
-        }
+        direction = facing(p, body, toward).normal;
         return true;
     }
 
@@ -2140,6 +2113,44 @@ private:
         std::lock_guard<std::mutex> lock(mu_);
         const auto [it, fresh] = memo_.try_emplace({p[0], p[1], p[2], static_cast<double>(b)});
         if (fresh) it->second = measure(p, b);
+        return it->second;
+    }
+
+    // The nearest face of body `b` that a push along `toward` goes through, more or less square to it.
+    struct Facing {
+        double away = std::numeric_limits<double>::quiet_NaN();  // from the point to the face, mm, signed along the push
+        std::array<double, 3> normal{};  // of the face, on the side of the push; zero when there is none
+    };
+    const Facing& facing(const double* p, int b, const double* toward) const {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto [it, fresh] = facing_.try_emplace(
+            {p[0], p[1], p[2], toward[0], toward[1], toward[2], static_cast<double>(b)});
+        if (!fresh) return it->second;
+        const gp_Pnt pnt(p[0], p[1], p[2]);
+        const gp_Vec wanted(toward[0], toward[1], toward[2]);
+        const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(pnt);
+        double nearest = reach_;
+        for (const Facet& facet : bodies_[static_cast<std::size_t>(b)].faces) {
+            if (facet.box.IsOut(pnt)) continue;
+            BRepExtrema_DistShapeShape dss(vertex, facet.face, Extrema_ExtFlag_MIN);
+            if (!dss.IsDone() || dss.NbSolution() < 1 || !(dss.Value() < nearest)) continue;
+            // The whole surface, not the face's edge: at a rim that is still along the radius.
+            GeomAPI_ProjectPointOnSurf foot(pnt, BRep_Tool::Surface(facet.face));
+            if (foot.NbPoints() < 1) continue;
+            double u = 0.0, v = 0.0;
+            foot.LowerDistanceParameters(u, v);
+            gp_Pnt on;
+            gp_Vec du, dv;
+            BRep_Tool::Surface(facet.face)->D1(u, v, on, du, dv);
+            gp_Vec normal = du.Crossed(dv);
+            if (normal.Magnitude() < 1e-12) continue;
+            normal.Normalize();
+            const double square = normal.Dot(wanted) / std::max(wanted.Magnitude(), 1e-12);
+            if (std::abs(square) <= 0.5) continue;
+            if (square < 0.0) normal.Reverse();
+            nearest = dss.Value();
+            it->second = {gp_Vec(pnt, on).Dot(normal), {normal.X(), normal.Y(), normal.Z()}};
+        }
         return it->second;
     }
 
@@ -2190,6 +2201,7 @@ private:
     double reach_ = 0.0;
     mutable std::mutex mu_;
     mutable std::map<std::array<double, 4>, Measurement> memo_;
+    mutable std::map<std::array<double, 7>, Facing> facing_;
 };
 
 }  // namespace

@@ -971,7 +971,7 @@ struct BallOnFlat : ContactGapProbe {
             return {side / (4 * W * W), 0, -down / (4 * W * W) + 0.75 * side * x[0] / (W * W * W)}; }, F);
         return F;
     }
-    bool gap_at(int, const double* at, int, const double*, double& gap) const override {
+    bool gap_at(int, const double* at, int, const double*, const double*, double& gap) const override {
         gap = (at[0] * at[0] + at[1] * at[1]) / (2 * R);
         return true;
     }
@@ -1086,7 +1086,7 @@ TEST_CASE("friction: a slanted load that grows in proportion slides nowhere belo
             std::printf("[friction] slanted load in %d part(s), Q %.1f mu P: sliding points carry %.3f of the push (exact 0), "
                         "friction is off Q/P x push by %.3f of Q, moves %.4e mm, passes %d\n",
                         parts, share, sliding_part(rep), off / (share * mu * P), r.max_disp_mm, rep.contact_iterations);
-            // Close to the limit a few points at the rim slide: 0.060 here, 0.048 and 0.030 on 10 and
+            // Close to the limit a few points at the rim slide: 0.023 here, 0.043 and 0.010 on 10 and
             // 12 elements instead of 8.
             CHECK(sliding_part(rep) < (share < 0.9 ? 1e-9 : 0.08));
             CHECK(off / (share * mu * P) < 0.08);
