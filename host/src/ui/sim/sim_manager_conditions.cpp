@@ -514,8 +514,7 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
     if (load.pressure) maxPressure = std::max(maxPressure, std::fabs(load.pressureMpa));
     else maxForce = std::max(maxForce, length3({load.vec[0], load.vec[1], load.vec[2]}));
   }
-  const bool loaded = isStaticFamily(s.type) || s.type == StudyType::Buckling ||
-                      s.type == StudyType::Fatigue || thermal;
+  const bool loaded = takesWeight(s.type) || thermal;
   for (int i = 0; i < (int)s.loads.size(); ++i) {
     const SimLoad &load = s.loads[i];
     if (!loaded && !load.mass) continue;

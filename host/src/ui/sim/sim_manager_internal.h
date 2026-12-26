@@ -106,18 +106,18 @@ inline bool isStaticFamily(StudyType t) {
   return t == StudyType::Static || t == StudyType::Contact;
 }
 
-// Studies whose parts can be pulled by their own weight. A buckling load has no rotation.
+// Studies of how a part swings. Loads are optional there: they stay while it vibrates and change how stiff it is.
+inline bool vibrates(StudyType t) { return t == StudyType::Modal || t == StudyType::FreqResponse; }
+
+// Studies whose parts can be pulled by their own weight, and carry attached masses.
 inline bool takesWeight(StudyType t) {
-  return isStaticFamily(t) || t == StudyType::Fatigue || t == StudyType::Buckling;
-}
-inline bool takesMasses(StudyType t) {
-  return takesWeight(t) || t == StudyType::Modal || t == StudyType::FreqResponse;
+  return isStaticFamily(t) || t == StudyType::Fatigue || t == StudyType::Buckling || vibrates(t);
 }
 // The loads that are not attached masses.
 inline std::size_t forceCount(const Study &s) {
   return (std::size_t)std::count_if(s.loads.begin(), s.loads.end(), [](const SimLoad &ld) { return !ld.mass; });
 }
-inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling; }
+inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling && !vibrates(t); }
 
 // What is wrong with the weight and rotation settings, or null.
 inline const char *pullIssue(const Study &s) {
@@ -143,8 +143,9 @@ inline bool pullsItself(const Study &s) {
 
 // A fatigue life, a buckling load and a vibration response are verdicts, and linear elements put them
 // on the unsafe side: the solver refuses the first two, and frequencies can read more than twice too high.
-inline bool needsQuadratic(StudyType t) {
-  return t == StudyType::Fatigue || t == StudyType::Buckling || t == StudyType::FreqResponse;
+inline bool needsQuadratic(const Study &s) {
+  return s.type == StudyType::Fatigue || s.type == StudyType::Buckling || s.type == StudyType::FreqResponse ||
+         (s.type == StudyType::Modal && (forceCount(s) || pullsItself(s)));
 }
 inline constexpr const char *kNeedsQuadratic =
     "This study is set to linear elements, which are too inaccurate for it. Switch to quadratic "
@@ -1349,10 +1350,9 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
             {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},
             {"weld", "Weld", "Join two parts along the line where they meet."}};
   case StudyType::Buckling:
-    return {kFixture, kForce, kPressure, kMass};
   case StudyType::Modal:
   case StudyType::FreqResponse:
-    return {kFixture, kMass};
+    return {kFixture, kForce, kPressure, kMass};
   case StudyType::ThermalFea:
     return {{"temperature", "Fixed temperature", "Hold faces at a temperature."},
             {"flux", "Heat flux", "Heat flowing into faces."},
@@ -1420,7 +1420,7 @@ inline std::string massIssue(const Study &s, const SimLoad &ld, const std::strin
   if (!nativeLoadHasFaces(ld)) return "Pick faces for mass " + n + ".";
   if (!std::isfinite(ld.massG) || ld.massG <= 0.0f) return "Give mass " + n + " a value above zero.";
   if (ld.placed && !std::isfinite(ld.at[0] + ld.at[1] + ld.at[2])) return "Enter the centre of gravity of mass " + n + ".";
-  if (takesWeight(s.type) && !pullsItself(s)) return "Mass " + n + " only pulls with weight or rotation: switch one on, or remove it.";
+  if (takesWeight(s.type) && !vibrates(s.type) && !pullsItself(s)) return "Mass " + n + " only pulls with weight or rotation: switch one on, or remove it.";
   return {};
 }
 
@@ -1627,7 +1627,7 @@ inline bool studyReady(const Study &s, std::string &blocker) {
       blocker = "Fix the mesh sizes: minimum exceeds target.";
       return false;
     }
-    if (needsQuadratic(s.type) && s.meshOrder == 1) {
+    if (needsQuadratic(s) && s.meshOrder == 1) {
       blocker = kNeedsQuadratic;
       return false;
     }
@@ -1684,19 +1684,17 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     }
     return true;
   }
-  if (s.type == StudyType::Modal || s.type == StudyType::FreqResponse)
+  if (s.type == StudyType::FreqResponse &&
+      (!finite(s.frBaseG) || s.frBaseG <= 0.0f || !finite(s.frZeta) || s.frZeta <= 0.0f || s.frZeta >= 1.0f)) {
+    blocker = "Set base input and damping (0 to 1).";
+    return false;
+  }
+  // Without a load, fixtures are optional too: the modes of a free part are intentional.
+  if (vibrates(s.type) && !forceCount(s) && !pullIssue(s) && !pullsItself(s)) {
     for (int i = 0; i < (int)s.loads.size(); ++i)
       if (blocker = massIssue(s, s.loads[i], std::to_string(i + 1)); !blocker.empty()) return false;
-  if (s.type == StudyType::FreqResponse) {
-    if (!finite(s.frBaseG) || s.frBaseG <= 0.0f || !finite(s.frZeta) ||
-        s.frZeta <= 0.0f || s.frZeta >= 1.0f) {
-      blocker = "Set base input and damping (0 to 1).";
-      return false;
-    }
-    return true; // fixtures remain optional: free-free modal basis is intentional
+    return true;
   }
-  if (s.type == StudyType::Modal)
-    return true; // intentional free-free exception; no applied load is consumed
 
   if (s.fixtures.empty()) {
     blocker = "Pick at least one fixed face.";

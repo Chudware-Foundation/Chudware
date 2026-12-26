@@ -605,7 +605,7 @@ static const RibbonCmd kCmds[] = {
     { "ref_point",         "Ref. Point",  "ref_point",       "Static",  "Reference", false, nullptr, false },
     { "ref_csys",          "Coord. Sys.", "ref_csys",        "Static",  "Reference", false, nullptr, false },
 
-    // --- Tab: Modal (natural frequencies / mode shapes; loads not applicable) ---
+    // --- Tab: Modal (natural frequencies / mode shapes) ---
     { "sim_new_modal",     "New Study",   "study_modal",     "Modal",   "Study",     true,  nullptr, false },
     { "sim_material",      "Material",    "material",        "Modal",   "Setup",     true,  nullptr, false },
     { "sim_fixture",       "Fixture",     "fixture",         "Modal",   "Setup",     true,  nullptr, false },
@@ -778,7 +778,7 @@ static const RibbonCmd kCmds[] = {
     // Simulate standard (2026-10) — every simulation tab, re-laid out as replacement rows (the
     // later row for a tab + cmd_id wins, see the header). Study tabs follow
     //   Study · Setup · Boundaries · Mesh · Run · Results · Reference
-    // (a group is omitted only when it does not apply: Modal has no loads, Motion no mesh), and a
+    // (a group is omitted only when it does not apply: Motion has no mesh), and a
     // command has the same group / label / icon / size on every tab: Fixture, Force and Pressure
     // are big buttons in Boundaries everywhere. Piping / Hydraulics are not studies:
     //   Network | Circuit · Design · Analysis · Results · Reference.
@@ -810,11 +810,13 @@ static const RibbonCmd kCmds[] = {
     { "sim_run",           "Run",          "run_study",      "Static",     "Run",        true,  nullptr, false },
     { "sim_results",       "Results",      "results",        "Static",     "Results",    true,  nullptr, false },
 
-    // --- Tab: Modal (loads do not apply; fixtures constrain rigid-body modes) ---
+    // --- Tab: Modal (fixtures and loads are optional) ---
     SIM_NEW_STUDY_ROWS("Modal", "study_modal"),
     { "sim_material",      "Material",     "material",       "Modal",      "Setup",      true,  nullptr, false },
     { "sim_modal_options", "Frequencies",  "freq_range",     "Modal",      "Setup",      true,  nullptr, false },
     { "sim_fixture",       "Fixture",      "fixture",        "Modal",      "Boundaries", true,  nullptr, false },
+    { "sim_load_force",    "Force",        "load_force",     "Modal",      "Boundaries", true,  nullptr, false },
+    { "sim_load_pressure", "Pressure",     "load_pressure",  "Modal",      "Boundaries", true,  nullptr, false },
     { "sim_mesh",          "Mesh",         "mesh",           "Modal",      "Mesh",       true,  nullptr, false },
     { "sim_run",           "Run",          "run_study",      "Modal",      "Run",        true,  nullptr, false },
     { "sim_results",       "Results",      "results",        "Modal",      "Results",    true,  nullptr, false },
@@ -1139,11 +1141,6 @@ RibbonStudyGate ribbonStudyGate(const char* cmdId, const char* studyTypeKey, con
     const bool loads = cmdIs(cmdId, {"sim_load_force", "sim_load_pressure"});
     if (key.empty()) {
         why = "Create or select a study first: New Study.";
-    } else if (key == "modal") {
-        if (loads) why = "Modal studies take no loads: they solve the part's natural frequencies.";
-    } else if (key == "freq_response") {
-        if (loads) why = "Vibration studies are driven by base excitation (Excitation), not by face "
-                         "loads.";
     } else if (key == "thermal_fea") {
         if (loads) why = "Thermal FEA studies take heat loads (Heat Load), not forces or pressures.";
     } else if (key == "flow" || key == "thermal") {

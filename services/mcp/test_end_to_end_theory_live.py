@@ -348,6 +348,25 @@ def test_outside_pressure_that_crushes_a_tube(tools):
     assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
 
 
+def test_a_load_along_a_beam_changes_its_frequency(tools):
+    """Clamped beam with a force N along it at its free end: (f / f0)^2 from the beam equation
+    EI w(4) - N w(2) = rho A omega^2 w, with the derivatives in brackets, solved in core/tests/test_modal.cpp (loaded_beam)."""
+    length, wide, thick = 200.0, 10.0, 6.0
+    doc = _part(tools, "e2e loaded beam", _box("Beam", (length, wide, thick), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=1)
+    unit = E * wide * thick**3 / 12 / length**2
+    free = _run(tools, "run_fea_modal", **study)
+    assert "steady_load" not in free
+    for pull, square in ((-1.2, 0.533239), (10.0, 4.15556)):
+        out = _run(tools, "run_fea_modal", **study, loads=[{"face": "+x", "force": [pull * unit, 0, 0]}])
+        assert (_frequencies(out)[0] / _frequencies(free)[0])**2 == pytest.approx(square, rel=0.01)
+        assert out["steady_load"]["force_n"][0] == pytest.approx(pull * unit, rel=1e-6)
+    gone = json.loads(tools["run_fea_modal"](**study, loads=[{"face": "+x", "force": [-2.6 * unit, 0, 0]}]))
+    assert not gone["ok"] and "buckles under this load" in json.dumps(gone)
+    refused = json.loads(tools["run_fea_modal"](**study, body_loads={"rotation": {"axis": [1, 0, 0], "rpm": 100}}))
+    assert not refused["ok"] and "turning part" in json.dumps(refused)
+
+
 def test_a_frequency_says_how_much_the_mesh_adds(tools):
     """A plate held at one edge: a mesh too coarse reads high, and says so about that mode."""
     doc = _part(tools, "e2e plate", _box("Plate", (100, 60, 2), (0, 0, 0)))

@@ -122,12 +122,15 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses, interfaces, loads, body_loads) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
+  loads and body_loads={"gravity_g":[0,0,-1]} are what the part carries while it vibrates. Tension
+  raises the frequencies, compression lowers them to zero where the part buckles. Give them for
+  slender and thin parts. A part that buckles under the load is refused. Rotation is not supported.
   An assembly or mixed part: omit material and each body uses the one applied to it (name one
   body in per_body, without a default, to change only that body), or pass
   material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid

@@ -619,6 +619,7 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saCmd("modal_new", kSaTabModal, "sim_new_modal"));
     S.push_back(saCmd("modal_material", kSaTabModal, "sim_material"));
     S.push_back(saPickCmd("modal_fixture", kSaTabModal, "min_x", "sim_fixture"));
+    S.push_back(saPickCmd("modal_force", kSaTabModal, "max_x", "sim_load_force"));
     S.push_back(saCmd("modal_frequencies", kSaTabModal, "sim_modal_options"));
     mesh("modal_mesh", kSaTabModal);
     S.push_back(saCmd("modal_complete_parameters", kSaTabModal, "sim_parameters"));

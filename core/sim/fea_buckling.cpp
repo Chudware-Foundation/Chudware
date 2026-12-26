@@ -16,52 +16,12 @@
 #include <sstream>
 
 namespace chudware::sim {
-namespace {
-// Minus the change of a face's pressure forces with the movement of its nodes, symmetric part.
-//
-// The force on node i is -p * integral(N_i x,r cross x,s), so moving node j by u changes it by
-// -p * integral(N_i (N_j,r u cross x,s + N_j,s x,r cross u)). The part that is left out acts only at
-// the rim of the loaded surface, where the pressure ends: it does no work on a closed surface or
-// where the rim is held.
-Eigen::Matrix<double, 18, 18> pressure_stiffness(const FeaPressureFacet& facet,
-                                                 const std::vector<double>& points) {
-    const auto cross = [](const Eigen::Vector3d& v) {
-        Eigen::Matrix3d m;
-        m << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
-        return m;
-    };
-    // Six points, exact to degree 4, the degree of N_i N_j,r x,s on a curved face.
-    constexpr double a = 0.445948490915965, b = 0.091576213509771;
-    constexpr double wa = 0.5 * 0.223381589678011, wb = 0.5 * 0.109951743655322;
-    constexpr double rule[6][3] = {{a, a, wa}, {1 - 2 * a, a, wa}, {a, 1 - 2 * a, wa},
-                                   {b, b, wb}, {1 - 2 * b, b, wb}, {b, 1 - 2 * b, wb}};
-    Eigen::Matrix<double, 18, 18> change = Eigen::Matrix<double, 18, 18>::Zero();
-    for (const auto& [r, s, weight] : rule) {
-        const double t = 1 - r - s;
-        const double n[6] = {t * (2 * t - 1), r * (2 * r - 1), s * (2 * s - 1), 4 * t * r, 4 * r * s, 4 * s * t};
-        const double nr[6] = {1 - 4 * t, 4 * r - 1, 0, 4 * (t - r), 4 * s, -4 * s};
-        const double ns[6] = {1 - 4 * t, 0, 4 * s - 1, -4 * r, 4 * r, 4 * (t - s)};
-        Eigen::Vector3d xr = Eigen::Vector3d::Zero(), xs = xr;
-        for (int i = 0; i < 6; ++i) {
-            const Eigen::Map<const Eigen::Vector3d> x(&points[3 * static_cast<std::size_t>(facet.nodes[i])]);
-            xr += nr[i] * x;
-            xs += ns[i] * x;
-        }
-        for (int i = 0; i < 6; ++i)
-            for (int j = 0; j < 6; ++j)
-                change.block<3, 3>(3 * i, 3 * j) +=
-                    weight * facet.mpa * n[i] * (ns[j] * cross(xr) - nr[j] * cross(xs));
-    }
-    return 0.5 * (change + change.transpose());
-}
-}
 
 FeaBucklingResult fea_buckling_solve(
     const std::vector<double>& points, const std::vector<int>& tets,
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
-    const std::vector<double>& nodal_forces, int n_modes,
-    int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token,
-    const std::vector<FeaPressureFacet>& pressure, const std::vector<LeverArm>& arms) {
+    const SteadyLoad& load, int n_modes,
+    int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token) {
     FeaBucklingResult result;
     auto refuse = [&](const std::string& error) {
         result.ok = false;
@@ -87,7 +47,7 @@ FeaBucklingResult fea_buckling_solve(
         // This also validates coordinates, connectivity, material, supports and forces,
         // and uses the same CHOLMOD/LDLT solver ladder as a static study.
         const auto reference = fea_static_solve(points, tets, E_mpa, nu, E_mpa,
-            fixed_nodes, nodal_forces, nodes_per_elem, {}, cancel_token);
+            fixed_nodes, load.nodal_forces, nodes_per_elem, {}, cancel_token);
         if (!reference.ok) return refuse("reference static solve failed: " + reference.error);
         if (!reference.conditioning_warning.empty())
             return refuse("reference stiffness is not positive definite: " + reference.conditioning_warning);
@@ -124,7 +84,8 @@ FeaBucklingResult fea_buckling_solve(
                 ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(&reference.displacement[3 * node]);
             }
             Eigen::Matrix<double, 30, 30> Ke = Eigen::Matrix<double, 30, 30>::Zero();
-            Eigen::Matrix<double, 10, 10> Ge = Eigen::Matrix<double, 10, 10>::Zero();
+            Eigen::Matrix<double, 10, 10> Ge;
+            if (!stress_stiffness(npe, ep.data(), C, ue, Ge)) return refuse("invalid element or reference stress");
             const int ng = npe == 10 ? 4 : 1;
             for (int g = 0; g < ng; ++g) {
                 Eigen::Matrix<double, 6, 30> B;
@@ -132,20 +93,7 @@ FeaBucklingResult fea_buckling_solve(
                 if (!fea_element_gauss_b(npe, ep.data(), g, B, weight) ||
                     !std::isfinite(weight) || !(weight > 0.0))
                     return refuse("invalid element quadrature");
-                const Eigen::Matrix<double, 6, 1> stress = C * (B * ue);
-                Eigen::Matrix3d S;
-                S << stress(0), stress(3), stress(5),
-                     stress(3), stress(1), stress(4),
-                     stress(5), stress(4), stress(2);
-                // Initial-stress stiffness: delta_ab * integral(grad Ni . sigma . grad Nj).
-                // All three normal and three shear stresses participate, including the
-                // nonuniform prestress near fixtures; never substitute an Euler proxy.
-                Eigen::Matrix<double, 10, 3> gradients = Eigen::Matrix<double, 10, 3>::Zero();
-                for (int j = 0; j < npe; ++j)
-                    gradients.row(j) << B(0, 3*j), B(1, 3*j+1), B(2, 3*j+2);
                 Ke.noalias() += weight * B.transpose() * C * B;
-                Ge.noalias() += weight * gradients * S * gradients.transpose();
-                if (!stress.allFinite()) return refuse("non-finite reference stress");
             }
             for (int a = 0; a < edof; ++a) {
                 const int ra = reduced[3 * tets[e*npe + a/3] + a%3];
@@ -158,7 +106,7 @@ FeaBucklingResult fea_buckling_solve(
                 }
             }
         }
-        for (const LeverArm& arm : arms)
+        for (const LeverArm& arm : load.arms)
             arm.add_stiffness(points, [&](int a, int i, int b, int j, double value) {
                 const int ra = reduced[3 * a + i], rb = reduced[3 * b + j];
                 if (ra >= 0 && rb >= 0) gt.emplace_back(ra, rb, value);
@@ -252,11 +200,11 @@ FeaBucklingResult fea_buckling_solve(
             return found;
         };
         Modes modes;
-        if (!pressure.empty()) {
+        if (!load.pressure.empty()) {
             // Pressure on a wall that moves. A fluid turns with the wall, which lowers the load of a
             // long tube by a quarter. On the end of a column the same term would hold the column up,
             // which nothing that presses on it does. So the lower of the two answers counts.
-            for (const FeaPressureFacet& facet : pressure) {
+            for (const FeaPressureFacet& facet : load.pressure) {
                 const auto turn = pressure_stiffness(facet, points);
                 for (int a = 0; a < 18; ++a)
                     for (int b = 0; b < 18; ++b) {

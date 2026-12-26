@@ -166,6 +166,46 @@ TEST_CASE("a load above a column buckles it sooner, and one that hangs below its
     }
 }
 
+TEST_CASE("a mass that stands on a column swings slower the nearer its weight is to buckling it") {
+    const double L = 200, stiff = kE * 1e4 / 12, grams = 5000;
+    const Box column{0, 0, 0, 10, 10, L};
+    json s = study({column}, 5.0, 0.3);
+    s["material"]["density_g_cm3"] = 1e-3;  // the mass alone swings
+    s["fixtures"].push_back(face(column, 2, 0.0));
+    for (const double arm : {0.0, 60.0}) {
+        s["masses"] = json::array({{{"faces", face(column, 2, L)}, {"mass_g", grams}, {"at", {5, 5, L + arm}}}});
+        // Sideways force for one mm of the mass, from the beam that bends under its weight P: with a = sqrt(P/EI),
+        // P / ((s/a + h c)/(c - h a s) - L - h). Without weight it is the limit of a small P.
+        const auto spring = [&](double p) {
+            const double a = std::sqrt(p / stiff), c = std::cos(a * L), n = std::sin(a * L);
+            return p / ((n / a + arm * c) / (c - arm * a * n) - L - arm);
+        };
+        const auto hertz = [&](double k) { return std::sqrt(k / (grams * 1e-6)) / 6.283185307179586; };
+        double critical = 1.0;  // the least weight that leaves no spring
+        while (std::cos(std::sqrt(critical / stiff) * L) > arm * std::sqrt(critical / stiff) * std::sin(std::sqrt(critical / stiff) * L)) critical *= 1.0001;
+        for (const double share : {0.0, 0.5, 0.9, -1.0}) {  // of the buckling weight, -1 hangs from it
+            json loaded = s;
+            if (share != 0.0) loaded["gravity_g"] = {0, 0, -share * critical / (grams * 1e-6 * kG)};
+            const json out = fea_run_modal(loaded, 1);
+            REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+            const double got = out["freqs_hz"][0].get<double>();
+            if (share < 0) {  // the same formula with tanh
+                const double p = critical, a = std::sqrt(p / stiff), c = std::cosh(a * L), n = std::sinh(a * L);
+                CHECK(got == doctest::Approx(hertz(p / (L + arm - (n / a + arm * c) / (c + arm * a * n)))).epsilon(0.01));
+                continue;
+            }
+            const double exact = hertz(spring(share == 0.0 ? 1e-3 * critical : share * critical));
+            MESSAGE("arm ", arm, " mm, ", share, " of the buckling weight: ", got, " Hz, theory ", exact);
+            CHECK(got == doctest::Approx(exact).epsilon(share > 0.8 ? 0.03 : 0.01));
+            CHECK(out.contains("steady_load") == (share != 0.0));
+            if (share != 0.0) CHECK(out["steady_load"]["force_n"][2].get<double>() == doctest::Approx(-share * critical).epsilon(1e-3));
+        }
+        s["gravity_g"] = {0, 0, -1.05 * critical / (grams * 1e-6 * kG)};
+        CHECK(fea_run_modal(s, 1).value("error", "").find("buckles under this load") != std::string::npos);
+        s.erase("gravity_g");
+    }
+}
+
 TEST_CASE("the work of a force on a rigid arm is exact to second order in the tilt of its face") {
     // Four nodes of unequal share, so no symmetry hides a term.
     const std::vector<double> points{0, 0, 0, 9, 1, 0, 2, 7, 1, 8, 8, -1};

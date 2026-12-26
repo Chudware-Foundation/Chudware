@@ -1243,7 +1243,7 @@ TEST_CASE("buckling: column load converges from above to the shear-corrected Eul
         const Mesh m = make_mesh(10, n, 2, 2, [=](const Vector3d& r) { return Vector3d(L * r[0], b * r[1], h * r[2]); });
         std::vector<double> F(m.points.size(), 0.0);
         add_traction(m, 0, 1.0, [&](const Vector3d&, const Vector3d& nrm) -> Vector3d { return -nrm / A; }, F);
-        const auto r = fea_buckling_solve(m.points, m.elems, E, 0.0, m.on(0, 0.0), F, 2, 10, 1e6);
+        const auto r = fea_buckling_solve(m.points, m.elems, E, 0.0, m.on(0, 0.0), {F}, 2, 10, 1e6);
         REQUIRE_MESSAGE(r.ok, r.error);
         std::printf("[benchmark] buckling n=%d P=%.2f N, reference %.2f N (%+.3f%%)\n", n,
                     r.load_factors[0], ref, 100 * (r.load_factors[0] / ref - 1));

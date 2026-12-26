@@ -473,7 +473,6 @@ void SimManager::syncStudies(AppState &st) {
   // topology owns its own material record.
   for (auto &s : studies_)
     resolveStudyMaterialFromDoc(st, s);
-  // Modal solves ignore loads, but opening/running one must not erase authored setup.
 }
 
 std::string SimManager::openfoamBlocker() const {
@@ -660,8 +659,7 @@ void SimManager::beginExportPrep(
         st.toast(ui::ToastLevel::Error, "Simulation boundaries must be arrays.");
         return;
       }
-    if (s.type != StudyType::Modal && s.type != StudyType::FreqResponse &&
-        prep->canonical.contains("loads"))
+    if (prep->canonical.contains("loads"))
       for (const auto &row : prep->canonical["loads"]) {
         if (!row.is_object()) {
           st.toast(ui::ToastLevel::Error, "Every simulation load must be an object.");
@@ -734,8 +732,8 @@ void SimManager::beginExportPrep(
         prep->loads.push_back(std::move(load));
       }
     };
-    if (s.type != StudyType::Modal && s.type != StudyType::FreqResponse) gather("loads", false);
-    if (takesMasses(s.type)) gather("masses", true);
+    gather("loads", false);
+    if (takesWeight(s.type)) gather("masses", true);
   }
   staticModalPrep_ = prep;
   prepInFlight_ = true;
@@ -1236,8 +1234,8 @@ void SimManager::finishStaticModalPrep(
   std::string note;
   bool launched = false;
   const std::uint64_t token = prep->reservationToken;
-  if (isStaticFamily(prep->type) || prep->type == StudyType::Buckling ||
-      prep->type == StudyType::Fatigue || prep->type == StudyType::ThermalFea) {
+  const bool forces = std::any_of(prep->loads.begin(), prep->loads.end(), [](const auto &load) { return !load.mass; });
+  if (vibrates(prep->type) ? forces : takesWeight(prep->type) || prep->type == StudyType::ThermalFea) {
     nlohmann::json loads = nlohmann::json::array();
     for (const auto &load : prep->loads) {
       if (load.mass) continue;
@@ -1284,6 +1282,9 @@ void SimManager::finishStaticModalPrep(
       loads.push_back(std::move(item));
     }
     study["loads"] = std::move(loads);
+  }
+  if (isStaticFamily(prep->type) || prep->type == StudyType::Buckling ||
+      prep->type == StudyType::Fatigue || prep->type == StudyType::ThermalFea) {
     if (prep->type == StudyType::Fatigue) {
       study["fatigue"] = prep->fatigue;
       if (prep->canonical.contains("fatigue")) {
@@ -1947,7 +1948,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
-                                       "bolts", "welds", "contact", "plasticity", "body_load"});
+                                       "bolts", "welds", "contact", "plasticity", "body_load", "steady_load"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&

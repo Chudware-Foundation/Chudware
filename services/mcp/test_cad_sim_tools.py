@@ -1095,7 +1095,12 @@ def test_sim_run_takes_weight_and_attached_masses():
         assert run.get("ok"), run
         assert _await_state(run["job_id"])["state"] == "done"
         return json.loads(_tool("sim_results")(job_id=run["job_id"]))["freqs_hz"][0]
-    assert first(masses=[mass]) < 0.95 * first()
+    free = first()
+    assert first(masses=[mass]) < 0.95 * free
+    # A pull raises the frequency, a push lowers it, and so does weight that presses on the part.
+    assert first(loads=[{"face": "top", "force": [0, 0, 1e5]}]) > free
+    assert first(loads=[{"face": "top", "force": [0, 0, -1e5]}]) < free
+    assert first(body_loads={"gravity_g": [0, 0, -1e5]}) < free
 
     # Nothing given is dropped without a word.
     assert "body_loads" in json.loads(_tool("sim_run")(analysis="fea_static", masses=[mass], **common))["error"]

@@ -1548,6 +1548,16 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     for (size_t i = 0; i < s.freqs.size(); ++i)
       rows.push_back({"Mode " + std::to_string(i + 1),
                       kit::fmtQuantity(s.freqs[i], "Hz")});
+    // The load they hold for: another one gives other frequencies.
+    const auto load = s.advResult.is_object() ? s.advResult.value("steady_load", nlohmann::json()) : nlohmann::json();
+    double moved = 0.0;
+    if (finiteNumber(load, "max_disp_mm", moved)) {
+      double force = 0.0;
+      for (const auto &v : load.value("force_n", nlohmann::json::array()))
+        if (v.is_number()) force += v.get<double>() * v.get<double>();
+      rows.push_back({"Under a load of", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force))});
+      rows.push_back({"Which moves it", kit::fmtQuantity(moved * u.lenFromMm, kit::unitText(u.len))});
+    }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
   } else if (thermalFlow) {
     // Thermal / CHT result: cpMin/cpMax carry the surface (or solid)

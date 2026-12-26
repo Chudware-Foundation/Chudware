@@ -1069,7 +1069,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
       projection.loads.back().definition = nlohmann::json();
       saved.typedBaseline = typedStudyJson(projection)["loads"][0];
     }
-  if (takesMasses(s.type) && j.contains("masses") && j["masses"].is_array())
+  if (takesWeight(s.type) && j.contains("masses") && j["masses"].is_array())
     for (const auto &row : j["masses"]) {
       if (!row.is_object()) continue;
       SimLoad l;
@@ -1153,7 +1153,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   for (const char* key : {"id", "type", "results", "result", "runs", "last_job",
                           "last_run", "result_summary", "summary", "warnings", "solver_notes", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
-                          "n_dof", "freqs_hz", "result_version", "body_load"}) {
+                          "n_dof", "freqs_hz", "result_version", "body_load", "steady_load"}) {
     if (candidate.contains(key) && (!before.contains(key) || candidate[key] != before[key])) {
       error = std::string(key) + " is managed by the study or solver and cannot be edited."; return false;
     }
@@ -2287,11 +2287,6 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
     } else if (s.type == StudyType::Motion) {
       why = "Motion studies drive assembly mates; set the drivers instead.";
       focus = "drivers";
-    } else if (loadCmd && (s.type == StudyType::Modal || s.type == StudyType::FreqResponse)) {
-      // Eigen solves ignore loads (runStaticOrModal never sends modal loads).
-      why = "Modal studies don't use loads; add fixtures to constrain rigid-body modes.";
-      n = SimNode::Fixtures;
-      focus = "fixtures";
     } else if (loadCmd && s.type == StudyType::ThermalFea) {
       why = "Thermal FEA takes heat loads (flux or convection); use Heat Load.";
       n = SimNode::Load;

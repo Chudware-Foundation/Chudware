@@ -3157,7 +3157,7 @@
    "prompt_note": "job_id from sim_run, after sim_status says done. partial=True returns whatever converged so far, clearly labelled — never quote a partial as a converged answer. partial=False on an unfinished job is refused rather than returning half a result."
   },
   "sim_run": {
-   "prompt_note": "Cancellable process job for analysis='fea_static' or 'fea_modal' ONLY. Static needs fixtures plus a non-zero loads list or body_loads; modal takes the fixtures argument but fixtures=[] intentionally requests free-free modes and takes no loads. Poll sim_status, then sim_results; an unavailable/failed backend never becomes PASS."
+   "prompt_note": "Cancellable process job for analysis='fea_static' or 'fea_modal' ONLY. Static needs fixtures plus a non-zero loads list or body_loads. In modal both are optional: loads change the frequencies and need fixtures; fixtures=[] without loads intentionally requests free-free modes. Poll sim_status, then sim_results; an unavailable/failed backend never becomes PASS."
   },
   "sim_status": {
    "prompt_note": "job_id from sim_run. Reports queued/running/done/failed/cancelled and is reconciled against the OS — it never says running for a dead worker. Poll this before sim_results; call sim_jobs() if you lost the id."

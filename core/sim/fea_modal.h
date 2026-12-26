@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include "sim/fea_static.h"
+#include "sim/load_stiffness.h"
 #include "sim/remote_point.h"
 #include "sim/sim_cancel.h"
 
@@ -32,6 +33,11 @@ struct FeaModalResult {
     std::vector<double> mesh_error;
     // n*3, mm: how the part moves when its supports accelerate steadily by one g along `steady_direction`.
     std::vector<double> steady_shape;
+    // n*3, mm: how the part moves under the steady load it vibrates with.
+    std::vector<double> load_displacement;
+    // With pressure in that load: about each frequency when the pressure keeps its direction, as that of a
+    // solid may, instead of turning with the surface like a fluid's. 0 when the part would then buckle.
+    std::vector<double> fixed_direction_hz;
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;
@@ -50,7 +56,8 @@ struct FeaAttachedMass {
 // pin all 3 DOFs). Empty fixed_nodes => free-free analysis. `nodes_per_elem` selects the
 // element type: 4 (tet4, the connectivity is 4 ints/elem) or 10 (tet10, 10 ints/elem).
 // `materials`, when not empty, gives every element its own E, nu and density in place of the
-// scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). Never throws.
+// scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). With a `load`, the part vibrates
+// about its rest position under it; that needs supports and tet10 elements. Never throws.
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
@@ -59,6 +66,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<FeaAttachedMass>& attached = {},
                                const FeaMaterials& materials = {},
                                const std::vector<BondSpring>& ties = {},
-                               const std::optional<Eigen::Vector3d>& steady_direction = {});
+                               const std::optional<Eigen::Vector3d>& steady_direction = {},
+                               const std::optional<SteadyLoad>& load = {});
 
 }  // namespace chudware::sim
