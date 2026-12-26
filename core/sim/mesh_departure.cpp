@@ -134,6 +134,17 @@ double allowed_sag(double length, double kappa) {
   return kappa > 0.0 ? std::min(1.5 * length * length * kappa / 8.0, 0.1 / kappa) : 0.0;
 }
 
+// The curvature of a face at the sample next to `p`.
+double bend_near(const pg::CadFace &face, const Vec &p) {
+  double nearest = std::numeric_limits<double>::infinity(), bend = 0.0;
+  for (std::size_t i = 0; i < std::min(face.samples.size(), face.kappa_samples.size()); ++i)
+    if (const double d = (face.samples[i] - p).squaredNorm(); d < nearest) {
+      nearest = d;
+      bend = face.kappa_samples[i];
+    }
+  return bend;
+}
+
 // Direction of a curve at its end `a`, from the next two samples `b` and `c`. The
 // chord to `b` alone turns with the curve, which made a corner of the point where a
 // full circle closes.
@@ -263,6 +274,9 @@ CadDeparture measure_cad_departure(const pg::CadModel &cad, const pg::CadTopolog
     const auto [d, side] = on_skin.nearest(samples.points[i]);
     const std::uint32_t f = samples.face_ids[i];
     double off = d - allowed_sag(side, f < kappa.size() ? kappa[f] : 0.0);
+    // A fillet that tapers bends a thousand times more at its thin end than at the other.
+    if (off > out.limit_mm && f < topology.faces.size())
+      off = std::min(off, d - allowed_sag(side, bend_near(topology.faces[f], samples.points[i])));
     // Between a curved rim and the element sides that cut across it, any face
     // is missing a sliver, a flat one too.
     if (off > out.limit_mm && f < topology.faces.size())

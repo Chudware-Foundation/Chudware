@@ -6,7 +6,7 @@ core/sim/result_version.h, which says when to raise it; raise both together
 """
 from __future__ import annotations
 
-RESULT_VERSION = 2
+RESULT_VERSION = 3
 OLD_RESULT = ("Solved with an earlier version of Chudware. Run it again before you rely on it.")
 
 # Pipe networks, sizing and site records: formula results in their own panels, merged from several
