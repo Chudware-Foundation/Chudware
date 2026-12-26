@@ -10,18 +10,22 @@
 #include "sim/mesh_departure.h"
 #include "sim/mesher.h"
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Builder.hxx>
 #include <STEPControl_Writer.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Trsf.hxx>
@@ -524,6 +528,44 @@ TEST_CASE("three walls that meet in an inner corner keep it") {
         CHECK(covered(mesh, skin, inner, gp_Pnt(40, 21, 19)) == doctest::Approx(17.0));
         CHECK(covered(mesh, skin, inner, gp_Pnt(23, 40, 19)) == doctest::Approx(19.0));
         CHECK(covered(mesh, skin, inner, gp_Pnt(23, 21, 40)) == doctest::Approx(21.0));
+    }
+}
+
+TEST_CASE("a fillet that fades out and a rounded pipe joint keep the edges of the part") {
+    const auto along = [](const TopoDS_Shape& shape, const auto& wanted) {
+        for (TopExp_Explorer it(shape, TopAbs_EDGE); it.More(); it.Next())
+            if (const BRepAdaptor_Curve c(TopoDS::Edge(it.Current()));
+                wanted(c.Value(0.5 * (c.FirstParameter() + c.LastParameter())), c.GetType()))
+                return TopoDS::Edge(it.Current());
+        return TopoDS_Edge();
+    };
+    // An angle whose inner corner is rounded with 2 mm at one end and a micron at the other.
+    const TopoDS_Shape angle = prism({{0, 0}, {24, 0}, {24, 4}, {8, 4}, {8, 14}, {0, 14}}, 16);
+    BRepFilletAPI_MakeFillet fade(angle);
+    fade.Add(2.0, 0.001, along(angle, [](const gp_Pnt& p, GeomAbs_CurveType) {
+        return p.Distance(gp_Pnt(8, 4, 8)) < 1e-6;
+    }));
+    // Two pipes that meet at a right angle, with a rounding of 1.5 mm all around the joint.
+    const TopoDS_Shape pipes = BRepAlgoAPI_Fuse(
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -20), gp_Dir(0, 0, 1)), 8, 40).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 5, 24).Shape()).Shape();
+    BRepFilletAPI_MakeFillet joint(pipes);
+    joint.Add(1.5, along(pipes, [](const gp_Pnt& p, GeomAbs_CurveType type) {
+        return type != GeomAbs_Line && type != GeomAbs_Circle && p.Y() > 1.0;
+    }));
+    const std::pair<const char*, TopoDS_Shape> parts[] = {{"angle", fade.Shape()}, {"pipes", joint.Shape()}};
+    for (const auto& [name, shape] : parts) {
+        const Part part(shape, name);
+        for (const double fineness : {0.0, 0.5}) {
+            MeshOptions options;
+            options.fineness = fineness;
+            const MeshOut mesh = mesh_step(part.step, options);
+            INFO(std::string(name) << " " << fineness << " " << mesh.error << cad_departure_warning(mesh.departure));
+            REQUIRE(mesh.ok);
+            CHECK(mesh.note.find("conforming tet fill") != std::string::npos);
+            REQUIRE(mesh.departure.measured);
+            CHECK_FALSE(mesh.departure.reportable());
+        }
     }
 }
 
