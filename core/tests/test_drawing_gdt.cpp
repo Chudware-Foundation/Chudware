@@ -1980,6 +1980,50 @@ TEST_CASE("Auto Balloon attaches each assembly BOM item to its visible component
     doc::doc_close(asm_id);
 }
 
+TEST_CASE("Auto Balloon points at the first copy of a part that can be seen") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+                         ("chudware_balloon_copies_" +
+                          std::to_string(std::chrono::steady_clock::now()
+                                             .time_since_epoch().count()));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+    } cleanup{dir};
+    for (const auto& [name, size] : {std::pair("small", 10.0), std::pair("large", 40.0)}) {
+        const std::string source = make_cube(size);
+        doc::doc_save(source, (dir / (std::string(name) + ".step+")).string());
+        doc::doc_close(source);
+    }
+    json components = json::array();
+    const auto place = [&](const char* id, const char* part, double x, double y, double z) {
+        components.push_back({{"id", id},
+                              {"source", {{"path", (dir / (std::string(part) + ".step+")).string()}}},
+                              {"fixed", true},
+                              {"transform", {1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1}}});
+    };
+    place("behind", "small", 5, 60, 5);
+    place("wall", "large", 0, 0, 0);
+    place("seen", "small", 80, 0, 0);
+    place("also_seen", "small", 120, 0, 0);
+    const fs::path asm_path = dir / "assembly.step+";
+    doc::stepplus_save(json{{"schema", "aicad.asm/1"}, {"name", "Copies"},
+                            {"components", components}, {"mates", json::array()}},
+                       asm_path.string(), {});
+    const std::string asm_id = doc::doc_open(asm_path.string())["doc_id"].get<std::string>();
+    const std::string did =
+        doc::drawing_new(json::object(), json::object(), "", asm_id)["doc_id"].get<std::string>();
+    doc::drawing_add_view(did, "base", "front", "s1", 1.0, json::array({100.0, 150.0}), false);
+    std::set<std::string> chosen;
+    const json generated = doc::drawing_auto_balloon(did);
+    for (const json& placement : generated["placements"])
+        chosen.insert(placement["component"].get<std::string>());
+    CHECK(json(chosen) == json::array({"seen", "wall"}));
+    doc::drawing_close(did);
+    doc::doc_close(asm_id);
+}
+
 namespace {
 std::array<double, 4> bb_of(const json& v) {
     const json& b = v.value("bbox", json(nullptr));

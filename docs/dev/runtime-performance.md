@@ -464,6 +464,10 @@ alternating runs (each the median of five to seven calls, except for the first d
 | Add a dimension | 108 | 71 | 321 | 195 |
 | Render to PNG | 207 | 158 | 392 | 241 |
 
+Automatic balloons need one visible copy of each part, so `drawing_auto_balloon` stops projecting the
+copies of a part once one shows a line. On an assembly of 240 components with 24 distinct parts and four
+views, the engine's time went from 2,838-3,119 ms to 1,836-1,953 ms, with the same drawing.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
