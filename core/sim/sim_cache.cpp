@@ -103,9 +103,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /44: values where a bolt squeezes the part are marked, with the value without that squeeze.
 // /45: a static study says how far the mesh can throw its peak stress off.
 // /46: a fatigue life at a fixed face comes from the stress read there, not from the field at the clamp.
+// /48: the bore of a boss that touches the edge of its plate stays open.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/47";
+constexpr const char* kCacheSchema = "chudware-simcache/48";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
