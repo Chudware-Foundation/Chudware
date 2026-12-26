@@ -750,6 +750,30 @@ def test_only_listed_files_are_split_between_workers():
     assert conftest._xdist_scope('services/mcp/test_other.py::TestA::test_b') == 'services/mcp/test_other.py'
 
 
+def test_a_crashed_worker_is_one_failure_and_the_other_tests_still_run(tmp_path):
+    pytest.importorskip('xdist')
+    root = Path(__file__).resolve().parents[1] / 'conftest.py'
+    put(tmp_path, 'conftest.py', f"""
+import importlib.util
+spec = importlib.util.spec_from_file_location('root_conftest', {str(root)!r})
+root = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(root)
+pytest_xdist_make_scheduler = root.pytest_xdist_make_scheduler
+""")
+    # The sleep lets the other worker finish everything else, so that nothing but the crashed
+    # worker's own tests is left to hand out.
+    dies = 'def test_dies():\n    import os, time\n    time.sleep(1)\n    os._exit(3)\n'
+    passes = 'def test_{}(): pass\n'
+    put(tmp_path, 'test_last.py', passes.format('a') + dies)
+    put(tmp_path, 'test_middle.py', passes.format('a') + dies + passes.format('b'))
+    put(tmp_path, 'test_other.py', passes.format('a') + passes.format('b'))
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', '-n', '2', '--dist', 'loadfile', '-p', 'no:cacheprovider', '.'],
+        cwd=tmp_path, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert '2 failed, 5 passed' in result.stdout, result.stdout
+
+
 @pytest.mark.parametrize('level', ['', 'many', '0', '-3'])
 def test_parallel_jobs_fall_back_to_the_cpu_count(monkeypatch, level):
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', level)
