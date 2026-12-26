@@ -3,6 +3,7 @@
 #include <array>
 #include <string>
 #include <vector>
+#include "sim/remote_point.h"
 #include "sim/sim_cancel.h"
 
 namespace chudware::sim {
@@ -34,12 +35,14 @@ struct FeaBucklingResult {
 
 // Linear bifurcation about the elastic reference-load equilibrium:
 // K phi = -lambda K_G phi. Positive factors below max_load_factor, lowest first.
-// `nodal_forces` holds the whole load. `pressure` names the part of it that comes from pressure.
+// `nodal_forces` holds the whole load. `pressure` names the part of it that comes from pressure, and
+// `arms` the forces of it that act at a point off their face.
 FeaBucklingResult fea_buckling_solve(
     const std::vector<double>& points, const std::vector<int>& tets,
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const std::vector<double>& nodal_forces, int n_modes = 4,
     int nodes_per_elem = 4, double max_load_factor = 1e4,
     const SimCancelToken& cancel_token = {},
-    const std::vector<FeaPressureFacet>& pressure = {});
+    const std::vector<FeaPressureFacet>& pressure = {},
+    const std::vector<LeverArm>& arms = {});
 }

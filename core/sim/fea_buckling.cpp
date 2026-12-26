@@ -61,7 +61,7 @@ FeaBucklingResult fea_buckling_solve(
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const std::vector<double>& nodal_forces, int n_modes,
     int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token,
-    const std::vector<FeaPressureFacet>& pressure) {
+    const std::vector<FeaPressureFacet>& pressure, const std::vector<LeverArm>& arms) {
     FeaBucklingResult result;
     auto refuse = [&](const std::string& error) {
         result.ok = false;
@@ -158,6 +158,11 @@ FeaBucklingResult fea_buckling_solve(
                 }
             }
         }
+        for (const LeverArm& arm : arms)
+            arm.add_stiffness(points, [&](int a, int i, int b, int j, double value) {
+                const int ra = reduced[3 * a + i], rb = reduced[3 * b + j];
+                if (ra >= 0 && rb >= 0) gt.emplace_back(ra, rb, value);
+            });
         Eigen::SparseMatrix<double> K(nfree,nfree), KG(nfree,nfree);
         K.setFromTriplets(kt.begin(),kt.end());
         KG.setFromTriplets(gt.begin(),gt.end());

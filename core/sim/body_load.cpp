@@ -110,7 +110,7 @@ std::string add_body_loads(const BodyLoads& loads, const std::vector<double>& po
     return {};
 }
 
-void add_attached_mass(const BodyLoads& loads, double mass_g, const Vec& at, const RemotePoint& tie,
+Vec add_attached_mass(const BodyLoads& loads, double mass_g, const Vec& at, const RemotePoint& tie,
                        const std::vector<double>& points, std::vector<double>& nodal_forces, BodyLoadSum& sum) {
     const Vec force = kNewtonPerGramMm * mass_g * loads.pull(at), moment = (at - tie.centroid).cross(force);
     for (std::size_t i = 0; i < tie.nodes.size(); ++i) {
@@ -118,6 +118,7 @@ void add_attached_mass(const BodyLoads& loads, double mass_g, const Vec& at, con
         for (std::size_t k = 0; k < 3; ++k) nodal_forces[3 * static_cast<std::size_t>(tie.nodes[i]) + k] += f(static_cast<Eigen::Index>(k));
     }
     sum.force_n += force;
+    return force;
 }
 
 }  // namespace chudware::sim

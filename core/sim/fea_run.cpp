@@ -3165,6 +3165,7 @@ struct PressureReport {
     json patches = json::array();
     std::vector<std::string> warnings;
     std::vector<FeaPressureFacet> facets;  // of quadratic elements
+    std::vector<LeverArm> arms;            // of the forces that act off their face
 
     void record(std::size_t index, const json& faces, double area,
                 const std::array<double, 3>& force) {
@@ -3311,6 +3312,9 @@ json deposit_mechanical_load_list(
                         const Eigen::Vector3d f = rp->nodal_force(points, i, force, moment);
                         for (int c = 0; c < 3; ++c) nodal_forces[rp->nodes[i] * 3 + c] += f[c];
                     }
+                    if (report && load.contains("at"))
+                        if (auto arm = LeverArm::build(points, *rp, vec("at", rp->centroid), force))
+                            report->arms.push_back(std::move(*arm));
                     notes.push_back("Remote load coupled to " + std::to_string(rp->nodes.size()) +
                                     " nodes of its face (the face stays free to deform)");
                 } else if (w_sum > 1e-12) {
@@ -3458,7 +3462,8 @@ std::string read_attached_masses(const json& study, const std::vector<double>& p
 // `packet` stays null without them. Returns what is wrong, or "".
 std::string deposit_body_loads(const json& study, const std::vector<double>& points, const std::vector<int>& tets,
                                int nodes_per_elem, const std::function<double(std::size_t)>& density_of,
-                               std::vector<double>& nodal_forces, json& packet) {
+                               std::vector<double>& nodal_forces, json& packet,
+                               std::vector<LeverArm>* arms = nullptr) {
     BodyLoads loads;
     if (std::string bad = read_body_loads(study, loads); !bad.empty()) return bad;
     if (!loads.any()) return {};
@@ -3470,7 +3475,9 @@ std::string deposit_body_loads(const json& study, const std::vector<double>& poi
         return bad;
     double attached_g = 0.0;
     for (const FeaAttachedMass& mass : attached) {
-        add_attached_mass(loads, mass.mass_g, mass.at, mass.tie, points, nodal_forces, sum);
+        const Eigen::Vector3d force = add_attached_mass(loads, mass.mass_g, mass.at, mass.tie, points, nodal_forces, sum);
+        if (arms)
+            if (auto arm = LeverArm::build(points, mass.tie, mass.at, force)) arms->push_back(std::move(*arm));
         attached_g += mass.mass_g;
     }
     packet = {{"mass_g", round_nd(sum.mass_g, 4)},
@@ -8000,7 +8007,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             json body_load;
             if (const std::string bad = deposit_body_loads(
                     study, points, tets, nodes_per_elem, [&](std::size_t) { return fea_density(material); },
-                    nodal_forces, body_load);
+                    nodal_forces, body_load, &pressure.arms);
                 !bad.empty())
                 return fail("fea_buckling: " + bad);
             if (!body_load.is_null()) out["body_load"] = body_load;
@@ -8038,7 +8045,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             chudware::prof::phases::PhaseScope phase("solve");
             return fea_buckling_solve(points, tets, E_mpa, nu, fixed_nodes,
                                       nodal_forces, n_modes, nodes_per_elem,
-                                      max_load_factor, job.token(), pressure.facets);
+                                      max_load_factor, job.token(), pressure.facets, pressure.arms);
         }();
         if (!result.ok) return fail(result.error);
         // The reference load may be any size, so judge the movement at the critical load.
