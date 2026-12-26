@@ -95,8 +95,13 @@ def _anisotropy(ctx):
     direction = np.asarray(ctx.direction, dtype=float)
     candidates = []
     evaluated = 0
+    by_sid = {}
+    for face in ctx.faces():
+        by_sid.setdefault(face.get("sid"), face)
+    order = np.argsort(mesh.tri_face, kind="stable")
+    starts = np.searchsorted(mesh.tri_face[order], np.arange(len(mesh.faces) + 1))
     for index, info in enumerate(mesh.faces):
-        face = next((f for f in ctx.faces() if f.get("sid") == info.sid), None)
+        face = by_sid.get(info.sid)
         if not face or face.get("surf") != "cylinder" or face.get("concavity") != "boss":
             continue
         radius = num(face.get("radius"))
@@ -105,7 +110,7 @@ def _anisotropy(ctx):
             continue
         axis = np.asarray(axis, dtype=float)
         magnitude = np.linalg.norm(axis)
-        triangles = mesh.triangles[mesh.tri_face == index]
+        triangles = mesh.triangles[order[starts[index]:starts[index + 1]]]
         if not magnitude or not len(triangles):
             continue
         axis /= magnitude

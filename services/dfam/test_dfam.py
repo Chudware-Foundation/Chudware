@@ -599,3 +599,17 @@ def test_horizontal_skin_layers_and_informational_gap_fill():
     gap=check(mesh_of(box((1.6,20,20))),"min_wall")
     assert gap["status"] == "pass"
     assert gap["metrics"]["gap_fill"]["status"] == "warn"
+
+
+def test_samples_are_grouped_by_the_face_they_lie_on():
+    from types import SimpleNamespace
+
+    tri_face = np.array([2, 0, 2, -1, 0, 1, -1])
+    ctx = dfam_checks.CheckContext(SimpleNamespace(mesh=SimpleNamespace(tri_face=tri_face)), PrintParams())
+    tids = np.array([5, 0, 1, 1, 3, 2, 6, 4, 0])  # the triangle under each sample
+    selected = np.array([1, 1, 1, 0, 1, 1, 1, 1, 1], dtype=bool)
+    groups = [ids.tolist() for ids in ctx.samples(tids, selected)]
+    assert groups == [[4, 6], [2, 7], [0], [1, 5, 8]]
+    assert groups == [np.flatnonzero(selected & np.isin(tids, group)).tolist()
+                      for group in ctx.groups(np.unique(tids[selected]))]
+    assert ctx.samples(tids, np.zeros(len(tids), dtype=bool)) == []

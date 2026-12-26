@@ -550,6 +550,20 @@ callout once per feature.
 
 The reports are the same, and so are those of 6,000 random drawings.
 
+### Printability checks on a large assembly
+
+The 3D printing checks behind `dfm_check` and `design_review` report per face. For each face they searched
+all samples again, worked out the angle of every triangle again and compared the face with every hole.
+The samples are now sorted by face once, and the angles and hole faces are kept.
+
+| `design_review` | Before | After |
+| ---: | ---: | ---: |
+| 60 components | 23 s | 13 s |
+| 240 components | 135 s | 20 s |
+
+The rows are the same, also on random parts with walls, bridges and gaps that fail. What is left is mostly
+the wall measurement in the engine.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

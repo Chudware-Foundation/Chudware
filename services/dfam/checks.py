@@ -7,6 +7,7 @@ reported locations are transformed back into the original model frame.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import math
 import numpy as np
 from scipy import ndimage
@@ -231,11 +232,20 @@ class CheckContext:
             start = end
         yield tids[start:]
 
-    @property
+    def samples(self, tids, selected):
+        """The selected positions in *tids*, one ascending array per face that they lie on."""
+        ids = np.flatnonzero(selected)
+        if not len(ids):
+            return []
+        faces = self.geom.mesh.tri_face[tids[ids]]
+        order = np.argsort(faces, kind="stable")
+        return np.split(ids[order], np.flatnonzero(np.diff(faces[order])) + 1)
+
+    @cached_property
     def angles(self):
         return np.degrees(np.arcsin(np.clip(-self.geom.normals[:, 2], 0, 1)))
 
-    @property
+    @cached_property
     def bed_contact(self):
         return ((self.geom.normals[:, 2] < -0.99) &
                 (self.geom.triangles[:, :, 2].max(axis=1) <= 0.05))
@@ -264,13 +274,25 @@ class CheckContext:
                     fit = fit_cylinder(g.triangles[patch].reshape(-1, 3), np.repeat(g.normals[patch], 3, axis=0))
                     if fit is not None:
                         fits.append((patch, fit))
-        for tids, fit in fits:
-            if fit["concave"]:
+        fits = [(tids, fit) for tids, fit in fits if fit["concave"]]
+        if fits:
+            axes = np.array([fit["axis"] for _, fit in fits])
+            centers = np.array([fit["center"] for _, fit in fits])
+            radii = np.array([fit["radius"] for _, fit in fits])
+            kept = []  # the fit that each candidate started from
+            for index, (tids, fit) in enumerate(fits):
                 fit = dict(fit, tids=tids)
                 # CAD kernels can split a single cylindrical wall into multiple faces.
                 duplicate = None
-                for old in candidates:
-                    axis = fit["axis"]
+                axis = fit["axis"]
+                # Slightly wider limits than below, which decides.
+                near = np.flatnonzero((np.abs(radii[kept] - radii[index]) < 0.06) &
+                                      (np.abs(axes[kept] @ axis) > 0.998)) if kept else ()
+                if len(near):
+                    delta = centers[index] - centers[kept][near]
+                    radial = delta - (delta @ axis)[:, None] * axis
+                    near = near[np.linalg.norm(radial, axis=1) < 0.06]
+                for old in (candidates[i] for i in near):
                     delta = fit["center"] - old["center"]
                     radial = delta - np.dot(delta, axis) * axis
                     if (abs(np.dot(axis, old["axis"])) > 0.999 and
@@ -279,6 +301,7 @@ class CheckContext:
                         break
                 if duplicate is None:
                     candidates.append(fit)
+                    kept.append(index)
                 else:
                     duplicate["tids"] = np.concatenate([duplicate["tids"], tids])
         # A concave fillet can fit the same cylinder as a bore.  Combine split
@@ -299,7 +322,7 @@ class CheckContext:
         self._holes = closed
         return closed
 
-    @property
+    @cached_property
     def small_horizontal(self):
         tids = []
         for h in self.holes:
@@ -336,11 +359,11 @@ def min_wall(ctx: CheckContext) -> dict:
     perimeter_count = thickness[finite] / p.line_width_mm
     gap[finite] &= np.abs(perimeter_count - np.round(perimeter_count)) > 0.25
     regions = []
-    for group in ctx.groups(tids[failing | warning]):
-        mask = np.isin(tids, group) & (failing | warning)
+    for mask in ctx.samples(tids, failing | warning):
+        group = tids[mask]
         # The worst real wall names the region; knife-edge slivers only when nothing fails.
-        pick = mask & failing if (mask & failing).any() else mask
-        index = np.flatnonzero(pick)[np.argmin(thickness[pick])]
+        pick = mask[failing[mask]] if failing[mask].any() else mask
+        index = pick[np.argmin(thickness[pick])]
         t = float(thickness[index])
         regions.append(ctx.region(group, center=np.average(points[mask], axis=0, weights=weights[mask]),
                                   thickness_mm=t, thin_area_mm2=float(weights[mask].sum()),
@@ -464,8 +487,8 @@ def bridges(ctx: CheckContext) -> dict:
         return "fail" if span > 2 * p.max_bridge_mm + 1e-6 else "warn" if span > p.max_bridge_mm + 1e-6 else "pass"
     status = tier(value)
     regions = []
-    for group in ctx.groups(peel.tri[indexes]):
-        ids = indexes[np.isin(peel.tri[indexes], group)]
+    for ids in ctx.samples(peel.tri, data["bridge"]):
+        group = peel.tri[ids]
         span = float(data["spans"][ids].max())
         regions.append(ctx.region(group, span_mm=span, status=tier(span),
                                   area_mm2=len(np.unique(peel.cells[ids])) * peel.cell ** 2))
@@ -531,13 +554,16 @@ def overhang(ctx: CheckContext) -> dict:
     tids = np.flatnonzero(fraction > 0)
     area = float(np.sum(g.areas * fraction))
     ceiling_fail = False
-    fail_tids = np.zeros(0, dtype=int)
+    cannot_bridge = np.zeros(len(g.areas), dtype=bool)
     if p.process == "fdm":
         bridge_info = bridge_data(ctx)
         unbridged = data["needed"] & ((bridge_info["cantilever"] > 2*p.line_width_mm) |
                                       (bridge_info["bridge"] & ~bridge_info["accepted"]))
         ceiling_fail = bool(np.any(unbridged))
-        fail_tids = np.unique(peel.tri[unbridged])
+        cannot_bridge[peel.tri[unbridged]] = True
+    in_hole = np.zeros(len(g.areas), dtype=bool)
+    for h in ctx.holes:
+        in_hole[h["tids"]] = True
     regions, hints = [], []
     for group in ctx.groups(tids):
         z = float(g.triangles[group, :, 2].min())
@@ -546,13 +572,13 @@ def overhang(ctx: CheckContext) -> dict:
         region_area = float(np.sum(g.areas[group] * fraction[group]))
         # Same rule as the row status, applied to this region alone.
         region_status = ("warn" if p.process == "dmls" else
-                         "fail" if region_area > 1.0 or np.isin(group, fail_tids).any() else
+                         "fail" if region_area > 1.0 or cannot_bridge[group].any() else
                          "warn" if region_area > 1e-5 else "pass")
         regions.append(ctx.region(group, area_mm2=region_area, max_angle_deg=angle, z_mm=z,
                                   status=region_status))
         if any(info.surf_type in (1, 4) for info in infos) and z <= np.ptp(g.triangles[group, :, 2]):
             hints.append("replace bed-edge fillet with a 45 deg chamfer")
-        elif any(np.intersect1d(group, h["tids"]).size for h in ctx.holes):
+        elif in_hole[group].any():
             hints.append("replace large horizontal hole crown with teardrop/diamond geometry")
         elif angle >= 80:
             hints.append("shorten ceiling to a bridgeable span or reorient")
@@ -708,11 +734,9 @@ def support(ctx: CheckContext) -> dict:
     enclosed, voxel_volume = _enclosed_support(ctx) if volume > 0 else (0., 0.)
     clusters, cluster_count, trapped = _inaccessible_regions(ctx) if enclosed > 0 else ([], 0, False)
     status = "fail" if trapped else "warn" if data["on_model_area"] > 0 or enclosed > 0 else "pass"
-    tids = np.unique(peel.tri[data["needed"]])
     regions = []
-    for group in ctx.groups(tids):
-        ids = np.flatnonzero(data["needed"] & np.isin(peel.tri, group))
-        regions.append(ctx.region(group, volume_mm3=float(np.sum(data["heights"][ids]) * peel.cell**2),
+    for ids in ctx.samples(peel.tri, data["needed"]):
+        regions.append(ctx.region(np.unique(peel.tri[ids]), volume_mm3=float(np.sum(data["heights"][ids]) * peel.cell**2),
                                   z_mm=float(peel.z[ids].max()), classification="support_demand"))
     # Trapped clusters lead; demand regions only say where support is needed.
     shown, omitted = _ranked(clusters + regions, ctx.limit, lambda r: -r["volume_mm3"])
@@ -738,6 +762,9 @@ def small_holes(ctx: CheckContext) -> dict:
     if all(face.surf_type == 6 for face in g.mesh.faces):
         return row("small_holes", "not_evaluated", "Raw mesh has no CAD cylinder attribution; hole sizing is not reliably evaluated.")
     regions = []
+    supported = np.zeros(len(g.areas), dtype=bool)
+    if any(2*h["radius"] > p.teardrop_hole_mm for h in ctx.holes):
+        supported[ctx.peel.tri[support_data(ctx)["needed"]]] = True
     for h in ctx.holes:
         d = 2*h["radius"]
         vertical = abs(h["axis"][2]) >= math.cos(math.radians(15))
@@ -745,7 +772,7 @@ def small_holes(ctx: CheckContext) -> dict:
         status = "fail" if (vertical or p.process == "dmls") and d < p.min_hole_mm - 1e-6 else "warn" if vertical and d < p.small_hole_warn_mm else "pass"
         if horizontal and d > p.teardrop_hole_mm:
             # Overhang row already owns the crown warning, avoid duplicate design alarms.
-            if not np.any(np.isin(ctx.peel.tri[support_data(ctx)["needed"]], h["tids"])):
+            if not supported[h["tids"]].any():
                 status = "warn"
         if status != "pass":
             regions.append(ctx.region(h["tids"], diameter_mm=d, axis=h["axis"],
