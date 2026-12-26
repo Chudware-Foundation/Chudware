@@ -148,8 +148,10 @@
 #include <gp_Ax2.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include "geom/tessellate.h"
 #include "util/exchange_init.h"
 #include "util/platform_paths.h"  // mappedModulePath: the plugins beside this module
+#include "util/thread_pool.h"
 #include <IGESControl_Controller.hxx>
 #include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>
@@ -183,6 +185,7 @@
 #include <XSControl_WorkSession.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
+#include <ShapeExtend.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <ShapeFix_Wireframe.hxx>
@@ -541,13 +544,21 @@ TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = Te
     TopoDS_Shape target = shape;
     for (int attempt = 0;; ++attempt) {
         if (attempt > 0) BRepTools::Clean(target);
-        BRepMesh_IncrementalMesh m;
-        m.SetShape(target);
-        m.ChangeParameters().Deflection = deflection;
-        m.ChangeParameters().Relative = tess.relative;
-        m.ChangeParameters().Angle = tess.ang_deflection;
-        m.ChangeParameters().InParallel = Standard_True;
-        m.Perform(new ExportMeshContext);
+        IMeshTools_Parameters params;
+        params.Deflection = deflection;
+        params.Relative = tess.relative;
+        params.Angle = tess.ang_deflection;
+        params.InParallel = Standard_True;
+        const auto mesh = [](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+            BRepMesh_IncrementalMesh m;
+            m.SetShape(part);
+            m.ChangeParameters() = asked;
+            m.Perform(new ExportMeshContext);
+        };
+        if (attempt == 0 && !tess.relative)
+            geom::mesh_with_flat_faces_apart(target, params, mesh);
+        else
+            mesh(target, params);
         if (attempt == 3) return shape;
         target = faces_to_mesh_again(target);
         if (target.IsNull()) return shape;
@@ -1524,14 +1535,33 @@ void place_insert(const dxf::Entity& e, const dxf::Blocks& blocks, const AcisPay
 void collect_entities(const std::vector<dxf::Entity>& entities, const dxf::Blocks& blocks,
                       const AcisPayloads& payloads, const std::string& parent_layer, int depth,
                       DxfGeometry& out, DxfExpansionBudget& budget) {
+    // Decoding and healing an ACIS body is most of the work and needs only that entity, so
+    // the next few are read on the pool; the budget still sees each body in file order.
+    std::map<std::size_t, DxfGeometry> read_ahead;
+    const auto read_from = [&](std::size_t first) {
+        constexpr std::size_t kMostAhead = 64;
+        ShapeExtend::Init();  // loads the healing messages, which threads may only look up
+        std::vector<std::pair<std::size_t, DxfGeometry*>> batch;
+        for (std::size_t k = first; k < entities.size() && batch.size() < kMostAhead; ++k)
+            if (is_acis_entity(entities[k].type)) batch.emplace_back(k, &read_ahead[k]);
+        chudware::pool::shared().parallel_for(static_cast<int>(batch.size()), [&](int n) {
+            const auto& [k, into] = batch[n];
+            add_acis_entity(entities[k], effective_layer(entities[k], parent_layer), payloads,
+                            *into);
+        });
+    };
     for (std::size_t i = 0; i < entities.size(); ++i) {
         const dxf::Entity& e = entities[i];
         const std::string layer = effective_layer(e, parent_layer);
         if (is_acis_entity(e.type)) {
-            const std::size_t before = out.acis_bodies.size();
-            add_acis_entity(e, layer, payloads, out);
-            for (std::size_t k = before; k < out.acis_bodies.size(); ++k)
-                charge_acis_geometry(out.acis_bodies[k], 1, budget);
+            if (!read_ahead.count(i)) read_from(i);
+            DxfGeometry read = std::move(read_ahead.extract(i).mapped());
+            out.acis += read.acis;
+            for (std::string& note : read.acis_notes) out.acis_notes.push_back(std::move(note));
+            for (DxfAcisBody& body : read.acis_bodies) {
+                charge_acis_geometry(body, 1, budget);
+                out.acis_bodies.push_back(std::move(body));
+            }
             continue;
         }
         const std::size_t edges_before = out.edges.size();
@@ -4425,6 +4455,18 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
     const std::vector<TopoDS_Shape>& source = mesh_fmt ? tessellated : bodies;
     const TopoDS_Shape shape = as_compound(source);
 
+    // mesh_shape works on its own copy, so the bodies are meshed at the same time.
+    const auto each_body = [&](const auto& make) {
+        std::vector<decltype(make(source[0]))> out_of(source.size());
+        chudware::pool::shared().parallel_for(static_cast<int>(source.size()), [&](int i) {
+            if (!source[i].IsNull()) out_of[i] = make(source[i]);
+        });
+        return out_of;
+    };
+    const auto body_meshes = [&] {
+        return each_body([&](const TopoDS_Shape& body) { return shape_to_mesh(body, tess); });
+    };
+
     try {
         if (fmt == "step") {
             chudware::init_exchange_translators();
@@ -4558,7 +4600,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             return out;
         }
         if (fmt == "brep") {
-            if (!BRepTools::Write(shape, out.c_str()))
+            // The display's mesh would make the file ten times larger and slower to read. Only a
+            // face without a surface needs its triangles.
+            bool with_mesh = false;
+            for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More() && !with_mesh; ex.Next()) {
+                TopLoc_Location loc;
+                with_mesh = BRep_Tool::Surface(TopoDS::Face(ex.Current()), loc).IsNull();
+            }
+            if (!BRepTools::Write(shape, out.c_str(), with_mesh, /*theWithNormals=*/Standard_False,
+                                  TopTools_FormatVersion_CURRENT))
                 throw OpError("export_failed", "BREP writer returned failure", {{"path", out}});
             return out;
         }
@@ -4572,8 +4622,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
         }
         if (fmt == "obj" || fmt == "ply") {
             MeshData mesh;
-            for (const TopoDS_Shape& body : source) {
-                MeshData part = shape_to_mesh(body, tess);
+            for (const MeshData& part : body_meshes()) {
                 if (part.triangle_count() == 0) continue;
                 const uint32_t base = static_cast<uint32_t>(mesh.vertex_count());
                 mesh.verts.insert(mesh.verts.end(), part.verts.begin(), part.verts.end());
@@ -4588,14 +4637,11 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
         }
         if (fmt == "gltf" || fmt == "glb") {
             std::vector<TopoDS_Shape> meshed;
-            for (const TopoDS_Shape& body : source) {
-                if (!body.IsNull()) {
-                    // The writer reads the triangulation off the shape, so hand it the meshed copy.
-                    const TopoDS_Shape copy = mesh_shape(body, tess);
-                    if (shape_triangulations_to_mesh(copy).triangle_count() != 0)
-                        meshed.push_back(copy);
-                }
-            }
+            // The writer reads the triangulation off the shape, so hand it the meshed copy.
+            for (const TopoDS_Shape& copy :
+                 each_body([&](const TopoDS_Shape& body) { return mesh_shape(body, tess); }))
+                if (!copy.IsNull() && shape_triangulations_to_mesh(copy).triangle_count() != 0)
+                    meshed.push_back(copy);
             if (meshed.empty())
                 throw OpError("export_failed", "export: no triangles to write as " + fmt,
                               {{"path", out}, {"format", fmt}});
@@ -4609,11 +4655,11 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // + build item per body). Export parity is gated as a ROUND-TRIP (the OCCT
             // tessellation differs from the oracle's), not byte/mesh-identical.
             std::vector<NamedMesh> meshes;
+            std::vector<MeshData> bodies_meshed = body_meshes();
             for (std::size_t i = 0; i < source.size(); ++i) {
-                if (source[i].IsNull()) continue;
                 NamedMesh nm;
                 nm.name = "Body" + std::to_string(i + 1);
-                nm.mesh = shape_to_mesh(source[i], tess);
+                nm.mesh = std::move(bodies_meshed[i]);
                 if (nm.mesh.triangle_count() > 0) meshes.push_back(std::move(nm));
             }
             write_3mf_meshes(meshes, out);
@@ -4632,11 +4678,11 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // Export parity is gated as a ROUND-TRIP (the OCCT tessellation differs
             // from the oracle's), not byte/mesh-identical.
             std::vector<OnNamedMesh> meshes;
+            std::vector<MeshData> bodies_meshed = body_meshes();
             for (std::size_t i = 0; i < source.size(); ++i) {
-                if (source[i].IsNull()) continue;
                 OnNamedMesh nm;
                 nm.name = "Body" + std::to_string(i + 1);
-                nm.mesh = shape_to_mesh(source[i], tess);
+                nm.mesh = std::move(bodies_meshed[i]);
                 if (nm.mesh.triangle_count() > 0) meshes.push_back(std::move(nm));
             }
             write_3dm_meshes(meshes, out);
@@ -4726,13 +4772,12 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
 
 std::pair<std::size_t, std::size_t> estimate_tessellation(
     const std::vector<TopoDS_Shape>& bodies, const TessOptions& tess) {
-    std::size_t tris = 0, verts = 0;
-    for (const TopoDS_Shape& s : bodies) {
-        if (s.IsNull()) continue;
-        const MeshData m = shape_to_mesh(s, tess);
+    std::atomic<std::size_t> tris{0}, verts{0};
+    chudware::pool::shared().parallel_for(static_cast<int>(bodies.size()), [&](int i) {
+        const MeshData m = shape_to_mesh(bodies[i], tess);
         tris += m.triangle_count();
         verts += m.vertex_count();
-    }
+    });
     return {tris, verts};
 }
 

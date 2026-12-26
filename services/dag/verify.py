@@ -43,6 +43,8 @@ import time
 import warnings
 from typing import Any, Callable, Optional
 
+from services.sim import loose_elements
+
 # Re-use the battery's private MCP singleton (one registry per module_key, built once).
 # This keeps design_review from building a second, divergent registry.
 from services.verify.battery import _get_fn as _battery_get_fn
@@ -128,10 +130,10 @@ def _check_vibration_default(r: dict) -> Optional[bool]:
 def _check_fatigue_default(r: dict) -> bool:
     """Pass when the fatigue solve ran and the reported theory is in the INFINITE
     (runout) regime — finite/overload life fails closed, and so does a peak at a sharp
-    inner corner, where the stress follows the mesh and there is no verdict."""
+    inner corner or contact edge, where the stress follows the mesh and there is no verdict."""
     if not r.get("ok", False) or r.get("skipped"):
         return False
-    return r.get("regime") == "infinite" and "inner_corner" not in r
+    return r.get("regime") == "infinite" and not {"inner_corner", "contact_edges"} & r.keys()
 
 def _check_thermal_default(r: dict) -> Optional[bool]:
     """A temperature is neither good nor bad until the node states its limit."""
@@ -170,7 +172,7 @@ def _check_contact_default(r: dict) -> bool:
     if any(r[joint].get("verdict") not in ("pass", "marginal")
            for joint in ("bolts", "welds") if r.get(joint)):
         return False
-    fos = (r.get("summary") or {}).get("min_fos")  # null: the result has no safety factor
+    fos = loose_elements.judged(r.get("summary"), "min_fos")  # None: the result has no safety factor
     return isinstance(fos, (int, float)) and not isinstance(fos, bool) and fos >= 1.0
 
 

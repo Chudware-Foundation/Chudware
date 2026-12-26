@@ -221,7 +221,10 @@ def test_fatigue_accepts_the_polar_plural_load(bc_doc):
     [({}, "explicit kf"), ({"kf": 0.9}, "kf must be >= 1"),
      ({"kf": 2}, "stress_basis='nominal'"),
      ({"kf": 2, "stress_basis": "resolved"}, "double-counts"),
-     ({"hot_spot": "node-1"}, "location-specific")])
+     ({"hot_spot": "node-1"}, "location-specific"),
+     ({"kf": 1, "contact": {"friction": 0.2}}, "check sliding with run_fea_contact"),
+     ({"kf": 1, "contact": {"gap": 0.2}}, "unknown settings ['gap']"),
+     ({"kf": 1, "contact": 0.2}, "contact must be an object")])
 def test_fatigue_refuses_missing_or_inappropriate_notch_information(bc_doc, extra, message):
     out = json.loads(_dispatch()("run_fea_fatigue")(
         doc_id=bc_doc, fixtures=["bottom"],
@@ -250,6 +253,26 @@ def test_fatigue_nominal_kf_reaches_job_metadata_without_changing_marin(
     assert meta["kf"] == 1.8 and meta["stress_basis"] == "nominal"
     assert payload["params"]["study"]["fatigue"]["se_corrected_mpa"] == \
         meta["marin"]["se_corrected_mpa"]
+
+
+def test_fatigue_with_contact_solves_the_contact_tools_study(bc_doc, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sim_tools, "_run_solve",
+                        lambda kind, stage, payload, meta, **kw: seen.append((kind, payload, meta)) or {"ok": True})
+    monkeypatch.setattr(sim_tools, "_autosave_all_open", lambda: None)
+    out = json.loads(_dispatch()("run_fea_fatigue")(
+        doc_id=bc_doc, fixtures=["bottom"], loads=[{"face": "top", "force": [0, 0, -2000]}],
+        material="steel", kf=1, load_type="zero_based", mesh_fineness=0.3,
+        contact={"max_gap_mm": 0.2, "interface_size_mm": 1.5}))
+    assert out["ok"] is True, out
+    kind, payload, meta = seen[0]
+    study = payload["params"]["study"]
+    assert kind == meta["analysis"] == "fea_fatigue" and payload["method"] == "sim_run_fatigue"
+    assert study["contact"]["max_gap_mm"] == 0.2 and study["contact"]["interface_size_mm"] == 1.5
+    assert "friction" not in study["contact"]
+    assert study["fatigue"]["lmin"] == 0.0 and study["mesh_order"] == 2 and study["fineness"] == 0.3
+    assert study["material"]["ultimate_mpa"] == study["fatigue"]["ultimate_mpa"]
+    assert meta["setup_check"]
 
 
 @pytest.mark.parametrize("applied,explicit,expected_ultimate", [
@@ -325,6 +348,23 @@ def test_fatigue_collector_applies_and_persists_kf(monkeypatch):
                                                        if k != "kf"}}, raw)
     assert missing["ok"] is False
     assert "kf" in missing["error"]
+
+
+@pytest.mark.parametrize("sa, percent, infinite, warned", [
+    (240, 6.0, False, False), (195, 6.0, True, True), (150, 6.0, True, False), (240, None, False, False)])
+def test_a_fatigue_life_says_what_the_mesh_error_means_for_it(monkeypatch, sa, percent, infinite, warned):
+    monkeypatch.setattr(sim_tools, "_persist_study", lambda doc, study: "study")
+    meta = {"doc": "doc", "theory": "goodman", "marin": {"se_corrected_mpa": 200}, "ultimate_mpa": 400, "kf": 1}
+    raw = {"ok": True, "summary": {"theories": {"goodman": {"sa_eq_mpa": sa}}, "peak_stress_mesh_error_percent": percent}}
+    out = sim_tools._collect_job_fatigue({"meta": meta}, raw)
+    assert (out["regime"] == "infinite") is infinite
+    assert bool([w for w in out.get("warnings") or [] if w.startswith("life_within_mesh_error")]) is warned
+    if percent is None:
+        assert out["mesh_error"] == {"stress_percent": None}
+    else:
+        assert out["mesh_error"]["fos_endurance"] == pytest.approx(200 / (sa * 1.06), abs=1e-3)
+    if percent and not infinite:
+        assert out["mesh_error"]["cycles"] < out["cycles"]
 
 
 def test_transient_thermal_accepts_plural_hot_and_cold_faces(bc_doc):
@@ -2679,3 +2719,24 @@ def test_friction_pairs_take_names_or_ordinals_and_refuse_the_rest(monkeypatch):
         with pytest.raises(ValueError) as refused:
             sim_tools._friction_pairs(rows, "doc")
         assert needle in str(refused.value), (rows, str(refused.value))
+
+
+def test_the_life_of_a_weld_replaces_that_of_the_metal_only_when_it_is_shorter():
+    from services.mcp.cad_sim_tools import _life_with_welds
+
+    welds = {"cycles": 204464.2, "endurance_factor": 0.273, "weld": "weld 1", "welds": []}
+    metal = {"cycles": None, "regime": "infinite", "fos_endurance": 3.2, "mesh_error": {"stress_percent": 1.0},
+             "warnings": ["life_within_mesh_error: x", "other: y"]}
+    life = dict(metal)
+    _life_with_welds(life, welds)
+    assert (life["cycles"], life["regime"], life["fos_endurance"], life["governed_by"]) == (204464, "finite", 0.273, "weld 1")
+    assert life["metal"] == {k: metal[k] for k in ("cycles", "regime", "fos_endurance", "mesh_error")}
+    assert "mesh_error" not in life and life["warnings"] == ["other: y"]
+    # The metal goes first, the weld lasts more than 10 million cycles, or the part yields: the metal's answer stands.
+    for before, weld in (({"cycles": 5000, "regime": "finite", "fos_endurance": 0.4}, welds),
+                         ({"cycles": None, "regime": "infinite", "fos_endurance": 3.2},
+                          {**welds, "cycles": 2e7, "endurance_factor": 1.2}),
+                         ({"cycles": None, "regime": "yields_first_cycle", "fos_endurance": 1.0}, welds)):
+        life = dict(before)
+        _life_with_welds(life, weld)
+        assert life == {**before, "welds": weld}

@@ -24,7 +24,6 @@ suites); the services/mcp conftest gives the run its own private hostd.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -37,6 +36,7 @@ if _ROOT not in sys.path:
 
 from services.mcp import cad_animation_tools, core_bridge as cb  # noqa: E402
 from services.mcp.cad_tools import register_cad_tools  # noqa: E402
+from services.sim import loose_elements  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not cb.available(),
@@ -129,9 +129,9 @@ def _contact_result(tools: dict, out: dict) -> dict:
 
 
 def _contact(tools: dict, doc: str, fz: float, vtu: str = None,
-             plasticity: dict = None, mesh_size_mm: float = 6.0) -> dict:
+             plasticity: dict = None, mesh_size_mm: float = 6.0, mesh_order: int = 1) -> dict:
     return json.loads(tools["run_fea_contact"](
-        mesh_order=1,
+        mesh_order=mesh_order,
         fixtures=["bottom"],
         load={"face": "top", "force": [0.0, 0.0, fz]},
         material="steel",
@@ -581,6 +581,32 @@ def test_a_plate_that_can_spin_on_its_pin_is_refused(tools):
     assert "tips over or slides away" in json.dumps(spins), spins
 
 
+def test_the_life_of_an_arm_counts_the_load_at_which_it_meets_its_stop(tools):
+    # 120 x 20 x 10 mm, held at one end, over a stop 60 mm out and 0.1 mm below. Beam theory: it touches at
+    # 185.2 N with 66.7 MPa at the root, and at 296.3 N the root has 15 % less.
+    made = json.loads(tools["new_part"](name="ArmOnStop"))
+    doc = made["doc_id"]
+    built = json.loads(tools["add_features"](doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Arm", "centered": False,
+            "params": {"length": 120, "width": 20, "height": 10}}},
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "Stop", "centered": False, "merge": False, "at": [50, 0, -20.1],
+            "params": {"length": 10, "width": 20, "height": 20}}},
+    ]))
+    assert built.get("ok"), built
+    out = _contact_result(tools, json.loads(tools["run_fea_fatigue"](
+        fixtures=["left", "bottom"], loads=[{"face": "right", "force": [0, 0, -296.3]}],
+        material={"name": "Test steel", "E_mpa": 200000, "nu": 0.29, "density_g_cm3": 7.85, "yield_mpa": 350,
+                  "ultimate_mpa": 500, "endurance_mpa": 250},
+        load_type="zero_based", kf=1, stress_basis="resolved", contact={"max_gap_mm": 0.3}, doc_id=doc)))
+    assert out.get("ok"), json.dumps(out)
+    assert out["crit_loads"][0] == 0 and out["crit_loads"][1] == pytest.approx(0.625, rel=0.05), out
+    assert set(out["crit_loads"]) <= set(out["cycle_loads"])
+    # Half of 66.7 MPa up and down about the same mean, by Goodman.
+    assert out["theories"]["goodman"]["sa_eq_mpa"] == pytest.approx(33.3 / (1 - 33.3 / 500), rel=0.05), out
+
+
 def test_a_glued_joint_does_not_hold_past_its_edge(tools):
     """At 5 mm the glue used to reach past the stem and read 5011 Hz; a brick mesh gives 4215."""
     doc = json.loads(tools["new_part"](name="contact_live_glued_stem"))["doc_id"]
@@ -811,21 +837,21 @@ def test_yielding_caps_a_stress_peak_the_elastic_run_overstates(tools):
     assert plastic_peak < 0.85 * elastic_peak, (plastic_peak, elastic_peak)
 
 
-def test_plasticity_past_the_limit_load_is_refused_with_the_load_fraction(tools):
+@pytest.mark.parametrize("mesh_order", [1, 2])
+def test_plasticity_past_the_limit_load_is_refused_with_the_load_fraction(tools, mesh_order):
     # Perfectly plastic (no hardening) at twice the section's limit load: there is no
-    # equilibrium, so the run must refuse and say where it ran out.
-    doc = _stacked_boxes(tools, "contact_live_collapse")
+    # equilibrium, so the run must refuse and name the load that the part does carry.
+    doc = _stacked_boxes(tools, f"contact_live_collapse_{mesh_order}")
     out = _contact(tools, doc, -FORCE_N, plasticity={
         "yield_mpa": SOFT_YIELD_MPA, "hardening_mpa": 0.0, "max_increments": 6,
-    })
+    }, mesh_order=mesh_order)
     assert out.get("ok") is False, out
     err = out.get("error", "")
     assert "elastic-plastic collapse" in err, err
-    # The refusal is QUANTITATIVE: it names the load fraction that was carried, which
-    # for 4000 N over a 20 x 20 mm section at a 5 MPa yield is about half (limit load
-    # 2000 N). Without that number a collapse refusal is not actionable.
-    frac = float(re.search(r"no equilibrium exists past ([0-9.]+)%", err).group(1))
-    assert 20.0 < frac < 80.0, err
+    # A 20 x 20 mm section that yields at 5 MPa carries 2000 N, half of what is asked.
+    assert out["plasticity"]["load_fraction"] == pytest.approx(0.5, rel=0.06 if mesh_order == 1 else 0.015)
+    # Linear elements only say how far the load steps came.
+    assert (out["plasticity"].get("collapse_factor") is None) is (mesh_order == 1), out["plasticity"]
     assert "summary" not in out, "a collapsed run must not report a stress state"
 
 
@@ -964,6 +990,20 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
     assert -0.01 < result["added_by_load_n"] / pull < 1.5 * share, (result, share)
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
 
+    # Pulled again and again, the tightening stays. Only the little that the pull changes counts for the life.
+    life = _contact_result(tools, json.loads(tools["run_fea_fatigue"](
+        fixtures=[{"of": "face", "side": "left", "pick": "largest"},
+                  {"of": "face", "side": "right", "pick": "largest"}], material="steel", doc_id=doc,
+        loads=[{"face": "top", "force": [0.0, 0.0, pull]}], load_type="zero_based", kf=1, stress_basis="resolved",
+        contact={"mesh_size_mm": 5.0}, bolts=[bolt])))
+    assert life.get("ok"), life.get("error")
+    assert life["cycle_loads"] == [0.0, 1.0], life
+    # The head presses past the yield strength of soft steel, within its pressure limit: no reason to deny a life.
+    assert life["yield_fos"] > 1.0, life
+    assert life["regime"] == "infinite", life
+    pressure = alone["bolts"]["bolts"][0]["head_pressure_mpa"]
+    assert 0.0 < life["theories"]["goodman"]["sa_eq_mpa"] < 0.1 * pressure, life
+
 
 def test_bolts_and_welds_found_from_a_face_survive_in_the_saved_study(tools, tmp_path):
     """{"face": ...} finds the points and sizes; the saved study keeps them as setup."""
@@ -1082,10 +1122,11 @@ def test_overloaded_metal_between_two_bolt_holes_is_not_passed(tools, tmp_path):
         peaks[pull] = out["summary"]
     # 55 MPa between the holes is safe, also at the wall of a hole, where the clamping adds up with
     # the pull: at 9000 N that is 249 to 252 MPa on any mesh from 4 to 2 mm, the yield strength.
-    # 327 MPa is not safe, although the full strip beside it carries only 180.
+    # 327 MPa is not safe, although the full strip beside it carries only 180, and although the bolts squeeze it.
     assert peaks[6000.0]["min_fos"] > 1.0, peaks
     assert peaks[36000.0]["max_von_mises_mpa"] > 36000.0 / 110, peaks
     assert peaks[36000.0]["min_fos"] < 1.0, peaks
+    assert (loose_elements.elsewhere(peaks[36000.0], "min_fos") or 0.0) < 1.0, peaks
 
 
 # Linear elements read bending too low: 32 MPa here at 4 mm, 46 at 2 mm. Quadratic ones read 49 at 4 mm.
@@ -1109,6 +1150,30 @@ def test_a_rib_pushed_sideways_reads_the_hand_stress_beside_its_welds(tools, tmp
         assert "min_fos" not in summary and out["welds"]["verdict"] == "draft", (summary, out["welds"])
     else:
         assert summary["min_fos"] > 1.0 and out["welds"]["verdict"] == "pass", (summary, out["welds"])
+
+
+def test_a_repeated_push_on_a_welded_rib_gives_the_life_of_its_weld(tools):
+    doc = _drilled(tools, "pushed_rib_fatigue_live", [(100, 70, 8, 4), (60, 8, 40, 28)], [])
+    welds = [{"path": [[-30, y, 8], [30, y, 8]], "leg_mm": 5.5, "thickness_mm": 8} for y in (-4, 4)]
+    study = dict(fixtures=[_face_at(doc, 1, -35), _face_at(doc, 1, 35)],
+                 loads=[{"face": _face_at(doc, 2, 48), "force": [0, 450, 0]}],
+                 material={"name": "6061-T6", "E_mpa": 68900, "nu": 0.33, "yield_mpa": 276, "ultimate_mpa": 310,
+                           "endurance_mpa": 97},
+                 kf=1.0, doc_id=doc, contact={"mesh_size_mm": 4.0})
+    out = _contact_result(tools, json.loads(tools["run_fea_fatigue"](**study, welds=welds)))
+    assert out.get("ok"), out.get("error")
+    hand = 2 * 450 * 34.5 / 640  # to and fro, bending at the edge of the bead
+    for row in out["welds"]["welds"]:
+        edge = next(c for c in row["checks"] if c["crack"] == "at the edge of the weld")
+        assert edge["stress_range_mpa"] == pytest.approx(hand, rel=0.12), row
+        assert edge["fatigue_class_mpa"] == 36, row
+        assert row["cycles"] <= edge["cycles"], row
+    # The metal alone would last for good. The weld does not, and that is the answer.
+    assert out["metal"]["regime"] == "infinite", out["metal"]
+    assert out["regime"] == "finite" and out["governed_by"].startswith("weld"), out
+    assert out["cycles"] == pytest.approx(out["welds"]["cycles"], abs=1), out
+    saved = next(s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_fatigue")
+    assert saved["results"]["governed_by"] == out["governed_by"], saved["results"]
 
 
 if __name__ == "__main__":

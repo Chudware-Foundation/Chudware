@@ -33,7 +33,9 @@
 #include <set>
 #include <string>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 
@@ -1571,6 +1573,21 @@ void fea_factor_cache_clear() {
 namespace {
 
 // One contact candidate, pre-normalized and pre-validated for the active-set loop.
+// The constant part of the bolts' pull, times `by`, on the nodes that they press on.
+void add_bolt_pull(const std::vector<FeaBolt>& bolts, double by, std::vector<double>& forces) {
+    const auto pull = [&](const std::vector<int>& nodes, const std::vector<std::array<double, 3>>& row, double force) {
+        for (std::size_t i = 0; i < nodes.size() && i < row.size(); ++i)
+            for (std::size_t c = 0; c < 3; ++c) {
+                const std::size_t d = static_cast<std::size_t>(nodes[i]) * 3 + c;
+                if (d < forces.size()) forces[d] -= by * force * row[i][c];
+            }
+    };
+    for (const FeaBolt& b : bolts) {
+        pull(b.seat_nodes, b.seat_pull, b.preload_n);
+        pull(b.nodes, b.rows[0], b.force_n);
+    }
+}
+
 struct ContactPair {
     int a = 0, b = 0;
     double k = 0.0;
@@ -2392,6 +2409,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     int n_free = 0;
     Eigen::VectorXd uf;
     bool solved = false;
+    std::vector<double> movement_rate, movement_rate_start;  // per load, for FeaContactOptions::stress_rate
     // Final active set of the contact loop (empty unless contact_mode) — the reaction
     // and report passes below read it, so it outlives the solve branch.
     std::vector<char> contact_active;
@@ -3164,13 +3182,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // general — at a limit point it is singular by construction, which is the
             // physics of collapse and not a defect — so a Cholesky refusal here walks
             // the ladder silently instead of raising a conditioning warning.
-            auto tangent_solve = [&](const Eigen::VectorXd& rhs,
-                                     Eigen::VectorXd& out) -> bool {
+            // `also` is a second right-hand side for the same tangent.
+            auto tangent_solve = [&](const Eigen::VectorXd& rhs, Eigen::VectorXd& out,
+                                     const Eigen::VectorXd* also = nullptr,
+                                     Eigen::VectorXd* also_out = nullptr) -> bool {
                 const int nthreads = fea_solver_threads(n_free);
                 apply_solver_thread_cap(nthreads);
                 if (symbolic_ok && solver->factorize(Kff)) {
                     out = solver->solve(rhs);
-                    if (out.size() == n_free && out.allFinite()) {
+                    if (also) *also_out = solver->solve(*also);
+                    if (out.size() == n_free && out.allFinite() && (!also || also_out->allFinite())) {
                         solver_label = solver->label();
                         return true;
                     }
@@ -3179,7 +3200,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     auto alt = make_solver(k);
                     if (!alt->analyze(Kff) || !alt->factorize(Kff)) continue;
                     out = alt->solve(rhs);
-                    if (out.size() != n_free || !out.allFinite()) continue;
+                    if (also) *also_out = alt->solve(*also);
+                    if (out.size() != n_free || !out.allFinite() || (also && !also_out->allFinite())) continue;
                     solver_label = std::string(alt->label()) + " (fallback: " +
                                    solver->label() +
                                    " reported a non-positive pivot — the plastic "
@@ -3189,6 +3211,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 return false;
             };
             std::vector<double> f_int(static_cast<std::size_t>(n_dof), 0.0);
+            std::vector<double> element_force(tets.size() * 3);
             // One pass over the mesh: return-map every Gauss point from the committed
             // state at the current displacement `u`, and then
             //   kTangent  — assemble the consistent tangent into the invariant pattern
@@ -3207,74 +3230,69 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (want_tangent) std::memset(kval, 0, knnz * sizeof(double));
                     std::fill(f_int.begin(), f_int.end(), 0.0);
                 }
-                std::array<Eigen::Vector3d, 10> ep;
-                Eigen::Matrix<double, 6, 30> B;
-                Eigen::Matrix<double, 6, 6> D;
-                Eigen::Matrix<double, 6, 1> stress;
-                Eigen::Matrix<double, 30, 30> Ke;
-                Eigen::Matrix<double, 30, 1> ue, fe;
-                double ep_scratch[6];
-                for (int e = 0; e < n_tets; ++e) {
-                    const auto& material = element_material(e);
-                    const double element_yield = stays_elastic   ? std::numeric_limits<double>::infinity()
-                                                 : heterogeneous ? material.yield_mpa
-                                                                 : plastic_yield;
-                    const int* tn = &tets[static_cast<std::size_t>(e) * stride];
-                    for (int j = 0; j < stride; ++j) {
-                        ep[static_cast<std::size_t>(j)] = node_pt(tn[j]);
-                        for (int k = 0; k < 3; ++k)
-                            ue(j * 3 + k) = u[static_cast<std::size_t>(tn[j]) * 3 + k];
-                    }
-                    Ke.topLeftCorner(edof, edof).setZero();
-                    fe.head(edof).setZero();
-                    for (int g = 0; g < plastic_ngp; ++g) {
-                        double w = 0.0;
-                        if (!fea_element_gauss_b(nodes_per_elem, ep.data(), g, B, w))
-                            return false;
-                        const std::size_t gi =
-                            static_cast<std::size_t>(e) * plastic_ngp + g;
-                        const Eigen::Matrix<double, 6, 1> eps =
-                            B.leftCols(edof) * ue.head(edof);
-                        double eq_new = 0.0;
-                        plastic_radial_return(
-                            material.C, material.mu, element_yield, plastic_hardening, eps,
-                            &eps_p[gi * 6], eq_plastic[gi], stress,
-                            commit ? &eps_p[gi * 6] : ep_scratch, eq_new,
-                            commit ? nullptr : (want_tangent ? &D : nullptr));
-                        if (commit) {
-                            eq_plastic[gi] = eq_new;
-                            continue;
+                const auto elements = [&](auto nodes) {
+                    enum : int { NPE = decltype(nodes)::value, EDOF = 3 * NPE };
+                    const auto element = [&](int e, Eigen::Matrix<double, EDOF, EDOF>* Ke) {
+                        const auto& material = element_material(e);
+                        const double element_yield = stays_elastic   ? std::numeric_limits<double>::infinity()
+                                                     : heterogeneous ? material.yield_mpa
+                                                                     : plastic_yield;
+                        const int* tn = &tets[static_cast<std::size_t>(e) * NPE];
+                        std::array<Eigen::Vector3d, 10> ep;
+                        Eigen::Matrix<double, EDOF, 1> ue, fe = Eigen::Matrix<double, EDOF, 1>::Zero();
+                        for (int j = 0; j < NPE; ++j) {
+                            ep[static_cast<std::size_t>(j)] = node_pt(tn[j]);
+                            for (int k = 0; k < 3; ++k)
+                                ue(j * 3 + k) = u[static_cast<std::size_t>(tn[j]) * 3 + k];
                         }
-                        if (want_tangent)
-                            Ke.topLeftCorner(edof, edof) +=
-                                B.leftCols(edof).transpose() * D * B.leftCols(edof) * w;
-                        fe.head(edof) += B.leftCols(edof).transpose() * stress * w;
-                    }
-                    if (commit) continue;
-                    if (want_tangent)
-                        for (int la = 0; la < stride; ++la) {
-                            const int r = bp.free_node[static_cast<std::size_t>(tn[la])];
-                            if (r < 0) continue;
-                            for (int lb = 0; lb < stride; ++lb) {
-                                const int c =
-                                    bp.free_node[static_cast<std::size_t>(tn[lb])];
-                                if (c < 0) continue;
-                                const int pos = bp.block_pos(c, r);
-                                if (pos < 0) continue;
-                                const int64_t base = bp.value_index(c, pos, 0, 0);
-                                const int nb = bp.start[static_cast<std::size_t>(c) + 1] -
-                                               bp.start[static_cast<std::size_t>(c)];
-                                for (int j = 0; j < 3; ++j)
-                                    for (int i = 0; i < 3; ++i)
-                                        kval[base + static_cast<int64_t>(j) * 3 * nb + i] +=
-                                            Ke(la * 3 + i, lb * 3 + j);
+                        if (Ke) Ke->setZero();
+                        Eigen::Matrix<double, 6, 30> all;
+                        Eigen::Matrix<double, 6, 6> D;
+                        Eigen::Matrix<double, 6, 1> stress;
+                        double ep_scratch[6];
+                        for (int g = 0; g < plastic_ngp; ++g) {
+                            double w = 0.0;
+                            if (!fea_element_gauss_b(NPE, ep.data(), g, all, w)) return false;
+                            const Eigen::Matrix<double, 6, EDOF> B = all.template leftCols<EDOF>();
+                            const std::size_t gi = static_cast<std::size_t>(e) * plastic_ngp + g;
+                            double eq_new = 0.0;
+                            plastic_radial_return(material.C, material.mu, element_yield, plastic_hardening,
+                                                  B * ue, &eps_p[gi * 6], eq_plastic[gi], stress,
+                                                  commit ? &eps_p[gi * 6] : ep_scratch, eq_new, Ke ? &D : nullptr);
+                            if (commit) {
+                                eq_plastic[gi] = eq_new;
+                                continue;
                             }
+                            if (Ke) Ke->noalias() += B.transpose() * (D * w * B).eval();
+                            fe.noalias() += B.transpose() * (stress * w);
                         }
-                    for (int j = 0; j < stride; ++j)
-                        for (int k = 0; k < 3; ++k)
-                            f_int[static_cast<std::size_t>(tn[j]) * 3 + k] +=
-                                fe(j * 3 + k);
-                }
+                        if (!commit)
+                            std::copy_n(fe.data(), fe.size(),
+                                        element_force.begin() + static_cast<std::ptrdiff_t>(e) * EDOF);
+                        return true;
+                    };
+                    bool good = true;
+                    if (want_tangent)
+                        good = assemble_chunked<NPE>(n_tets, tets, bp, kval,
+                                                     [&](int e, Eigen::Matrix<double, EDOF, EDOF>& Ke) {
+                                                         return element(e, &Ke);
+                                                     },
+                                                     cancel_token, asm_threads);
+                    else {
+#if defined(CHUDWARE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static) num_threads(asm_threads) if (asm_threads > 1) reduction(&& : good)
+#endif
+                        for (int e = 0; e < n_tets; ++e) good = element(e, nullptr) && good;
+                    }
+                    if (good && !commit)
+                        for (std::size_t i = 0; i < element_force.size(); ++i)
+                            f_int[static_cast<std::size_t>(tets[i / 3]) * 3 + i % 3] += element_force[i];
+                    return good;
+                };
+                if (!(hex8    ? elements(std::integral_constant<int, 8>{})
+                      : tet10 ? elements(std::integral_constant<int, 10>{})
+                              : elements(std::integral_constant<int, 4>{})))
+                    return false;
                 if (commit) return true;
                 // Bond ties and ACTIVE contact pairs are load-carrying members of the
                 // same residual: their stiffness goes into the tangent and their
@@ -3448,11 +3466,24 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 return std::sqrt(n2);
             };
 
+            // How far the loads have moved, each point weighed by its force.
+            Eigen::VectorXd push(n_free), du_push(n_free);
+            for (int d = 0; d < n_dof; ++d)
+                if (reduced[d] >= 0) push(reduced[d]) = roller[d] ? 0.0 : nodal_forces[static_cast<std::size_t>(d)];
+            const auto load_travel = [&](const std::vector<double>& u) {
+                double sum = 0.0;
+                for (int d = 0; d < n_dof; ++d)
+                    if (reduced[d] >= 0) sum += push(reduced[d]) * u[static_cast<std::size_t>(d)];
+                return sum;
+            };
+
             enum class Inc { Converged, Separated, Stalled, Fatal };
-            // One load increment, from the committed state to load fraction `t`.
-            auto run_increment = [&](double t) -> Inc {
+            // One load increment, from the committed state to load fraction `t`. With `travel` the
+            // loads move that far instead, from the movement in u_cur on, and `target` becomes the
+            // load fraction it takes.
+            auto run_increment = [&](double t, const double* travel = nullptr) -> Inc {
                 target = t;
-                u_cur = u_committed;
+                if (!travel) u_cur = u_committed;
                 contact_active = active_committed;
                 active_prev.clear();
                 mech_error.clear();
@@ -3496,10 +3527,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         best = rnorm;
                         best_at = it;
                     }
-                    if (!contact_mode && (it - best_at >= 12 || (it > 1 && rnorm > f_ref)))
+                    if (travel ? it > 20 || rnorm > 100.0 * std::max(1.0, target) * f_ref
+                               : !contact_mode && (it - best_at >= 12 || (it > 1 && rnorm > f_ref)))
                         return Inc::Stalled;
-                    if (rnorm <= plastic_tol * f_ref &&
-                        flip_force <= plastic_tol * f_ref) {
+                    if (rnorm <= plastic_tol * f_ref && flip_force <= plastic_tol * f_ref &&
+                        (!travel || std::abs(load_travel(u_cur) - *travel) <= plastic_tol * std::abs(*travel))) {
                         // Converged. If the set that carried it is the travel seed
                         // rather than the closure set, the parts have SEPARATED at this
                         // load: the seed's open pairs are holding the body in tension,
@@ -3518,7 +3550,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         return Inc::Converged;
                     }
                     ++newton_total;
-                    if (!tangent_solve(rhs, du_step)) return Inc::Stalled;
+                    if (!tangent_solve(rhs, du_step, travel ? &push : nullptr, &du_push)) return Inc::Stalled;
+                    double more = 0.0;  // load
+                    const double before = target;
+                    if (travel) {
+                        const double give = push.dot(du_push);
+                        if (!(give > 0.0)) return Inc::Stalled;
+                        more = (*travel - load_travel(u_cur) - push.dot(du_step)) / give;
+                        du_step += more * du_push;
+                    }
                     // Damping, not a merit line search. Below first yield the full step
                     // IS the exact solve for its own active set, so alpha = 1 is taken
                     // and the iteration is the elastic active-set loop; a plastic step
@@ -3535,11 +3575,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             u_try[static_cast<std::size_t>(d)] =
                                 u_cur[static_cast<std::size_t>(d)] +
                                 (reduced[d] >= 0 ? alpha * du_step(reduced[d]) : 0.0);
+                        target = before + alpha * more;
                         bool finite = true;
                         for (double x : u_try) finite = finite && std::isfinite(x);
                         if (finite) {
                             const double try_norm = residual_norm_at(u_try, it);
-                            if (std::isfinite(try_norm) && try_norm < 4.0 * rnorm) {
+                            if (std::isfinite(try_norm) &&
+                                try_norm < 4.0 * std::max(rnorm, 0.05 * std::abs(more) * f_ref)) {
                                 if (alpha < 1.0)
                                     prof.note("plastic newton it=%d damped alpha=%.4f "
                                               "(|r| %.6g -> %.6g)",
@@ -3635,7 +3677,66 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             double lambda = 0.0;
             int increments_done = 0;
             bool full_load = false, contact_settled = true;
-            if (yield_used <= 1.0) {
+
+            // ── The load at which the part collapses ─────────────────────────
+            //
+            // Near collapse a little more load moves the part a lot, and past it no load holds. So the
+            // search sets how far the loads move and asks which load that takes. It levels off at the
+            // collapse load, which by the theorems of limit analysis depends on neither the path nor
+            // the elastic constants, so the steps may be long. Linear tetrahedra and hexahedra cannot
+            // flow at constant volume: they carry 7 to 53 % too much or never level off.
+            double collapse = -1.0;
+            if (plastic_hardening == 0.0 && tet10 && yield_used > 0.0) {
+                const std::vector<char> elastic_active = active_committed = contact_active;
+                const int newton_before = newton_total, last_before = last_newton_iters;
+                std::vector<double> u_before(u_committed.size(), 0.0);
+                double load = 0.95 / yield_used, travel = 0.0, before = 0.0, longer = 2.0;
+                Inc st = run_increment(load);  // as far as it stays elastic
+                int steps = 0;
+                for (; collapse < 0.0 && steps < 20 && longer > 1.05; ++steps) {
+                    if (st == Inc::Fatal) return cancelled() ? cancel_result() : res;
+                    if (st == Inc::Converged) {
+                        if (!assemble_state(u_cur, kCommit)) break;
+                        const double reached = load_travel(u_cur);
+                        prof.note("collapse search: loads x %.6f at travel %.5g, %d iterations", target, reached,
+                                  last_newton_iters);
+                        // Twice the travel takes less than 0.7 % more load: this is the collapse load.
+                        if (travel > 0.0 && std::log(target / load) < 0.01 * std::log(reached / travel))
+                            collapse = target;
+                        if (travel > 0.0 && last_newton_iters <= 8) longer = std::min(2.0, longer * longer);
+                        load = target;
+                        before = std::exchange(travel, reached);
+                        u_before = std::exchange(u_committed, u_cur);
+                        active_committed = contact_active;
+                        if (collapse > 0.0) break;
+                    } else if (travel > 0.0) {
+                        longer = std::sqrt(longer);
+                    }
+                    if (!(travel > 0.0)) break;
+                    // It flows on as in the step before.
+                    const double next = longer * travel, on = before > 0.0 ? (next - travel) / (travel - before) : 0.0;
+                    for (std::size_t d = 0; d < u_cur.size(); ++d)
+                        u_cur[d] = u_committed[d] + on * (u_committed[d] - u_before[d]);
+                    st = run_increment(load, &next);
+                }
+                if (collapse > 0.0 && collapse <= 1.0) {
+                    lambda = collapse;
+                    increments_done = steps + 1;
+                } else {
+                    std::fill(u_committed.begin(), u_committed.end(), 0.0);
+                    std::fill(eps_p.begin(), eps_p.end(), 0.0);
+                    std::fill(eq_plastic.begin(), eq_plastic.end(), 0.0);
+                    u_cur = u_elastic;
+                    contact_active = active_committed = elastic_active;
+                    newton_total = newton_before;
+                    last_newton_iters = last_before;
+                }
+                prof.mark("plastic collapse search");
+            }
+
+            if (lambda > 0.0) {
+                prof.note("plastic: the load is past the collapse load");
+            } else if (yield_used <= 1.0) {
                 // The load never reaches the yield surface: the elastic answer IS the
                 // answer, with an empty plastic state. No ladder, no state to commit.
                 u_committed = u_cur;
@@ -3744,6 +3845,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 plastic_report->newton_iterations_total = newton_total;
                 plastic_report->converged = full_load;
                 plastic_report->load_fraction = lambda;
+                // A load that the last steps could not reach is at most a small step past collapse.
+                plastic_report->collapse_factor = !full_load && tet10 && plastic_hardening == 0.0 ? lambda : collapse;
                 plastic_report->max_equivalent_plastic_strain = max_eq;
                 plastic_report->plastic_volume_mm3 = plastic_vol;
                 plastic_report->plastic_fraction =
@@ -3755,22 +3858,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             if (!full_load) {
                 res.error =
-                    "fea_static: elastic-plastic collapse — no equilibrium exists past " +
-                    std::to_string(lambda * 100.0) +
-                    "% of the applied load. " + std::to_string(increments_done) +
-                    " increment(s) converged and then the load step had to be halved to "
-                    "below 1/32 of the requested increment without Newton converging, "
-                    "which is what a COLLAPSE MECHANISM looks like: the yielded region "
-                    "has spread across the section, so there is no stiffer configuration "
-                    "for the next increment to find. The limit load of this model is "
-                    "about " +
+                    "fea_static: elastic-plastic collapse: the part cannot carry this load. It gives way at about " +
                     std::to_string(lambda) +
-                    "x the load you applied. Reduce the load below that, give the "
-                    "material a non-zero plasticity hardening_mpa (a perfectly plastic "
-                    "section has no reserve past its plastic hinge), or raise "
-                    "plasticity yield_mpa if the material really is stronger. The last "
-                    "iterate is NOT reported: it is not a stress state, it is a Newton "
-                    "step that failed.";
+                    " times it, where the yielded metal reaches across a whole section. Reduce the load, make the part "
+                    "stronger there, or give the material a plasticity hardening_mpa above 0 if it gains strength as it "
+                    "yields. No stress is shown, because none balances this load.";
                 return res;
             }
             uf.setZero(n_free);
@@ -4614,7 +4706,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         at += part * step;
                         gap += part * travel;
                     }
-                    if (part > 0.5) stiffness = std::min(1.0, 10.0 * stiffness);
+                    // How much of a step to take is rounding alone where the step is.
+                    if (part > 0.5 || travel.lpNorm<Eigen::Infinity>() <= tol_g)
+                        stiffness = std::min(1.0, 10.0 * stiffness);
                 }
                 for (ContactPair& cp : pairs) cp.kt = 0.0;  // no sideways hold is left in this state
             }
@@ -4628,6 +4722,41 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             if (set_stable && frictional && bolts.empty()) free_motion_mm = take_out_free_motion().largest_mm;
             if (contact_report) contact_report->free_motion_mm = free_motion_mm;
+            if (contact_options.stress_rate && set_stable && !frictional) {
+                std::vector<double> loads = nodal_forces;
+                add_bolt_pull(bolts, -1.0, loads);  // the bolts are tight already
+                Eigen::VectorXd more = Eigen::VectorXd::Zero(n_free);
+                for (int d = 0; d < n_dof; ++d)
+                    if (reduced[d] >= 0 && !roller[d]) more(reduced[d]) = loads[static_cast<std::size_t>(d)];
+                // The movement per load while the active pairs with a gap of at most `gap` touch.
+                const auto moves = [&](double gap, std::vector<double>& out) {
+                    std::memcpy(kval, base_values.data(), knnz * sizeof(double));
+                    for (std::size_t p = 0; p < pairs.size(); ++p) {
+                        if (!contact_active[p]) continue;
+                        const ContactPair& cp = pairs[p];
+                        const double push = cp.gap0 <= gap ? cp.k : 1e-8 * cp.k;
+                        const double sideways = std::max(cp.kt / cp.k, 1e-6) * push;  // holds what slides freely
+                        for (int i = 0; i < 3; ++i)
+                            for (int j = 0; j < 3; ++j)
+                                for (const auto& [row, wr] : cp.opening)
+                                    for (const auto& [col, wc] : cp.opening)
+                                        add_touching(row, col, i, j,
+                                                     wr * wc * ((push - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0)));
+                    }
+                    Eigen::VectorXd rate;
+                    if (!solve_iteration(more, rate) || !rate.allFinite()) return 0.0;
+                    out.assign(static_cast<std::size_t>(n_dof), 0.0);
+                    for (int d = 0; d < n_dof; ++d)
+                        if (reduced[d] >= 0) out[static_cast<std::size_t>(d)] = rate(reduced[d]);
+                    return rate.lpNorm<Eigen::Infinity>();
+                };
+                const double most = moves(std::numeric_limits<double>::infinity(), movement_rate);
+                bool closes = false;
+                for (std::size_t p = 0; p < pairs.size(); ++p) closes = closes || (contact_active[p] && pairs[p].gap0 > tol_g);
+                if (!closes) movement_rate_start = movement_rate;
+                else if (!(moves(tol_g, movement_rate_start) < 1e3 * most)) movement_rate_start.clear();
+                prof.mark("contact-stress-rate");
+            }
             res.solver = solver_label;
         } else {
             // ── One factorization path for every element order ────────────────
@@ -5094,7 +5223,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // TET10_GP_AT_CORNER. hex8 is extrapolated for the same reason: its Gauss average
     // under-read the extreme-fibre stress of a bar 8 elements deep by 13 %
     // (test_fea_verification.cpp).
-    std::vector<double> vm_accum(n_nodes, 0.0);
+    std::vector<double> vm_accum(n_nodes, 0.0), vm_squares(n_nodes, 0.0);
+    std::vector<std::uint8_t> between_materials(heterogeneous ? n_nodes : 0, 0);
+    if (heterogeneous) {
+        std::vector<int> own(n_nodes, -1);
+        for (std::size_t k = 0; k < tets.size(); ++k) {
+            const int material = materials.elem_material[k / static_cast<std::size_t>(nodes_per_elem)];
+            int& first = own[static_cast<std::size_t>(tets[k])];
+            if (first < 0) first = material;
+            if (first != material) between_materials[static_cast<std::size_t>(tets[k])] = 1;
+        }
+    }
     std::vector<int> vm_count(n_nodes, 0);
     std::vector<double> sx_accum(n_nodes, 0.0), sy_accum(n_nodes, 0.0), sz_accum(n_nodes, 0.0);
     std::vector<double> txy_accum(n_nodes, 0.0), tyz_accum(n_nodes, 0.0), txz_accum(n_nodes, 0.0);
@@ -5269,6 +5408,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const int nid = tets[static_cast<std::size_t>(e) * stride + j];
                 res.element_von_mises[e] = std::max(res.element_von_mises[e], v.vm);
                 vm_accum[nid] += v.vm; vm_count[nid] += 1;
+                vm_squares[nid] += v.vm * v.vm;
                 sx_accum[nid] += v.sx;  sy_accum[nid] += v.sy;  sz_accum[nid] += v.sz;
                 txy_accum[nid] += v.txy; tyz_accum[nid] += v.tyz; txz_accum[nid] += v.txz;
             }
@@ -5286,25 +5426,36 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.von_mises.assign(n_nodes, 0.0);
     for (int i = 0; i < n_nodes; ++i)
         if (vm_count[i] > 0) res.von_mises[i] = vm_accum[i] / vm_count[i];
-    for (const std::vector<double>& from : contact_options.change_from) {
-        std::vector<double> moved(u_full.size()), change(n_nodes, 0.0);
-        for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = u_full[i] - from[i];
-        for (int c0 = 0; c0 < n_tets; c0 += stress_chunk) {
+    // Gives the stress that the movement `u` makes in each element at each of its nodes to `add`.
+    const auto stress_of = [&](const std::vector<double>& u, const auto& add) {
+        for (int c0 = 0; c0 < n_tets && !cancelled(); c0 += stress_chunk) {
             const int c1 = std::min(n_tets, c0 + stress_chunk);
 #if defined(CHUDWARE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(st_threads) if (st_threads > 1)
 #endif
             for (int e = c0; e < c1; ++e)
-                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, moved);
+                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, u);
             for (int e = c0; e < c1; ++e)
-                for (int j = 0; j < stride; ++j) {
-                    const int nid = tets[static_cast<std::size_t>(e) * stride + j];
-                    change[nid] += es[static_cast<std::size_t>(e - c0)].n[j].vm / vm_count[nid];
-                }
-            if (cancelled()) return cancel_result();
+                for (int j = 0; j < stride; ++j)
+                    add(tets[static_cast<std::size_t>(e) * stride + j], es[static_cast<std::size_t>(e - c0)].n[j]);
         }
+    };
+    for (const std::vector<double>& from : contact_options.change_from) {
+        std::vector<double> moved(u_full.size()), change(n_nodes, 0.0);
+        for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = u_full[i] - from[i];
+        stress_of(moved, [&](int node, const NodeStress& s) { change[node] += s.vm / vm_count[node]; });
         res.von_mises_change.push_back(std::move(change));
     }
+    for (const auto& [movement, stress] : {std::pair{&movement_rate, &res.stress_rate},
+                                           std::pair{&movement_rate_start, &res.stress_rate_start}}) {
+        if (movement->empty()) continue;
+        for (auto& part : *stress) part.assign(n_nodes, 0.0);
+        stress_of(*movement, [&, into = stress](int node, const NodeStress& s) {
+            const double parts[] = {s.sx, s.sy, s.sz, s.txy, s.tyz, s.txz};
+            for (std::size_t k = 0; k < 6; ++k) (*into)[k][node] += parts[k] / vm_count[node];
+        });
+    }
+    if (cancelled()) return cancel_result();
     if (!heterogeneous)
         for (int i = 0; i < n_nodes; ++i)
             res.factor_of_safety[i] = safety_factor(yield_mpa, res.von_mises[i]);
@@ -5315,6 +5466,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.principal1.assign(n_nodes, 0.0);
     res.principal3.assign(n_nodes, 0.0);
     res.max_shear.assign(n_nodes, 0.0);
+    res.stress_scatter.assign(n_nodes, 0.0);
     res.stress_xx.assign(n_nodes, 0.0);
     res.stress_yy.assign(n_nodes, 0.0);
     res.stress_zz.assign(n_nodes, 0.0);
@@ -5342,6 +5494,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
              txy, sy, tyz,
              txz, tyz, sz;
         if (!T.allFinite()) continue;  // guard NaN/inf -> leave zeros
+        // The square of the von Mises stress is a quadratic form, so mean of the squares less square of the mean.
+        const double apart = 0.5 * ((sx - sy) * (sx - sy) + (sy - sz) * (sy - sz) + (sz - sx) * (sz - sx)) +
+                             3.0 * (txy * txy + tyz * tyz + txz * txz);
+        res.stress_scatter[i] = std::sqrt(std::max(0.0, vm_squares[i] * inv - apart));
+        if (heterogeneous && between_materials[i]) res.stress_scatter[i] = std::numeric_limits<double>::quiet_NaN();
         eig_solver.computeDirect(T);
         if (eig_solver.info() != Eigen::Success) continue;
         const Eigen::Vector3d ev = eig_solver.eigenvalues();  // ascending
@@ -5503,17 +5660,7 @@ FeaStaticResult fea_static_solve_contact(
     // The constant part of a bolt's pull is a load like any other; its forces cancel, so the
     // applied resultant the result reports is still the study's own.
     std::vector<double> forces = nodal_forces;
-    const auto pull = [&](const std::vector<int>& nodes, const std::vector<std::array<double, 3>>& row, double force) {
-        for (std::size_t i = 0; i < nodes.size() && i < row.size(); ++i)
-            for (std::size_t c = 0; c < 3; ++c) {
-                const std::size_t d = static_cast<std::size_t>(nodes[i]) * 3 + c;
-                if (d < forces.size()) forces[d] -= force * row[i][c];
-            }
-    };
-    for (const FeaBolt& b : bolts) {
-        pull(b.seat_nodes, b.seat_pull, b.preload_n);
-        pull(b.nodes, b.rows[0], b.force_n);
-    }
+    add_bolt_pull(bolts, 1.0, forces);
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
                       nullptr, nullptr, cancel_token, materials, roller_dofs, bolts);

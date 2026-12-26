@@ -5037,6 +5037,107 @@ it is refused as before.
 - `sim_run_static` with contact accepts `stress_change_from`, a list with the `displacement` of other loads on the same
   mesh. It then returns `von_mises_change`, for each of them the von Mises stress of the difference per node.
 
+## The worst load inside a fatigue cycle (2026-12-26, additive)
+
+- `sim_run_fatigue` with `contact` or `bolts` also solves the loads between `lmin` and `lmax` where parts begin or stop
+  touching, when a node is worse off there. It takes up to 8 more solves, and none where the stress goes straight from
+  one end to the other.
+- `summary.cycle_loads` lists the solved loads in rising order, as factors like `lmin` and `lmax`.
+  `summary.crit_loads` has the two between which the worst node for Goodman swings. Both are absent when
+  `cycle_ends` is `"scaled"`.
+- `two_stress_cycles` now holds for every load at which the stress of the worst node turns back, not only for no load.
+- A `cycle_not_searched_through` warning says that 8 were not enough, or that one of these loads has no answer. The
+  result then comes from the loads that were solved.
+- `sim_run_static` with contact accepts `stress_rate: true`. It then returns `stress_rate`, six lists (xx, yy, zz, xy, yz,
+  xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
+- `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
+
+## A fatigue life at a fixed face, and its mesh error (2026-12-26, additive)
+
+- `sim_run_static` returns `clamp_shares`, `{nodes, shares}`, when the field beside a fixed face is higher than the stress read
+  there: the share of its stress that counts at each of these nodes. The field itself stays as solved. The key is absent
+  otherwise.
+- `sim_run_fatigue` uses these shares, so the life, `crit_sigma_a`, `max_cycle_stress_mpa` and `yield_fos` at a fixed face come from
+  the same stress as a static study's `max_von_mises_mpa`. A node that is stressed more than the face near it keeps all of
+  its stress. Its `summary.peak_stress_mesh_error_percent` is the largest of the solved loads.
+- `run_fea_fatigue` adds `mesh_error`, `{stress_percent, cycles, regime, fos_endurance}`: the same life with that much more
+  stress. Only `stress_percent`, null, when the mesh is too coarse to tell. A warning that starts with
+  `life_within_mesh_error:` means that the life is infinite by less than that.
+
+## The mesh error of a peak stress (2026-12-26, additive)
+
+- An elastic static study with quadratic elements, with or without contact, gives `summary.peak_stress_mesh_error_percent`: about
+  how far the mesh can throw `max_von_mises_mpa` off, up or down. It is the scatter of the stress between the elements
+  around the nodes within a tenth of the peak, clear of fixtures and marked places. At a fixed face it is multiplied by
+  what reading the stress there adds, plus 5 for the reading itself. An estimate, not a bound; below 1, read it as 1.
+- Above 10, and when it is null, a warning starts with `peak_stress_coarse:`. Null means that the peak is at a fixed face
+  where the elements are larger than the part is thick. The key is absent for other studies, and when the stress is that
+  high only where two materials meet, because it really jumps there.
+- A warning that starts with `margin_within_mesh_error:` means that the safety factor that decides is at least 1, but by less than this
+  figure.
+
+## Values under a tight bolt (2026-12-26, additive)
+
+- Between the head and nut of a bolt, tightening presses the metal, often past its yield strength. The metal around holds
+  it in, and `head_pressure_limit_mpa` limits that. Stresses and safety factors that lie there are marked in
+  `summary.bolt_squeeze`: `affected`, `at_mm`, `elsewhere` and `elsewhere_at_mm` as in `summary.loose_elements`.
+- Here `elsewhere` counts every place of the part, those under the bolt too, but without the pressure that tightening alone
+  puts there. The stress from the loads and any tension from the tightening still count. A verdict follows from it.
+- A bolt whose head presses harder than its limit is not marked, nor is a tapped hole below the start of its thread.
+- `summary.higher_before` compares the values without that pressure. `sim_run_fatigue` marks only `max_cycle_stress_mpa` and
+  `yield_fos`: the change of stress under a bolt counts for the life.
+
+## A fatigue life where parts touch (2026-12-26, additive)
+
+- The tool `run_fea_fatigue` takes `contact`, an object with `run_fea_contact`'s `max_gap_mm`, `max_iterations`,
+  `mesh_size_mm`, `min_size_mm`, `interface_size_mm`, `interfaces`, `bond_gap_mm`, `penalty_scale`, `closed_fit` and
+  `closed_fit_gap_mm`, or `{}` for the defaults, and `bolts` as `run_fea_contact` does. It sends the same study with `fatigue`
+  added to `sim_run_fatigue`. Friction and unknown settings are refused.
+- Its answer then has `cycle_loads` and `crit_loads` from the summary.
+
+## The fatigue life of welds (2026-12-26, additive)
+
+- `sim_run_fatigue` takes `study.welds` (`contracts/design_calc.md`) and adds `welds`: `headline`, `cycles` and
+  `endurance_factor` of the first weld to crack, its name in `weld`, `welds[]`, `assumptions` and `not_checked`. It needs
+  ten-node elements. `endurance_factor` is the stress range for 10 million cycles over the range at hand.
+- Each of `welds[]` has `name`, `type` and `checks[]`, one for each way to crack: `crack`, `at_mm`, `stress_range_mpa`,
+  `fatigue_class_mpa` and `cycles`. The one with the shortest life is repeated on the row. A row without `cycles` has a `note`.
+- The classes and curves are those of IIW-1823-07 for structural stress, for steel and aluminum. The stress at the edge of a
+  bead is continued from 0.4 and 1.0 plate thicknesses beside it. The stress in the throat comes from the force on the weld.
+- The metal under a bead has no life in `summary`. The picture shows the weld's life there.
+- Warnings: `weld_life_coarse`, `weld_life_missing`.
+- The tool `run_fea_fatigue` takes `welds`. When a weld cracks before the metal, `cycles`, `regime` and `fos_endurance` are
+  the weld's, `governed_by` names it, and `metal` has the metal's own, with its `mesh_error`.
+- `study.return_mesh` makes a static result carry `mesh`: `points`, `tets` and `nodes_per_elem`, as solved. The picture of a
+  fatigue result is drawn on that mesh. Before, it was missing when contact had refined the mesh.
+
+## Values beside sharp contact edges (2026-12-26, additive)
+
+- When `contact.edge_force_fraction` is high enough for a warning (2026-12-22 above), stresses and safety factors that lie
+  beside such an edge are marked in `summary.contact_edges`: `affected`, `at_mm`, `elsewhere` and `elsewhere_at_mm`
+  as in `summary.loose_elements`, and `left_out_mm`, the largest distance that `elsewhere` leaves out. Each affected key gets
+  `<key>_note`. A key that another block marks is not marked again. `sim_run_fatigue` marks its keys as it does for
+  `inner_corner`, and a hot spot there carries `at_contact_edge` true.
+- `contact_edge_peak:` now starts the warning only when `max_von_mises_mpa` or `min_fos` lies there, and only then is
+  `peak_stress_converges` false. Otherwise the warning starts with `contact_edge_stress:`, and both values stand.
+- The area left out is a tenth of the square root of the candidate contact area as before, and now also every element that
+  touches the edge. `max_von_mises_away_from_contact_edges_mpa` is read as `max_von_mises_mpa` is, clear of fixtures.
+- `elsewhere` in every block leaves out the places of all of them. When another block's places hold more than the value
+  elsewhere, `also_left_out` lists that block, and the note says so.
+- A study that yields is not marked. The warning is then about the plastic strain.
+
+## A higher stress before the full load (2026-12-26, additive)
+
+- A static study with contact, without friction or yielding, looks at how the stress starts and how it ends. When it could
+  have been more than 3 % higher in between, the loads that matter are solved too, up to 8.
+- `summary.higher_before` is there when the part was stressed most before the full load: `{load, max_von_mises_mpa,
+  min_fos}`, with `load` as a share of the full one. 0 means that the bolts are tight and no load acts yet. All other
+  values stay those of the full load. Loose elements and contact edges don't count, nor does an inner
+  corner when the full load marks it. A `stress_higher_before` warning says the same, or that such a load was not found.
+- With bolts, or with a part that nothing holds before a gap closes, it only looks back from the full load. A stress that
+  rose, fell and rises again can then stay unnoticed.
+- A study that sets `stress_rate` itself gets no such check. With `bolts`, `stress_rate` leaves the tightening out.
+
 ## Glued faces carry load over their area (2026-12-25)
 
 - Bonded faces, and faces joined by `bond_gap_mm` or a weld, follow each other over the whole area where they lie over
@@ -5056,3 +5157,13 @@ it is refused as before.
 - `gap0_mm` and the clearances in `contact.resolution` are measured along the push, between the two CAD faces that face
   that way, no longer to the closest place of the other body. Where no such face is known the mesh's gap counts, and
   `gap_fallback_nodes` includes the place.
+
+## A study that can yield gives its collapse load (2026-12-25)
+
+- `plasticity.collapse_factor` is how many times all the loads together the part carries before it collapses. It is
+  there whether or not the part yields under the loads given. It is null with `hardening_mpa` above 0, on tet4 and hex8
+  meshes, and where the search did not level off, which can happen with contact.
+- The search comes before the load steps. A load past the collapse load is refused at once, with `collapse_factor` and
+  `load_fraction` both the share it carries. The plastic strain and volume of such a refusal are those of the last
+  step of the search, so they say where the part gives way and not how much.
+- The text of the refusal changed. It still contains `elastic-plastic collapse`.

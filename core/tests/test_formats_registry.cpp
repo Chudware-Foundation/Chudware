@@ -20,6 +20,7 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <sstream>
 #include <utility>
 #include <string>
 #include <vector>
@@ -28,11 +29,18 @@
 
 #include "doc/formats.h"
 #include "doc/session.h"
+#include <TopoDS_Compound.hxx>
+#include <gp_Ax2.hxx>
+#include <gp.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopLoc_Location.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -363,6 +371,82 @@ TEST_CASE("STL exports native tangent cusps and sphere poles as closed oriented 
     }
 }
 
+TEST_CASE("STL exports a plate with many holes as closed oriented raw facets") {
+    const double pi = std::acos(-1.0);
+    const auto cylinder = [](double x, double y, double z, double radius, double height) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, z), gp::DZ()), radius, height).Shape();
+    };
+    TopoDS_Compound holes;
+    BRep_Builder builder;
+    builder.MakeCompound(holes);
+    for (int i = 0; i < 10; ++i)
+        for (int j = 0; j < 10; ++j)
+            builder.Add(holes, cylinder(5 + 10 * i, 5 + 10 * j, -1, 2, (i + j) % 3 ? 10 : 4));
+    TopoDS_Shape plate = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(100, 100, 6).Shape(), holes).Shape();
+    plate = BRepAlgoAPI_Fuse(plate, cylinder(50, 50, 6, 2.5, 4)).Shape();  // a round island
+    REQUIRE(BRepCheck_Analyzer(plate).IsValid());
+    const double expected = source_volume(plate);
+    for (double deflection : {0.1, 0.005}) {
+        CAPTURE(deflection);
+        StlFile output;
+        chudware::doc::TessOptions tess;
+        tess.lin_deflection = deflection;
+        chudware::doc::export_bodies({plate}, output.path.string(), "stl", tess);
+        const auto facets = raw_stl(output.path, false);
+        double flattest = 1;  // height over longest side
+        for (const auto& facet : facets) {
+            const gp_Pnt p[3] = {{facet[0][0], facet[0][1], facet[0][2]},
+                                 {facet[1][0], facet[1][1], facet[1][2]},
+                                 {facet[2][0], facet[2][1], facet[2][2]}};
+            const double longest = std::max({p[0].Distance(p[1]), p[1].Distance(p[2]), p[2].Distance(p[0])});
+            const double area2 = gp_Vec(p[0], p[1]).Crossed(gp_Vec(p[0], p[2])).Magnitude();
+            flattest = std::min(flattest, area2 / (longest * longest));
+        }
+        CHECK(flattest > 1e-4);
+        const double actual = raw_closed_volume(facets);
+        // Chords inside the holes leave a little more material: at most the sagitta around them.
+        CHECK(actual > expected * (1 - 1e-6));
+        CHECK(actual - expected < 100 * 2 * pi * 2 * 6 * deflection);
+    }
+}
+
+TEST_CASE("BREP exports the exact shape without its mesh, and keeps faces that are only a mesh") {
+    const auto path = std::filesystem::temp_directory_path() / "chudware_test_mesh_free.brep";
+    const auto mesh_faces = [](const TopoDS_Shape& shape) {
+        int count = 0;
+        for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            TopLoc_Location loc;
+            count += !BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc).IsNull();
+        }
+        return count;
+    };
+    const auto round_trip = [&](const TopoDS_Shape& shape) {
+        chudware::doc::export_bodies({shape}, path.string(), "brep", {});
+        TopoDS_Shape back;
+        BRep_Builder builder;
+        REQUIRE(BRepTools::Read(back, path.string().c_str(), builder));
+        std::filesystem::remove(path);
+        return back;
+    };
+    const TopoDS_Shape solid = BRepPrimAPI_MakeCylinder(5, 10).Shape();
+    BRepMesh_IncrementalMesh(solid, 0.1);
+    REQUIRE(mesh_faces(solid) == 3);
+    const TopoDS_Shape back = round_trip(solid);
+    CHECK(mesh_faces(back) == 0);
+    CHECK(mesh_faces(solid) == 3);
+    CHECK(source_volume(back) == doctest::Approx(source_volume(solid)).epsilon(1e-12));
+
+    TopoDS_Face only_mesh;
+    BRep_Builder builder;
+    Handle(Poly_Triangulation) triangle = new Poly_Triangulation(3, 1, Standard_False);
+    triangle->SetNode(1, gp_Pnt(0, 0, 0));
+    triangle->SetNode(2, gp_Pnt(1, 0, 0));
+    triangle->SetNode(3, gp_Pnt(0, 1, 0));
+    triangle->SetTriangle(1, Poly_Triangle(1, 2, 3));
+    builder.MakeFace(only_mesh, triangle);
+    CHECK(mesh_faces(round_trip(only_mesh)) == 1);
+}
+
 TEST_CASE("STL exports a vanishing fillet whose pole BRepMesh folds as closed oriented raw facets") {
     const auto shape = vanishing_corner_fillet();
     REQUIRE(BRepCheck_Analyzer(shape).IsValid());
@@ -605,4 +689,113 @@ TEST_CASE("STL continues to export ordinary open surface bodies") {
         chudware::doc::export_bodies({sheet}, output.path.string(), "stl", tess);
         CHECK(raw_stl(output.path, ascii).size() == 2);
     }
+}
+
+TEST_CASE("an export counts every solid, valid or not, of an assembly with repeated parts") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "chudware_export_copies";
+    fs::create_directories(folder);
+    // A prism on a figure-eight outline is a closed solid that the checker rejects.
+    BRepBuilderAPI_MakePolygon bowtie;
+    bowtie.Add(gp_Pnt(0, 0, 0));
+    bowtie.Add(gp_Pnt(40, 20, 0));
+    bowtie.Add(gp_Pnt(40, 0, 0));
+    bowtie.Add(gp_Pnt(0, 5, 0));
+    bowtie.Close();
+    const std::string sound = (folder / "sound.brep").string();
+    const std::string folded = (folder / "folded.brep").string();
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeCylinder(4.0, 6.0).Shape(), sound.c_str()));
+    REQUIRE(BRepTools::Write(
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(bowtie.Wire()).Face(),
+                              gp_Vec(0, 0, 10)).Shape(), folded.c_str()));
+    const auto assembly = [&](int copies, bool with_folded) {
+        json ops = json::array();
+        for (int i = 0; i < copies; ++i)
+            ops.push_back({{"op", "asm_insert_component"}, {"fixed", true},
+                           {"source", {{"path", with_folded && i % 3 == 1 ? folded : sound}}},
+                           {"transform", {1, 0, 0, 60.0 * i, 0, 1, 0, 0, 0, 0, 1, 0,
+                                          0, 0, 0, 1}}});
+        const std::string id = doc_new("assembly", "Copies").at("doc_id");
+        doc_apply_ops(id, -1, ops, false);
+        return id;
+    };
+    const auto exported = [&](const std::string& id, const std::string& fmt) {
+        return doc_export_file(id, (folder / ("out." + fmt)).string(), fmt);
+    };
+
+    const std::string mixed = assembly(7, true);
+    const json meta = exported(mixed, "brep");
+    CHECK(meta.at("solid_count") == 7);
+    CHECK(meta.at("valid_solids") == 5);
+    CHECK(meta.at("source_invalid_solids") == 2);
+    CHECK(meta.at("validated") == true);
+    REQUIRE(doc_close(mixed));
+
+    // More solids than a drawing's reader takes at once come back complete and in order.
+    const std::string many = assembly(70, false);
+    for (const std::string fmt : {"dxf", "step"}) {
+        CAPTURE(fmt);
+        const json written = exported(many, fmt);
+        CHECK(written.at("solid_count") == 70);
+        CHECK(written.at("valid_solids") == 70);
+        CHECK(written.at("validated") == true);
+    }
+    const auto bodies = import_bodies((folder / "out.dxf").string(), "dxf");
+    REQUIRE(bodies.size() == 70);
+    for (int i = 0; i < 70; ++i) {
+        CAPTURE(i);
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(bodies[i].second, props);
+        CHECK(props.CentreOfMass().X() == doctest::Approx(60.0 * i).epsilon(1e-6));
+    }
+    REQUIRE(doc_close(many));
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+}
+
+TEST_CASE("a mesh export of many bodies equals its bodies meshed alone, in order") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "chudware_many_bodies.obj";
+    TessOptions tess;
+    tess.lin_deflection = 0.1;
+    std::vector<TopoDS_Shape> bodies;
+    for (int i = 0; i < 20; ++i) {
+        gp_Trsf at;
+        at.SetTranslation(gp_Vec(50.0 * i, 0, 0));
+        const TopoDS_Shape body = i % 2 ? BRepPrimAPI_MakeCylinder(3.0 + i, 10.0).Shape()
+                                        : BRepPrimAPI_MakeSphere(4.0 + i).Shape();
+        bodies.push_back(body.Moved(at));
+    }
+    bodies.insert(bodies.begin() + 5, TopoDS_Shape());  // a missing body is left out
+    export_bodies(bodies, path.string(), "obj", tess);
+    MeshData alone;
+    for (const TopoDS_Shape& body : bodies) {
+        const MeshData part = shape_to_mesh(body, tess);
+        const auto base = static_cast<std::uint32_t>(alone.vertex_count());
+        alone.verts.insert(alone.verts.end(), part.verts.begin(), part.verts.end());
+        for (std::uint32_t index : part.tris) alone.tris.push_back(base + index);
+    }
+    std::ifstream in(path);
+    std::vector<double> verts;
+    std::vector<std::uint32_t> tris;
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream words(line);
+        std::string kind, word;
+        words >> kind;
+        while (words >> word) {
+            if (kind == "v") verts.push_back(std::stod(word));
+            if (kind == "f") tris.push_back(static_cast<std::uint32_t>(std::stoul(word)) - 1);
+        }
+    }
+    in.close();
+    CHECK(tris == alone.tris);
+    REQUIRE(verts.size() == alone.verts.size());
+    double off = 0.0;
+    for (std::size_t i = 0; i < verts.size(); ++i)
+        off = std::max(off, std::abs(verts[i] - alone.verts[i]));
+    CHECK(off < 1e-4);
+    std::error_code ec;
+    fs::remove(path, ec);
 }

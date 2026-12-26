@@ -52,16 +52,27 @@ struct SummaryExtreme {
     const std::vector<double>* field;
     bool largest = true;                              // false: the smallest value counts
     const std::vector<std::uint8_t>* only = nullptr;  // nodes the scalar was taken over
+    // The nodes of every mark, one bit for each of kMarkBlocks. None of them counts as elsewhere.
+    const std::vector<std::uint8_t>* marked = nullptr;
     double slack = 0.0;  // a lead over the rest of the part below this does not count
     // A value the scalar also counts and no node carries: the stress read at a fixed face.
     double beside = std::numeric_limits<double>::quiet_NaN();
     std::array<double, 3> beside_at{};
 };
 
+// The blocks of a summary that can hold marks: here, sim/inner_corner.h, the sharp edges that
+// touching parts press on, and the metal that a bolt squeezes between head and nut. The last is not left out
+// of the value elsewhere: it counts there without the squeeze (LoadState::judged).
+inline constexpr const char* kMarkBlocks[] = {"loose_elements", "inner_corner", "contact_edges", "bolt_squeeze"};
+
+// A scalar of the summary over the part's own places: the value elsewhere where one is marked.
+nlohmann::json own_value(const nlohmann::json& summary, const char* key);
+
 // Marks the scalars of `summary` whose extreme lies in the zone and that no other block marks
 // yet. Nothing is replaced: the scalar stays, "<key>_note" says beside it what `why` gives for the
 // place, and summary[block] carries the same scalar over the rest of the part with its place:
-// {"affected", "at_mm", "elsewhere", "elsewhere_at_mm"}. Returns the first scalar it marked.
+// {"affected", "at_mm", "elsewhere", "elsewhere_at_mm"}, and "also_left_out" with the other blocks whose
+// places hold more than the value elsewhere. Returns the first scalar it marked.
 struct MarkedExtremes {
     std::string first_key, first_note;  // empty when no scalar is touched
     std::size_t first_node = 0;

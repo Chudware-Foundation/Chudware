@@ -98,6 +98,10 @@ inline bool isFlowFamily(StudyType t) {
 }
 
 // Contact is a static run whose parts press on each other: same inputs, solver and result fields.
+// Studies with a page for bolts and welds.
+inline bool takesJoints(StudyType t) {
+  return t == StudyType::Contact || t == StudyType::Fatigue;
+}
 inline bool isStaticFamily(StudyType t) {
   return t == StudyType::Static || t == StudyType::Contact;
 }
@@ -1287,8 +1291,8 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   static const SetupTool kPressure = {"pressure", "Pressure", "Uniform pressure on faces."};
   switch (s.type) {
   case StudyType::Static:
-  case StudyType::Fatigue:
     return {kFixture, kRoller, kForce, kPressure};
+  case StudyType::Fatigue:
   case StudyType::Contact:
     return {kFixture, kRoller, kForce, kPressure,
             {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},

@@ -433,10 +433,25 @@ The solver forms the stress that is left and compares it with the yield limit. W
 metal yields again on the way back and the result says that its value is an estimate. Real metal
 often yields earlier on the way back than going in, which the model leaves out.
 
+**The load at which the part collapses.** Metal that does not harden cannot carry any load: once it yields across
+the part, it flows on without more. The solver moves the loads further and further and solves for the size of the
+loads that this takes. That size rises and levels off. Say it levels off at `F`.
+1. The stress there balances `F` and is nowhere past the yield limit. A part that can balance a load like this does
+   not collapse under a smaller one (the static theorem of limit analysis, Drucker, Prager and Greenberg 1952).
+2. In the movement that goes on at `F`, the loads do exactly as much work as the flowing metal takes up. No larger load
+   can be carried then (the kinematic theorem).
+3. So `F` is the collapse load of the mesh, and there is one. It depends neither on the load given nor on the way
+   there. ∎
+
+A mesh can only move the way its elements let it, so its collapse load lies above that of the part and falls towards it
+as the mesh gets finer. Linear elements cannot flow at constant volume. They read 7 to 53 % too much, or never level off, so
+they give no collapse load. The search stops where twice the movement takes less than 0.7 % more load.
+
 **Checked by.** [C++] `plasticity: simple shear matches the exact J2 hardening solution`,
 `plastic: the stress shown at the surface of a bent bar stays on the yield limit`,
 `plastic: a hollow sphere yields under pressure as the exact solution says`,
-`plastic: a weak body yields beside a strong one`
+`plastic: a weak body yields beside a strong one`,
+`plastic: the collapse load is found, whatever load the study has`
 [algebra] `test_radial_return_lands_on_the_yield_surface`. Measured in [section 4](#yielding).
 
 ### P16. A settled contact solution is the right one for its springs
@@ -861,6 +876,11 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Fatigue, pulled along one side and pressed along the other | Mean = half the pull | 0.001 % |
 | Fatigue, two posts that touch only when pushed down: 110 MPa of tension to 200 MPa of compression | 155 MPa by hand | 1 % |
 | Fatigue, a block pushed to and fro in the hole of a strip | Goodman from the stresses of separate static studies, 307 MPa. The two ends alone would give 167 | 0.001 % |
+| Fatigue, an arm that meets a stop under its middle at 62 to 77 % of the load | Beam theory: 66.7 MPa at the root when it touches, 15 % less at full load in the second case | 2 % |
+| Static, an arm that meets a stop at 62 % of the load: the higher stress before | Beam theory: 66.7 MPa at 62 % of the load, 15 % less at the end | 2 % |
+| Static, 40 arms over one to three stops at random places and gaps, once through (two of them kept in the tests) | The highest of 40 loads solved one by one, clear of sharp contact edges | 1.9 % below to 0.8 % above |
+| Static, bolted rings pressed together: stressed most by the tightening | A study without load | 0.01 % |
+| Fatigue, 24 arms over one to three stops at random places and gaps, once through (one of them kept in the tests) | Goodman for every pair of 41 loads solved one by one | never below; 1.2 % above, 9 % in one arm where a stop's sharp edge counts |
 | Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
 
 **The two ends of a load cycle.** An alternating stress is half the difference between the stresses at the
@@ -872,7 +892,7 @@ A load that turns round also passes the unloaded state, where contact changes fr
 beside a pin is pulled whichever way the pin is pushed, so its two ends look alike although it goes slack between
 them. That state therefore counts as a third point of the cycle, and each place gets the worst of its three pairs.
 Between parts that touch without clearance stress follows load on either side of zero, so these three points
-are exact. With clearance or bolts, stress can bend in between, and that is not looked at.
+are exact. With clearance or bolts, stress can bend in between. The loads where it does are found and solved too.
 A steel arm of 100 x 20 x 10 mm, held at one end and resting on a stop at the other, with 1000 N going down and
 up: scaling one solve gave a factor of 4.5, and both ends give 2.2. Lifted off the stop it moves 0.372 mm, and
 beam theory gives 0.375 mm.
@@ -916,6 +936,8 @@ Found in the second round, and fixed:
 | Modal | Accepted folded tet10 elements |
 | Fatigue | The mean-stress penalty depended on how the load was written, and compression got it too. It now counts where the mean pulls |
 | Fatigue | With contact or bolts one solve was scaled to both ends of the cycle. A part that rests on a stop one way and is free the other way got the stress of the supported end twice, 29 % too low in the example below. Both ends are now solved |
+| Static with contact | A study told only of the full load. An arm that meets a stop on the way can be stressed 30 % more before that. The study now says at which load the stress is highest, and the safety factor there |
+| Fatigue | Only the two ends of the cycle counted. An arm that meets a stop on the way is stressed most just then: 122 MPa at its bolt hole at 24 % of the load, 94 at full load. It showed a safety factor of 3.9 instead of 2.9. The load where parts begin or stop touching is now found and solved |
 | Fatigue | A part that yields on the first load could still get an infinite life. A36 steel between 140 and 260 MPa showed a safety factor of 1.67, though it yields at 250. The highest stress is now checked against yield, and such a part gets no life |
 | Buckling | A stocky part got only its buckling factor, although it yields long before. The result now also gives the load factor at which it yields, and says which comes first |
 | Buckling | The pressure on a wall kept its direction while the wall moved. A long tube under outside pressure then stood up to a third more than it really does |
@@ -1079,6 +1101,72 @@ the edge, where the stress rises again, stays in. The convergence study never ca
 
 To run it again: `test_inner_corner`.
 
+### Parts that press on a sharp edge
+
+The same holds where a part bends over the sharp edge of another one. A steel arm of 120 x 20 x 10 mm, held at one end,
+bends over a square stop with 2000 N at its tip. Beam theory gives 360 MPa over the edge of the stop:
+
+| Elements | Peak | Factor of safety | Peak in the rest of the part | Factor of safety there |
+|---|---|---|---|---|
+| 10 mm | 350.0 MPa | 1.06 | 348.4 MPa | 1.06 |
+| 5 mm | 452.3 MPa | 0.82 | 359.2 MPa | 1.03 |
+
+The peak is marked in the same way when more than three quarters of the contact force sit on such edges, or more than half
+where the edges are a small part of the contact. The rest leaves out the elements that touch the edge. When the peak lies
+elsewhere, the result says so and its safety factor stands.
+
+To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it".
+
+### The metal under a tight bolt
+
+A bolt presses hard on the metal under its head. Pressing it past its yield strength is no failure by itself, because the
+metal around holds it in. The bolt check limits the pressure instead, to the ultimate strength where that is known. The
+safety factor used to count that pressure as well, so one result could say that the joint holds and that the part yields.
+
+Two plates of A36 steel (yield 250 MPa, 12 and 15 mm thick) under an M5 bolt of grade 12.9 with 10.3 kN of preload and no
+other load. The head presses with 312 MPa, and 400 are allowed:
+
+| Element size, quadratic | Highest stress | Safety factor with the squeeze | Highest stress without it | Safety factor without it |
+|---|---|---|---|---|
+| 5 mm | 333 MPa | 0.75 | 178 MPa | 1.40 |
+| 3.5 mm | 347 MPa | 0.72 | 150 MPa | 1.66 |
+
+Only the pressure that tightening alone puts between head and nut is set aside, in every direction, because the seat also
+pushes the metal inwards to the hole. The stress from the loads and any tension from the tightening count as before. The
+result keeps the first values and marks them in `summary.bolt_squeeze`. A head that presses harder than its limit gets no
+such mark. The value without the squeeze still depends on the mesh when the elements are as large as the seat, as here.
+
+A strip pulled to 327 MPa between two bolt holes still fails, although its bolts squeeze it.
+
+To run it again: `test_fea_contact`, "bolts: a head may press as hard as the calculator allows, and no harder" and "bolts:
+only the squeeze of the bolt is set aside, not what else stresses the metal there"; and
+`services/mcp/test_fea_contact_live.py::test_overloaded_metal_between_two_bolt_holes_is_not_passed`.
+
+### How far the mesh can throw a peak stress off
+
+An elastic static study says so in `summary.peak_stress_mesh_error_percent`, and the app shows it as "Mesh error". It is
+the spread of the stress between the elements that meet at a node, over all places within a tenth of the peak. The exact
+stress has no such spread inside one material. A peak at a fixed face is read from the stress further in, so its spread
+counts more, and 5 % is added for the reading.
+
+Measured on 21 shapes (holes, cross holes, grooves, fillets of 0.5 to 5 mm, a lug, a tube, a ring, beams and a plate)
+with 103 meshes, each against the finest mesh of its shape:
+
+- 101 meshes got a figure, and on 94 of them the real error stayed within it. The largest figure was 8.9 %.
+- Five of the other seven were meshes of the tube: up to 1.0 % off where about 0.5 % was stated. So read a figure below 1
+  as 1.
+- The other two were very coarse: a ring with elements as large as its wall, 9.4 % off with 7.3 % stated, and a block with
+  two holes, 5.3 % off with 2.6 % stated. So the figure is an estimate, not a bound.
+- Two meshes got no figure but a warning, because their elements were larger than the part is thick: 5.5 and 10.8 % off.
+
+The finest meshes are not exact either: their own figures reach 6.7 %.
+
+Above 10 % the result warns with `peak_stress_coarse`. A safety factor that is above 1 by less than the figure is no pass:
+the result warns with `margin_within_mesh_error`, and the app says that the part may yield. The figure says nothing about loads, supports or the shape of the
+part, and at a sharp inner corner the exact stress has no limit.
+
+To run it again: `test_end_to_end_theory_live.py`, `ctest -R fixed_face_stress`.
+
 ### The stress at a fixed face
 
 A perfectly rigid clamp makes the stress at its edge follow the mesh, so the two rows of elements beside a
@@ -1110,6 +1198,22 @@ difference belong to it. Where the part is too thin behind a fixed face to read 
 a warning, with both numbers and the place.
 
 To run it again: `ctest -R fixed_face_stress`.
+
+A fatigue life uses the same reading. Before, it took the field at the clamp, and the life fell with every finer mesh. A
+steel bar of 30 x 10 x 10 mm, held at one end, with 2000 N to and fro at the other: 360 MPa and 75,400 load cycles by
+beam theory.
+
+| Mesh fineness | Stress before | Life before | Stress now | Life now |
+|---|---|---|---|---|
+| 0.25 | 364 MPa | 71,600 | 360 MPa | 75,800 |
+| 0.5 | 371 MPa | 63,900 | 354 MPa | 82,700 |
+| 0.75 | 418 MPa | 33,900 | 352 MPa | 84,800 |
+| 0.9 | 431 MPa | 29,000 | 354 MPa | 82,100 |
+
+A small error of the stress is a large one of the life. So a fatigue result also gives the life for as much more stress as
+the mesh can hide, here 5.8 % and 61,400 cycles on fineness 0.5.
+
+To run it again: `ctest -R fixed_face_stress`, "the life of a bar held at one end settles with finer meshes".
 
 ### Buckling
 
@@ -1171,8 +1275,35 @@ The same sphere and a long tube as CAD parts through `run_fea_static`, on the me
 |---|---|---|
 | Sphere yields to radius 27, 30, 34: outside moves | 0.01076, 0.01477, 0.02149 mm | −0.14, −0.25, −0.25 % |
 | Sphere: yielded volume, of the whole | 20.9, 33.9, 55.9 % | 21.4, 34.1, 55.5 % |
-| Sphere bursts at | 2Y ln(b/a) = 346.6 MPa | 346.9 (+0.1 %) |
-| Tube 20/40 between end planes bursts at | (2Y/√3) ln(b/a) = 200.1 MPa | 199.9 (−0.1 %) |
+| Sphere bursts at, found at 40 and at 90 % of it | 2Y ln(b/a) = 346.6 MPa | 346.9 and 346.9 (+0.1 %) |
+| Tube 20/40 between end planes bursts at, likewise | (2Y/√3) ln(b/a) = 200.1 MPa | 200.1 and 200.1 (0.0 %) |
+
+Every study without hardening gives the load at which the part collapses, whether it carries the load it was given
+or not. Against theory:
+
+| Collapse load | Theory | Chudware |
+|---|---|---|
+| Square bar, bent, at 30, 80 and 150 % of it | Yields through, `Y a³/4` | −0.2 % each time |
+| Square bar, twisted, 2, 4 and 8 elements across | Shear limit times `a³/3` (Nadai) | +2.7, +0.3, −0.1 % |
+| Strip pressed on a block between walls, 4, 8 and 12 elements across the strip | `(2 + π)` times the shear limit (Prandtl) | +2.4, +1.2, +0.8 % |
+| Hollow sphere, at 20 to 200 % of it | `2Y ln(b/a)` | 0.0 % |
+| CAD plate 40 × 4 mm with a 16 mm hole, pulled, default mesh | Rest of the section times `Y` | +2.1 % |
+| Two blocks pressed on each other, at 33, 80, 125 and 200 % of it | Section times `Y` | 0.0 to +1.0 % |
+
+The strip is the hard case, because the metal under it can only flow round corners. In bending the mesh matters more.
+A 5 mm thick beam, clamped at one end, on a roller at the other and loaded in the middle:
+
+| Element size | Default, 1 through the thickness | 2.5 mm | 1.7 mm | 1.25 mm | 1.0 mm |
+|---|---|---|---|---|---|
+| Collapse load over that of a thin beam | 1.285 | 1.262 | 1.223 | 1.205 | 1.203 |
+
+So the default mesh reads 7 % high here. What is left at 1.0 mm is real: the beam is wide, and its hinges form beside the
+clamp and the loaded block. An L-bracket with two holes gives 1.781 times its load on the default mesh and 1.783 on a
+finer one.
+
+**A third fault, found with the collapse load, also fixed.** Close to collapse the load steps could slide past it. The
+beam above, on the default mesh and 1 % over its collapse load, came back as carrying the load, with a movement of 143 mm.
+Now the collapse load is found first and a load past it is refused at once, with the number.
 
 **Two faults that this found, fixed in December 2026.** With a material per body, only the yield strength of the first
 material decided whether anything yields. A bar with one strong and one weak half, just above the
@@ -1180,7 +1311,8 @@ strength of the weak one, came back as unyielded with 276 MPa in metal that yiel
 which half was listed first. And symmetry planes were refused.
 
 A part that yields shows a factor of safety near 1 however close it is to collapse, because its stress
-cannot rise. The app now shows how much of it yields and what stays instead, and the result warns.
+cannot rise. The app now shows how much of it yields, what stays and the load at which it collapses, and the
+result warns.
 
 To run it again: `test_fea_plastic`, `test_end_to_end_theory_live.py`.
 
@@ -1776,13 +1908,32 @@ value. A weld on a part with only one linear element through it does not get a p
 for tipping: check that by hand. The results say both.
 
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
-along their length, butt welds, the peak stress at the ends of a weld, and the width of the zone that the heat of
+along their length, butt welds under a steady load, the peak stress at the ends of a weld, and the width of the zone that the heat of
 welding softens. Its strength comes from EN 1999-1-1 for common aluminum alloys and is an estimate, marked as one,
 for cold-worked and high-strength steels. No case was compared with another program or a physical test.
 
+**Welds under a repeated load.** A fatigue study gives each weld a life of its own by the rules of the International
+Institute of Welding (IIW-1823-07). Before, it gave a welded part the life of plain metal, which can be endless where the
+weld lasts 200,000 cycles. The cases are the `welds:` tests named above and one in
+`services/mcp/test_fea_contact_live.py`: an 8 mm aluminum rib with 5.5 mm welds, 450 N to and fro at its top.
+
+| Quantity | Reference | Difference |
+|---|---|---|
+| Stress range at the edge of the weld, elements of 5, 4, 3 and 2.2 mm, separate parts and one solid | Bending by hand, 48.5 MPa | 2 to 4 % above |
+| Stress range through the throat, same meshes | Each other, 25.0 to 26.0 MPa | 4 % |
+| Life of the first weld to crack, same meshes | Each other | 196,000 to 220,000 cycles |
+| The same with 8 mm elements, one through the plate | The finer meshes | throat 20 % low and the life twice as long. The result warns |
+| 6 mm steel rib with 3 mm welds, pushed to and fro and pulled, two meshes | Bending and pull by hand, 112.5 and 33.3 MPa | 3 to 5 % above, and within 2 % |
+| Butt weld through a pulled and a bent plate | 50 and 63 MPa by hand | below 0.3 % |
+| Butt weld half through a plate, pulled | Force over the area of the weld, 100 MPa | below 1 % |
+
+The rules hold for steel and aluminum; other metals get no weld life. They describe welds that nearly all last longer, and
+no case was compared with a fatigue test. A crack from the root of a weld on one side only is not checked, and for parts
+drawn as one solid neither is a crack through the weld.
+
 The results list what they leave out next to the verdict: bending and side shear in the bolt itself, stripped
 threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
-root, repeated loads, flaws, and a one-sided weld being bent open.
+root, repeated loads (run a fatigue study for those), flaws, and a one-sided weld being bent open.
 
 The bead of a weld is not in the mesh, and the stress right at its line grows as the mesh gets finer. The peak
 stress and safety factor of the parts leave out the strip that the bead covers, one leg wide. The force on the
@@ -1867,9 +2018,9 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
-| Fatigue | Mean-stress rules, contact at both ends of the cycle and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
+| Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
-| Yielding | P15; exact bar, shear and hollow sphere with its bursting pressure, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
+| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. In bent plates that one reads up to 7 % high with a single element through the thickness: use two or more. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 8 % of the exact value |

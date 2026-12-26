@@ -464,6 +464,10 @@ alternating runs (each the median of five to seven calls, except for the first d
 | Add a dimension | 108 | 71 | 321 | 195 |
 | Render to PNG | 207 | 158 | 392 | 241 |
 
+Automatic balloons need one visible copy of each part, so `drawing_auto_balloon` stops projecting the
+copies of a part once one shows a line. On an assembly of 240 components with 24 distinct parts and four
+views, the engine's time went from 2,838-3,119 ms to 1,836-1,953 ms, with the same drawing.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
@@ -482,6 +486,124 @@ Milliseconds on a Windows laptop, medians of three calls, lower of two alternati
 | Curvature, 400 plain holes | about 11,000 | 45 |
 | CAM reading, 100 countersunk holes | 2,264 | 868 |
 | CAM reading, 400 plain holes | stopped after 25,000 | 2,257 |
+
+### CAM reading an open part directly
+
+The CAM panel, `cam_program_from_part` and the agents' CAM tools wrote the open part to a STEP file
+and read it back, which took two thirds of the time. `cam_extract` now also takes a `doc_id` and
+reads private copies of the document's solids, without the display's mesh. It uses the document's
+exact box: the one measured from the file's shapes was up to 1.4 mm too large where a hole breaks
+out of a side, and so was the stock. The file was also named after the document alone, so two
+engines reading documents with the same id could get each other's part. On 80 random parts the
+holes, pockets, sections and triangle counts were the same both ways.
+
+Milliseconds on a Windows laptop, fastest of at least nine calls, lower of two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 100 countersunk holes | 459 | 125 |
+| 400 plain holes | 1,394 | 301 |
+
+### BREP files without the display's mesh
+
+A BREP export wrote the display's triangles and every edge's polygons into the file as text. They
+are left out now, unless a face has no surface and is only a mesh. An imported file gets a new
+display mesh, as a STEP file does.
+
+A plate with 400 holes on a Windows laptop, lower of two alternating runs, imports the fastest of
+four calls:
+
+| | Before | After |
+| --- | ---: | ---: |
+| File size | 20,961 KB | 378 KB |
+| Export | 1,990 ms | 663 ms |
+| Import | 2,811 ms | 234 ms |
+
+### Pictures of assemblies
+
+`doc_render_view` and `doc_render_contact_sheet` shaded and projected every triangle of every body
+before finding out that most of them cover no pixel. A picture now projects each vertex once and
+leaves out the triangles between pixel centres first. The views of a contact sheet are drawn at the
+same time. 128 pictures of parts and assemblies, with sections, cutaways, cameras, close-ups and
+wall thickness, are the same byte for byte.
+
+100 brackets (1.7 million triangles) on a Windows laptop, two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Contact sheet of four views | 9,829-10,165 ms | 681-811 ms |
+| One view | 2,565-2,642 ms | 507-538 ms |
+
+### Exports of assemblies
+
+A STEP, IGES, BREP, DXF, DWG or SAT export checks every solid it writes and every solid it reads
+back. Each distinct solid is now checked once, and the checks run at the same time. The DXF reader
+decodes and heals up to 64 ACIS bodies at a time; the size budget still counts them in file order.
+On 360 exports of random parts and assemblies the reports and the solids read back were the same.
+
+240 components of 24 different parts on a Windows laptop, fastest of two calls, two alternating
+runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| BREP | 1,148-1,334 ms | 101-120 ms |
+| DXF | 5,121-5,404 ms | 1,978-2,222 ms |
+| SAT | 4,332-5,836 ms | 3,070-3,966 ms |
+| STEP | 5,628-6,128 ms | 4,247-4,514 ms |
+
+3MF, GLB, glTF, OBJ, PLY and 3DM exports mesh the bodies at the same time. The files are the same
+as before, apart from the IDs and times that differ on every run:
+
+| | Before | After |
+| --- | ---: | ---: |
+| GLB | 1,558-2,378 ms | 558-598 ms |
+| 3MF | 1,942-2,779 ms | 702-738 ms |
+| OBJ | 2,450-2,591 ms | 1,131-1,243 ms |
+
+The size estimate in the export dialog (`export_tess_estimate`) meshes the bodies at the same time
+too, and `eval_geometry_analysis` checks them at the same time. On the same assembly the estimate
+went from 1,654 ms to 323 ms and the analysis from 881-902 ms to 208-211 ms, with the same
+results.
+
+The first face query (`doc_query`) traces every element to the feature that made it. The placed copies
+of a component share those answers, and the elements are measured at the same time. In five pairs of
+runs on a busy machine it went from 1,043-3,427 ms to 500-1,099 ms, with the same answers.
+
+### Attachment check of long histories
+
+`eval_feature_attachment` splits the finished part by every feature, one after another. The splits
+now run at the same time, one batch ahead of the verdicts, which keep their order. The reports of
+150 random parts were the same. A part with 120 features went from 4,490-4,708 ms to
+1,770-2,240 ms.
+
+### Solid health of repeated parts
+
+`eval_solid_health` checked every copy of a part in an assembly. A placed copy now takes the report
+of the first one under its own body ID. A part with free, non-manifold or tiny edges or sliver
+faces is still checked copy by copy, because its report names places in the assembly. The check of
+300 copies of a bracket went from about 5 s to 0.04 s.
+
+### Mesh exports of plates with many holes
+
+STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part
+at the requested quality. The kernel takes seconds for a flat face with hundreds of holes, so these
+faces now go through the display's method for them (`mesh_with_flat_faces_apart`). It uses exactly
+the nodes on the face's edges, as the kernel does. Clipping ears can leave needles between nodes of
+different holes that are almost in line, so exports swap diagonals until the triangles are as well
+shaped as the kernel's (`even_out`). On 60 random plates the exports had the same nodes, triangle
+counts and volumes as before, and every one was closed.
+
+Milliseconds on a Windows laptop for a plate with 400 holes, fastest of several calls in
+alternating runs. Other work was running, so only the ratios count:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Size estimate | 2,234 | 342 |
+| STL | 2,347 | 500 |
+| 3MF | 2,262 | 456 |
+| GLB | 2,360 | 398 |
+| OBJ | 2,577 | 588 |
+| CAM reading | 5,449 | 3,173 |
 
 ### Chamfers and fillets on plates with many holes
 
@@ -690,6 +812,11 @@ can still have more than one publication. All revisions remained readable
 until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
+
+Every command on an assembly first checks that its source files are unchanged. That check looked for the
+project folder once per source file, in every parent folder, though only an assembly's own components
+need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
+5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
 
 ### Large sketches and mate solves
 

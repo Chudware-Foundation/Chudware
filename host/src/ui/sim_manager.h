@@ -446,6 +446,10 @@ public:
         return sel_ >= 0 && sel_ < static_cast<int>(studies_.size()) ?
                studies_[sel_].advResult : nlohmann::json();
     }
+    nlohmann::json activeStudySummary() const {
+        return sel_ >= 0 && sel_ < static_cast<int>(studies_.size()) ?
+               studies_[sel_].resultSummary : nlohmann::json();
+    }
     bool configureActiveStudy(AppState& st, const nlohmann::json& definition, std::string& error);
     nlohmann::json activeEmParameters() const;
     bool configureEmParameters(const nlohmann::json& parameters, std::string& error);
@@ -502,7 +506,7 @@ public:
     // True while the pointer is on a callout: the click is not for the model behind it.
     bool overCallout(const ImVec2& mouse) const;
 
-    // Welds of the selected Contact study, as GL_LINES segments. Bolts are drawn with the conditions.
+    // Welds of the selected study, as GL_LINES segments. Bolts are drawn with the conditions.
     void collectWeldSegments(std::vector<float>& segs) const;
 
     // Mesh-preview wireframe (surface element edges from the last "Preview mesh") for the selected
@@ -652,11 +656,11 @@ public:
     const nlohmann::json& boardResult() const { return ho_.result; }
     // The mark of the highest or lowest value, while it is on screen: its place, its solved value and
     // whether it says that the part hides the point.
-    bool resultMark(float at[2], float& value, bool& farSide) const {
+    bool resultMark(float at[2], float& value, bool& hidden) const {
         if (!(extreme_.box[2] > extreme_.box[0])) return false;
         std::copy(extreme_.at.begin(), extreme_.at.end(), at);
         value = extreme_.value;
-        farSide = extreme_.farSide;
+        hidden = *extreme_.hidden != '\0';
         return true;
     }
 
@@ -736,8 +740,8 @@ private:
         std::array<float, 3> position{}, displacement{};
         std::string text;
         float value = 0.0f;          // as solved
-        std::array<float, 17> view{};  // the camera and the deformation `farSide` was found for
-        bool farSide = false;        // the part hides the point
+        std::array<float, 17> view{};  // the camera and the deformation `hidden` was found for
+        const char* hidden = "";     // words for the label when a part is drawn over the point
         std::array<float, 2> at{};   // on screen
         std::array<float, 4> box{};  // its ring and label on screen in this frame; empty when not drawn
     } extreme_;

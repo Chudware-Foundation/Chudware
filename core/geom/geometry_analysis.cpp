@@ -1,4 +1,5 @@
 #include "geom/geometry_analysis.h"
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -201,10 +202,13 @@ json geometry_analysis(const std::vector<TopoDS_Shape>& shapes,
         bounds.size() != shapes.size())
         throw std::invalid_argument(
             "geometry analysis expects options and parallel body IDs and bounds");
+    std::vector<json> reports(shapes.size());
+    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
+        if (!shapes[i].IsNull()) reports[i] = analyze_body(shapes[i], body_ids[i], bounds[i], options);
+    });
     json bodies = json::array();
-    for (size_t i = 0; i < shapes.size(); ++i) {
-        if (!shapes[i].IsNull()) bodies.push_back(analyze_body(shapes[i], body_ids[i], bounds[i], options));
-    }
+    for (json& report : reports)
+        if (!report.is_null()) bodies.push_back(std::move(report));
     return {{"bodies", std::move(bodies)}};
 }
 } // namespace chudware::geom

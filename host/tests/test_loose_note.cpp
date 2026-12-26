@@ -36,6 +36,24 @@ int main() {
     corner.erase("loose_elements");
     corner["inner_corner"]["elsewhere"]["theories"]["goodman"]["sa_eq_mpa"] = 20.0;
     CHECK(*ln::fatigueElsewhere(corner, "goodman") == 20.0);
+    // So has a sharp edge that a part presses on.
+    json edge = corner;
+    edge["contact_edges"] = edge["inner_corner"];
+    edge.erase("inner_corner");
+    CHECK(*ln::elsewhere(edge, "max_von_mises_mpa") == 7.5 && *ln::fatigueElsewhere(edge, "goodman") == 20.0);
+    CHECK(std::string(ln::words(edge, "max_von_mises_mpa").where) == "beside a contact edge");
+    CHECK(ln::words(edge, "max_von_mises_mpa").without == "the sharp edges where parts touch");
+    edge["contact_edges"]["also_left_out"] = {"inner_corner"};
+    CHECK(ln::words(edge, "max_von_mises_mpa").without == "the sharp edges where parts touch and the sharp inner corners");
+    // Only the squeeze of a bolt leaves a verdict, and only when no other marked place holds more.
+    CHECK(!ln::settled(edge, "max_von_mises_mpa") && ln::settled(json{{"min_fos", 2.0}}, "min_fos"));
+    json bolt = edge;
+    bolt["bolt_squeeze"] = edge["contact_edges"];
+    bolt.erase("contact_edges");
+    CHECK(!ln::settled(bolt, "max_von_mises_mpa"));
+    bolt["bolt_squeeze"].erase("also_left_out");
+    CHECK(ln::settled(bolt, "max_von_mises_mpa") && *ln::elsewhere(bolt, "max_von_mises_mpa") == 7.5);
+    CHECK(ln::words(bolt, "max_von_mises_mpa").without == "the squeeze of the bolts");
     // A fatigue study judges yielding by the rest of the part when its peak is marked.
     CHECK(*ln::yieldFos({{"yield_fos", 0.96}}) == 0.96 && !ln::yieldFos({{"yield_fos", nullptr}}));
     corner["yield_fos"] = 0.8;

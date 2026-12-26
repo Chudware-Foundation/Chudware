@@ -1433,6 +1433,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/inner_corner.cpp
       sim/fixed_face_stress.cpp
       sim/mesh_size_band.cpp
+      sim/stress_path.cpp
       sim/fea_run.cpp
       sim/fea_fatigue.cpp
       sim/fea_adaptive.cpp
@@ -3081,7 +3082,7 @@ target_sources(chudware_sim PRIVATE sim/fea_contact_faces.cpp)
 target_sources(chudware_sim PRIVATE sim/fea_friction.cpp)
 # sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
 # thread and grade tables so the two cannot disagree about a bolt.
-target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp sim/fea_welds.cpp)
+target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp sim/fea_welds.cpp sim/weld_fatigue.cpp)
 target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with

@@ -1235,6 +1235,9 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
             if peak.get("at_inner_corner"):
                 lines.append('  Warning: that node is at a sharp inner corner, so its stress follows '
                              'the mesh and has no real value.')
+            if peak.get("at_contact_edge"):
+                lines.append('  Warning: that node is beside a sharp edge that a part presses on, so its '
+                             'stress follows the mesh and has no real value.')
             if peak.get("sharp_edge_warning"):
                 lines.append(f'  Warning: {peak["sharp_edge_warning"]}')
         else:
@@ -1259,8 +1262,7 @@ def _describe_results_text(doc_id: str, study_name: Optional[str] = None) -> str
                 lines.append(f'  Margin: {abs(margin):.1f} MPa {direction} yield')
                 rest = loose_elements.elsewhere(results, "max_von_mises_mpa")
                 if rest is not None:
-                    place = ("the sharp inner corners" if loose_elements.block_name(
-                        results, "max_von_mises_mpa") == "inner_corner" else "the loose elements")
+                    place = loose_elements.left_out(results, "max_von_mises_mpa")
                     lines.append(f'  Margin away from {place}: {yield_mpa - rest:.1f} MPa')
         else:
             lines.append('  Min factor of safety: not available')

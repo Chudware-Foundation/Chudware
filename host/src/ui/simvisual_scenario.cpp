@@ -79,6 +79,7 @@ struct Shot {
     bool legendDrawn = false;
     render::DocMesh solved;     // the solver's own file of the result on screen
     bool blocks = false;        // the two blocks on the plate are there
+    bool arm = false;     // the arm and its stop are in the model
     int partTab = -1;
     std::string board, network;
     std::vector<std::string> only;
@@ -560,8 +561,8 @@ void record(const char* what, json result, const char* failure) {
 void checkMark(AppState& st) {
     simscene::ViewportCtx vp;
     float at[2], solved = 0.0f, vmin = 0.0f, vmax = 1.0f, off = FLT_MAX;
-    bool farSide = false;
-    if (!st.simManager->resultMark(at, solved, farSide) || !st.renderer->scalarRange(vmin, vmax) ||
+    bool hidden = false;
+    if (!st.simManager->resultMark(at, solved, hidden) || !st.renderer->scalarRange(vmin, vmax) ||
         !scenario_detail::sceneShotViewport(st, vp))
         return;
     for (int y = -3; y <= 3; ++y)
@@ -572,7 +573,7 @@ void checkMark(AppState& st) {
             if (st.renderer->probeScalar(st.activeScalarField, {o[0], o[1], o[2]}, {d[0], d[1], d[2]}, point, offset, value))
                 off = std::min(off, std::fabs(std::clamp(value, vmin, vmax) - std::clamp(solved, vmin, vmax)) / (vmax - vmin));
         }
-    record("mark", {{"ok", farSide || off < 0.1f}, {"far_side", farSide}, {"off_share", off}},
+    record("mark", {{"ok", hidden || off < 0.1f}, {"hidden", hidden}, {"off_share", off}},
            "the mark of the highest value stands on another value");
 }
 
@@ -825,9 +826,65 @@ State::Step yieldPictures(AppState& st, int step) {
         record("stays", {{"ok", left > 0.0 && std::fabs(st.legendMax / left - 1.0) < 0.01}, {"shown", st.legendMax},
                          {"solved", left}},
                "the movement that stays is not what was solved");
+        // It carries the load, so it collapses under more than that.
+        const json times = law.value("collapse_factor", json());
+        record("collapse", {{"ok", times.is_number() && times.get<double>() > 1.0}, {"times", times}},
+               "the load at which it collapses was not found");
         sm.showResultField(st, "von_mises");
         return Step::Done;
     }
+}
+
+// ---- a part that meets a stop inside its load cycle ----
+
+// 120 x 20 x 10 mm with a stop 0.1 mm under its middle. By beam theory it touches at 48 E I g / (5 L^3).
+constexpr double kStopModulus = 200000.0, kTouchLoad = 48.0 * kStopModulus * (20.0 * 1000.0 / 12.0) * 0.1 / (5.0 * 1728000.0);
+
+State::Step stopPictures(AppState& st, int) {
+    const json summary = st.simManager->activeStudySummary();
+    if (g.states[g.index].name == "static_stop") {
+        const json before = summary.value("higher_before", json::object());
+        record("before", {{"ok", std::fabs(before.value("load", 0.0) * 1.6 - 1.0) < 0.05}, {"told", before}},
+               "the higher stress on the way was not found");
+        return State::Step::Done;
+    }
+    if (g.states[g.index].name == "static_edge") {
+        // Beam theory over the edge of the stop, 60 mm from the load: 333 MPa, a factor of 1.05.
+        const json rest = summary.value("contact_edges", json::object()).value("elsewhere", json::object());
+        record("edge", {{"ok", std::fabs(rest.value("min_fos", 0.0) - 1.05) < 0.08}, {"elsewhere", rest.value("min_fos", json())},
+                        {"at_edge", summary.value("min_fos", json())}},
+               "the stress beside the edge was not marked");
+        return State::Step::Done;
+    }
+    const json worst = summary.value("crit_loads", json::array());
+    record("turns", {{"ok", worst.size() == 2 && worst[0] == 0.0 && std::fabs(worst[1].get<double>() * 1.6 - 1.0) < 0.05}, {"between", worst},
+                     {"solved", summary.value("cycle_loads", json())}},
+           "the load at which the arm meets its stop was not found");
+    return State::Step::Done;
+}
+
+// ---- bolts ----
+
+// A tight bolt squeezes the metal under its head. The bolt check judges that, and the safety factor says what is left.
+State::Step boltPictures(AppState& st, int) {
+    const json summary = st.simManager->activeStudySummary();
+    const json rest = summary.value("bolt_squeeze", json::object()).value("elsewhere", json::object());
+    record("squeeze", {{"ok", rest.value("min_fos", 0.0) > 1.2 * summary.value("min_fos", 0.0)}, {"without", rest.value("min_fos", json())},
+                       {"with", summary.value("min_fos", json())}},
+           "the squeeze under the bolts was not marked");
+    return State::Step::Done;
+}
+
+// The metal of a welded rib lasts for good under this load. Its weld does not, and the result has to say so.
+State::Step weldPictures(AppState& st, int) {
+    const json result = st.simManager->activeStudyResult();
+    const json welds = result.value("welds", json::object());
+    record("weld_life", {{"ok", welds.value("cycles", 0.0) > 1e4 && welds.value("endurance_factor", 9.0) < 1.0},
+                         {"headline", welds.value("headline", json())}},
+           "the weld has no life of its own");
+    // Contact refines the mesh, and the picture has to be drawn on that mesh.
+    record("weld_colors", {{"ok", st.docMeshHasScalar}, {"field", st.activeScalarField}}, "the result has no colors");
+    return State::Step::Done;
 }
 
 // ---- parts that touch ----
@@ -1503,6 +1560,48 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, reopenedPictures});
+    const auto onStop = [](AppState& st, json& d, double load = 1.6) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-60, 100, 50}),
+                                     flat(st, {0, 0, -1}, {-5, 100, 24.9})});
+        d["loads"] = json::array({force(flat(st, {1, 0, 0}, {60, 100, 50}), 0, 0, -load * kTouchLoad)});
+        d["material"] = {{"name", "Test steel"}, {"E_mpa", kStopModulus}, {"nu", 0.3}, {"density_g_cm3", 7.85},
+                         {"yield_mpa", 350.0}, {"ultimate_mpa", 500.0}, {"endurance_mpa", 250.0}};
+        d["contact"] = {{"enabled", true}, {"max_gap_mm", 0.5}};
+        d["interfaces"] = {{"default", "contact"}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"static_stop", "sim_new_static", [onStop](AppState& st, json& d) { return onStop(st, d); }, true, 900,
+                 nullptr, stopPictures});
+    s.push_back({"static_edge", "sim_new_static", [onStop](AppState& st, json& d) { return onStop(st, d, 10.0); }, true,
+                 900, nullptr, stopPictures});
+    s.push_back({"fatigue_stop", "sim_new_fatigue", [onStop](AppState& st, json& d) {
+        d["fatigue"]["load_type"] = 1;  // zero to full
+        return onStop(st, d);
+    }, true, 900, nullptr, stopPictures});
+    // Two plates of soft steel under a hard M5 bolt, which presses them past yield, and a light pull.
+    s.push_back({"bolted_plates", "sim_new_static", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-18, 200, 57.5})});
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 200, 77}), 0, 0, 1000)});
+        d["material"] = {{"name", "steel_a36"}, {"E_mpa", 200000.0}, {"nu", 0.29}, {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}};
+        d["contact"] = {{"enabled", true}, {"max_gap_mm", 0.1}};
+        d["interfaces"] = {{"default", "contact"}};
+        d["bolts"] = json::array({{{"head", {0, 200, 77}}, {"nut", {0, 200, 50}}, {"size", "M5"}, {"grade", "12.9"}, {"preload_n", 10300}}});
+        d["mesh_fineness"] = 0.5;
+        return true;
+    }, true, 900, nullptr, boltPictures});
+    // A rib on a plate, welded along both sides and pushed to and fro.
+    s.push_back({"welded_rib", "sim_new_fatigue", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {0, 0, -1}, {0, 300, 50})});
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 300, 98}), 0, 450, 0)});
+        d["material"] = {{"name", "6061-T6"}, {"E_mpa", 68900.0}, {"nu", 0.33}, {"density_g_cm3", 2.7},
+                         {"yield_mpa", 276.0}, {"ultimate_mpa", 310.0}, {"endurance_mpa", 97.0}};
+        d["welds"] = json::array();
+        for (const double y : {296.0, 304.0})
+            d["welds"].push_back({{"path", {{-30, y, 58}, {30, y, 58}}}, {"leg_mm", 5.5}, {"thickness_mm", 8}});
+        d["mesh_fineness"] = 0.5;
+        return true;
+    }, true, 900, nullptr, weldPictures});
     s.push_back({"board", nullptr, nullptr, false, 600, nullptr, boardPictures});
     s.push_back({"pipes", nullptr, nullptr, false, 900, nullptr, pipePictures});
 }
@@ -1581,6 +1680,35 @@ void simVisualTick(AppState& st) {
             sm.handleCommand(st, "sim_material");  // away from a result: its mesh has no model faces
             if (!applyModel(st, json::array({boxOp("Glued block", "new", 24, 20, 15, {0, 15, 13.5})})) ||
                 !applyModel(st, json::array({boxOp("Loose block", "new", 24, 20, 15, {0, -15, 13.5})}))) {
+                next();
+                return;
+            }
+        }
+        if ((s.name == "static_stop" || s.name == "static_edge" || s.name == "fatigue_stop") && !std::exchange(g.arm, true)) {
+            sm.handleCommand(st, "sim_material");
+            if (!applyModel(st, json::array({boxOp("Arm", "new", 120, 20, 10, {0, 100, 50})})) ||
+                !applyModel(st, json::array({boxOp("Stop", "new", 10, 20, 20, {-5, 100, 34.9})}))) {
+                next();
+                return;
+            }
+        }
+        if (s.name == "bolted_plates") {
+            sm.handleCommand(st, "sim_material");
+            const auto plate = [&](const char* name, double height, double z) {
+                return applyModel(st, json::array({boxOp(name, "new", 36, 36, height, {0, 200, z})})) &&
+                       applyModel(st, json::array({{{"op", "add_feature"}, {"feature", {
+                           {"type", "cylinder"}, {"name", std::string(name) + " hole"}, {"mode", "cut"}, {"at", {0, 200, z}},
+                           {"params", {{"radius", dim(2.75)}, {"height", dim(height + 2)}}}}}}}));
+            };
+            if (!plate("Lower plate", 15, 57.5) || !plate("Upper plate", 12, 71)) {
+                next();
+                return;
+            }
+        }
+        if (s.name == "welded_rib") {
+            sm.handleCommand(st, "sim_material");
+            if (!applyModel(st, json::array({boxOp("Welded plate", "new", 100, 70, 8, {0, 300, 54})})) ||
+                !applyModel(st, json::array({boxOp("Rib", "new", 60, 8, 40, {0, 300, 78})}))) {
                 next();
                 return;
             }

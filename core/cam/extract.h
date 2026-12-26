@@ -34,7 +34,8 @@ namespace cam {
 //                   rotary_wrap; depth reaches the next cylinder below (1 mm when none).
 //     "profile"  -> {profile:[[z,x]...]}  the +X turning silhouette
 //     "all"      -> stock + mesh + holes in one call
-// `path` is a STEP/IGES/BREP/STL/OBJ/PLY/glTF file; tessellation deflection via
+// `path` is a STEP/IGES/BREP/STL/OBJ/PLY/glTF file; without it, `doc_id` names an open part or
+// assembly to read directly. Tessellation deflection via
 // params.deflection (mm, default 0.1). Never throws across the boundary (returns
 // {"error":...} on failure).
 nlohmann::json cam_extract(const nlohmann::json& params);

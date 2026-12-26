@@ -7,12 +7,15 @@
 // is the round-trip consumer.
 #pragma once
 
+#include <functional>
 #include <string>
 
 #include "geom/aicm.h"
 
 class TopoDS_Shape;
 class gp_Trsf;
+
+struct IMeshTools_Parameters;
 
 namespace geom {
 
@@ -102,5 +105,15 @@ struct TessTiming {
 };
 void tess_timing_reset();
 TessTiming tess_timing_read();
+
+// Meshes a shape as asked, leaving faces alone that have such a mesh already.
+using Mesher = std::function<void(const TopoDS_Shape&, const IMeshTools_Parameters&)>;
+
+// Mesh with `mesher`, except flat faces with a long boundary, such as a plate with hundreds of
+// holes, which the kernel takes seconds for: they are cut into triangles between the nodes that
+// the faces beside them have on the shared edges. `mesher` gets those it cannot do. The deflection
+// must not be relative.
+void mesh_with_flat_faces_apart(const TopoDS_Shape& shape, const IMeshTools_Parameters& params,
+                                const Mesher& mesher);
 
 }  // namespace geom

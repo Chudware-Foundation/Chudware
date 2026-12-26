@@ -755,6 +755,53 @@ TEST_CASE("eval_solid_health: self-intersection is really computed, and it costs
     fs::remove(brep_path, ec);
 }
 
+TEST_CASE("eval_solid_health: every placed copy reports what checking it alone reports") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    BRepBuilderAPI_MakePolygon bowtie;
+    bowtie.Add(gp_Pnt(0.0, 0.0, 0.0));
+    bowtie.Add(gp_Pnt(40.0, 20.0, 0.0));
+    bowtie.Add(gp_Pnt(40.0, 0.0, 0.0));
+    bowtie.Add(gp_Pnt(0.0, 5.0, 0.0));
+    bowtie.Close();
+    const fs::path folder = fs::temp_directory_path() / "chudware_health_copies";
+    fs::create_directories(folder);
+    const std::string sound = (folder / "sound.brep").string();
+    const std::string folded = (folder / "folded.brep").string();
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(4.0, 5.0, 6.0).Shape(), sound.c_str()));
+    REQUIRE(BRepTools::Write(
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(bowtie.Wire()).Face(),
+                              gp_Vec(0.0, 0.0, 10.0)).Shape(), folded.c_str()));
+
+    const std::string id = doc_new("assembly", "HealthCopies").at("doc_id");
+    json ops = json::array();
+    for (int i = 0; i < 6; ++i)
+        ops.push_back({{"op", "asm_insert_component"}, {"fixed", true},
+                       {"source", {{"path", i % 2 ? folded : sound}}},
+                       {"transform", {1, 0, 0, 60.0 * i, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}});
+    doc_apply_ops(id, -1, ops, false);
+
+    const json health = doc_eval_solid_health(id, 0);
+    REQUIRE(health.at("bodies").size() == 6);
+    CHECK_FALSE(health.at("all_sound").get<bool>());
+    const auto report = [](json body) {
+        body.at("self_intersection").erase("elapsed_ms");
+        body.at("self_intersection").erase("reused_solids");
+        return body;
+    };
+    for (int i = 0; i < 6; ++i) {
+        CAPTURE(i);
+        const json& body = health.at("bodies")[i];
+        CHECK(body.at("sound") == (i % 2 == 0));
+        CHECK(report(body) ==
+              report(doc_eval_solid_health(id, body.at("body_id")).at("bodies")[0]));
+        if (i > 1) CHECK(body.at("self_intersection").at("reused_solids") == 1);
+    }
+    REQUIRE(doc_close(id));
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+}
+
 namespace {
 
 json mate_surface_selector(const TopoDS_Shape& shape, const std::string& surface,

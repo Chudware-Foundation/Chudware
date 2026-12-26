@@ -47,6 +47,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
   deflection and stress there belong to a different shape: re-solve finer and compare, and
   say so when you quote the result.
+  summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress and min_fos
+  off: quote it with them. With the warning peak_stress_coarse use a smaller mesh_size_mm and compare.
+  With margin_within_mesh_error the part passes by less than that: do not call it safe before a finer mesh does.
   A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
   hang on the part by their corners only; stress and movement there can be false. Read
   <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
@@ -142,6 +145,15 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   when the local notch is not already resolved in the FEA field. For a resolved notch,
   explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as
   a verified value at a particular hot spot.
+  mesh_error gives the life when the stress is as much higher as the mesh can hide: quote it beside the life. With
+  life_within_mesh_error do not call the life infinite before a finer mesh does.
+  Parts that touch need contact={} (or run_fea_contact's settings) and bolted ones bolts=[...]: stress then
+  does not follow the load, so both ends of the cycle are solved, and the loads between them where parts
+  begin or stop touching. crit_loads names the two that count. No friction, one material for all bodies.
+  A WELDED part needs welds=[...] as in run_fea_contact, also when it is drawn as one solid: a weld cracks at a
+  fraction of the stress that the plain metal takes, so the life without them is far too long. Then cycles is the
+  life of the first weld to crack (governed_by), and metal has the values of the plain metal. A stronger alloy does
+  not help: lower the stress at the weld, move it, or make it larger if it cracks "through the weld".
 
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.
@@ -197,8 +209,14 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
   Clearances stay open, so a loose pin tilts and bites at the edges: with a contact_edge_peak
-  warning its peak stress and FoS are not converged figures. closed_fit=True closes them and
-  can make movement and stress far too low.
+  warning its peak stress and FoS follow the mesh. Judge the part by
+  summary.contact_edges.elsewhere, and round those edges to judge the stress there.
+  A tight bolt squeezes the metal under its head, often past yield, and head_pressure_limit_mpa is the limit
+  for that. summary.bolt_squeeze.elsewhere gives stress and FoS without it: decide by those. It is absent
+  where a head presses too hard.
+  closed_fit=True closes the clearances and can make movement and stress far too low.
+  summary.higher_before gives a load on the way at which the part was stressed more than at the
+  end (an arm that then meets a stop): judge the part by that min_fos.
   A contact_pressure_coarse warning says how much too low the peak contact pressure of a small
   contact (a ball, a roller) can read: solve again with the interface_size_mm it gives.
   With a contact_few_points warning only the largest movement and the forces hold; pressures and

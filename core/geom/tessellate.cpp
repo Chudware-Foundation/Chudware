@@ -10,6 +10,7 @@
 #include <iterator>
 #include <type_traits>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -459,9 +460,61 @@ bool fill_planar_face(PlanarFace& pf, const std::vector<gp_Pnt2d>& uv,
     return true;
 }
 
-// Triangulate the gathered boundary. False (no triangulation) when the result does not
+// Swap the diagonal of two neighbouring triangles wherever that leaves better ones, as in the
+// kernel's own (Delaunay) meshes. Clipping ears also makes needles, such as between three nodes
+// of different holes that are almost in line.
+void even_out(std::vector<uint32_t>& corners, const std::vector<int>& ring_node,
+              const std::vector<gp_Pnt2d>& uv) {
+    const auto at = [&](uint32_t i) { return uv[static_cast<std::size_t>(ring_node[i])].XY(); };
+    const auto key = [](uint32_t a, uint32_t b) { return (static_cast<uint64_t>(a) << 32) | b; };
+    std::unordered_map<uint64_t, std::size_t> owner;  // the triangle left of each directed edge
+    owner.reserve(corners.size());
+    std::vector<std::pair<uint32_t, uint32_t>> check;
+    const auto own = [&](std::size_t t) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            const uint32_t a = corners[3 * t + k], b = corners[3 * t + (k + 1) % 3];
+            owner[key(a, b)] = t;
+            check.emplace_back(a, b);
+        }
+    };
+    for (std::size_t t = 0; t < corners.size() / 3; ++t) {
+        uint32_t* c = &corners[3 * t];
+        if ((at(c[1]) - at(c[0])).Crossed(at(c[2]) - at(c[0])) < 0.0) std::swap(c[1], c[2]);
+        own(t);
+    }
+    const auto opposite = [&](std::size_t t, uint32_t a, uint32_t b) {
+        for (std::size_t k = 0; k < 2; ++k)
+            if (corners[3 * t + k] != a && corners[3 * t + k] != b) return corners[3 * t + k];
+        return corners[3 * t + 2];
+    };
+    // Swapping ends by itself; the limit is for rounding.
+    for (std::size_t left = 20 * corners.size(); left > 0 && !check.empty(); --left) {
+        const auto [a, b] = check.back();
+        check.pop_back();
+        const auto l = owner.find(key(a, b)), r = owner.find(key(b, a));
+        if (l == owner.end() || r == owner.end()) continue;
+        const std::size_t tl = l->second, tr = r->second;
+        const uint32_t c = opposite(tl, a, b), d = opposite(tr, a, b);
+        const gp_XY ca = at(a) - at(c), cb = at(b) - at(c), da = at(a) - at(d), db = at(b) - at(d);
+        // The angles at c and d together exceed 180 degrees, and not by rounding: the nodes
+        // around a hole lie on one circle, where both diagonals are equally good.
+        const double size = ca.Modulus() * cb.Modulus() * da.Modulus() * db.Modulus();
+        if (ca.Crossed(cb) * db.Dot(da) + ca.Dot(cb) * db.Crossed(da) >= -1.0e-9 * size) continue;
+        const gp_XY cd = at(d) - at(c);
+        if (ca.Crossed(cd) <= 0.0 || cd.Crossed(cb) <= 0.0) continue;  // not convex
+        owner.erase(l);
+        owner.erase(key(b, a));
+        const uint32_t swapped[2][3] = {{c, a, d}, {d, b, c}};
+        std::copy_n(swapped[0], 3, &corners[3 * tl]);
+        std::copy_n(swapped[1], 3, &corners[3 * tr]);
+        own(tl);
+        own(tr);
+    }
+}
+
+// Triangulate the gathered boundary, with well-shaped triangles if `even`. False (no triangulation) when the result does not
 // cover the face exactly with every node used: BRepMesh then meshes the face.
-bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params) {
+bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params, bool even) {
     const std::size_t n = pf.nodes.size();
     std::vector<gp_Pnt2d> uv(n);
     for (std::size_t i = 0; i < n; ++i) {
@@ -510,12 +563,14 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
     // Ear clipping took seconds on a circuit board's thousand drill holes.
     constexpr std::size_t kManyLoops = 65;
     if (pf.loops.size() >= kManyLoops) {
-        const std::vector<uint32_t> swept = sweep_triangulate(rings);
+        std::vector<uint32_t> swept = sweep_triangulate(rings);
+        if (even) even_out(swept, ring_node, uv);
         if (swept.size() == 3 * n_tris &&
             fill_planar_face(pf, uv, ring_node, swept, expected, areas[outer], params))
             return true;
     }
-    const std::vector<uint32_t> ears = mapbox::earcut<uint32_t>(rings);
+    std::vector<uint32_t> ears = mapbox::earcut<uint32_t>(rings);
+    if (even) even_out(ears, ring_node, uv);
     return ears.size() == 3 * n_tris &&
            fill_planar_face(pf, uv, ring_node, ears, expected, areas[outer], params);
 }
@@ -899,7 +954,8 @@ void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) 
 // as an edit. So faces meshed by this exact request are left alone, the heavy planar
 // ones take the fast path, and BRepMesh gets the rest together with the already-meshed
 // faces they share an edge with (whose edge nodes it then reuses).
-void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params) {
+void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params,
+                        const Mesher& mesher, bool even) {
     std::vector<TopoDS_Face> heavy, rest;
     TopTools_MapOfShape visited, current;
     bool all_planar = true;
@@ -924,7 +980,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
         if (params.InParallel && all_planar && rest.size() <= 6 &&
             chudware::pool::shared().in_worker())
             params.InParallel = Standard_False;
-        run_mesher(shape, params);
+        mesher(shape, params);
         return;
     }
 
@@ -954,7 +1010,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
             builder.Add(part, ex.Current());
             any = true;
         }
-        if (any) run_mesher(part, params);
+        if (any) mesher(part, params);
     };
     // The other faces first: they fix the nodes of the edges the planar faces share.
     brepmesh(rest, true);
@@ -975,7 +1031,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
         const std::size_t at = static_cast<std::size_t>(i);
         if (!ready[at]) return;
         try {
-            ready[at] = triangulate_planar_face(planar[at], params);
+            ready[at] = triangulate_planar_face(planar[at], params, even);
         } catch (...) {
             ready[at] = 0;
         }
@@ -993,6 +1049,11 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
 }
 
 }  // namespace
+
+void mesh_with_flat_faces_apart(const TopoDS_Shape& shape, const IMeshTools_Parameters& params,
+                                const Mesher& mesher) {
+    mesh_changed_faces(shape, params, mesher, true);
+}
 
 // Size-relative default linear deflection. A fixed
 // absolute 0.05 mm meshed multi-metre imports at millions of triangles; scale the
@@ -1152,7 +1213,7 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
     }
     const auto start = std::chrono::steady_clock::now();
     const FaceMeshes before = face_meshes(shape);
-    mesh_changed_faces(shape, params);
+    mesh_changed_faces(shape, params, run_mesher, false);
     remesh_unwritten_nodes(shape, params, before);
     g_tess_mesh_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();

@@ -718,23 +718,26 @@ void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp
   // An open ring, so the colour at the point itself stays visible, and the value well clear of it
   // on a leader: outwards from the middle of the view and up, or down where the view ends.
   const float line = ImGui::GetTextLineHeight(), r = line * 0.6f, pad = metrics::px(4);
-  // On the far side of the part the ring stands on the colour of another place: say so.
+  // On the far side of the part, or where the exaggerated movement draws another part over the point, the
+  // ring stands on the colour of another place: say so.
   std::array<float, 17> view;
   std::copy(vp.cam.mvp.m, vp.cam.mvp.m + 16, view.begin());
   view[16] = st.renderer->drawnDeformScale();
   if (view != extreme_.view && !vp.navigating) {
     extreme_.view = view;
-    float o[3], d[3], value = 0.0f, gap = 0.0f;
+    float o[3], d[3], value = 0.0f, gap = 0.0f, apart = 0.0f;
     Vec3 front, shift;
     simscene::screenRay(vp, at, o, d);
     if (st.renderer->probeScalar(st.activeScalarField, {o[0], o[1], o[2]}, {d[0], d[1], d[2]}, front, shift, value)) {
+      apart = std::hypot(front.x - extreme_.position[0], front.y - extreme_.position[1], front.z - extreme_.position[2]);
       front = front + shift * view[16];
       gap = (p[0] - front.x) * d[0] + (p[1] - front.y) * d[1] + (p[2] - front.z) * d[2];
     }
-    extreme_.farSide = gap > 4.0f * st.renderer->worldPerPixel(vp.vh);
+    const float reach = 4.0f * st.renderer->worldPerPixel(vp.vh);
+    extreme_.hidden = gap > reach ? " (far side)" : gap > -reach && apart > reach ? " (hidden)" : "";
   }
   extreme_.at = {at.x, at.y};
-  const std::string text = extreme_.text + (extreme_.farSide ? " (far side)" : "");
+  const std::string text = extreme_.text + extreme_.hidden;
   const ImVec2 size = ImGui::CalcTextSize(text.c_str());
   const ImVec2 box(size.x + pad * 2.0f, size.y + pad * 2.0f);
   ImVec2 lo = vp.imgMin, hi = vp.imgMax;
@@ -1072,6 +1075,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   const char *shownFos = sm.contains(fosKey) ? fosKey : "min_fos";
   const bool fosLoose = isStatic && loosenote::affected(sm, shownFos);
   const auto fosRest = loosenote::elsewhere(sm, shownFos);
+  const bool fosOpen = isStatic && !loosenote::settled(sm, shownFos);
   const loosenote::Words fosWords = loosenote::words(sm, shownFos);
   const bool adaptShort =
       isStatic && !s.adaptPasses.empty() && !s.adaptEtaTargetMet;
@@ -1117,8 +1121,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     if (isStatic) {
       const bool fails = fosLoose ? fosRest && *fosRest < 1.0 : fosFail;
       status = fails ? kit::Status::Failed
-               : adaptShort || fosLoose || !draft.empty() ? kit::Status::Retry
-                                                          : kit::Status::Done;
+               : adaptShort || fosOpen || !draft.empty() ? kit::Status::Retry
+                                                         : kit::Status::Done;
       if (!draft.empty()) {
         chips.push_back({"Coarse mesh", "", kit::Tone::Warn});
         verdict = "No safety factor from this mesh.";  // the warning below says why
@@ -1126,8 +1130,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         status = kit::Status::Retry;
         chips.push_back({"Yields", kit::fmtValue(100.0 * yielded, 3) + " % of the part", kit::Tone::Warn,
                          "Stress in yielded metal hardly rises any more, so a factor of safety would say "
-                         "nothing about how close the part is to collapse. Raise the load until the study "
-                         "refuses it to find that."});
+                         "nothing about how close the part is to collapse."});
         if (double stays = 0.0; finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays)) {
           const bool sure = s.advResult["plasticity"].value("unloads_elastically", true);
           chips.push_back({"Stays deformed", (sure ? "" : "about ") + kit::fmtQuantity(stays * u.lenFromMm, lenU, 3),
@@ -1140,7 +1143,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       } else if (fos > 0.0) {
         chips.push_back({fosLoose ? std::string("Min FoS, ") + fosWords.where : "Min FoS",
                          fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
-                         fosLoose ? kit::Tone::Warn : fosFail ? kit::Tone::Err : kit::Tone::Ok,
+                         fosOpen ? kit::Tone::Warn : fosLoose ? kit::Tone::Neutral
+                         : fosFail ? kit::Tone::Err : kit::Tone::Ok,
                          fosTip.c_str()});
         if (fosLoose && fosRest)
           chips.push_back({"Min FoS elsewhere",
@@ -1150,6 +1154,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         verdict = std::string(fails ? "Yields under this load (" : "Holds under this load (") +
                   critName + " criterion" +
                   (fosLoose ? std::string(", leaving out ") + fosWords.without + ")." : ").");
+        const double decides = fosLoose ? fosRest.value_or(0.0) : fos;
+        if (double off = 0.0; finiteNumber(sm, "peak_stress_mesh_error_percent", off) && decides >= 1.0 &&
+                              decides < 1.0 + off / 100.0) {
+          status = kit::Status::Retry;
+          verdict = "Holds by less than the mesh error, so it may yield.";
+        }
         if (fosLoose && !fosRest)
           verdict = std::string("No verdict: no part of the mesh is away from ") + fosWords.without + ".";
       }
@@ -1159,11 +1169,18 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                          "The note below says why. Solve again with that corrected."});
         verdict = noFos + ". No verdict can be given.";
       }
+      if (double times = 0.0; draft.empty() && s.advResult.is_object() && s.advResult.contains("plasticity") &&
+                              finiteNumber(s.advResult["plasticity"], "collapse_factor", times))
+        chips.push_back({"Collapses at", kit::fmtValue(times, 3) + " times this load", kit::Tone::Neutral,
+                         "Once every load is this many times as large, the yielded metal reaches across the "
+                         "part and it gives way. A coarse mesh reads this a few percent high. The part can "
+                         "buckle before that, which this study does not see."});
       const bool peakLoose = loosenote::affected(sm, "max_von_mises_mpa");
       const loosenote::Words peakWords = loosenote::words(sm, "max_von_mises_mpa");
       chips.push_back({peakLoose ? std::string("Peak stress, ") + peakWords.where : "Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
-                       vmExceeds || peakLoose ? kit::Tone::Warn : kit::Tone::Neutral,
+                       peakLoose ? (loosenote::settled(sm, "max_von_mises_mpa") ? kit::Tone::Neutral : kit::Tone::Warn)
+                       : vmExceeds ? kit::Tone::Warn : kit::Tone::Neutral,
                        peakMasked && atWelds
                            ? "Highest von Mises stress. Beside fixed faces it is read from the stress just "
                              "outside them, and the strip under each weld bead is left out, because the stress "
@@ -1180,6 +1197,28 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
           chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
                            kit::Tone::Neutral, peakWords.why});
+      if (double off = 0.0; finiteNumber(sm, "peak_stress_mesh_error_percent", off))
+        chips.push_back({"Mesh error", off < 1.0 ? std::string("under 1 %") : "about " + kit::fmtValue(off, 2) + " %",
+                         off > 10.0 ? kit::Tone::Warn : kit::Tone::Neutral,
+                         "How far the mesh can throw the peak stress off, up or down, and with it the factor of "
+                         "safety. An estimate from how much the stress differs between neighboring elements; "
+                         "smaller elements lower it."});
+      // Parts that begin or stop touching, or bolts that lose pull, can stress the part more on the way.
+      if (const auto before = sm.find("higher_before"); before != sm.end() && before->is_object()) {
+        const double load = before->value("load", 0.0);
+        double stress = 0.0, factor = 0.0;
+        finiteNumber(*before, "max_von_mises_mpa", stress);
+        const bool rated = finiteNumber(*before, "min_fos", factor);
+        chips.push_back({load > 0.0 ? "At " + kit::fmtValue(100.0 * load, 2) + "% of the load" : std::string("Bolts tight, no load"),
+                         kit::fmtQuantity(stress * u.stressFromMpa, stressU) + (rated ? ", FoS " + kit::fmtValue(factor, 3) : ""),
+                         rated && factor < 1.0 ? kit::Tone::Err : kit::Tone::Warn,
+                         "The part is stressed most here, before the full load. The other values and the picture "
+                         "show the full load."});
+        if (rated && factor < 1.0 && status != kit::Status::Failed) {
+          status = kit::Status::Failed;
+          verdict = "Yields before the full load is reached.";
+        }
+      }
       if (!s.adaptPasses.empty())
         chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
@@ -1253,7 +1292,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                  : lifeLoose ? kit::Status::Retry : kit::Status::Done;
         fatigueTip = std::string("Fatigue factor of safety (") +
                      kTheoryNames[m] + " mean-stress theory).";
-        chips.push_back({lifeLoose ? std::string("Fatigue FoS, ") + lifeWords.where : "Fatigue FoS",
+        // With welds these are the metal's, and the welds have their own.
+        const bool ofMetal = s.advResult.is_object() && s.advResult.contains("welds");
+        chips.push_back({lifeLoose ? std::string("Fatigue FoS, ") + lifeWords.where : ofMetal ? "Metal fatigue FoS" : "Fatigue FoS",
                          saeq > 1e-9 ? kit::fmtValue(ffos, 3) : std::string("15 or more"),
                          lifeLoose ? kit::Tone::Warn : ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          fatigueTip.c_str()});
@@ -1272,21 +1313,68 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         } else {
           if (lifeLoose)
             chips.push_back({"Life elsewhere", lifeText(lifeRest), kit::Tone::Neutral, lifeWords.why});
-          chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : "Life", lifeText(life),
+          chips.push_back({lifeLoose ? std::string("Life, ") + lifeWords.where : ofMetal ? "Metal life" : "Life", lifeText(life),
                            lifeLoose ? kit::Tone::Warn
                                      : infinite ? kit::Tone::Ok : kit::Tone::Neutral,
                            infinite ? "Runout: the alternating stress is below the "
                                       "endurance limit."
                                     : "Cycles to failure from the S-N curve."});
         }
+        // A small error of the stress is a large one of the life.
+        bool infiniteByLess = false;
+        if (double off = 0.0; !yields && finiteNumber(sm, "peak_stress_mesh_error_percent", off) && off >= 1.0) {
+          const double lifeWorse = sn_life(saRest * (1.0 + off / 100.0), SeD, Sut);
+          infiniteByLess = lifeRest >= 1e6 && lifeWorse < 1e6;
+          if (lifeRest < 1e6 || infiniteByLess)
+            chips.push_back({"Life with " + kit::fmtValue(off, 2) + " % more stress", lifeText(lifeWorse),
+                             infiniteByLess ? kit::Tone::Warn : kit::Tone::Neutral,
+                             "The mesh can throw the stress off by about this much, up or down. Smaller elements lower it."});
+        }
+        // A weld cracks at a fraction of the stress that the plain metal takes.
+        const auto welds = s.advResult.is_object() ? s.advResult.find("welds") : s.advResult.end();
+        double weldLife = 0.0, weldFos = 0.0;
+        const bool welded = !yields && welds != s.advResult.end() && welds->is_object();
+        const bool weldKnown = welded && finiteNumber(*welds, "cycles", weldLife) &&
+                               finiteNumber(*welds, "endurance_factor", weldFos);
+        if (weldKnown)
+          chips.push_back({"Weld life", weldFos >= 1.0 ? std::string("Over 10 million cycles") : kit::fmtValue(weldLife, 2) + " cycles",
+                           weldFos >= 1.0 ? kit::Tone::Ok : kit::Tone::Warn,
+                           "The first weld to crack, by the rules for welds (IIW-1823-07). About 98 of 100 such welds "
+                           "last longer."});
+        else if (welded)
+          chips.push_back({"Weld life", "Not known", kit::Tone::Warn, "No life can be given for these welds. The note below says why."});
+        // Parts that begin or stop touching can stress the worst point most between the ends of the cycle.
+        const auto loads = sm.find("cycle_loads"), worst = sm.find("crit_loads");
+        if (loads != sm.end() && worst != sm.end() && !loads->empty())
+          for (const auto &at : *worst)
+            if (at != loads->front() && at != loads->back() && at != 0.0)
+              chips.push_back({"Worst at", kit::fmtValue(100.0 * at.get<double>(), 2) + "% of the load",
+                               kit::Tone::Neutral,
+                               "Parts begin or stop touching at this load, and the stress at the worst point turns "
+                               "there. The life counts with it."});
         verdict = std::string((lifeLoose ? lifeRest >= 1e6 : infinite) ? "Infinite life"
                                                                        : "Finite life") +
                   (lifeLoose ? std::string(", leaving out ") + lifeWords.without + "," : "") + " at " + kit::fmtQuantity(s.fatigueReliability, "%") +
                   " reliability (" + kTheoryNames[m] + ").";
-        if (lifeLoose && lifeRest >= 1e6 &&
-            std::string(loosenote::blockName(sm, "crit_sigma_a")) == "inner_corner")
+        if (infiniteByLess) {
+          status = kit::Status::Retry;
+          verdict = "Infinite life by less than the mesh error, so the part may crack in time.";
+        }
+        const std::string lifeAt = lifeLoose && lifeRest >= 1e6 ? loosenote::blockName(sm, "crit_sigma_a") : "";
+        if (lifeAt == "inner_corner")
           verdict = "No verdict: a changing load cracks the part at the sharp inner corner first. Give "
                     "the corner its real radius and run again.";
+        if (lifeAt == "contact_edges")
+          verdict = "No verdict: a changing load can wear and crack the part where it presses on a sharp "
+                    "edge. Round that edge and run again.";
+        // The weld comes first when the metal would last longer. Without a life for it there is no verdict.
+        if (weldKnown && weldFos < 1.0 && (infinite || weldLife < life)) {
+          status = lifeLoose ? kit::Status::Retry : kit::Status::Failed;
+          verdict = sim::jstr(*welds, "headline");
+        } else if (welded && !weldKnown) {
+          status = kit::Status::Retry;
+          verdict = "The metal has a life, but the welds could not be judged, and they crack first.";
+        }
         if (yields)
           verdict = "The part yields the first time the full load is applied, so it has no fatigue "
                     "life. Lower the stress or use a stronger material.";
@@ -1435,7 +1523,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       }
     }
     kit::cardEnd();
-    if (s.type == StudyType::Contact)
+    if (takesJoints(s.type))
       drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
     std::vector<kit::KeyValueItem> rows;

@@ -663,9 +663,9 @@ void pad_sources(HlrLayers& layers) {
 
 std::vector<SourceTopology> index_source_topology(const std::vector<TopoDS_Shape>& shapes) {
     std::vector<SourceTopology> out(shapes.size());
-    for (std::size_t b = 0; b < shapes.size(); ++b) {
+    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int b) {
         const TopoDS_Shape& body = shapes[b];
-        if (body.IsNull()) continue;
+        if (body.IsNull()) return;
         SourceTopology& t = out[b];
         // Contained per body: a body whose topology cannot be indexed still projects, and its
         // lines keep body + edge ids with null sids rather than failing the whole drawing.
@@ -695,7 +695,7 @@ std::vector<SourceTopology> index_source_topology(const std::vector<TopoDS_Shape
         } catch (...) {
             t = SourceTopology{};
         }
-    }
+    });
     return out;
 }
 

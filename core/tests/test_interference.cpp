@@ -2359,6 +2359,37 @@ json extrude_boss(const char* name, const char* sketch, double depth) {
                                                      {"sketch", sketch}}})}}}}}};
 }
 
+TEST_CASE("eval_feature_attachment: many features report what each reports alone") {
+    json ops = json::array({box("Plate", 200, 60, 4, {0, 0, 0})});
+    for (int i = 0; i < 40; ++i) {
+        const double x = 2.0 + 9.0 * (i % 20), y = i < 20 ? 10.0 : 45.0;
+        if (i % 4 == 0) ops.push_back(box("Seated", 4, 6, 8, {x, y, 4}));
+        else if (i % 4 == 1) ops.push_back(box("Hanging", 4, 40, 3, {x, y, 4}));
+        else if (i % 4 == 2) ops.push_back(box("Loose", 4, 6, 3, {x, y, 20.0 + i}));
+        else ops.push_back(box("Sunk", 4, 6, 9, {x, y, -2}));
+    }
+    const Built b = build("attach_many", ops);
+    const json all = chudware::doc::doc_eval_feature_attachment(b.id, {{"budget_s", 120.0}});
+    CHECK(all.at("not_checked").empty());
+    std::map<std::string, json> found;
+    for (const json& e : all.at("features")) found[e.at("feature_id").get<std::string>()] = e;
+    int flagged = 0;
+    for (int i = 0; i < 40; ++i) {
+        CAPTURE(i);
+        const std::string id = fid(b, i + 1);
+        const json alone = chudware::doc::doc_eval_feature_attachment(
+            b.id, {{"features", json::array({id})}, {"budget_s", 120.0}});
+        REQUIRE(alone.at("features").size() == found.count(id));
+        if (found.count(id)) CHECK(alone.at("features")[0] == found[id]);
+        CHECK(alone.at("attached") ==
+              (in_list(all.at("attached"), id) ? json::array({id}) : json::array()));
+        flagged += static_cast<int>(found.count(id));
+    }
+    CHECK(flagged >= 10);
+    CHECK(flagged < 40);
+    chudware::doc::doc_close(b.id);
+}
+
 }  // namespace
 
 // Defect 5 (6-axis session, tool_flange f24). The prior solid fills z 307.5..309.2 over a

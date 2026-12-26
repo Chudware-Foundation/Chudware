@@ -589,7 +589,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Runs real static FEA then S-N postprocessing. Needs the same mounted faces and "
             "non-zero N/MPa loads as run_fea_static plus material ultimate_mpa and "
             "endurance_mpa. State load_type/load_ratio, surface, reliability and theory; "
-            "regime='infinite' means >1e6-cycle runout, not immortal. Refine the static mesh."
+            "regime='infinite' means >1e6-cycle runout, not immortal. Refine the static mesh. "
+            "Parts that touch need contact={}, bolted ones bolts=[...]; run those in the background."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },
@@ -638,9 +639,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "J2 (yield_mpa defaults to the material's own; hardening_mpa is the rise "
             "of stress per plastic strain in MPa, 0 = perfectly plastic): use it when an elastic peak sits "
             "well above yield in a small region, because a linear-elastic solve cannot "
-            "redistribute and reports a stress the material could never carry. Past "
-            "the part's limit load it REFUSES as a collapse mechanism naming the load "
-            "fraction carried. Report plasticity.permanent_disp_mm (movement left once the "
+            "redistribute and reports a stress the material could never carry. "
+            "plasticity.collapse_factor is how many times the loads the part carries before it "
+            "collapses (needs hardening_mpa=0 and quadratic elements; no buckling; a few percent "
+            "high on a coarse mesh). A factor below 1 is a REFUSAL. Report it and "
+            "plasticity.permanent_disp_mm (movement left once the "
             "load is gone), never min_fos, for a part that yields. Over 5 % plastic strain it warns (small strain, no mesh "
             "update). Not accepted by modal/buckling/thermal/fatigue or adaptive runs."
         ),

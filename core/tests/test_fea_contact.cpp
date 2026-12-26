@@ -31,6 +31,7 @@
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
+#include "sim/stress_path.h"
 #include "sim/fea_welds.h"
 #endif
 #include "sim/fea_selection.h"
@@ -379,6 +380,41 @@ TEST_CASE("contact: stacked boxes with a 0.05 mm gap close and carry the load") 
                 report.contact_iterations, report.active_pairs, report.candidate_pairs,
                 r.reaction_force_n[2], report.groups[0].contact_force_n,
                 report.groups[0].max_contact_pressure_mpa, r.max_disp_mm, gap + squash);
+}
+
+// ── An arm over a stop that it does not reach ──
+TEST_CASE("contact: a load too small to close the gap is the answer without contact") {
+    const double gap = 0.1, L = 120.0;
+    Mesh m;
+    add_box(m, 24, 2, 2, 0.0, 0.0, 0.0, L, 20.0, 10.0);
+    add_box(m, 2, 2, 2, 55.0, 0.0, -20.0 - gap, 10.0, 20.0, 20.0);
+    ContactCandidateOptions copt;
+    copt.max_gap_mm = 0.5;
+    const auto cand = fea_contact_candidates(m.points, m.tets, 4, kE, copt);
+    REQUIRE(cand.error.empty());
+    std::vector<int> held = nodes_at_z(m, -20.0 - gap), end;
+    for (int i = 0; i < static_cast<int>(m.points.size() / 3); ++i) {
+        if (m.points[3 * static_cast<std::size_t>(i)] < 1e-9) held.push_back(i);
+        if (m.points[3 * static_cast<std::size_t>(i)] > L - 1e-9) end.push_back(i);
+    }
+    FeaContactOptions options;
+    options.seat_tolerance_mm = 1.0;  // the search starts with every pair touching, as on a coarse mesh
+    // About 185 N at the end would close it. A step that is rounding alone used to count as one that was cut short.
+    for (int part = 1; part <= 40; ++part) {
+        CAPTURE(part);
+        std::vector<double> forces(m.points.size(), 0.0);
+        for (int node : end) forces[static_cast<std::size_t>(node) * 3 + 2] = -3.0 * part / static_cast<double>(end.size());
+        FeaContactReport report;
+        const FeaStaticResult r = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, held, forces, 4, {},
+                                                           cand.springs, options, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const FeaStaticResult alone =
+            chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, held, forces, 4);
+        CHECK(report.converged);
+        CHECK(report.active_pairs == 0);
+        CHECK(report.contact_iterations < 20);
+        CHECK(r.max_disp_mm == doctest::Approx(alone.max_disp_mm).epsilon(1e-6));
+    }
 }
 
 // ── (b) Reverse the load: the contact separates, so there is no static solution ──
@@ -3149,7 +3185,9 @@ TEST_CASE("bolts: the stress under the head stays near the washer pressure, howe
 TEST_CASE("bolts: a head may press as hard as the calculator allows, and no harder") {
     // Without washers an M10 head presses 28 kN on the part with more than its 250 MPa yield
     // strength and less than the 400 MPa ultimate strength that A36 has in the library.
-    const auto run = [](double preload, const char* grade, const char* material) {
+    nlohmann::json squeeze;
+    double fos = 0.0;
+    const auto run = [&](double preload, const char* grade, const char* material) {
         BoltedRings rings(24, 6, false, true);  // only quadratic elements can give a pass
         auto& bolt = rings.study["bolts"][0];
         bolt["washers"] = false;
@@ -3160,18 +3198,47 @@ TEST_CASE("bolts: a head may press as hard as the calculator allows, and no hard
         const auto out = rings.run(0, 0);
         INFO(out.value("error", std::string()));
         REQUIRE(out["ok"] == true);
+        squeeze = out["summary"].value("bolt_squeeze", nlohmann::json());
+        fos = out["summary"]["min_fos"].get<double>();
         return out["bolts"];
     };
     const auto known = run(28000, "8.8", "steel_a36");
+    // The safety factor agrees: the metal under the head is past yield, and without that squeeze nothing is.
+    CHECK(fos < 1.0);
+    REQUIRE(squeeze.is_object());
+    CHECK(squeeze["elsewhere"]["min_fos"].get<double>() > 1.5);
+    CHECK(squeeze["elsewhere"]["max_von_mises_mpa"].get<double>() ==
+          doctest::Approx(250.0 / squeeze["elsewhere"]["min_fos"].get<double>()).epsilon(1e-3));
     CHECK(known["bolts"][0]["head_pressure_mpa"].get<double>() > 250);
     CHECK(known["bolts"][0]["head_pressure_limit_mpa"].get<double>() == doctest::Approx(400).epsilon(0.02));
     CHECK(known["verdict"] == "pass");
     const auto unknown = run(28000, "8.8", "");
     CHECK(unknown["bolts"][0]["head_pressure_limit_mpa"].get<double>() == doctest::Approx(250));
     CHECK(unknown["verdict"] == "marginal");
+    CHECK(squeeze.is_null());  // pressed harder than the part can take, so nothing is set aside
+    CHECK(fos < 1.0);
     const auto crushed = run(45000, "12.9", "steel_a36");
     CHECK(crushed["verdict"] == "marginal");
     CHECK(crushed["warnings"].dump().find("can sink in") != std::string::npos);
+    CHECK(squeeze.is_null());
+    CHECK(fos < 1.0);
+}
+
+TEST_CASE("bolts: only the squeeze of the bolt is set aside, not what else stresses the metal there") {
+    // Along z: 300 MPa of pressure, of which 280 are the bolt's. Across it: a pull of the given size.
+    const auto judged = [](double pull, double pressure) {
+        chudware::sim::LoadState s;
+        const double stress[] = {pull, 0, -pressure, 0, 0, 0}, bolt[] = {0, 0, 280, 0, 0, 0};
+        for (std::size_t k = 0; k < 6; ++k) {
+            s.tensor[k] = {stress[k]};
+            s.squeeze[k] = {bolt[k]};
+        }
+        s.von_mises = {chudware::sim::von_mises_of(s.at(0))};
+        return s.judged(0);
+    };
+    CHECK(judged(0, 300) == doctest::Approx(20));
+    CHECK(judged(260, 300) == doctest::Approx(std::sqrt(260 * 260 + 20 * 20 + 260 * 20)));  // a pull past yield stays one
+    CHECK(judged(0, 100) == doctest::Approx(100));  // never more than the stress itself
 }
 
 TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
@@ -3291,6 +3358,42 @@ TEST_CASE("fatigue: a place that is pulled at both ends of the cycle is not at r
     CHECK(found == doctest::Approx(worst(sut, true)).epsilon(0.02));
     CHECK(worst(sut, false) < 0.6 * found);
     CHECK(life["warnings"].dump().find("two_stress_cycles") != std::string::npos);
+}
+
+TEST_CASE("bolts: a joint pressed together was stressed most by the tightening") {
+    BoltedRings rings(16, 3, false, true);
+    // While the head presses within its limit, that is no harm to report.
+    const auto held = rings.run(0, -30000);
+    REQUIRE(held["ok"] == true);
+    CHECK_FALSE(held["summary"].contains("higher_before"));
+    rings = BoltedRings(16, 3, false, true);
+    rings.study["material"]["yield_mpa"] = 80;  // less than the pressure under the head
+    const auto tight = rings.run(0, 0);
+    const auto pressed = rings.run(0, -30000);
+    REQUIRE(tight["ok"] == true);
+    REQUIRE(pressed["ok"] == true);
+    const double most = tight["summary"]["max_von_mises_mpa"].get<double>();
+    CHECK(pressed["summary"]["max_von_mises_mpa"].get<double>() < 0.95 * most);
+    REQUIRE(pressed["summary"].contains("higher_before"));
+    CHECK(pressed["summary"]["higher_before"]["load"].get<double>() == 0.0);
+    CHECK(pressed["summary"]["higher_before"]["max_von_mises_mpa"].get<double>() == doctest::Approx(most).epsilon(1e-4));
+    // The faces stay together, so the stress of the load alone is the difference between the two.
+    rings.study["stress_rate"] = true;
+    const auto out = rings.run(0, -30000);
+    REQUIRE(out["ok"] == true);
+    double off = 0.0;
+    for (std::size_t i = 0; i < out["stress_zz"].size(); ++i)
+        off = std::max(off, std::abs(out["stress_zz"][i].get<double>() - out["stress_rate"][2][i].get<double>() -
+                                     tight["stress_zz"][i].get<double>()));
+    CHECK(off < 1e-3 * most);
+    // A load cycle then has nothing to solve between its ends.
+    rings.study.erase("stress_rate");
+    rings.study["material"]["ultimate_mpa"] = 600.0;
+    rings.study["fatigue"] = {{"se_corrected_mpa", 200.0}, {"lmin", 0.0}, {"lmax", 1.0}};
+    const auto life = chudware::sim::fea_run_fatigue(rings.study);
+    INFO(life.value("error", std::string()));
+    REQUIRE(life["ok"] == true);
+    CHECK(life["summary"]["cycle_loads"] == nlohmann::json::array({0.0, 1.0}));
 }
 
 TEST_CASE("bolts: the tension that stays is no part of the stress that cycles") {
@@ -3444,8 +3547,8 @@ TEST_CASE("bolts: a bolt that cannot be placed is refused in words") {
 namespace {
 
 // The two meshes meet node to node unless the plate gets its own number of elements.
-nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json material,
-                          int plate_across = 0, int plate_along = 10, bool quadratic_elements = false) {
+nlohmann::json rib_study(int across, double fx, double fz, nlohmann::json material,
+                         int plate_across = 0, int plate_along = 10, bool quadratic_elements = false) {
     Mesh m;
     add_box(m, plate_across > 0 ? plate_across : 10 * across, plate_along, 2 * across, -30, 0, 0, 60, 40, 10);
     add_box(m, across, 10, 4 * across, -3, 0, 10, 6, 40, 30);
@@ -3458,12 +3561,17 @@ nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json mater
     const auto weld = [](double x) {
         return nlohmann::json{{"path", {{x, 0, 10}, {x, 40, 10}}}, {"leg_mm", 3}, {"thickness_mm", 6}};
     };
-    return chudware::sim::fea_run_static(
-        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", quadratic_elements ? 10 : 4}, {"material", std::move(material)},
+    return {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", quadratic_elements ? 10 : 4}, {"material", std::move(material)},
          {"fixtures", nlohmann::json::array({at(0)})},
          {"loads", nlohmann::json::array({{{"faces", at(40)}, {"type", "force"}, {"vector", {fx, 0, fz}}}})},
          {"contact", {{"max_gap_mm", 0.05}}},
-         {"welds", nlohmann::json::array({weld(-3), weld(3)})}});
+         {"welds", nlohmann::json::array({weld(-3), weld(3)})}};
+}
+
+nlohmann::json welded_rib(int across, double fx, double fz, nlohmann::json material,
+                          int plate_across = 0, int plate_along = 10, bool quadratic_elements = false) {
+    return chudware::sim::fea_run_static(
+        rib_study(across, fx, fz, std::move(material), plate_across, plate_along, quadratic_elements));
 }
 
 const nlohmann::json kMildSteel = {{"name", "steel_a36"}, {"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 250.0}};
@@ -3486,6 +3594,108 @@ TEST_CASE("welds: two fillet welds share a pull, whatever the mesh") {
         CHECK(out["welds"]["verdict"] == "draft");  // linear elements: never a pass
         CHECK(out["material_id"].empty() == false);
     }
+}
+
+TEST_CASE("welds: a repeated load gives each weld the life of its own class") {
+    const auto check_of = [](const nlohmann::json& weld, const std::string& crack) {
+        for (const auto& c : weld["checks"])
+            if (c["crack"] == crack) return c;
+        FAIL("no check for a crack ", crack);
+        return nlohmann::json();
+    };
+    const auto life = [](int across, double fx, double fz, double lmin, const nlohmann::json& metal) {
+        nlohmann::json study = rib_study(across, fx, fz, metal, 0, 10, true);
+        study["material"]["ultimate_mpa"] = 400.0;
+        study["fatigue"] = {{"se_corrected_mpa", 150.0}, {"ultimate_mpa", 400.0}, {"lmin", lmin}, {"lmax", 1.0}};
+        const auto out = chudware::sim::fea_run_fatigue(study);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        REQUIRE(out["welds"]["welds"].size() == 2);
+        for (const auto& w : out["welds"]["welds"])
+            for (const auto& c : w["checks"])
+                MESSAGE(across, " across, ", fx, " N aside, ", fz, " N up: ", c.dump());
+        return out;
+    };
+    for (const int across : {2, 3}) {
+        // 500 N to and fro bends the rib at the edge of the bead, 3 mm up: 500 x 27 / (40 x 6^2 / 6) = 56.25 MPa each way.
+        const auto bent = life(across, 500, 0, -1.0, kMildSteel);
+        for (const auto& w : bent["welds"]["welds"]) {
+            const auto edge = check_of(w, "at the edge of the weld");
+            CHECK(edge["stress_range_mpa"].get<double>() == doctest::Approx(112.5).epsilon(0.06));
+            CHECK(edge["cycles"].get<double>() == doctest::Approx(2e6 * std::pow(90 / 112.5, 3)).epsilon(0.18));
+            // The small weld gives way first. Statics asks for 2512 N on it one way, and as much the other way.
+            CHECK(w["crack"] == "through the weld");
+            CHECK(w["stress_range_mpa"].get<double>() > 2 * 2512 / (0.707 * 3 * 40));
+        }
+        // 8000 N on and off: 100 N/mm on each weld, 47 MPa in its throat, a class of 36.
+        const auto pulled = life(across, 0, 8000, 0.0, kMildSteel);
+        for (const auto& w : pulled["welds"]["welds"]) {
+            CHECK(w["crack"] == "through the weld");
+            CHECK(w["stress_range_mpa"].get<double>() == doctest::Approx(100 / (0.707 * 3)).epsilon(0.1));
+        }
+    }
+}
+
+TEST_CASE("welds: a butt weld across a pulled or bent plate has the plate's own stress") {
+    // Two 60 x 40 x 10 mm plates end to end, held at one end. 20 kN on and off: 50 MPa, a class of 100 in steel.
+    const auto run = [](int through, double fx, double fz, bool separate, double depth, double E, bool contact = true) {
+        Mesh m;
+        if (separate) {
+            add_box(m, 12 * through / 2, 4 * through / 2, through, -60, 0, 0, 60, 40, 10);
+            add_box(m, 12 * through / 2, 4 * through / 2, through, 0, 0, 0, 60, 40, 10);
+        } else {
+            add_box(m, 24 * through / 2, 4 * through / 2, through, -60, 0, 0, 120, 40, 10);
+        }
+        m = quadratic(m, false);
+        const auto at = [&](double x) {
+            nlohmann::json samples = nlohmann::json::array();
+            for (std::size_t i = 0; i < m.points.size() / 3; ++i)
+                if (std::abs(m.points[i * 3] - x) < 1e-6) samples.push_back({x, m.points[i * 3 + 1], m.points[i * 3 + 2]});
+            return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+        };
+        nlohmann::json metal = kMildSteel;
+        if (E < 1e5) metal = {{"name", "aluminum_6061_t6"}, {"nu", 0.33}, {"yield_mpa", 276.0}};
+        metal["E_mpa"] = E;
+        metal["ultimate_mpa"] = 310.0;
+        nlohmann::json study = {
+            {"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10}, {"material", metal},
+            {"fixtures", nlohmann::json::array({at(-60)})},
+            {"loads", nlohmann::json::array({{{"faces", at(60)}, {"type", "force"}, {"vector", {fx, 0, fz}}}})},
+            {"contact", {{"max_gap_mm", 0.05}}},
+            {"welds", nlohmann::json::array({{{"path", {{0, 0, 10}, {0, 40, 10}}}, {"type", "butt"}, {"depth_mm", depth}}})},
+            {"fatigue", {{"se_corrected_mpa", 100.0}, {"ultimate_mpa", 310.0}, {"lmin", 0.0}, {"lmax", 1.0}}}};
+        if (!contact) study.erase("contact");
+        const auto out = chudware::sim::fea_run_fatigue(study);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        MESSAGE("stress range ", out["welds"]["welds"][0].value("stress_range_mpa", 0.0), " MPa");
+        return out["welds"]["welds"][0];
+    };
+    for (const bool separate : {true, false}) {
+        const auto pulled = run(2, 20000, 0, separate, 10, kE);
+        CHECK(pulled["crack"] == "at the edge of the weld");
+        CHECK(pulled["stress_range_mpa"].get<double>() == doctest::Approx(50).epsilon(0.05));
+        // Below the knee of the curve, 100 x (2 / 10)^(1/3) = 58.5 MPa, the slope is 5.
+        CHECK(pulled["cycles"].get<double>() == doctest::Approx(1e7 * std::pow(58.48 / 50, 5)).epsilon(0.25));
+    }
+    // One solid without contact is solved once and scaled. The answer is the same.
+    CHECK(run(2, 20000, 0, false, 10, kE, false)["cycles"].get<double>() ==
+          doctest::Approx(run(2, 20000, 0, false, 10, kE)["cycles"].get<double>()).epsilon(1e-6));
+    // 600 N down at the end, 50 to 60 mm away: 600 x 50 / (40 x 10^2 / 6) = 45 MPa at the far edge of the bead, more at
+    // the near one: 63 MPa. It pulls on top and presses below, and both count.
+    const auto bent = run(2, 0, -600, true, 10, kE);
+    CHECK(bent["stress_range_mpa"].get<double>() == doctest::Approx(63).epsilon(0.06));
+    // A weld half through carries 20 kN on 5 mm: 100 MPa, a class of 36.
+    const auto shallow = run(2, 20000, 0, true, 5, kE);
+    CHECK(shallow["crack"] == "through the weld");
+    CHECK(shallow["stress_range_mpa"].get<double>() > 99.0);
+    CHECK(shallow["fatigue_class_mpa"] == 36.0);
+    const auto aluminum = run(2, 20000, 0, true, 10, 69000);
+    CHECK(aluminum["fatigue_class_mpa"] == 40.0);
+    // Steel and aluminum only.
+    const auto other = run(2, 20000, 0, true, 10, 110000);
+    CHECK(!other.contains("cycles"));
+    CHECK(other.contains("note"));
 }
 
 TEST_CASE("welds: a rib welded on both sides is not judged on the peak at the other weld") {

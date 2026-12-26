@@ -39,6 +39,7 @@ _LABELS = {
     "max_tresca_mpa": "Tresca stress intensity (MPa)",
     "max_shear_mpa": "Maximum shear stress (MPa)",
     "draft": "Not for design",
+    "peak_stress_mesh_error_percent": "Mesh error of the peak stress, about (%)",
     "min_fos": "Minimum von Mises factor of safety",
     "min_fos_masked": "Minimum factor of safety away from fixtures",
     "min_fos_raw": "Unfiltered minimum factor of safety",
@@ -67,7 +68,7 @@ _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "
           "bar": "bar", "m3h": "m³/h", "lpm": "L/min", "ghz": "GHz", "db": "dB", "v": "V",
     "deg": "°", "pct": "%", "um": "µm", "g": "g", "mps": "m/s"}
 # Omit transport state, paths, large field data and panel-only fields from the printed report.
-_SKIP = {"driver_samples", "loose_elements", "inner_corner", "reduction_masked_keys", "reduction_unmasked_keys",
+_SKIP = {"driver_samples", *loose_elements.BLOCKS, "reduction_masked_keys", "reduction_unmasked_keys",
          "max_von_mises_reduction", "reynolds_note", "overlay_aicm", "lines_aicm", "ok", "result_summary", "artifacts", "runs", "last_job", "overlay", "fields",
          "frames", "trajectory", "passes", "modes", "freqs_hz", "drag_trace", "sweep_hz",
          "accel_g", "scalar_fields", "mesh", "advisor", "solver_notes", "warnings", "banner",
@@ -182,6 +183,8 @@ def _joints(result):
             out += _records("Each weld", joint.get("welds"),
                             ("name", "type", "leg_mm", "depth_mm", "length_mm", "weld_stress_mpa",
                              "weld_allowed_mpa", "used", "leg_needed_mm"))
+            out += _records("Life of each weld", joint.get("welds"),
+                            ("name", "crack", "stress_range_mpa", "fatigue_class_mpa", "cycles", "note"))
             out += _records("Metal beside the welds", joint.get("welds"),
                             ("name", "haz_yield_mpa", "beside_stress_mpa", "beside_safety_factor", "haz_basis"))
         for note in [*(joint.get("warnings") or []), *(joint.get("assumptions") or [])]:

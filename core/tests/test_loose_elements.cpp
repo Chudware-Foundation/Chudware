@@ -32,6 +32,7 @@
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
 #include "quadratic_mesh.h"
+#include "sim/loose_elements.h"
 
 using namespace chudware::sim;
 using nlohmann::json;
@@ -323,6 +324,29 @@ TEST_CASE("the same block without the loose element carries no mark") {
   CHECK_FALSE(out["mesh_quality"].contains("loose_elements"));
   CHECK_FALSE(out["summary"].contains("loose_elements"));
   CHECK_FALSE(warned(out, ""));
+}
+
+TEST_CASE("the value elsewhere names every marked place that it leaves out") {
+    // Five nodes in a row. The first two lie beside a contact edge, the third at an inner corner.
+    const std::vector<double> points = {0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0};
+    const std::vector<std::uint8_t> edge = {1, 1, 0, 0, 0}, marked = {4, 4, 2, 0, 0};
+    const auto run = [&](const std::vector<double>& stress) {
+        nlohmann::json summary = {{"max_von_mises_mpa", stress[0]}};
+        chudware::sim::SummaryExtreme x{"max_von_mises_mpa", &stress};
+        x.marked = &marked;
+        chudware::sim::mark_extremes(summary, "contact_edges", edge, points, {x},
+                                     [](const std::string&) { return std::string("Follows the mesh."); });
+        return summary;
+    };
+    const auto both = run({500, 400, 300, 200, 100});
+    CHECK(both["contact_edges"]["elsewhere"]["max_von_mises_mpa"] == 200.0);
+    CHECK(both["contact_edges"]["also_left_out"] == nlohmann::json::array({"inner_corner"}));
+    CHECK(both["max_von_mises_mpa_note"].get<std::string>().find("also leaves out the sharp inner corners") != std::string::npos);
+    CHECK(chudware::sim::own_value(both, "max_von_mises_mpa") == 200.0);
+    // A corner that holds less than the rest of the part takes nothing away.
+    const auto one = run({500, 400, 150, 200, 100});
+    CHECK(one["contact_edges"]["elsewhere"]["max_von_mises_mpa"] == 200.0);
+    CHECK_FALSE(one["contact_edges"].contains("also_left_out"));
 }
 
 TEST_CASE("the lowest temperature over time on a loose element is marked") {

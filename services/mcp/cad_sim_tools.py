@@ -2200,6 +2200,29 @@ def _build_contact_study(
     return ctx
 
 
+# The settings of run_fea_contact that a fatigue study takes too. Friction is not one of them: with it
+# the stress depends on the loads before, so there is no stress range to give a life from.
+_FATIGUE_CONTACT_KEYS = ("max_gap_mm", "max_iterations", "mesh_size_mm", "min_size_mm", "interface_size_mm",
+                         "interfaces", "bond_gap_mm", "penalty_scale", "closed_fit", "closed_fit_gap_mm")
+
+
+def _fatigue_contact_settings(contact) -> dict:
+    """The contact= argument of run_fea_fatigue as keyword arguments of _build_contact_study."""
+    contact = coerce_json_or_repr(contact)
+    if contact is None or contact is True:
+        return {}
+    if not isinstance(contact, dict):
+        raise ValueError('contact must be an object such as {"max_gap_mm": 0.2}, or {} for the defaults')
+    if any(contact.get(key) for key in ("friction", "friction_pairs", "bolt_friction")):
+        raise ValueError(
+            "fatigue cannot take friction: it gives the stress of a load applied once, not the stress range "
+            "of a repeated load. Leave it out here and check sliding with run_fea_contact.")
+    unknown = [key for key in contact if key not in _FATIGUE_CONTACT_KEYS]
+    if unknown:
+        raise ValueError(f"contact has unknown settings {unknown!r}; it takes {list(_FATIGUE_CONTACT_KEYS)}")
+    return {key: value for key, value in contact.items() if value is not None}
+
+
 def _collect_adaptive(ctx: dict, res: dict, notes: list) -> dict:
     """Collect adaptive FEA without disguising an under-resolved pass as static success."""
     if not res.get("ok"):
@@ -2549,8 +2572,8 @@ def _collect_static(
         summary["hot_spot_cluster_radius_mm"] = res.get("hot_spot_cluster_radius_mm")
         summary["hot_spot_note"] = ("Unmasked nodal peaks separated by one delivered mesh size; "
                                     "FoS may be capped at 15 and peaks may be singular.")
-        # "Refine there" is wrong advice at a sharp inner corner: that mark says what helps.
-        at_corner = loose_elements.block_name(summary, "max_von_mises_mpa") == "inner_corner"
+        # "Refine there" is wrong advice at a sharp corner or edge: that mark says what helps.
+        at_corner = loose_elements.block_name(summary, "max_von_mises_mpa") in ("inner_corner", "contact_edges")
         unresolved = None if at_corner else _setup.peak_note(spots)
         if unresolved:
             evidence["peak_note"] = unresolved
@@ -2917,6 +2940,43 @@ def _no_life_after_yield(life: dict, yield_fos) -> None:
                 row.update(cycles=None, regime="yields_first_cycle")
 
 
+def _life_with_mesh_error(life: dict, theories: dict, percent) -> None:
+    """What the life is when the stress is as much higher as the mesh can hide. A life falls with a high
+    power of the stress, so a small error of the stress is a large one of the life."""
+    from . import fea_advanced as fa  # noqa: PLC0415
+
+    if percent is None:
+        life["mesh_error"] = {"stress_percent": None}
+        return
+    theory = life["selected_theory"]
+    worse = fa.fatigue_summarize(
+        {theory: {"sa_eq_mpa": theories[theory]["sa_eq_mpa"] * (1 + percent / 100)}},
+        life["se_corrected_mpa"], life["ultimate_mpa"], theory=theory, kf=life["kf"])
+    life["mesh_error"] = {"stress_percent": percent, **{k: worse[k] for k in ("cycles", "regime", "fos_endurance")}}
+    judged = fa.fatigue_summarize({theory: theories[theory]}, life["se_corrected_mpa"], life["ultimate_mpa"],
+                                  theory=theory, kf=life["kf"])
+    if judged["regime"] == "infinite" and worse["regime"] != "infinite":
+        life["warnings"] = [*(life.get("warnings") or []),
+                            "life_within_mesh_error: the life is infinite by less than the mesh can throw the stress "
+                            "off, so the part may crack in time. Use smaller elements before you rely on it"]
+
+
+def _life_with_welds(life: dict, welds: dict | None) -> None:
+    """A weld cracks at a fraction of the stress that the plain metal takes, so the shorter life counts."""
+    if not welds:
+        return
+    life["welds"] = welds
+    if life["regime"] not in ("finite", "infinite") or "cycles" not in welds:
+        return
+    limit = life["cycles"] if life["regime"] == "finite" else math.inf
+    if welds["cycles"] >= limit or (life["regime"] == "infinite" and welds["endurance_factor"] >= 1.0):
+        return
+    life["metal"] = {k: life.pop(k) for k in ("cycles", "regime", "fos_endurance", "mesh_error") if k in life}
+    life.update(cycles=round(welds["cycles"]), regime="finite", fos_endurance=round(welds["endurance_factor"], 4),
+                governed_by=welds["weld"])
+    life["warnings"] = [w for w in life.get("warnings") or [] if not str(w).startswith("life_within_mesh_error")]
+
+
 def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     """COLLECT stage for a fatigue solve: Marin-corrected endurance + Basquin life."""
     from . import fea_advanced as fa  # noqa: PLC0415
@@ -2966,7 +3026,9 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 f"{loose_elements.where(raw['summary'], 'theories')}. `elsewhere` is the same for "
                 "the rest of the part."
                 + (" A changing load cracks the part at that corner first, so this gives no verdict: "
-                   "add the real radius and run again." if mark == "inner_corner" else ""),
+                   "add the real radius and run again." if mark == "inner_corner" else
+                   " A changing load can wear and crack the part at that edge first, so this gives no "
+                   "verdict: round the edge and run again." if mark == "contact_edges" else ""),
                 "elsewhere": fa.fatigue_summarize(rest, se, sut, theory=theory, kf=kf),
             }
             _no_life_after_yield(life[mark]["elsewhere"], loose_elements.elsewhere(raw["summary"], "yield_fos"))
@@ -2979,9 +3041,11 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
     if no_fos := part_movement.no_safety_factor(raw["summary"]):
         for row in (life, *life["theories"].values()):
             row.update(cycles=None, regime="not_valid", fos_endurance=None)
-        for block in ("loose_elements", "inner_corner"):
+        for block in loose_elements.BLOCKS:
             life.pop(block, None)
         life["fos_note"] = no_fos
+    # Which loads were solved, and the pair behind the worst point, when parts touch.
+    cycle = {k: raw["summary"][k] for k in ("cycle_loads", "crit_loads") if k in raw["summary"]}
     life.update(
         {
             "ok": True,
@@ -2992,8 +3056,14 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "material": mat.get("name", meta.get("material_arg")),
             **_setup_fields(meta, {}),
             **_solver_warnings(raw),
+            **cycle,
         }
     )
+    if "peak_stress_mesh_error_percent" in raw["summary"] and life["regime"] not in ("not_valid", "yields_first_cycle"):
+        mark = loose_elements.block_name(raw["summary"], "theories")
+        _life_with_mesh_error(life, raw["summary"][mark]["elsewhere"]["theories"] if mark else theories,
+                              raw["summary"]["peak_stress_mesh_error_percent"])
+    _life_with_welds(life, raw.get("welds"))
     sid = _persist_study(
         d,
         {
@@ -3011,10 +3081,12 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 "cycles": life["cycles"],
                 "fos_endurance": life["fos_endurance"],
                 **({"yield_fos": life["yield_fos"]} if "yield_fos" in life else {}),
+                **{k: life[k] for k in ("mesh_error", "welds", "metal", "governed_by") if k in life},
                 **({"fos_note": life["fos_note"]} if "fos_note" in life else {}),
-                **{k: life[k] for k in ("loose_elements", "inner_corner") if k in life},
+                **{k: life[k] for k in loose_elements.BLOCKS if k in life},
+                **cycle,
             },
-            **_solver_warnings(raw),
+            **_solver_warnings(life),
         },
     )
     life["saved_to_study"] = bool(sid)
@@ -3482,13 +3554,24 @@ def _guard_error(exc: Exception) -> str:
     return _dumps(_fill_guard_advice(payload))
 
 
+def _refusal_evidence(job_id: str) -> dict:
+    """What a refused study says about the reason, never its unconverged results."""
+    refusal = simjobs.refusal_result(job_id) or {}
+    return {key: refusal[key] for key in (
+        "contact", "plasticity", "mesh_quality", "reason", "notes", "selection_spans_contact",
+        "unfixed_islands", "provenance", "n_elems", "n_nodes") if key in refusal}
+
+
 def _run_solve(
     kind: str, stage: str, payload: dict, meta: dict, *, background: bool, doc_id
 ) -> dict:
     """Start one durable solve, and either hand back its id or wait out the sync budget."""
     if background:
         return _started(simjobs.start(kind, stage, payload, meta), doc_id)
-    return _fill_guard_advice(solve_durable_or_handoff(kind, stage, payload, meta))
+    out = solve_durable_or_handoff(kind, stage, payload, meta)
+    if out.get("state") == simjobs.FAILED and out.get("job_id"):
+        out = {**_refusal_evidence(out["job_id"]), **out}
+    return _fill_guard_advice(out)
 
 
 # ---------------------------------------------- in-process (thread) jobs behind the sim_* tools
@@ -5154,22 +5237,24 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Returns a top-level "plasticity" block: {enabled, yield_mpa,
                    hardening_mpa, tol, requested_increments, increments,
                    newton_iterations_total, converged, load_fraction,
-                   max_equivalent_plastic_strain, plastic_volume_mm3,
+                   collapse_factor, max_equivalent_plastic_strain, plastic_volume_mm3,
                    plastic_fraction, yielded_nodes, permanent_disp_mm,
                    unloads_elastically}, plus the nodal fields
                    "equivalent_plastic_strain" and "permanent_displacement" (also
                    written into any vtu_path).
                    permanent_disp_mm is the largest movement that is left once the
                    whole load is taken off; with unloads_elastically false the metal
-                   yields again on the way back and it is an estimate. Report it, not
-                   min_fos: yielded metal hardly exceeds its yield strength, so min_fos
-                   near 1 says nothing about how close the part is to collapse. Raise
-                   the load until it is refused to find the collapse load. The warning
-                   that starts with "yielded:" says this with the numbers.
+                   yields again on the way back and it is an estimate.
+                   collapse_factor is how many times all the loads the part carries
+                   before it collapses, whether or not it yields yet. Report these two,
+                   not min_fos: yielded metal hardly exceeds its yield strength, so
+                   min_fos near 1 says nothing about how close the part is to collapse.
+                   The factor needs hardening_mpa=0 and quadratic elements (else it is
+                   null), leaves out buckling, and reads a few percent high on a coarse
+                   mesh (7 % with one element through a bent plate), so repeat it finer.
                    REFUSALS, both of them physics and not preference: a load past the
-                   part's LIMIT LOAD is refused as a collapse mechanism naming the
-                   load_fraction it did carry (there is no equilibrium to report, and a
-                   last Newton iterate is not a stress state); and a peak plastic
+                   part's COLLAPSE LOAD is refused naming the collapse_factor (there is
+                   no equilibrium to report); and a peak plastic
                    strain over 5 % raises a "warnings" entry, because the mesh is never
                    updated and past a few percent the geometry itself has changed.
                    Not accepted by run_fea_modal / run_fea_buckling / run_fea_thermal /
@@ -5212,6 +5297,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         When one of several picked faces does, the numbers stay but every min_fos is null, with the
         face and the place in fos_note: give no safety factor and no verdict.
 
+        summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress
+        off, up or down, and min_fos with it. Quote it with them. Above 10 a peak_stress_coarse
+        warning asks for smaller elements; null means that the mesh is too coarse to tell. A
+        margin_within_mesh_error warning means that the part passes by less than that: do not call
+        it safe, solve again with smaller elements.
         summary.inner_corner has the same shape and appears when a scalar lies at a sharp inner
         corner of the CAD part. The exact stress there has no limit, so the scalar rises with
         every finer mesh (rise_per_halving_pct) and never converges. Judge the part by
@@ -6088,17 +6178,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 elif st.get("error"):
                     out["solver_error"] = st["error"]
                 if state == "failed":
-                    refusal = simjobs.refusal_result(job_id)
-                    if refusal:
-                        # These explain why the study refused; never promote
-                        # unconverged displacement, stress, or summary fields.
-                        for key in ("contact", "mesh_quality", "reason", "notes",
-                                    "selection_spans_contact", "unfixed_islands",
-                                    "provenance", "n_elems", "n_nodes"):
-                            if key in refusal:
-                                out[key] = refusal[key]
-                        if refusal.get("error"):
-                            out["solver_error"] = refusal["error"]
+                    out.update(_refusal_evidence(job_id))
+                    refusal = simjobs.refusal_result(job_id) or {}
+                    if refusal.get("error"):
+                        out["solver_error"] = refusal["error"]
                     out["error"] = _failed_solve_error(out.get("solver_error"))
                 return _dumps(_fill_guard_advice(out) if st.get("kind") in
                               ("fea_static", "fea_contact") else out)
@@ -6647,6 +6730,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         kf: Optional[float] = None,
         stress_basis: Optional[str] = None,
         hot_spot: Optional[str] = None,
+        contact: Optional[dict] = None,
+        bolts: Optional[list] = None,
+        welds: Optional[list] = None,
     ) -> str:
         """High-cycle fatigue life (S-N) on the current part — reuses the linear-static
         stress field, then applies mean-stress theory + Marin correction + Basquin life.
@@ -6690,11 +6776,31 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         hot_spot       : location-specific fatigue is not supported by this engine;
                          a hot spot identifier is refused rather than substituted
                          with the global maximum or an invented Kf.
+        contact        : for parts that touch: {} for the defaults, or any of run_fea_contact's
+                         max_gap_mm, max_iterations, mesh_size_mm, min_size_mm, interface_size_mm,
+                         interfaces, bond_gap_mm, penalty_scale, closed_fit, closed_fit_gap_mm.
+                         The stress is then solved at both ends of the cycle and at the loads between
+                         them where parts begin or stop touching. All bodies share one material.
+                         Friction is refused. Minutes, not seconds: pass background=True.
+        bolts          : preloaded bolts as in run_fea_contact. They stay tight through the cycle, so
+                         only the change of stress harms the part. Needs no contact=.
+        welds          : welds as in run_fea_contact. ALWAYS give them for a welded part: a weld cracks at a
+                         fraction of the stress that the plain metal takes, whatever the alloy. Each gets its own
+                         life by IIW-1823-07, from the stress range at its edge and through its throat. For
+                         steel and aluminum. Needs no contact=. Use elements of at most 0.4 of the plate thickness.
 
         Returns {ok, regime: infinite|finite|static_overload|yields_first_cycle, cycles, fos_endurance,
         se_corrected_mpa, yield_fos, theories{...}}. regime="infinite" ⇒ >1e6 cycles (runout).
         regime="yields_first_cycle" ⇒ the highest stress of the cycle is above the yield strength
         (yield_fos < 1): the part bends for good on the first load, so it has no fatigue life.
+        mesh_error gives {stress_percent, cycles, regime, fos_endurance}: the life when the stress is as much
+        higher as the mesh can hide. Quote both lives; a small error of the stress is a large one of the life.
+        A life_within_mesh_error warning means: infinite by less than that, so do not call it infinite.
+        With welds, `welds` has {headline, cycles, weld, welds: [...], assumptions, not_checked}. When a weld cracks
+        first, cycles, regime and fos_endurance are that weld's, governed_by names it, and metal keeps the values of
+        the plain metal. fos_endurance is then for 10 million cycles.
+        With contact or bolts, cycle_loads lists the solved shares of the load and crit_loads the two
+        that give the worst point its stress range.
         Degrades like run_fea_static when the C++ FEA mesher backend is unavailable.
         """
         try:
@@ -6831,17 +6937,28 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             }
             fat.update(lt_map[load_type])
             # Export only after all material/BC/fatigue setup checks have passed.
-            step = _tmp(".step")
-            cb.call("doc_export_step", {"doc_id": d, "path": step})
-            study = {
-                "step_path": step,
-                "material": mat,
-                "fixtures": fixture_sets,
-                "loads": load_specs,
-                "mesh_order": 2,
-                "fineness": mesh_fineness,
-                "fatigue": fat,
-            }
+            if contact is not None or bolts or welds:
+                settings = {"max_gap_mm": 0.5, "max_iterations": 25, "mesh_size_mm": None,
+                            **_fatigue_contact_settings(contact)}
+                touching = _build_contact_study(fixtures, loads, material, mesh_order=2, doc_id=d,
+                                                notes=bc_notes, bolts=bolts, welds=welds or None, **settings)
+                study = touching["study"]
+                study.update(material=mat, fatigue=fat)
+                if settings["mesh_size_mm"] is None:
+                    study["fineness"] = mesh_fineness
+                step, check = study["step_path"], touching["setup_check"]
+            else:
+                step = _tmp(".step")
+                cb.call("doc_export_step", {"doc_id": d, "path": step})
+                study = {
+                    "step_path": step,
+                    "material": mat,
+                    "fixtures": fixture_sets,
+                    "loads": load_specs,
+                    "mesh_order": 2,
+                    "fineness": mesh_fineness,
+                    "fatigue": fat,
+                }
 
             ctx = {
                 "analysis": "fea_fatigue",
@@ -7712,15 +7829,24 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         anything (a pin spinning in its bore, a plate swinging on its pin). It is left out of
         the movement shown, and a free_motion warning gives its size when it matters: fix or
         bolt the part if it must not move.
+        summary.higher_before {load, max_von_mises_mpa, min_fos} appears when the part was stressed
+        most BEFORE the full load, such as an arm just when it meets its stop. load is the share of
+        the full load, 0 with the bolts tight and no load. Judge the part by that min_fos and say
+        so: every other scalar is of the full load. run_fea_static gives it too.
         A pair is a point inside a face of one body, where a face of the other lies opposite.
         max_contact_pressure_mpa is an average over 0.75 of an element, so it reads low where the
         contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %);
         above 0.05 a contact_pressure_coarse warning gives the interface_size_mm to try.
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
         0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in
-        its hole), a contact_edge_peak warning says the peak
-        stress and min_fos are not converged figures; quote
-        summary.max_von_mises_away_from_contact_edges_mpa, the movement and the forces.
+        its hole), the exact stress at those edges has no limit and follows the mesh. A
+        contact_edge_peak warning says that the peak stress lies there: judge the part by
+        summary.contact_edges.elsewhere (same shape as inner_corner), the movement and the
+        forces, and say what was left out (left_out_mm). A contact_edge_stress warning says that
+        the peak lies elsewhere, so it and min_fos stand.
+        summary.bolt_squeeze marks values between the head and nut of a tight bolt, where the
+        metal may yield because the metal around holds it in: head_pressure_limit_mpa is the limit
+        there. Its elsewhere leaves only the squeeze of the bolts out: decide by that min_fos.
         MOVEMENT ONLY: a loose pin tilts until two or three points of the mesh touch. That is
         too few for a pressure, but it settles how far the pin moves. Then the study is ok, with a
         contact_few_points warning and resolution.mode "movement_only". Quote only max_disp_mm,

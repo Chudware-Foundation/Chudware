@@ -130,11 +130,22 @@ struct FeaStaticResult {
     std::vector<double> von_mises;       // n,  node-averaged von Mises stress, MPa
     // For each of FeaContactOptions::change_from: n, the same of the difference in stress.
     std::vector<std::vector<double>> von_mises_change;
+    // With FeaContactOptions::stress_rate: node-averaged stress (xx, yy, zz, xy, yz, xz) per load, while the
+    // places that touch stay the same. `stress_rate_start` is the same at the start of the load, where only
+    // those without a gap touch. It is empty when a part then has nothing to hold it.
+    std::array<std::vector<double>, 6> stress_rate, stress_rate_start;
+    // What tight bolts press on the metal between head and nut (xx, yy, zz, xy, yz, xz; pressure counts as positive),
+    // where the pressure under the head stays within its limit. LoadState::squeeze says what for. Empty without.
+    std::array<std::vector<double>, 6> bolt_squeeze;
     // Scalar mode: yield / node-averaged von Mises. Table mode: minimum incident
     // element factor of safety. Values are clamped to [0,15]; zero stress gives 15.
     std::vector<double> factor_of_safety;
     // Peak recovered nodal von Mises within each element, before inter-element
     // averaging, and that element's own yield divided by this peak (clamped [0,15]).
+    // n, MPa: how much the elements around a node differ from their average stress there (root mean square of the
+    // von Mises stress of the difference). It vanishes as the mesh gets finer. NaN between two materials, where the
+    // stress really jumps.
+    std::vector<double> stress_scatter;
     std::vector<double> element_von_mises;
     std::vector<double> element_factor_of_safety;
 
@@ -542,6 +553,8 @@ struct FeaContactOptions {
     std::vector<int> weld_nodes;
     // The movement under other loads (n*3 each), to report the stress of the difference. Elastic studies only.
     std::vector<std::vector<double>> change_from;
+    // Also report how the stress goes on when the load grows. Not with friction.
+    bool stress_rate = false;
     FeaFrictionStart friction_start;
 };
 
@@ -596,6 +609,10 @@ struct FeaPlasticReport {
     // converged run). Without it a partial result is uninterpretable, so it is
     // reported even on the refusal.
     double load_fraction = 0.0;
+    // The part collapses once all its loads are this many times as large. Negative when it is not
+    // known: on other elements than tet10, where the loads never level off, and with hardening,
+    // which leaves no such load.
+    double collapse_factor = -1.0;
     double max_equivalent_plastic_strain = 0.0;
     // Integration volume whose Gauss point has yielded (mm^3), and its share of the
     // model volume.

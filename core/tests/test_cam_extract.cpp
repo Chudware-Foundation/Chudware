@@ -332,3 +332,35 @@ TEST_CASE("cam sheet metal: a bent bracket develops to contours, bends and a ben
     doc::doc_close(id);
     doc::doc_close(plain);
 }
+
+TEST_CASE("cam extract: an open document reads like its exported file, with its exact box") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "Plate").at("doc_id");
+    const auto cylinder = [](double radius, double height, double x, double y) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"params",
+            {{"radius", radius}, {"height", height}, {"at", {x, y, -5}}, {"mode", "cut"}}}}}};
+    };
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 80}, {"width", 60}, {"height", 10}}}}}},
+        cylinder(4, 20, 0, 0), cylinder(6, 6, 20, 10), cylinder(5, 20, -38, 0)}), false);
+    const json box = doc_bbox(id);
+    doc_eval_curvature(id, 1, "mean");  // leaves the display's mesh on the part
+    const auto path = std::filesystem::temp_directory_path() / "chudware_test_cam_document.step";
+    doc_export_step(id, path.string());
+    for (const char* kind : {"holes", "pockets", "stock"}) {
+        CAPTURE(kind);
+        const json file = chudware::cam::cam_extract({{"path", path.string()}, {"kind", kind}});
+        const json part = chudware::cam::cam_extract({{"doc_id", id}, {"kind", kind}});
+        REQUIRE_FALSE(part.contains("error"));
+        for (const char* list : {"holes", "points", "pockets"})
+            CHECK(part.value(list, json::array()).size() == file.value(list, json::array()).size());
+        for (int axis = 0; axis < 3; ++axis)
+            for (const char* end : {"min", "max"})
+                CHECK(part["bbox"][end][axis].get<double>() ==
+                      doctest::Approx(box[end][axis].get<double>()).epsilon(1e-6));
+    }
+    std::filesystem::remove(path);
+    CHECK(doc_close(id));
+    CHECK(chudware::cam::cam_extract({{"doc_id", id}}).contains("error"));
+}

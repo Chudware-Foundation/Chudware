@@ -2533,9 +2533,15 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         // Resolving a moved relative source may probe several folders. Share
         // that result only within this assembly and this source directory.
         std::map<std::string, std::string> resolved;
-        const auto project_root = assembly_project_root(assembly, directory);
-        if (assembly.contains("components") && assembly["components"].is_array())
-        for (const json& c : assembly["components"]) {
+        const auto components = assembly.find("components");
+        const bool any = components != assembly.end() && components->is_array() &&
+                         !components->empty();
+        // Finding the project folder looks for its markers in every parent folder, and a
+        // part has no components to resolve against it.
+        const auto project_root = any ? assembly_project_root(assembly, directory)
+                                      : std::filesystem::path();
+        if (any)
+        for (const json& c : *components) {
             if (c.value("suppressed", false)) continue;
             const std::string path = component_load_path(c, directory, project_root);
             auto [it, fresh] = resolved.try_emplace(path);
@@ -2879,6 +2885,14 @@ namespace {
 struct ComponentOwners {
     std::vector<TopoDS_Shape> shapes;
     std::vector<std::map<int, std::string>> faces, edges;
+    // Answers already found for one local shape, by topology ID: the placed copies of a
+    // component share it, and tracing an element measures it twice.
+    struct Answers {
+        TopoDS_Shape shape;
+        std::map<int, std::string> owner;
+    };
+    mutable std::mutex answers_mtx;
+    mutable Answers face_answers, edge_answers;
 };
 // Room for the distinct parts of a large assembly: queries visit every part in turn, so one
 // part too many made each of them compile again on the next query.
@@ -2989,6 +3003,23 @@ std::vector<std::string> component_pick_owners(const json& asm_doc, const std::s
         if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) return out;
         const auto owners = component_owners(abspath);
         if (!owners || owners->shapes.empty()) return out;
+        const std::vector<int> asked = topo_ids;
+        auto& answers = face ? owners->face_answers : owners->edge_answers;
+        bool open = false;
+        {
+            std::lock_guard<std::mutex> lock(owners->answers_mtx);
+            const bool same = answers.shape.IsEqual(body.shape_local);
+            for (std::size_t i = 0; i < topo_ids.size(); ++i) {
+                const auto known = answers.owner.find(topo_ids[i]);
+                if (same && known != answers.owner.end()) {
+                    out[i] = known->second;
+                    topo_ids[i] = 0;
+                } else {
+                    open = true;
+                }
+            }
+        }
+        if (!open) return out;
 
         TopTools_IndexedMapOfShape picked_map;
         TopExp::MapShapes(body.shape_local, te, picked_map);
@@ -3049,6 +3080,9 @@ std::vector<std::string> component_pick_owners(const json& asm_doc, const std::s
                 }
             }
         }
+        std::lock_guard<std::mutex> lock(owners->answers_mtx);
+        if (!answers.shape.IsEqual(body.shape_local)) answers = {body.shape_local, {}};
+        for (std::size_t i = 0; i < asked.size(); ++i) answers.owner.emplace(asked[i], out[i]);
     } catch (...) {
         // An unreadable or uncompilable component has no owner to report.
     }

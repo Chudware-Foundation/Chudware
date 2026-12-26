@@ -2941,6 +2941,8 @@ bool on_visible_edge(const json& visible, double x, double y) {
     return false;
 }
 
+// The first component of each part (by source, or by name without one) that shows a visible
+// line in `view`: a balloon needs one copy of a part, and projecting every copy is slow.
 json projected_components(const json& view, const json& combined,
                           const std::vector<ComponentShape>& components) {
     json result = json::array();
@@ -2949,7 +2951,11 @@ json projected_components(const json& view, const json& combined,
     const auto pos = get_pos(view.value("position", json::array({0.0, 0.0})));
     const std::string orientation = view.value("orientation", std::string("front"));
     const double scale = view.value("scale", 1.0);
+    std::set<std::pair<std::string, std::string>> found;
     for (const auto& component : components) {
+        const std::pair<std::string, std::string> part{
+            component.source, component.source.empty() ? component.name : std::string()};
+        if (found.count(part)) continue;
         json projection = project_view({component.shape}, orientation, scale, pos, false,
                                        view.value("id", std::string()));
         const json& bbox = projection.value("bbox", json(nullptr));
@@ -2971,10 +2977,11 @@ json projected_components(const json& view, const json& combined,
             }
             if (!anchor.is_null()) break;
         }
-        if (!anchor.is_null())
-            result.push_back({{"component", component.id}, {"name", component.name},
-                              {"source", component.source}, {"bbox", bbox},
-                              {"anchor", anchor}});
+        if (anchor.is_null()) continue;
+        found.insert(part);
+        result.push_back({{"component", component.id}, {"name", component.name},
+                          {"source", component.source}, {"bbox", bbox},
+                          {"anchor", anchor}});
     }
     return result;
 }

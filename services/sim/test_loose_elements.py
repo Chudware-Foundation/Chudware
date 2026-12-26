@@ -192,6 +192,42 @@ def test_a_sharp_corner_is_marked_beside_loose_elements():
     assert text == "1.39 (at a sharp inner corner, where it follows the mesh; elsewhere 2.78)"
 
 
+def test_a_sharp_contact_edge_is_marked_the_same_way(monkeypatch):
+    edge = {k: v for k, v in CORNER.items() if not k.endswith("_note") and k != "inner_corner"}
+    edge["contact_edges"] = CORNER["inner_corner"]
+    assert loose_elements.elsewhere(edge, "min_fos") == 2.78
+    assert "a part presses on" in loose_elements.note(edge, "min_fos")
+    out = sim_advisor.postcheck(study(edge, 120.0))
+    item = next(i for i in out["items"] if "a part presses on" in i["finding"])
+    assert out["verdict"] == "WARN" and "edge that presses" in item["candidate_fixes"][0]["params"]["hint"]
+    monkeypatch.setattr(gsl_tools.cb, "call", lambda *a, **k: {"studies": [study(edge)]})
+    monkeypatch.setattr(gsl_tools, "_study_bc_faces", lambda *a: {"fixed": [], "loaded": []})
+    assert "Margin away from the sharp edges where parts touch:" in gsl_tools._describe_results_text("d")
+    edge["contact_edges"] = {**edge["contact_edges"], "also_left_out": ["inner_corner"]}
+    assert loose_elements.left_out(edge, "min_fos") == (
+        "the sharp edges where parts touch and the sharp inner corners")
+
+
+def test_the_squeeze_of_a_bolt_leaves_a_verdict():
+    from services.dag import verify
+
+    # 312 MPa under the head of a bolt in 250 MPa steel, 120 without that squeeze.
+    bolted = {"max_von_mises_mpa": 312.0, "min_fos": 0.8, "max_disp_mm": 0.01, "bolt_squeeze": {
+        "affected": ["max_von_mises_mpa", "min_fos"], "elsewhere": {"max_von_mises_mpa": 120.0, "min_fos": 2.08}}}
+    assert loose_elements.judged(bolted, "min_fos") == 2.08 and loose_elements.judged(bolted, "max_disp_mm") == 0.01
+    out = sim_advisor.postcheck(study(copy.deepcopy(bolted), 250.0))
+    assert out["verdict"] != "FAIL" and not any("Max stress:" in i["finding"] for i in out["items"]), out
+    result = {"ok": True, "summary": bolted, "contact": {"converged": True, "active_pairs": 5},
+              "bolts": {"verdict": "pass"}}
+    assert verify._check_contact_default(result)
+    # Another marked place that holds more, or stress from the loads, still decides.
+    open_corner = {**bolted, "bolt_squeeze": {**bolted["bolt_squeeze"], "also_left_out": ["inner_corner"]}}
+    assert not verify._check_contact_default({**result, "summary": open_corner})
+    bolted["bolt_squeeze"]["elsewhere"].update(max_von_mises_mpa=280.0, min_fos=0.89)
+    assert not verify._check_contact_default(result)
+    assert sim_advisor.postcheck(study(copy.deepcopy(bolted), 250.0))["verdict"] == "FAIL"
+
+
 @pytest.mark.parametrize(("yield_mpa", "verdict"), [(250.0, "WARN"), (120.0, "WARN"), (80.0, "FAIL")])
 def test_advisor_asks_for_the_radius_not_for_a_finer_mesh(yield_mpa, verdict):
     out = sim_advisor.postcheck(study(copy.deepcopy(CORNER), yield_mpa))

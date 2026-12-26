@@ -224,6 +224,20 @@ const Detail kDetails[] = {
 };
 constexpr double kKnee = 1e7;  // cycles; slope 3 before it, 5 after it (varying loads)
 
+}  // namespace
+
+WeldLife weld_life(double fat, double range) {
+    const double knee = fat * std::cbrt(2e6 / kKnee);
+    return {range >= knee ? 2e6 * std::pow(fat / range, 3) : kKnee * std::pow(knee / range, 5), knee};
+}
+
+WeldClasses weld_structural_classes(bool aluminum, bool butt) {
+    // A corner weld counts as one that carries the load, the lower of its two classes.
+    return aluminum ? WeldClasses{butt ? 40.0 : 36.0, 36.0, 12.0} : WeldClasses{butt ? 100.0 : 90.0, 90.0, 36.0};
+}
+
+namespace {
+
 json run_weld_fatigue(const CalcInputs& in) {
     const std::string id = in.text("detail");
     const Detail& d = *std::find_if(std::begin(kDetails), std::end(kDetails), [&](const Detail& x) { return id == x.id; });
@@ -231,7 +245,7 @@ json run_weld_fatigue(const CalcInputs& in) {
     const double fat = in.text("metal") == "aluminum" ? d.aluminum : d.steel;
     const double knee = fat * std::cbrt(2e6 / kKnee);
     const double allowed = cycles <= kKnee ? fat * std::cbrt(2e6 / cycles) : knee * std::pow(kKnee / cycles, 0.2);
-    const double life = range >= knee ? 2e6 * std::pow(fat / range, 3) : kKnee * std::pow(knee / range, 5);
+    const double life = weld_life(fat, range).cycles;
     CalcReport r;
     r.result("life_cycles", "Expected life", life, "cycles", "", "Nearly all such welds last longer");
     r.result("allowed_range_mpa", "Stress range it can take", allowed, "MPa", "stress", "For the cycles you asked for");

@@ -731,6 +731,40 @@ inline bool faces_away(const ViewProjection& vp, const RV3& outward, const RV3& 
 
 struct ScreenPoint { double x, y; };
 
+// The pixels whose centres can lie in a triangle.
+struct PixelBounds {
+    double x0, x1, y0, y1;  // of the triangle itself
+    int minx, maxx, miny, maxy;
+};
+
+// False when the triangle reaches no pixel centre, as most triangles of a finely meshed
+// assembly do. Plain comparisons: std::min of a list is a function call on MSVC.
+inline bool pixel_bounds(int W, int H, const ScreenPoint& a, const ScreenPoint& b,
+                         const ScreenPoint& c, PixelBounds& out) {
+    // Samples lie on the half-integer lattice. Leave a small tolerance on
+    // shared edges and clamp before converting large off-screen coordinates.
+    constexpr double eps = 1e-8;
+    out.x0 = std::min(std::min(a.x, b.x), c.x);
+    out.x1 = std::max(std::max(a.x, b.x), c.x);
+    out.y0 = std::min(std::min(a.y, b.y), c.y);
+    out.y1 = std::max(std::max(a.y, b.y), c.y);
+    if (out.x1 < 0 || out.y1 < 0 || out.x0 > W || out.y0 > H) return false;
+    // Bounds are clamped to screen coordinates before conversion. Integer
+    // truncation of non-negative values gives the last covered pixel, and
+    // advancing past a fractional lower bound gives the first one.
+    auto first = [](double v) {
+        const int i = (int)std::max(0.0, v);
+        return i + (v > i);
+    };
+    if (out.x1 - 0.5 + eps < 0 || out.y1 - 0.5 + eps < 0) return false;
+    out.minx = first(out.x0 - 0.5 - eps);
+    out.maxx = (int)std::min(W - 1.0, out.x1 - 0.5 + eps);
+    if (out.maxx < out.minx) return false;
+    out.miny = first(out.y0 - 0.5 - eps);
+    out.maxy = (int)std::min(H - 1.0, out.y1 - 0.5 + eps);
+    return out.maxy >= out.miny;
+}
+
 // The one edge-function/depth raster path for both camera kinds: perspective interpolates
 // reciprocal depth, orthographic its legacy linear depth. `plot(pixel_index, depth, a0, a1, a2)`
 // receives each covered pixel centre (barycentrics a0..a2); it owns the depth test.
@@ -759,28 +793,12 @@ void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& 
         twice += su1 * sv2 - su2 * sv1;
         *projected_area = 0.5 * std::abs(twice);
     }
-    // Samples lie on the half-integer lattice. Leave a small tolerance on
-    // shared edges and clamp before converting large off-screen coordinates.
-    constexpr double eps = 1e-8;
-    const double x0 = std::min({su0, su1, su2}), x1 = std::max({su0, su1, su2});
-    const double y0 = std::min({sv0, sv1, sv2}), y1 = std::max({sv0, sv1, sv2});
-    if (x1 < 0 || y1 < 0 || x0 > W || y0 > H) return;
+    PixelBounds bounds;
+    if (!pixel_bounds(W, H, {su0, sv0}, {su1, sv1}, {su2, sv2}, bounds)) return;
+    const double x0 = bounds.x0, x1 = bounds.x1, y0 = bounds.y0, y1 = bounds.y1;
+    const int minx = bounds.minx, maxx = bounds.maxx, miny = bounds.miny, maxy = bounds.maxy;
     const double area = (su1 - su0) * (sv2 - sv0) - (su2 - su0) * (sv1 - sv0);
     if (!std::isfinite(area) || std::abs(area) < 1e-9) return;
-    // Bounds are clamped to screen coordinates before conversion. Integer
-    // truncation of non-negative values gives the last covered pixel, and
-    // advancing past a fractional lower bound gives the first one.
-    auto first = [](double v) {
-        const int i = (int)std::max(0.0, v);
-        return i + (v > i);
-    };
-    if (x1 - 0.5 + eps < 0 || y1 - 0.5 + eps < 0) return;
-    const int minx = first(x0 - 0.5 - eps);
-    const int maxx = (int)std::min(W - 1.0, x1 - 0.5 + eps);
-    if (maxx < minx) return;
-    const int miny = first(y0 - 0.5 - eps);
-    const int maxy = (int)std::min(H - 1.0, y1 - 0.5 + eps);
-    if (maxy < miny) return;
     struct RasterEdge {
         double dx, dy, offset, inverse_area;
         double weight(double x, double y) const {
@@ -1114,7 +1132,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     // owns the depth test, Gouraud shade and alpha blend.
     auto raster_triangle = [&](const ProjectedVertex& p0, const ProjectedVertex& p1,
                                const ProjectedVertex& p2, double cr, double cg, double cb,
-                               unsigned char balpha, bool vertex_colored) {
+                               unsigned char balpha, bool vertex_colored,
+                               const ScreenPoint* screen = nullptr) {
         raster_projected_triangle(
             vp, p0, p1, p2, clip_depth,
             [&](size_t pi, double depth, double a0, double a1, double a2) {
@@ -1144,8 +1163,12 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                     if (section) cap_body[pi] = triangle_cap;
                     ++painted;
                 }
-            });
+            },
+            nullptr, screen);
     };
+    // Every vertex of a body in this view, shared by the triangles around it.
+    struct ViewVertex { double pu, pv, pd; ScreenPoint at; };
+    std::vector<ViewVertex> seen;
     for (size_t bi = 0; bi < bodies.size(); ++bi) {
         const aicm::AicmBody& b = bodies[bi];
         const unsigned char balpha =
@@ -1176,6 +1199,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             size_t used = 0;
             for (size_t tri = fr.first_tri; tri < last; ++tri) {
                 face_of_tri[tri] = (int)fi;
+                if (fr.surf_type != 0) continue;  // only a flat face has a hue
                 const size_t t = tri * 3;
                 const uint32_t a = b.idx[t], c1 = b.idx[t + 1], c2 = b.idx[t + 2];
                 if (3u * a + 2 >= b.pos.size() || 3u * c1 + 2 >= b.pos.size() ||
@@ -1197,12 +1221,35 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             face_tint.push_back(tint[0]); face_tint.push_back(tint[1]); face_tint.push_back(tint[2]);
             face_tinted.push_back(tinted ? 1 : 0);
         }
+        seen.resize(b.pos.size() / 3);
+        for (size_t v = 0; v < seen.size(); ++v) {
+            ViewVertex& q = seen[v];
+            proj(b.pos[3 * v], b.pos[3 * v + 1], b.pos[3 * v + 2], q.pu, q.pv, q.pd);
+            toScreen(q.pu, q.pv, q.pd, q.at.x, q.at.y);
+        }
         size_t appearance_index = 0;
         for (size_t t = 0; t + 2 < b.idx.size(); t += 3) {
             uint32_t i0 = b.idx[t], i1 = b.idx[t + 1], i2 = b.idx[t + 2];
             if (3u * i0 + 2 >= b.pos.size() || 3u * i1 + 2 >= b.pos.size() ||
                 3u * i2 + 2 >= b.pos.size())
                 continue;
+            ProjectedVertex p0, p1, p2;
+            p0.pu = seen[i0].pu; p0.pv = seen[i0].pv; p0.pd = seen[i0].pd;
+            p1.pu = seen[i1].pu; p1.pv = seen[i1].pv; p1.pd = seen[i1].pd;
+            p2.pu = seen[i2].pu; p2.pv = seen[i2].pv; p2.pd = seen[i2].pd;
+            const ScreenPoint screen[3] = {seen[i0].at, seen[i1].at, seen[i2].at};
+            const bool whole = !section && (!perspective || (inside_frustum(vp, p0) &&
+                                            inside_frustum(vp, p1) && inside_frustum(vp, p2)));
+            const int fidx = (t / 3 < face_of_tri.size()) ? face_of_tri[t / 3] : -1;
+            if (fidx >= 0) {
+                const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
+                while (appearance_index < b.appearance_regions.size() &&
+                       static_cast<uint64_t>(b.appearance_regions[appearance_index].first_face) +
+                           b.appearance_regions[appearance_index].face_count <= face_id)
+                    ++appearance_index;
+            }
+            PixelBounds bounds;
+            if (whole && !pixel_bounds(W, H, screen[0], screen[1], screen[2], bounds)) continue;
             RV3 w0{b.pos[3 * i0], b.pos[3 * i0 + 1], b.pos[3 * i0 + 2]};
             RV3 w1{b.pos[3 * i1], b.pos[3 * i1 + 1], b.pos[3 * i1 + 2]};
             RV3 w2{b.pos[3 * i2], b.pos[3 * i2 + 1], b.pos[3 * i2 + 2]};
@@ -1225,14 +1272,9 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             double cr = br, cg = bg, cb = bb;
             unsigned char tint[3];
             bool use_tint = false;
-            const int fidx = (t / 3 < face_of_tri.size()) ? face_of_tri[t / 3] : -1;
             face = (bi + 1 == bodies.size() && fidx >= 0) ? (int)b.faces[fidx].face_id : 0;
             if (fidx >= 0) {
                 const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
-                while (appearance_index < b.appearance_regions.size() &&
-                       static_cast<uint64_t>(b.appearance_regions[appearance_index].first_face) +
-                           b.appearance_regions[appearance_index].face_count <= face_id)
-                    ++appearance_index;
                 if (appearance_index < b.appearance_regions.size() &&
                     b.appearance_regions[appearance_index].first_face <= face_id) {
                     const auto& appearance = b.appearance_regions[appearance_index];
@@ -1256,10 +1298,6 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                 cg = (1 - mix) * cg + mix * (tint[1] / 255.0);
                 cb = (1 - mix) * cb + mix * (tint[2] / 255.0);
             }
-            ProjectedVertex p0, p1, p2;
-            proj(w0.x, w0.y, w0.z, p0.pu, p0.pv, p0.pd);
-            proj(w1.x, w1.y, w1.z, p1.pu, p1.pv, p1.pd);
-            proj(w2.x, w2.y, w2.z, p2.pu, p2.pv, p2.pd);
             p0.lam = lam0; p1.lam = lam1; p2.lam = lam2;
             if (vcol)
                 for (int c = 0; c < 3; ++c) {
@@ -1267,9 +1305,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                     p1.rgb[c] = vcol[3 * i1 + c];
                     p2.rgb[c] = vcol[3 * i2 + c];
                 }
-            if (!section && (!perspective || (inside_frustum(vp, p0) &&
-                             inside_frustum(vp, p1) && inside_frustum(vp, p2)))) {
-                raster_triangle(p0, p1, p2, cr, cg, cb, balpha, vcol != nullptr);
+            if (whole) {
+                raster_triangle(p0, p1, p2, cr, cg, cb, balpha, vcol != nullptr, screen);
                 continue;
             }
             polygon.assign({p0, p1, p2});
@@ -3126,35 +3163,47 @@ json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_
         if (annotate && direction_labels) labels = principal_face_labels(s);
         std::string dims = bbox_dims_label(bodies);
         const int TW = 384, TH = 300;  // per-tile size (contact-sheet tiles are a touch smaller)
-        std::vector<std::vector<unsigned char>> tiles;
         std::vector<std::string> names;
         unsigned char bg[3];
         const bool has_bg = parse_render_background(background, bg);
-        for (const auto& sp : specs) {
-            ResolvedView rv = resolve_view_spec(sp);
+        struct Tile {
+            ResolvedView view;
             std::optional<ThicknessView> thickness;
-            std::string thickness_reason;
-            if (!parse_thickness_view(sp, thickness, thickness_reason))
-                return json{{"ok", false}, {"code", "thickness_invalid"},
-                            {"reason", thickness_reason}};
             std::vector<aicm::AicmBody> thickness_bodies;
             std::vector<std::vector<float>> thickness_colors;
+        };
+        std::vector<Tile> views_to_draw(specs.size());
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            Tile& tile = views_to_draw[i];
+            tile.view = resolve_view_spec(specs[i]);
+            names.push_back(tile.view.name);
+            std::string thickness_reason;
+            if (!parse_thickness_view(specs[i], tile.thickness, thickness_reason))
+                return json{{"ok", false}, {"code", "thickness_invalid"},
+                            {"reason", thickness_reason}};
             json thickness_echo;
-            if (thickness)
-                thickness_view_bodies(s, *thickness, thickness_bodies, thickness_colors,
-                                      thickness_echo);
+            if (tile.thickness)
+                thickness_view_bodies(s, *tile.thickness, tile.thickness_bodies,
+                                      tile.thickness_colors, thickness_echo);
+        }
+        // The views only read the bodies, so they are drawn at the same time.
+        std::vector<std::vector<unsigned char>> tiles(specs.size());
+        chudware::pool::shared().parallel_for(static_cast<int>(specs.size()), [&](int index) {
+            const Tile& tile = views_to_draw[static_cast<std::size_t>(index)];
+            const ResolvedView& rv = tile.view;
+            const std::optional<ThicknessView>& thickness = tile.thickness;
             std::string header =
                 rv.name + (thickness ? "  " + thickness_header(*thickness)
                                      : (dims.empty() ? "" : "  " + dims));
-            std::vector<unsigned char> img;
-            if (!render_view_to_rgb(thickness ? thickness_bodies : bodies, labels, TW, TH, rv.dir,
+            std::vector<unsigned char>& img = tiles[static_cast<std::size_t>(index)];
+            if (!render_view_to_rgb(thickness ? tile.thickness_bodies : bodies, labels, TW, TH, rv.dir,
                                     header, img,
                                     annotate, /*body_alpha=*/nullptr,
                                     /*frame_from=*/nullptr, /*min_painted=*/-1,
                                     /*focus=*/nullptr, /*out_frame=*/nullptr,
                                     /*perspective_camera=*/nullptr,
                                     has_bg ? bg : nullptr, /*section=*/nullptr,
-                                    thickness ? &thickness_colors : nullptr)) {
+                                    thickness ? &tile.thickness_colors : nullptr)) {
                 // blank tile rather than dropping the slot — in the caller's own background,
                 // with a label that contrasts against it.
                 img.resize((size_t)TW * TH * 3);
@@ -3168,9 +3217,7 @@ json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_
                 const unsigned char ink = dark_tile ? 220 : 60;
                 blit_text(img, TW, TH, 6, 5, rv.name + " (EMPTY)", 2, ink, ink, ink);
             }
-            tiles.push_back(std::move(img));
-            names.push_back(rv.name);
-        }
+        });
         if (tiles.empty()) return json{{"ok", false}, {"reason", "no views"}};
 
         int n = (int)tiles.size();
