@@ -877,6 +877,9 @@ the tools a user calls: [`test_end_to_end_theory_live.py`](../../services/mcp/te
 | Fatigue, two posts that touch only when pushed down: 110 MPa of tension to 200 MPa of compression | 155 MPa by hand | 1 % |
 | Fatigue, a block pushed to and fro in the hole of a strip | Goodman from the stresses of separate static studies, 307 MPa. The two ends alone would give 167 | 0.001 % |
 | Fatigue, an arm that meets a stop under its middle at 62 to 77 % of the load | Beam theory: 66.7 MPa at the root when it touches, 15 % less at full load in the second case | 2 % |
+| Static, an arm that meets a stop at 62 % of the load: the higher stress before | Beam theory: 66.7 MPa at 62 % of the load, 15 % less at the end | 2 % |
+| Static, 40 arms over one to three stops at random places and gaps, once through (two of them kept in the tests) | The highest of 40 loads solved one by one | 1.6 % below to 0.8 % above |
+| Static, bolted rings pressed together: stressed most by the tightening | A study without load | 0.01 % |
 | Fatigue, 24 arms over one to three stops at random places and gaps, once through (one of them kept in the tests) | Goodman for every pair of 41 loads solved one by one | never below; 1.2 % above, 9 % in one arm where a stop's sharp edge counts |
 | Fatigue, 140 to 260 MPa on A36: yields on the first load | Yield strength over highest stress, 0.96 | 0.01 % |
 
@@ -933,6 +936,7 @@ Found in the second round, and fixed:
 | Modal | Accepted folded tet10 elements |
 | Fatigue | The mean-stress penalty depended on how the load was written, and compression got it too. It now counts where the mean pulls |
 | Fatigue | With contact or bolts one solve was scaled to both ends of the cycle. A part that rests on a stop one way and is free the other way got the stress of the supported end twice, 29 % too low in the example below. Both ends are now solved |
+| Static with contact | A study told only of the full load. An arm that meets a stop on the way can be stressed 30 % more before that. The study now says at which load the stress is highest, and the safety factor there |
 | Fatigue | Only the two ends of the cycle counted. An arm that meets a stop on the way is stressed most just then: 122 MPa at its bolt hole at 24 % of the load, 94 at full load. It showed a safety factor of 3.9 instead of 2.9. The load where parts begin or stop touching is now found and solved |
 | Fatigue | A part that yields on the first load could still get an infinite life. A36 steel between 140 and 260 MPa showed a safety factor of 1.67, though it yields at 250. The highest stress is now checked against yield, and such a part gets no life |
 | Buckling | A stocky part got only its buckling factor, although it yields long before. The result now also gives the load factor at which it yields, and says which comes first |

@@ -3328,6 +3328,36 @@ TEST_CASE("fatigue: a place that is pulled at both ends of the cycle is not at r
     CHECK(life["warnings"].dump().find("two_stress_cycles") != std::string::npos);
 }
 
+TEST_CASE("bolts: a joint pressed together was stressed most by the tightening") {
+    BoltedRings rings(16, 3, false, true);
+    const auto tight = rings.run(0, 0);
+    const auto pressed = rings.run(0, -30000);
+    REQUIRE(tight["ok"] == true);
+    REQUIRE(pressed["ok"] == true);
+    const double most = tight["summary"]["max_von_mises_mpa"].get<double>();
+    CHECK(pressed["summary"]["max_von_mises_mpa"].get<double>() < 0.95 * most);
+    REQUIRE(pressed["summary"].contains("higher_before"));
+    CHECK(pressed["summary"]["higher_before"]["load"].get<double>() == 0.0);
+    CHECK(pressed["summary"]["higher_before"]["max_von_mises_mpa"].get<double>() == doctest::Approx(most).epsilon(1e-4));
+    // The faces stay together, so the stress of the load alone is the difference between the two.
+    rings.study["stress_rate"] = true;
+    const auto out = rings.run(0, -30000);
+    REQUIRE(out["ok"] == true);
+    double off = 0.0;
+    for (std::size_t i = 0; i < out["stress_zz"].size(); ++i)
+        off = std::max(off, std::abs(out["stress_zz"][i].get<double>() - out["stress_rate"][2][i].get<double>() -
+                                     tight["stress_zz"][i].get<double>()));
+    CHECK(off < 1e-3 * most);
+    // A load cycle then has nothing to solve between its ends.
+    rings.study.erase("stress_rate");
+    rings.study["material"]["ultimate_mpa"] = 600.0;
+    rings.study["fatigue"] = {{"se_corrected_mpa", 200.0}, {"lmin", 0.0}, {"lmax", 1.0}};
+    const auto life = chudware::sim::fea_run_fatigue(rings.study);
+    INFO(life.value("error", std::string()));
+    REQUIRE(life["ok"] == true);
+    CHECK(life["summary"]["cycle_loads"] == nlohmann::json::array({0.0, 1.0}));
+}
+
 TEST_CASE("bolts: the tension that stays is no part of the stress that cycles") {
     BoltedRings rings(16, 3, false, true);
     const auto tight = rings.run(0, 0);
