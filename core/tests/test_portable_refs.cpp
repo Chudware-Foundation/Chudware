@@ -399,6 +399,47 @@ TEST_CASE("an assembly moved within its project finds its parts from the project
     CHECK(stored.at("project_root") == "../..");
 }
 
+#if defined(_WIN32)
+TEST_CASE("a project opened by its short Windows name stores the same references") {
+    TempRoot t("short name");
+    const auto proj = t.dir / "Long Project Folder";
+    mark_project(proj);
+    std::wstring buffer(32768, L'\0');
+    buffer.resize(::GetShortPathNameW(proj.c_str(), buffer.data(), static_cast<DWORD>(buffer.size())));
+    const fs::path alias(buffer);
+    if (alias.empty() || alias.filename() == proj.filename()) {
+        MESSAGE("this drive has no short names");
+        return;
+    }
+    const auto long_part = proj / "parts" / "block.step+";
+    const std::string part = make_block(t, long_part);
+    // Every mix of the two spellings: the folder saved into, the part and the project.
+    int n = 0;
+    for (const auto& into : {proj, alias})
+        for (const auto& from : {proj, alias})
+            for (const auto& given : {proj, alias}) {
+                const auto top = into / "asm" / ("top" + std::to_string(n++) + ".step+");
+                CAPTURE(top.string());
+                CAPTURE(from.string());
+                CAPTURE(given.string());
+                t.close(make_assembly(t, from / "parts" / "block.step+", top, given.string()));
+                const json source = stored_source(top);
+                CHECK(source.at("path") == "../parts/block.step+");
+                CHECK(source.value("project_path", std::string()) == "parts/block.step+");
+                CHECK(doc::stepplus_open(top.string()).doc.value("project_root", std::string()) == "..");
+            }
+    const std::string drawing =
+        doc::drawing_new(json::object(), json::object(), "Block drawing", part).at("doc_id");
+    const auto sheet = alias / "drawings" / "block.draw+";
+    fs::create_directories(sheet.parent_path());
+    doc::drawing_save_standalone(drawing, sheet.string());
+    doc::drawing_close(drawing);
+    const json source = doc::editable_container_open(sheet.string(), "aicad.draw+/", ".draw+").doc.at("source");
+    CHECK(source.at("step_plus_rel_path") == "../parts/block.step+");
+    CHECK(source.value("project_path", std::string()) == "parts/block.step+");
+}
+#endif
+
 TEST_CASE("a copied project with nested sub-assemblies opens on another OS") {
     TempRoot t("nested");
     const auto proj = t.dir / "proj";
