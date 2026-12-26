@@ -17,6 +17,17 @@ def dump():
                     r = subprocess.run([sys.executable, '-m', 'py_spy', 'dump', '--pid', str(p.info['pid'])], capture_output=True, text=True, errors='replace')
                     print((r.stdout or r.stderr)[:6000], flush=True)
 threading.Thread(target=dump, daemon=True).start()
+import tempfile
+from pathlib import Path
+env, box, runtime = os.environ.copy(), Path(tempfile.mkdtemp(prefix='chudware-test-lite-')), Path('build/windows-occt/bin').resolve()
+env.update(CHUDWARE_INSTANCE_KEY=f'test-lite-{os.getpid()}-{time.time_ns()}', CHUDWARE_LIBCHUDWARE=str(runtime / 'libchudware.dll'),
+           CHUDWARE_HOSTD_BIN=str(runtime / 'chudware-hostd.exe'), OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1',
+           CTEST_PARALLEL_LEVEL='2', CHUDWARE_SIM_THREADS='2', OMP_NUM_THREADS='2')
+for key, directory in {'HOME': 'home', 'USERPROFILE': 'home', 'APPDATA': 'data', 'XDG_DATA_HOME': 'data', 'XDG_CONFIG_HOME': 'config',
+                       'XDG_CACHE_HOME': 'cache', 'XDG_RUNTIME_DIR': 'run', 'CHUDWARE_CACHE_ROOT': 'agent-cache',
+                       'CHUDWARE_SUBAGENTS_DIR': 'subagents', 'CHUDWARE_ECAD_LIB_DIR': 'ecad', 'CHUDWARE_HANDOFF_DIR': 'handoff',
+                       'CHUDWARE_BOX_MIRROR_DIR': 'box-mirror', 'CHUDWARE_REVENG_DIR': 'reveng', 'CHUDWARE_MFG_STATE_DIR': 'manufacturing'}.items():
+    (box / directory).mkdir(exist_ok=True); env[key] = str(box / directory)
 r = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pytest', '-v', '-rfE', '--tb=short', '-n', '2', '--dist', 'loadfile',
-                    '--timeout=420', '--timeout-method=thread', '--durations=25', *files])
+                    '--timeout=420', '--timeout-method=thread', '--durations=25', *files], env=env)
 sys.exit(r.returncode)
