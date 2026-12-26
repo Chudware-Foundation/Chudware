@@ -1126,8 +1126,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         status = kit::Status::Retry;
         chips.push_back({"Yields", kit::fmtValue(100.0 * yielded, 3) + " % of the part", kit::Tone::Warn,
                          "Stress in yielded metal hardly rises any more, so a factor of safety would say "
-                         "nothing about how close the part is to collapse. Raise the load until the study "
-                         "refuses it to find that."});
+                         "nothing about how close the part is to collapse."});
         if (double stays = 0.0; finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays)) {
           const bool sure = s.advResult["plasticity"].value("unloads_elastically", true);
           chips.push_back({"Stays deformed", (sure ? "" : "about ") + kit::fmtQuantity(stays * u.lenFromMm, lenU, 3),
@@ -1159,6 +1158,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                          "The note below says why. Solve again with that corrected."});
         verdict = noFos + ". No verdict can be given.";
       }
+      if (double times = 0.0; draft.empty() && s.advResult.is_object() && s.advResult.contains("plasticity") &&
+                              finiteNumber(s.advResult["plasticity"], "collapse_factor", times))
+        chips.push_back({"Collapses at", kit::fmtValue(times, 3) + " times this load", kit::Tone::Neutral,
+                         "Once every load is this many times as large, the yielded metal reaches across the "
+                         "part and it gives way. A coarse mesh reads this a few percent high. The part can "
+                         "buckle before that, which this study does not see."});
       const bool peakLoose = loosenote::affected(sm, "max_von_mises_mpa");
       const loosenote::Words peakWords = loosenote::words(sm, "max_von_mises_mpa");
       chips.push_back({peakLoose ? std::string("Peak stress, ") + peakWords.where : "Peak stress",

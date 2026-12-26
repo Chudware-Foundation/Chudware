@@ -825,6 +825,10 @@ State::Step yieldPictures(AppState& st, int step) {
         record("stays", {{"ok", left > 0.0 && std::fabs(st.legendMax / left - 1.0) < 0.01}, {"shown", st.legendMax},
                          {"solved", left}},
                "the movement that stays is not what was solved");
+        // It carries the load, so it collapses under more than that.
+        const json times = law.value("collapse_factor", json());
+        record("collapse", {{"ok", times.is_number() && times.get<double>() > 1.0}, {"times", times}},
+               "the load at which it collapses was not found");
         sm.showResultField(st, "von_mises");
         return Step::Done;
     }
