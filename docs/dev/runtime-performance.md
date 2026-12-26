@@ -464,6 +464,25 @@ alternating runs (each the median of five to seven calls, except for the first d
 | Add a dimension | 108 | 71 | 321 | 195 |
 | Render to PNG | 207 | 158 | 392 | 241 |
 
+### Curvature and CAM reading of parts with many holes
+
+`eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
+The kernel takes seconds on a flat face with hundreds of holes, so this was nearly all of the time.
+
+`cam_extract` tells for each hole whether a drill can reach it from above. It intersected a bore
+with the whole part each time. `bore_is_open` now looks at the faces near the bore first: when none
+of them enters it and the wall of the hole stands around it, the hole is open. In any doubt, such
+as a pin in the hole, a crossing hole or a lip over the rim, the intersection still decides.
+
+Milliseconds on a Windows laptop, medians of three calls, lower of two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Curvature, 100 countersunk holes | 1,346 | 27 |
+| Curvature, 400 plain holes | about 11,000 | 45 |
+| CAM reading, 100 countersunk holes | 2,264 | 868 |
+| CAM reading, 400 plain holes | stopped after 25,000 | 2,257 |
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

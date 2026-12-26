@@ -11,12 +11,15 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Ax2.hxx>
@@ -137,6 +140,38 @@ TEST_CASE("cam extract: axial access checks the full diameter and rejects tilted
     REQUIRE(info["holes"].size() == 2);
     CHECK(info["points"].empty());
     for (const auto& h : info["holes"]) CHECK_FALSE(h.at("top_accessible").get<bool>());
+}
+
+TEST_CASE("cam extract: a hole is open when nothing stands in it, over it or across it") {
+    TopoDS_Shape s = box(0, 0, 0, 120, 60, 16);
+    const auto countersink = BRepPrimAPI_MakeCone(
+        gp_Ax2(gp_Pnt(15, 30, 13), gp_Dir(0, 0, 1)), 3, 6, 3).Shape();
+    s = BRepAlgoAPI_Cut(BRepAlgoAPI_Cut(s, cyl(15, 30, -1, 3, 18)).Shape(), countersink).Shape();
+    s = BRepAlgoAPI_Cut(s, cyl(35, 30, 4, 4, 13)).Shape();
+    s = BRepAlgoAPI_Fuse(s, cyl(35, 30, 3, 1.5, 7)).Shape();  // a pin on the floor of the hole
+    s = BRepAlgoAPI_Cut(s, cyl(55, 30, 4, 4, 13)).Shape();    // under another body
+    s = BRepAlgoAPI_Cut(s, cyl(75, 30, -1, 4, 18)).Shape();
+    s = BRepAlgoAPI_Cut(s, BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(75, -1, 8), gp_Dir(0, 1, 0)), 2, 62).Shape()).Shape();  // crosses the hole
+    s = BRepAlgoAPI_Cut(s, cyl(95, 30, 4, 4, 13)).Shape();    // beside a step that keeps clear
+    s = BRepAlgoAPI_Fuse(s, box(99.5, 0, 16, 120, 60, 24)).Shape();
+    TopoDS_Compound both;
+    BRep_Builder builder;
+    builder.MakeCompound(both);
+    builder.Add(both, s);
+    builder.Add(both, box(50, 25, 20, 60, 35, 22));
+    const json holes = extract(both, "holes")["holes"];
+    const auto open = [&](double x) {
+        for (const auto& h : holes)
+            if (std::fabs(h["x"].get<double>() - x) < 1e-6) return h.at("top_accessible").get<bool>();
+        FAIL("no hole at x = " << x);
+        return false;
+    };
+    CHECK(open(15));
+    CHECK_FALSE(open(35));
+    CHECK_FALSE(open(55));
+    CHECK(open(75));
+    CHECK(open(95));
 }
 
 TEST_CASE("cam extract: a pocket is its own outline and floor, not the part outline") {
