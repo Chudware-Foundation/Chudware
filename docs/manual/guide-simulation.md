@@ -72,7 +72,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
 
-CHECK THE SETUP: call render_study_setup with the same fixtures and loads before the solve.
+CHECK THE SETUP: call render_study_setup with the same fixtures, loads and body_loads before the solve.
   It draws what is held and pushed, and lists each selection's faces and area, the resultant
   and any setup warnings. Static, contact, buckling and fatigue replies carry the same facts
   in "setup_check" ({fixtures, loads, warnings}); read warnings before quoting a result.

@@ -1077,6 +1077,31 @@ def test_sim_run_returns_a_job_id_immediately_and_matches_the_synchronous_answer
     assert res["n_dof"] == sync["n_dof"]
 
 
+def test_sim_run_takes_weight_and_attached_masses():
+    doc = _block("async_weight")
+    mass = {"face": "top", "mass_g": 400}
+    pull = {"gravity_g": [0, 0, -10], "masses": [mass]}
+    common = {"doc_id": doc, "fixtures": ["bottom"], "material": "steel", "mesh_fineness": _ASYNC_FINENESS}
+    sync = _static(doc, fixtures=["bottom"], loads=None, body_loads=pull, mesh_fineness=_ASYNC_FINENESS)
+    started = json.loads(_tool("sim_run")(analysis="fea_static", body_loads=pull, **common))
+    assert started.get("ok"), started
+    assert _await_state(started["job_id"])["state"] == "done"
+    res = json.loads(_tool("sim_results")(job_id=started["job_id"]))
+    assert res["body_load"]["attached_g"] == pytest.approx(400)
+    assert res["summary"]["max_von_mises_mpa"] == pytest.approx(_peak(sync), rel=1e-12)
+
+    def first(**extra):
+        run = json.loads(_tool("sim_run")(analysis="fea_modal", n_modes=1, **common, **extra))
+        assert run.get("ok"), run
+        assert _await_state(run["job_id"])["state"] == "done"
+        return json.loads(_tool("sim_results")(job_id=run["job_id"]))["freqs_hz"][0]
+    assert first(masses=[mass]) < 0.95 * first()
+
+    # Nothing given is dropped without a word.
+    assert "body_loads" in json.loads(_tool("sim_run")(analysis="fea_static", masses=[mass], **common))["error"]
+    assert "masses" in json.loads(_tool("sim_run")(analysis="fea_modal", body_loads=pull, **common))["error"]
+
+
 def test_sim_cancel_actually_kills_the_solver_process():
     """A cancel that leaves the solver running is worse than no cancel. Assert TERMINATION
     against the kernel (no live pid, no live process group), not against our own bookkeeping."""

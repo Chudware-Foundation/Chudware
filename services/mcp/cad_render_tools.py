@@ -88,6 +88,7 @@ from .cad_common import (
 from .cad_sim_tools import (
     _BC_SHAPE_HELP,
     _StudyRefusal,
+    _build_body_loads,
     _build_load_specs,
     _norm_bc_list,
     _picked_face,
@@ -1464,6 +1465,24 @@ def _entry_anchor(group: dict) -> Optional[list]:
     return [c / wsum for c in num] if wsum > 0.0 else None
 
 
+def _body_loads_text(pulls: dict) -> str:
+    """What pulls on every bit of the part, in words; "" without a body load."""
+    def vec(v):
+        return "[" + ", ".join(f"{c:.4g}" for c in v) + "]"
+    bits = []
+    if any(pulls.get("gravity_g") or ()):
+        bits.append(f"pulled by {vec(pulls['gravity_g'])} g")
+    if turn := pulls.get("rotation"):
+        bits.append(f"turning at {turn['rpm']:.4g} rpm about the axis {vec(turn['axis'])} through "
+                    f"{vec(turn['at'])} mm")
+        if turn.get("alpha_rad_s2"):
+            bits.append(f"that speed changing by {vec(turn['alpha_rad_s2'])} rad/s2")
+    for spec in pulls.get("masses", []):
+        bits.append(f"{spec['mass_g']:.4g} g attached"
+                    + (f" at {vec(spec['at'])} mm" if spec.get("at") else ""))
+    return "; ".join(bits)
+
+
 def _load_resultant(d: str, load_specs: list, groups: list) -> tuple:
     """(resultant [Fx,Fy,Fz] N, per-load description, per-entry records) for the solver's own
     load payload.
@@ -2351,10 +2370,11 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def render_study_setup(fixtures: list,
-                           load: Union[list, dict, str],
+                           load: Optional[Union[list, dict, str]] = None,
                            view: Optional[Union[str, dict]] = None,
                            doc_id: Optional[str] = None,
-                           save_path: Optional[str] = None) -> list:
+                           save_path: Optional[str] = None,
+                           body_loads: Optional[dict] = None) -> list:
         """The FIXTURE/LOAD figure for an FEA evidence document — what is held, what pushes.
 
         Renders the whole part with the study's boundary conditions painted on the actual
@@ -2383,6 +2403,11 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
           unresolvable query, a zero load, or a load applied entirely on a fixed face is
           refused here with the solver's own message. Draw the figure first, then run the
           study with the identical arguments.
+
+        body_loads (optional): weight, acceleration, rotation and attached masses as in
+          run_fea_static, with or without load. Weight or acceleration is an arrow at the centre
+          of mass, rotation a white arrow along its axis (right-hand rule), and the faces an
+          attached mass sits on are violet with its pull drawn where it acts.
 
         view (optional): a named view ("front"/"top"/"iso"/...) or a custom camera dict
           ({"azimuth","elevation"} or {"dir":[x,y,z]}) — same vocabulary as render_part.
@@ -2415,7 +2440,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             "fixtures", unwrap_query=True, allow_dofs=True, notes=notes)
         held = [q["dofs"] if isinstance(q, dict) and "dofs" in q else None for q in fix_queries]
         fix_queries = [q["face"] if axes else q for q, axes in zip(fix_queries, held)]
-        load_entries = _norm_bc_list(
+        load_entries = [] if load is None and body_loads else _norm_bc_list(
             require_list(load, "load",
                          'a list of {face query + force or pressure}, e.g. '
                          '[{"face":"top","force":[0,0,-500]}]'),
@@ -2425,11 +2450,12 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 "render_study_setup needs at least one fixture face query — a study figure "
                 "with nothing held shows a part in free flight. Pass the mounted face, e.g. "
                 'fixtures=["bottom"].')
-        if not load_entries:
+        if not load_entries and not body_loads:
             raise ValueError(
                 "render_study_setup needs the load — pass load=[{\"face\":\"top\","
                 "\"force\":[0,0,-500]}] (newtons) or [{\"face\":\"top\",\"pressure\":0.5}] "
-                "(MPa). " + _BC_SHAPE_HELP)
+                "(MPa), or its own weight as body_loads={\"gravity_g\":[0,0,-1]}. "
+                + _BC_SHAPE_HELP)
         # The solver's own resolution + gates. _sim_face_points is the fixture loop of
         # _build_static_study verbatim; _build_load_specs is the load side (it rejects a
         # zero load); _reject_fully_constrained_loads rejects a load that sits entirely on a
@@ -2440,9 +2466,12 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 if axes:
                     for one in sets:
                         one["dofs"] = axes
-            load_specs = _build_load_specs(d, load_entries, "study setup")
+            load_specs = _build_load_specs(d, load_entries, "study setup") if load_entries else []
+            # The figure shows no weight in newtons, so it needs no material: the run checks the density.
+            pulls, _ = _build_body_loads(d, body_loads, {"density_g_cm3": 1.0})
+            masses = pulls.get("masses", [])
             _reject_fully_constrained_loads([s for sets in fixture_sets for s in sets],
-                                            load_specs, "study setup")
+                                            load_specs + masses, "study setup")
             for q, sets in zip(fix_queries, fixture_sets):
                 for one in sets:
                     one["selector"] = _selector_text(q)
@@ -2453,11 +2482,15 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                       for q, sets in zip(fix_queries, fixture_sets)]
         load_groups = [_bc_group(d, e["face"], [spec["faces"]], "load")
                        for e, spec in zip(load_entries, load_specs)]
+        mass_groups = [_bc_group(d, e.get("face", e.get("faces")), [spec["faces"]], "mass")
+                       for e, spec in zip((body_loads or {}).get("masses") or [], masses)]
+        resultant, terms, entries = _load_resultant(d, load_specs, load_groups)
+        loaded_groups = load_groups + mass_groups
 
         fix_matches = [m for g in fix_groups for m in g["matches"]]
-        load_matches = [m for g in load_groups for m in g["matches"]]
+        load_matches = [m for g in loaded_groups for m in g["matches"]]
         both = ({s for g in fix_groups for s in g["sids"]}
-                & {s for g in load_groups for s in g["sids"]})
+                & {s for g in loaded_groups for s in g["sids"]})
         if both:
             raise ValueError(
                 f"face(s) {', '.join(sorted(both))} are in BOTH the fixture and the load "
@@ -2485,7 +2518,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
         if view is None:
             face_sid = _doc_topo_maps(d)["face_sid"]
-            bc = sorted({face_sid[s] - 1 for g in fix_groups + load_groups
+            bc = sorted({face_sid[s] - 1 for g in fix_groups + loaded_groups
                          for s in g["sids"] if s in face_sid})
             pick = _sp.plan_shots(d, roles={"bc": bc}, k=1)["views"][0]
             view_dir = tuple(pick["dir"])
@@ -2506,12 +2539,15 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # pair are different pictures, and a couple that sums to zero still draws its four
         # tractions. The resultant is burned into the frame as well: a PNG lifted out of the
         # tool response into a report carries its own numbers.
-        resultant, terms, entries = _load_resultant(d, load_specs, load_groups)
         mag = math.sqrt(sum(c * c for c in resultant))
         direction = (f"[{resultant[0] / mag:.3f}, {resultant[1] / mag:.3f}, "
                      f"{resultant[2] / mag:.3f}]" if mag > 1e-12
                      else "none (the load entries cancel to a zero resultant)")
-        mag_max = max([e["mag"] for e in entries] or [0.0])
+        gravity = pulls.get("gravity_g") or [0.0, 0.0, 0.0]
+        weights = [{"at": spec.get("at") or _entry_anchor(g), "vec": gravity,
+                    "mag": 9.80665e-3 * spec["mass_g"] * math.sqrt(sum(c * c for c in gravity))}
+                   for spec, g in zip(masses, mass_groups)]
+        mag_max = max([e["mag"] for e in entries + weights] or [0.0])
         arrows = []
         for k, e in enumerate(entries):
             spread = [a for m in e["curved"]
@@ -2527,6 +2563,23 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                                "rel": (e["mag"] / mag_max) if mag_max > 1e-12 else 1.0,
                                "rgb": list(_LOAD_RGB), "label": f"{e['mag']:.4g} N",
                                "entry": k})
+        arrows += [{**w, "rel": w["mag"] / mag_max, "rgb": list(_LOAD_RGB),
+                    "label": f"{w['mag']:.4g} N", "entry": None}
+                   for w in weights if w["mag"] > 0.0 and w["at"]]
+        body_text = _body_loads_text(pulls)
+        if body_text:
+            centre = cb.call("eval_mass", {"doc_id": d, "density_g_cm3": 1.0})["com"]
+            if any(gravity):
+                arrows.append({"at": centre, "vec": gravity, "mag": None, "rel": 1.0,
+                               "rgb": list(_LOAD_RGB), "entry": None,
+                               "label": f"{math.sqrt(sum(c * c for c in gravity)):.4g} g"})
+            if "rotation" in pulls:
+                turn = pulls["rotation"]
+                axis = _vnorm(turn["axis"])
+                along = sum((centre[i] - turn["at"][i]) * axis[i] for i in range(3))
+                arrows.append({"at": [turn["at"][i] + along * axis[i] for i in range(3)], "vec": axis,
+                               "mag": None, "rel": 1.0, "rgb": [255, 255, 255], "entry": None,
+                               "label": f"{turn['rpm']:.4g} rpm"})
         per_entry = "; ".join(
             f"{', '.join(e['sids']) or 'face'} {e['mag']:.4g} N "
             f"[{e['vector'][0]:.4g}, {e['vector'][1]:.4g}, {e['vector'][2]:.4g}]"
@@ -2534,7 +2587,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             for e in entries[:3])
         banner = [f"LOAD resultant {mag:.4g} N   direction {direction}",
                   f"{len(entries)} entry(ies): {per_entry}"
-                  + (f"; +{len(entries) - 3} more" if len(entries) > 3 else "")]
+                  + (f"; +{len(entries) - 3} more" if len(entries) > 3 else "")] if entries else []
+        if body_text:
+            banner.append("ON THE WHOLE PART: " + body_text)
 
         png, ann_info = _annotate_render(
             png, d, view_dir, edges=True, callouts=True, scale=True, frame=frame,
@@ -2548,18 +2603,28 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         fix_nodes = sum(g["n_points"] for g in fix_groups)
         load_nodes = sum(g["n_points"] for g in load_groups)
         shown = ann_info.get("arrows") or []
-        on_face = sum(1 for a in shown if entries[a["entry"]]["curved"])
-        shown_single = len(shown) - on_face
+        own = [entries[a["entry"]] for a in shown if a["entry"] is not None]
+        on_face = sum(1 for e in own if e["curved"])
+        shown_single = len(own) - on_face
         legend = (
             f"Study setup figure. FIXTURE ({_FIXTURE_COLOUR}): {_sids_areas_text(fix_groups)}"
             f" — {_held_text(fix_groups, held)}, {fix_nodes} solver sample node(s) across "
             f"{len(fix_matches)} face(s). "
-            f"LOAD ({_LOAD_COLOUR}): resultant {mag:.4g} N, direction {direction}, "
-            f"vector [{resultant[0]:.4g}, {resultant[1]:.4g}, {resultant[2]:.4g}] N "
-            f"({'; '.join(terms)}); {_sids_areas_text(load_groups)}"
-            f" — {load_nodes} solver sample node(s) across {len(load_matches)} face(s). "
         )
-        if shown_single or not on_face:
+        if entries:
+            legend += (
+                f"LOAD ({_LOAD_COLOUR}): resultant {mag:.4g} N, direction {direction}, "
+                f"vector [{resultant[0]:.4g}, {resultant[1]:.4g}, {resultant[2]:.4g}] N "
+                f"({'; '.join(terms)}); {_sids_areas_text(load_groups)}"
+                f" — {load_nodes} solver sample node(s) across {sum(len(g['matches']) for g in load_groups)} face(s). "
+        )
+        if body_text:
+            legend += (
+                f"ON THE WHOLE PART: {body_text}. Weight or acceleration is the {_LOAD_COLOUR} arrow at "
+                "the centre of mass, rotation the white arrow along its axis (right-hand rule). ")
+        if mass_groups:
+            legend += f"Attached masses sit on ({_LOAD_COLOUR}): {_sids_areas_text(mass_groups)}. "
+        if entries and (shown_single or not on_face):
             legend += (
                 f"{shown_single} of {len(entries)} load entry(ies) are "
                 f"drawn as a {_LOAD_COLOUR} arrow whose tip sits on that entry's face centroid, "
@@ -2570,7 +2635,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 f"Pressure on a curved face is drawn as {on_face} short white arrow(s) "
                 "spread over it, each along the push at that point: positive pressure runs from "
                 "the open side onto the wall, negative pressure away from it. ")
-        legend += "The resultant is burned into the bottom band."
+        legend += ("The resultant is" if entries else "This is") + " burned into the bottom band."
         if not emp.get("target_px"):
             # Name the REAL cause. "no tessellation" was printed for every empty mask,
             # including the ordinary case of a camera that simply faces none of the BC
@@ -2585,7 +2650,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                        + ") — the load arrows and the resultant band are still drawn, but "
                          "read the sids above rather than the painted pixels.")
         else:
-            hidden = [s for g in (fix_groups + load_groups) for s in g["sids"]
+            hidden = [s for g in (fix_groups + loaded_groups) for s in g["sids"]
                       if s not in visible]
             legend += (f" Visible from this camera: {', '.join(sorted(visible)) or 'none'}."
                        + (f" NOT visible from here: {', '.join(hidden)} — re-call with"

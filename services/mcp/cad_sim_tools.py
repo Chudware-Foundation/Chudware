@@ -5960,6 +5960,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         study: Optional[str] = None,
         label: Optional[str] = None,
+        body_loads: Optional[dict] = None,
+        masses: Optional[list] = None,
     ) -> str:
         """Start an FEA solve in a SEPARATE PROCESS and return a job_id immediately.
 
@@ -5973,6 +5975,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Every other argument means exactly what it means on run_fea_static / run_fea_modal,
         and the study is built by the SAME setup code, so the answer is identical to the
         synchronous one.
+        body_loads : own weight, acceleration, rotation and attached masses, for "fea_static".
+        masses : attached masses, for "fea_modal".
         learned_advisor : default-off Polyhedral-FEA sizing/order advice.
         advisor_max_dof : optional non-negative advisor budget; 0 leaves it unset.
 
@@ -6004,6 +6008,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "sim_run needs fixtures=[...] — the face queries held fixed, e.g. "
                     '["bottom"]. For an unconstrained modal solve pass fixtures=[].'
                 )
+            if masses and kind == "fea_static":
+                raise ValueError('In fea_static attached masses go in body_loads, next to what pulls on them: '
+                                 f'{_BODY_LOADS_SHAPE}.')
+            if body_loads and kind == "fea_modal":
+                raise ValueError("fea_modal takes no body_loads: pass attached masses as masses=[...].")
             notes: list = []
             if kind == "fea_static":
                 ctx = _build_static_study(
@@ -6015,6 +6024,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     advisor_max_dof,
                     doc_id,
                     notes,
+                    body_loads=body_loads,
                 )
                 stage = "core_rpc"
                 payload = {
@@ -6031,6 +6041,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     advisor_max_dof,
                     doc_id,
                     notes,
+                    masses=masses,
                 )
                 ctx["n_modes"] = n_modes
                 stage = "modal_rpc"

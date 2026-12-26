@@ -252,6 +252,21 @@ class TestPressureOnCurvedFaces:
         assert "1 of 1 load entry(ies) are drawn" in text and "short white arrow" not in text
         assert "held in z only (roller/symmetry)" in text
 
+    def test_weight_rotation_and_a_mass_are_drawn_without_a_load(self, bore):
+        draw = _tools()["render_study_setup"]
+        img, text = draw(fixtures=["left"], view="iso", doc_id=bore, body_loads={
+            "gravity_g": [0, 0, -2], "rotation": {"axis": [0, 0, 1], "rpm": 3000},
+            "masses": [{"face": "top", "mass_g": 500, "at": [0, 0, 40]}]})
+        assert "ON THE WHOLE PART: pulled by [0, 0, -2] g" in text
+        assert "turning at 3000 rpm about the axis [0, 0, 1]" in text
+        assert "500 g attached at [0, 0, 40] mm" in text and "Attached masses sit on (violet)" in text
+        assert "resultant" not in text
+        _img, plain = draw(fixtures=["left"], view="iso", doc_id=bore, body_loads={"gravity_g": [0, 0, -1]},
+                           load=[{"face": "top", "force": [0, 0, -100]}])
+        assert "resultant 100 N" in plain and "pulled by [0, 0, -1] g" in plain
+        with pytest.raises(ValueError, match="body_loads"):
+            draw(fixtures=["left"], load=[], view="iso", doc_id=bore)
+
 
 @needs_engine
 class TestSelections:

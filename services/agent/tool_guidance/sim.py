@@ -111,7 +111,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "sim_run": {
         "prompt_note": (
             "Cancellable process job for analysis='fea_static' or 'fea_modal' ONLY. "
-            "Static needs fixtures plus a non-zero loads list; modal takes the fixtures "
+            "Static needs fixtures plus a non-zero loads list or body_loads; modal takes the fixtures "
             "argument but fixtures=[] intentionally requests free-free modes and takes no loads. Poll "
             "sim_status, then sim_results; an unavailable/failed backend never becomes PASS."
         ),
