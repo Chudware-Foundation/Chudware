@@ -126,33 +126,36 @@ def test_default_elements_read_the_exact_peak_in_a_shaft_fillet(tools, load, fac
 
 
 def test_a_contact_too_small_for_the_mesh_says_how_far_its_pressure_is_off(tools):
-    """A dome of radius 100 mm on a block, against Hertz: contact radius 1.5 mm, peak 1049 MPa."""
+    """Domes of radius 100 mm on a block, against Hertz. The peak found depends on where the few elements lie, so five."""
     modulus = 200000 / (2 * (1 - 0.3**2))
-    force = 4 * modulus * 1.5**3 / (3 * 100)
-    exact = 3 * force / (2 * math.pi * 1.5**2)
-    doc = json.loads(tools["new_part"](name="Dome"))["doc_id"]
-    built = json.loads(tools["add_features"](doc_id=doc, ops=[
-        {"op": "add_feature", "feature": {
-            "type": "sphere", "name": "Ball", "at": [0, 0, 110], "params": {"radius": 100}}},
-        {"op": "add_feature", "feature": {
-            "type": "cylinder", "name": "Trim", "merge": False, "centered": False,
-            "at": [0, 0, 9], "params": {"radius": 10, "height": 11}}},
-        {"op": "add_feature", "feature": {
-            "type": "boolean", "name": "Dome", "params": {"op": "common", "a": "$0", "b": "$1"}}},
-        {"op": "add_feature", "feature": {
-            "type": "cylinder", "name": "Block", "merge": False, "centered": False,
-            "at": [0, 0, 0], "params": {"radius": 10, "height": 10}}}]))
-    assert built.get("ok"), built
-    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
-        fixtures=["bottom"], load=[{"face": "top", "force": [0, 0, -force]}], doc_id=doc,
-        material={"E_mpa": 200000, "nu": 0.3, "yield_mpa": 5000}, max_gap_mm=0.1)))
-    assert out.get("ok"), out
-    pair = out["contact"]["pairs"][0]
-    missing = 1 - pair["max_contact_pressure_mpa"] / exact
-    assert missing > 0.2, "the default mesh now resolves this contact: use a smaller one here"
-    assert pair["peak_pressure_loss"] == pytest.approx(missing, abs=0.1)
-    warning = [w for w in out["warnings"] if w.startswith("contact_pressure_coarse:")]
-    assert len(warning) == 1 and "body 1 and body 2" in warning[0], out["warnings"]
+    missing, said = [], []
+    for radius in (0.6, 0.8, 1.0, 1.2, 1.5):  # of the contact
+        force = 4 * modulus * radius**3 / (3 * 100)
+        doc = json.loads(tools["new_part"](name=f"Dome {radius}"))["doc_id"]
+        built = json.loads(tools["add_features"](doc_id=doc, ops=[
+            {"op": "add_feature", "feature": {
+                "type": "sphere", "name": "Ball", "at": [0, 0, 110], "params": {"radius": 100}}},
+            {"op": "add_feature", "feature": {
+                "type": "cylinder", "name": "Trim", "merge": False, "centered": False,
+                "at": [0, 0, 9], "params": {"radius": 10, "height": 11}}},
+            {"op": "add_feature", "feature": {
+                "type": "boolean", "name": "Dome", "params": {"op": "common", "a": "$0", "b": "$1"}}},
+            {"op": "add_feature", "feature": {
+                "type": "cylinder", "name": "Block", "merge": False, "centered": False,
+                "at": [0, 0, 0], "params": {"radius": 10, "height": 10}}}]))
+        assert built.get("ok"), built
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=["bottom"], load=[{"face": "top", "force": [0, 0, -force]}], doc_id=doc,
+            material={"E_mpa": 200000, "nu": 0.3, "yield_mpa": 5000}, max_gap_mm=0.1)))
+        assert out.get("ok"), out
+        pair = out["contact"]["pairs"][0]
+        missing.append(1 - pair["max_contact_pressure_mpa"] * 2 * math.pi * radius**2 / (3 * force))
+        said.append(pair["peak_pressure_loss"])
+        assert said[-1] == pytest.approx(missing[-1], abs=0.3)
+        warning = [w for w in out["warnings"] if w.startswith("contact_pressure_coarse:")]
+        assert len(warning) == 1 and "body 1 and body 2" in warning[0], out["warnings"]
+    assert np.mean(missing) > 0.2, "the default mesh now resolves these contacts: use smaller ones here"
+    assert np.mean(said) == pytest.approx(np.mean(missing), abs=0.1)
 
 
 def test_linear_elements_give_no_safety_factor(tools, tmp_path):
