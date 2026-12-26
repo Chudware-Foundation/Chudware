@@ -12,6 +12,7 @@
 // resolved descriptor's centroid to the nearest unique edge by centroid distance.
 #include "doc/picks.h"
 #include "geom/face_normal.h"
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1010,11 +1011,11 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
     diag = shape_bounds(shape, &body_center);
     TopTools_IndexedMapOfShape uniq;
     TopExp::MapShapes(shape, kind, uniq);
-    cands.reserve(uniq.Extent());
-    for (int i = 1; i <= uniq.Extent(); ++i) {
-        QCand c;
-        c.shp = uniq(i);
-        c.index = i - 1;
+    cands.resize(uniq.Extent());
+    const auto fingerprint = [&](int i) {
+        QCand& c = cands[i];
+        c.shp = uniq(i + 1);
+        c.index = i;
         GProp_GProps props;
         // I3 — captured for the representative-direction computation (after centroid known).
         GeomAbs_SurfaceType face_st = GeomAbs_OtherSurface;
@@ -1100,10 +1101,15 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
             sid_info.radius = c.radius;
             sid_info.concave = c.concave;
             c.sid = selector_sid(sid_info);
-            ++sid_count[c.sid];
         }
-        cands.push_back(std::move(c));
-    }
+    };
+    const int count = uniq.Extent();
+    if (count < 64)  // too little work to share out
+        for (int i = 0; i < count; ++i) fingerprint(i);
+    else
+        chudware::pool::shared().parallel_for(count, fingerprint);
+    if (collect_shared_sids)
+        for (const QCand& c : cands) ++sid_count[c.sid];
 }
 
 QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q,

@@ -2164,6 +2164,10 @@ TEST_CASE("assembly doc_resolve_pick reports the component part's owning feature
          {"fixed", true},
          {"transform", json::array({0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 0.0,
                                     0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0})}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", part_path.string()}}},
+         {"fixed", true},
+         {"transform", json::array({1.0, 0.0, 0.0, 300.0, 0.0, 1.0, 0.0, 0.0,
+                                    0.0, 0.0, 1.0, 50.0, 0.0, 0.0, 0.0, 1.0})}},
     }), false);
     std::set<std::string> seen;
     int faces = 0;
@@ -2177,6 +2181,11 @@ TEST_CASE("assembly doc_resolve_pick reports the component part's owning feature
             ++faces;
             seen.insert(owner);
         }
+    }
+    // A second copy of the part reports the same owners.
+    for (const auto& [key, owner] : expected) {
+        const std::string kind = key.first == "faces" ? "face" : "edge";
+        CHECK(doc_resolve_pick(root, 2, kind, key.second).at("owner_feature") == owner);
     }
     CHECK(faces == 12);          // 6 box + 2 boss + 4 bevels
     CHECK(seen.size() == 3);     // Block, Boss and Bevel each own faces

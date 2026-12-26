@@ -561,6 +561,10 @@ too, and `eval_geometry_analysis` checks them at the same time. On the same asse
 went from 1,654 ms to 323 ms and the analysis from 881-902 ms to 208-211 ms, with the same
 results.
 
+The first face query (`doc_query`) traces every element to the feature that made it. The placed copies
+of a component share those answers, and the elements are measured at the same time. In five pairs of
+runs on a busy machine it went from 1,043-3,427 ms to 500-1,099 ms, with the same answers.
+
 ### Attachment check of long histories
 
 `eval_feature_attachment` splits the finished part by every feature, one after another. The splits
