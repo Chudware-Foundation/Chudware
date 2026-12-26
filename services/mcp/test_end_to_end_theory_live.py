@@ -86,11 +86,27 @@ def _run(tools, tool, **args) -> dict:
     return out
 
 
+def _states_its_error(out, exact) -> None:
+    """The stated mesh error covers the real one (below 1 it reads as 1) and asks for nothing."""
+    stated = out["summary"]["peak_stress_mesh_error_percent"]
+    assert 100 * abs(out["summary"]["max_von_mises_mpa"] / exact - 1) <= max(stated, 1.0)
+    assert stated < 10 and not [w for w in out.get("warnings") or [] if w.startswith("peak_stress_coarse")]
+
+
 def _field(path, name) -> tuple[np.ndarray, np.ndarray]:
     root = ET.parse(path).getroot()
     points = np.array(root.find(".//Points/DataArray").text.split(), float).reshape(-1, 3)
     values = np.array(root.find(f".//PointData/DataArray[@Name='{name}']").text.split(), float)
     return points, values
+
+
+def test_a_mesh_too_coarse_for_the_peak_says_so(tools):
+    doc = _part(tools, "e2e coarse", _box("Beam", (100, 20, 10), (0, 0, 0)))
+    held = {"doc_id": doc, "material": STEEL, "fixtures": ["-x"], "loads": [{"face": "+x", "force": [0, 0, -400]}]}
+    coarse = _run(tools, "run_fea_static", **held, mesh_size_mm=20)
+    assert coarse["summary"]["peak_stress_mesh_error_percent"] is None
+    assert [w for w in coarse["warnings"] if w.startswith("peak_stress_coarse")]
+    _states_its_error(_run(tools, "run_fea_static", **held, mesh_size_mm=3), 6 * 400 * 100 / (20 * 10**2))
 
 
 def _roller(face, axis):
@@ -128,6 +144,7 @@ def test_hole_in_a_pulled_plate(tools):
     peak = 40 / (1 - ratio) * (2 + (1 - ratio) ** 3)
     assert out["summary"]["max_von_mises_mpa"] == pytest.approx(peak, rel=0.05)
     assert out["summary"]["min_fos"] == pytest.approx(YIELD / peak, rel=0.05)
+    _states_its_error(out, peak)
 
 
 def test_pressurised_tube(tools, tmp_path):
@@ -141,6 +158,7 @@ def test_pressurised_tube(tools, tmp_path):
     exact = math.sqrt(hoop**2 + hoop * p + p**2)
     assert out["summary"]["max_von_mises_mpa"] == pytest.approx(exact, rel=0.05)
     assert out["summary"]["min_fos"] == pytest.approx(YIELD / exact, rel=0.05)
+    _states_its_error(out, exact)
     points, stress = _field(tmp_path / "t.vtu", "von_mises")
     radius = np.hypot(points[:, 0], points[:, 1])
     rate = p * a * a / (b * b - a * a)

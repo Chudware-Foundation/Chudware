@@ -142,6 +142,10 @@ struct FeaStaticResult {
     std::vector<double> factor_of_safety;
     // Peak recovered nodal von Mises within each element, before inter-element
     // averaging, and that element's own yield divided by this peak (clamped [0,15]).
+    // n, MPa: how much the elements around a node differ from their average stress there (root mean square of the
+    // von Mises stress of the difference). It vanishes as the mesh gets finer. NaN between two materials, where the
+    // stress really jumps.
+    std::vector<double> stress_scatter;
     std::vector<double> element_von_mises;
     std::vector<double> element_factor_of_safety;
 

@@ -39,6 +39,7 @@ _LABELS = {
     "max_tresca_mpa": "Tresca stress intensity (MPa)",
     "max_shear_mpa": "Maximum shear stress (MPa)",
     "draft": "Not for design",
+    "peak_stress_mesh_error_percent": "Mesh error of the peak stress, about (%)",
     "min_fos": "Minimum von Mises factor of safety",
     "min_fos_masked": "Minimum factor of safety away from fixtures",
     "min_fos_raw": "Unfiltered minimum factor of safety",

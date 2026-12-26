@@ -1154,6 +1154,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         verdict = std::string(fails ? "Yields under this load (" : "Holds under this load (") +
                   critName + " criterion" +
                   (fosLoose ? std::string(", leaving out ") + fosWords.without + ")." : ").");
+        const double decides = fosLoose ? fosRest.value_or(0.0) : fos;
+        if (double off = 0.0; finiteNumber(sm, "peak_stress_mesh_error_percent", off) && decides >= 1.0 &&
+                              decides < 1.0 + off / 100.0) {
+          status = kit::Status::Retry;
+          verdict = "Holds by less than the mesh error, so it may yield.";
+        }
         if (fosLoose && !fosRest)
           verdict = std::string("No verdict: no part of the mesh is away from ") + fosWords.without + ".";
       }
@@ -1191,6 +1197,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))
           chips.push_back({"Peak elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, stressU),
                            kit::Tone::Neutral, peakWords.why});
+      if (double off = 0.0; finiteNumber(sm, "peak_stress_mesh_error_percent", off))
+        chips.push_back({"Mesh error", off < 1.0 ? std::string("under 1 %") : "about " + kit::fmtValue(off, 2) + " %",
+                         off > 10.0 ? kit::Tone::Warn : kit::Tone::Neutral,
+                         "How far the mesh can throw the peak stress off, up or down, and with it the factor of "
+                         "safety. An estimate from how much the stress differs between neighboring elements; "
+                         "smaller elements lower it."});
       // Parts that begin or stop touching, or bolts that lose pull, can stress the part more on the way.
       if (const auto before = sm.find("higher_before"); before != sm.end() && before->is_object()) {
         const double load = before->value("load", 0.0);

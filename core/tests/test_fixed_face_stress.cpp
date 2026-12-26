@@ -74,6 +74,10 @@ TEST_CASE("a short cantilever: the stress at the clamp is reported, with its saf
                     << ", raw " << s["max_von_mises_raw_mpa"] << ", exact " << exact);
     CHECK(s["max_von_mises_masked_mpa"].get<double>() < 0.95 * exact);
     CHECK(peak == doctest::Approx(exact).epsilon(0.05));
+    // The stated error covers the real one.
+    CHECK(100.0 * std::abs(peak / exact - 1.0) <= s["peak_stress_mesh_error_percent"].get<double>());
+    CHECK(s["peak_stress_mesh_error_percent"].get<double>() < 10.0);
+    CHECK_FALSE(warned(out, "peak_stress_coarse"));
     CHECK(s["min_fos"].get<double>() == doctest::Approx(250.0 / peak).epsilon(1e-3));
     CHECK(s["min_fos_masked"].get<double>() > s["min_fos"].get<double>());
     REQUIRE(s.contains("fixed_face_at_mm"));
@@ -81,6 +85,16 @@ TEST_CASE("a short cantilever: the stress at the clamp is reported, with its saf
     CHECK(s["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2_plus_fixed_face");
     CHECK_FALSE(warned(out, "peak excluded near fixtures"));
   }
+}
+
+TEST_CASE("a safety factor above 1 by less than the mesh error is no pass") {
+  const auto factor = [](double force) { return bar("chudware_fixed_face_margin.step", 30.0, 2.5, {0.0, 0.0, -force}); };
+  const double at_1000 = factor(1000.0)["summary"]["min_fos"].get<double>();
+  const json just = factor(1000.0 * at_1000 / 1.03), clear = factor(1000.0 * at_1000 / 1.2), over = factor(1000.0 * at_1000 / 0.97);
+  CHECK(just["summary"]["min_fos"].get<double>() == doctest::Approx(1.03).epsilon(1e-3));
+  CHECK(warned(just, "margin_within_mesh_error"));
+  CHECK_FALSE(warned(clear, "margin_within_mesh_error"));
+  CHECK_FALSE(warned(over, "margin_within_mesh_error"));  // it yields, and says so
 }
 
 TEST_CASE("a clamped round plate under pressure peaks at its rim") {

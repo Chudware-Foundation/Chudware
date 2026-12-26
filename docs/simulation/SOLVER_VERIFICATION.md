@@ -1142,6 +1142,31 @@ To run it again: `test_fea_contact`, "bolts: a head may press as hard as the cal
 only the squeeze of the bolt is set aside, not what else stresses the metal there"; and
 `services/mcp/test_fea_contact_live.py::test_overloaded_metal_between_two_bolt_holes_is_not_passed`.
 
+### How far the mesh can throw a peak stress off
+
+An elastic static study says so in `summary.peak_stress_mesh_error_percent`, and the app shows it as "Mesh error". It is
+the spread of the stress between the elements that meet at a node, over all places within a tenth of the peak. The exact
+stress has no such spread inside one material. A peak at a fixed face is read from the stress further in, so its spread
+counts more, and 5 % is added for the reading.
+
+Measured on 21 shapes (holes, cross holes, grooves, fillets of 0.5 to 5 mm, a lug, a tube, a ring, beams and a plate)
+with 103 meshes, each against the finest mesh of its shape:
+
+- 101 meshes got a figure, and on 94 of them the real error stayed within it. The largest figure was 8.9 %.
+- Five of the other seven were meshes of the tube: up to 1.0 % off where about 0.5 % was stated. So read a figure below 1
+  as 1.
+- The other two were very coarse: a ring with elements as large as its wall, 9.4 % off with 7.3 % stated, and a block with
+  two holes, 5.3 % off with 2.6 % stated. So the figure is an estimate, not a bound.
+- Two meshes got no figure but a warning, because their elements were larger than the part is thick: 5.5 and 10.8 % off.
+
+The finest meshes are not exact either: their own figures reach 6.7 %.
+
+Above 10 % the result warns with `peak_stress_coarse`. A safety factor that is above 1 by less than the figure is no pass:
+the result warns with `margin_within_mesh_error`, and the app says that the part may yield. The figure says nothing about loads, supports or the shape of the
+part, and at a sharp inner corner the exact stress has no limit.
+
+To run it again: `test_end_to_end_theory_live.py`, `ctest -R fixed_face_stress`.
+
 ### The stress at a fixed face
 
 A perfectly rigid clamp makes the stress at its edge follow the mesh, so the two rows of elements beside a

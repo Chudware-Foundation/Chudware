@@ -5254,6 +5254,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         When one of several picked faces does, the numbers stay but every min_fos is null, with the
         face and the place in fos_note: give no safety factor and no verdict.
 
+        summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress
+        off, up or down, and min_fos with it. Quote it with them. Above 10 a peak_stress_coarse
+        warning asks for smaller elements; null means that the mesh is too coarse to tell. A
+        margin_within_mesh_error warning means that the part passes by less than that: do not call
+        it safe, solve again with smaller elements.
         summary.inner_corner has the same shape and appears when a scalar lies at a sharp inner
         corner of the CAD part. The exact stress there has no limit, so the scalar rises with
         every finer mesh (rise_per_halving_pct) and never converges. Judge the part by

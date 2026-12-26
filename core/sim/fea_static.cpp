@@ -5223,7 +5223,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // TET10_GP_AT_CORNER. hex8 is extrapolated for the same reason: its Gauss average
     // under-read the extreme-fibre stress of a bar 8 elements deep by 13 %
     // (test_fea_verification.cpp).
-    std::vector<double> vm_accum(n_nodes, 0.0);
+    std::vector<double> vm_accum(n_nodes, 0.0), vm_squares(n_nodes, 0.0);
+    std::vector<std::uint8_t> between_materials(heterogeneous ? n_nodes : 0, 0);
+    if (heterogeneous) {
+        std::vector<int> own(n_nodes, -1);
+        for (std::size_t k = 0; k < tets.size(); ++k) {
+            const int material = materials.elem_material[k / static_cast<std::size_t>(nodes_per_elem)];
+            int& first = own[static_cast<std::size_t>(tets[k])];
+            if (first < 0) first = material;
+            if (first != material) between_materials[static_cast<std::size_t>(tets[k])] = 1;
+        }
+    }
     std::vector<int> vm_count(n_nodes, 0);
     std::vector<double> sx_accum(n_nodes, 0.0), sy_accum(n_nodes, 0.0), sz_accum(n_nodes, 0.0);
     std::vector<double> txy_accum(n_nodes, 0.0), tyz_accum(n_nodes, 0.0), txz_accum(n_nodes, 0.0);
@@ -5398,6 +5408,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const int nid = tets[static_cast<std::size_t>(e) * stride + j];
                 res.element_von_mises[e] = std::max(res.element_von_mises[e], v.vm);
                 vm_accum[nid] += v.vm; vm_count[nid] += 1;
+                vm_squares[nid] += v.vm * v.vm;
                 sx_accum[nid] += v.sx;  sy_accum[nid] += v.sy;  sz_accum[nid] += v.sz;
                 txy_accum[nid] += v.txy; tyz_accum[nid] += v.tyz; txz_accum[nid] += v.txz;
             }
@@ -5455,6 +5466,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.principal1.assign(n_nodes, 0.0);
     res.principal3.assign(n_nodes, 0.0);
     res.max_shear.assign(n_nodes, 0.0);
+    res.stress_scatter.assign(n_nodes, 0.0);
     res.stress_xx.assign(n_nodes, 0.0);
     res.stress_yy.assign(n_nodes, 0.0);
     res.stress_zz.assign(n_nodes, 0.0);
@@ -5482,6 +5494,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
              txy, sy, tyz,
              txz, tyz, sz;
         if (!T.allFinite()) continue;  // guard NaN/inf -> leave zeros
+        // The square of the von Mises stress is a quadratic form, so mean of the squares less square of the mean.
+        const double apart = 0.5 * ((sx - sy) * (sx - sy) + (sy - sz) * (sy - sz) + (sz - sx) * (sz - sx)) +
+                             3.0 * (txy * txy + tyz * tyz + txz * txz);
+        res.stress_scatter[i] = std::sqrt(std::max(0.0, vm_squares[i] * inv - apart));
+        if (heterogeneous && between_materials[i]) res.stress_scatter[i] = std::numeric_limits<double>::quiet_NaN();
         eig_solver.computeDirect(T);
         if (eig_solver.info() != Eigen::Success) continue;
         const Eigen::Vector3d ev = eig_solver.eigenvalues();  // ascending

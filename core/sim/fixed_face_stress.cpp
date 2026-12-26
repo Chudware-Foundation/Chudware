@@ -228,6 +228,8 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                 if (here > out.von_mises_mpa) {
                     out.von_mises_mpa = here;
                     out.node = n;
+                    out.error_gain = 1.0 + 2.0 * near / (far - near);
+                    out.too_coarse = wall > 0.0 && h > wall;
                 }
                 if (yield > 0.0) out.min_fos = std::min(out.min_fos, yield / std::max(here, 1e-9));
             }

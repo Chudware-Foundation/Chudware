@@ -5052,6 +5052,18 @@ it is refused as before.
   xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
 - `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
 
+## The mesh error of a peak stress (2026-12-26, additive)
+
+- An elastic static study with quadratic elements, with or without contact, gives `summary.peak_stress_mesh_error_percent`: about
+  how far the mesh can throw `max_von_mises_mpa` off, up or down. It is the scatter of the stress between the elements
+  around the nodes within a tenth of the peak, clear of fixtures and marked places. At a fixed face it is multiplied by
+  what reading the stress there adds, plus 5 for the reading itself. An estimate, not a bound; below 1, read it as 1.
+- Above 10, and when it is null, a warning starts with `peak_stress_coarse:`. Null means that the peak is at a fixed face
+  where the elements are larger than the part is thick. The key is absent for other studies, and when the stress is that
+  high only where two materials meet, because it really jumps there.
+- A warning that starts with `margin_within_mesh_error:` means that the safety factor that decides is at least 1, but by less than this
+  figure.
+
 ## Values under a tight bolt (2026-12-26, additive)
 
 - Between the head and nut of a bolt, tightening presses the metal, often past its yield strength. The metal around holds

@@ -7028,6 +7028,56 @@ static nlohmann::json fea_run_static_impl(
             out["warnings"].push_back(text);
         }
     }
+    // How far the mesh can throw the peak stress off: the scatter of the stress where it is within a tenth of the peak.
+    // At one node alone it can vanish by symmetry. Not with yielding, which levels the stress out and with it the scatter.
+    if (nodes_per_elem == 10 && !plastic_enabled && r.stress_scatter.size() == r.von_mises.size()) {
+        const chudware::sim::LoadState state = chudware::sim::load_state_of(r);
+        std::vector<std::pair<double, std::size_t>> counted;
+        double peak = 0.0;
+        for (std::size_t i = 0; i < r.von_mises.size(); ++i) {
+            if (!r.summary_node[i] || (!marked_nodes.empty() && (marked_nodes[i] & ~kBoltSqueeze))) continue;
+            counted.push_back({state.judged(i), i});
+            peak = std::max(peak, counted.back().first);
+        }
+        double squares = 0.0;
+        std::size_t high = 0;
+        for (const auto& [stress, i] : counted)
+            if (stress >= 0.9 * peak && std::isfinite(r.stress_scatter[i])) {
+                squares += r.stress_scatter[i] * r.stress_scatter[i];
+                ++high;
+            }
+        // A peak at a fixed face is read from stresses further in. That multiplies their error, and the reading itself
+        // is up to about 5 % off theory (docs/simulation/SOLVER_VERIFICATION.md, "The stress at a fixed face").
+        constexpr double kReadingAtFace = 5.0;
+        const bool read_at_face = at_fixture.node >= 0 && at_fixture.von_mises_mpa > peak;
+        // The safety factor that decides: a marked one is judged by the rest of the part.
+        double decides = gives_factor ? r.min_fos : 0.0;
+        for (const char* name : chudware::sim::kMarkBlocks)
+            if (const auto block = out["summary"].find(name); block != out["summary"].end())
+                if (const json rest = block->value("elsewhere", json::object()); rest.contains("min_fos") && rest["min_fos"].is_number())
+                    decides = rest["min_fos"].get<double>();
+        std::vector<std::string> texts;
+        if (read_at_face && at_fixture.too_coarse) {
+            out["summary"]["peak_stress_mesh_error_percent"] = nullptr;
+            texts.push_back("peak_stress_coarse: the peak stress is at a fixed face where the elements are larger than "
+                            "the part is thick, so it can be far off. Use smaller elements, at most half the thickness");
+        } else if (high > 0 && peak > 0.0) {
+            double error = 100.0 * std::sqrt(squares / high) / peak;
+            if (read_at_face) error = error * at_fixture.error_gain + kReadingAtFace;
+            out["summary"]["peak_stress_mesh_error_percent"] = round_nd(error, 2);
+            if (error > 10.0)
+                texts.push_back("peak_stress_coarse: the mesh can throw the peak stress and the safety factor off by more "
+                                "than 10 %, because the stress differs a lot between neighboring elements there. Use "
+                                "smaller elements and compare");
+            if (decides >= 1.0 && decides < 1.0 + error / 100.0)
+                texts.push_back("margin_within_mesh_error: the safety factor is above 1 by less than the mesh can throw it "
+                                "off, so the part may yield. Use smaller elements before you rely on it");
+        }
+        for (const std::string& text : texts) {
+            if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+            out["warnings"].push_back(text);
+        }
+    }
     if (out["mesh_quality"].contains("underresolved_wall")) {
         out["summary"]["underresolved_wall"] = out["mesh_quality"]["underresolved_wall"];
         out["summary"]["resolution_caveat"] =

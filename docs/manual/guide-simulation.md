@@ -47,6 +47,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   it names the place and distance (mesh_quality.shape.max_departure_mm, at_mm). Frequencies,
   deflection and stress there belong to a different shape: re-solve finer and compare, and
   say so when you quote the result.
+  summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress and min_fos
+  off: quote it with them. With the warning peak_stress_coarse use a smaller mesh_size_mm and compare.
+  With margin_within_mesh_error the part passes by less than that: do not call it safe before a finer mesh does.
   A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
   hang on the part by their corners only; stress and movement there can be false. Read
   <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
