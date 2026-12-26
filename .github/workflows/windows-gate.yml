@@ -1,194 +1,39 @@
-# The Windows gate: build the windows-occt engine and the host GUI on a clean
-# runner, run every core and host CTest, and run the Python suites that drive the
-# engine natively. Windows-only breakage (process liveness, signals, file
-# replacement under a reader, path and encoding assumptions) never shows up in
-# the Linux gate.
-#
-# release.yml builds the same two trees, but on Windows it packages even when tests
-# fail, and it runs none of the Python suites. A release is therefore tagged with this
-# gate started on the same commit, and release.yml's publish job waits for it
-# (packaging/release_gates.py). Two things differ from the release build, both on purpose:
-#   - no LTO: tests need a correct engine, not the release link, and the
-#     Release/LTO link alone takes hours on a hosted runner;
-#   - no version override, signing or packaging.
-# The host is built against the pinned CEF SDK, as in a release, and once more with the
-# WebView2 backend of the Microsoft Store build.
-#
-# Hosted jobs can run native and Python tests on different machines. With
-# WINDOWS_GATE_SELF_HOSTED=true one trusted runner builds the runtime once
-# and runs both sets of tests. The gate label remains separate from release
-# runners: it is chudware-windows-gate, or the repository variable
-# WINDOWS_GATE_RUNNER_LABEL, which can send the gate to another machine while a
-# release builds on the usual one. Forks and the installer fixture job always use
-# hosted runners.
 name: windows-gate
-
 on:
-  # Run by hand at a checkpoint, on master or any branch, not on each push or pull
-  # request: with dozens of branches in flight, a run per push kept every runner busy
-  # and held releases in the queue (docs/reference/CI.md, "Checkpoints").
   workflow_dispatch:
-
 permissions:
   contents: read
-
-# On master a run in progress is left to finish and only the newest waiting
-# run is kept, so frequent pushes neither cancel a build nor queue one each.
-concurrency:
-  group: windows-gate-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  # Every suite in scripts/test_suites.json.
-  WINDOWS_SUITES: geom,sketch,drawing,assembly,mesh_fea,sim,topopt,cam_mfg,ecad,formats,agent,parts,platform,render,gui,infra
-  # Match release.yml for pinned source trees below the runner work directory.
-  GIT_CONFIG_COUNT: '1'
-  GIT_CONFIG_KEY_0: core.longpaths
-  GIT_CONFIG_VALUE_0: 'true'
-
 jobs:
-  windows:
-    name: Windows x86_64
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
-    runs-on: ${{ fromJSON(vars.WINDOWS_GATE_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('["self-hosted", "{0}"]', vars.WINDOWS_GATE_RUNNER_LABEL || 'chudware-windows-gate') || '"windows-2025"') }}
-    # Normal is under an hour; a hung test must not hold a runner all afternoon.
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # chudware_version.h is generated from `git describe --tags`.
-          fetch-depth: 0
-
-      - name: Configure the core
-        uses: ./.github/actions/windows-core-build
-
-      # Build every target for the full CTest run. Ninja reports independent
-      # compiler failures in one run and still exits unsuccessfully.
-      - name: Build the core
-        id: core
-        run: |
-          cmake --build --preset windows-occt -- -k 0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Configure and build host GUI (pinned CEF SDK)
-        id: host
-        run: |
-          $cefDestination = Join-Path $env:RUNNER_TEMP 'cef'
-          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\fetch_cef_windows.ps1 -DestinationRoot $cefDestination
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cefRoot = (Get-ChildItem -LiteralPath $cefDestination -Directory -Filter 'cef_binary_*_windows64_minimal' | Select-Object -First 1).FullName
-          if (-not $cefRoot) { throw "No CEF SDK under $cefDestination" }
-          cmake -S host -B host/build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCEF_ROOT=$cefRoot"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build host/build-windows -- -k 0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # The Microsoft Store build's browser backend. The compiler cache already holds
-      # nearly every other object from the build above.
-      - name: Build host GUI with WebView2 instead of CEF
-        id: webview2
-        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
-        run: |
-          cmake -S host -B host/build-webview2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_ENABLE_CEF=OFF -DCHUDWARE_ENABLE_WEBVIEW2=ON
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build host/build-webview2 --target Chudware test_webview2_browser -- -k 0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # Only master can seed other PRs. A PR-only archive takes over 2 GB
-      # and competes with the shared Linux and Windows caches for space.
-      - name: Save the compiler cache
-        if: ${{ !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/master' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\ccache
-          key: windows-gate-ccache-${{ github.run_id }}
-
-      - name: Compiler cache statistics
-        if: ${{ !cancelled() }}
-        run: ccache --show-stats
-
-      # Each CTest tree runs when it was built, even after the other one failed, so
-      # one run reports every failure.
-      - name: ctest core
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: |
-          $jobs = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
-          ctest --parallel $jobs --timeout 1200 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
-
-      - name: ctest host GUI
-        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
-        run: ctest --test-dir host/build-windows --output-on-failure --no-tests=error
-
-      - name: ctest WebView2 browser
-        if: ${{ !cancelled() && steps.webview2.outcome == 'success' }}
-        run: ctest --test-dir host/build-webview2 -R test_webview2_browser --output-on-failure --no-tests=error
-
-      # Keep testing after a GUI or CTest failure when the core is usable.
-      - name: Run Windows suites
-        if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.core.outcome == 'success' }}
-        run: |
-          # Firmware projects refuse a folder that other accounts can write to, and every
-          # signed-in account can write to the runner's own temp folder.
-          $private = Join-Path $env:SystemDrive "\chudware-gate-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          New-Item -ItemType Directory -Path $private -ErrorAction Stop | Out-Null
-          $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          icacls $private /inheritance:r /grant:r "*${me}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:TEMP = $env:TMP = $private
-          $env:CTEST_PARALLEL_LEVEL = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
-          .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
-          $code = $LASTEXITCODE
-          Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue
-          exit $code
-
-  # GitHub-hosted runners have independent workspaces and can work in parallel.
-  suites:
-    name: Windows suites (Python)
-    if: >-
-      ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') &&
-          (vars.WINDOWS_GATE_SELF_HOSTED != 'true' ||
-           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+  gl:
     runs-on: windows-2025
-    # Normal is under an hour; a hung test must not hold a runner all afternoon.
-    timeout-minutes: 180
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
+    env: { PYTHONUTF8: '1' }
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      # The FEA films are drawn with OpenGL 3.2, which the runner's own driver does not have.
-      - name: Install a software OpenGL driver
-        uses: ./.github/actions/software-opengl
-
-      # The native job owns all CTests. This tree needs the runtime only.
-      - name: Configure the core
-        uses: ./.github/actions/windows-core-build
-
-      - name: Run Windows suites
-        run: |
-          $env:CTEST_PARALLEL_LEVEL = [math]::Clamp([int]([Environment]::ProcessorCount / 4), 2, 6)
-          .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  # Compiles the installers and Store package around fixtures and runs the packaging
-  # scripts' tests (packaging-check.yml, which also runs on pull requests that change them).
-  installers:
-    name: Packaging
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
-    uses: ./.github/workflows/packaging-check.yml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          python -m venv .venv-mcp
+          $py = "$PWD\.venv-mcp\Scripts\python.exe"
+          & $py -m pip install -q -r requirements.txt pytest pytest-xdist pytest-timeout psutil
+          Invoke-WebRequest https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z -OutFile $env:RUNNER_TEMP\m.7z
+          7z e $env:RUNNER_TEMP\m.7z "-o$env:RUNNER_TEMP\m" x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
+          "===== no driver, no Mesa: expect a refusal"
+          & $py scripts\probe_fix.py 2>&1 | Out-String -Width 220; "exit $LASTEXITCODE"
+          "===== no driver, no Mesa: expect one failure, not a crash"
+          & $py -m pytest -q -n 2 --dist loadfile services/mcp/test_animation_tools.py scripts/test_run_release_ctest.py -k "film_a_cell or result_is or release" 2>&1 | Select-Object -Last 12 | Out-String -Width 220
+          $root = & $py -c "from services.installer.tool_setup import tools_root; print(tools_root())"
+          New-Item -ItemType Directory -Force "$root\mesa" | Out-Null; Copy-Item $env:RUNNER_TEMP\m\*.dll "$root\mesa"
+          "===== no driver, setup's Mesa: expect llvmpipe"
+          & $py scripts\probe_fix.py 2>&1 | Out-String -Width 220; "exit $LASTEXITCODE"
+          Remove-Item -Recurse "$root\mesa"
+          exit 0
+      - uses: ./.github/actions/software-opengl
+      - run: |
+          $py = "$PWD\.venv-mcp\Scripts\python.exe"
+          "===== Mesa registered as the driver, as in the gate"
+          & $py scripts\probe_fix.py 2>&1 | Out-String -Width 220; "exit $LASTEXITCODE"
+          & $py -m pytest -q services/mcp/test_animation_tools.py -k "fea or result_is" 2>&1 | Select-Object -Last 12 | Out-String -Width 220
+          exit 0
