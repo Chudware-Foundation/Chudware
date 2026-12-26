@@ -119,6 +119,7 @@ struct DocMesh {
     std::vector<BodyMesh> bodies;
     std::vector<ScalarField> scalars;
     std::vector<DispField> displacements;
+    std::vector<DispField> laterDisplacements;  // DSPQ: one for each of them, or none
     std::vector<LineSet> lines;
     std::vector<SegmentSet> segments;
     bool derivedReady = false;

@@ -2295,6 +2295,9 @@ std::vector<Renderer::PartMesh> rendererPartsFromDoc(const AppState& st, render:
         if (shape >= 0 && doc.displacements[shape].vectorSize == (size_t)b.n_verts * 3) {
             pm.disp = std::move(doc.displacements[shape].vec);
             pm.dispScaleHint = doc.displacements[shape].scale_hint;
+            if (doc.laterDisplacements.size() == doc.displacements.size() &&
+                doc.laterDisplacements[shape].vectorSize == (size_t)b.n_verts * 3)
+                pm.dispLater = std::move(doc.laterDisplacements[shape].vec);
         }
         for (auto& set : doc.segments) {
             if (set.body_id != b.body_id) continue;
@@ -2336,6 +2339,7 @@ void cacheParsedMesh(DocSession& session, render::DocMesh&& mesh) {
     }
     for (const auto& f : mesh.scalars) size += bytes(f.values);
     for (const auto& d : mesh.displacements) size += bytes(d.vec);
+    for (const auto& d : mesh.laterDisplacements) size += bytes(d.vec);
     for (const auto& l : mesh.segments) size += bytes(l.pairs);
     for (const auto& l : mesh.lines) size += bytes(l.pts_per_line) + bytes(l.pts) + bytes(l.scalar);
     session.cachedDocMesh = std::make_shared<render::DocMesh>(std::move(mesh));
@@ -2883,7 +2887,7 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
     // C19: attach any SCLR / DISP overlay arrays so the st.renderer can colormap + deform.
     std::vector<uint32_t> newBodyIds;  // AICM body id per st.renderer slot (parallels pms)
     st.docMeshHasScalar = false;
-    st.docMeshHasDisp = false;
+    st.docMeshHasDisp = st.docMeshCircles = false;
     st.docMeshFields.clear();
     st.docMeshStates.clear();
     for (const auto& sc : doc.scalars)
@@ -2905,6 +2909,7 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
         const int shape = render::displacementFor(doc, b.body_id, chosen);
         if (shape >= 0 && doc.displacements[shape].vectorSize == (size_t)b.n_verts * 3) {
             st.docMeshHasDisp = true;
+            st.docMeshCircles = doc.laterDisplacements.size() == doc.displacements.size();
             st.dispScaleHint = doc.displacements[shape].scale_hint;
         }
     }

@@ -1501,6 +1501,16 @@ void buildStates() {
     };
     s.push_back({"modal_load", "sim_new_modal", carries, true});
     s.push_back({"modal_load_settings", "sim_new_modal", carries, false, 60, "@Loads"});
+    // It turns about its foot, which stiffens it, and its points run in ellipses.
+    const auto turns = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        d["rotation"] = {{"axis", {0, 0, 1}}, {"at", {35, 0, 0}}, {"rpm", 12000}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"modal_turning", "sim_new_modal", turns, true});
+    s.push_back({"modal_turning_settings", "sim_new_modal", turns, false, 60, "@Loads"});
     s.push_back({"vibration_load", "sim_new_freqresp", carries, true});
     s.push_back({"weight_mass", "sim_new_static", [motor](AppState& st, json& d) {
         d["loads"] = json::array();

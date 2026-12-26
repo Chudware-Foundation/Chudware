@@ -134,12 +134,14 @@ std::string fatigue_overlay(const std::string& step_path,
 // Build the overlay of one or more mode shapes: for each mode, the dimensionless normalized
 // eigenvector amplitude plus its own DISP(scale_hint). mode_shapes is modes*n*3 finite values.
 // Mode 1 is the chunk `field`, mode k the chunk "<field>_<k>". When a success leaves text in
-// `why`, it is a solver note: the file size limit left out the last modes.
+// `why`, it is a solver note: the file size limit left out the last modes. `quarter`, when not empty, holds
+// each shape a quarter of a swing later: the points then run in ellipses, and the amplitude is their longest reach.
 std::string modal_overlay(const std::string& step_path,
                           const std::vector<double>& vol_points,
                           const std::vector<int>& tets, int nodes_per_elem,
                           const std::vector<double>& mode_shapes, double freq_hz,
-                          std::string& why, const std::string& field = "mode_amplitude");
+                          std::string& why, const std::string& field = "mode_amplitude",
+                          const std::vector<double>& quarter = {});
 
 // One solved state of a transient run.
 struct ThermalFrame {

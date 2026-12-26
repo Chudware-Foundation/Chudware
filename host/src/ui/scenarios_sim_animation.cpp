@@ -1,7 +1,7 @@
 // CHUDWARE_SHOT=fea with CHUDWARE_SHOT_ANIMATE=<folder>: plays and exports a solved cantilever, the
-// same one bent until it yields, its first vibration mode, its buckling shape and its heating over
-// time, through the same calls as the Animation card. The films land in the folder; a cancelled one must leave nothing there.
-// CHUDWARE_SHOT_STUDY=cantilever|yielding|vibration|buckling ends after that one. The capture shows its card.
+// same one bent until it yields, its first vibration mode, that of the bar turning about its length, its buckling
+// shape and its heating over time, through the same calls as the Animation card. The films land in the folder; a cancelled one must leave nothing there.
+// CHUDWARE_SHOT_STUDY=cantilever|yielding|vibration|turning|buckling ends after that one. The capture shows its card.
 #include "scenarios_internal.h"
 
 #include <cmath>
@@ -27,6 +27,7 @@ struct Case { const char* name; const char* command; const char* end; };
 constexpr Case kCases[] = {{"cantilever", nullptr, nullptr},
                            {"yielding", "sim_new_static", "sim_load_force"},
                            {"vibration", "sim_new_modal", nullptr},
+                           {"turning", "sim_new_modal", nullptr},
                            {"buckling", "sim_new_buckling", "sim_load_force"},
                            {"heating", "sim_new_thermal_fea", nullptr}};
 
@@ -81,7 +82,7 @@ bool simAnimationShot(AppState& st, const char* folder, uint32_t fixedFace, cons
             break;
         case 1: {
             if (!ready || sm.studyCount() != g.studies + 1) break;
-            if (now.end || std::string(now.name) == "vibration") {
+            if (now.end || std::string(now.command) == "sim_new_modal") {
                 sm.configureActive(st, 0.3f, "steel_1018");
                 next(2);
                 break;
@@ -102,7 +103,7 @@ bool simAnimationShot(AppState& st, const char* folder, uint32_t fixedFace, cons
             if (!ready) break;
             pick(st, fixedFace, fixed, "sim_fixture");
             if (now.end) pick(st, freeFace, free, now.end);
-            next(now.end ? 9 : 3);
+            next(now.end || std::string(now.name) == "turning" ? 9 : 3);
             break;
         case 9: {
             if (!ready) break;
@@ -112,6 +113,8 @@ bool simAnimationShot(AppState& st, const char* folder, uint32_t fixedFace, cons
                                      {"density_g_cm3", 7.85}, {"yield_mpa", 250.0},
                                      {"plasticity", {{"enabled", true}}}};
                 study["loads"][0]["vector"] = {0.0, 0.0, -340.0};
+            } else if (std::string(now.name) == "turning") {
+                study["rotation"] = {{"axis", {1, 0, 0}}, {"at", {0, 0, 0}}, {"rpm", 15000}};
             } else {  // press on the end, along the bar
                 study["loads"][0]["vector"] = {-100.0, 0.0, 0.0};
             }
@@ -156,6 +159,8 @@ bool simAnimationShot(AppState& st, const char* folder, uint32_t fixedFace, cons
             if (!sm.resultFilm(st, film)) return stop("nothing to export");
             if ((film.always.rfind("Illustration", 0) == 0) != (std::string(now.name) == "yielding"))
                 return stop("only the yielded result must say that it is an illustration");
+            if (film.clip.circles != (std::string(now.name) == "turning"))
+                return stop("only the points of the turning bar must run in ellipses");
             const Shot& shot = kShots[g.shot];
             FilmOptions options;
             options.format = shot.format;

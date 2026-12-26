@@ -2396,9 +2396,6 @@ def _build_modal_study(
     body_loads: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
-    if isinstance(body_loads, dict) and body_loads.get("rotation"):
-        raise ValueError("The frequencies of a turning part are not supported: its rotation also adds forces that "
-                         "this study does not have. body_loads takes gravity_g here.")
     if isinstance(body_loads, dict) and body_loads.get("masses"):
         raise ValueError("Pass attached masses as masses=[...]. They swing with the part, and with "
                          "body_loads={\"gravity_g\": [...]} they pull on it too.")
@@ -5914,7 +5911,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    give every load that presses on a slender or thin part. Stress from tightening,
                    welding or heat is not counted.
         body_loads : {"gravity_g":[0,0,-1]}, its own weight or a steady acceleration, likewise.
-                   Attached masses then pull too. Rotation is refused.
+                   Attached masses then pull too. {"rotation":{"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} gives
+                   the frequencies of the part while it turns at a steady speed, below its first critical
+                   speed. They are those that the turning part feels: a force that stands still outside
+                   shakes it at the speed in Hz and at multiples of that. Fixtures and loads turn with it.
+                   Weight across the axis is refused.
         mesh_fineness : 0..1, or a preset word ("coarse"/"medium"/"fine"/"finest").
         mesh_size_mm : the exact element size in mm instead of mesh_fineness (not both).
         learned_advisor : opt-in Polyhedral-FEA mesh advice. It does not promote the
@@ -6008,7 +6009,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         and the study is built by the SAME setup code, so the answer is identical to the
         synchronous one.
         body_loads : own weight, acceleration, rotation and attached masses, for "fea_static". For
-                   "fea_modal" only gravity_g, as in run_fea_modal.
+                   "fea_modal" gravity_g and rotation, as in run_fea_modal.
         masses : attached masses, for "fea_modal".
         learned_advisor : default-off Polyhedral-FEA sizing/order advice.
         advisor_max_dof : optional non-negative advisor budget; 0 leaves it unset.

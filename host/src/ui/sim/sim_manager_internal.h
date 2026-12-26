@@ -117,7 +117,7 @@ inline bool takesWeight(StudyType t) {
 inline std::size_t forceCount(const Study &s) {
   return (std::size_t)std::count_if(s.loads.begin(), s.loads.end(), [](const SimLoad &ld) { return !ld.mass; });
 }
-inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling && !vibrates(t); }
+inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling && t != StudyType::FreqResponse; }
 
 // What is wrong with the weight and rotation settings, or null.
 inline const char *pullIssue(const Study &s) {
@@ -133,6 +133,13 @@ inline const char *pullIssue(const Study &s) {
     if (!std::isfinite(s.spinRpm) || s.spinRpm < 0.0 || (s.spinRpm == 0.0 && !usable(s.spinUp)))
       return "Set a speed above zero.";
     if (!std::isfinite(s.spinAt[0] + s.spinAt[1] + s.spinAt[2])) return "Enter a point on the axis.";
+    if (vibrates(s.type)) {  // seen from a part that turns, only what turns with it is steady
+      if (usable(s.spinUp)) return "Frequencies need a steady speed. Set the change of speed to zero.";
+      const double *g = s.pullG, *n = s.spinAxis;
+      const double across = std::hypot(g[1] * n[2] - g[2] * n[1], g[2] * n[0] - g[0] * n[2], g[0] * n[1] - g[1] * n[0]);
+      if (s.pulled && across > 1e-6 * std::hypot(g[0], g[1], g[2]) * std::hypot(n[0], n[1], n[2]))
+        return "Weight across the axis goes round the turning part and is no steady load. Switch it off.";
+    }
   }
   return nullptr;
 }

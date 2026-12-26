@@ -789,21 +789,22 @@ const std::vector<SimManager::ConditionBatch> &SimManager::collectConditionBatch
   const bool textOnly = isFlowFamily(studies_[sel_].type) || studies_[sel_].type == StudyType::Motion;
 
   // On a deformed result the signs move with the faces they stand on.
-  const float scale = !setup && st.renderer ? st.renderer->drawnDeformScale() : 0.0f;
   if (st.renderer && pointShiftMesh_ != st.renderer->meshGeneration()) {
     pointShift_.clear();
     pointShiftMesh_ = st.renderer->meshGeneration();
   }
   const auto moved = [&](uint64_t key, render::FaceSamples face) {
-    if (scale == 0.0f) return face;
+    if (setup || !st.renderer || st.renderer->deformScale() == 0.0f) return face;
     auto found = pointShift_.find(key);
     if (found == pointShift_.end()) {
-      std::vector<P3> shift;
-      for (const auto &at : face.points) shift.push_back(st.renderer->displacementNear(at.point));
+      std::vector<Renderer::Movement> shift;
+      for (const auto &at : face.points) shift.push_back(st.renderer->movementNear(at.point));
       found = pointShift_.emplace(key, std::move(shift)).first;
     }
-    for (std::size_t i = 0; i < face.points.size() && i < found->second.size(); ++i)
-      for (int k = 0; k < 3; ++k) face.points[i].point[k] += scale * found->second[i][k];
+    for (std::size_t i = 0; i < face.points.size() && i < found->second.size(); ++i) {
+      const auto shift = st.renderer->drawnShift(found->second[i]);
+      for (int k = 0; k < 3; ++k) face.points[i].point[k] += shift[k];
+    }
     return face;
   };
 

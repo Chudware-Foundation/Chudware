@@ -617,7 +617,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "material (interpreted names it); pass material= only to compare another. "
             'A whole mixed-material head solves in one study: material={"per_body":{"1":"petg",'
             '"2":"6061-T6"},"default":"steel"} by one-based STEP solid ordinal, bodies that '
-            "touch are bonded, and masses= adds what it carries. Check interfaces.bonded."
+            "touch are bonded, and masses= adds what it carries. Check interfaces.bonded. "
+            "A blade, wheel or shaft that turns: body_loads.rotation, and keep its frequencies away from "
+            "multiples of its speed in Hz."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },

@@ -267,7 +267,7 @@ shared work. Version map, File links and Source control hold the less common too
   conflicts and zero overflows; `siminteractive` exercises real mouse/keyboard input, atomic
   Apply/Revert and stale/busy fences. `simclick` sets up piping, CFD ports, ducts, hydraulics,
   EM, a circuit and motion with real clicks. `fea` with `CHUDWARE_SHOT_ANIMATE=<folder>` plays and
-  exports a cantilever, the same one yielding, a vibration mode, a buckling shape and a heating bar. `pipedraw`, `hydraulics3d` and `piping` are real-input or
+  exports a cantilever, the same one yielding, a vibration mode at rest and turning, a buckling shape and a heating bar. `pipedraw`, `hydraulics3d` and `piping` are real-input or
   pixel-checking scenarios. `demoreview` with `CHUDWARE_SHOT_DOC=<file.step+>` opens a copy of a
   saved part and captures every saved study, proving the file reopens intact.
 

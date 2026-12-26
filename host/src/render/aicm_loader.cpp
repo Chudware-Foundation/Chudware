@@ -211,7 +211,8 @@ void prepareDerivedMesh(DocMesh& doc) {
         }
     }
     for (auto& field : doc.scalars) field.valueCount = field.values.size();
-    for (auto& field : doc.displacements) field.vectorSize = field.vec.size();
+    for (auto* fields : {&doc.displacements, &doc.laterDisplacements})
+        for (auto& field : *fields) field.vectorSize = field.vec.size();
     doc.derivedReady = true;
 }
 
@@ -511,7 +512,7 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
                 c.floats(sf.values, n);
                 mesh.scalars.push_back(std::move(sf));
             }
-        } else if (fcc("DISP")) {
+        } else if (fcc("DISP") || fcc("DSPQ")) {
             DispField df;
             df.body_id = c.u32();
             df.scale_hint = c.f32();
@@ -524,7 +525,7 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
             }
             if (!thumbnail) {
                 c.floats(df.vec, elements);
-                mesh.displacements.push_back(std::move(df));
+                (fcc("DISP") ? mesh.displacements : mesh.laterDisplacements).push_back(std::move(df));
             }
         } else if (fcc("LINS")) {
             LineSet ls;

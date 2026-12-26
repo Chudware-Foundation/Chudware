@@ -376,10 +376,27 @@ surface, and takes the energy of the difference from the elements' own stress (Z
    factor `s_c`. So `ω² ≥ ω₀² (1 − s/s_c)` in between, with equality if both shapes are the same. ∎
 
 Limits: movements must be small, and above 10 % of the size of the part a warning comes. A thin plate that bends by more
-than its thickness gets stiffer than this says. The stress of heat, tightened bolts and welding is not in `G`. Rotation is
-refused, because a turning part also feels forces that depend on its speed. `G` comes from a computed stress, so with a
+than its thickness gets stiffer than this says. The stress of heat, tightened bolts and welding is not in `G`. `G` comes from a computed stress, so with a
 load the bound at the top of this proof holds only as closely as that stress is right. `mesh_error_percent` counts the lost
 stiffness: near buckling the same error of the mesh weighs more. Until December 2026 loads were left out, with a note.
+
+**A part that turns.** Seen from the part, which turns steadily with `ω` about the axis `n`, supports and pull stand still.
+1. A point at `r` that moves by `u` is accelerated by `u″ + 2ω × u′ + ω × (ω × (r + u))`. The part that `r` gives is the pull of P19. It is
+   a steady load, and its stress is in `G`. The part `−|ω|² m_⊥(u)` pulls a point farther out that is already out. The part `2ω × u′`
+   pushes it sideways.
+2. With `S = ∫ρ|ω|²(I − nnᵀ)`, and `C = ∫2ρ[ω]×`, which is antisymmetric, small swings obey `M u″ + C u′ + (K + G − S) u = 0`.
+3. Try `u = Re(φ e^{iλt})` and multiply by `φ*`: `λ² m − λ c − k = 0`, where `m = φ*Mφ > 0`, `c = iφ*Cφ` is real because `C` is antisymmetric, and
+   `k = φ*(K + G − S)φ`. If `K + G − S` is positive definite, `k > 0` and both roots are real, with opposite signs. So every swing
+   keeps its size. The solver factorizes that matrix and refuses the study if it is not so: the speed is then at or
+   above the first critical one, or the part buckles.
+4. `φ` is complex, so a point runs in an ellipse: `u = Re φ cos λt − Im φ sin λt`. ∎
+5. The solver turns this into a symmetric problem of twice the size, whose largest eigenvalues are `1/λ`. It enlarges its set of shapes until
+   what is left over in step 2 is below 1e-7 for each frequency.
+
+`mesh_error_percent` is a first-order estimate here: the energy `e` that the mesh leaves out moves `λ` by the share `e/(λ²m + k)`, with `m` and `k` from the shape.
+Limits: the supports turn with the part. A shaft in bearings that stand still and do not give is right if they hold it all around alike.
+The steady stress is solved without `S`, so near the critical speed it is too low. Weight across the axis is refused, because it goes round
+the part. Damping, gas and oil films, which can make a rotor unstable, are not in it.
 
 **Shaking the supports.** Vibration response uses the same modes. Let the supports move with
 acceleration `a(t)` along the unit rigid motion `r`.
@@ -408,6 +425,9 @@ The part's own weight (P19) and the pull of its bolts are not in the stress: add
 gave answers up to four times wrong, depending on how the mesh was graded (section 4).
 
 **Checked by.** [C++] `modal: exact 3-D axial mode converges from above at order 2k`
+[C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
+[C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
+[C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
@@ -752,7 +772,8 @@ mass, and the result reports both, so a wrong density or unit is easy to see. A 
 face at its own centre of gravity, as a force with a lever arm. In a buckling study the load factor multiplies the weight
 together with the other loads. In a fatigue study it swings with them.
 
-Not included: a rotating part gets stiffer or softer by its rotation. That is small far below the first critical speed.
+Not included in a static study: a rotating part gets stiffer or softer by its rotation. That is small far below the first critical speed,
+which a frequency study with the same rotation checks (P13).
 
 A moving part of an assembly gets these loads from its motion (`motion_fea_handoff`): the acceleration of its centre of mass,
 its rotation and the change of it, in the axes of the part. Together with the joint reactions they must balance the reaction
@@ -1387,6 +1408,26 @@ A 5 kg mass that stands on a column 10 × 10 and 200 mm high swings at 5.71 Hz w
 Theory says 5.66 Hz. With its centre of gravity 60 mm above the top it is 3.88 against 3.84 Hz. At half that weight and when it hangs, both are within 1 %.
 
 To run it again: `test_modal`, `test_fea_buckling`, `test_body_load`, `test_end_to_end_theory_live.py`.
+
+### Vibration of a turning part
+
+As the part feels it, in steel. A mass on a shaft that is equally stiff all around swings at its frequency at rest less and plus the speed. The blade follows
+Southwell: the beam equation with its own pull in it, solved here to more digits than shown, and equal to the table of Wright, Smith,
+Thresher and Wang (1982). In the plane of rotation the square of the speed is taken off.
+
+| Case | Speed | Theory | Chudware |
+|---|---|---|---|
+| 2 kg on a shaft 10 × 10, 200 mm, as a share of the frequency at rest | 0.2 of the critical speed | 0.8 and 1.2 | 0.800 and 1.200 |
+| | 0.7 of it | 0.3 and 1.7 | 0.300 and 1.700 |
+| | 0.95 of it | 0.05 and 1.95 | 0.0500 and 1.950 |
+| Blade 200 × 8 × 4, turning about its held end | 1 in units of √(EI/ρA)/L² | 85.63 and 163.50 Hz | 85.61 and 163.50 Hz |
+| | 2 | 96.22 and 164.45 Hz | 96.17 and 164.44 Hz |
+| | 4 | 129.89 and 168.09 Hz | 129.73 and 168.05 Hz |
+| 500 g whose centre is 40 mm outside the tip of an arm 200 × 10 × 10 | 2865 rpm | 47.44 and 67.31 Hz | 47.50 and 67.38 Hz |
+
+The top of the shaft runs in a circle: a quarter of a swing later it is as far out within 2 %, and square to where it was.
+
+To run it again: `test_body_load`, `test_end_to_end_theory_live.py`.
 
 ### Buckling
 
@@ -2217,7 +2258,8 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
-| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat, tightened bolts and rotation are not in it |
+| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat and tightened bolts are not in it |
+| Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Add the stress of weight, other steady loads and bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |

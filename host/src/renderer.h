@@ -84,6 +84,7 @@ public:
         std::vector<float> scalar;       // n_verts values (NaN = neutral); empty = no field
         float scalarMin = 0.0f, scalarMax = 1.0f;
         std::vector<float> disp;         // 3*n_verts displacement vectors (mm); empty = none
+        std::vector<float> dispLater;    // a quarter of a swing later, when the points run in ellipses
         float dispScaleHint = 1.0f;      // suggested multiplier for unit-visible deformation
         // Vertex pairs of a result surface: the part's sharp edges and the solver's element edges.
         std::vector<uint32_t> outline, elements;
@@ -419,8 +420,9 @@ public:
     void setDeformScale(float s);
     float deformScale() const { return deformScale_; }
     // A frame of an animated result: `shape` times the deformation, `value` times the scalars,
-    // on the unchanged colour range. 1, 1 is the result as solved.
-    void setResultPhase(float shape, float value);
+    // on the unchanged colour range. 1, 1 is the result as solved. `late` times the movement a quarter of a
+    // swing later is added where there is one.
+    void setResultPhase(float shape, float value, float late = 0.0f);
     float valuePhase() const { return valuePhase_; }
     float drawnDeformScale() const { return deformScale_ * shapePhase_; }
     void setRestOutline(bool on) { updateContent(showRest_, on); }
@@ -444,8 +446,17 @@ public:
     // Query the visible, possibly deformed result mesh. The returned point is in model space.
     bool probeScalar(const std::string& field, Vec3 origin, Vec3 direction,
                      Vec3& point, Vec3& displacement, float& value) const;
-    // How the result moves at the mesh vertex nearest to an undeformed model point.
-    std::array<float, 3> displacementNear(const std::array<float, 3>& point) const;
+    // How the result moves at the mesh vertex nearest to an undeformed model point, and how far it is drawn
+    // from its place at this moment.
+    struct Movement {
+        std::array<float, 3> now{}, later{};
+    };
+    Movement movementNear(const std::array<float, 3>& point) const;
+    std::array<float, 3> drawnShift(const Movement& m) const {
+        std::array<float, 3> out{};
+        for (int k = 0; k < 3; ++k) out[k] = deformScale_ * (shapePhase_ * m.now[k] + latePhase_ * m.later[k]);
+        return out;
+    }
     // Where the drawn field is highest (or lowest) on the visible bodies, in model space.
     bool scalarExtreme(const std::string& field, bool lowest,
                        Vec3& point, Vec3& displacement, float& value) const;
@@ -601,6 +612,7 @@ private:
         std::vector<float> probeValues;
         std::vector<float> basePos;   // undeformed positions (3*n)
         std::vector<float> disp;      // 3*n displacement (empty = none)
+        std::vector<float> dispLater; // 3*n, a quarter of a swing later (empty = none)
         bool hasScalar = false;
         float scalarMin = 0.0f, scalarMax = 1.0f;
         bool visible = true;          // per-body hide/show (Solid Bodies folder)
@@ -905,7 +917,7 @@ private:
     bool colormap_ = false;
     result_ramp::Display scalarDisplay_;
     float deformScale_ = 0.0f;
-    float shapePhase_ = 1.0f, valuePhase_ = 1.0f;
+    float shapePhase_ = 1.0f, latePhase_ = 0.0f, valuePhase_ = 1.0f;
     bool showRest_ = true, restColorSet_ = false;
     float restColor_[3] = {};
     bool meshEdges_ = false;

@@ -175,8 +175,9 @@ std::vector<uint8_t> scalar_chunk(uint32_t body_id, const std::string& name,
                                   const std::vector<float>& values, float vmin, float vmax);
 
 // DISP payload: u32 body_id · f32 scale_hint · u32 n · f32[3*n]  (vectors is flat 3*n)
+// `later` writes the same payload as DSPQ: the movement a quarter of a swing after that DISP.
 std::vector<uint8_t> disp_chunk(uint32_t body_id, float scale_hint,
-                                const std::vector<float>& vectors);
+                                const std::vector<float>& vectors, bool later = false);
 
 // LINS payload: str name · u32 n_lines · u32[n_lines] pts_per_line · u32 total_pts ·
 //   f32[3*total_pts] · u8 has_scalar · (f32[total_pts] scalars iff has_scalar).

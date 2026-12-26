@@ -23,6 +23,7 @@ struct Clip {
     Kind kind = Kind::None;
     bool back = true;           // Load and Shape: return to the start
     bool sized = false;         // Swing: the movement was solved in millimetres
+    bool circles = false;       // Swing: the part turns, so its points run in ellipses
     std::vector<double> times;  // Time: seconds of each solved state, ascending
     int states = 0;             // Time and Motion: how many solved states there are
     // The last frame leads into the first one, so a loop does not jump or stop.
@@ -34,6 +35,7 @@ struct Clip {
 
 struct Pose {
     float shape = 1.0f;  // times the solved displacement
+    float late = 0.0f;   // times the displacement a quarter of a swing later
     float load = 1.0f;   // times the solved field
     int state = -1;      // solved state to show, or -1
     double time = 0.0;   // Time: seconds of simulated time
@@ -53,6 +55,10 @@ inline Pose poseAt(const Clip& clip, double phase) {
     case Kind::Swing:
         pose.shape = float(std::sin(2.0 * kPi * phase));
         pose.load = std::fabs(pose.shape);
+        if (clip.circles) {  // the colour is the longest reach of each point, which it keeps
+            pose.late = float(-std::cos(2.0 * kPi * phase));
+            pose.load = 1.0f;
+        }
         break;
     case Kind::Time: {
         if (clip.times.empty()) break;

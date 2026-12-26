@@ -294,6 +294,10 @@ void test_result_chunks() {
     CHECK(render::displacementFor(mesh, 1, &mesh.scalars[0]) == 0);
     CHECK(render::displacementFor(mesh, 1, &mesh.scalars[1]) == 1);
     CHECK(render::displacementFor(mesh, 2, nullptr) == -1);
+    CHECK(mesh.laterDisplacements.empty());
+    // A turning part: each shape again, a quarter of a swing later.
+    CHECK(parse({{"BODY", body()}, {"SCLR", scalar("mode_amplitude")}, {"DISP", shape(1)}, {"DSPQ", shape(2)}}));
+    CHECK(mesh.displacements.size() == 1 && mesh.laterDisplacements.size() == 1 && mesh.laterDisplacements[0].vec[0] == 2.0f);
     // A static result: several fields, one shape for all of them.
     CHECK(parse({{"BODY", body()}, {"SCLR", scalar("von_mises")}, {"SCLR", scalar("fos")}, {"DISP", shape(3)}}));
     CHECK(render::displacementFor(mesh, 1, &mesh.scalars[1]) == 0);

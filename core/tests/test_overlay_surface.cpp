@@ -212,8 +212,8 @@ bool read_scalar_wire(const std::string& uri, const std::string& wanted,
     return found;
 }
 
-// The k-th DISP chunk of an overlay.
-std::vector<float> read_shape_wire(const std::string& uri, int k) {
+// The k-th DISP chunk of an overlay, or the k-th of another tag with the same payload.
+std::vector<float> read_shape_wire(const std::string& uri, int k, const char* tag = "DISP") {
     chudware::aicm_handoff::Mapping mapping;
     std::string err;
     std::vector<float> out;
@@ -221,7 +221,7 @@ std::vector<float> read_shape_wire(const std::string& uri, int k) {
     for (size_t off = 12; off + 12 <= mapping.size;) {
         const uint8_t* p = mapping.data + off + 12;
         const uint64_t size = u64le(mapping.data + off + 4);
-        if (std::memcmp(mapping.data + off, "DISP", 4) == 0 && k-- == 0) {
+        if (std::memcmp(mapping.data + off, tag, 4) == 0 && k-- == 0) {
             out.resize(static_cast<size_t>(u32le(p + 8)) * 3);
             for (size_t i = 0; i < out.size(); ++i) out[i] = f32le(p + 12 + i * 4);
             break;
@@ -437,6 +437,7 @@ TEST_CASE("modal overlay: every mode keeps its own shape and amplitude") {
     REQUIRE(first.size() == fs.body.pos.size());
     REQUIRE(second.size() == fs.body.pos.size());
     CHECK(read_shape_wire(uri, 2).empty());
+    CHECK(read_shape_wire(uri, 0, "DSPQ").empty());
     for (size_t v = 0; v < fs.surf_to_vol.size(); ++v) {
         const float* p = &fs.body.pos[v * 3];
         CHECK(rigid.values[v] == 1.0f);
@@ -449,6 +450,37 @@ TEST_CASE("modal overlay: every mode keeps its own shape and amplitude") {
     CHECK(*std::max_element(bent.values.begin(), bent.values.end()) == 1.0f);
     shapes.pop_back();
     CHECK(chudware::sim::modal_overlay("", m.points, m.tets, 10, shapes, 0.0, why).empty());
+}
+
+TEST_CASE("modal overlay: the points of a turning part keep both ends of their ellipse, and its longest reach as color") {
+    const BoxMesh m = promote_to_tet10(make_box_tet4(6, 2, 2, 12.0, 1.0, 1.0));
+    const size_t nodes = m.points.size() / 3;
+    std::vector<double> now, later;
+    for (size_t i = 0; i < 2 * nodes; ++i) now.insert(now.end(), {0.0, 1.0, 0.0});
+    // Mode 1 goes on across it, up to twice as far. Mode 2 goes on along it, so the points run on a line.
+    for (size_t i = 0; i < nodes; ++i) later.insert(later.end(), {0.0, 0.0, m.points[i * 3] / 6});
+    for (size_t i = 0; i < nodes; ++i) later.insert(later.end(), {0.0, m.points[i * 3] / 12, 0.0});
+    HandoffCleanup cleanup;
+    std::string why;
+    const std::string uri = chudware::sim::modal_overlay("", m.points, m.tets, 10, now, 0.0, why, "mode_amplitude", later);
+    REQUIRE_FALSE(uri.empty());
+    const FeaSurface fs = fea_surface_body(m.points, m.tets, 10);
+    ScalarWire across, along;
+    REQUIRE(read_scalar_wire(uri, "mode_amplitude", across));
+    REQUIRE(read_scalar_wire(uri, "mode_amplitude_2", along));
+    const auto first = read_shape_wire(uri, 0, "DSPQ"), second = read_shape_wire(uri, 1, "DSPQ");
+    REQUIRE(first.size() == fs.body.pos.size());
+    REQUIRE(second.size() == fs.body.pos.size());
+    CHECK(read_shape_wire(uri, 1).size() == second.size());
+    for (size_t v = 0; v < fs.surf_to_vol.size(); ++v) {
+        const double x = fs.body.pos[v * 3] / 12.0;
+        CHECK(first[v * 3 + 2] == doctest::Approx(2 * x));
+        CHECK(second[v * 3 + 1] == doctest::Approx(x));
+        CHECK(across.values[v] == doctest::Approx(std::max(1.0, 2 * x) / 2));
+        CHECK(along.values[v] == doctest::Approx(std::hypot(1.0, x) / std::sqrt(2.0)));
+    }
+    later.pop_back();
+    CHECK(chudware::sim::modal_overlay("", m.points, m.tets, 10, now, 0.0, why, "mode_amplitude", later).empty());
 }
 
 // ── tet4: vertices = unique boundary nodes; no interior node leaks ─────────────

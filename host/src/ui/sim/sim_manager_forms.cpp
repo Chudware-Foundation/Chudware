@@ -1232,7 +1232,7 @@ void SimManager::drawWeightCard(AppState &st, Study &s) {
         changed |= kit::fieldVec3("at", "Point on the axis", s.spinAt,
                                   kit::FieldOpts().withUnit(kit::unitText(u.len)).withScale(u.lenFromMm).withTip(
                                       "Any point the axis goes through."));
-        changed |= kit::fieldVec3("spin_up", "Change of speed", s.spinUp,
+        if (!vibrates(s.type) || s.spinUp[0] || s.spinUp[1] || s.spinUp[2]) changed |= kit::fieldVec3("spin_up", "Change of speed", s.spinUp,
                                   kit::FieldOpts().withUnit("rad/s\xc2\xb2").withTip(
                                       "Zero at a steady speed. A part that starts or brakes is also pulled against the "
                                       "change. Along the axis: faster. Against it: slower."));
@@ -1243,7 +1243,8 @@ void SimManager::drawWeightCard(AppState &st, Study &s) {
     if (s.type == StudyType::Buckling && pullsItself(s))
       kit::dimText("The load factor multiplies it together with the loads.");
     if (vibrates(s.type) && pullsItself(s))
-      kit::dimText("It presses or pulls on the part while that vibrates, and so changes the frequencies.");
+      kit::dimText(s.spins && turns ? "The rotation changes the frequencies. They are those that the turning part feels, and its fixtures turn with it."
+                                    : "It presses or pulls on the part while that vibrates, and so changes the frequencies.");
     if (changed) persist(st, s);
   }
   kit::cardEnd();

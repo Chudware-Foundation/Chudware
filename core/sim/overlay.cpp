@@ -174,11 +174,11 @@ bool append_scalar(std::vector<std::vector<uint8_t>>& chunks, const char* name,
 }
 
 bool append_displacement(std::vector<std::vector<uint8_t>>& chunks, double scale_hint,
-                         const std::vector<double>& displacement) {
+                         const std::vector<double>& displacement, bool later = false) {
     if (!finite_f32(scale_hint) || !(scale_hint > 0.0)) return false;
     std::vector<float> f32;
     if (!to_f32_exact(displacement, f32) || f32.empty()) return false;
-    chunks.push_back(aicm::disp_chunk(1, static_cast<float>(scale_hint), f32));
+    chunks.push_back(aicm::disp_chunk(1, static_cast<float>(scale_hint), f32, later));
     return !chunks.back().empty();
 }
 
@@ -683,7 +683,7 @@ std::string modal_overlay(const std::string& step_path,
                           const std::vector<double>& vol_points,
                           const std::vector<int>& tets, int nodes_per_elem,
                           const std::vector<double>& mode_shapes, double freq_hz,
-                          std::string& why, const std::string& field) {
+                          std::string& why, const std::string& field, const std::vector<double>& quarter) {
     (void)step_path;
     try {
         chudware::prof::phases::StudyScope _study("overlay_modal");
@@ -700,21 +700,35 @@ std::string modal_overlay(const std::string& step_path,
 
         const size_t mode_size = vol_nodes * 3, modes = mode_shapes.size() / mode_size;
         if (modes == 0 || mode_shapes.size() % mode_size != 0) return {};
+        const bool ellipses = !quarter.empty();
+        if (ellipses && quarter.size() != mode_shapes.size()) return {};
         const size_t m = fs.surf_to_vol.size();
-        const size_t shown = std::min(modes, std::max<size_t>(1, kMaxModeBytes / (m * 16)));
+        const size_t shown = std::min(modes, std::max<size_t>(1, kMaxModeBytes / (m * (ellipses ? 28 : 16))));
         const double bb_diag = bbox_diag(surface_verts(bt));
         if (!(bb_diag > 0.0)) return {};
 
         std::vector<std::vector<uint8_t>> chunks;
         for (size_t k = 0; k < shown; ++k) {
-            const auto first = mode_shapes.begin() + static_cast<std::ptrdiff_t>(k * mode_size);
-            const std::vector<double> shape(first, first + static_cast<std::ptrdiff_t>(mode_size));
-            std::vector<double> dvec_s;
-            if (!map_to_surface_direct(fs.surf_to_vol, shape, vol_nodes, 3, dvec_s)) return {};
+            const auto on_surface = [&](const std::vector<double>& shapes, std::vector<double>& out) {
+                const auto first = shapes.begin() + static_cast<std::ptrdiff_t>(k * mode_size);
+                return map_to_surface_direct(fs.surf_to_vol, std::vector<double>(first, first + static_cast<std::ptrdiff_t>(mode_size)),
+                                             vol_nodes, 3, out);
+            };
+            std::vector<double> dvec_s, later_s;
+            if (!on_surface(mode_shapes, dvec_s) || (ellipses && !on_surface(quarter, later_s))) return {};
             std::vector<double> mag(m);
             for (size_t i = 0; i < m; ++i) {
                 mag[i] = std::hypot(dvec_s[3 * i + 0],
                                     std::hypot(dvec_s[3 * i + 1], dvec_s[3 * i + 2]));
+                if (ellipses) {  // the longest of now * cos + later * sin
+                    double now = 0, later = 0, both = 0;
+                    for (size_t c = 3 * i; c < 3 * i + 3; ++c) {
+                        now += dvec_s[c] * dvec_s[c];
+                        later += later_s[c] * later_s[c];
+                        both += dvec_s[c] * later_s[c];
+                    }
+                    mag[i] = std::sqrt(0.5 * (now + later) + std::hypot(0.5 * (now - later), both));
+                }
                 if (!finite_f32(mag[i])) return {};
             }
             const double peak_mag = *std::max_element(mag.begin(), mag.end());
@@ -724,7 +738,8 @@ std::string modal_overlay(const std::string& step_path,
                 for (double& a : mag) a /= peak_mag;
             const std::string name = k ? field + "_" + std::to_string(k + 1) : field;
             if (!append_scalar(chunks, name.c_str(), mag, true) ||
-                !append_displacement(chunks, scale_hint, dvec_s))
+                !append_displacement(chunks, scale_hint, dvec_s) ||
+                (ellipses && !append_displacement(chunks, scale_hint, later_s, true)))
                 return {};
         }
         why = "the plot could not be stored";

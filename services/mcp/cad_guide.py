@@ -182,7 +182,10 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces, loads, body_loads
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
   loads and body_loads={"gravity_g":[0,0,-1]} are what the part carries while it vibrates. Tension
   raises the frequencies, compression lowers them to zero where the part buckles. Give them for
-  slender and thin parts. A part that buckles under the load is refused. Rotation is not supported.
+  slender and thin parts. A part that buckles under the load is refused.
+  body_loads={"rotation":{"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} gives the frequencies of a turning
+  blade, wheel or shaft as the part feels them, below its first critical speed. What stands still
+  outside shakes it at the speed in Hz and at multiples of that: keep the frequencies away from them.
   An assembly or mixed part: omit material and each body uses the one applied to it (name one
   body in per_body, without a default, to change only that body), or pass
   material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid

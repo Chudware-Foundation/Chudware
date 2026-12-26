@@ -903,7 +903,7 @@ private:
     // Where the two bodies of each touching pair meet, per glyph mesh.
     mutable std::map<std::pair<uint32_t, uint32_t>, render::FaceSamples> touching_;
     // Movement of the shown result at the points of a face, for the result mesh numbered here.
-    mutable std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> pointShift_;
+    mutable std::unordered_map<uint64_t, std::vector<Renderer::Movement>> pointShift_;
     mutable uint64_t pointShiftMesh_ = 0;
     std::vector<Condition> conditions_;          // of this frame, with what the callouts need
     std::vector<ConditionBatch> conditionBatches_;

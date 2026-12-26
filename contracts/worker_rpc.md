@@ -5244,7 +5244,7 @@ argument, `body_loads`.
 
 `sim_run_modal` takes `loads`, as in `sim_run_static`, and `gravity_g`, which also pulls on `masses`. The part carries them while it
 vibrates, and the frequencies are those of the loaded part. Before, both were left out: a study that holds them gives other
-frequencies now. They need `fixtures` and `mesh_order` 2. `rotation` is refused. With a load the result has:
+frequencies now. They need `fixtures` and `mesh_order` 2. For `rotation` see below. With a load the result has:
 
 - `steady_load: {force_n: [x, y, z], max_disp_mm}`: the sum of all loads, and how far they move the part. Also `body_load`
   with `gravity_g`, and `plausibility`.
@@ -5252,8 +5252,18 @@ frequencies now. They need `fixtures` and `mesh_order` 2. `rotation` is refused.
 - Warnings that start with `large_movement:`, `pressure_direction:` (a solid that presses and keeps its direction gives another
   frequency) and, with `base_motion`, `steady_stress_not_included:`.
 
-`run_fea_modal` and `sim_run` take them as `loads` and `body_loads: {gravity_g}`. In the app they are on the page Loads of frequency
+`run_fea_modal` and `sim_run` take them as `loads` and `body_loads: {gravity_g, rotation}`. In the app they are on the page Loads of frequency
 and vibration studies, with the attached masses.
+
+### A turning part in `sim_run_modal` (2026-12-26, additive)
+
+`sim_run_modal` takes `rotation: {axis, at?, rpm}` too. The frequencies are those of the part while it turns, as the part itself feels
+them. Refused: `alpha_rad_s2`, `gravity_g` across the axis, `base_motion`, and a speed at or above the first critical one. The result has:
+
+- `quarter_shapes`, as large as `mode_shapes`: each shape a quarter of a swing later. A node moves as `mode_shapes * cos + quarter_shapes * sin`,
+  in an ellipse. The plot has them as `DSPQ` (mesh_format.md section 7), the VTU file as `quarter_mode_1`, ...
+- No `participation`: these shapes do not take part in a shake one direction at a time.
+- `steady_load.rpm`.
 
 ## Motion of each body in the dynamics of `simulate_motion` (2026-12-26, additive)
 

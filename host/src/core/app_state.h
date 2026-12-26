@@ -1837,6 +1837,7 @@ struct AppState {
     std::vector<std::string> docMeshFields;  // names of the loaded overlay's scalar fields
     std::vector<std::string> docMeshStates;  // its states over time, "temperature@<seconds>"
     bool docMeshHasDisp = false;       // the loaded overlay carries a displacement field
+    bool docMeshCircles = false;       // and its points run in ellipses (DSPQ)
     float dispScaleHint = 1.0f;        // suggested deform multiplier from the last overlay
     std::string legendNote;            // extra legend lines for the active scalar ("" = none)
     float legendLineTop = 0.0f;        // speed at the top colour of the flow lines, m/s, set every frame (0 = no lines)

@@ -176,11 +176,11 @@ std::vector<uint8_t> scalar_chunk(uint32_t body_id, const std::string& name,
 }
 
 std::vector<uint8_t> disp_chunk(uint32_t body_id, float scale_hint,
-                                const std::vector<float>& vectors) {
+                                const std::vector<float>& vectors, bool later) {
     std::vector<uint8_t> p;
     const size_t n3 = (vectors.size() / 3) * 3;
     p.reserve(24 + 4 * n3);
-    chunk_header(p, "DISP", 12 + 4 * n3);
+    chunk_header(p, later ? "DSPQ" : "DISP", 12 + 4 * n3);
     put_u32(p, body_id);
     put_f32(p, scale_hint);
     // n = floor(len/3) (contract: u32 n · f32[3*n]).

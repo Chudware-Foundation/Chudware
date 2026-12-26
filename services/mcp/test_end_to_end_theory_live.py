@@ -363,8 +363,22 @@ def test_a_load_along_a_beam_changes_its_frequency(tools):
         assert out["steady_load"]["force_n"][0] == pytest.approx(pull * unit, rel=1e-6)
     gone = json.loads(tools["run_fea_modal"](**study, loads=[{"face": "+x", "force": [-2.6 * unit, 0, 0]}]))
     assert not gone["ok"] and "buckles under this load" in json.dumps(gone)
-    refused = json.loads(tools["run_fea_modal"](**study, body_loads={"rotation": {"axis": [1, 0, 0], "rpm": 100}}))
-    assert not refused["ok"] and "turning part" in json.dumps(refused)
+
+
+def test_a_turning_blade_vibrates_faster(tools):
+    """Clamped blade that turns about its root: omega L^2 sqrt(rho A / E I) of the first swing out of the plane of rotation is
+    3.5160 at rest and 5.5850 at the speed 4 in the same unit (Wright, Smith, Thresher and Wang, 1982)."""
+    length, wide, thick = 200.0, 8.0, 4.0
+    doc = _part(tools, "e2e blade", _box("Blade", (length, wide, thick), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=2)
+    unit = math.sqrt(E * thick**2 / 12 / (RHO * 1e-9)) / length**2
+    spin = {"axis": [0, 0, 1], "at": [0, wide / 2, 0], "rpm": 4 * unit * 30 / math.pi}
+    out = _run(tools, "run_fea_modal", **study, body_loads={"rotation": spin})
+    free = _run(tools, "run_fea_modal", **study)
+    assert _frequencies(out)[0] / _frequencies(free)[0] == pytest.approx(5.5850 / 3.5160, rel=0.01)
+    assert out["steady_load"]["rpm"] == pytest.approx(spin["rpm"])
+    across = json.loads(tools["run_fea_modal"](**study, body_loads={"rotation": spin, "gravity_g": [1, 0, 0]}))
+    assert not across["ok"] and "weight across the axis" in json.dumps(across)
 
 
 def test_a_frequency_says_how_much_the_mesh_adds(tools):

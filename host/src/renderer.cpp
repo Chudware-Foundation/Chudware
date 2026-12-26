@@ -478,7 +478,7 @@ uint64_t meshBufferBytes(const std::vector<Renderer::PartMesh>& parts) {
         bytes += (positions + m.normals.size() + m.edgeLines.size()) * sizeof(float);
         bytes += uint64_t(m.indices.size()) * sizeof(unsigned int);
         if (p.scalar.size() == positions / 3) bytes += uint64_t(p.scalar.size()) * sizeof(float);
-        if (!p.disp.empty()) bytes += (positions * 2 + p.disp.size()) * sizeof(float);
+        if (!p.disp.empty()) bytes += (positions * 2 + p.disp.size() + p.dispLater.size()) * sizeof(float);
         bytes += (p.outline.size() * 2 + p.elements.size()) * sizeof(uint32_t);
         if (!p.scalarName.empty() && p.scalar.size() == positions / 3) {
             bytes += p.scalar.size() * sizeof(float) + m.indices.size() * sizeof(uint32_t);
@@ -516,6 +516,7 @@ std::array<uint64_t, 2> partContentKey(const std::vector<Renderer::PartMesh>& pa
         key.vector(p.scalar);
         key.scalar(p.scalarMin); key.scalar(p.scalarMax);
         key.vector(p.disp);
+        key.vector(p.dispLater);
         key.vector(p.outline);
         key.vector(p.elements);
     }
@@ -1677,7 +1678,9 @@ void Renderer::uploadDeformed(Sub& s) {
         std::fprintf(stderr, "[render] deform skipped: disp=%zu != basePos=%zu (body %u)\n",
                      s.disp.size(), s.basePos.size(), s.body_id);
     if (s.disp.empty() || s.disp.size() != s.basePos.size() || s.vboPos == 0) return;
-    const auto shape = render::deformedShape(s.basePos, s.disp, s.probeIndices, drawnDeformScale());
+    const auto shape = s.dispLater.size() == s.disp.size()
+        ? render::deformedShape(s.basePos, render::posedMovement(s.disp, s.dispLater, shapePhase_, latePhase_), s.probeIndices, deformScale_)
+        : render::deformedShape(s.basePos, s.disp, s.probeIndices, drawnDeformScale());
     glBindBuffer(GL_ARRAY_BUFFER, s.vboPos);
     glBufferSubData(GL_ARRAY_BUFFER, 0, shape.pos.size() * sizeof(float), shape.pos.data());
     glBindBuffer(GL_ARRAY_BUFFER, s.vboNrm);
@@ -1700,7 +1703,7 @@ void Renderer::drawResultLines(int colorLoc) {
         }
         glLineWidth(edgeWidthPx_ * (float)SS);
         draw(s.outline);
-        if (showRest_ && drawnDeformScale() != 0.0f && s.restOutline.count) {
+        if (showRest_ && deformScale_ != 0.0f && (shapePhase_ != 0.0f || !s.dispLater.empty()) && s.restOutline.count) {
             float faint[3];  // halfway to the background: the part before it moved
             for (int i = 0; i < 3; ++i)
                 faint[i] = restColorSet_ ? restColor_[i] : 0.5f * (bgMid_[i] + edgeLineColor_[i]);
@@ -1716,9 +1719,10 @@ void Renderer::setDeformScale(float sc) {
     for (auto& s : subs_) uploadDeformed(s);
 }
 
-void Renderer::setResultPhase(float shape, float value) {
+void Renderer::setResultPhase(float shape, float value, float late) {
     updateContent(valuePhase_, value);
-    if (updateContent(shapePhase_, shape) && deformScale_ != 0.0f)
+    const bool turned = updateContent(latePhase_, late);
+    if ((updateContent(shapePhase_, shape) || turned) && deformScale_ != 0.0f)
         for (auto& s : subs_) uploadDeformed(s);
 }
 
@@ -1747,9 +1751,17 @@ bool Renderer::probeScalar(const std::string& field, Vec3 origin, Vec3 direction
     };
     render::ScalarHit hit;
     for (const auto& s : subs_)
-        if (s.visible && s.scalarName == field)
-            render::probeTriangles(s.basePos, s.probeIndices, s.probeValues, s.disp, drawnDeformScale(),
-                                   origin, direction, visible, hit);
+        if (s.visible && s.scalarName == field) {
+            const bool circles = !s.dispLater.empty() && s.dispLater.size() == s.disp.size();
+            const float before = hit.distance;
+            render::probeTriangles(s.basePos, s.probeIndices, s.probeValues,
+                                   circles ? render::posedMovement(s.disp, s.dispLater, shapePhase_, latePhase_) : s.disp,
+                                   circles ? deformScale_ : drawnDeformScale(), origin, direction, visible, hit);
+            if (circles && hit.distance < before) {
+                const auto now = movementNear({hit.point.x, hit.point.y, hit.point.z}).now;
+                hit.displacement = {now[0], now[1], now[2]};
+            }
+        }
     if (!std::isfinite(hit.value)) return false;
     point = hit.point;
     displacement = hit.displacement;
@@ -1757,8 +1769,8 @@ bool Renderer::probeScalar(const std::string& field, Vec3 origin, Vec3 direction
     return true;
 }
 
-std::array<float, 3> Renderer::displacementNear(const std::array<float, 3>& point) const {
-    std::array<float, 3> move{};
+Renderer::Movement Renderer::movementNear(const std::array<float, 3>& point) const {
+    Movement move;
     float nearest = FLT_MAX;
     for (const auto& s : subs_) {
         if (s.disp.size() != s.basePos.size()) continue;
@@ -1767,7 +1779,9 @@ std::array<float, 3> Renderer::displacementNear(const std::array<float, 3>& poin
                         z = s.basePos[i + 2] - point[2], d = x * x + y * y + z * z;
             if (d >= nearest) continue;
             nearest = d;
-            move = {s.disp[i], s.disp[i + 1], s.disp[i + 2]};
+            move.now = {s.disp[i], s.disp[i + 1], s.disp[i + 2]};
+            move.later = {};
+            if (s.dispLater.size() == s.disp.size()) move.later = {s.dispLater[i], s.dispLater[i + 1], s.dispLater[i + 2]};
         }
     }
     return move;
@@ -2059,9 +2073,11 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
                 if (source.documentBody) s.basePos = m.positions;
                 else s.basePos = std::move(source.mesh.positions);
                 s.disp = std::move(source.disp);
+                s.dispLater = std::move(source.dispLater);
             } else {
                 s.basePos = m.positions;
                 s.disp = part.disp;
+                s.dispLater = part.dispLater;
             }
         }
         refreshPreviewRuns(s);

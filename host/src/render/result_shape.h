@@ -13,6 +13,14 @@ struct ResultShape {
     std::vector<float> pos, nrm;
 };
 
+// The movement of points that run in ellipses, between the one `now` and the one a quarter of a swing `later`.
+inline std::vector<float> posedMovement(const std::vector<float>& now, const std::vector<float>& later,
+                                        float shape, float late) {
+    std::vector<float> out(now.size());
+    for (size_t i = 0; i < now.size() && i < later.size(); ++i) out[i] = shape * now[i] + late * later[i];
+    return out;
+}
+
 // `idx` must index `base`. Vertices on sharp edges are already split per side (mesh_format.md
 // section 7), so summing over each vertex's own triangles keeps edges sharp.
 inline ResultShape deformedShape(const std::vector<float>& base, const std::vector<float>& disp,

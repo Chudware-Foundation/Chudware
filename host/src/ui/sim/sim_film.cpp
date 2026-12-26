@@ -68,17 +68,20 @@ void Job::frameCamera(const std::vector<Renderer::PartMesh>& parts) {
             x0 = std::min(x0, x); x1 = std::max(x1, x);
             y0 = std::min(y0, y); y1 = std::max(y1, y);
         };
-        const float ends[] = {0.0f, 1.0f, film.clip.kind == Kind::Swing ? -1.0f : 0.0f};
+        const float ends[] = {0.0f, 1.0f, film.clip.kind == Kind::Swing ? -1.0f : 0.0f, 0.0f, 0.0f};
+        const float late[] = {0.0f, 0.0f, 0.0f, 1.0f, -1.0f};
         const auto include = [&](const std::vector<Renderer::PartMesh>& some) {
             for (const auto& part : some) {
                 const auto& p = part.documentBody ? part.documentBody->pos : part.mesh.positions;
+                const bool circles = part.dispLater.size() == p.size();
                 const bool moves = part.disp.size() == p.size() && film.deformScale != 0.0f;
                 for (size_t i = 0; i + 2 < p.size(); i += 3)
-                    for (int e = 0; e < (moves ? 3 : 1); ++e) {
-                        const float s = moves ? ends[e] * film.deformScale : 0.0f;
-                        point({p[i] + (moves ? s * part.disp[i] : 0.0f),
-                               p[i + 1] + (moves ? s * part.disp[i + 1] : 0.0f),
-                               p[i + 2] + (moves ? s * part.disp[i + 2] : 0.0f)});
+                    for (int e = 0; e < (!moves ? 1 : circles ? 5 : 3); ++e) {
+                        const auto at = [&](size_t k) {
+                            return p[k] + (moves ? film.deformScale * ends[e] * part.disp[k] : 0.0f) +
+                                   (moves && circles ? film.deformScale * late[e] * part.dispLater[k] : 0.0f);
+                        };
+                        point({at(i), at(i + 1), at(i + 2)});
                     }
             }
         };
@@ -153,6 +156,7 @@ bool Job::prepare(std::string& why) {
         shapes.back().mesh.positions =
             part.documentBody ? part.documentBody->pos : part.mesh.positions;
         shapes.back().disp = part.disp;
+        shapes.back().dispLater = part.dispLater;
     }
     renderer.setMeshes(std::move(parts));
     renderer.setFramingFrozen(true);
@@ -177,7 +181,7 @@ std::vector<unsigned char> Job::draw(int frame) {
         if (film.clip.kind == Kind::Motion) renderer.setMeshes(film.parts(state));
         else renderer.setScalarValues(film.states->values[state]);
     }
-    renderer.setResultPhase(pose.shape, valueGain(film.safetyFactor, pose.load));
+    renderer.setResultPhase(pose.shape, valueGain(film.safetyFactor, pose.load), pose.late);
 
     std::vector<unsigned char> rgba;
     if (options.background == FilmOptions::Transparent) {

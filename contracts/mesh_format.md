@@ -204,6 +204,11 @@ point that moves most). In every
 other case the first `DISP` belongs to all scalars. A reader that predates this section shows the
 first shape for every field.
 
+**Points that run in ellipses** (2026-12-26). `DSPQ` has the payload of `DISP`: the same shape a quarter of a swing later, for a
+part that turns while it vibrates. There is one for each `DISP`, in their order, or none. At the angle `a` of the swing a vertex
+stands at `vec_DISP * cos a + vec_DSPQ * sin a` from its place, and the scalar is the longest such distance. A reader that does
+not know `DSPQ` skips it and shows the `DISP`.
+
 **States over time.** A scalar named `<field>@<seconds>` is `<field>` at that time of a transient
 run (`temperature@2.5`), in the same units. States are written in time order; a reader plays them
 and does not offer them as fields of their own.

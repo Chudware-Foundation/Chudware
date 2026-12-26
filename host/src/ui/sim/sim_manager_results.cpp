@@ -816,9 +816,11 @@ bool SimManager::handleResultProbe(AppState &st, const simscene::ViewportCtx &vp
   for (size_t i = 0; i < study.resultProbes.size(); ++i) {
     const auto &sample = study.resultProbes[i];
     if (sample.field != st.activeScalarField) continue;
+    auto movement = st.docMeshCircles ? st.renderer->movementNear(sample.position) : Renderer::Movement{};
+    movement.now = sample.displacement;
+    const auto shift = st.renderer->drawnShift(movement);
     float p[3];
-    for (int axis = 0; axis < 3; ++axis)
-      p[axis] = sample.position[axis] + st.renderer->drawnDeformScale() * sample.displacement[axis];
+    for (int axis = 0; axis < 3; ++axis) p[axis] = sample.position[axis] + shift[axis];
     ImVec2 screen;
     if (!simscene::worldToScreen(vp, p, screen)) continue;
     const float radius = ImGui::GetTextLineHeight() * 0.75f;
@@ -1557,6 +1559,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (v.is_number()) force += v.get<double>() * v.get<double>();
       rows.push_back({"Under a load of", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force))});
       rows.push_back({"Which moves it", kit::fmtQuantity(moved * u.lenFromMm, kit::unitText(u.len))});
+      if (double rpm = 0.0; finiteNumber(load, "rpm", rpm)) rows.push_back({"Turning at", kit::fmtQuantity(rpm, "rpm")});
     }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
   } else if (thermalFlow) {

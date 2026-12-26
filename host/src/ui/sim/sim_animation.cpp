@@ -35,6 +35,7 @@ Clip clipOf(const AppState& st, const Study& s) {
 #endif
     } else if (st.docMeshHasDisp) {
         clip.sized = s.type == StudyType::FreqResponse;
+        clip.circles = st.docMeshCircles;
         clip.kind = s.type == StudyType::Modal || clip.sized ? Kind::Swing
                     : s.type == StudyType::Buckling ? Kind::Shape
                     : isStaticFamily(s.type)        ? Kind::Load
@@ -83,6 +84,9 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
         if (mode > 0 && mode <= (int)s.freqs.size())
             text += " of mode " + std::to_string(mode) + ", slowed down. The part does it " +
                     kit::fmtValue(s.freqs[mode - 1], 4) + " times a second";
+        if (double rpm = 0.0; clip.circles && finiteNumber(s.advResult.value("steady_load", nlohmann::json::object()), "rpm", rpm))
+            text += " while it turns at " + kit::fmtQuantity(rpm, "rpm") +
+                    ", seen from the turning part. Its points run round in ellipses, and the colors show how far each one gets";
         return text + ". A mode shape has no real size.";
     }
     case Kind::Time:
@@ -225,7 +229,7 @@ void Player::sync(AppState& st, const Study* shown) {
         r.setScalarValues(states_->values[pose.state]);
         shownState_ = pose.state;
     }
-    r.setResultPhase(pose.shape, valueGain(safetyFactor_, pose.load));
+    r.setResultPhase(pose.shape, valueGain(safetyFactor_, pose.load), pose.late);
 }
 
 void Player::seek(double phase) {

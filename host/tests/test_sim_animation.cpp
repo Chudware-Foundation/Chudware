@@ -58,7 +58,17 @@ static int frames() {
     swing.kind = Kind::Swing;
     CHECK(near(poseAt(swing, 0.25).shape, 1.0) && near(poseAt(swing, 0.75).shape, -1.0));
     CHECK(near(poseAt(swing, 0.75).load, 1.0));  // the far side is as strongly coloured
-    CHECK(near(poseAt(swing, 0.5).shape, 0.0));
+    CHECK(near(poseAt(swing, 0.5).shape, 0.0) && poseAt(swing, 0.5).late == 0.0f);
+    // A part that turns: the tip runs in a circle, always at full colour, from the later movement to the solved one.
+    swing.circles = true;
+    const std::vector<float> later{0,0,0, 0,0.4f,0, 0,0,0};
+    for (double phase : {0.0, 0.1, 0.25, 0.5, 0.8}) {
+        const Pose pose = poseAt(swing, phase);
+        const auto moved = render::posedMovement(disp, later, pose.shape, pose.late);
+        CHECK(near(std::hypot(moved[4], moved[5]), 0.4) && near(pose.load, 1.0));
+        CHECK(near(moved[4], -0.4 * std::cos(6.283185307179586 * phase)));
+        CHECK(near(moved[5], -0.4 * std::sin(6.283185307179586 * phase)));
+    }
 
     // Films that repeat do not show the same frame twice at the seam; others end on the result.
     CHECK(frameCount(4.0, 30) == 120);

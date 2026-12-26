@@ -2382,7 +2382,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     return chudware::sim::shaking_overlay(mesh.points, mesh.tets, mesh.nodes_per_elem, shaking, why);
                 return chudware::sim::modal_overlay(
                     step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,
-                    flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why);
+                    flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why, "mode_amplitude",
+                    flat_values<double>(field_or_empty(res, "quarter_shapes")));
             });
             return emit(std::move(res), out_json, 0);
         }
