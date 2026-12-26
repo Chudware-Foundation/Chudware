@@ -798,6 +798,35 @@ TEST_CASE("an arm over two stops: the worst load is the one that a sweep finds")
     CHECK(life["summary"]["cycle_loads"].size() <= 6);
 }
 
+TEST_CASE("a static study says when the stress was higher before the full load") {
+    const double touch = 185.185, root = 66.667;  // as for the arm that meets a stop
+    const auto run = [](const StoppedArm& arm, double force) {
+        const json out = chudware::sim::fea_run_static(arm.study(force, 0.0));
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+        const bool told = out.value("warnings", json::array()).dump().find("stress_higher_before") != std::string::npos;
+        CHECK(told == out["summary"].contains("higher_before"));
+        return out["summary"];
+    };
+    const StoppedArm arm({{50.0, 0.1}});
+    const json s = run(arm, 1.6 * touch);
+    REQUIRE(s.contains("higher_before"));
+    CHECK(s["higher_before"]["load"].get<double>() == doctest::Approx(1.0 / 1.6).epsilon(0.02));
+    CHECK(s["higher_before"]["max_von_mises_mpa"].get<double>() == doctest::Approx(root).epsilon(0.02));
+    CHECK(s["higher_before"]["min_fos"].get<double>() == doctest::Approx(370.0 / root).epsilon(0.02));
+    CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(0.85 * root).epsilon(0.02));
+    // Before it touches, and far past that, the end counts.
+    CHECK_FALSE(run(arm, 0.9 * touch).contains("higher_before"));
+    CHECK_FALSE(run(arm, 3.0 * touch).contains("higher_before"));
+    // Over two stops the stress rises, falls and rises again. The highest of 40 loads one by one was 36.6 MPa at
+    // 15 % and 55.1 MPa at 17 %.
+    const json twice = run(StoppedArm({{20.0, 0.01548}, {95.0, 0.15890}}), 735.0);
+    REQUIRE(twice.contains("higher_before"));
+    CHECK(twice["higher_before"]["max_von_mises_mpa"].get<double>() == doctest::Approx(36.6).epsilon(0.02));
+    const json steep = run(StoppedArm({{30.0, 0.06317}, {95.0, 0.21706}}), 883.0);
+    REQUIRE(steep.contains("higher_before"));
+    CHECK(steep["higher_before"]["max_von_mises_mpa"].get<double>() == doctest::Approx(55.1).epsilon(0.02));
+}
+
 TEST_CASE("a fatigue study refuses a material that yields") {
     json study = cube_study(json{{"ultimate_mpa", 440.0}, {"yield_mpa", 370.0}});
     study["material"]["plasticity"] = {{"yield_mpa", 370.0}, {"hardening_mpa", 1000.0}};

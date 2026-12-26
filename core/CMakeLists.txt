@@ -1433,6 +1433,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/inner_corner.cpp
       sim/fixed_face_stress.cpp
       sim/mesh_size_band.cpp
+      sim/stress_path.cpp
       sim/fea_run.cpp
       sim/fea_fatigue.cpp
       sim/fea_adaptive.cpp

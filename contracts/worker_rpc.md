@@ -5052,6 +5052,17 @@ it is refused as before.
   xz) with the change of the node stress per given load while the same places touch. Not with friction or yielding.
 - `inside_cycle: true` accepts a contact that begins at a few points. Its contact pressure is not reliable.
 
+## A higher stress before the full load (2026-12-26, additive)
+
+- A static study with contact, without friction or yielding, looks at how the stress starts and how it ends. When it could
+  have been more than 3 % higher in between, the loads that matter are solved too, up to 8.
+- `summary.higher_before` is there when the part was stressed most before the full load: `{load, max_von_mises_mpa,
+  min_fos}`, with `load` as a share of the full one. 0 means that the bolts are tight and no load acts yet. All other
+  values stay those of the full load. A `stress_higher_before` warning says the same, or that such a load was not found.
+- With bolts, or with a part that nothing holds before a gap closes, it only looks back from the full load. A stress that
+  rose, fell and rises again can then stay unnoticed.
+- A study that sets `stress_rate` itself gets no such check. With `bolts`, `stress_rate` leaves the tightening out.
+
 ## Glued faces carry load over their area (2026-12-25)
 
 - Bonded faces, and faces joined by `bond_gap_mm` or a weld, follow each other over the whole area where they lie over

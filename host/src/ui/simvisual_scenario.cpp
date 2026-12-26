@@ -79,6 +79,7 @@ struct Shot {
     bool legendDrawn = false;
     render::DocMesh solved;     // the solver's own file of the result on screen
     bool blocks = false;        // the two blocks on the plate are there
+    bool arm = false;     // the arm and its stop are in the model
     int partTab = -1;
     std::string board, network;
     std::vector<std::string> only;
@@ -841,6 +842,12 @@ constexpr double kStopModulus = 200000.0, kTouchLoad = 48.0 * kStopModulus * (20
 
 State::Step stopPictures(AppState& st, int) {
     const json summary = st.simManager->activeStudySummary();
+    if (g.states[g.index].name == "static_stop") {
+        const json before = summary.value("higher_before", json::object());
+        record("before", {{"ok", std::fabs(before.value("load", 0.0) * 1.6 - 1.0) < 0.05}, {"told", before}},
+               "the higher stress on the way was not found");
+        return State::Step::Done;
+    }
     const json worst = summary.value("crit_loads", json::array());
     record("turns", {{"ok", worst.size() == 2 && worst[0] == 0.0 && std::fabs(worst[1].get<double>() * 1.6 - 1.0) < 0.05}, {"between", worst},
                      {"solved", summary.value("cycle_loads", json())}},
@@ -1521,17 +1528,21 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, reopenedPictures});
-    s.push_back({"fatigue_stop", "sim_new_fatigue", [](AppState& st, json& d) {
+    const auto onStop = [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-60, 100, 50}),
                                      flat(st, {0, 0, -1}, {-5, 100, 24.9})});
         d["loads"] = json::array({force(flat(st, {1, 0, 0}, {60, 100, 50}), 0, 0, -1.6 * kTouchLoad)});
         d["material"] = {{"name", "Test steel"}, {"E_mpa", kStopModulus}, {"nu", 0.3}, {"density_g_cm3", 7.85},
                          {"yield_mpa", 350.0}, {"ultimate_mpa", 500.0}, {"endurance_mpa", 250.0}};
-        d["fatigue"]["load_type"] = 1;  // zero to full
         d["contact"] = {{"enabled", true}, {"max_gap_mm", 0.5}};
         d["interfaces"] = {{"default", "contact"}};
         d["mesh_fineness"] = 0.4;
         return true;
+    };
+    s.push_back({"static_stop", "sim_new_static", onStop, true, 900, nullptr, stopPictures});
+    s.push_back({"fatigue_stop", "sim_new_fatigue", [onStop](AppState& st, json& d) {
+        d["fatigue"]["load_type"] = 1;  // zero to full
+        return onStop(st, d);
     }, true, 900, nullptr, stopPictures});
     s.push_back({"board", nullptr, nullptr, false, 600, nullptr, boardPictures});
     s.push_back({"pipes", nullptr, nullptr, false, 900, nullptr, pipePictures});
@@ -1615,7 +1626,7 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if (s.name == "fatigue_stop") {
+        if ((s.name == "static_stop" || s.name == "fatigue_stop") && !std::exchange(g.arm, true)) {
             sm.handleCommand(st, "sim_material");
             if (!applyModel(st, json::array({boxOp("Arm", "new", 120, 20, 10, {0, 100, 50})})) ||
                 !applyModel(st, json::array({boxOp("Stop", "new", 10, 20, 20, {-5, 100, 34.9})}))) {

@@ -131,8 +131,9 @@ struct FeaStaticResult {
     // For each of FeaContactOptions::change_from: n, the same of the difference in stress.
     std::vector<std::vector<double>> von_mises_change;
     // With FeaContactOptions::stress_rate: node-averaged stress (xx, yy, zz, xy, yz, xz) per load, while the
-    // places that touch stay the same.
-    std::array<std::vector<double>, 6> stress_rate;
+    // places that touch stay the same. `stress_rate_start` is the same at the start of the load, where only
+    // those without a gap touch. It is empty when a part then has nothing to hold it.
+    std::array<std::vector<double>, 6> stress_rate, stress_rate_start;
     // Scalar mode: yield / node-averaged von Mises. Table mode: minimum incident
     // element factor of safety. Values are clamped to [0,15]; zero stress gives 15.
     std::vector<double> factor_of_safety;

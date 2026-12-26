@@ -71,6 +71,7 @@
 #include <gp_Vec.hxx>
 
 #include "sim/engine_build_id.h"
+#include "sim/stress_path.h"
 #include "sim/fea_bolts.h"
 #include "sim/fea_welds.h"
 #include "sim/fea_contact.h"
@@ -4023,6 +4024,104 @@ static void mark_linear_draft(nlohmann::json& out) {
     out["warnings"].insert(out["warnings"].begin(), kLinearDraft);
 }
 
+static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
+
+// Touching parts can be stressed more on the way to the full load than there (sim/stress_path.h). The straight lines
+// from no load and from the full one say whether a load between them matters. Only then is it solved. `share`
+// turns the stress of a node into a share of its own strength.
+static void report_higher_before(const json& study, const SimCancelToken& token, const FeaStaticResult& r,
+                                 const std::vector<double>& share, json& out) {
+    const bool bolted = study.contains("bolts") && !study["bolts"].empty();
+    if (!bolted && r.stress_rate_start == r.stress_rate) return;  // no gap closes, so stress follows load
+    const auto weigh = [&](std::array<std::vector<double>, 6>& tensor, double by) {
+        for (auto& part : tensor)
+            for (std::size_t i = 0; i < part.size(); ++i) part[i] *= share[i] * by;
+    };
+    std::vector<LoadState> states(1);
+    states[0].von_mises = r.von_mises;
+    states[0].tensor = {r.stress_xx, r.stress_yy, r.stress_zz, r.stress_xy, r.stress_yz, r.stress_xz};
+    states[0].counted = r.summary_node;
+    weigh(states[0].tensor, 1.0);
+    std::vector<SolvedLoad> loads = {{1.0, 0, r.stress_rate}};
+    weigh(loads[0].rate, 1.0);
+    const bool start_known = !bolted && !r.stress_rate_start[0].empty();
+    if (!start_known && !falls_from_more(states[0], loads[0])) return;
+
+    const auto worse = [](const json& a, const json& b) {
+        if (a["min_fos"].is_number() && b["min_fos"].is_number())
+            return a["min_fos"].get<double>() < 0.98 * b["min_fos"].get<double>();
+        return a["max_von_mises_mpa"].get<double>() > 1.02 * b["max_von_mises_mpa"].get<double>();
+    };
+    const auto headline = [](const json& result, double factor) {
+        const json& summary = result["summary"];
+        return json{{"load", round_nd(factor, 4)}, {"max_von_mises_mpa", summary["max_von_mises_mpa"]},
+                    {"min_fos", summary.value("min_fos", json())}};
+    };
+    const json full = headline(out, 1.0);
+    json worst = full;
+    std::string failed;
+    const auto solve_at = [&](double factor) {
+        const double applied = std::max(factor, 1e-6);  // bolts alone, with a load that shows how the stress goes on
+        json one = at_load(study, applied);
+        one["stress_rate"] = one["inside_cycle"] = true;
+        for (const char* file : {"vtu_path", "export_system_path"}) one.erase(file);
+        const json result = fea_run_static_impl(one, token);
+        if (!result.value("ok", false) || result["von_mises"].size() != share.size() || !result.contains("stress_rate")) {
+            failed = result.value("error", std::string("no answer at one of the loads"));
+            return false;
+        }
+        LoadState state;
+        SolvedLoad load{factor, states.size(), {}};
+        const char* const parts[] = {"stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz"};
+        for (std::size_t k = 0; k < 6; ++k) {
+            state.tensor[k] = result[parts[k]].get<std::vector<double>>();
+            load.rate[k] = result["stress_rate"][k].get<std::vector<double>>();
+        }
+        state.von_mises = result["von_mises"].get<std::vector<double>>();
+        state.counted = r.summary_node;
+        weigh(state.tensor, 1.0);
+        weigh(load.rate, 1.0 / applied);
+        states.push_back(std::move(state));
+        loads.push_back(std::move(load));
+        if (const json here = headline(result, factor); worse(here, worst)) worst = here;
+        return true;
+    };
+    bool all = true;
+    if (bolted) {
+        all = solve_at(0.0);
+    } else {
+        states.push_back(states[0].times(0.0));
+        loads.push_back({0.0, 1, r.stress_rate_start});
+        weigh(loads[1].rate, 1.0);
+    }
+    all = all && solve_between(states, loads, 0.0, 0.03, solve_at);
+    char text[420];
+    if (worst != full) {
+        out["summary"]["higher_before"] = worst;
+        const double at = worst["load"].get<double>();
+        char where[120], factor[120] = "";
+        if (at > 0.0)
+            std::snprintf(where, sizeof where, "at %.2g %% of it, where parts begin or stop touching", 100.0 * at);
+        else
+            std::snprintf(where, sizeof where, "once the bolts are tight, without any load");
+        if (worst["min_fos"].is_number() && full["min_fos"].is_number())
+            std::snprintf(factor, sizeof factor, ". The factor of safety is %.3g there and %.3g at the full load",
+                          worst["min_fos"].get<double>(), full["min_fos"].get<double>());
+        std::snprintf(text, sizeof text,
+                      "stress_higher_before: the part is stressed most before the full load: %.4g MPa %s%s",
+                      worst["max_von_mises_mpa"].get<double>(), where, factor);
+    } else if (!all) {
+        std::snprintf(text, sizeof text,
+                      "stress_higher_before: parts begin or stop touching while the load is applied, and the stress can "
+                      "be higher before the full load than at it. The highest was not found (%.200s)",
+                      failed.empty() ? "parts begin and stop touching at many loads" : failed.c_str());
+    } else {
+        return;
+    }
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    out["warnings"].push_back(text);
+}
+
 static nlohmann::json fea_run_static_impl(
     const nlohmann::json& study, const SimCancelToken& inherited_token) {
     SimJobScope job(study, inherited_token);
@@ -5734,7 +5833,7 @@ static nlohmann::json fea_run_static_impl(
                         {"error", "fea_static: stress_change_from needs a list with the displacement of other loads "
                                   "on this mesh, in an elastic study with contact"}};
     }
-    contact_solver_opts.stress_rate = contact_enabled && !plastic_enabled && study.value("stress_rate", false);
+    contact_solver_opts.stress_rate = contact_enabled && !plastic_enabled;
     const std::vector<int>& weld_nodes = contact_solver_opts.weld_nodes;
     const char* masked_reduction = weld_nodes.empty() ? "node_averaged_excluding_fixture_ring2"
                                                       : "node_averaged_excluding_fixture_ring2_and_weld_bead";
@@ -6573,7 +6672,7 @@ static nlohmann::json fea_run_static_impl(
     // block: the equilibrium check and the contact resultants have to be read together.
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
     if (!r.von_mises_change.empty()) out["von_mises_change"] = r.von_mises_change;
-    if (!r.stress_rate[0].empty()) out["stress_rate"] = r.stress_rate;
+    if (study.value("stress_rate", false) && !r.stress_rate[0].empty()) out["stress_rate"] = r.stress_rate;
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);
@@ -6963,6 +7062,15 @@ static nlohmann::json fea_run_static_impl(
             ") says how much of the part is involved.");
     }
     if (nodes_per_elem == 4) mark_linear_draft(out);
+    if (!r.stress_rate[0].empty() && few_points_error < 0.0 && !study.contains("stress_rate")) {
+        std::vector<double> share(static_cast<std::size_t>(n_nodes));
+        for (std::size_t i = 0; i < share.size(); ++i) {
+            const double strength =
+                per_body_material ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa : yield_mpa;
+            share[i] = 1.0 / (strength > 0.0 ? strength : 1.0);
+        }
+        report_higher_before(study, job.token(), r, share, out);
+    }
     {
         std::string vtu_path, vtu_error;
         if (!detail::write_result_vtu(study, points, tets, nodes_per_elem, out,
