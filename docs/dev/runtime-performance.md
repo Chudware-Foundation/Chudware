@@ -813,6 +813,11 @@ until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
 
+Every command on an assembly first checks that its source files are unchanged. That check looked for the
+project folder once per source file, in every parent folder, though only an assembly's own components
+need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
+5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
+
 ### Large sketches and mate solves
 
 Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots

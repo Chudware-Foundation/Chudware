@@ -2533,9 +2533,15 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         // Resolving a moved relative source may probe several folders. Share
         // that result only within this assembly and this source directory.
         std::map<std::string, std::string> resolved;
-        const auto project_root = assembly_project_root(assembly, directory);
-        if (assembly.contains("components") && assembly["components"].is_array())
-        for (const json& c : assembly["components"]) {
+        const auto components = assembly.find("components");
+        const bool any = components != assembly.end() && components->is_array() &&
+                         !components->empty();
+        // Finding the project folder looks for its markers in every parent folder, and a
+        // part has no components to resolve against it.
+        const auto project_root = any ? assembly_project_root(assembly, directory)
+                                      : std::filesystem::path();
+        if (any)
+        for (const json& c : *components) {
             if (c.value("suppressed", false)) continue;
             const std::string path = component_load_path(c, directory, project_root);
             auto [it, fresh] = resolved.try_emplace(path);
