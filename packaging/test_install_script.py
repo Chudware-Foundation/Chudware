@@ -32,6 +32,11 @@ APPIMAGE = f"Chudware-{VERSION}-linux-x86_64.AppImage"
 TOOLS = ("awk", "cat", "chmod", "cp", "cut", "grep", "mkdir", "mktemp", "mv", "rm", "sed",
          "sha256sum", "tr", "wc")
 SH = shutil.which("sh")
+if SH and os.name == "nt":
+    # Git's bin/sh.exe is a launcher that puts Git's own programs before the stubs on PATH;
+    # the shell it starts is usr/bin/sh.exe.
+    _shell = Path(SH).parent.parent / "usr" / "bin" / "sh.exe"
+    SH = str(_shell) if _shell.is_file() else SH
 needs_shell = pytest.mark.skipif(
     not SH or not shutil.which("openssl"), reason="needs a POSIX shell and OpenSSL")
 

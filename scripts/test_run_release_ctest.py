@@ -32,7 +32,8 @@ class ReleaseCTestTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="chudware-ctest-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # The runner reports resolved paths; a Windows temp folder can be a short name.
+        self.root = Path(self.temp.name).resolve()
         self.core = self.root / "core suite"
         self.host = self.root / "host suite"
         self.out = self.root / "retained results"
