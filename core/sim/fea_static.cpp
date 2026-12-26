@@ -4600,7 +4600,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (!rises(1.0)) part = 1.0;
                     for (int i = 0; i < 60 && part < 1.0; ++i)
                         (rises(0.5 * (part + too_far)) ? too_far : part) = 0.5 * (part + too_far);
-                    const bool runs_away = part == 1.0 && !((at + step).lpNorm<Eigen::Infinity>() <= size);
+                    // Where nothing stops it the exact step is 1, which rounding can miss.
+                    const bool runs_away = part > 0.999 && !((at + step).lpNorm<Eigen::Infinity>() <= size);
                     if (runs_away && stiffness == 1.0) {  // nothing stops it
                         for (int p = 0; p < n_pairs; ++p)
                             contact_active[static_cast<std::size_t>(p)] = gap(p) + travel(p) < 0.0;
