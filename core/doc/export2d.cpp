@@ -497,7 +497,7 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
                       "drawing_export sheet must be 'all' or an exact sheet id such as 's2'",
                       {{"reason", "bad sheet selector"}, {"sheet", sheet_selector}});
     json full = drawing_get(doc_id);
-    const json& all_sheets = full.value("sheets", json::array());
+    const json& all_sheets = full["sheets"];
     if (!all_sheets.is_array() || all_sheets.empty())
         throw OpError("export_failed", "export_drawing: drawing has no sheets",
                       {{"doc_id", doc_id}});

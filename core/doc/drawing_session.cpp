@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -205,7 +206,7 @@ struct DrawingSession {
 // one takes seconds on a filleted part, so a part with six drawings projected each view
 // two or three times on open.
 std::mutex g_projection_mtx;
-std::map<std::string, json> g_projection_cache;
+std::map<std::string, std::shared_ptr<const json>> g_projection_cache;
 constexpr std::size_t kProjectionCacheMax = 48;
 
 std::mutex g_mtx;
@@ -605,6 +606,13 @@ std::string doc_units(const json& doc) {
     return "MMGS";
 }
 
+// The array under `key`, in place: json::value() would copy it, geometry and all.
+const json& items(const json& object, const char* key) {
+    static const json kNone = json::array();
+    const auto it = object.find(key);
+    return it == object.end() ? kNone : *it;
+}
+
 // ----------------------------------------------------------------- _shift_to_position
 // Translate a cached (origin-centered) projection to a sheet position. Mirrors
 // drawing.py::_shift_to_position (cheap; no re-HLR). Operates on a copy.
@@ -791,14 +799,14 @@ bool projection_cached(const std::string& key) {
 
 // The cached projection for `key`, else what `project` returns, kept unless it reports an error.
 template <class Project>
-json cached_projection(const std::string& key, Project project) {
+std::shared_ptr<const json> cached_projection(const std::string& key, Project project) {
     {
         std::lock_guard<std::mutex> lock(g_projection_mtx);
         auto hit = g_projection_cache.find(key);
         if (hit != g_projection_cache.end()) return hit->second;
     }
-    json proj = project();
-    const json err = proj.value("error", json());
+    const auto proj = std::make_shared<const json>(project());
+    const json err = proj->value("error", json());
     if (err.is_null() || (err.is_string() && err.get<std::string>().empty())) {
         std::lock_guard<std::mutex> lock(g_projection_mtx);
         if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
@@ -859,7 +867,7 @@ json project_one(DrawingSession& s, const json& view,
             // Every sheet read projects its sections again: cut and hide them once.
             const std::string key = s.shapes_key + "|section|" + plane.dump() +
                                     json::array({scale, pos, show_hidden}).dump();
-            proj = cached_projection(key, [&] {
+            proj = *cached_projection(key, [&] {
                 return project_section(src_shapes, plane, scale, pos, show_hidden, vid,
                                        &source_topology(s));
             });
@@ -893,18 +901,18 @@ json project_one(DrawingSession& s, const json& view,
     } else {
         std::string orient = view.value("orientation", std::string("front"));
         // Project at origin then translate (mirrors the cache+_shift_to_position path).
-        proj = cached_projection(projection_key(s, orient, scale, show_hidden), [&] {
+        const auto cached = cached_projection(projection_key(s, orient, scale, show_hidden), [&] {
             find_lines(s, {orient}, src_shapes);
             return project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid,
                                 &source_topology(s), s.lines_cache[orient].get());
         });
-        proj = shift_to_position(proj, pos);
+        proj = shift_to_position(*cached, pos);
         Vec3 d, sx, sy;
         orient_frame(orient, d, sx, sy);
         proj["sheet_axes"] = {sx, sy};
     }
 
-    json out = proj;
+    json out = std::move(proj);
     // Where the model's origin lands on the sheet. A detail view brings its parent's.
     if (vtype != "detail") out["sheet_origin"] = pos;
     out["view_id"] = view.value("id", json(nullptr));
@@ -1743,7 +1751,7 @@ int count_view_holes(const json& geom, const std::vector<TopoDS_Shape>& shapes, 
             centers.push_back({x, y});
     };
     const bool cuts = drawing_cuts_model(geom);
-    for (const json& arc : geom.value("arcs", json::array())) {
+    for (const json& arc : items(geom, "arcs")) {
         if (arc.value("closed", false)) { add(arc); continue; }
         const json src = arc.value("src", json());
         if (cuts || !drawing_same_size(geom, arc.value("radius", 0.0), radius) || !src.is_object() ||
@@ -1961,7 +1969,7 @@ bool drawing_circle_held(const json& geom, const std::vector<TopoDS_Shape>& shap
                std::hypot(c[0].get<double>() - centre[0].get<double>(),
                           c[1].get<double>() - centre[1].get<double>()) < 1e-3;
     };
-    for (const json& arc : geom.value("arcs", json::array()))
+    for (const json& arc : items(geom, "arcs"))
         if (same(arc)) return true;
     for (const TopoDS_Shape& shape : shapes) {  // something may cover it
         TopTools_IndexedMapOfShape edges;
@@ -2000,7 +2008,7 @@ std::vector<json> drawing_pitch_holes(const json& geom, const json& ann) {
     if (!is_xy(centre)) return holes;
     const double cx = centre[0].get<double>(), cy = centre[1].get<double>(), r = ann.value("radius", 0.0);
     std::map<long long, std::vector<json>> by_size;
-    for (const json& arc : geom.value("arcs", json::array())) {
+    for (const json& arc : items(geom, "arcs")) {
         if (!arc.value("closed", false)) continue;
         const double x = arc["center"][0].get<double>(), y = arc["center"][1].get<double>();
         if (std::fabs(std::hypot(x - cx, y - cy) - r) > 0.002 * r + 1e-3) continue;
@@ -2148,7 +2156,7 @@ bool refresh_automatic_count(json& ann, const json& geom, const std::vector<Topo
     }
     if (!follows) {
         int whole = 0;  // before 0.4.0 a circle covered in part was not counted
-        for (const json& arc : geom.value("arcs", json::array()))
+        for (const json& arc : items(geom, "arcs"))
             if (arc.value("closed", false) && std::fabs(arc.value("radius", 0.0) - radius) < 1e-4) ++whole;
         if (before == count || (before < count && whole < 2 * count) || before == count + covered) return true;
     }
@@ -2947,7 +2955,7 @@ json projected_components(const json& view, const json& combined,
         const json& bbox = projection.value("bbox", json(nullptr));
         if (!bbox.is_array() || bbox.size() != 4) continue;
         json anchor;
-        for (const json& poly : projection.value("visible", json::array())) {
+        for (const json& poly : items(projection, "visible")) {
             if (!poly.is_array()) continue;
             for (std::size_t i = 1; i < poly.size() && anchor.is_null(); ++i) {
                 if (!is_xy(poly[i - 1]) || !is_xy(poly[i])) continue;
@@ -3075,7 +3083,7 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                 for (const json& v : sh["views"]) {
                     json geom = project_one(s, v, shapes);
                     total_ms += geom.value("ms", 0.0);
-                    views_out.push_back(geom);
+                    views_out.push_back(std::move(geom));
                 }
             attach_parent_markers(views_out);
             // Compile every annotation into shared draw primitives (one source of truth
@@ -3142,20 +3150,22 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                          {"annotations", overlay_annotations}, {"bbox", json(nullptr)}});
             sh_out["tables"] = tables_out;
             place_model_leaders(views_out, units);
-            sh_out["views"] = views_out;
+            sh_out["views"] = std::move(views_out);
             sh_out["text_clearance"] = sheet_text_clearance(sh_out);
             sheets_out.push_back(std::move(sh_out));
         }
-    return json{
+    json out = {
         {"doc_id", doc_id}, {"revision", s.revision},
         {"source_doc_id", s.source_ref_id.empty() ? s.doc_id : s.source_ref_id},
-        {"source_revision", s.source_revision}, {"tree", s.doc}, {"sheets", sheets_out},
+        {"source_revision", s.source_revision}, {"tree", s.doc},
         {"active_sheet_id", s.doc.value("active_sheet", std::string("s1"))},
         {"source_state", s.source_state},
         {"source_missing", false},
         {"views_stale", false},
         {"total_hlr_ms", round6(total_ms)},
     };
+    out["sheets"] = std::move(sheets_out);
+    return out;
 }
 
 }  // namespace
@@ -4932,7 +4942,7 @@ struct Circ { double cx, cy, r; };
 // Distinct closed circles of a projected view (coincident rims collapsed, slivers dropped).
 std::vector<Circ> view_circles(const json& geom) {
     std::vector<Circ> out;
-    for (const json& ar : geom.value("arcs", json::array())) {
+    for (const json& ar : items(geom, "arcs")) {
         if (!ar.value("closed", false) || !ar.contains("center")) continue;
         const double cx = ar["center"][0].get<double>(), cy = ar["center"][1].get<double>();
         const double r = ar.value("radius", 0.0);
@@ -5391,11 +5401,11 @@ json arrange_sheet_locked(DrawingSession& s, const std::string& doc_id, const st
     projection = first_angle ? "first" : "third";
 
     const json full = drawing_get_locked_unsafe(doc_id);
-    std::map<std::string, json> geom_by_id;
-    for (const json& sh : full.value("sheets", json::array()))
+    std::map<std::string, const json*> geom_by_id;
+    for (const json& sh : items(full, "sheets"))
         if (sh.value("id", std::string()) == sid)
-            for (const json& g : sh.value("views", json::array()))
-                geom_by_id[g.value("view_id", std::string())] = g;
+            for (const json& g : items(sh, "views"))
+                geom_by_id[g.value("view_id", std::string())] = &g;
 
     struct Item {
         std::string vid;
@@ -5421,7 +5431,7 @@ json arrange_sheet_locked(DrawingSession& s, const std::string& doc_id, const st
         scale_of[it.vid] = it.old_scale;
         auto g = geom_by_id.find(it.vid);
         std::array<double, 4> bb{};
-        if (g != geom_by_id.end() && bbox4(g->second, bb)) {
+        if (g != geom_by_id.end() && bbox4(*g->second, bb)) {
             it.has_bb = true;
             it.mb = {(bb[0] - it.old_pos[0]) / it.old_scale, (bb[1] - it.old_pos[1]) / it.old_scale,
                      (bb[2] - it.old_pos[0]) / it.old_scale, (bb[3] - it.old_pos[1]) / it.old_scale};
@@ -5640,11 +5650,11 @@ int auto_dimension_locked(DrawingSession& s, const std::string& doc_id, const st
     json& sheet = find_sheet(s.doc, sheet_id);
     const std::string sid = sheet.value("id", std::string());
     const json full = drawing_get_locked_unsafe(doc_id);
-    std::map<std::string, json> geom_by_id;
-    for (const json& sh : full.value("sheets", json::array()))
+    std::map<std::string, const json*> geom_by_id;
+    for (const json& sh : items(full, "sheets"))
         if (sh.value("id", std::string()) == sid)
-            for (const json& g : sh.value("views", json::array()))
-                geom_by_id[g.value("view_id", std::string())] = g;
+            for (const json& g : items(sh, "views"))
+                geom_by_id[g.value("view_id", std::string())] = &g;
     const auto shapes = source_shapes(s);
     std::vector<AxisSeg> axes;
     if (!assembly) axes = cylinder_axes(shapes);
@@ -5664,7 +5674,7 @@ int auto_dimension_locked(DrawingSession& s, const std::string& doc_id, const st
             Vec3 d, sx, sy;
             try { orient_frame(v.value("orientation", std::string()), d, sx, sy); }
             catch (const OpError&) { continue; }
-            const auto r = round_outline(g->second);
+            const auto r = round_outline(*g->second);
             if (r[0]) ledger.axes[dominant_axis(sx)] = true;
             if (r[1]) ledger.axes[dominant_axis(sy)] = true;
         }
@@ -5682,14 +5692,39 @@ int auto_dimension_locked(DrawingSession& s, const std::string& doc_id, const st
                     sec.value("parent", std::string()) == v.value("id", std::string()) &&
                     sec.contains("cut_line"))
                     cuts.push_back(sec["cut_line"]);
-            added += add_model_items(v, g->second, units, &ledger, assembly ? nullptr : &axes,
+            added += add_model_items(v, *g->second, units, &ledger, assembly ? nullptr : &axes,
                                      assembly, cuts);
             for (json& ann : v["annotations"])
                 if (ann.is_object() && ann.value("auto", false) && !ann.contains("model_anchors"))
-                    attach_drawing_anchors(s, shapes, g->second, ann);
+                    attach_drawing_anchors(s, shapes, *g->second, ann);
         }
     s.revision += 1;
     return added;
+}
+
+// Fills in the title block of a sheet. Caller holds the lock.
+json set_titleblock_locked(DrawingSession& s, const std::string& sheet_id, const json& fields) {
+    json& sheet = find_sheet(s.doc, sheet_id);
+    json tb = sheet.contains("title_block") && sheet["title_block"].is_object()
+                  ? sheet["title_block"]
+                  : json::object();
+    if (fields.is_object())
+        for (auto it = fields.begin(); it != fields.end(); ++it)
+            if (it->is_string() || it->is_number() || it->is_boolean()) tb[it.key()] = it.value();
+    sheet["title_block"] = tb;
+    s.revision += 1;
+    return json{{"sheet_id", sheet.value("id", json(nullptr))}, {"title_block", tb}};
+}
+
+// Changes the paper of a sheet. Caller holds the lock.
+json set_sheet_locked(DrawingSession& s, const std::string& sheet_id, const std::string& size) {
+    json& sheet = find_sheet(s.doc, sheet_id);
+    const std::string paper = canon_sheet_size(size);
+    if (sheet_dims(paper)[0] <= 0.0)
+        throw OpError("invalid_op", "unknown sheet size '" + size + "'", {{"reason", "bad size"}});
+    sheet["size"] = paper;
+    s.revision += 1;
+    return json{{"sheet_id", sheet.value("id", json(nullptr))}, {"size", paper}};
 }
 }  // namespace
 
@@ -5709,32 +5744,19 @@ json drawing_arrange(const std::string& doc_id, const std::string& sheet_id,
 json drawing_set_titleblock(const std::string& doc_id, const std::string& sheet_id,
                             const json& fields) {
     DrawingLock lk;
-    DrawingSession& s = require_session(doc_id);
-    json& sheet = find_sheet(s.doc, sheet_id);
-    json tb = sheet.contains("title_block") && sheet["title_block"].is_object()
-                  ? sheet["title_block"]
-                  : json::object();
-    if (fields.is_object())
-        for (auto it = fields.begin(); it != fields.end(); ++it)
-            if (it->is_string() || it->is_number() || it->is_boolean()) tb[it.key()] = it.value();
-    sheet["title_block"] = tb;
-    s.revision += 1;
-    return json{{"doc_id", doc_id}, {"sheet_id", sheet.value("id", json(nullptr))},
-                {"title_block", tb}, {"drawing", drawing_get_locked_unsafe(doc_id)}};
+    json r = set_titleblock_locked(require_session(doc_id), sheet_id, fields);
+    r["doc_id"] = doc_id;
+    r["drawing"] = drawing_get_locked_unsafe(doc_id);
+    return r;
 }
 
 json drawing_set_sheet(const std::string& doc_id, const std::string& sheet_id,
                        const std::string& size) {
     DrawingLock lk;
-    DrawingSession& s = require_session(doc_id);
-    json& sheet = find_sheet(s.doc, sheet_id);
-    const std::string paper = canon_sheet_size(size);
-    if (sheet_dims(paper)[0] <= 0.0)
-        throw OpError("invalid_op", "unknown sheet size '" + size + "'", {{"reason", "bad size"}});
-    sheet["size"] = paper;
-    s.revision += 1;
-    return json{{"doc_id", doc_id}, {"sheet_id", sheet.value("id", json(nullptr))},
-                {"size", paper}, {"drawing", drawing_get_locked_unsafe(doc_id)}};
+    json r = set_sheet_locked(require_session(doc_id), sheet_id, size);
+    r["doc_id"] = doc_id;
+    r["drawing"] = drawing_get_locked_unsafe(doc_id);
+    return r;
 }
 json drawing_add_table(const std::string& doc_id, const std::string& sheet_id,
                        const std::string& kind, const json& spec) {
@@ -5880,8 +5902,10 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
     int auto_dimensions_added = 0;
 
     if (s.contains("sheet") && s["sheet"].is_string())
-        try { drawing_set_sheet(doc_id, "s1", s["sheet"].get<std::string>()); }
-        catch (const OpError&) { /* bad size -> keep default A3 */ }
+        try {
+            DrawingLock lk;
+            set_sheet_locked(require_session(doc_id), "s1", s["sheet"].get<std::string>());
+        } catch (const OpError&) { /* bad size -> keep default A3 */ }
     const std::string projection =
         is_first_angle(s.value("projection", std::string("third"))) ? "first" : "third";
 
@@ -5978,8 +6002,11 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
                                      s["scale"].get<double>() > 0.0
                                  ? s["scale"] : json(nullptr);
     auto arrange = [&]() {
-        try { drawing_arrange(doc_id, "s1", projection, fixed_scale); }
-        catch (const OpError&) {}
+        try {
+            DrawingLock lk;
+            arrange_sheet_locked(require_session(doc_id), doc_id, "s1", projection,
+                                 fixed_scale.is_number() ? fixed_scale.get<double>() : 0.0);
+        } catch (const OpError&) {}
     };
     arrange();
 
@@ -5990,8 +6017,8 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
     if (s.contains("sections") && s["sections"].is_array() && !s["sections"].empty()) {
         json full = drawing_get(doc_id);
         auto find_parent = [&](const std::string& want, json& bbox, std::string& vid) -> bool {
-            for (const auto& sh : full.value("sheets", json::array()))
-                for (const auto& v : sh.value("views", json::array())) {
+            for (const auto& sh : items(full, "sheets"))
+                for (const auto& v : items(sh, "views")) {
                     const std::string t = v.value("type", std::string());
                     if (t != "base" && t != "projected") continue;
                     std::string id = v.value("view_id", v.value("id", std::string()));
@@ -6074,15 +6101,15 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
         // the sheet-level model items already called out (in ANY view) are never repeated.
         json full = drawing_get(doc_id);
         std::vector<double> done;  // model diameters already called out
-        for (const auto& sh : full.value("sheets", json::array()))
-            for (const auto& v : sh.value("views", json::array()))
-                for (const auto& an : v.value("annotations", json::array())) {
+        for (const auto& sh : items(full, "sheets"))
+            for (const auto& v : items(sh, "views"))
+                for (const auto& an : items(v, "annotations")) {
                     const std::string k = an.value("kind", an.value("type", std::string()));
                     if (k == "diameter_dim" || k == "hole_callout")
                         done.push_back(an.value("value", 0.0));
                 }
-        for (const auto& sh : full.value("sheets", json::array()))
-            for (const auto& v : sh.value("views", json::array())) {
+        for (const auto& sh : items(full, "sheets"))
+            for (const auto& v : items(sh, "views")) {
                 std::string vid = v.value("view_id", v.value("id", std::string()));
                 const std::string t = v.value("type", std::string());
                 if (vid.empty() || (t != "base" && t != "projected")) continue;
@@ -6138,11 +6165,15 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
     if (title.contains("scale") && !(title["scale"].is_string() &&
                                      !title["scale"].get<std::string>().empty()))
         title.erase("scale");
-    try { drawing_set_titleblock(doc_id, "s1", title); } catch (const OpError&) {}
+    try {
+        DrawingLock lk;
+        set_titleblock_locked(require_session(doc_id), "s1", title);
+    } catch (const OpError&) {}
 
-    json response = {{"doc_id", doc_id}, {"drawing", drawing_get(doc_id)},
+    json response = {{"doc_id", doc_id},
                      {"auto_dimensions_added", auto_dimensions_added},
                      {"sections_added", sections_added}, {"warnings", warnings}};
+    response["drawing"] = drawing_get(doc_id);
     drawing_cleanup.release();
     return response;
 }

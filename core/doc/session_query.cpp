@@ -3303,8 +3303,7 @@ json doc_eval_draft(const std::string& doc_id, int body_id, const std::array<dou
     };
 }
 
-// engine/doc/evaluate.py::curvature_field. Re-mesh (BRepMesh 0.1) to match the oracle's face
-// ordering, then per-vertex principal curvatures via BRepLProp_SLProps at the vertex's UV
+// engine/doc/evaluate.py::curvature_field: per-vertex principal curvatures via BRepLProp_SLProps at the vertex's UV
 // (projected via ShapeAnalysis_Surface::ValueOfUV). kind: mean=(k1+k2)/2, gaussian=k1*k2,
 // max=max(|k1|,|k2|). chunk name "curvature_<kind>". Verts with no defined curvature stay NaN.
 json doc_eval_curvature(const std::string& doc_id, int body_id, const std::string& kind) {
@@ -3318,10 +3317,6 @@ json doc_eval_curvature(const std::string& doc_id, int body_id, const std::strin
     const float NaNf = std::numeric_limits<float>::quiet_NaN();
     std::vector<float> values(n_verts, NaNf);
 
-    // Preserve the established remesh before mapping faces. OCCT may replace
-    // the attached triangulations, so the next field must resample the body.
-    measurements_for_solve(s).field_mesh.reset();
-    mesh_for_analysis(shape, 0.1);
     TopTools_IndexedMapOfShape face_map;
     TopExp::MapShapes(shape, TopAbs_FACE, face_map);
     std::vector<uint32_t> seen(n_verts, 0);

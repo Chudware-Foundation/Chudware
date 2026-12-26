@@ -4600,7 +4600,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (!rises(1.0)) part = 1.0;
                     for (int i = 0; i < 60 && part < 1.0; ++i)
                         (rises(0.5 * (part + too_far)) ? too_far : part) = 0.5 * (part + too_far);
-                    const bool runs_away = part == 1.0 && !((at + step).lpNorm<Eigen::Infinity>() <= size);
+                    // Where nothing stops it the exact step is 1, which rounding can miss.
+                    const bool runs_away = part > 0.999 && !((at + step).lpNorm<Eigen::Infinity>() <= size);
                     if (runs_away && stiffness == 1.0) {  // nothing stops it
                         for (int p = 0; p < n_pairs; ++p)
                             contact_active[static_cast<std::size_t>(p)] = gap(p) + travel(p) < 0.0;
@@ -4972,7 +4973,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         std::map<int, std::vector<Push>> pushes;
         double sum_normal = 0.0, sum_tangential = 0.0;
         int total_active = 0;
-        std::array<std::set<int>, 2> reached;
+        TouchedNodes reached;
         for (std::size_t p = 0; p < pairs.size(); ++p) {
             const ContactPair& cp = pairs[p];
             auto it = by_group.find(cp.group);
@@ -4991,8 +4992,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             const double compression = -cp.k * gap;  // > 0 while pressed together
             ++g.active_pairs;
             ++total_active;
-            reached[0].insert(cp.a);
-            reached[1].insert(cp.b);
+            reached.add(cp.a, cp.b, cp.opening);
             for (int d = 0; d < 3; ++d) g.force_n[static_cast<std::size_t>(d)] += compression * cp.n[d];
             double t2 = 0.0;
             for (int d = 0; d < 3; ++d) {
@@ -5070,7 +5070,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             contact_report->groups.push_back(g);
         }
         contact_report->active_pairs = total_active;
-        contact_report->active_nodes = static_cast<int>(std::max(reached[0].size(), reached[1].size()));
+        contact_report->active_nodes = reached.count();
         contact_report->tangential_force_fraction =
             sum_normal > 0.0 ? sum_tangential / sum_normal : 0.0;
     }

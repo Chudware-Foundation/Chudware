@@ -5046,3 +5046,13 @@ it is refused as before.
   not. Parts that only meet along a line or at a corner are still tied from node to node.
 - In the file of `export_system_path`, `k` of a bond spring is one number, or nine when it couples directions: row by
   row, with the force on `a` being `k (u_b - u_a)` and the one on `b` its transpose times `(u_a - u_b)`.
+
+## Touching faces share exact pieces, and gaps are read along the push (2026-12-25)
+
+- Contact points lie on the pieces that the two meshes share, three to a piece and more at sharp edges. An even
+  pressure passes evenly between unlike meshes, where it was up to 10.7 % off. `candidate_pairs`, `active_pairs`,
+  `seatable_pairs` and `pairs` still count points; there are fewer on equal meshes and more on unlike ones.
+- `active_nodes` and `seatable_nodes` count a node in the middle of an element edge where both ends of the edge count.
+- `gap0_mm` and the clearances in `contact.resolution` are measured along the push, between the two CAD faces that face
+  that way, no longer to the closest place of the other body. Where no such face is known the mesh's gap counts, and
+  `gap_fallback_nodes` includes the place.

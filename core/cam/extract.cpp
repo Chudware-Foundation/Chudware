@@ -33,8 +33,10 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
@@ -334,13 +336,121 @@ json mesh_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
     return json{{"verts", verts}, {"tris", tris}};
 }
 
+// The faces of the bodies with their boxes, and the edges of the level ones, for bore_is_open.
+struct NearFaces {
+    struct Edge {
+        Bnd_Box box;
+        bool ring = false;  // a whole level circle, about (x, y)
+        bool within = false;  // the face lies inside the ring
+        double x = 0, y = 0, r = 0;
+    };
+    struct Face {
+        BRepAdaptor_Surface surface;
+        Bnd_Box box;
+        bool inward = false;  // of a cylinder or cone: it faces its axis
+        bool level = false;
+        std::vector<Edge> edges;  // of a level face
+    };
+    std::vector<Face> faces;
+
+    explicit NearFaces(const std::vector<TopoDS_Shape>& shapes) {
+        for (const auto& shape : shapes)
+            for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+                const TopoDS_Face face = TopoDS::Face(ex.Current());
+                Face f;
+                f.surface.Initialize(face);
+                BRepBndLib::Add(face, f.box, false);
+                const auto type = f.surface.GetType();
+                if (type == GeomAbs_Cylinder)
+                    f.inward = (face.Orientation() == TopAbs_REVERSED) ==
+                               f.surface.Cylinder().Position().Direct();
+                f.level = type == GeomAbs_Plane &&
+                          std::fabs(f.surface.Plane().Axis().Direction().Z()) > 1 - 1e-12;
+                for (TopExp_Explorer ee(face, TopAbs_EDGE); f.level && ee.More(); ee.Next()) {
+                    const TopoDS_Edge edge = TopoDS::Edge(ee.Current());
+                    Edge e;
+                    BRepBndLib::Add(edge, e.box, false);
+                    const BRepAdaptor_Curve curve(edge);
+                    if (curve.GetType() == GeomAbs_Circle &&
+                        curve.LastParameter() - curve.FirstParameter() > 2 * M_PI - 1e-9) {
+                        const gp_Circ circle = curve.Circle();
+                        // Along an edge of a face, the face lies on the left seen against its normal.
+                        const gp_Ax3 at = f.surface.Plane().Position();
+                        const bool up = (at.XDirection().Crossed(at.YDirection()).Z() > 0) ==
+                                        (face.Orientation() == TopAbs_FORWARD);
+                        const bool left = (circle.Axis().Direction().Z() > 0) ==
+                                          (edge.Orientation() == TopAbs_FORWARD);
+                        e.ring = true;
+                        e.within = left == up;
+                        e.x = circle.Location().X();
+                        e.y = circle.Location().Y();
+                        e.r = circle.Radius();
+                    }
+                    f.edges.push_back(e);
+                }
+                faces.push_back(std::move(f));
+            }
+    }
+};
+
+// Whether the faces near an upright bore prove that no material is in it: none of them enters it,
+// and the wall of a hole of that very size stands around it. False when they leave any doubt.
+bool bore_is_open(const NearFaces& near_faces, double x, double y, double z0, double z1,
+                  double radius) {
+    constexpr double eps = 1e-7;
+    Bnd_Box bore;
+    bore.Update(x - radius, y - radius, z0, x + radius, y + radius, z1);
+    const auto upright = [&](const gp_Ax1& axis) {
+        return std::fabs(axis.Direction().Z()) > 1 - 1e-12 &&
+               std::hypot(axis.Location().X() - x, axis.Location().Y() - y) < eps;
+    };
+    bool walled = false;
+    for (const NearFaces::Face& face : near_faces.faces) {
+        if (face.box.IsOut(bore)) continue;
+        double x0, y0, low, x1, y1, high;
+        face.box.Get(x0, y0, low, x1, y1, high);
+        low = std::max(low, z0);
+        high = std::min(high, z1);
+        const auto type = face.surface.GetType();
+        if (type == GeomAbs_Cylinder) {
+            const gp_Cylinder cylinder = face.surface.Cylinder();
+            if (!upright(cylinder.Axis()) || cylinder.Radius() < radius) return false;
+            walled = walled || (face.inward && cylinder.Radius() < radius + 1e-4 && high - low > 1e-6);
+        } else if (type == GeomAbs_Cone) {
+            const gp_Cone cone = face.surface.Cone();
+            if (!upright(cone.Axis())) return false;
+            const double slope = std::tan(cone.SemiAngle()) * (cone.Axis().Direction().Z() > 0 ? 1 : -1);
+            const auto at = [&](double z) {
+                return cone.RefRadius() + (z - cone.Location().Z()) * slope;
+            };
+            if (std::min(at(low), at(high)) < radius) return false;
+        } else if (face.level) {
+            // The nearest ring about the axis, with the face around it and no other edge inside.
+            const NearFaces::Edge* ring = nullptr;
+            for (const auto& edge : face.edges)
+                if (edge.ring && std::hypot(edge.x - x, edge.y - y) < eps && edge.r >= radius &&
+                    (!ring || edge.r < ring->r))
+                    ring = &edge;
+            if (!ring || ring->within) return false;
+            Bnd_Box inside;
+            inside.Update(x - ring->r, y - ring->r, low - 1, x + ring->r, y + ring->r, high + 1);
+            for (const auto& edge : face.edges)
+                if (&edge != ring && !edge.box.IsOut(inside)) return false;
+        } else {
+            return false;
+        }
+    }
+    return walled;
+}
+
 // The drill approaches from +Z. A centre ray misses a lip over just part
 // of the opening. Test the swept bore against every body, leaving a small
 // clearance at the nominal wall and floor to avoid coincident B-reps.
-bool clear_from_top(const std::vector<TopoDS_Shape>& shapes, double zmax,
+bool clear_from_top(const std::vector<TopoDS_Shape>& shapes, const NearFaces& near_faces, double zmax,
                     double x, double y, double bottom, double radius) {
     constexpr double eps = 1e-5;
     if (radius <= eps || zmax <= bottom + eps) return false;
+    if (bore_is_open(near_faces, x, y, bottom + eps, zmax + eps, radius - eps)) return true;
     try {
         const gp_Ax2 axis(gp_Pnt(x, y, bottom + eps), gp_Dir(0, 0, 1));
         const auto bore = BRepPrimAPI_MakeCylinder(axis, radius - eps, zmax - bottom).Shape();
@@ -447,6 +557,7 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes, double zmax) {
         groups.push_back(std::move(g));
     }
 
+    const NearFaces near_faces(shapes);
     json points = json::array(), holes = json::array();
     for (auto& g : groups) {
         std::sort(g.begin(), g.end(), [&](int a, int b) { return cyls[a].r < cyls[b].r; });
@@ -480,7 +591,7 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes, double zmax) {
             }
         rec["kind"] = kind;
         const bool accessible = minor.tilt < 1e-5 &&
-            clear_from_top(shapes, zmax, minor.x, minor.y, zbot, minor.r);
+            clear_from_top(shapes, near_faces, zmax, minor.x, minor.y, zbot, minor.r);
         rec["top_accessible"] = accessible;
         if (accessible) points.push_back(json::array({minor.x, minor.y, ztop}));
         holes.push_back(rec);

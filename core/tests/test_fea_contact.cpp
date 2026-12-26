@@ -410,6 +410,16 @@ TEST_CASE("contact: a load that lifts the part off is refused, not solved") {
     CHECK(report.contact_iterations >= 2);  // one solve to discover the tension
     // No fabricated field came back with the refusal.
     CHECK(r.max_disp_mm == 0.0);
+    // Nothing stops the block, so the exact step is a whole one. Rounding makes it a little less for some loads.
+    for (int pull = 1; pull <= 40; ++pull) {
+        CAPTURE(pull);
+        std::vector<double> other = forces;
+        for (double& f : other) f *= 0.07 * pull;
+        const FeaStaticResult s = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, base, other, 4, {},
+                                                           cand.springs, FeaContactOptions{}, report);
+        CHECK(s.error.find("contact separated") != std::string::npos);
+        CHECK(report.contact_iterations < 15);
+    }
     std::printf("(b) refused after %d iteration(s): %s\n", report.contact_iterations,
                 r.error.c_str());
 }
@@ -1559,7 +1569,7 @@ TEST_CASE("contact: a pin in a bore reports the CAD clearance, not the facet one
     // study's own STEP; this test is OCCT-free by construction).
     struct NestedCylinders : chudware::sim::ContactGapProbe {
         double r_pin = 0.0, r_bore = 0.0;
-        bool gap_at(int, const double*, int, const double*, double& gap_mm) const override {
+        bool gap_at(int, const double*, int, const double*, const double*, double& gap_mm) const override {
             gap_mm = r_bore - r_pin;
             return true;
         }
@@ -1637,7 +1647,7 @@ TEST_CASE("contact: a pin with coarse facets touches all round, not only near it
     add_tube(m, 1, 18, 2, 3.0, radius, 0.0, length, 0.0, 0.0);
     add_tube(m, 1, 40, 4, radius + play, 8.0, 0.0, length, 0.0, 0.0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool gap_at(int, const double*, int, const double*, double& gap) const override {
+        bool gap_at(int, const double*, int, const double*, const double*, double& gap) const override {
             gap = play;
             return true;
         }
@@ -1648,30 +1658,6 @@ TEST_CASE("contact: a pin with coarse facets touches all round, not only near it
     const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
     REQUIRE(found.error.empty());
     CHECK(found.candidate_area_mm2 == doctest::Approx(2 * M_PI * radius * length).epsilon(0.03));
-}
-
-// The bore is 0.02 mm from the shaft, and the face round it 0.4 mm from the shaft's shoulder. The
-// closest place of the shaft is the wrong answer for a push along the shaft.
-TEST_CASE("contact: a gap is measured the way the push goes") {
-    Mesh m;
-    add_box(m, 2, 2, 1, 0, 0, 0, 10, 10, 5);
-    add_box(m, 3, 3, 1, 0, 0, 5.4, 10, 10, 5);
-    struct Probe : chudware::sim::ContactGapProbe {
-        bool gap_at(int, const double*, int, const double*, double& gap) const override {
-            gap = 0.02;
-            return true;
-        }
-        bool normal_at(int, const double*, int, const double*, std::array<double, 3>& n) const override {
-            n = {1.0, 0.0, 0.0};
-            return true;
-        }
-    } probe;
-    ContactCandidateOptions options;
-    options.max_gap_mm = 0.5;
-    options.gap_probe = &probe;
-    const auto found = fea_contact_candidates(m.points, m.tets, 4, kE, options);
-    REQUIRE_FALSE(found.springs.empty());
-    for (const auto& s : found.springs) CHECK(s.gap0_mm == doctest::Approx(0.4));
 }
 
 TEST_CASE("contact: a roller on elements wider than its contact has no peak below the mean pressure") {
@@ -1722,13 +1708,21 @@ TEST_CASE("contact: a very large face beside very small ones is found without a 
     };
     quad(0, 1000.0, 0.0, 1.0);
     for (int i = 0; i < 3; ++i) quad(1, 0.05, 0.01, -1.0);
-    const chudware::sim::ContactFaces both(points, faces, 0.02);
-    for (const auto& p : both.points_of(both.faces()[1])) {
-        const auto hits = both.across(p.at, Eigen::Vector3d(0, 0, -1), both.faces()[1], 0.5);
-        REQUIRE(hits.size() == 1);
-        CHECK(hits[0].gap == doctest::Approx(0.01));
-        CHECK(hits[0].face == &both.faces()[0]);
-    }
+    using chudware::sim::ContactFaces;
+    const ContactFaces both(points, faces, 0.02);
+    const auto hits = both.across({0.02, 0.02, 0.01}, Eigen::Vector3d(0, 0, -1), both.faces()[1], 0.5);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].gap == doctest::Approx(0.01));
+    CHECK(hits[0].face == &both.faces()[0]);
+    double area = 0.0;
+    both.shared(0.5, ContactFaces::Use::Contact, [&](const ContactFaces::Shared& piece) {
+        CHECK(piece.low == &both.faces()[0]);
+        for (const auto& p : piece.points) {
+            CHECK(p.gap == doctest::Approx(0.01));
+            area += p.area;
+        }
+    });
+    CHECK(area == doctest::Approx(3 * 0.05 * 0.05));
 }
 
 TEST_CASE("heterogeneous bonded and contact bars reproduce series compliance") {
@@ -1806,7 +1800,7 @@ TEST_CASE("contact: closed fit idealizes CAD clearance but remains unilateral") 
     const int pin_nodes = static_cast<int>(m.points.size() / 3);
     add_tube(m, 2, 64, 4, radius + gap, 9.0, 0, length, 0, 0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool gap_at(int, const double*, int, const double*, double& value) const override {
+        bool gap_at(int, const double*, int, const double*, const double*, double& value) const override {
             value = gap;
             return true;
         }
@@ -1884,7 +1878,7 @@ TEST_CASE("contact: a clearance stays open unless closing it is asked for") {
     add_tube(m, 2, 32, 5, 3.0, 6.0, 0, 10.0, 0, 0);
     add_tube(m, 2, 32, 5, 6.1, 9.0, 0, 10.0, 0, 0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool gap_at(int, const double* a, int, const double*, double& value) const override {
+        bool gap_at(int, const double* a, int, const double*, const double*, double& value) const override {
             value = 0.02 + 0.02 * a[2];
             return true;
         }
@@ -2034,7 +2028,7 @@ void pull(const Mesh& m, std::vector<double>& forces, const std::array<double, 3
 struct RoundPinProbe : chudware::sim::ContactGapProbe {
     double r_pin, r_bore;
     RoundPinProbe(double pin, double bore) : r_pin(pin), r_bore(bore) {}
-    bool gap_at(int, const double*, int, const double*, double& gap) const override {
+    bool gap_at(int, const double*, int, const double*, const double*, double& gap) const override {
         gap = r_bore - r_pin;
         return true;
     }
@@ -2167,6 +2161,44 @@ TEST_CASE("glued faces cover a round joint once, whichever mesh is finer") {
         CHECK(area == doctest::Approx(2.0 * M_PI * 5.0 * 6.0).epsilon(0.03));
         CHECK(glue_against_turning(m, joint.bond_springs) < 1e-12);
     }
+}
+
+TEST_CASE("contact: faces with different meshes pass on an even push evenly") {
+    // 100 MPa through a joint. Points spread over each face for itself read up to 10.7 MPa wrong.
+    for (const bool curved : {false, true})
+        for (const auto [below, above] : {std::pair{3, 3}, {3, 4}, {3, 5}, {4, 7}}) {
+            CAPTURE(curved);
+            CAPTURE(below);
+            CAPTURE(above);
+            Mesh m;
+            add_box(m, below, below, 2, 0, 0, 0, 10, 10, 10);
+            add_box(m, above, above, 2, 0, 0, 10, 10, 10, 10);
+            if (curved) m = quadratic(m, false);
+            const auto where = [&](int axis, double at) {
+                nlohmann::json points = nlohmann::json::array();
+                for (std::size_t i = 0; i < m.points.size(); i += 3)
+                    if (std::abs(m.points[i + static_cast<std::size_t>(axis)] - at) < 1e-9)
+                        points.push_back({m.points[i], m.points[i + 1], m.points[i + 2]});
+                return nlohmann::json{{"points", points}, {"tol_mm", 1e-4}};
+            };
+            nlohmann::json fixtures = nlohmann::json::array();
+            for (int axis = 0; axis < 3; ++axis) {
+                auto side = where(axis, 0.0);
+                side["dofs"] = nlohmann::json::array({axis});
+                fixtures.push_back(side);
+            }
+            const auto out = chudware::sim::fea_run_static(
+                {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", curved ? 10 : 4},
+                 {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", 1000.0}}}, {"fixtures", fixtures},
+                 {"loads", {{{"type", "pressure"}, {"magnitude", 100.0}, {"faces", where(2, 20.0)}}}},
+                 {"interfaces", {{"default", "contact"}}}, {"contact", {{"max_gap_mm", 0.05}}}});
+            INFO(out.value("error", std::string()));
+            REQUIRE(out["ok"] == true);
+            double worst = 0.0;
+            for (const auto& s : out["stress_zz"]) worst = std::max(worst, std::abs(s.get<double>() + 100.0));
+            CHECK(worst < 0.01);
+            CHECK(out["contact"]["pairs"][0]["contact_area_mm2"].get<double>() == doctest::Approx(100.0).epsilon(1e-6));
+        }
 }
 
 TEST_CASE("glued rings carry pressure like one ring") {
@@ -2543,7 +2575,7 @@ TEST_CASE("contact: coarse closed bore settles a marginal off-axis bearing patch
     const int pin_nodes = static_cast<int>(m.points.size() / 3);
     add_tube(m, 2, 31, 4, 6.05, 9.0, -5.0, 15.0, 0.0, 0.0);
     struct Probe : chudware::sim::ContactGapProbe {
-        bool gap_at(int, const double*, int, const double*, double& gap) const override {
+        bool gap_at(int, const double*, int, const double*, const double*, double& gap) const override {
             gap = 0.05;
             return true;
         }
