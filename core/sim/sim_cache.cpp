@@ -129,9 +129,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /102: two edges that a rounding error keeps apart are meshed as one.
 // /103: the warning about the mesh's shape names a step that is left out, and the element size that keeps it.
 // /104: faces that nearly touch are meshed without tiny elements, and thin curved walls keep their curve.
+// /105: faces that meet at a small angle all along an edge are meshed alike, and those that open towards its ends are not.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/104";
+constexpr const char* kCacheSchema = "chudware-simcache/105";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
