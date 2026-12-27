@@ -32,6 +32,7 @@
 //    A bolted joint that opens at one bolt fails; before, the clamp left at the other bolts could hide it.
 //    With a yield strength of the yielding law, stress and safety factors follow that one; before, they followed the
 //    material's own while the metal yielded at the other.
+//    A wind tunnel run waits for the vortices behind a body; before, the drag of a long bar could read 9 % too low.
 #pragma once
 
 namespace chudware::sim {

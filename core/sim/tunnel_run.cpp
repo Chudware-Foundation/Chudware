@@ -1,5 +1,6 @@
 // core/sim/tunnel_run.cpp: see tunnel_run.h.
 #include "sim/tunnel_run.h"
+#include "sim/tunnel_average.h"
 
 #include "prof/phases.h"
 #include "util/resource_governor.h"
@@ -23,16 +24,11 @@ constexpr double kModelError = 0.15;
 constexpr double kMaxUpdates = 2.5e10;   // cell updates of one run: minutes on a desktop CPU
 constexpr double kMinAcross = 4.0;
 constexpr double kCoarser = 1.5;
+constexpr double kGust = 0.02;           // sideways at the start, of the stream
 constexpr double kBin = 15.0;            // averaging bin, widths travelled
+constexpr double kSettle = 200.0;        // start averaging here at the latest, widths travelled
 constexpr double kLongest = 300.0;       // stop averaging here, widths travelled
 constexpr double kWanted = 0.025, kAccepted = 0.08;  // 95% sampling error of the forces
-
-// 97.5% point of Student's t.
-double student(int dof) {
-    static const double t[] = {12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23,
-                               2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09};
-    return dof < 1 ? t[0] : t[std::min(dof, 20) - 1];
-}
 
 // A number of 1000 or more to three digits, as people write it: 199600 -> "200,000".
 std::string grouped(double value) {
@@ -84,34 +80,6 @@ bool make_plan(const std::array<double, 3>& lo, const std::array<double, 3>& hi,
     }
 }
 
-// Mean and unsteadiness of the forces, in bins of kBin widths.
-struct Averager {
-    std::vector<std::array<double, 9>> bin;
-    std::array<double, 9> open{}, total{};
-    std::array<double, 3> square{};
-    int in_open = 0, samples = 0, per_bin = 1;
-    void add(const std::array<double, 9>& v) {
-        for (int k = 0; k < 9; ++k) { open[k] += v[k]; total[k] += v[k]; }
-        for (int k = 0; k < 3; ++k) square[k] += v[k] * v[k];
-        ++samples;
-        if (++in_open < per_bin) return;
-        for (double& o : open) o /= in_open;
-        bin.push_back(open);
-        open = {};
-        in_open = 0;
-    }
-    double mean(int k) const { return samples ? total[k] / samples : 0.0; }
-    // 95% half width of the mean of component k from the scatter of the bins.
-    double error(int k) const {
-        const int n = static_cast<int>(bin.size());
-        if (n < 3) return 1e30;
-        double m = 0.0, s = 0.0;
-        for (const auto& b : bin) m += b[k] / n;
-        for (const auto& b : bin) s += (b[k] - m) * (b[k] - m);
-        return student(n - 1) * std::sqrt(s / (n - 1) / n);
-    }
-};
-
 struct Progress {
     const TunnelInput& in;
     double start, share;  // part of the whole job this run covers
@@ -148,6 +116,14 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
     std::unique_ptr<LbmBackend> lattice = lbm_make(want, g.grid, flow, out.backend_fallback, out.error);
     if (!lattice) return false;
     out.backend = lattice->name();
+    // A body that is the same on both sides would keep an even wake until rounding errors break it, long after the
+    // forces look steady. So the stream starts with a slight side gust around the body: vortices grow from it where
+    // the flow sheds them, and elsewhere it dies out.
+    lattice->fill([&](int level, int x, int, int) {
+        const double from = (g.corner_mm[level][0] + (x + 0.5) * g.pitch_mm[level] - 0.5 * (g.lo[0] + g.hi[0])) / width;
+        const float gust = static_cast<float>(kGust * plan.u * std::exp(-0.25 * from * from));
+        return std::array<float, 4>{0.0f, static_cast<float>(plan.u), gust, gust};
+    });
     chudware::prof::phases::add("init",
                                 std::chrono::duration<double, std::milli>(Clock::now() - t1).count());
 
@@ -158,11 +134,13 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
     const double to_area = 2.0 * h * h / (plan.u * plan.u);
     const int check_every = std::max(1, static_cast<int>(2.0 / dt));
     const int field_every = std::max(1, static_cast<int>(0.1 / dt));
-    Averager avg;
+    TunnelAverage avg;
     avg.per_bin = std::max(1, static_cast<int>(kBin / dt));
+    bool settled = false;
+    double from = warm;  // where the average starts
     // A steady flow is recognised by looking back one short window.
     const int look = std::max(4, static_cast<int>(5.0 / dt));
-    std::vector<std::array<double, 3>> recent(look);
+    std::vector<std::array<double, 9>> recent(look);
     std::string why;
     bool steady = false, enough = false;
     double t = 0.0;
@@ -181,10 +159,10 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
             v[3 + k] = F.pressure[k] * to_area;
             v[6 + k] = F.torque[k] * to_area * h;
         }
-        recent[n % look] = {v[0], v[1], v[2]};
+        recent[n % look] = v;
         if (t > warm) {
             avg.add(v);
-            if (fields && avg.samples % field_every == 0) lattice->accumulate();
+            if (fields && settled && avg.samples % field_every == 0) lattice->accumulate();
         }
         if (n % check_every) continue;
         const auto t3 = Clock::now();
@@ -202,20 +180,26 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
             out.error = "flow solve diverged: " + why;
             return false;
         }
-        if (t > warm && avg.samples >= look) {
+        if (t > warm && n >= look) {
             double low[3] = {1e300, 1e300, 1e300}, high[3] = {-1e300, -1e300, -1e300}, spread = 0.0;
             for (const auto& r : recent)
                 for (int k = 0; k < 3; ++k) { low[k] = std::min(low[k], r[k]); high[k] = std::max(high[k], r[k]); }
             for (int k = 0; k < 3; ++k) spread = std::max(spread, high[k] - low[k]);
-            steady = spread < 0.002 * std::abs(avg.mean(0));
+            steady = spread < 0.002 * std::abs(v[0]);
             double worst = 0.0;
             for (int k = 0; k < 3; ++k) worst = std::max(worst, avg.error(k));
-            enough = steady || (avg.bin.size() >= 5 && worst < kWanted * std::abs(avg.mean(0))) ||
-                     t > warm + kLongest;
+            enough = steady || (settled && ((avg.bin.size() >= 3 && worst < kWanted * std::abs(avg.mean(0))) ||
+                                            t > from + kLongest));
+            if (!enough && !settled && (avg.settled() || t > warm + kSettle)) {
+                settled = true;  // forget the start-up
+                from = t;
+                avg = {};
+                avg.per_bin = std::max(1, static_cast<int>(kBin / dt));
+            }
         }
         sampling_ms += std::chrono::duration<double, std::milli>(Clock::now() - t3).count();
-        // Most runs finish between 60 and 150 widths: show time against that.
-        progress.at(1.0 - std::exp(-t / 60.0));
+        // Most runs finish between 40 and 200 widths: show time against that.
+        progress.at(1.0 - std::exp(-t / 80.0));
     }
     chudware::prof::phases::add("loop",
                                 std::chrono::duration<double, std::milli>(Clock::now() - t2).count(),
@@ -226,7 +210,7 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
     std::array<double, 9> m;
     for (int k = 0; k < 9; ++k) m[k] = avg.mean(k);
     if (steady) {  // the last window, free of what is left of the start-up
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 9; ++k) {
             m[k] = 0.0;
             for (const auto& r : recent) m[k] += r[k] / look;
         }
@@ -248,7 +232,7 @@ bool run_once(const TunnelInput& in, const Plan& plan, double width, double reyn
         const int a = (k + 1) % 3, b = (k + 2) % 3;
         run.moment[k] += c[a] * m[b] - c[b] * m[a];
     }
-    run.averaged = t - warm;
+    run.averaged = t - from;
     run.converged = run.sampling <= kAccepted;
     if (!fields) return true;
     if (steady) lattice->clear_mean();

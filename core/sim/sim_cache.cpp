@@ -123,9 +123,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /90: gaps that the mesh filled are also found with a local element size and in adaptive studies.
 // /91: heat over few time steps says how far its temperatures can be off.
 // /92: safety factors follow the yield strength of the yielding law, and yielding that the mesh misses is said.
+// /93: a wind tunnel run waits for vortices to grow to full strength before it averages the forces.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/92";
+constexpr const char* kCacheSchema = "chudware-simcache/93";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

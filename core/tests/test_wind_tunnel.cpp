@@ -8,6 +8,7 @@
 #include "sim/lbm.h"
 #include "sim/lbm_grid.h"
 #include "sim/lbm_rows.h"
+#include "sim/tunnel_average.h"
 #include "sim/tunnel_grid.h"
 #include "sim/tunnel_run.h"
 #include "util/aicm_handoff.h"
@@ -402,6 +403,34 @@ TEST_CASE("wind tunnel: an edge on a line of cells does not fill the space behin
     size_t solid = 0;
     for (uint8_t cell : g.grid.solid) solid += cell;
     CHECK(solid == 24 * 16 * 4 + 8 * 2 * (4 * 4 + 6 * 6));
+}
+
+TEST_CASE("wind tunnel: the average waits for vortices to reach full strength, and for a gust to die out") {
+    // Drag, lift and side force of a long bar whose vortices grow by 4% per width travelled: the
+    // drag grows with them from 15.0 to 16.0 (tunnel run of a 12:1 bar at Re 100).
+    const double dt = 0.1;
+    const auto start = [&](double first, double rate) {
+        TunnelAverage a;
+        a.per_bin = 150;  // 15 widths
+        for (int i = 0; i < 4000; ++i) {
+            const double t = i * dt, grown = first * std::exp(rate * t);
+            const double size = rate > 0.0 ? grown / std::sqrt(1.0 + grown * grown) : grown;
+            a.add({15.0 + (rate > 0.0 ? size * size : size), 1.1 * size * std::sin(2.0 * kPi * t / 7.0), 0.0});
+            if (a.settled()) return std::array<double, 2>{t, size};
+        }
+        return std::array<double, 2>{1e30, 0.0};
+    };
+    for (double first : {0.3, 0.1, 0.03, 0.01}) {
+        CAPTURE(first);
+        const auto [t, size] = start(first, 0.04);
+        CHECK(t < 250.0);
+        CHECK(size > 0.95);  // drag within 0.7%
+    }
+    const auto [t, size] = start(1.0, -0.04);
+    CHECK(t < 250.0);
+    CHECK(size < 0.05);
+    // A steady flow needs no wait beyond its four bins.
+    CHECK(start(0.0, 0.0)[0] == doctest::Approx(60.0).epsilon(0.01));
 }
 
 TEST_CASE("wind tunnel: sphere drag at low Reynolds number matches experiment") {
