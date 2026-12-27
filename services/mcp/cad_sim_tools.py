@@ -2741,7 +2741,8 @@ def _build_modal_study(
         "material_arg": material,
         "fixtures": fixtures,
         "fixture_sets": fixture_sets,
-        "free_free": not fixture_sets,
+        # Nothing holds it in every direction, so its first modes may be rigid motions.
+        "free_free": all(len(f.get("dofs") or (0, 1, 2)) < 3 for f in fixture_sets),
         "mesh_fineness": mesh_fineness,
         "vtu_path": vtu_path,
         **advisor,
@@ -3056,7 +3057,7 @@ def _collect_modal(
     diagnostics: Optional[dict] = None,
     all_freqs: Optional[list] = None,
 ) -> dict:
-    """COLLECT stage for a modal solve. `all_freqs` is every solved frequency of a free part."""
+    """COLLECT stage for a modal solve. `all_freqs` is every solved frequency of a part that may move freely."""
     d = ctx["doc"]
     mat = ctx.get("material") or {}
     if len(freqs) < n_modes:
@@ -3093,7 +3094,7 @@ def _collect_modal(
     # A free part spends its first six modes on rigid motion, so "the first n" can hold no
     # vibration at all; the solve already over-requests, so report the elastic ones too.
     rigid = int((diagnostics or {}).get("n_rigid_modes") or 0) if all_freqs else 0
-    elastic = [float(f) for f in all_freqs[rigid:rigid + n_modes]] if all_freqs else None
+    elastic = [float(f) for f in all_freqs[rigid:rigid + n_modes]] if rigid else None
     modal_meta: dict = {}
     if diagnostics is not None:
         try:
@@ -3124,6 +3125,12 @@ def _collect_modal(
                     "n_rigid_modes"):
             if diagnostics.get(key) is not None:
                 modal_meta[key] = diagnostics[key]
+        # The solve of a part that its supports let move goes beyond the modes listed.
+        mass = modal_meta.get("effective_mass") or {}
+        if all_freqs and mass.get("percent"):
+            rows = mass["percent"][:rigid + n_modes]
+            modal_meta["effective_mass"] = {
+                **mass, "percent": rows, "sum_percent": [round(sum(row[c] for row in rows), 3) for c in range(6)]}
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
         modal_meta.update(_evidence_fields(diagnostics))
@@ -6161,9 +6168,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
                    wrapper {"face": q} / {"faces": [q1, q2]}. {"face": q, "dofs": [1, 2]} holds only
-                   world y and z on that face: a bearing that lets a shaft slide along x. Supports that
-                   let the part move freely are refused. A cut through a symmetric part misses the
-                   modes in which its halves move unevenly: solve the whole part.
+                   world y and z on that face: a bearing that lets a shaft slide along x. What the
+                   supports let the part do without strain comes first, at 0 Hz: n_rigid_modes says how
+                   many, and elastic_freqs_hz holds the first n_modes vibrations after them. A cut through a
+                   symmetric part misses the modes in which its halves move unevenly: solve the whole part.
         material : omitted uses the material applied to each body. Else a name or explicit
                    dict (density drives the mode frequencies), or, for an
                    assembly or a part whose bodies differ, {"per_body": {"1": "petg",

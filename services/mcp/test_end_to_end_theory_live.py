@@ -476,8 +476,13 @@ def test_a_beam_whose_far_end_slides_in_its_support(tools):
     column = _run(tools, "run_fea_buckling", **study, load=[{"face": "+x", "force": [-1000, 0, 0]}])
     assert column["critical_load_n"] == pytest.approx(4.4934**2 * E * side**4 / 12 / length**2, rel=0.015)
     assert "symmetry_plane" not in json.dumps([out, shaken, column])
-    loose = json.loads(tools["run_fea_modal"](**study | {"fixtures": [{"face": "+x", "dofs": [1, 2]}]}))
-    assert not loose["ok"] and "rigid-body modes free" in json.dumps(loose)
+    # Without the clamp it slides and swings about its pin, and bends as fast as before (free and pinned has the same root).
+    loose = _run(tools, "run_fea_modal", **study | {"fixtures": [{"face": "+x", "dofs": [1, 2]}], "n_modes": 2})
+    assert loose["n_rigid_modes"] == 3 and loose["freqs_hz"] == [0.0, 0.0]
+    assert loose["elastic_freqs_hz"] == pytest.approx([3.9266**2 * unit] * 2, rel=0.01)
+    assert "free_to_move" in json.dumps(loose["warnings"])
+    shaken = json.loads(tools["run_fea_frequency_response"](doc_id=doc, material=STEEL, fixtures=[{"face": "+x", "dofs": [1, 2]}]))
+    assert not shaken["ok"] and "rigid-body modes free" in json.dumps(shaken)
 
 
 def test_a_heated_beam_between_two_walls_slows_down_and_buckles(tools):

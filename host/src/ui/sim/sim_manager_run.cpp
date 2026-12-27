@@ -1439,11 +1439,11 @@ void SimManager::finishStaticModalPrep(
   } else {
     if (prep->type == StudyType::FreqResponse)
       prep->resolvedMaterial = study["material"];
-    launched = prep->sim->launch(
-        "sim_run_modal",
-        {{"study", std::move(study)},
-         {"n_modes", prep->canonical.value("n_modes", nlohmann::json(prep->nModes))}},
-        note, prep->docId, token);
+    nlohmann::json modes = prep->canonical.value("n_modes", nlohmann::json(prep->nModes));
+    // Of a part that floats the first six are motions of the whole, which nobody asks for.
+    if (prep->type == StudyType::Modal && modes.is_number_integer() && study.value("fixtures", nlohmann::json()).empty())
+      modes = modes.get<int>() + 6;
+    launched = prep->sim->launch("sim_run_modal", {{"study", std::move(study)}, {"n_modes", std::move(modes)}}, note, prep->docId, token);
   }
   // A matching launch consumes the reservation on both success and failure.
   prep->reservationToken = 0;
@@ -2069,7 +2069,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
                                        "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
-                                       "effective_mass", "all_modes_counted"});
+                                       "effective_mass", "all_modes_counted", "n_rigid_modes"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -2193,7 +2193,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.hasResult = true;
       st.addLog("[sim] FEA done: " + s.summary);
       showSolvedField(st, s, res,
-                      s.type == StudyType::Modal     ? "mode_amplitude"
+                      s.type == StudyType::Modal     ? shapeChunk(s.type, firstShape(s)).c_str()
                       : s.type == StudyType::Fatigue &&
                               loosenote::noSafetyFactor(s.resultSummary).empty()
                           ? "fatigue_fos"

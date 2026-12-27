@@ -669,10 +669,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         res.error = "fea_modal: n_modes must be > 0";
         return res;
     }
-    const bool free_free = fixed_nodes.empty() && roller_dofs.empty();
-    if (load && (free_free || nodes_per_elem != 10 ||
+    if (load && (nodes_per_elem != 10 ||
                  load->nodal_forces.size() != static_cast<size_t>(n_dof))) {
-        res.error = "fea_modal: the frequencies of a loaded part need supports, quadratic elements and one "
+        res.error = "fea_modal: the frequencies of a loaded part need quadratic elements and one "
                     "force per degree of freedom";
         return res;
     }
@@ -777,12 +776,13 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     Eigen::Matrix<double, Eigen::Dynamic, 6> moved_mass = Eigen::Matrix<double, Eigen::Dynamic, 6>::Zero(n_free, 6);
     Eigen::Matrix<double, 6, 6> whole_mass = Eigen::Matrix<double, 6, 6>::Zero();
     const Eigen::Vector3d about = Eigen::Map<const Eigen::Matrix3Xd>(points.data(), 3, n_nodes).rowwise().mean();
-    const auto rigid_motion = [&](const Eigen::Vector3d& at) {
-        const Eigen::Vector3d r = at - about;
+    const auto rigid_about = [](const Eigen::Vector3d& at, const Eigen::Vector3d& center) {
+        const Eigen::Vector3d r = at - center;
         Eigen::Matrix<double, 3, 6> motion;
         motion << 1, 0, 0, 0, r(2), -r(1), 0, 1, 0, -r(2), 0, r(0), 0, 0, 1, r(1), -r(0), 0;
         return motion;
     };
+    const auto rigid_motion = [&](const Eigen::Vector3d& at) { return rigid_about(at, about); };
     const auto add_moved = [&](const int* nodes, const Eigen::MatrixXd& mass) {
         std::array<Eigen::Matrix<double, 3, 6>, 10> motion;
         for (Eigen::Index a = 0; a < mass.rows(); ++a) motion[static_cast<std::size_t>(a)] = rigid_motion(node_pt(nodes[a]));
@@ -1002,21 +1002,98 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     int k_req = std::min(n_modes, n_free - 2);
     if (k_req < 1) k_req = 1;
 
-    // A free part has six rigid motions at 0 Hz, and each loose body six of its own. The rigid motions of one are
-    // always all looked for, to check the model. A part that turns needs more shapes than it has modes to give.
-    const int k_solve = std::max(k_req, std::min(free_free ? std::max(k_req, 6) : turns ? 2 * k_req + 4 : k_req, n_free - 2));
-
     double kdiag = 0.0, mdiag = 0.0;
     for (int i = 0; i < n_free; ++i) { kdiag += Kff.coeff(i, i); mdiag += Mff.coeff(i, i); }
     const double evscale = (mdiag > 0.0) ? kdiag / mdiag : 1.0;
-    // A held body has no rigid modes, so its shift only has to clear roundoff. Those of a free one are known and kept
-    // out of the search, but its matrix still needs a little more to be positive definite.
-    double sigma = (free_free ? -1e-11 : -1e-12) * evscale;
     if (!std::isfinite(kdiag) || !std::isfinite(mdiag) || !(kdiag > 0.0) ||
         !(mdiag > 0.0) || !std::isfinite(evscale) || !(evscale > 0.0)) {
         res.error = "fea_modal: assembled stiffness/mass is non-finite or degenerate";
         return res;
     }
+
+    // The rigid motions that the supports leave: of a free part six for each piece that elements, bonds and attached masses do
+    // not join, of one on rollers those along them. They are known without a search, about the piece's centre, along the
+    // axes where they can be, scaled to phi' M phi = 1.
+    Eigen::MatrixXd rigid(n_free, 0);
+    {
+        std::vector<int> piece(static_cast<std::size_t>(n_nodes), -1);
+        const auto root = [&](int node) {
+            while (piece[static_cast<std::size_t>(node)] != node) {
+                piece[static_cast<std::size_t>(node)] = piece[static_cast<std::size_t>(piece[static_cast<std::size_t>(node)])];
+                node = piece[static_cast<std::size_t>(node)];
+            }
+            return node;
+        };
+        const auto join = [&](int a, int b) { piece[static_cast<std::size_t>(root(a))] = root(b); };
+        for (int node : tets) piece[static_cast<std::size_t>(node)] = node;
+        for (int e = 0; e < n_tets; ++e)
+            for (int j = 1; j < npe; ++j) join(tets[static_cast<std::size_t>(e) * npe], tets[static_cast<std::size_t>(e) * npe + j]);
+        for (const BondSpring& tie : ties) join(tie.a, tie.b);
+        for (const FeaAttachedMass& mass : attached)
+            for (int node : mass.tie.nodes) join(mass.tie.nodes.front(), node);
+        std::map<int, std::vector<int>> pieces;
+        for (int node = 0; node < n_nodes; ++node)
+            if (piece[static_cast<std::size_t>(node)] >= 0) pieces[root(node)].push_back(node);
+        for (const auto& [first, nodes] : pieces) {
+            Eigen::Vector3d center = Eigen::Vector3d::Zero();
+            for (int node : nodes) center += node_pt(node) / static_cast<double>(nodes.size());
+            double reach = 0.0;
+            for (int node : nodes) reach = std::max(reach, (node_pt(node) - center).norm());
+            if (!(reach > 0.0)) continue;
+            // Turns are counted at the farthest point, so that all six are lengths.
+            const auto motion_of = [&](int node) {
+                Eigen::Matrix<double, 3, 6> motion = rigid_about(node_pt(node), center);
+                motion.rightCols<3>() /= reach;
+                return motion;
+            };
+            Eigen::Matrix<double, 6, 6> resisted = Eigen::Matrix<double, 6, 6>::Zero();
+            for (int node : nodes)
+                for (int k = 0; k < 3; ++k)
+                    if (reduced[node * 3 + k] < 0) resisted += motion_of(node).row(k).transpose() * motion_of(node).row(k);
+            const Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> held(resisted);
+            const int left = static_cast<int>((held.eigenvalues().array() <= 1e-12 * resisted.trace()).count());
+            if (left == 0) continue;
+            const Eigen::MatrixXd span = held.eigenvectors().leftCols(left);
+            Eigen::MatrixXd kept(6, 0);  // the same span, from its shadows on the axes
+            for (int axis = 0; axis < 6 && kept.cols() < left; ++axis) {
+                Eigen::VectorXd along = span * span.row(axis).transpose();
+                along -= kept * (kept.transpose() * along).eval();
+                if (along.norm() < 1e-3) continue;
+                kept.conservativeResize(Eigen::NoChange, kept.cols() + 1);
+                kept.rightCols<1>() = along.normalized();
+            }
+            if (kept.cols() < left) kept = span;
+            Eigen::MatrixXd motions = Eigen::MatrixXd::Zero(n_free, left);
+            for (int node : nodes)
+                for (int k = 0; k < 3; ++k)
+                    if (const int row = reduced[node * 3 + k]; row >= 0) motions.row(row) = motion_of(node).row(k) * kept;
+            for (int pass = 0; pass < 2; ++pass) {
+                const Eigen::MatrixXd mass = motions.transpose() * (Mff * motions);
+                const Eigen::LLT<Eigen::MatrixXd> root_of_mass(mass);
+                if (root_of_mass.info() != Eigen::Success) {
+                    res.error = "fea_modal: a loose piece has no mass that can turn";
+                    return res;
+                }
+                root_of_mass.matrixU().solveInPlace<Eigen::OnTheRight>(motions);
+            }
+            rigid.conservativeResize(Eigen::NoChange, rigid.cols() + left);
+            rigid.rightCols(left) = motions;
+        }
+        if (rigid.cols() > 0 && !((rigid.transpose() * (Kff * rigid)).cwiseAbs().maxCoeff() <= 1e-9 * evscale)) {
+            res.error = "fea_modal: the model resists a motion of the free part as a whole, so its stiffness is wrong";
+            return res;
+        }
+        if (rigid.cols() > 0 && (load || steady_direction)) {
+            res.error = "fea_modal: a load or a shaking base would carry the part away. They need supports that let it neither slide "
+                        "nor turn";
+            return res;
+        }
+    }
+    // The rigid motions of the whole are always all given. A part that turns needs more shapes than it has modes to give.
+    const int k_solve = std::max(k_req, std::min(turns ? 2 * k_req + 4 : std::max(k_req, static_cast<int>(rigid.cols())), n_free - 2));
+    // A held body has no rigid modes, so its shift only has to clear roundoff. Those of a free one are known and kept
+    // out of the search, but its matrix still needs a little more to be positive definite.
+    double sigma = (rigid.cols() > 0 ? -1e-11 : -1e-12) * evscale;
 
     // The movement of the held part under a load that stays. Empty when it cannot be solved.
     const auto steady_solve = [&](const Eigen::VectorXd& force) {
@@ -1097,50 +1174,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
 
     Eigen::VectorXd evals;
     Eigen::MatrixXd evecs;
-    // The rigid motions of a free part: six for each piece that elements, bonds and attached masses do not join. They are
-    // known without a search, three along the axes and three about the piece's centre of mass, scaled to phi' M phi = 1.
-    Eigen::MatrixXd rigid(n_free, 0);
-    if (free_free) {
-        std::vector<int> piece(static_cast<std::size_t>(n_nodes), -1);
-        const auto root = [&](int node) {
-            while (piece[static_cast<std::size_t>(node)] != node) {
-                piece[static_cast<std::size_t>(node)] = piece[static_cast<std::size_t>(piece[static_cast<std::size_t>(node)])];
-                node = piece[static_cast<std::size_t>(node)];
-            }
-            return node;
-        };
-        const auto join = [&](int a, int b) { piece[static_cast<std::size_t>(root(a))] = root(b); };
-        for (int node : tets) piece[static_cast<std::size_t>(node)] = node;
-        for (int e = 0; e < n_tets; ++e)
-            for (int j = 1; j < npe; ++j) join(tets[static_cast<std::size_t>(e) * npe], tets[static_cast<std::size_t>(e) * npe + j]);
-        for (const BondSpring& tie : ties) join(tie.a, tie.b);
-        for (const FeaAttachedMass& mass : attached)
-            for (int node : mass.tie.nodes) join(mass.tie.nodes.front(), node);
-        std::map<int, std::vector<int>> pieces;
-        for (int node = 0; node < n_nodes; ++node)
-            if (piece[static_cast<std::size_t>(node)] >= 0) pieces[root(node)].push_back(node);
-        rigid.setZero(n_free, 6 * static_cast<Eigen::Index>(pieces.size()));
-        Eigen::Index column = 0;
-        for (const auto& [first, nodes] : pieces) {
-            for (int node : nodes)
-                for (int k = 0; k < 3; ++k) rigid.row(reduced[node * 3 + k]).segment<6>(column) = rigid_motion(node_pt(node)).row(k);
-            auto motions = rigid.middleCols<6>(column);
-            for (int pass = 0; pass < 2; ++pass) {
-                const Eigen::Matrix<double, 6, 6> mass = motions.transpose() * (Mff * motions);
-                const Eigen::LLT<Eigen::Matrix<double, 6, 6>> root_of_mass(mass);
-                if (root_of_mass.info() != Eigen::Success) {
-                    res.error = "fea_modal: a loose piece has no mass that can turn";
-                    return res;
-                }
-                root_of_mass.matrixU().solveInPlace<Eigen::OnTheRight>(motions);
-            }
-            column += 6;
-        }
-        if (!((rigid.transpose() * (Kff * rigid)).cwiseAbs().maxCoeff() <= 1e-9 * evscale)) {
-            res.error = "fea_modal: the model resists a motion of the free part as a whole, so its stiffness is wrong";
-            return res;
-        }
-    }
     LowestModes found;
     const auto eigensolve = [&] {
         found = lowest_modes(Kff, Mff, k_solve, sigma, evscale, rigid, cancel_token);
@@ -1159,7 +1192,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             : "fea_modal: eigensolve did not converge";
         return res;
     }
-    if (!solved && !cancelled()) {  // fixtures that leave a rigid motion
+    if (!solved && !cancelled()) {  // fixtures that barely hold it
         sigma = -1e-5 * evscale;
         solved = eigensolve();
     }
@@ -1341,7 +1374,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             const double square = evals(order[m].second) - shape.dot(by_turning * shape) / shape.dot(Mff * shape);
             res.fixed_direction_hz.push_back(std::sqrt(std::max(0.0, square) * 1e6) / (2.0 * kPi));
         }
-    if (steady_direction && !free_free) {
+    if (steady_direction) {
         // In the units of the eigenvalues, a mass counts 1e-6 of what it does here.
         const Eigen::VectorXd u = steady_solve(-9806.65e-6 * (moved_mass.leftCols<3>() * *steady_direction));
         if (u.size() == 0) {

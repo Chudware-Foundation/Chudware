@@ -408,7 +408,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
           ok ? std::string() : std::string("Enter the fixed temperature."));
     } else if (vibrates(s.type) && !forceCount(s) && !pullsItself(s)) {
       add("Fixtures", "Fixtures", SimNode::Fixtures, kStepOptional,
-          "Optional: without fixtures the modes are free-free.");
+          "Optional: without fixtures the part floats, as in orbit.");
     } else if (thermal) {
       const bool needed = !s.thermTransient && !hasConvection;
       add("Temp", "Fixed temperature", SimNode::Fixtures,

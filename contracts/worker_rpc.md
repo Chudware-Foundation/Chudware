@@ -5401,3 +5401,9 @@ tools of many screws can be checked in one request.
   Warnings start with `shock_damping:` or `shock_modes:`. `run_fea_frequency_response` takes `shock_levels` and `shock_q`.
 - With a steady load `endurance_fos` at a held face was up to 9 % too high: the highest value of the nodes capped it, and they read the steady
   tension at a clamp too low. Now only what swings is capped.
+
+## Frequencies of a part that can slide (2026-12-27, additive)
+
+`sim_run_modal` no longer refuses `dofs` fixtures that let the part slide or turn, when it has no loads, heat or `base_motion`. What they leave
+of the rigid motions comes first in `freqs_hz`, at 0 Hz, `n_rigid_modes` counts it, and a warning starts with `free_to_move:`.
+`run_fea_modal` then has `elastic_freqs_hz`, as for a free part.

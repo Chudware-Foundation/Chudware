@@ -1511,6 +1511,12 @@ void buildStates() {
     };
     s.push_back({"modal_slide", "sim_new_modal", slides, true});
     s.push_back({"modal_slide_settings", "sim_new_modal", slides, false, 60, "@Fixtures"});
+    s.push_back({"modal_orbit", "sim_new_modal", [](AppState&, json& d) {  // nothing holds it
+        d["fixtures"] = json::array();
+        d["loads"] = json::array();
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
     // It turns about its foot, which stiffens it, and its points run in ellipses.
     const auto turns = [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});

@@ -392,7 +392,10 @@ carries the effective mass `mᵢ = (φᵢᵀM r)² / φᵢᵀMφᵢ`.
 `effective_mass.percent` is `mᵢ` in percent of that sum, for `r` along x, y, z and turning about them through the centre of mass.
 
 **Supports that slide.** Holding only some directions of a face is one more condition on the shapes, for the part and for its
-mesh alike, so every step above stays as it is. Supports that leave a rigid motion free are refused.
+mesh alike, so every step above stays as it is. Supports can leave some rigid motions, like a slide or half of a free panel on its
+plane of symmetry. Those are the combinations of the six that move no held node: the null space of a 6 × 6 matrix. They are built in like
+those of a free part and come first, at 0 Hz, with the warning `free_to_move`. With loads or shaking such supports are refused, because
+the part would move away.
 A cut through a symmetric part, held only across itself, is such a support. It allows only shapes in which both halves move
 alike, so by step 1 no frequency is lower than in the whole part, and those of the uneven shapes are missing. That is the unsafe
 side, for a buckling load as well (P14), so a flat face held only across itself gives the warning `symmetry_plane`.
@@ -499,6 +502,8 @@ static study.
 gave answers up to four times wrong, depending on how the mesh was graded (section 4).
 
 **Checked by.** [C++] `modal: exact 3-D axial mode converges from above at order 2k`
+[C++] `benchmark: NAFEMS FV12, FV32 and FV52 natural frequencies`
+[C++] `half of a free panel on its plane of symmetry swings as the whole does`
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
@@ -945,7 +950,19 @@ from the solver.
 | Column buckling, against Euler with shear correction | −0.11 % |
 | Constant strain on curved tet10 (P8) | energy error 0.014 % coarse, 0.0005 % fine, order 2.67 |
 
-The NAFEMS geometry, supports, loads, material and targets match the published statements of
+| NAFEMS FV12, free thin plate, 1.622 to 7.416 Hz, modes 7 to 12 | −0.8 to +0.1 % |
+| NAFEMS FV32, tapered membrane, 44.623 to 391.44 Hz, modes 1 to 6 | 0 to +0.05 % |
+| NAFEMS FV52, thick plate on the lower edges of its sides, modes 4 to 10 | −0.3 to +3.4 % on the published mesh, see below |
+
+FV52 rests on bare edges. Under a line of force an edge gives way without limit, a little more on every finer mesh, so its frequencies keep
+falling and have no exact value. There are two published sets: 44.092, 106.66, 106.66, 156.23, 193.58, 200.13 and 200.13 Hz (1990), and
+45.897, 109.44, 109.44, 167.89, 193.59, 206.19 and 206.19 Hz. Chudware gives 44.04, 106.38, 106.83, 161.45, 193.64, 201.39 and 201.92 Hz on
+8 × 8 × 3 cells, and up to 2.7 % below the first set on cells half as large. The mode at 193.6 Hz hardly loads the edges and stays.
+Hold a face, not an edge, where a frequency matters.
+
+The statements of FV12, FV32 and FV52 are those of the Abaqus Benchmarks Guide (sections 4.4.3, 4.4.7 and 4.4.10) and
+[Altair's manual](https://help.altair.com/hwsolvers/os/topics/solvers/os/simply_supported_soid_square_plate_fv52_r.htm).
+The NAFEMS geometry, supports, loads, material and targets of the others match the published statements of
 [LE1](https://help.autodesk.com/cloudhelp/ENU/Fusion-Simulate/files/GUID-D258911F-A85E-44C3-A510-74585BA992A2.htm),
 [LE10](https://www.seamplex.com/fino/cases/012-nafems-le10), and LE11 and T4 (Abaqus Benchmarks Guide, sections 4.2.11 and
 4.3.15). Those are other vendors' copies;

@@ -147,6 +147,24 @@ def test_a_free_part_reports_vibrations_beside_its_rigid_motions(monkeypatch):
     assert out["elastic_freqs_hz"] == [0.3, 2594.0, 3575.0]
 
 
+def test_a_part_on_rollers_reports_what_they_leave(monkeypatch):
+    monkeypatch.setattr(sim, "_persist_study", lambda *a, **k: "study-1")
+    rows = [[100.0 if m == c else 0.0 for c in range(6)] for m in range(3)] + [[0.0, 0.0, 10.0, 0.0, 0.0, 0.0]] * 6
+
+    def collect(rigid):
+        return sim._collect_job_modal(
+            {"meta": {"doc": "d", "n_modes": 3, "free_free": True, "material": STEEL}},
+            {"ok": True, "freqs_hz": [0.0] * rigid + [100.0 * (i + 1) for i in range(9 - rigid)], "n_nodes": 10, "n_dof": 30,
+             "n_rigid_modes": rigid, "effective_mass": {"percent": rows, "sum_percent": [0.0] * 6}})
+    slides = collect(1)
+    assert slides["freqs_hz"] == [0.0, 100.0, 200.0] and slides["elastic_freqs_hz"] == [100.0, 200.0, 300.0]
+    assert slides["effective_mass"]["sum_percent"] == [100.0, 100.0, 110.0, 0.0, 0.0, 0.0]
+    # Rollers that hold it: nothing beside the modes that were asked for.
+    held = collect(0)
+    assert held["freqs_hz"] == [100.0, 200.0, 300.0] and "elastic_freqs_hz" not in held
+    assert len(held["effective_mass"]["percent"]) == 3
+
+
 # ------------------------------------------------------------------ real geometry
 
 needs_engine = pytest.mark.skipif(not cb.available(), reason="libchudware not staged")

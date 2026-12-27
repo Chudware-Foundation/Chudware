@@ -4006,6 +4006,7 @@ std::string held_axes(const json& fixture, std::array<bool, 3>& held) {
 struct Supports {
     std::vector<int> fixed_nodes;  // held in every direction, sorted
     std::vector<int> roller_dofs;  // 3 * node + axis, held in that direction only, sorted
+    int left_free = 0;             // of the six rigid motions, when rollers leave some
     bool mirror = false;           // one holds a flat face across itself, as a cut through a symmetric part would
     std::string error;
     bool none() const { return fixed_nodes.empty() && roller_dofs.empty(); }
@@ -4014,8 +4015,9 @@ constexpr const char* kMirrorWarning =
     "symmetry_plane: a support holds a flat face only across itself. If that is a cut through a symmetric part, the shapes "
     "in which its halves move unevenly are missing here, perhaps the lowest one too. Solve the whole part then.";
 
+// `may_slide`: supports that leave a rigid motion are no error.
 Supports resolve_supports(const json& fixtures, const std::vector<double>& points, const std::vector<int>& tets,
-                          int nodes_per_elem) {
+                          int nodes_per_elem, bool may_slide = false) {
     Supports out;
     if (!fixtures.is_array()) return out;
     const std::size_t n = points.size() / 3;
@@ -4055,8 +4057,9 @@ Supports resolve_supports(const json& fixtures, const std::vector<double>& point
     }
     if (out.roller_dofs.empty()) return out;
     for (const int node : tets) used[static_cast<std::size_t>(node)] = 1;
-    if (const int rank = rigid_body_rank_points(points, used, held); rank < 6)
-        out.error = "the fixtures leave " + std::to_string(6 - rank) +
+    out.left_free = 6 - rigid_body_rank_points(points, used, held);
+    if (out.left_free > 0 && !may_slide)
+        out.error = "the fixtures leave " + std::to_string(out.left_free) +
                     " of 6 rigid-body modes free: supports that hold one direction (dofs) let the part slide or rotate "
                     "without strain. Hold more axes or fix a face";
     return out;
@@ -7855,7 +7858,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false}, {"error", "fea_modal: " + loose_at.refusal}};
 
     const Supports supports =
-        resolve_supports(study.contains("fixtures") ? study["fixtures"] : json(), points, tets, nodes_per_elem);
+        resolve_supports(study.contains("fixtures") ? study["fixtures"] : json(), points, tets, nodes_per_elem,
+                         !loaded && !base_motion);
     if (!supports.error.empty()) return json{{"ok", false}, {"error", "fea_modal: " + supports.error}};
     const std::vector<int>& fixed_nodes = supports.fixed_nodes;
 
@@ -8020,6 +8024,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (!r.all_counted)
         warn("modes_not_counted: rounding is too large on this model to prove that no mode is missing up to the last one. Compare "
              "with a run that asks for more modes.");
+    if (supports.left_free > 0)
+        warn("free_to_move: the supports let the part slide or turn in " + std::to_string(supports.left_free) + " way(s). These come "
+             "first, at 0 Hz. Hold it in more directions if it cannot do that.");
     if (r.n_rigid_modes > 6)
         warn("loose_bodies: the model falls into " + std::to_string(r.n_rigid_modes / 6) + " pieces that nothing joins. Each moves by "
              "itself at 0 Hz, six times. Join them with interfaces if they are one part.");

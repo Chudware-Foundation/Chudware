@@ -835,6 +835,92 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
 }
 
+// ── Published benchmarks: NAFEMS, Standard Benchmark Tests, Rev. 3 (1990), section 4 ──
+namespace {
+Mesh10 steel_plate(double a, double b, double t, int nx, int ny, int nz) { return to_tet10(beam_mesh_rect(a, b, t, nx, ny, nz)); }
+}  // namespace
+
+TEST_CASE("benchmark: NAFEMS FV12, FV32 and FV52 natural frequencies") {
+    const double E = 200000, nu = 0.3, rho = 8.0;
+    const auto show = [](const std::string& name, const std::vector<double>& f, std::size_t first, const std::vector<double>& target) {
+        for (std::size_t i = 0; i < target.size(); ++i)
+            MESSAGE(name, " mode ", first + i + 1, ": ", f[first + i], " Hz, target ", target[i], ", ", 100 * (f[first + i] / target[i] - 1), " %");
+    };
+    SUBCASE("FV12: a free thin plate") {
+        const auto m = steel_plate(10000, 10000, 50, 28, 28, 1);
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, rho, {}, 12, 10);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK((r.n_rigid_modes == 6 && r.all_counted));
+        const std::vector<double> target{1.622, 2.360, 2.922, 4.233, 4.233, 7.416};
+        show("FV12", r.freqs_hz, 6, target);
+        for (std::size_t i = 0; i < target.size(); ++i) CHECK(std::abs(r.freqs_hz[6 + i] / target[i] - 1) < 0.02);
+    }
+    SUBCASE("FV32: a tapered membrane held at its wide end") {
+        auto m = steel_plate(10000, 1, 50, 16, 8, 2);
+        std::vector<int> rollers;
+        for (int i = 0; i < static_cast<int>(m.pts.size() / 3); ++i) {
+            double* p = &m.pts[static_cast<std::size_t>(3 * i)];
+            p[1] = (p[1] - 0.5) * (5000 - 0.4 * p[0]);
+            if (p[0] < 1e-6) rollers.insert(rollers.end(), {3 * i, 3 * i + 1});
+            if (std::abs(p[2] - 25) < 1e-6) rollers.push_back(3 * i + 2);  // the middle stays in its plane, so stress across is 0
+        }
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, rho, {}, 6, 10, {}, {}, {}, {}, {}, {}, rollers);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(r.n_rigid_modes == 0);
+        const std::vector<double> target{44.623, 130.03, 162.70, 246.05, 379.90, 391.44};
+        show("FV32", r.freqs_hz, 0, target);
+        for (std::size_t i = 0; i < target.size(); ++i) CHECK(std::abs(r.freqs_hz[i] / target[i] - 1) < 0.005);
+    }
+    SUBCASE("FV52: a thick plate that rests on the lower edges of its sides and can slide") {
+        const auto m = steel_plate(10000, 10000, 1000, 8, 8, 3);
+        std::vector<int> rollers;
+        for (int i = 0; i < static_cast<int>(m.pts.size() / 3); ++i) {
+            const double* p = &m.pts[static_cast<std::size_t>(3 * i)];
+            const auto edge = [](double x) { return x < 1e-6 || x > 10000 - 1e-6; };
+            if (p[2] < 1e-6 && (edge(p[0]) || edge(p[1]))) rollers.push_back(3 * i + 2);
+        }
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, rho, {}, 10, 10, {}, {}, {}, {}, {}, {}, rollers);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK((r.n_rigid_modes == 3 && r.all_counted));
+        // An edge gives way without limit under a line of force, a little more on every finer mesh. So there are two published
+        // sets, that of the 1990 edition and a stiffer one, and the result has to lie between them.
+        const std::vector<double> target{44.092, 106.66, 106.66, 156.23, 193.58, 200.13, 200.13};
+        const std::vector<double> stiffer{45.897, 109.44, 109.44, 167.89, 193.59, 206.19, 206.19};
+        show("FV52", r.freqs_hz, 3, target);
+        for (std::size_t i = 0; i < target.size(); ++i) {
+            CHECK(r.freqs_hz[3 + i] > 0.995 * target[i]);
+            CHECK(r.freqs_hz[3 + i] < 1.005 * stiffer[i]);
+        }
+        // All its mass slides, and only that.
+        double along = 0;
+        for (int i = 0; i < 3; ++i) along += r.effective_mass[static_cast<std::size_t>(6 * i)];
+        CHECK(std::abs(along / r.mass_g - 1) < 1e-6);
+        const auto carried = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, rho, {}, 10, 10, {}, {}, {}, {}, Eigen::Vector3d::UnitX(), {}, rollers);
+        CHECK((!carried.ok && carried.error.find("need supports") != std::string::npos));
+    }
+}
+
+TEST_CASE("half of a free panel on its plane of symmetry swings as the whole does") {
+    const auto whole = steel_plate(400, 200, 4, 16, 8, 1), half = steel_plate(200, 200, 4, 8, 8, 1);
+    std::vector<int> rollers;
+    for (int i = 0; i < static_cast<int>(half.pts.size() / 3); ++i)
+        if (half.pts[static_cast<std::size_t>(3 * i)] > 200 - 1e-6) rollers.push_back(3 * i);
+    const auto all = chudware::sim::fea_modal_solve(whole.pts, whole.tets, 70000, 0.33, 2.7, {}, 16, 10);
+    const auto part = chudware::sim::fea_modal_solve(half.pts, half.tets, 70000, 0.33, 2.7, {}, 7, 10, {}, {}, {}, {}, {}, {}, rollers);
+    REQUIRE_MESSAGE((all.ok && part.ok), all.error, part.error);
+    CHECK((part.n_rigid_modes == 3 && all.n_rigid_modes == 6));
+    for (std::size_t i = 0; i < 3; ++i) CHECK(part.freqs_hz[i] == 0.0);
+    std::size_t next = 6;
+    for (std::size_t i = 3; i < 7; ++i) {
+        while (next < 16 && std::abs(all.freqs_hz[next] / part.freqs_hz[i] - 1) > 0.004) ++next;
+        CHECK_MESSAGE(next < 16, part.freqs_hz[i], " Hz is no frequency of the whole panel");
+        if (next < 16) MESSAGE("half ", part.freqs_hz[i], " Hz, whole ", all.freqs_hz[next], " Hz");
+        ++next;
+    }
+    // The lowest of the whole one is a twist or a bend across; bending along is first here.
+    CHECK(part.freqs_hz[3] >= 0.996 * all.freqs_hz[6]);
+}
+
 TEST_CASE("a shock never stresses a beam more than its response spectrum says (tet10)") {
     const double L = 100, h = 5, zeta = 0.05, g = 9806.65, pi = 3.14159265358979;
     const auto m = to_tet10(beam_mesh_rect(L, 10, h, 40, 4, 2));

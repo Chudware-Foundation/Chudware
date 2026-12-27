@@ -156,7 +156,10 @@ def _drive(so_path: str, out_path: str) -> None:
     modal_study = {"step_path": step, "material": STEEL,
                    "fixtures": [fix_fp], "mesh_order": 2, "fineness": 0.5}
     modal = cb.call("sim_run_modal", {"study": modal_study, "n_modes": 4})
-    modal_overlay = overlay_ok(modal, "mode_amplitude")
+    # A part that floats, and one that its supports let slide, show their shapes too.
+    modal_overlay = overlay_ok(modal, "mode_amplitude") and all(
+        overlay_ok(cb.call("sim_run_modal", {"study": modal_study | {"fixtures": held}, "n_modes": 8}), "mode_amplitude")
+        for held in ([], [{**fix_fp, "dofs": [0]}]))
 
     cb.call("doc_close", {"doc_id": doc})
     try:

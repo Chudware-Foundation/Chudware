@@ -119,7 +119,7 @@ void SimManager::applyResultField(AppState &st, Study &s) {
            (!shapeModeOf(st.activeScalarField) ||
             st.activeScalarField !=
                 shapeChunk(s.type, shapeModeOf(st.activeScalarField))))
-    st.activeScalarField = shapeChunk(s.type, 1);
+    st.activeScalarField = shapeChunk(s.type, firstShape(s));
   else if (s.type == StudyType::FreqResponse && !supports(kShakingFields))
     st.activeScalarField = "shaking_sine";
   else if (s.type == StudyType::ThermalFea && st.activeScalarField != "temperature_peak")
@@ -1286,8 +1286,16 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         verdict = "The solver reported no natural frequencies.";
       } else {
         chips.push_back({"Modes", std::to_string(s.freqs.size())});
-        chips.push_back({"First mode", kit::fmtQuantity(s.freqs[0], "Hz")});
-        if (const int shown = shapeModeOf(st.activeScalarField); shown > 1 && shown <= (int)s.freqs.size())
+        // Motions of the whole part, which nothing or only rollers hold, come first at 0 Hz.
+        const size_t first = (size_t)wholeMotions(s);
+        if (first > 0)
+          chips.push_back({"Moves as a whole", first == 1 ? "in 1 way" : "in " + std::to_string(first) + " ways", kit::Tone::Neutral,
+                           "The supports let the part slide or turn without bending. These modes come first, at 0 Hz."});
+        if (first < s.freqs.size())
+          chips.push_back({first > 0 ? "First vibration" : "First mode", kit::fmtQuantity(s.freqs[first], "Hz")});
+        else
+          verdict = "All of these modes move the part as a whole. Solve more modes to see how it vibrates.";
+        if (const int shown = shapeModeOf(st.activeScalarField); shown > 0 && shown != firstShape(s) && shown <= (int)s.freqs.size())
           chips.push_back({"Shown: mode " + std::to_string(shown),
                            kit::fmtQuantity(s.freqs[shown - 1], "Hz")});
       }

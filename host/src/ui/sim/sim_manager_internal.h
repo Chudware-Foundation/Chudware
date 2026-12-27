@@ -729,6 +729,18 @@ inline int shapeModeOf(const std::string &chunk) {
   return 0;
 }
 
+// How many of the first modes only move the part as a whole, at 0 Hz: nothing holds it, or its supports let it slide.
+inline int wholeMotions(const Study &s) {
+  double n = 0.0;
+  if (s.type != StudyType::Modal || !s.advResult.is_object() || !finiteNumber(s.advResult, "n_rigid_modes", n)) return 0;
+  return std::clamp((int)n, 0, (int)s.freqs.size());
+}
+// The shape a result opens on: the first one that bends the part, if it was solved.
+inline int firstShape(const Study &s) {
+  const int whole = wholeMotions(s);
+  return whole < (int)s.freqs.size() ? whole + 1 : 1;
+}
+
 // Factor of safety and fatigue life: low is the dangerous end, so it takes the hot colour.
 inline bool lowIsBad(const std::string &chunk) {
   return chunk == "life_log10" || chunk == "fatigue_fos" || chunk.rfind("fos", 0) == 0;

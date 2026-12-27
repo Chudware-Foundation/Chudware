@@ -53,7 +53,7 @@ struct FeaModalResult {
     // Whether it is proven that no mode is missing up to the last one given (SOLVER_VERIFICATION.md, P13). A mode that is
     // known to be missing is an error.
     bool all_counted = false;
-    int n_rigid_modes = 0;  // how many of them, at 0 Hz, are motions of a free part as a whole
+    int n_rigid_modes = 0;  // how many of them, at 0 Hz, are motions of the part as a whole that its supports let it make
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;
@@ -75,7 +75,7 @@ struct FeaAttachedMass {
 // scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). With a `load`, the part vibrates
 // about its rest position under it; that needs supports and tet10 elements. With `load->spin` the supports
 // turn with the part, and the frequencies are those that the part itself feels. `roller_dofs` (3 * node + axis)
-// are held in that one direction; together with fixed_nodes they must hold the part. Never throws.
+// are held in that one direction. What the supports leave of the rigid motions comes first, at 0 Hz. Never throws.
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,

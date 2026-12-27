@@ -86,6 +86,9 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
                           "shaking mixes it with others.") + load;
         }
         const int mode = shapeModeOf(field);
+        if (mode > 0 && mode <= wholeMotions(s))
+            return "Mode " + std::to_string(mode) + " moves the part as a whole, without bending it. Nothing brings it back, so it does "
+                   "not vibrate.";
         std::string text = "One full swing";
         if (mode > 0 && mode <= (int)s.freqs.size())
             text += " of mode " + std::to_string(mode) + ", slowed down. The part does it " +

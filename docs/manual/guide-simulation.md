@@ -153,8 +153,9 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces, loads, body_loads
   ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
 
-  fixtures=[] solves the free part: freqs_hz then starts with six rigid motions near 0 Hz, and
+  fixtures=[] solves the free part, as in orbit: freqs_hz then starts with six rigid motions at 0 Hz, and
   elastic_freqs_hz holds the first n_modes real vibrations, elastic_mesh_error_percent their mesh error.
+  Supports that let the part slide or turn do the same with as many as they leave (n_rigid_modes).
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/

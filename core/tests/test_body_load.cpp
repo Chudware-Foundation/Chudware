@@ -411,8 +411,16 @@ TEST_CASE("frequencies and buckling with a far end that slides, and half a beam 
           doctest::Approx(bend * std::hypot(first / 0.04, 0.125 - first)).epsilon(0.03));
     h.erase("base_motion");
 
+    // Held at the plane of symmetry alone it can slide two ways and turn. Then come the shapes of a free beam, 22.373 / (2 pi L^2).
     h["fixtures"] = json::array({middle});
+    const json slides = frequencies(h, 4);
+    CHECK(slides["n_rigid_modes"] == 3);
+    CHECK(slides["freqs_hz"][2].get<double>() == 0.0);
+    CHECK(slides["freqs_hz"][3].get<double>() == doctest::Approx(22.3733 / (2 * pi * L * L) * std::sqrt(stiff / line)).epsilon(0.01));
+    CHECK(slides["warnings"].dump().find("free_to_move") != std::string::npos);
+    h["gravity_g"] = {0, 0, -1};
     CHECK(fea_run_modal(h, 1).value("error", "").find("rigid-body modes free") != std::string::npos);
+    h.erase("gravity_g");
     middle["dofs"] = {3};
     h["fixtures"] = json::array({middle});
     CHECK(fea_run_modal(h, 1).value("error", "").find("dofs must list") != std::string::npos);
