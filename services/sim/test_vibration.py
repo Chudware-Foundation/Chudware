@@ -318,6 +318,24 @@ def test_harmonic_response_matches_the_shaken_beam_on_any_mesh(mesh):
     assert out["accel_g"] == pytest.approx(expected, rel=5e-3)
 
 
+def test_modes_that_were_not_solved_still_bend_the_beam():
+    """Two modes and how the beam bends under its own weight come close to the exact beam; two modes alone do not."""
+    import numpy as np
+    x = np.linspace(0.0, 1.0, 801)
+    beam = _beam(x, 2)
+    bent = np.zeros((x.size, 3))  # w L^4 / 24 E I (6 x^2 - 4 x^3 + x^4) towards where the weight pulls, in mm per g
+    bent[:, 2] = -9806.65 * 1.8751040687**4 / (2 * math.pi * 100.0) ** 2 * (6 * x**2 - 4 * x**3 + x**4) / 24
+    sweep = [130.0, 200.0, 300.0, 450.0, 550.0]
+    expected = np.array([_shaken_beam_peak(f) for f in sweep])
+
+    def error(**rest):
+        return np.abs(np.array(harmonic_response(sweep_hz=sweep, zeta=1e-6, **beam, **rest)["accel_g"]) / expected - 1).max()
+    assert error(steady_shape=bent.ravel()) < 0.005 < 0.015 < error()
+    psd = [(20.0, 0.04), (550.0, 0.04)]
+    full = random_response(psd_breakpoints=psd, **_beam(x, 8))["total_grms"]
+    assert random_response(psd_breakpoints=psd, steady_shape=bent.ravel(), **beam)["total_grms"] == pytest.approx(full, rel=0.005)
+
+
 def test_random_response_does_not_depend_on_the_mesh():
     import numpy as np
     x = np.linspace(0.0, 1.0, 801)

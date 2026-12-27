@@ -7,6 +7,7 @@
 // with phases. The stress of a load that stays on the part meanwhile is added to it. Units: mm, MPa, Hz, g.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -31,6 +32,16 @@ struct BaseMotion {
     std::vector<std::array<double, 2>> shock;              // Hz, g, rising: the shock response spectrum, absolute acceleration
     double shock_q = 10.0;                                 // of the oscillators it was made with
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
+
+    // Modes up to here matter: 1.5 times the highest frequency of the sine and the random input, where a mode adds at most 1.8
+    // times what it is counted with when it is left out, and the lowest frequency at which a shock is strongest.
+    double modes_to_hz() const {
+        double top = sweep_hz.empty() ? 0.0 : *std::max_element(sweep_hz.begin(), sweep_hz.end());
+        if (!levels.empty()) top = std::min(top, levels.back()[0]);
+        if (!psd.empty()) top = std::max(top, psd.back()[0]);
+        const auto strongest = std::max_element(shock.begin(), shock.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });
+        return std::max(1.5 * top, strongest == shock.end() ? 0.0 : (*strongest)[0]);
+    }
 };
 
 struct ShakenStress {

@@ -7722,6 +7722,14 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     std::optional<chudware::sim::BaseMotion> base_motion;
     if (const std::string bad = chudware::sim::read_base_motion(study, base_motion); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    double up_to_hz = 0.0;  // "input": as far as the shaking needs it
+    if (study.contains("up_to_hz") && !study["up_to_hz"].is_null()) {
+        const json& given = study["up_to_hz"];
+        if (given.is_number()) up_to_hz = given.get<double>();
+        else if (given == "input" && base_motion) up_to_hz = base_motion->modes_to_hz();
+        if (!(up_to_hz > 0.0) || !std::isfinite(up_to_hz))
+            return json{{"ok", false}, {"error", "fea_modal: up_to_hz must be a frequency above 0 Hz, or \"input\" with base_motion"}};
+    }
     // The steady load that the part vibrates under. It changes how stiff the part is (P13).
     BodyLoads body_loads;
     if (const std::string bad = read_body_loads(study, body_loads); !bad.empty())
@@ -7988,7 +7996,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
                                element_materials, ties,
                                base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load,
-                               supports.roller_dofs);
+                               supports.roller_dofs, up_to_hz);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
     PartMovement movement;
@@ -8024,6 +8032,20 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (!r.all_counted)
         warn("modes_not_counted: rounding is too large on this model to prove that no mode is missing up to the last one. Compare "
              "with a run that asks for more modes.");
+    if (up_to_hz > 0.0) {
+        out["up_to_hz"] = up_to_hz;
+        if (r.modes_below >= 0) out["modes_below"] = r.modes_below;
+        char text[300];
+        if (r.modes_below < 0) {
+            std::snprintf(text, sizeof text, "modes_not_reached: the modes below %.5g Hz could not be counted, so the lowest %d are given. "
+                          "Ask for n_modes instead, until the last one is above it.", up_to_hz, r.n_modes);
+            warn(text);
+        } else if (r.freqs_hz.back() < up_to_hz && r.modes_below > r.n_modes) {
+            std::snprintf(text, sizeof text, "modes_not_reached: %d modes lie below %.5g Hz, more than can be given at once. These are the "
+                          "lowest %d, up to %.5g Hz.", r.modes_below, up_to_hz, r.n_modes, r.freqs_hz.back());
+            warn(text);
+        }
+    }
     if (supports.left_free > 0)
         warn("free_to_move: the supports let the part slide or turn in " + std::to_string(supports.left_free) + " way(s). These come "
              "first, at 0 Hz. Hold it in more directions if it cannot do that.");
@@ -8115,6 +8137,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     }
     if (base_motion) {
         chudware::prof::phases::PhaseScope _p("post");
+        out["steady_shape"] = r.steady_shape;
         std::vector<chudware::sim::NodeStrength> strengths(loose_at.no_verdict.empty() ? points.size() / 3 : 0);
         for (std::size_t i = 0; i < strengths.size(); ++i) {
             const json* m = &material;

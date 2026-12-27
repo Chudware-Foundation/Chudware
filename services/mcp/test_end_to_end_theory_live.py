@@ -485,6 +485,19 @@ def test_a_beam_whose_far_end_slides_in_its_support(tools):
     assert not shaken["ok"] and "rigid-body modes free" in json.dumps(shaken)
 
 
+def test_every_mode_up_to_a_frequency_and_every_mode_a_vibration_needs(tools):
+    """Bending f_i = b_i^2 / (2 pi L^2) sqrt(E I / (rho A)) both ways, b = 1.8751, 4.6941, 7.8548: 204, 1278 and 3577 Hz."""
+    length, side = 200.0, 10.0
+    doc = _part(tools, "e2e band", _box("Beam", (length, side, side), (0, 0, 0)))
+    unit = math.sqrt(E * side**2 / 12 / (RHO * 1e-9)) / length**2 / (2 * math.pi)
+    out = _run(tools, "run_fea_modal", doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=1, up_to_hz=3000)
+    bends = [b**2 * unit for b in (1.8751, 1.8751, 4.6941, 4.6941)]
+    assert out["modes_below"] == 4 and out["all_modes_counted"] and len(out["freqs_hz"]) == 5
+    assert out["freqs_hz"][:4] == pytest.approx(bends, rel=0.015) and out["freqs_hz"][4] > 3000
+    shaken = _run(tools, "run_fea_frequency_response", doc_id=doc, material=STEEL, fixtures=["-x"], psd_breakpoints="gevs_qualification")
+    assert [f < 3000 for f in shaken["freqs_hz"]] == [True] * 4 + [False] * 2 and "band_warning" not in shaken
+
+
 def test_a_heated_beam_between_two_walls_slows_down_and_buckles(tools):
     """Clamped at both ends it buckles when E A alpha dT = 4 pi^2 E I / L^2, which is 305 degrees here, less 1 % for shear."""
     length, side = 300.0, 10.0

@@ -708,6 +708,8 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
       {"adapt_max_passes", std::clamp(s.adaptMaxPasses, 1, 6)},
       {"adapt_eta_target", s.adaptEtaTarget},
       {"n_modes", s.nModes},
+      {"up_to_hz", s.modesToHz},
+      {"every_mode", s.everyMode},
       {"criterion", (int)s.criterion},
       {"flow",
        {{"dir", s.flowDir},
@@ -863,6 +865,8 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
     s.adaptEtaTarget = j["adapt"].value("eta_target", s.adaptEtaTarget);
   }
   s.nModes = j.value("n_modes", 6);
+  if (j.contains("up_to_hz") && j["up_to_hz"].is_number()) s.modesToHz = j["up_to_hz"].get<float>();
+  s.everyMode = j.value("every_mode", false);
   s.criterion = (FailureCriterion)j.value("criterion", 0);
   if (j.contains("flow") && j["flow"].is_object()) {
     const auto &fl = j["flow"];
@@ -1729,6 +1733,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
     seedMotionDriver(s, motionJoints(st.docMirror.tree()));
   if (t == StudyType::Buckling)
     s.nModes = 4;
+  s.everyMode = t == StudyType::FreqResponse;
   // "<Type> N": the lowest N no study of this document already uses ("Topology 1", not the
   // document's ninth study number).
   for (int n = 1;; ++n) {

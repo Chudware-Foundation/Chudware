@@ -129,13 +129,14 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, masses, interfaces, loads, body_loads) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, up_to_hz, masses, interfaces, loads, body_loads) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
   all_modes_counted true means that no mode is missing up to the last one, equal ones of symmetric or repeated
   parts included. effective_mass.percent has one row per mode: the share of the mass that it moves when the supports
-  shake along x, y, z or turn about them. For launch or seismic loads raise n_modes until sum_percent is 90 or more
+  shake along x, y, z or turn about them. up_to_hz=2000 finds every mode below 2000 Hz and the next one; modes_below is
+  their number. For launch or seismic loads raise it (or n_modes) until sum_percent is 90 or more
   along each axis that shakes. The mode with the largest share along an axis is the one to keep away from the
   launcher's own frequencies.
   A bearing that lets a shaft along x slide is {"face": q, "dofs": [1, 2]}: fixing it reads too high.
@@ -284,8 +285,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               base_accel_g sets the input amplitude, or sine_levels=[[f_hz, g], ...] a level
               that changes with the frequency, as in launcher user guides.
               sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
-              "band_warning" means modes above the last solved one are missing: raise n_modes.
-              Until then no limit in vibration_spec passes.
+              Leave n_modes out: every mode that the input can excite is then found. With
+              "band_warning" some are missing, and no limit in vibration_spec passes.
     Random:   base motion and modes together over the whole spectrum → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
@@ -293,12 +294,11 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
     Launch:   levels of the launcher's user guide first. If they are not known,
               psd_breakpoints="gevs_qualification" (NASA GSFC-STD-7000), "gevs_acceptance" or
               "gevs_workmanship"; {"profile": ..., "mass_kg": m} for a unit above 22.7 kg.
-              Run each axis by itself. run_fea_modal says how much of the mass the modes move:
-              take enough for 90 % along each axis, and past the end of the spectrum.
+              Run each axis by itself.
     Shock:    shock_levels=[[f_hz, g], ...] is a shock response spectrum (separation, pyro), with
               shock_q=10 and zeta=0.05. shaking.shock takes every mode at its peak at the same
               moment, so its stress and max_accel_g are never too low; likely_von_mises_mpa is the
-              usual estimate. "shock_modes:" in the warnings: raise n_modes.
+              usual estimate.
     Stress:   shaking.sine (at base_accel_g) and shaking.random (three times the root mean
               square): max_von_mises_mpa and where, max_disp_mm against the supports, min_fos
               against yield, endurance_fos against endless life of a machined surface. Below 1

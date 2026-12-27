@@ -1535,7 +1535,6 @@ void buildStates() {
         d["adv"]["fr_dir"] = 0;
         d["sine_levels"] = {{5, 1.0}, {20, 10.0}, {100, 10.0}};
         d["psd_breakpoints"] = chudware::sim::launch_levels("gevs_qualification");
-        d["n_modes"] = 12;
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});
@@ -1545,7 +1544,6 @@ void buildStates() {
         d["adv"]["fr_dir"] = 0;
         d["adv"]["fr_zeta"] = 0.05;
         d["shock_levels"] = {{100, 20.0}, {1000, 1000.0}, {10000, 1000.0}};
-        d["n_modes"] = 12;
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});

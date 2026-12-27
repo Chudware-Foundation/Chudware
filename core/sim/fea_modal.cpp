@@ -638,7 +638,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<BondSpring>& ties,
                                const std::optional<Eigen::Vector3d>& steady_direction,
                                const std::optional<SteadyLoad>& load,
-                               const std::vector<int>& roller_dofs) {
+                               const std::vector<int>& roller_dofs, double up_to_hz) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -1089,8 +1089,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             return res;
         }
     }
-    // The rigid motions of the whole are always all given. A part that turns needs more shapes than it has modes to give.
-    const int k_solve = std::max(k_req, std::min(turns ? 2 * k_req + 4 : std::max(k_req, static_cast<int>(rigid.cols())), n_free - 2));
     // A held body has no rigid modes, so its shift only has to clear roundoff. Those of a free one are known and kept
     // out of the search, but its matrix still needs a little more to be positive definite.
     double sigma = (rigid.cols() > 0 ? -1e-11 : -1e-12) * evscale;
@@ -1172,6 +1170,27 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     }
     std::vector<Eigen::Triplet<double>>().swap(trips);
 
+    Eigen::SparseMatrix<double> C(turns ? n_free : 0, turns ? n_free : 0);
+    if (turns) C.setFromTriplets(sideways.begin(), sideways.end());
+    if (up_to_hz > 0.0) {
+        // The signs of the pivots of K - w^2 M say how many modes lie below w. A mode at w itself may fall on either side.
+        const double w = 1e-3 * 2.0 * kPi * up_to_hz;
+        double growth = 0.0;
+        if (turns) {
+            res.modes_below = spin_modes_below(Kff, Mff, C, w, growth);
+        } else {
+            Eigen::SparseMatrix<double> shifted = Kff - w * w * Mff;
+            shifted.makeCompressed();
+            SupernodalLLT pivots;
+            if (pivots.analyze(shifted)) res.modes_below = pivots.negative_eigenvalues(shifted, growth);
+        }
+        if (cancelled()) return cancel_result();
+        const int most = static_cast<int>(std::clamp(1.2e7 / n_dof, 20.0, 1.0 * kMostModes));
+        k_req = std::min(std::max(k_req, std::min(res.modes_below + 1, most)), n_free - 2);
+    }
+    // The rigid motions of the whole are always all given. A part that turns needs more shapes than it has modes to give.
+    const int k_solve = std::max(k_req, std::min(turns ? 2 * k_req + 4 : std::max(k_req, static_cast<int>(rigid.cols())), n_free - 2));
+
     Eigen::VectorXd evals;
     Eigen::MatrixXd evecs;
     LowestModes found;
@@ -1224,8 +1243,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
 
     SpinModes spun;
     if (turns) {
-        Eigen::SparseMatrix<double> C(n_free, n_free);
-        C.setFromTriplets(sideways.begin(), sideways.end());
         // One more than asked for shows where the next one is. A mode that these shapes leave out is looked for once more
         // from twice as many.
         for (int attempt = 0; attempt < 2; ++attempt) {

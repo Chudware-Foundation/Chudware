@@ -549,6 +549,39 @@ TEST_CASE("modal: no mode is missing among equal arms that turn on a hub") {
     }
 }
 
+TEST_CASE("modal: every mode up to a frequency is found, and the next one") {
+    const Mesh10 beam = to_tet10(beam_mesh_rect(80.0, 6.0, 3.0, 8, 1, 1));
+    chudware::sim::SteadyLoad turning;
+    turning.nodal_forces.assign(beam.pts.size(), 0.0);
+    turning.spin = {0.0, 0.0, 1500.0};
+    for (const char* kind : {"held", "floating", "turning"}) {
+        const std::string name = kind;
+        const auto solve = [&](int modes, double up_to_hz) {
+            return chudware::sim::fea_modal_solve(beam.pts, beam.tets, 70000.0, 0.3, 2.7, name == "floating" ? std::vector<int>{} : beam.fixed,
+                                                  modes, 10, {}, {}, {}, {}, {},
+                                                  name == "turning" ? std::optional(turning) : std::nullopt, {}, up_to_hz);
+        };
+        const auto all = solve(24, 0.0);
+        REQUIRE_MESSAGE(all.ok, all.error);
+        CHECK(all.modes_below == -1);
+        for (const int below : {name == "floating" ? 6 : 0, 7, 12, 21}) {
+            const double from = below ? all.freqs_hz[below - 1] : 0.0;
+            const auto r = solve(1, 0.5 * (from + all.freqs_hz[below]));
+            REQUIRE_MESSAGE(r.ok, r.error);
+            CHECK_MESSAGE(r.modes_below == below, name, " below ", below);
+            CHECK(r.all_counted);
+            REQUIRE(r.n_modes == below + 1);
+            for (int m = 0; m <= below; ++m) CHECK(r.freqs_hz[m] == doctest::Approx(all.freqs_hz[m]).epsilon(1e-6));
+        }
+        const auto more = solve(5, 0.5 * all.freqs_hz[name == "floating" ? 6 : 0]);  // at least as many as asked for
+        CHECK(more.n_modes == std::max(5, more.modes_below + 1));
+        const auto most = solve(1, 1e6);
+        REQUIRE_MESSAGE(most.ok, most.error);
+        CHECK(most.modes_below > chudware::sim::kMostModes);
+        CHECK(most.n_modes == chudware::sim::kMostModes);
+    }
+}
+
 // Clamped at one end, mode i of a rod carries 8 / ((2 i - 1) pi)^2 of the mass along it. The bending modes of a slender
 // beam carry 61.3, 18.8 and 6.5 % across it (Blevins, Formulas for Natural Frequency and Mode Shape, 1979).
 TEST_CASE("modal: the mass that each mode carries is that of beam theory") {

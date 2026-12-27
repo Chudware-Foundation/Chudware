@@ -1439,6 +1439,10 @@ void SimManager::finishStaticModalPrep(
   } else {
     if (prep->type == StudyType::FreqResponse)
       prep->resolvedMaterial = study["material"];
+    if (prep->type == StudyType::FreqResponse && prep->canonical.value("every_mode", false))
+      study["up_to_hz"] = "input";
+    else if (const double hz = prep->canonical.value("up_to_hz", 0.0); prep->type == StudyType::Modal && hz > 0.0)
+      study["up_to_hz"] = hz;
     nlohmann::json modes = prep->canonical.value("n_modes", nlohmann::json(prep->nModes));
     // Of a part that floats the first six are motions of the whole, which nobody asks for.
     if (prep->type == StudyType::Modal && modes.is_number_integer() && study.value("fixtures", nlohmann::json()).empty())
@@ -2344,6 +2348,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
       {"freqs_hz", modalRes["freqs_hz"]},
       {"mode_shapes", modalRes["mode_shapes"]},
       {"participation", modalRes.value("participation", nlohmann::json::array())},
+      {"steady_shape", modalRes.value("steady_shape", nlohmann::json())},
       {"n_nodes", modalRes.value("n_nodes", 0)},
       {"excitation_dir", shake.axis},
       {"zeta", shake.damping},

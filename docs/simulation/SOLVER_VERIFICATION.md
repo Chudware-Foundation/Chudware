@@ -378,6 +378,10 @@ reaches. The solver measures how much its elimination enlarges rounding. If no s
 `modes_not_counted` comes. For a part that turns, `K − ω²M + iωC` has one more negative eigenvalue beyond each frequency, because for its mode
 the derivative of `φ*(K − ω²M + iωC)φ` is `−(φ*Kφ + ω²φ*Mφ)/ω < 0`. The same count proves its list.
 
+**Every mode up to a frequency.** The same count answers "what lies below 2000 Hz?" before any mode is known. With `up_to_hz` the solver
+counts the modes below it, `n`, and then finds the `n + 1` lowest ones, whose list is proven as above. The last one lies above `up_to_hz`,
+so none below it is missing. A vibration study does this by itself, up to 1.5 times the highest frequency of the sine and the random input.
+
 **A part that nothing holds.** It has six modes at 0 Hz, which are its rigid motions, and so has every loose piece. They are
 known without a solve. The solver puts them in and looks for the others at right angles to them, so a panel in orbit that swings
 once in three seconds is not mistaken for a rigid motion. `n_rigid_modes` says how many there are.
@@ -494,6 +498,9 @@ The likely stress is the usual estimate: the complete quadratic combination of t
 stiff part. It is no bound. Three half-sine shocks of 0.4, 2 and 11 ms were followed step by step on a beam: the bound lies 1.4 % below to
 16 % above the highest stress at the clamp (what is below is the mesh).
 
+The acceleration counts them the same way: `u_s` less what the solved modes hold of it, times `−ω²`. For an exact beam shaken between its
+first two modes and at 0.88 times the second, two modes and this term are within 0.5 %, and without the term 2 % off. A mode `f_n` above the
+input has its share too low by `1/(1 − (f/f_n)²)`, 1.8 at `f_n = 1.5 f`, which is why the study solves modes to there.
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
 static study.
@@ -504,6 +511,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 **Checked by.** [C++] `modal: exact 3-D axial mode converges from above at order 2k`
 [C++] `benchmark: NAFEMS FV12, FV32 and FV52 natural frequencies`
 [C++] `half of a free panel on its plane of symmetry swings as the whole does`
+[C++] `modal: every mode up to a frequency is found, and the next one`
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`

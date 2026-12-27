@@ -5407,3 +5407,11 @@ tools of many screws can be checked in one request.
 `sim_run_modal` no longer refuses `dofs` fixtures that let the part slide or turn, when it has no loads, heat or `base_motion`. What they leave
 of the rigid motions comes first in `freqs_hz`, at 0 Hz, `n_rigid_modes` counts it, and a warning starts with `free_to_move:`.
 `run_fea_modal` then has `elastic_freqs_hz`, as for a free part.
+
+## Every mode up to a frequency (2026-12-27, additive)
+
+`study.up_to_hz` of `sim_run_modal` is a frequency above 0, or `"input"` with `base_motion`: 1.5 times the highest frequency of the sine and the
+random input, or the lowest one at which the shock is strongest when that is higher. The solver then gives every mode below it and the next
+one, but at least `n_modes` and at most 200, fewer of a large model. The reply has `up_to_hz` and `modes_below`, how many modes lie below it.
+The warning `modes_not_reached:` comes when they are more than were given. With `base_motion` the reply also has `steady_shape[n_nodes*3]`,
+the movement in mm under a steady acceleration of one g; `sim_freq_response` takes it to count the modes that were not solved.

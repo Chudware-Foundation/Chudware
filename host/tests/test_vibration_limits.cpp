@@ -60,6 +60,7 @@ int main() {
 
   // A shock comes once: it has no endless-life factor, but it can break what the vibration does not.
   part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}, {"shock", {{"min_fos", 2.0}}}});
+  check(part.text == "The part carries the shock, and the vibration for as long as it lasts.", "a shock is named", part.text);
   check(!part.fails && *part.fos == 2.0 && *part.endures == 1.4, "shock holds", part.text);
   part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}, {"shock", {{"min_fos", 0.9}}}});
   check(part.fails && part.text == "The part yields while it shakes.", "shock breaks", part.text);

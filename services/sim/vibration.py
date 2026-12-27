@@ -51,8 +51,8 @@ Units: mm / kg / N internally; frequencies Hz; accelerations g; PSD g^2/Hz.
 Known limitations (stated honestly in every result payload):
   * This module gives accelerations only. Stress, movement and safety factors come from the
     engine (``sim_run_modal`` with ``base_motion``, core/sim/fea_vibration.h).
-  * Modes above the solved ones are missing, so solve modes to well above the highest
-    excitation frequency.
+  * The modes above the solved ones are taken to follow the supports without swinging (``steady_shape``), so
+    solve modes to well above the highest excitation frequency.
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ _CITATION_HARMONIC = ("Craig & Kurdila 2006, Fundamentals of Structural Dynamics
 _CITATION_RANDOM = ("Crandall & Mark 1963, Random Vibration in Mechanical Systems, Sec. 2.2 (one oscillator "
                     "under white noise); Craig & Kurdila 2006, Sec. 12.3 (modal participation)")
 _LIMITATIONS = ("Accelerations; stress and movement are in `shaking`. Solve modes to well above "
-                "the highest excitation frequency: those above the solved ones are missing.")
+                "the highest excitation frequency: those above the solved ones count as if they did not resonate.")
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +120,20 @@ def _modal_basis(freqs, mode_shapes_flat, n_nodes, participation, excitation_dir
         raise ValueError("excitation_dir must be a non-zero vector")
     direction = direction / norm
     return shapes, factors.reshape(-1, 3) @ direction, direction
+
+
+def _unsolved(steady_shape, shapes, gamma, freqs, elastic) -> np.ndarray:
+    """What the modes that were not solved add to the acceleration, per (rad/s)^2 and per g of the supports, x, y, z of
+    node after node. ``steady_shape`` is how the part bends, in mm, when its supports accelerate steadily by one g: all
+    modes together. What the solved ones do of it, taken away, leaves the others. They bend the part with the supports
+    and do not resonate below their own frequencies."""
+    if steady_shape is None or len(steady_shape) == 0:
+        return np.zeros(shapes.shape[1] * 3)
+    bent = np.asarray(steady_shape, dtype=float)
+    if bent.shape != (shapes.shape[1] * 3,) or not np.all(np.isfinite(bent)):
+        raise ValueError("steady_shape must hold three finite numbers per node")
+    solved = (gamma[elastic] / (2.0 * math.pi * freqs[elastic]) ** 2) @ shapes[elastic].reshape(len(elastic), -1)
+    return -bent / 9806.65 - solved
 
 
 def sdof_transmissibility(freq_hz: float, sweep_hz: Sequence[float], zeta: float) -> np.ndarray:
@@ -191,6 +205,7 @@ def harmonic_response(
     zeta: float = 0.02,
     base_accel_g: float = 1.0,
     sine_levels: Optional[Sequence[Sequence[float]]] = None,
+    steady_shape: Optional[Sequence[float]] = None,
 ) -> dict[str, Any]:
     """Harmonic base-excitation response spectrum by modal superposition. ``sine_levels`` [[Hz, g], ...]
     replaces ``base_accel_g``: the response is then looked at inside them only."""
@@ -231,10 +246,12 @@ def harmonic_response(
     relative = gamma[elastic][:, None] * ratio**2 / (1.0 - ratio**2 + 2j * zeta * ratio)
     basis = shapes[elastic].reshape(len(elastic), -1)
     base = np.tile(direction, n_nodes)[:, None]
+    others = _unsolved(steady_shape, shapes, gamma, freqs, elastic)[:, None]
     total = np.empty_like(sweep)
     for start in range(0, sweep.size, 32):  # bounds memory on large meshes
         coef = relative[:, start:start + 32]
-        power = (base + basis.T @ coef.real) ** 2 + (basis.T @ coef.imag) ** 2
+        squared = (2.0 * math.pi * sweep[None, start:start + 32]) ** 2
+        power = (base + others * squared + basis.T @ coef.real) ** 2 + (basis.T @ coef.imag) ** 2
         total[start:start + 32] = np.sqrt(
             power.reshape(n_nodes, 3, -1).sum(axis=1).max(axis=0))
     total *= level
@@ -274,6 +291,7 @@ def random_response(
     excitation_dir: Sequence[float],
     psd_breakpoints: Sequence[Sequence[float]],
     zeta: float = 0.02,
+    steady_shape: Optional[Sequence[float]] = None,
 ) -> dict[str, Any]:
     """Root mean square of the acceleration of the node that shakes most under a random base motion."""
     freqs = np.asarray(freqs_hz, dtype=float)
@@ -302,9 +320,11 @@ def random_response(
 
     ratio = grid[None, :] / freqs[elastic][:, None]
     bent = 1.0 / (1.0 - ratio**2 + 2j * zeta * ratio)
-    terms = np.vstack([np.ones(grid.size), gamma[elastic][:, None] * ratio**2 * bent])
+    # The first two bend with the supports: the base motion itself and the modes that were not solved.
+    terms = np.vstack([np.ones(grid.size), (grid / high) ** 2, gamma[elastic][:, None] * ratio**2 * bent])
     products = ((terms * share) @ terms.conj().T).real
-    basis = np.vstack([np.tile(direction, n_nodes), shapes[elastic].reshape(len(elastic), -1)])
+    others = _unsolved(steady_shape, shapes, gamma, freqs, elastic) * (2.0 * math.pi * high) ** 2
+    basis = np.vstack([np.tile(direction, n_nodes), others, shapes[elastic].reshape(len(elastic), -1)])
     squares = np.zeros(n_nodes)
     sizes, states = np.linalg.eigh(products)
     for size, state in zip(sizes, states.T):

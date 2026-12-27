@@ -3122,7 +3122,7 @@ def _collect_modal(
         if isinstance(diagnostics.get("advisor"), dict):
             modal_meta["advisor"] = diagnostics["advisor"]
         for key in ("interfaces", "steady_load", "body_load", "all_modes_counted", "effective_mass",
-                    "n_rigid_modes"):
+                    "n_rigid_modes", "up_to_hz", "modes_below"):
             if diagnostics.get(key) is not None:
                 modal_meta[key] = diagnostics[key]
         # The solve of a part that its supports let move goes beyond the modes listed.
@@ -3261,6 +3261,8 @@ def _collect_job_modal(st: dict, raw: dict) -> dict:
     n = int(meta.get("n_modes") or 6)
     freqs = list(raw.get("freqs_hz", []))
     all_freqs = None
+    if meta.get("up_to_hz"):
+        n = max(n, len(freqs))
     if meta.get("free_free"):
         all_freqs, freqs = freqs, freqs[:n]
     return _collect_modal(meta, freqs, n, notes, raw, all_freqs)
@@ -3512,6 +3514,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "mode_shapes_flat": shapes,
         "n_nodes": n_nodes,
         "participation": raw.get("participation") or [],
+        "steady_shape": raw.get("steady_shape"),
         "excitation_dir": list(meta.get("excitation_dir") or [0.0, 0.0, 1.0]),
         "zeta": zeta,
     }
@@ -3550,7 +3553,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             **{k: meta[k] for k in ("masses", "loads", "interfaces") if meta.get(k)},
             **(meta.get("body_loads") or {}),
             **({"steady_load": raw["steady_load"]} if raw.get("steady_load") else {}),
-            "n_modes": n_modes,
+            "n_modes": len(freqs),
             "mesh_fineness": meta.get("mesh_fineness"),
             "results": {
                 "freqs_hz": freqs,
@@ -6154,13 +6157,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         loads: Optional[Union[list, str]] = None,
         body_loads: Optional[dict] = None,
         temperature: Optional[dict] = None,
+        up_to_hz: Optional[float] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
         all_modes_counted true: it is proven that none is missing up to the last one, equal ones included.
         effective_mass says how much of the part each mode moves when the supports shake: percent has one
         row per mode, for x, y, z and for turning about them through the center of mass, sum_percent adds
-        them up. Launch and seismic loads usually need 90 % along each axis: raise n_modes until sum_percent
-        is there. The rows are percent of what can move; at_supports_percent moves with the supports.
+        them up. Launch and seismic loads usually need 90 % along each axis: raise n_modes or up_to_hz until
+        sum_percent is there. The rows are percent of what can move; at_supports_percent moves with the supports.
         A coarse mesh reads too high. mesh_error_percent estimates by how much for each mode (null for a
         rigid motion). Above 3 % the warning mesh_too_coarse comes: then use a smaller mesh_size_mm.
 
@@ -6202,6 +6206,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    speed. They are those that the turning part feels: a force that stands still outside
                    shakes it at the speed in Hz and at multiples of that. Fixtures and loads turn with it.
                    Weight across the axis is refused.
+        up_to_hz : every mode below this frequency and the next one, as many as there are (at most 200, fewer of
+                   a large model; the warning modes_not_reached says so), and at least n_modes. modes_below is
+                   their number, counted without solving for them. For "what lies below 2000 Hz?" use this.
         mesh_fineness : 0..1, or a preset word ("coarse"/"medium"/"fine"/"finest").
         mesh_size_mm : the exact element size in mm instead of mesh_fineness (not both).
         learned_advisor : opt-in Polyhedral-FEA mesh advice. It does not promote the
@@ -6216,6 +6223,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         """
         try:
             n_modes = _positive_int(n_modes, "n_modes")
+            if up_to_hz is not None and not _finite_float(up_to_hz, "up_to_hz") > 0.0:
+                raise ValueError("up_to_hz must be a frequency above 0 Hz.")
             bc_notes: list = []
             ctx = _build_modal_study(
                 fixtures,
@@ -6234,6 +6243,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 temperature=temperature,
             )
             ctx["n_modes"] = n_modes
+            if up_to_hz is not None:
+                ctx["study"]["up_to_hz"] = ctx["up_to_hz"] = float(up_to_hz)
             _autosave_all_open()
             return _dumps(
                 _run_solve(
@@ -6666,7 +6677,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         base_accel_g: float = 1.0,
         psd_breakpoints: Optional[Union[list, dict, str]] = None,
         vibration_spec: Optional[Union[dict, str]] = None,
-        n_modes: int = 6,
+        n_modes: Optional[int] = None,
         material: Optional[Union[str, dict]] = None,
         mesh_fineness: Union[float, str] = 0.5,
         doc_id: Optional[str] = None,
@@ -6690,9 +6701,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         sweep_hz       : [low, high] = a band, swept at 200 log-spaced points (default
                          10–2000 Hz). A longer list is used as given and one value is a
                          dwell. Every solved mode inside the band is added, so its peak is
-                         never stepped over. "band_warning" says when the band reaches
-                         past the highest solved mode: raise n_modes then. A limit in
-                         vibration_spec cannot pass before that.
+                         never stepped over.
+        n_modes        : leave it out: then every mode up to 1.5 times the highest frequency of the
+                         sine and the random input is found, or up to where a shock is strongest.
+                         "band_warning" says when the input reaches past the highest solved mode,
+                         and a limit in vibration_spec cannot pass then.
         zeta           : modal damping ratio (default 0.02 = 2% — an assumption, echoed back).
         base_accel_g   : harmonic base input amplitude in g (default 1.0 = unit sweep).
         sine_levels    : [[f_hz, g], ...] instead, when the level of the sine changes with the
@@ -6709,7 +6722,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         shock_levels   : [[f_hz, g], ...], the shock response spectrum of a separation, a pyro or
                          another shock (absolute acceleration, log-log, its end levels beyond it).
                          shock_q is the Q it was made with, nearly always 10: use zeta 0.05 with it.
-                         Ask for enough n_modes to reach the frequency where it is highest.
         vibration_spec : any of {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
                          "min_endurance_factor": x} → pass/fail `verdict`
                          (the DAG verify-node end condition). Omitted → verdict is null.
@@ -6735,7 +6747,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         every resonance, so state where zeta comes from.
         """
         try:
-            n_modes = _positive_int(n_modes, "n_modes")
+            every_mode = n_modes is None
+            n_modes = 6 if every_mode else _positive_int(n_modes, "n_modes")
             zeta = _finite_float(zeta, "zeta")
             if not 0.0 < zeta < 1.0:
                 raise ValueError(
@@ -6829,6 +6842,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                                      masses=masses, loads=loads, body_loads=body_loads,
                                      temperature=temperature)
             study = ctx["study"]
+            if every_mode:
+                study["up_to_hz"] = "input"
             study["base_motion"] = {
                 "direction": ex_dir,
                 "damping": zeta,

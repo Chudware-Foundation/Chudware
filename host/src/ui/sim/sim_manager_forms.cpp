@@ -508,7 +508,9 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     switch (step.node) {
     case SimNode::Study:
       if (s.type == StudyType::Modal || s.type == StudyType::Buckling)
-        step.value = count((std::size_t)std::max(0, s.nModes), "mode", "modes");
+        step.value = count((std::size_t)std::max(0, s.nModes), "mode", "modes") +
+                     (s.type == StudyType::Modal && s.modesToHz > 0.0f
+                          ? ", all up to " + kit::fmtQuantity(s.modesToHz, "Hz") : std::string());
       else if (s.type == StudyType::ThermalFea)
         step.value = s.thermTransient ? "Transient" : "Steady state";
       else if (s.type == StudyType::FreqResponse)
@@ -2038,6 +2040,10 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                         kit::FieldOpts().withRange(1, 12).withTip(
                             "How many natural frequencies and mode shapes to compute.")))
         persist(st, s);
+      if (kit::fieldNumber("up_to", "And all up to", &s.modesToHz,
+                           kit::FieldOpts().withUnit(kit::Unit::Hz).withMin(0.0).withTip(
+                               "Also finds every mode below this frequency, and the next one above it. 0 leaves it out.")))
+        persist(st, s);
     }
     kit::dimText("Loads and heat change the frequencies. The pull of bolts and welds is not counted.");
     kit::cardEnd();
@@ -2144,7 +2150,11 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                                .withTip("Modal damping ratio (an assumption echoed on the "
                                         "result). 0.02 = Q of 25.")))
         persist(st, s);
-      if (kit::fieldInt("modes", "Modes", &s.nModes,
+      if (kit::fieldCheckbox("every_mode", "Every mode that matters", &s.everyMode,
+                             kit::FieldOpts().withTip("Finds all modes up to 1.5 times the highest frequency of the vibration, or up to "
+                                                      "where a shock is strongest.")))
+        persist(st, s);
+      if (!s.everyMode && kit::fieldInt("modes", "Modes", &s.nModes,
                         kit::FieldOpts().withRange(1, 60).withTip(
                             "How many natural frequencies to use. The last one should lie above the highest frequency of the "
                             "vibration.")))

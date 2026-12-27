@@ -338,13 +338,14 @@ def _sim_freq_response(params: dict) -> dict:
         harmonic = harmonic_response(
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
             participation=participation, excitation_dir=excitation_dir, sweep_hz=sweep,
-            zeta=zeta, base_accel_g=base_accel, sine_levels=params.get("sine_levels") or None)
+            zeta=zeta, base_accel_g=base_accel, sine_levels=params.get("sine_levels") or None,
+            steady_shape=params.get("steady_shape"))
         psd_input = params.get("psd_breakpoints")
         if psd_input:
             random: dict = random_response(
                 freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
                 participation=participation, excitation_dir=excitation_dir,
-                psd_breakpoints=psd_input, zeta=zeta)
+                psd_breakpoints=psd_input, zeta=zeta, steady_shape=params.get("steady_shape"))
             random["ok"] = True
         else:
             random = {"ok": False, "reason": "no_psd_provided",

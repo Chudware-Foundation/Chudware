@@ -109,7 +109,8 @@ inline Strength strength(const nlohmann::json &shaking) {
   else if (out.endures && *out.endures < 1.0)
     out.text = "The part does not yield, but it cracks after some time at this level.";
   else
-    out.text = out.endures ? "The part carries this vibration for as long as it lasts."
+    out.text = out.endures ? shaking.contains("shock") ? "The part carries the shock, and the vibration for as long as it lasts."
+                                                       : "The part carries this vibration for as long as it lasts."
                            : "The part does not yield while it shakes.";
   out.fails = *out.fos < 1.0 || (out.endures && *out.endures < 1.0);
   return out;
