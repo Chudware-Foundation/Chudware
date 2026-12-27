@@ -268,7 +268,7 @@ json envelope_report(const std::vector<Member>& members, const json& params) {
     require(params.is_object(), "params must be an object");
     require(members.size() <= 256, "at most 256 members supported");
     require(params.contains("solids") && params["solids"].is_array() && !params["solids"].empty() && params["solids"].size() <= 64, "solids must contain 1 to 64 envelopes");
-    const auto ignore = ignored(params, members);
+    const auto ignore_all = ignored(params, members);
     const double limit = threshold(params);
     OverlapChecks checks(members);
     json results = json::array();
@@ -277,6 +277,7 @@ json envelope_report(const std::vector<Member>& members, const json& params) {
     for (const auto& spec : params["solids"]) {
         require(spec.is_object(), "envelope must be an object");
         require(!spec.contains("id") || spec["id"].is_string(), "envelope id must be a string");
+        const auto ignore = ignored(spec, members);
         json row = {{"id", spec.value("id", std::to_string(index++))}, {"hits", json::array()}, {"failed", json::array()}};
         TopoDS_Shape envelope;
         try { envelope = make_envelope(spec); }
@@ -285,7 +286,7 @@ json envelope_report(const std::vector<Member>& members, const json& params) {
         Bnd_Box bounds;
         if (!envelope.IsNull()) for (std::size_t i = 0; i < members.size(); ++i) {
             const auto& member = members[i];
-            if (ignore.count(member.id)) continue;
+            if (ignore_all.count(member.id) || ignore.count(member.id)) continue;
             try {
                 const double v = checks.overlap(envelope, bounds, i);
                 if (v > limit) row["hits"].push_back({{"component", member.id}, {"name", member.name}, {"overlap_mm3", v}});

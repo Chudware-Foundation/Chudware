@@ -498,9 +498,9 @@ static TopoDS_Shape whole_doc_shape(Session& s) {
     return comp;
 }
 
-json doc_query(const std::string& doc_id, const json& query_in) {
-    DocLock lk;
-    Session& s = require_session(doc_id);
+// `placed`: the document's bodies when the caller has them already.
+static json query_session(Session& s, const std::string& doc_id, const json& query_in,
+                          const std::vector<TopoDS_Shape>* placed = nullptr) {
     const std::vector<std::string> unknown = chudware::doc::unknown_query_keys(query_in);
     if (!unknown.empty())
         throw OpError("invalid_op",
@@ -558,7 +558,7 @@ json doc_query(const std::string& doc_id, const json& query_in) {
         CompileResult assembly_result;
         const CompileResult* compiled;
         if (s.is_assembly()) {
-            assembly_result.shapes = gather_export_shapes(s);
+            assembly_result.shapes = placed ? *placed : gather_export_shapes(s);
             compiled = &assembly_result;
         } else {
             compiled = &ensure_compiled(s);
@@ -810,6 +810,41 @@ json doc_query(const std::string& doc_id, const json& query_in) {
         reply["ambiguous_sids"] = std::move(shared);
     }
     return reply;
+}
+
+json doc_query(const std::string& doc_id, const json& query) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    if (!query.is_object() || !query.contains("body_ids")) return query_session(s, doc_id, query);
+    // Checking that an assembly's sources are current and placing its bodies takes longer than
+    // one body's faces, so several bodies share it.
+    const json& ids = query["body_ids"];
+    if (query.contains("body_id") || !ids.is_array() ||
+        !std::all_of(ids.begin(), ids.end(), [](const json& id) {
+            return id.is_number_integer() && id.get<long long>() >= 1 &&
+                   id.get<long long>() <= std::numeric_limits<int>::max();
+        }))
+        throw OpError("invalid_op", "body_ids must be a list of 1-based body numbers, without body_id",
+                      {{"reason", "bad body_ids"}});
+    json one = query;
+    one.erase("body_ids");
+    std::vector<TopoDS_Shape> placed;
+    if (s.is_assembly()) placed = gather_export_shapes(s);
+    json bodies = json::array();
+    for (const json& id : ids) {
+        one["body_id"] = id;
+        json row;
+        try {
+            row = query_session(s, doc_id, one, s.is_assembly() ? &placed : nullptr);
+        } catch (const std::exception& e) {
+            row = json{{"error", e.what()}};
+        } catch (const Standard_Failure& e) {
+            row = json{{"error", e.GetMessageString() ? e.GetMessageString() : "kernel_failure"}};
+        }
+        row["body_id"] = id;
+        bodies.push_back(std::move(row));
+    }
+    return json{{"bodies", std::move(bodies)}};
 }
 
 // doc_adjacency (GSL W3) — the face-adjacency graph the flat read-back never exposed. For each

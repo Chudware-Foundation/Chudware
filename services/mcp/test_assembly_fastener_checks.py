@@ -59,6 +59,12 @@ def test_stale_nominal_is_not_geometry(monkeypatch):
     assert 'stale' in row['checks'][0]['reason']
 
 
+def _access(cid, meta, faces):
+    row = fasteners._access_row(cid, meta, faces)
+    fasteners._check_tools('doc', [row])
+    return row
+
+
 def test_socket_uses_both_standard_diameters_and_incomplete_is_not_pass(monkeypatch):
     captured = []
     def call(method, params):
@@ -67,7 +73,7 @@ def test_socket_uses_both_standard_diameters_and_incomplete_is_not_pass(monkeypa
         return {'complete': False, 'results': [{'hits': [], 'failed': []},
                                                {'hits': [], 'failed': [{'reason': 'failed'}]}]}
     monkeypatch.setattr(fasteners.cb, 'call', call)
-    row = fasteners._access_row('doc', 'bolt', _META, _fixture_faces())
+    row = _access('bolt', _META, _fixture_faces())
     assert row['status'] == 'not_evaluated'
     sections = captured[0]['solids']
     assert sections[0]['cylinder']['radius'] == 15.5 / 2
@@ -127,7 +133,7 @@ def test_model_hit_does_not_prove_actual_socket_blocked(monkeypatch):
         'complete': True, 'results': [
             {'hits': [{'component': 'obstacle'}], 'failed': []},
             {'hits': [], 'failed': []}]})
-    row = fasteners._access_row('doc', 'bolt', _META, _fixture_faces())
+    row = _access('bolt', _META, _fixture_faces())
     assert row['status'] == 'not_evaluated'
     assert row['modeled_envelope_status'] == 'fail'
 
@@ -143,7 +149,7 @@ def test_hex_key_uses_geometry_checked_recess(monkeypatch):
         calls.append(params)
         return {'complete': True, 'results': [{'hits': [], 'failed': []}]}
     monkeypatch.setattr(fasteners.cb, 'call', call)
-    row = fasteners._access_row('doc', 'bolt', meta, faces)
+    row = _access('bolt', meta, faces)
     assert row['tool'] == 'hex key' and row['status'] == 'not_evaluated'
     assert calls[0]['solids'][0]['cylinder']['radius'] == pytest.approx(5 / 3**.5)
 
@@ -237,7 +243,7 @@ def test_missing_evidence_never_passes(monkeypatch):
     tools = _registered()
     monkeypatch.setattr(fasteners, '_doc', lambda doc: doc)
     monkeypatch.setattr(fasteners, '_world', lambda doc, components: ([], [], [], {}))
-    monkeypatch.setattr(fasteners, '_faces', lambda doc, bodies: ({}, []))
+    monkeypatch.setattr(fasteners, '_faces', lambda doc, bodies, only=None: ({}, []))
     for name in ('fastener_check', 'tool_access_check'):
         result = json.loads(tools[name](doc_id='doc'))
         assert result['status'] == 'not_evaluated'
@@ -341,3 +347,66 @@ def test_short_bolt_and_blocked_socket_in_real_assembly(tmp_path, monkeypatch):
     finally:
         for doc in reversed(docs):
             cb.call('doc_close', {'doc_id': doc})
+
+
+def test_faces_are_read_in_batches_and_a_failed_body_is_named(monkeypatch):
+    asked = []
+
+    def call(method, params):
+        ids = params['query']['body_ids']
+        asked.append(ids)
+        return {'bodies': [{'body_id': i, 'error': 'broken'} if i == 2 else {'body_id': i, 'matches': [
+            {'surf': 'plane', 'topo': i}, {'surf': 'cylinder', 'topo': i}, {'surf': 'cone'}]} for i in ids]}
+    monkeypatch.setattr(fasteners.cb, 'call', call)
+    bodies = [{'component': f'k{i}'} for i in range(1, 71)]
+    faces, errors = fasteners._faces('doc', bodies)
+    assert [len(ids) for ids in asked] == [32, 32, 6] and sum(asked, []) == list(range(1, 71))
+    assert errors == [{'component': 'k2', 'reason': 'broken'}] and len(faces) == 69
+    assert faces['k70'] == [(bodies[69], [{'surf': 'cylinder', 'topo': 70}], [{'surf': 'plane', 'topo': 70}])]
+    asked.clear()
+    assert list(fasteners._faces('doc', bodies, only={'k5', 'k60'})[0]) == ['k5', 'k60'] and asked == [[5, 60]]
+    monkeypatch.setattr(fasteners.cb, 'call', lambda *a: {'ok': False})
+    faces, errors = fasteners._faces('doc', bodies[:3])
+    assert not faces and [e['component'] for e in errors] == ['k1', 'k2', 'k3']
+
+
+def test_tools_of_all_screws_share_queries_and_keep_their_own_results(monkeypatch):
+    asked = []
+
+    def call(method, params):
+        asked.append(params['solids'])
+        return {'ok': False, 'complete': False, 'source_failures': [], 'results': [
+            {'id': s['id'], 'hits': [{'component': 'wall'}] if s['ignore'] == ['k3'] else [],
+             'failed': [{'component': 'x'}] if s['ignore'] == ['k4'] else []} for s in params['solids']]}
+    monkeypatch.setattr(fasteners.cb, 'call', call)
+    rows = [{'component': f'k{i}', 'sections': [{'id': 'operating_end'}, {'id': 'drive_end'}]} for i in range(40)]
+    rows.insert(1, {'component': 'nut', 'status': 'not_evaluated'})
+    fasteners._check_tools('doc', rows)
+    assert [len(solids) for solids in asked] == [64, 16]
+    states = {r['component']: r.get('modeled_envelope_status') for r in rows}
+    assert states.pop('nut') is None and states.pop('k3') == 'fail' and states.pop('k4') == 'not_evaluated'
+    assert set(states.values()) == {'pass'} and all(len(r['results']) == 2 for r in rows if 'sections' in r)
+    monkeypatch.setattr(fasteners.cb, 'call', lambda *a: {'source_failures': [{'reason': 'gone'}], 'results': [
+        {'hits': []}, {'hits': []}]})
+    fasteners._check_tools('doc', rows[:1])
+    assert rows[0]['modeled_envelope_status'] == 'not_evaluated' and rows[0]['source_failures']
+
+
+@pytest.mark.skipif(not cb.available(), reason='CAD engine unavailable')
+def test_several_bodies_in_one_query_answer_like_one_each():
+    doc = cb.call('doc_new', {'name': 'bodies_' + uuid.uuid4().hex, 'kind': 'part', 'resume_if_open': False})['doc_id']
+    try:
+        cb.call('doc_apply_ops', {'doc_id': doc, 'ops': [
+            cb.feat('box', 'A', {'length': cb.dim(9), 'width': cb.dim(8), 'height': cb.dim(7)}),
+            cb.feat('cylinder', 'B', {'radius': cb.dim(3), 'height': cb.dim(5), 'at': [40, 0, 0], 'mode': 'new'})]})
+
+        def ask(**query):
+            return cb.call('doc_query', {'doc_id': doc, 'query': {'of': 'face', 'fastener_geometry': True, **query}})
+        second, first, missing = ask(body_ids=[2, 1, 9])['bodies']
+        assert second.pop('body_id') == 2 and first.pop('body_id') == 1 and missing['body_id'] == 9
+        assert second == ask(body_id=2) and first == ask(body_id=1) and 'out of range' in missing['error']
+        for bad in ([0], ['1'], 1):
+            with pytest.raises(Exception, match='body_ids'):
+                ask(body_ids=bad)
+    finally:
+        cb.call('doc_close', {'doc_id': doc})

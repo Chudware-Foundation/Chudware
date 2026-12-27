@@ -19,6 +19,8 @@ from services.research.fits import iso273_clearance_hole
 from services.research.calcs.thread_engagement import thread_engagement
 
 _MAX = 100
+_BODIES_PER_QUERY = 32
+_SOLIDS_PER_QUERY = 64  # the engine's limit
 _SCREWS = {'shcs', 'bhcs', 'fhcs', 'hex_bolt'}
 _FASTENERS = _SCREWS | {'hex_nut', 'washer_flat', 'washer_lock', 'threaded_rod',
                         'dowel_pin', 'heat_set_insert', 'standoff_round', 'standoff_hex'}
@@ -113,20 +115,30 @@ def _world(doc, components):
     return bodies, candidates, unknown, world
 
 
-def _faces(doc, bodies):
+def _faces(doc, bodies, only=None):
+    """Cylinders and planes of each body, by component. `only`: just these components."""
     result, errors = {}, []
-    for index, body in enumerate(bodies, 1):
-        cid = body.get('component')
+    wanted = [(index, body) for index, body in enumerate(bodies, 1)
+              if only is None or body.get('component') in only]
+    # The engine places the whole assembly for each query. It holds the document meanwhile,
+    # so a large one is read in several.
+    for lo in range(0, len(wanted), _BODIES_PER_QUERY):
+        batch = wanted[lo:lo + _BODIES_PER_QUERY]
         try:
-            reply = cb.call('doc_query', {'doc_id': doc, 'query': {
-                'of': 'face', 'body_id': index, 'fastener_geometry': True}})
-            if not isinstance(reply, dict) or reply.get('ok') is False or not isinstance(reply.get('matches'), list):
-                raise ValueError('Face query failed or omitted matches')
-            round_faces = [f for f in reply['matches'] if f.get('surf') == 'cylinder']
-            planes = [f for f in reply['matches'] if f.get('surf') in ('plane', 'flat')]
-            result.setdefault(cid, []).append((body, round_faces, planes))
+            replies = cb.call('doc_query', {'doc_id': doc, 'query': {
+                'of': 'face', 'body_ids': [index for index, _ in batch], 'fastener_geometry': True}})['bodies']
+            if len(replies) != len(batch):
+                raise ValueError('Face query omitted bodies')
         except Exception as exc:
-            errors.append({'component': cid, 'reason': str(exc)})
+            replies = [{'error': str(exc)}] * len(batch)
+        for (_, body), reply in zip(batch, replies):
+            cid, matches = body.get('component'), reply.get('matches')
+            if not isinstance(matches, list):
+                errors.append({'component': cid, 'reason': reply.get('error') or 'Face query omitted matches'})
+                continue
+            round_faces = [f for f in matches if f.get('surf') == 'cylinder']
+            planes = [f for f in matches if f.get('surf') in ('plane', 'flat')]
+            result.setdefault(cid, []).append((body, round_faces, planes))
     return result, errors
 
 
@@ -451,7 +463,8 @@ def _fastener_row(cid, meta, faces, position, thread_requirements):
     return row
 
 
-def _access_row(doc, cid, meta, faces):
+def _access_row(cid, meta, faces):
+    """The row of one fastener. With `sections` its tool still has to be checked for obstacles."""
     if meta.get('family') not in _SCREWS:
         return {'component': cid, 'family': meta.get('family'), 'size': meta.get('size'),
                 'status': 'not_evaluated', 'reason': 'Tool geometry for this fastener family is not established.'}
@@ -498,13 +511,36 @@ def _access_row(doc, cid, meta, faces):
         solids = [{'id': 'hex_key_shaft', 'cylinder': {'origin': origin, 'axis': axis,
                    'radius': af / math.sqrt(3), 'length': 30.0}}]
         tool, source = 'hex key', 'Circumscribed circle of the geometry-verified hexagonal drive'
-    result = cb.call('eval_envelope_clearance', {'doc_id': doc, 'ignore': [cid], 'solids': solids})
-    results = result.get('results') or []
+    return {**row, 'status': 'not_evaluated', 'tool': tool, 'across_flats_mm': af, 'sections': solids,
+            'source': source}
+
+
+def _check_tools(doc, rows):
+    """Finish the rows that have a tool: which parts of the assembly it would hit."""
+    batches = []
+    for row in rows:
+        if 'sections' in row:
+            if not batches or sum(len(r['sections']) for r in batches[-1] + [row]) > _SOLIDS_PER_QUERY:
+                batches.append([])
+            batches[-1].append(row)
+    for batch in batches:
+        result = cb.call('eval_envelope_clearance', {'doc_id': doc, 'solids': [
+            {**solid, 'ignore': [row['component']]} for row in batch for solid in row['sections']]})
+        results = result.get('results') or []
+        whole = (len(results) == sum(len(row['sections']) for row in batch)
+                 and not result.get('source_failures'))
+        for row in batch:
+            count = len(row['sections'])
+            _finish_access(row, results[:count], whole, result.get('source_failures') or [])
+            results = results[count:]
+
+
+def _finish_access(row, results, whole, source_failures):
     hits = [hit for item in results for hit in (item.get('hits') or [])]
-    complete = result.get('complete') is True and len(results) == len(solids) and all(
+    complete = whole and all(
         isinstance(item.get('hits'), list) and not item.get('failed') for item in results)
     bounded_results = []
-    for item in results[:len(solids)]:
+    for item in results:
         bounded = dict(item)
         for key in ('hits', 'failed'):
             entries = item.get(key)
@@ -513,13 +549,11 @@ def _access_row(doc, cid, meta, faces):
                 if len(entries) > _MAX:
                     bounded[key + '_omitted'] = len(entries) - _MAX
         bounded_results.append(bounded)
-    return {**row, 'status': 'not_evaluated',
-            'modeled_envelope_status': 'fail' if hits else 'pass' if complete else 'not_evaluated',
-            'tool': tool, 'across_flats_mm': af, 'sections': solids, 'results': bounded_results,
-            'source_failures': (result.get('source_failures') or [])[:_MAX], 'complete': complete,
-            'source': source,
-            'reason': ('Illustrative envelope intersects geometry, indicating a potential obstruction; the actual tool is not specified.'
-                       if hits else 'No hit in illustrative finite envelope; actual tool and approach are unverified.')}
+    row.update({
+        'modeled_envelope_status': 'fail' if hits else 'pass' if complete else 'not_evaluated',
+        'results': bounded_results, 'source_failures': source_failures[:_MAX], 'complete': complete,
+        'reason': ('Illustrative envelope intersects geometry, indicating a potential obstruction; the actual tool is not specified.'
+                   if hits else 'No hit in illustrative finite envelope; actual tool and approach are unverified.')})
 
 
 def register_fastener_tools(mcp):
@@ -566,8 +600,11 @@ def register_fastener_tools(mcp):
         try:
             doc = _doc(doc_id)
             bodies, candidates, unknown, world = _world(doc, components)
-            faces, errors = _faces(doc, bodies)
-            rows = [_access_row(doc, cid, meta, faces) for cid, meta in candidates[:_MAX]] + unknown[:_MAX]
+            checked = candidates[:_MAX]
+            faces, errors = _faces(doc, bodies, only={cid for cid, _ in checked})
+            rows = [_access_row(cid, meta, faces) for cid, meta in checked]
+            _check_tools(doc, rows)
+            rows += unknown[:_MAX]
             if errors or world.get('complete') is False or len(candidates) > _MAX or len(unknown) > _MAX:
                 rows.append(_unknown('geometry_completeness', 'Some source geometry or candidates were unavailable or truncated.'))
             return _dumps({'ok': True, 'doc_id': doc, 'status': _status(rows), 'fasteners': rows,

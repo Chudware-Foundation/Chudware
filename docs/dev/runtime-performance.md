@@ -610,6 +610,13 @@ once. A query for one body of an assembly no longer counts the faces of all the 
 (plates, bolts, washers and nuts) each of the three tools takes about half the time, 2.5 to 4 s instead of
 5 to 6 s, with identical answers.
 
+Every engine call on an assembly first checks that all source files are current and then places every body. The
+three tools did that once per body, and `tool_access_check` again per screw, which also validated every part
+again. `doc_query` now takes several bodies (`body_ids`) and `eval_envelope_clearance` the tools of several screws,
+each with its own `ignore`. `tool_access_check` also reads the faces of the screws only. With 240 components, 80 of
+them screws, it takes 3 s instead of 40 s. For the bores of a body the engine now describes each neighbouring face
+once, where a plate described its top and bottom again for every hole.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
