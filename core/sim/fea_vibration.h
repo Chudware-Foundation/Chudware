@@ -24,6 +24,8 @@ namespace chudware::sim {
 struct BaseMotion {
     Eigen::Vector3d direction = Eigen::Vector3d::UnitZ();  // unit length
     double damping = 0.02;                                 // share of critical, the same for every mode
+    std::vector<std::array<double, 2>> damping_levels;     // Hz, share of critical, rising: of a mode by its frequency instead of
+                                                           // `damping`, the nearest one beyond the ends
     double accel_g = 1.0;                                  // of the sine
     std::vector<std::array<double, 2>> levels;             // Hz, g, rising: of the sine instead of accel_g; none outside. At a
                                                            // step the frequency stands twice, and the higher level counts
@@ -33,6 +35,8 @@ struct BaseMotion {
     double shock_q = 10.0;                                 // of the oscillators it was made with
     double duration_s = 0.0;                               // of the random shaking; 0 when it is not known
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
+
+    double damping_at(double hz) const;
 
     // Modes up to here matter: 1.5 times the highest frequency of the sine and the random input, where a mode adds at most 1.8
     // times what it is counted with when it is left out, and the lowest frequency at which a shock is strongest.

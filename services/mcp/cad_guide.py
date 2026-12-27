@@ -368,7 +368,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
   vibration_spec {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
     "min_endurance_factor": x, "min_life_factor": x} → pass/fail verdict (DAG-gateable).
   zeta damping default 0.02 (2%) — an ASSUMPTION, always echoed in the result. Stress at a
-  resonance scales with 1/zeta: use a measured value before you rely on it.
+  resonance scales with 1/zeta: use a measured value before you rely on it. When it was measured
+  at several frequencies, damping_levels=[[f_hz, ratio], ...] gives each mode its own.
 
 HUMAN HYDRAULICS (Simulate -> Hydraulics):
   New Circuit -> Start: choose a power unit, cylinder circuit, motor circuit or blank.

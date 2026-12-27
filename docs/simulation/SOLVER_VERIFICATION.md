@@ -477,6 +477,12 @@ to 1 g times the level there. The highest one is looked for at every resonance a
 `gevs_qualification`, `gevs_acceptance` and `gevs_workmanship` are tables 2.4-3 and 2.4-4 of NASA GSFC-STD-7000. Their areas give the overall
 levels printed there: 14.1, 10.0 and 6.8 g.
 
+Damping measured at several frequencies (`damping_levels`) gives every mode a ratio `ζ_i` of its own. The equations of the modes stay apart, so the
+steps above and below hold with `ζ_i` in place of `ζ`. Two modes of a shock then go together by the general form of the complete quadratic
+combination, `8 √(ζ_i ζ_j) (ζ_i r + ζ_j) r^(3/2) / ((1 − r²)² + 4 ζ_i ζ_j r (1 + r²) + 4 (ζ_i² + ζ_j²) r²)`, `r = ω_i / ω_j`, which is the usual one for equal
+ratios. A beam with 0.5 % in its first mode and 4 % in its second has the moment of theory at its clamp within 0.5 % and 2.1 %, and the stress
+under random shaking within 0.3 %.
+
 **Stress while it shakes.** Stress needs the relative motion `v`, and all of it, not only what the solved modes hold.
 1. For the same `a`, `v = −A g Σ Γ_i φ_i H_i / ω_i²` with `H_i = 1 / (1 − ρ² + 2iζρ)`, over all modes.
 2. At `ω = 0` every `H_i` is 1, and `v` is the static movement `u_s = −K⁻¹ M r g`. So

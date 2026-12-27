@@ -188,6 +188,39 @@ def test_harmonic_sdof_peak_at_resonance():
     assert "Harris" in out["citation"]
 
 
+def _two_modes():
+    """Two nodes, one for each mode, 100 and 700 Hz, both shaken along z."""
+    return {"freqs_hz": [100.0, 700.0], "mode_shapes_flat": [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1], "n_nodes": 2,
+            "participation": [0, 0, 1, 0, 0, 1], "excitation_dir": [0.0, 0.0, 1.0]}
+
+
+def test_each_mode_takes_the_damping_at_its_own_frequency():
+    levels = [[100.0, 0.01], [700.0, 0.04]]
+    out = harmonic_response(sweep_hz=[100.0, 700.0], damping_levels=levels, **_two_modes())
+    assert [m["zeta"] for m in out["per_mode"]] == pytest.approx([0.01, 0.04])
+    # A node that moves with one mode alone is one oscillator: |1 + 2 i zeta| / (2 zeta) at its resonance.
+    assert out["accel_g"] == pytest.approx([math.hypot(1, 2 * z) / (2 * z) for z in (0.01, 0.04)], rel=1e-9)
+    assert "zeta" not in out and out["damping_levels"] == levels
+    white = [(1.0, 0.01), (1e5, 0.01)]
+    mixed = random_response(psd_breakpoints=white, damping_levels=levels, **_two_modes())
+    assert [m["Q"] for m in mixed["per_mode"]] == pytest.approx([50.0, 12.5])
+    assert [m["grms_sdof"] for m in mixed["per_mode"]] == pytest.approx(
+        [random_response(psd_breakpoints=white, zeta=z, **_two_modes())["per_mode"][i]["grms_sdof"]
+         for i, z in enumerate((0.01, 0.04))], rel=1e-4)
+    # The nearest one beyond the ends, and in between a line on log-log paper.
+    inner = harmonic_response(sweep_hz=[50.0], damping_levels=[[200.0, 0.01], [350.0, 0.02]], **_two_modes())
+    assert [m["zeta"] for m in inner["per_mode"]] == pytest.approx([0.01, 0.02])
+    between = harmonic_response(sweep_hz=[50.0], damping_levels=[[70.0, 0.01], [7000.0, 0.04]], **_two_modes())
+    assert between["per_mode"][1]["zeta"] == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("levels", [[[100.0, 0.01]], [[100.0, 0.01], [200.0, 1.0]], [[100.0, 0.0], [200.0, 0.1]],
+                                    [[100.0, 0.01], [100.0, 0.02], [200.0, 0.02]]])
+def test_damping_by_frequency_that_cannot_be_is_refused(levels):
+    with pytest.raises(ValueError, match="damping_levels"):
+        harmonic_response(sweep_hz=[50.0], damping_levels=levels, **_two_modes())
+
+
 def test_harmonic_skips_rigid_body_modes():
     """The rigid motions of a free part are at 0 Hz and must not amplify, but a slow vibration counts."""
     slow = harmonic_response(sweep_hz=[0.2], zeta=0.02, base_accel_g=1.0, **_sdof_mode(0.2))

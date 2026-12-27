@@ -191,7 +191,8 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
     if (!found->is_object()) return "base_motion must be an object";
     for (const auto& [key, value] : found->items())
         if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
-            key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s")
+            key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s" &&
+            key != "damping_levels")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
     if (const auto d = found->find("direction"); d != found->end()) {
@@ -221,7 +222,7 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
         if (read.sweep_hz.size() == 2 && read.sweep_hz[1] > read.sweep_hz[0]) read.sweep_hz = band(read.sweep_hz[0], read.sweep_hz[1]);
     }
     for (const auto& [name, unit, points] : {std::tuple{"psd", "[Hz, g^2/Hz]", &read.psd}, {"sine_levels", "[Hz, g]", &read.levels},
-                                            {"shock_levels", "[Hz, g]", &read.shock}}) {
+                                            {"shock_levels", "[Hz, g]", &read.shock}, {"damping_levels", "[Hz, ratio]", &read.damping_levels}}) {
         const auto given = found->find(name);
         if (given == found->end() || given->is_null()) continue;
         const std::string key = std::string("base_motion.") + name;
@@ -234,6 +235,9 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
         std::stable_sort(points->begin(), points->end(), [](const auto& a, const auto& b) { return a[0] < b[0]; });
         if (!(points->back()[0] > points->front()[0])) return key + " covers no frequencies";
     }
+    for (std::size_t i = 0; i < read.damping_levels.size(); ++i)
+        if (read.damping_levels[i][1] >= 1.0 || (i > 0 && read.damping_levels[i][0] == read.damping_levels[i - 1][0]))
+            return "base_motion.damping_levels needs ratios between 0 and 1, one for each frequency";
     if (read.sweep_hz.empty() && !read.levels.empty()) read.sweep_hz = band(read.levels.front()[0], read.levels.back()[0]);
     if (const auto q = found->find("shock_q"); q != found->end() && !q->is_null()) {
         if (!positive(*q) || q->get<double>() < 0.5) return "base_motion.shock_q must be 0.5 or more";
@@ -271,7 +275,9 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         for (const NodeStrength& s : of_node) part.strengths.back().ultimate.push_back(s.ultimate_mpa);
     }
 
-    json out{{"direction", {motion.direction.x(), motion.direction.y(), motion.direction.z()}}, {"damping", motion.damping}};
+    json out{{"direction", {motion.direction.x(), motion.direction.y(), motion.direction.z()}}};
+    if (motion.damping_levels.empty()) out["damping"] = motion.damping;
+    else out["damping_levels"] = motion.damping_levels;
     if (!motion.sweep_hz.empty()) {
         const ShakenStress r = shaken_by_sine(part, motion, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
@@ -312,11 +318,13 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         if (held) shock["supports"] = supports_while_shaken(*held, r, Shaking::Shock, 1.0);
         out["shock"] = std::move(shock);
         char text[400];
-        if (motion.damping < 0.999 / (2.0 * motion.shock_q)) {
+        double least = 1.0;
+        for (const double hz : part.freqs_hz) least = std::min(least, motion.damping_at(hz));
+        if (least < 0.999 / (2.0 * motion.shock_q)) {
             std::snprintf(text, sizeof text,
                           "shock_damping: the shock spectrum is for oscillators with Q = %.3g (%.2g %% damping), and the part has "
                           "%.2g %%. It can go further than the spectrum says. Use a spectrum for its own damping.",
-                          motion.shock_q, 50.0 / motion.shock_q, 100.0 * motion.damping);
+                          motion.shock_q, 50.0 / motion.shock_q, 100.0 * least);
             warnings.push_back(text);
         }
         const auto top = std::max_element(motion.shock.begin(), motion.shock.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });

@@ -1761,6 +1761,7 @@ void buildStates() {
         d["masses"] = json::array({{{"faces", json::array({flat(st, {0, 0, 1}, {0, 200, 77})})}, {"mass_g", 5000.0}, {"at", {0, 200, 97}}}});
         d["adv"]["fr_dir"] = 0;
         d["sine_levels"] = {{5, 1.0}, {20, 5.0}, {100, 5.0}};
+        d["damping_levels"] = {{100, 0.01}, {1000, 0.03}};
         d["psd_breakpoints"] = chudware::sim::launch_levels("gevs_qualification");
         d["mesh_fineness"] = 0.5;
         return true;

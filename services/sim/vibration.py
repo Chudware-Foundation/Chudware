@@ -99,6 +99,33 @@ def checked_points(points: Any, name: str, unit: str) -> list[tuple[float, float
     return out
 
 
+def checked_damping(levels: Any) -> list[tuple[float, float]]:
+    """Damping ratios by frequency [[Hz, ratio], ...], as measured, by rising frequency."""
+    points = checked_points(levels, "damping_levels", "ratio")
+    if any(ratio >= 1.0 for _, ratio in points) or len({f for f, _ in points}) < len(points):
+        raise ValueError("damping_levels needs ratios between 0 and 1, one for each frequency")
+    return points
+
+
+def _damping_of(freqs, zeta: float, damping_levels: Any) -> np.ndarray:
+    """The damping ratio of each mode: ``zeta``, or the one of ``damping_levels`` at its own frequency, straight on
+    log-log paper and the nearest one beyond the ends."""
+    if damping_levels is None:
+        return np.full(len(freqs), _damping_ratio(zeta))
+    f, ratio = np.log(np.asarray(checked_damping(damping_levels))).T
+    return np.exp(np.interp(np.log(np.maximum(freqs, 1e-300)), f, ratio))
+
+
+def damping_note(zeta: float, damping_levels: Any = None) -> str:
+    """The damping a result rests on, in words."""
+    if damping_levels:
+        points = checked_damping(damping_levels)
+        ratios = [ratio for _, ratio in points]
+        return (f"damping by frequency as given in damping_levels, {min(ratios):g} to {max(ratios):g} "
+                f"from {points[0][0]:g} to {points[-1][0]:g} Hz")
+    return f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — assumed modal damping, not measured"
+
+
 def _modal_basis(freqs, mode_shapes_flat, n_nodes, participation, excitation_dir):
     """Validated (shapes, factor per mode, unit direction) for a base motion.
 
@@ -206,15 +233,17 @@ def harmonic_response(
     base_accel_g: float = 1.0,
     sine_levels: Optional[Sequence[Sequence[float]]] = None,
     steady_shape: Optional[Sequence[float]] = None,
+    damping_levels: Optional[Sequence[Sequence[float]]] = None,
 ) -> dict[str, Any]:
     """Harmonic base-excitation response spectrum by modal superposition. ``sine_levels`` [[Hz, g], ...]
-    replaces ``base_accel_g``: the response is then looked at inside them only."""
+    replaces ``base_accel_g``: the response is then looked at inside them only. ``damping_levels``
+    [[Hz, ratio], ...] replaces ``zeta``: each mode has the damping at its own frequency."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
     if np.any(freqs < 0.0):
         raise ValueError("freqs_hz cannot contain negative frequencies")
-    zeta = _damping_ratio(zeta)
+    damping = _damping_of(freqs, zeta, damping_levels)
     base_accel_g = float(base_accel_g)
     if not math.isfinite(base_accel_g) or base_accel_g <= 0.0:
         raise ValueError("base_accel_g must be finite and > 0")
@@ -243,7 +272,7 @@ def harmonic_response(
     # Relative response of mode n to a unit base acceleration, with its phase. The absolute
     # acceleration is the base motion plus the modes, so a stiff part follows its base.
     ratio = sweep[None, :] / freqs[elastic][:, None]
-    relative = gamma[elastic][:, None] * ratio**2 / (1.0 - ratio**2 + 2j * zeta * ratio)
+    relative = gamma[elastic][:, None] * ratio**2 / (1.0 - ratio**2 + 2j * damping[elastic][:, None] * ratio)
     basis = shapes[elastic].reshape(len(elastic), -1)
     base = np.tile(direction, n_nodes)[:, None]
     others = _unsolved(steady_shape, shapes, gamma, freqs, elastic)[:, None]
@@ -260,8 +289,8 @@ def harmonic_response(
     per_mode: list[dict[str, Any]] = []
     for n in elastic:
         amp = abs(float(gamma[n])) * float(np.linalg.norm(shapes[n], axis=1).max())
-        peak = (sdof_transmissibility(float(freqs[n]), sweep, zeta) * level).max()
-        per_mode.append({"mode": n, "freq_hz": float(freqs[n]), "gamma_over_m": amp,
+        peak = (sdof_transmissibility(float(freqs[n]), sweep, damping[n]) * level).max()
+        per_mode.append({"mode": n, "freq_hz": float(freqs[n]), "zeta": float(damping[n]), "gamma_over_m": amp,
                          "peak_accel_g": amp * float(peak)})
     peak_idx = int(total.argmax())
     return {
@@ -270,7 +299,7 @@ def harmonic_response(
         "peak_accel_g": float(total[peak_idx]),
         "peak_freq_hz": float(sweep[peak_idx]),
         "per_mode": per_mode,
-        "zeta": zeta,
+        **({"zeta": float(zeta)} if damping_levels is None else {"damping_levels": [list(p) for p in damping_levels]}),
         **({"base_accel_g": base_accel_g} if sine_levels is None else {"sine_levels": [list(p) for p in points]}),
         "method": "modal_superposition_sdof",
         "combination": "complex modal sum per node",
@@ -292,14 +321,16 @@ def random_response(
     psd_breakpoints: Sequence[Sequence[float]],
     zeta: float = 0.02,
     steady_shape: Optional[Sequence[float]] = None,
+    damping_levels: Optional[Sequence[Sequence[float]]] = None,
 ) -> dict[str, Any]:
-    """Root mean square of the acceleration of the node that shakes most under a random base motion."""
+    """Root mean square of the acceleration of the node that shakes most under a random base motion.
+    ``damping_levels`` as in ``harmonic_response``."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
     if np.any(freqs < 0.0):
         raise ValueError("freqs_hz cannot contain negative frequencies")
-    zeta = _damping_ratio(zeta)
+    damping = _damping_of(freqs, zeta, damping_levels)
     points = checked_points(psd_breakpoints, "psd_breakpoints", "g2_per_hz")
     low, high = points[0][0], points[-1][0]
     shapes, gamma, direction = _modal_basis(
@@ -311,15 +342,15 @@ def random_response(
         raise ValueError("no elastic mode participates in the requested excitation direction")
 
     # A resonance is about twice the damping wide: many looks across each one, some everywhere.
-    around = 1.0 + zeta * np.sinh(np.linspace(-9.0, 9.0, 361))
+    around = np.sinh(np.linspace(-9.0, 9.0, 361))
     grid = np.concatenate([[f for f, _ in points], np.geomspace(low, high, 2000),
-                           *(freqs[n] * around for n in elastic)])
+                           *(freqs[n] * (1.0 + damping[n] * around) for n in elastic)])
     grid = np.unique(grid[(grid >= low) & (grid <= high)])
     width = np.diff(grid)
     share = _on_log_paper(points, grid) * 0.5 * (np.append(width, 0.0) + np.append(0.0, width))
 
     ratio = grid[None, :] / freqs[elastic][:, None]
-    bent = 1.0 / (1.0 - ratio**2 + 2j * zeta * ratio)
+    bent = 1.0 / (1.0 - ratio**2 + 2j * damping[elastic][:, None] * ratio)
     # The first two bend with the supports: the base motion itself and the modes that were not solved.
     terms = np.vstack([np.ones(grid.size), (grid / high) ** 2, gamma[elastic][:, None] * ratio**2 * bent])
     products = ((terms * share) @ terms.conj().T).real
@@ -343,7 +374,7 @@ def random_response(
             "mode": n,
             "freq_hz": fn,
             "psd_at_fn_g2_per_hz": float(_on_log_paper(points, fn)),
-            "Q": 1.0 / (2.0 * zeta),
+            "Q": 1.0 / (2.0 * float(damping[n])),
             "gamma_over_m": amp,
             "grms_sdof": grms_sdof,
             "grms": amp * grms_sdof,
@@ -353,8 +384,8 @@ def random_response(
         "total_grms": total_grms,
         "input_grms": math.sqrt(float(share.sum())),
         "psd_top_hz": high,
-        "Q": 1.0 / (2.0 * zeta),
-        "zeta": zeta,
+        **({"Q": 1.0 / (2.0 * zeta), "zeta": float(zeta)} if damping_levels is None
+           else {"damping_levels": [list(p) for p in damping_levels]}),
         "method": "modal_superposition_psd",
         "combination": "complex modal sum per node, squared and integrated over the spectrum",
         "citation": _CITATION_RANDOM,

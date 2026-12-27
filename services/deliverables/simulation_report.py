@@ -55,6 +55,7 @@ _LABELS = {
     "n_nodes": "Nodes", "n_elems": "Elements", "n_dof": "Degrees of freedom",
     "fr_zeta": "Modal damping ratio", "fr_base_g": "Base acceleration (g)",
     "sine_levels": "Sine levels [Hz, g]", "levels": "Sine levels [Hz, g]",
+    "damping_levels": "Damping ratio by frequency [Hz, ratio]",
     "shock_levels": "Shock spectrum [Hz, g]", "shock_q": "Q of the shock spectrum",
     "likely_von_mises_mpa": "Likely peak stress [MPa]", "max_accel_g": "Largest acceleration [g]",
     "psd_breakpoints": "Random vibration [Hz, g²/Hz]", "duration_s": "Time of the random vibration (s)",

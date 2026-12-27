@@ -804,6 +804,7 @@ namespace {
 // the moment at `x` for one g, as a complex number.
 struct ShakenBeam {
     double L, h, E, rho, zeta;  // mm, MPa, tonne/mm^3
+    std::vector<double> own = {};  // the damping of each mode instead of zeta
     double omega(int n) const {
         static const double root[] = {1.875104068711961, 4.694091132974175, 7.854757438237613, 10.99554073487547, 14.13716839104647};
         const double k = root[n] / L;
@@ -818,7 +819,7 @@ struct ShakenBeam {
             const double shape2 = k * k * (std::cosh(k * x) + std::cos(k * x) - s * (std::sinh(k * x) + std::sin(k * x)));
             const double gamma = 2 * s / kL;  // mean of the shape over the mean of its square, which is 1
             const double r = 2 * pi * hz / w;
-            const std::complex<double> gain = 1.0 / std::complex<double>(1 - r * r, 2 * zeta * r);
+            const std::complex<double> gain = 1.0 / std::complex<double>(1 - r * r, 2 * (own.empty() ? zeta : own[static_cast<std::size_t>(n)]) * r);
             moment += E * h * h / 12 * shape2 * (-gamma * g / (w * w)) * (gain - 1.0);
         }
         return moment * 6.0 / h;
@@ -888,16 +889,17 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     motion.psd = {{20, 0.01}, {80, 0.04}, {350, 0.04}, {2000, 0.007}};
     const auto random = chudware::sim::shaken_at_random(part, motion);
     REQUIRE_MESSAGE(random.error.empty(), random.error);
-    const auto root_mean_square = [&](double x) {
+    const auto root_mean_square_of = [&](const ShakenBeam& of, double x) {
         double sum = 0;
         for (double hz = 20.05; hz < 2000; hz += 0.1) {
             std::size_t i = 1;
             while (hz > motion.psd[i][0]) ++i;
             const auto &a = motion.psd[i - 1], &b = motion.psd[i];
-            sum += 0.1 * a[1] * std::pow(b[1] / a[1], std::log(hz / a[0]) / std::log(b[0] / a[0])) * std::norm(beam.stress(hz, x));
+            sum += 0.1 * a[1] * std::pow(b[1] / a[1], std::log(hz / a[0]) / std::log(b[0] / a[0])) * std::norm(of.stress(hz, x));
         }
         return std::sqrt(sum);
     };
+    const auto root_mean_square = [&](double x) { return root_mean_square_of(beam, x); };
     MESSAGE("random: ", random.von_mises[quarter], " against ", root_mean_square(25), ", clamp ", random.held_mpa, " against ", root_mean_square(0));
     CHECK(random.von_mises[quarter] == doctest::Approx(root_mean_square(25)).epsilon(0.03));
     CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
@@ -932,6 +934,29 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     const auto shaken = chudware::sim::supports_while_shaken(held, random, Shaking::Random, 1.0)[0];
     MESSAGE("random: moment ", shaken["max_moment_nmm"].dump(), " for ", root_mean_square(0) * section, " N mm");
     CHECK(shaken["moment_nmm"][1].get<double>() == doctest::Approx(root_mean_square(0) * section).epsilon(0.03));
+    // Every mode with the damping that was measured at its frequency: here 0.5 % for the first and 4 % from the second on.
+    ShakenBeam measured = beam;
+    measured.own = {0.005, 0.04, 0.04, 0.04, 0.04};
+    chudware::sim::BaseMotion uneven = motion;
+    uneven.accel_g = 100;
+    uneven.damping_levels = {{beam.omega(0) / 6.283185307, 0.005}, {beam.omega(1) / 6.283185307, 0.04}};
+    for (const int mode : {0, 1}) {
+        const double exact = beam.omega(mode) / 6.283185307;
+        double own = 0;  // of the mesh
+        for (const double f : modes.freqs_hz) if (std::abs(f - exact) < std::abs(own - exact)) own = f;
+        uneven.sweep_hz = {own};
+        const auto sine = chudware::sim::shaken_by_sine(part, uneven);
+        REQUIRE_MESSAGE(sine.error.empty(), sine.error);
+        const double moment = chudware::sim::supports_while_shaken(held, sine, Shaking::Sine, 1.0)[0]["max_moment_nmm"].get<double>();
+        MESSAGE("own damping, ", own, " Hz: moment ", moment, " for ", 100 * std::abs(measured.stress(exact, 0)) * section,
+                " N mm, with one for all ", 100 * std::abs(beam.stress(exact, 0)) * section);
+        CHECK(moment == doctest::Approx(100 * std::abs(measured.stress(exact, 0)) * section).epsilon(0.03));
+    }
+    const auto uneven_random = chudware::sim::shaken_at_random(part, uneven);
+    REQUIRE_MESSAGE(uneven_random.error.empty(), uneven_random.error);
+    MESSAGE("own damping, random: ", uneven_random.von_mises[quarter], " against ", root_mean_square_of(measured, 25), ", with one for all ", root_mean_square(25));
+    CHECK(uneven_random.von_mises[quarter] == doctest::Approx(root_mean_square_of(measured, 25)).epsilon(0.03));
+
     motion.shock = {{1, 10}, {10000, 10}};  // the same level for every mode: ten times the weight
     const auto hit = chudware::sim::supports_while_shaken(held, chudware::sim::shaken_by_shock(part, motion), Shaking::Shock, 1.0)[0];
     CHECK(hit["force_n"][2].get<double>() == doctest::Approx(10 * weight).epsilon(1e-3));

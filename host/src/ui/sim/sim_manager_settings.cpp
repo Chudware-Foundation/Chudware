@@ -215,6 +215,10 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Vibration input").above(0.0).empty("Not known").prune()
                     .tip("How long it lasts along this axis, all tests and the launch together: 120 s for a usual "
                          "qualification test. The part should last four times as long."));
+  out.push_back(form::table("/damping_levels", "Damping by frequency", {"Frequency (Hz)", "Damping ratio"})
+                    .in("Vibration input").atLeast(0.0)
+                    .tip("For damping that was measured at several frequencies. Every mode takes the ratio at its own "
+                         "frequency. It takes the place of the damping ratio."));
   out.push_back(form::table("/shock_levels", "Shock spectrum", {"Frequency (Hz)", "Level (g)"})
                     .in("Vibration input").atLeast(0.0)
                     .tip("The shock response spectrum of a separation or another shock, as in a launcher's user guide."));

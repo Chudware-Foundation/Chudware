@@ -172,6 +172,8 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
 
   for (const auto& [text, says] : {std::pair{R"({"direction": [0, 0, 0], "sweep_hz": [20]})", "direction"},
                                    {R"({"damping": 0, "sweep_hz": [20]})", "damping"},
+                                   {R"({"damping_levels": [[20, 0.01], [90, 1]], "sweep_hz": [20]})", "damping_levels"},
+                                   {R"({"damping_levels": [[20, 0.01], [20, 0.02], [90, 0.02]], "sweep_hz": [20]})", "damping_levels"},
                                    {R"({"accel_g": -1, "sweep_hz": [20]})", "accel_g"},
                                    {R"({"sweep_hz": [0, 20]})", "sweep_hz"},
                                    {R"({"psd": [[20, 0.01]]})", "psd"},

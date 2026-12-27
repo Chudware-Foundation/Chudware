@@ -5456,3 +5456,10 @@ included; `steady_force_n` and `steady_moment_nmm` come when there is one, and `
 `study.mass_percent` of `sim_run_modal`, above 0 and below 100, adds modes until together they move that much of what can move along each of x, y
 and z, but at least `n_modes` and at most as many as with `up_to_hz`. The reply has `mass_percent`, and the warning `mass_not_reached:` comes when
 that many modes are not enough. It is refused without fixtures and with a rotation. `run_fea_modal` takes `mass_percent`.
+
+## Damping by frequency (2026-12-27, additive)
+
+`study.base_motion.damping_levels: [[Hz, ratio], …]` in place of `damping`: each mode has the ratio at its own frequency, straight between the points on
+log-log paper and that of the nearest point beyond them. At least two points, every ratio below 1 and one for each frequency. `shaking` then has
+`damping_levels` in place of `damping`. `sim_freq_response` takes the same `damping_levels` in place of `zeta`, and returns them in place of `zeta`
+and of `Q` in `random`; `harmonic.per_mode[]` has the `zeta` of each mode. `run_fea_frequency_response` takes `damping_levels`.

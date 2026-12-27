@@ -3522,6 +3522,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
     # Lazy import — keeps server module load independent of numpy availability.
     from services.sim.vibration import (  # noqa: PLC0415
         band_warning,
+        damping_note,
         evaluate_vibration_spec,
         harmonic_response,
         random_response,
@@ -3536,6 +3537,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "steady_shape": raw.get("steady_shape"),
         "excitation_dir": list(meta.get("excitation_dir") or [0.0, 0.0, 1.0]),
         "zeta": zeta,
+        "damping_levels": meta.get("damping_levels"),
     }
     harm = harmonic_response(
         sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
@@ -3595,8 +3597,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "harmonic": harm,
         "random": rand,
         "verdict": verdict,
-        "damping_assumption": f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — "
-        "assumed modal damping, not measured",
+        "damping_assumption": damping_note(zeta, meta.get("damping_levels")),
         **({"steady_load": raw["steady_load"]} if raw.get("steady_load") else {}),
         "saved_to_study": bool(sid),
         # The response is built on this modal solve, so what it says about its mesh holds here.
@@ -6730,6 +6731,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         duration_s: Optional[float] = None,
         bolts: Optional[list] = None,
         interfaces: Optional[dict] = None,
+        damping_levels: Optional[Union[list, str]] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6748,6 +6750,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          "band_warning" says when the input reaches past the highest solved mode,
                          and a limit in vibration_spec cannot pass then.
         zeta           : modal damping ratio (default 0.02 = 2% — an assumption, echoed back).
+        damping_levels : [[f_hz, ratio], ...] instead, when the damping was measured at several
+                         frequencies: each mode takes the ratio at its own frequency, straight on
+                         log-log paper, the nearest one beyond the ends.
         base_accel_g   : harmonic base input amplitude in g (default 1.0 = unit sweep).
         sine_levels    : [[f_hz, g], ...] instead, when the level of the sine changes with the
                          frequency, as in launcher user guides. Straight on log-log paper, no input
@@ -6813,6 +6818,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 raise ValueError(
                     f"zeta must be a damping ratio in (0,1), got {zeta!r}."
                 )
+            if damping_levels is not None:
+                from services.sim.vibration import checked_damping  # noqa: PLC0415
+                damping_levels = checked_damping(
+                    require_list(damping_levels, "damping_levels", "a list of [f_hz, ratio] pairs"))
             base_accel_g = _finite_float(base_accel_g, "base_accel_g")
             if base_accel_g <= 0.0:
                 raise ValueError(
@@ -6910,6 +6919,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             study["base_motion"] = {
                 "direction": ex_dir,
                 "damping": zeta,
+                **({"damping_levels": damping_levels} if damping_levels else {}),
                 "accel_g": base_accel_g,
                 "sweep_hz": sweep,
                 **({"sine_levels": sine_levels} if sine_levels else {}),
@@ -6923,6 +6933,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "excitation_dir": ex_dir,
                 "sweep_hz": sweep,
                 "zeta": zeta,
+                "damping_levels": [list(p) for p in damping_levels] if damping_levels else None,
                 "base_accel_g": base_accel_g,
                 "sine_levels": [list(p) for p in sine_levels] if sine_levels else None,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,

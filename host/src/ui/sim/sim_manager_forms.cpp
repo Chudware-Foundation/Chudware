@@ -2155,6 +2155,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
       if (kit::fieldNumber("zeta", "Damping ratio", &s.frZeta,
                            kit::FieldOpts()
                                .withRange(0.0, 0.99)
+                               .withDisabled(record.contains("damping_levels"), "Replaced by the damping by frequency in Advanced parameters.")
                                .withIssue(s.frZeta > 0.0f ? nullptr
                                                           : "Must be between 0 and 1.")
                                .withTip("Modal damping ratio (an assumption echoed on the "

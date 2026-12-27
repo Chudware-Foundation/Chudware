@@ -90,8 +90,10 @@ public:
                 return;
             }
         }
-        for (std::size_t m = 0; m < modes; ++m)
+        for (std::size_t m = 0; m < modes; ++m) {
             gamma_.push_back(Eigen::Vector3d::Map(&part.participation[3 * m]).dot(motion.direction));
+            damping_.push_back(motion.damping_at(part.freqs_hz[m]));
+        }
         std::vector<std::uint8_t> beside(nodes_, 0);
         for (int node : part.fixed_nodes) beside[static_cast<std::size_t>(node)] = 1;
         for (int ring = 0; ring < 2; ++ring) {
@@ -116,7 +118,7 @@ public:
         c(0) = 1.0;
         for (std::size_t m = 0; m < gamma_.size(); ++m) {
             const double omega = 2.0 * kPi * part_.freqs_hz[m], r = hz / part_.freqs_hz[m];
-            const std::complex<double> gain = 1.0 / std::complex<double>(1.0 - r * r, 2.0 * motion_.damping * r);
+            const std::complex<double> gain = 1.0 / std::complex<double>(1.0 - r * r, 2.0 * damping_[m] * r);
             c(static_cast<Eigen::Index>(m) + 1) = -gamma_[m] * kGravity / (omega * omega) * (gain - 1.0);
         }
         return c;
@@ -244,7 +246,7 @@ private:
     std::size_t nodes_ = 0;
     std::vector<std::vector<Six>> stress_;
     std::vector<Six> still_;
-    std::vector<double> gamma_;
+    std::vector<double> gamma_, damping_;
     std::vector<std::uint8_t> counted_;
 };
 
@@ -394,6 +396,11 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     return out;
 }
 
+double BaseMotion::damping_at(double hz) const {
+    if (damping_levels.empty()) return damping;
+    return level_at(damping_levels, std::clamp(hz, damping_levels.front()[0], damping_levels.back()[0]));
+}
+
 double random_life_s(double used, double per_s, double endurance_mpa, double ultimate_mpa) {
     const double decades = std::log10(0.9 * ultimate_mpa / endurance_mpa);
     if (!(used > 0.0) || !(per_s > 0.0)) return std::numeric_limits<double>::infinity();
@@ -416,7 +423,7 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
     for (const auto& p : motion.psd) grid.push_back(p[0]);
     for (int i = 1; i < 400; ++i) grid.push_back(low * std::pow(high / low, i / 400.0));
     for (const double f : part.freqs_hz)
-        for (int i = -80; i <= 80; ++i) grid.push_back(f * (1.0 + motion.damping * std::sinh(0.1 * i)));
+        for (int i = -80; i <= 80; ++i) grid.push_back(f * (1.0 + motion.damping_at(f) * std::sinh(0.1 * i)));
     grid.erase(std::remove_if(grid.begin(), grid.end(), [&](double f) { return !(f >= low && f <= high); }), grid.end());
     std::sort(grid.begin(), grid.end());
     const Eigen::Index terms = static_cast<Eigen::Index>(response.terms());
@@ -554,7 +561,7 @@ ShakenStress shaken_by_shock(const ShakenPart& part, const BaseMotion& motion, c
     std::vector<std::size_t> group(modes, 0);
     std::vector<double> group_hz;
     for (std::size_t m = 0; m < modes; ++m) {
-        if (group_hz.empty() || part.freqs_hz[m] - group_hz.back() > 0.05 * motion.damping * group_hz.back()) group_hz.push_back(part.freqs_hz[m]);
+        if (group_hz.empty() || part.freqs_hz[m] - group_hz.back() > 0.05 * motion.damping_at(group_hz.back()) * group_hz.back()) group_hz.push_back(part.freqs_hz[m]);
         group[m] = group_hz.size() - 1;
     }
     const std::size_t groups = group_hz.size();
@@ -632,15 +639,14 @@ ShakenStress shaken_by_shock(const ShakenPart& part, const BaseMotion& motion, c
     for (Eigen::Index p = 0; p <= last; ++p) own.push_back(stress_of(parts.col(p), peak));
     Six together = Six::Zero();
     double square = 0.0;
-    const double z = motion.damping;
     for (std::size_t i = 0; i < own.size(); ++i) {
         together += own[i];
         for (std::size_t j = 0; j < own.size(); ++j) {
             double alike = i == j ? 1.0 : 0.0;
             if (i != j && i < groups && j < groups) {
-                const double r = group_hz[i] / group_hz[j];
-                alike = 8.0 * z * z * (1.0 + r) * std::pow(r, 1.5) /
-                        (std::pow(1.0 - r * r, 2) + 4.0 * z * z * r * std::pow(1.0 + r, 2));
+                const double r = group_hz[i] / group_hz[j], a = motion.damping_at(group_hz[i]), b = motion.damping_at(group_hz[j]);
+                alike = 8.0 * std::sqrt(a * b) * (a * r + b) * std::pow(r, 1.5) /
+                        (std::pow(1.0 - r * r, 2) + 4.0 * a * b * r * (1.0 + r * r) + 4.0 * (a * a + b * b) * r * r);
             }
             square += alike * mises(own[i], own[j]);
         }

@@ -676,6 +676,25 @@ def test_a_stiff_bracket_under_launch_levels(tools):
     assert not other["ok"] and "gevs_workmanship" in json.dumps(other)
 
 
+def test_each_mode_swings_with_the_damping_measured_at_its_frequency(tools):
+    """A post shaken through its first two bending modes, 1 % damped at the first and 4 % at the second: at each it
+    answers as if the whole part had that damping."""
+    doc = _part(tools, "e2e damping", _box("Post", (10, 16, 160), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, fixtures=["bottom"], excitation_dir=[1, 0, 0], mesh_fineness=0.0)
+    first, second = 325.7, 2041.0  # Hz, Euler-Bernoulli
+    levels = [[1.2 * first, 0.01], [0.8 * second, 0.04]]  # both modes lie beyond the ends, where the nearest ratio holds
+    for hz, zeta in ((first, 0.01), (second, 0.04)):
+        band = [0.9 * hz, 1.1 * hz]
+        own = _run(tools, "run_fea_frequency_response", **study, sweep_hz=band, damping_levels=levels)
+        same = _run(tools, "run_fea_frequency_response", **study, sweep_hz=band, zeta=zeta)
+        assert own["shaking"]["damping_levels"] == [pytest.approx(p) for p in levels] and "damping" not in own["shaking"]
+        assert own["shaking"]["sine"]["max_von_mises_mpa"] == pytest.approx(same["shaking"]["sine"]["max_von_mises_mpa"], rel=0.02)
+        assert own["harmonic"]["peak_accel_g"] == pytest.approx(same["harmonic"]["peak_accel_g"], rel=0.02)
+        assert "as given" in own["damping_assumption"] and "assumed" in same["damping_assumption"]
+    wrong = json.loads(tools["run_fea_frequency_response"](**study, damping_levels=[[100, 1], [400, 2]]))
+    assert not wrong["ok"] and "between 0 and 1" in json.dumps(wrong)
+
+
 def test_every_bolt_hole_of_one_fixture_says_what_it_carries(tools):
     """A box on a plate with four holes, all held by one fixture. Pulled at its top the holes share the force evenly along it
     and the tilt in pairs; together they balance force and moment exactly."""

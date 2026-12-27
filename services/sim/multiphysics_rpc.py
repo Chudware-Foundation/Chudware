@@ -288,7 +288,8 @@ def _sim_freq_response(params: dict) -> dict:
     """Validate and post-process a core modal result into harmonic and random response."""
     try:
         from ..sim.vibration import (
-            band_warning, checked_points, evaluate_vibration_spec, harmonic_response, random_response, with_resonances)
+            band_warning, checked_points, damping_note, evaluate_vibration_spec, harmonic_response, random_response,
+            with_resonances)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"vibration post-processing unavailable: {exc}",
                 "hint": "numpy is required for the frequency-response leg"}
@@ -320,6 +321,7 @@ def _sim_freq_response(params: dict) -> dict:
         zeta = _finite_param(params, "zeta", 0.02, positive=True)
         if zeta >= 1.0:
             raise ValueError("zeta must be less than 1 for modal resonance response")
+        damping_levels = params.get("damping_levels") or None
         base_accel = _finite_param(params, "base_accel_g", 1.0, positive=True)
 
         raw_sweep = params.get("sweep_hz")
@@ -339,13 +341,14 @@ def _sim_freq_response(params: dict) -> dict:
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
             participation=participation, excitation_dir=excitation_dir, sweep_hz=sweep,
             zeta=zeta, base_accel_g=base_accel, sine_levels=params.get("sine_levels") or None,
-            steady_shape=params.get("steady_shape"))
+            steady_shape=params.get("steady_shape"), damping_levels=damping_levels)
         psd_input = params.get("psd_breakpoints")
         if psd_input:
             random: dict = random_response(
                 freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
                 participation=participation, excitation_dir=excitation_dir,
-                psd_breakpoints=psd_input, zeta=zeta, steady_shape=params.get("steady_shape"))
+                psd_breakpoints=psd_input, zeta=zeta, steady_shape=params.get("steady_shape"),
+                damping_levels=damping_levels)
             random["ok"] = True
         else:
             random = {"ok": False, "reason": "no_psd_provided",
@@ -363,8 +366,7 @@ def _sim_freq_response(params: dict) -> dict:
     return {"ok": True, "freqs_hz": freqs, "harmonic": harmonic, "random": random,
             "verdict": verdict,
             **({"band_warning": caution} if caution else {}),
-            "damping_assumption": f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — assumed "
-                                  "modal damping, not measured"}
+            "damping_assumption": damping_note(zeta, damping_levels)}
 
 
 # --------------------------------------------------------------------------- handoffs
