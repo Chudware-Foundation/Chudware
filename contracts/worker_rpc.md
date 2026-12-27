@@ -5338,3 +5338,12 @@ With `out_path` the visibility rows go to that file, and each view has `rows: [f
 `face_vis` and `edge_vis`. The file has no header: view by view, the face rows and then the edge rows, each five
 little-endian `f64` with the same values and order as in the lists. The caller deletes the file. A file that cannot be
 written is refused with code `write_failed`. An older engine ignores `out_path` and sends the lists.
+
+## Several bodies in one `doc_query`, and what one envelope ignores (2026-12-26, additive)
+
+`doc_query` takes `body_ids: [int, ...]` in place of `body_id`. The rest of the query then applies to each of these bodies, and
+the reply is `{bodies: [...]}`: per number, in order, what the query with that `body_id` answers, or `{error}`, and `body_id`. An
+assembly is brought up to date and placed once for all of them. An older engine refuses the key.
+
+Each of `solids` in `eval_envelope_clearance` can have its own `ignore: [component]`, on top of the one of the request. So the
+tools of many screws can be checked in one request.

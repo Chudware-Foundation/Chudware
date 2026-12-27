@@ -48,6 +48,27 @@ TEST_CASE("envelopes report intersections and unknown geometry") {
     CHECK(result["results"][0]["failed"][0]["reason"] == "missing_solid");
 }
 
+TEST_CASE("each envelope can ignore its own components") {
+    const std::vector<Member> members = {{"a", "A", BRepPrimAPI_MakeBox(2, 2, 2).Shape()},
+                                         {"b", "B", BRepPrimAPI_MakeBox(3, 3, 3).Shape()},
+                                         {"c", "C", BRepPrimAPI_MakeBox(4, 4, 4).Shape()}};
+    const json box = {{"box", {{"min", {0, 0, 0}}, {"max", {1, 1, 1}}}}};
+    json first = box, second = box;
+    first["ignore"] = {"a"};
+    second["ignore"] = {"b"};
+    const auto report = envelope_report(members, {{"solids", {first, second, box}}, {"ignore", {"c"}}});
+    const auto hit = [&](int solid) {
+        std::string ids;
+        for (const auto& h : report["results"][solid]["hits"]) ids += h["component"].get<std::string>();
+        return ids;
+    };
+    CHECK(hit(0) == "b");
+    CHECK(hit(1) == "a");
+    CHECK(hit(2) == "ab");
+    first["ignore"] = {"nobody"};
+    CHECK_THROWS_AS(envelope_report(members, {{"solids", {first}}}), std::invalid_argument);
+}
+
 TEST_CASE("removal refuses malformed directions and never calls missing geometry clear") {
     std::vector<Member> members = {{"moving", "Moving", BRepPrimAPI_MakeBox(1, 1, 1).Shape()},
                                    {"missing", "Missing", TopoDS_Shape()}};

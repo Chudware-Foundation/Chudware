@@ -427,6 +427,8 @@ nlohmann::json doc_face_points(const std::string& doc_id, const nlohmann::json& 
 // is null/unknown. Exactly bounded circular planar annuli expose bearing_annulus.
 // Request body_id to make all face and adjacent-face topo IDs per-body. count or
 // index bounds returned matches. Selectors and SIDs are unchanged by this option.
+// body_ids:[...] asks the same of several bodies at once and returns {"bodies":[...]}, one reply
+// or {"error"} per number, each with its "body_id".
 nlohmann::json doc_query(const std::string& doc_id, const nlohmann::json& query);
 
 // doc_adjacency (GSL W3): the face-adjacency graph the read-back never exposed. For the LAST
