@@ -893,16 +893,15 @@ def _norm_bc_list(
     arg_name: str,
     *,
     unwrap_query: bool = False,
-    allow_dofs: bool = False,
     notes: Optional[list] = None,
 ) -> list:
     """Normalize fixtures, mechanical loads and thermal BCs at the tool boundary.
 
     Fixture wrappers are validated and unwrapped without ever entering mechanical-load
     normalization. Other wrappers retain their siblings and normalize force representations.
-    Raw geometry queries remain byte-identical. With allow_dofs, a fixture carrying
-    ``dofs`` (a subset of [0, 1, 2]) stays a {"face", "dofs"} pair: a roller / symmetry
-    support that fixes only those world axes.
+    Raw geometry queries remain byte-identical. A fixture carrying ``dofs`` (a subset of
+    [0, 1, 2]) stays a {"face", "dofs"} pair: a roller / symmetry support that fixes only
+    those world axes.
     """
     out: list = []
     for i, raw in enumerate(entries):
@@ -934,7 +933,7 @@ def _norm_bc_list(
                     f"{where}: 'dofs' belongs on a fixture (a roller/symmetry support), not on "
                     f"a {arg_name} entry."
                 )
-            if unwrap_query and allow_dofs and "dofs" in one:
+            if unwrap_query and "dofs" in one:
                 extras = set(one) - {"face", "type", "dofs"} - _BC_ITEM_LABELS
                 if extras:
                     raise ValueError(
@@ -961,10 +960,8 @@ def _norm_bc_list(
                 extras = set(one) - {"face", "type"} - _BC_ITEM_LABELS
                 if extras:
                     raise ValueError(
-                        f"{where}: fixture entries only support a face and type='fixed'"
-                        + ("" if allow_dofs else " here (dofs symmetry/roller fixtures are a "
-                           "run_fea_static feature)")
-                        + f"; unsupported fields {sorted(extras)!r} would otherwise be ignored."
+                        f"{where}: fixture entries only support a face, dofs and type='fixed'; "
+                        f"unsupported fields {sorted(extras)!r} would otherwise be ignored."
                     )
                 fixture_type = str(one.get("type") or "fixed").strip().lower()
                 if fixture_type not in ("fixed", "clamped", "encastre"):
@@ -2150,8 +2147,7 @@ def _build_static_study(
         "a list of {face query + force/pressure}, e.g. "
         '[{"face":"top","force":[0,0,-500]}]',
     )
-    fixtures = _norm_bc_list(fixtures, "fixtures", unwrap_query=True, allow_dofs=True,
-                             notes=notes)
+    fixtures = _norm_bc_list(fixtures, "fixtures", unwrap_query=True, notes=notes)
     loads = _norm_bc_list(loads, "loads", notes=notes)
     mesh_fineness = _norm_fineness(mesh_fineness)
     target_size_mm = _norm_mesh_size_mm(target_size_mm, mesh_fineness)
@@ -2186,22 +2182,7 @@ def _build_static_study(
                 "where it means a free-free modal solve.",
             }
         )
-    fixture_sets: list = []
-    for q in fixtures:
-        # A roller / symmetry support: {"face": query, "dofs": [axes]} (see _norm_bc_list).
-        dofs = None
-        if isinstance(q, dict) and "dofs" in q and "face" in q:
-            dofs, q = q["dofs"], q["face"]
-        # One query can match several faces; each resolved faceset keeps the QUERY as
-        # its label so an engine refusal names what the caller wrote, not an ordinal
-        # into the expanded list.
-        label = _selector_text(q)
-        for fs in _sim_face_points(d, q):
-            if isinstance(fs, dict):
-                fs["selector"] = label
-                if dofs is not None:
-                    fs["dofs"] = dofs
-            fixture_sets.append(fs)
+    fixture_sets = _build_fixture_sets(d, fixtures)
     if not fixture_sets:
         raise _StudyRefusal(
             {
@@ -2628,6 +2609,27 @@ def _collect_adaptive(ctx: dict, res: dict, notes: list) -> dict:
     return out
 
 
+def _build_fixture_sets(d: str, fixtures: list) -> list:
+    """The facesets of normalized fixtures (see _norm_bc_list), one or more for each query."""
+    out: list = []
+    for q in fixtures:
+        # A roller / symmetry support: {"face": query, "dofs": [axes]}.
+        dofs = None
+        if isinstance(q, dict) and "dofs" in q and "face" in q:
+            dofs, q = q["dofs"], q["face"]
+        # One query can match several faces; each resolved faceset keeps the QUERY as
+        # its label so an engine refusal names what the caller wrote, not an ordinal
+        # into the expanded list.
+        label = _selector_text(q)
+        for fs in _sim_face_points(d, q):
+            if isinstance(fs, dict):
+                fs["selector"] = label
+                if dofs is not None:
+                    fs["dofs"] = dofs
+            out.append(fs)
+    return out
+
+
 def _build_modal_study(
     fixtures,
     material,
@@ -2668,9 +2670,7 @@ def _build_modal_study(
         notes.append("interfaces: bodies that touch were bonded; pass interfaces= to leave a "
                      "pair free")
     advisor = _advisor_params(learned_advisor, advisor_max_dof)
-    fixture_sets: list = []
-    for q in fixtures:
-        fixture_sets.extend(_sim_face_points(d, q))
+    fixture_sets = _build_fixture_sets(d, fixtures)
     # F6 (free-free modal): when fixtures=[] the caller is requesting an unconstrained
     # solve — the C++ fea_modal_solve handles empty fixed_nodes by computing the full
     # 6 rigid-body modes near 0 Hz followed by the elastic modes. Only reject when the
@@ -6151,7 +6151,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         fixtures : list of face queries held fixed (e.g. ["bottom"]). An unconstrained part has
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
-                   wrapper {"face": q} / {"faces": [q1, q2]}.
+                   wrapper {"face": q} / {"faces": [q1, q2]}. {"face": q, "dofs": [1, 2]} holds only
+                   world y and z on that face: a bearing that lets a shaft slide along x. Supports that
+                   let the part move freely are refused. A cut through a symmetric part misses the
+                   modes in which its halves move unevenly: solve the whole part.
         material : omitted uses the material applied to each body. Else a name or explicit
                    dict (density drives the mode frequencies), or, for an
                    assembly or a part whose bodies differ, {"per_body": {"1": "petg",
@@ -7266,12 +7269,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"load_case must be one of {sorted(load_case_map)}, got "
                     f"{load_case!r}."
                 )
-            fixture_sets: list = []
-            fixture_queries: list = []
-            for q in fixtures:
-                found = _sim_face_points(d, q)
-                fixture_sets.extend(found)
-                fixture_queries.extend([q] * len(found))
+            fixture_sets = _build_fixture_sets(d, fixtures)
             if not fixture_sets:
                 return _dumps(
                     {
@@ -7288,8 +7286,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             body_study, body_saved = _build_body_loads(d, body_loads, mat)
             load_specs = _build_load_specs(d, loads, "fatigue") if loads or not body_study else []
             _reject_fully_constrained_loads(fixture_sets, load_specs, "fatigue FEA")
-            for fs, q in zip(fixture_sets, fixture_queries):
-                fs["selector"] = _selector_text(q)
             check = _setup.setup_check(d, fixture_sets, load_specs)
             if hot_spot is not None:
                 raise ValueError(
@@ -7729,7 +7725,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Linear eigenvalue buckling on the real CAD mesh using the engine solver.
 
-        fixtures : mounted face queries, with the same syntax as run_fea_static.
+        fixtures : mounted face queries, with the same syntax as run_fea_static. {"face": q, "dofs": [0, 1]}
+               guides the end of a column that the load along z must still be able to press down. A cut
+               through a symmetric part misses the shapes in which its halves move unevenly, often the
+               lowest one: solve the whole part.
         load : reference face forces in N or pressures in MPa, using the static
                load dialect, including magnitude/direction and plural faces. Give "at" for a
                load that stands above or hangs below its face: its height changes the factor a lot.

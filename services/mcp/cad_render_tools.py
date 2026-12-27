@@ -2437,7 +2437,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         fix_queries = _norm_bc_list(
             require_list(fixtures, "fixtures",
                          'a list of face queries held fixed, e.g. ["bottom"]'),
-            "fixtures", unwrap_query=True, allow_dofs=True, notes=notes)
+            "fixtures", unwrap_query=True, notes=notes)
         held = [q["dofs"] if isinstance(q, dict) and "dofs" in q else None for q in fix_queries]
         fix_queries = [q["face"] if axes else q for q, axes in zip(fix_queries, held)]
         load_entries = [] if load is None and body_loads else _norm_bc_list(

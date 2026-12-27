@@ -5306,3 +5306,16 @@ fixed. `accel_m_s2` is that of its centre of mass. All are world vectors, and th
 `lines: false` each view has `visible_count` and `hidden_count`, the number of its lines, in place of `visible`, `hidden`,
 `visible_src` and `hidden_src`. Everything else is the same, `text_clearance` and `bbox` included. An older engine ignores
 `lines` and sends the full views.
+
+## Sliding supports in frequency and buckling studies (2026-12-26, additive)
+
+This supersedes the refusal of `dofs` by `sim_run_modal` and `sim_run_buckling` in "Roller and symmetry fixtures in static
+solves" and in "Yielding: symmetry planes, what stays, a material per body".
+
+- A fixture of `sim_run_modal` (with `base_motion`, `rotation` and loads too) and of `sim_run_buckling` may carry `dofs`, as in
+  `sim_run_static`: only those world axes are held. A malformed `dofs` is refused.
+- Supports that carry `dofs` and leave a rigid motion free are refused: `the fixtures leave N of 6 rigid-body modes free`. A
+  frequency study without any fixture still solves the free part. With `interfaces`, a body that such supports leave free and that
+  is joined to nothing held is in `unjoined_bodies`.
+- The warning `symmetry_plane:` comes when a fixture holds a flat face only across itself, as a cut through a symmetric part does.
+  The shapes in which the two halves move unevenly are then missing, and the lowest one can be among them.

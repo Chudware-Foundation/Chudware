@@ -1501,6 +1501,15 @@ void buildStates() {
     };
     s.push_back({"modal_load", "sim_new_modal", carries, true});
     s.push_back({"modal_load_settings", "sim_new_modal", carries, false, 60, "@Loads"});
+    // Bolted down, on a surface that its base can slide on.
+    const auto slides = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), roller(bottom(st))});
+        d["loads"] = json::array();
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"modal_slide", "sim_new_modal", slides, true});
+    s.push_back({"modal_slide_settings", "sim_new_modal", slides, false, 60, "@Fixtures"});
     // It turns about its foot, which stiffens it, and its points run in ellipses.
     const auto turns = [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});

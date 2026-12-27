@@ -368,6 +368,56 @@ json frequencies(const json& s, int modes) {
 
 }  // namespace
 
+TEST_CASE("frequencies and buckling with a far end that slides, and half a beam for the whole one") {
+    const double L = 300, stiff = kE * 1e4 / 12, line = kRho * 1e-9 * 100;  // N mm2, t/mm
+    const Box bar{0, 0, 0, L, 10, 10};
+    json s = study({bar}, 5.0, 0.3);
+    json end = face(bar, 0, L);
+    end["dofs"] = {1, 2};  // it can turn, and move along the bar
+    s["fixtures"] = {face(bar, 0, 0.0), end};
+    const json out = frequencies(s, 2);
+    // Clamped and pinned: 3.9266^2, and 4.4934^2 for the column.
+    CHECK(out["freqs_hz"][0].get<double>() ==
+          doctest::Approx(3.92660 * 3.92660 / (L * L) * std::sqrt(stiff / line) / 6.283185307179586).epsilon(0.01));
+    CHECK_FALSE(out.contains("warnings"));
+    json load = face(bar, 0, L);
+    s["loads"] = json::array({{{"type", "pressure"}, {"magnitude", 1.0}, {"faces", load}}});
+    const json column = fea_run_buckling(s, 1, 1e6);
+    REQUIRE_MESSAGE(column.value("ok", false), column.value("error", ""));
+    CHECK(column["critical_load_factor"].get<double>() * 100 == doctest::Approx(4.49341 * 4.49341 * stiff / (L * L)).epsilon(0.015));
+    s.erase("loads");
+
+    // A beam held at both ends, and its half with a plane of symmetry in the middle.
+    s["fixtures"] = {face(bar, 0, 0.0), face(bar, 0, L)};
+    const double whole = frequencies(s, 1)["freqs_hz"][0].get<double>();
+    const Box half{0, 0, 0, L / 2, 10, 10};
+    json h = study({half}, 5.0, 0.3);
+    json middle = face(half, 0, L / 2);
+    middle["dofs"] = {0};
+    h["fixtures"] = {face(half, 0, 0.0), middle};
+    const json cut = frequencies(h, 1);
+    CHECK(cut["freqs_hz"][0].get<double>() == doctest::Approx(whole).epsilon(0.001));
+    CHECK(cut["warnings"].dump().find("symmetry_plane") != std::string::npos);
+
+    // Half of a beam on two pins, shaken across: nothing in it is clamped. The first mode carries 4 / pi^3 of w L^2, of 1 / 8.
+    json pin = face(half, 0, 0.0);
+    pin["dofs"] = {1, 2};
+    h["fixtures"] = {pin, middle};
+    h["base_motion"] = {{"direction", {0, 0, 1}}, {"damping", 0.02}, {"sweep_hz", {50, 1000}}, {"accel_g", 1.0}};
+    const json shaken = frequencies(h, 4);
+    const double pi = 3.14159265358979324, bend = line * 9806.65 * L * L * 6 / 1000, first = 4 / (pi * pi * pi);
+    CHECK(shaken["freqs_hz"][0].get<double>() == doctest::Approx(pi / 2 / (L * L) * std::sqrt(stiff / line)).epsilon(0.01));
+    CHECK(shaken["shaking"]["sine"]["max_von_mises_mpa"].get<double>() ==
+          doctest::Approx(bend * std::hypot(first / 0.04, 0.125 - first)).epsilon(0.03));
+    h.erase("base_motion");
+
+    h["fixtures"] = json::array({middle});
+    CHECK(fea_run_modal(h, 1).value("error", "").find("rigid-body modes free") != std::string::npos);
+    middle["dofs"] = {3};
+    h["fixtures"] = json::array({middle});
+    CHECK(fea_run_modal(h, 1).value("error", "").find("dofs must list") != std::string::npos);
+}
+
 TEST_CASE("a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles") {
     const Box shaft{0, 0, 0, 10, 10, 200};
     json s = study({shaft}, 5.0, 0.3);

@@ -21,7 +21,8 @@ FeaBucklingResult fea_buckling_solve(
     const std::vector<double>& points, const std::vector<int>& tets,
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const SteadyLoad& load, int n_modes,
-    int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token) {
+    int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token,
+    const std::vector<int>& roller_dofs) {
     FeaBucklingResult result;
     auto refuse = [&](const std::string& error) {
         result.ok = false;
@@ -42,12 +43,12 @@ FeaBucklingResult fea_buckling_solve(
         if (!std::isfinite(max_load_factor) || !(max_load_factor > 0.0) ||
             !std::isfinite(1.0/max_load_factor))
             return refuse("max_load_factor must be finite and positive");
-        if (fixed_nodes.empty()) return refuse("reference equilibrium requires fixtures");
+        if (fixed_nodes.empty() && roller_dofs.empty()) return refuse("reference equilibrium requires fixtures");
         if (cancelled()) return refuse("cancelled");
         // This also validates coordinates, connectivity, material, supports and forces,
         // and uses the same CHOLMOD/LDLT solver ladder as a static study.
         const auto reference = fea_static_solve(points, tets, E_mpa, nu, E_mpa,
-            fixed_nodes, load.nodal_forces, nodes_per_elem, {}, cancel_token);
+            fixed_nodes, load.nodal_forces, nodes_per_elem, {}, cancel_token, {}, roller_dofs);
         if (!reference.ok) return refuse("reference static solve failed: " + reference.error);
         if (!reference.conditioning_warning.empty())
             return refuse("reference stiffness is not positive definite: " + reference.conditioning_warning);
@@ -59,6 +60,8 @@ FeaBucklingResult fea_buckling_solve(
         for (int node : tets) referenced[node] = true;
         for (int node : fixed_nodes)
             for (int axis = 0; axis < 3; ++axis) fixed[3 * node + axis] = true;
+        std::vector<int> held = fixed_nodes;
+        for (int d : roller_dofs) fixed[d] = true, held.push_back(d / 3);
         int nfree = 0;
         for (int d = 0; d < ndof; ++d)
             if (!fixed[d] && referenced[d / 3]) reduced[d] = nfree++;
@@ -234,7 +237,7 @@ FeaBucklingResult fea_buckling_solve(
         if (modes.factors.empty()) return refuse(modes.none);
         result.load_factors = std::move(modes.factors);
         result.mode_shapes = std::move(modes.shapes);
-        const double error = npe == 10 ? fea_mesh_energy_error(points, tets, E_mpa, nu, {}, fixed_nodes, result.mode_shapes).front()
+        const double error = npe == 10 ? fea_mesh_energy_error(points, tets, E_mpa, nu, {}, held, result.mode_shapes).front()
                                        : std::numeric_limits<double>::quiet_NaN();
         result.mesh_error = error / (1.0 - error);
         result.n_modes = static_cast<int>(result.load_factors.size());

@@ -393,7 +393,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const FeaMaterials& materials,
                                const std::vector<BondSpring>& ties,
                                const std::optional<Eigen::Vector3d>& steady_direction,
-                               const std::optional<SteadyLoad>& load) {
+                               const std::optional<SteadyLoad>& load,
+                               const std::vector<int>& roller_dofs) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -424,7 +425,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         res.error = "fea_modal: n_modes must be > 0";
         return res;
     }
-    if (load && (fixed_nodes.empty() || nodes_per_elem != 10 ||
+    const bool free_free = fixed_nodes.empty() && roller_dofs.empty();
+    if (load && (free_free || nodes_per_elem != 10 ||
                  load->nodal_forces.size() != static_cast<size_t>(n_dof))) {
         res.error = "fea_modal: the frequencies of a loaded part need supports, quadratic elements and one "
                     "force per degree of freedom";
@@ -490,6 +492,12 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             return res;
         }
     }
+    for (int d : roller_dofs) {
+        if (d < 0 || d >= n_dof) {
+            res.error = "fea_modal: held direction index out of range";
+            return res;
+        }
+    }
 
     auto constants_of = [&](int e) -> const Constants& {
         return constants[mixed ? materials.elem_material[static_cast<size_t>(e)] : 0];
@@ -503,6 +511,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     for (int nid : fixed_nodes)
         if (nid >= 0 && nid < n_nodes)
             for (int k = 0; k < 3; ++k) fixed[nid * 3 + k] = 1;
+    for (int d : roller_dofs) fixed[d] = 1;
     std::vector<int> reduced(n_dof, -1);
     int n_free = 0;
     for (int d = 0; d < n_dof; ++d)
@@ -727,7 +736,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // cad_tools). Fix where it belongs: over-request so the subspace can resolve all 6
     // rigid modes, VERIFY the rigid count, enlarge + retry if short, then truncate the
     // ascending list back to the caller's k_req.
-    const bool free_free = fixed_nodes.empty();
     int k_solve = free_free ? std::min(std::max(k_req + 6, 14), n_free - 2)
                   : turns   ? std::min(2 * k_req + 4, n_free - 2) : k_req;
     if (k_solve < k_req) k_solve = k_req;
@@ -949,6 +957,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     res.mesh_error.assign(static_cast<std::size_t>(k), std::numeric_limits<double>::quiet_NaN());
     if (nodes_per_elem == 10) {
         std::vector<int> held = fixed_nodes;
+        for (int d : roller_dofs) held.push_back(d / 3);
         for (const FeaAttachedMass& mass : attached)
             held.insert(held.end(), mass.tie.nodes.begin(), mass.tie.nodes.end());
         for (const BondSpring& tie : ties) held.insert(held.end(), {tie.a, tie.b});

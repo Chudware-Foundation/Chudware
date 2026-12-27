@@ -463,6 +463,23 @@ def test_a_load_along_a_beam_changes_its_frequency(tools):
     assert not gone["ok"] and "buckles under this load" in json.dumps(gone)
 
 
+def test_a_beam_whose_far_end_slides_in_its_support(tools):
+    """Clamped and pinned (Euler-Bernoulli): f = 3.9266^2 / (2 pi L^2) sqrt(E I / (rho A)), and as a column 4.4934^2 E I / L^2."""
+    length, side = 300.0, 10.0
+    doc = _part(tools, "e2e sliding end", _box("Beam", (length, side, side), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, fixtures=["-x", {"face": "+x", "dofs": [1, 2]}], n_modes=1)
+    unit = math.sqrt(E * side**2 / 12 / (RHO * 1e-9)) / length**2 / (2 * math.pi)
+    out = _run(tools, "run_fea_modal", **study)
+    assert _frequencies(out)[0] == pytest.approx(3.9266**2 * unit, rel=0.01)
+    shaken = _run(tools, "run_fea_frequency_response", doc_id=doc, material=STEEL, fixtures=study["fixtures"], sweep_hz=[100, 1500])
+    assert shaken["shaking"]["sine"]["peak_stress_hz"] == pytest.approx(_frequencies(out)[0], rel=0.01)
+    column = _run(tools, "run_fea_buckling", **study, load=[{"face": "+x", "force": [-1000, 0, 0]}])
+    assert column["critical_load_n"] == pytest.approx(4.4934**2 * E * side**4 / 12 / length**2, rel=0.015)
+    assert "symmetry_plane" not in json.dumps([out, shaken, column])
+    loose = json.loads(tools["run_fea_modal"](**study | {"fixtures": [{"face": "+x", "dofs": [1, 2]}]}))
+    assert not loose["ok"] and "rigid-body modes free" in json.dumps(loose)
+
+
 def test_a_turning_blade_vibrates_faster(tools):
     """Clamped blade that turns about its root: omega L^2 sqrt(rho A / E I) of the first swing out of the plane of rotation is
     3.5160 at rest and 5.5850 at the speed 4 in the same unit (Wright, Smith, Thresher and Wang, 1982)."""
@@ -657,10 +674,10 @@ def test_a_quarter_of_a_ball_on_a_block_matches_hertz(tools):
 
 def test_fatigue_equivalent_stress(tools):
     """Zero to full load: mean and amplitude are half the static stress each, and Goodman makes that
-    a / (1 - a / Su). Fatigue takes clamps only. With no sideways contraction a clamp disturbs nothing."""
+    a / (1 - a / Su). Three supports that slide leave the bar free to contract, so its stress is the same everywhere."""
     doc = _part(tools, "e2e fatigue", _box("Bar", (100, 10, 20), (0, 0, 0)))
-    study = dict(doc_id=doc, material={**STEEL, "nu": 0.0, "ultimate_mpa": 500.0, "endurance_mpa": 250.0},
-                 fixtures=["-x"], loads=[{"face": "+x", "pressure": -100}])
+    study = dict(doc_id=doc, material={**STEEL, "ultimate_mpa": 500.0, "endurance_mpa": 250.0},
+                 fixtures=CORNER, loads=[{"face": "+x", "pressure": -100}])
     out = _run(tools, "run_fea_fatigue", **study, load_type="zero_based",
                load_case="axial", kf=1.0, stress_basis="resolved")
     assert out["theories"]["goodman"]["sa_eq_mpa"] == pytest.approx(50 / (1 - 50 / 500), rel=5e-3)

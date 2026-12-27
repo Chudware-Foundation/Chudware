@@ -61,7 +61,8 @@ struct FeaAttachedMass {
 // `materials`, when not empty, gives every element its own E, nu and density in place of the
 // scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). With a `load`, the part vibrates
 // about its rest position under it; that needs supports and tet10 elements. With `load->spin` the supports
-// turn with the part, and the frequencies are those that the part itself feels. Never throws.
+// turn with the part, and the frequencies are those that the part itself feels. `roller_dofs` (3 * node + axis)
+// are held in that one direction; together with fixed_nodes they must hold the part. Never throws.
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
@@ -71,6 +72,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const FeaMaterials& materials = {},
                                const std::vector<BondSpring>& ties = {},
                                const std::optional<Eigen::Vector3d>& steady_direction = {},
-                               const std::optional<SteadyLoad>& load = {});
+                               const std::optional<SteadyLoad>& load = {},
+                               const std::vector<int>& roller_dofs = {});
 
 }  // namespace chudware::sim

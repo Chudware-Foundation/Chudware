@@ -1396,6 +1396,57 @@ TEST_CASE("modal: exact 3-D axial mode converges from above at order 2k") {
     }
 }
 
+// Edges that slide along themselves and across, but not sideways, give a thick plate exact 3-D modes: every point moves
+// with sin or cos along the plate, and through the thickness as in a Rayleigh-Lamb wave (bending) or not at all (shear).
+TEST_CASE("modal: a thick plate on sliding edges converges to the exact 3-D frequencies") {
+    const double a = 100, b = 80, t = 20, E = 200000, nu = 0.3, rho = 8.0;  // mm, MPa, g/cm^3
+    const double shear = std::sqrt(E * 1e12 / (2 * (1 + nu) * rho * 1000)), press = shear * std::sqrt(2 * (1 - nu) / (1 - 2 * nu));
+    std::vector<double> exact;
+    for (int m = 0; m < 4; ++m)
+        for (int n = 0; n < 4; ++n) {
+            if (m + n == 0) continue;
+            const double k = kPi * std::hypot(m / a, n / b);
+            exact.push_back(shear * k / (2 * kPi));
+            if (m == 0 || n == 0) continue;
+            // tanh(q t/2) / tanh(p t/2) = (q^2 + k^2)^2 / (4 k^2 p q), p and q the decay across the plate
+            double low = 1e-3 * shear * k, high = shear * k * (1 - 1e-12);
+            const auto left = [&](double w) {
+                const double p = std::sqrt(k * k - std::pow(w / press, 2)), q = std::sqrt(k * k - std::pow(w / shear, 2));
+                return 4 * k * k * p * q * std::tanh(q * t / 2) - std::tanh(p * t / 2) * std::pow(q * q + k * k, 2);
+            };
+            const bool sign = left(low) > 0;
+            for (int i = 0; i < 100; ++i) {
+                const double w = 0.5 * (low + high);
+                ((left(w) > 0) == sign ? low : high) = w;
+            }
+            exact.push_back(low / (2 * kPi));
+        }
+    std::sort(exact.begin(), exact.end());
+    CHECK(exact[0] == doctest::Approx(10519.085).epsilon(1e-6));
+    std::vector<double> off;
+    for (int n : {2, 4}) {
+        const Mesh m = make_mesh(10, 5 * n, 4 * n, n, [=](const Vector3d& r) { return Vector3d(a * r[0], b * r[1], t * r[2]); });
+        const auto rollers = held_faces(m, {{0, 0.0}, {0, 1.0}, {1, 0.0}, {1, 1.0}});
+        std::vector<int> along;  // held_faces holds across a face; these edges are held along it
+        for (int d : rollers)
+            for (int k = 0; k < 3; ++k)
+                if (k != d % 3) along.push_back(d - d % 3 + k);
+        const auto r = fea_modal_solve(m.points, m.elems, E, nu, rho, {}, 6, 10, {}, {}, {}, {}, {}, {}, along);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        double worst = 0;
+        for (int i = 0; i < 6; ++i) {
+            const double error = r.freqs_hz[i] / exact[i] - 1;
+            CHECK(error > 0);
+            CHECK(error < std::max(0.001, 1.5 * r.mesh_error[i]));
+            worst = std::max(worst, error);
+        }
+        std::printf("[benchmark] thick plate: first %.1f Hz, exact %.1f; worst of six %.3f%% too high\n", r.freqs_hz[0], exact[0], 100 * worst);
+        off.push_back(worst);
+    }
+    CHECK(off[1] < 0.001);
+    CHECK(order(off[0], off[1]) > 3.4);
+}
+
 // How strongly a shaken base drives each mode. The clamped-free Euler beam gives
 // Gamma * phi(tip) = 1.5660, -0.8679, 0.5089 for bending. The three meshes put most of
 // their nodes at the root, evenly, and at the tip: a mass model that counts nodes instead

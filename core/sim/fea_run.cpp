@@ -3986,6 +3986,82 @@ int rigid_body_rank_points(const std::vector<double>& points,
     return rank;
 }
 
+// Which of x, y and z a fixture holds: all, or only its `dofs`. Returns what is wrong with those, or "".
+std::string held_axes(const json& fixture, std::array<bool, 3>& held) {
+    held = {true, true, true};
+    if (!fixture.contains("dofs")) return "";
+    const json& dofs = fixture["dofs"];
+    if (!dofs.is_array() || dofs.empty() || dofs.size() > 3) return " dofs must be a non-empty subset of [0,1,2]";
+    held = {false, false, false};
+    for (const auto& dof : dofs) {
+        const long long d = dof.is_number_integer() ? dof.get<long long>() : -1;
+        if (d < 0 || d > 2 || held[static_cast<std::size_t>(d)])
+            return " dofs must list distinct integers 0 (x), 1 (y), 2 (z)";
+        held[static_cast<std::size_t>(d)] = true;
+    }
+    return "";
+}
+
+// The supports of a study of shapes (frequencies, buckling).
+struct Supports {
+    std::vector<int> fixed_nodes;  // held in every direction, sorted
+    std::vector<int> roller_dofs;  // 3 * node + axis, held in that direction only, sorted
+    bool mirror = false;           // one holds a flat face across itself, as a cut through a symmetric part would
+    std::string error;
+    bool none() const { return fixed_nodes.empty() && roller_dofs.empty(); }
+};
+constexpr const char* kMirrorWarning =
+    "symmetry_plane: a support holds a flat face only across itself. If that is a cut through a symmetric part, the shapes "
+    "in which its halves move unevenly are missing here, perhaps the lowest one too. Solve the whole part then.";
+
+Supports resolve_supports(const json& fixtures, const std::vector<double>& points, const std::vector<int>& tets,
+                          int nodes_per_elem) {
+    Supports out;
+    if (!fixtures.is_array()) return out;
+    const std::size_t n = points.size() / 3;
+    std::vector<std::uint8_t> held(n * 3, 0), full(n, 0), used(n, 0);
+    for (std::size_t i = 0; i < fixtures.size(); ++i) {
+        std::array<bool, 3> axes;
+        out.error = "fixture " + std::to_string(i + 1);
+        if (const std::string bad = held_axes(fixtures[i], axes); !bad.empty()) {
+            out.error += bad;
+            return out;
+        }
+        const std::vector<int> nodes = boundary_faceset_membership(fixtures[i], points, tets, nodes_per_elem);
+        if (nodes.empty()) {
+            out.error += " resolved to 0 mesh nodes";
+            return out;
+        }
+        const int count = axes[0] + axes[1] + axes[2];
+        for (std::size_t d = 0; d < 3; ++d) {
+            if (!axes[d]) continue;
+            double low = std::numeric_limits<double>::infinity(), high = -low;
+            for (const int node : nodes) {
+                const std::size_t at = static_cast<std::size_t>(node) * 3 + d;
+                held[at] = 1;
+                if (count == 3) full[static_cast<std::size_t>(node)] = 1;
+                low = std::min(low, points[at]);
+                high = std::max(high, points[at]);
+            }
+            out.mirror = out.mirror || (count == 1 && high - low < 1e-6 * (1.0 + std::abs(high)));
+        }
+    }
+    out.error.clear();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (full[i]) out.fixed_nodes.push_back(static_cast<int>(i));
+        else
+            for (std::size_t d = 0; d < 3; ++d)
+                if (held[3 * i + d]) out.roller_dofs.push_back(static_cast<int>(3 * i + d));
+    }
+    if (out.roller_dofs.empty()) return out;
+    for (const int node : tets) used[static_cast<std::size_t>(node)] = 1;
+    if (const int rank = rigid_body_rank_points(points, used, held); rank < 6)
+        out.error = "the fixtures leave " + std::to_string(6 - rank) +
+                    " of 6 rigid-body modes free: supports that hold one direction (dofs) let the part slide or rotate "
+                    "without strain. Hold more axes or fix a face";
+    return out;
+}
+
 bool valid_fea_material(const json& m) {
     if (!m.is_object() || !m.contains("E_mpa") || !m["E_mpa"].is_number() ||
         !m.contains("nu") || !m["nu"].is_number()) return false;
@@ -4675,24 +4751,9 @@ static nlohmann::json fea_run_static_impl(
             const std::size_t ordinal = fixture_labels.size();
             const std::string label = selector_label(fx, ordinal);
             fixture_labels.push_back(label);
-            bool held[3] = {true, true, true};
-            if (fx.contains("dofs")) {
-                const json& dofs = fx["dofs"];
-                if (!dofs.is_array() || dofs.empty() || dofs.size() > 3)
-                    return json{{"ok", false},
-                                {"error", "fea_static: fixture " + label +
-                                              " dofs must be a non-empty subset of [0,1,2]"}};
-                held[0] = held[1] = held[2] = false;
-                for (const auto& dof : dofs) {
-                    const long long d = dof.is_number_integer() ? dof.get<long long>() : -1;
-                    if (d < 0 || d > 2 || held[d])
-                        return json{{"ok", false},
-                                    {"error", "fea_static: fixture " + label +
-                                                  " dofs must list distinct integers 0 (x), "
-                                                  "1 (y), 2 (z)"}};
-                    held[d] = true;
-                }
-            }
+            std::array<bool, 3> held;
+            if (const std::string bad = held_axes(fx, held); !bad.empty())
+                return json{{"ok", false}, {"error", "fea_static: fixture " + label + bad}};
             std::vector<int> node_ids =
                 boundary_faceset_membership(fx, points, tets, nodes_per_elem);
             const bool rolls = !(held[0] && held[1] && held[2]);
@@ -7695,13 +7756,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 return json{{"ok", false},
                             {"error", "fea_modal: fixture " + std::to_string(i + 1) +
                                           " has invalid tol_mm"}};
-            if (fixture.contains("dofs"))
-                return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
-                                          " holds only some axes (dofs); roller / symmetry "
-                                          "supports are a linear static feature, and a "
-                                          "symmetric model would also miss antisymmetric "
-                                          "modes"}};
         }
     }
     if (job.cancelled())
@@ -7791,23 +7845,10 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (!loose_at.refusal.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + loose_at.refusal}};
 
-    // Fixtures -> fixed nodes (union, sorted unique).
-    std::vector<int> fixed_nodes;
-    if (study.contains("fixtures") && study["fixtures"].is_array()) {
-        std::unordered_set<int> seen;
-        for (size_t i = 0; i < study["fixtures"].size(); ++i) {
-            const auto& fx = study["fixtures"][i];
-            const std::vector<int> ids =
-                boundary_faceset_membership(fx, points, tets, nodes_per_elem);
-            if (ids.empty())
-                return json{{"ok", false},
-                            {"error", "fea_modal: fixture " + std::to_string(i + 1) +
-                                          " resolved to 0 mesh nodes"}};
-            for (int nid : ids)
-                if (seen.insert(nid).second) fixed_nodes.push_back(nid);
-        }
-    }
-    std::sort(fixed_nodes.begin(), fixed_nodes.end());
+    const Supports supports =
+        resolve_supports(study.contains("fixtures") ? study["fixtures"] : json(), points, tets, nodes_per_elem);
+    if (!supports.error.empty()) return json{{"ok", false}, {"error", "fea_modal: " + supports.error}};
+    const std::vector<int>& fixed_nodes = supports.fixed_nodes;
 
     std::vector<FeaAttachedMass> attached;
     if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, 250, attached); !bad.empty())
@@ -7888,11 +7929,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             bonded.push_back({{"a", pair[0]}, {"b", pair[1]}, {"pairs", count}});
         // A body joined to nothing held swings freely, and its 0 Hz modes would push the
         // real ones off the list.
-        if (!fixed_nodes.empty()) {
+        if (!supports.none()) {
             std::set<int> held, loose;
-            for (int node : fixed_nodes)
-                if (const int c = found.component[static_cast<size_t>(node)]; c >= 0)
-                    held.insert(root(c));
+            const auto hold = [&](int node) {
+                if (const int c = found.component[static_cast<size_t>(node)]; c >= 0) held.insert(root(c));
+            };
+            for (int node : fixed_nodes) hold(node);
+            for (int d : supports.roller_dofs) hold(d / 3);
             for (size_t node = 0; node < found.component.size(); ++node)
                 if (const int c = found.component[node]; c >= 0 && !held.count(root(c)))
                     loose.insert(name(static_cast<int>(node)));
@@ -7917,7 +7960,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3,
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
                                element_materials, ties,
-                               base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load);
+                               base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load,
+                               supports.roller_dofs);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
     PartMovement movement;
@@ -7947,6 +7991,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         if (!out.contains("warnings")) out["warnings"] = json::array();
         out["warnings"].push_back(std::move(text));
     };
+    if (supports.mirror) warn(kMirrorWarning);
     if (turns) out["quarter_shapes"] = r.quarter_shapes;
     else out["participation"] = r.participation;
     if (loaded) {
@@ -8100,12 +8145,6 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             !(nu > -1.0 && nu < 0.5))
             return fail("fea_buckling: material E and Poisson ratio must be finite "
                         "and physically valid");
-        if (study.contains("fixtures") && study["fixtures"].is_array())
-            for (const auto& fixture : study["fixtures"])
-                if (fixture.is_object() && fixture.contains("dofs"))
-                    return fail("fea_buckling: roller / symmetry fixtures (dofs) are a "
-                                "linear static feature; a symmetric model would also miss "
-                                "antisymmetric buckling modes");
         if (material.contains("plasticity") && !material["plasticity"].is_null()) {
             if (!material["plasticity"].is_object())
                 return fail("fea_buckling: material.plasticity must be an object");
@@ -8181,22 +8220,13 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
 
         std::vector<std::string> notes;
         if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
-        std::vector<int> fixed_nodes;
+        Supports supports;
         std::vector<double> nodal_forces;
         PressureReport pressure;
         {
             chudware::prof::phases::PhaseScope phase("setup");
-            std::unordered_set<int> fixed;
-            for (std::size_t i = 0; i < study["fixtures"].size(); ++i) {
-                const auto ids = boundary_faceset_membership(
-                    study["fixtures"][i], points, tets, nodes_per_elem);
-                if (ids.empty())
-                    return fail("fea_buckling: fixture " + std::to_string(i + 1) +
-                                " resolved to 0 mesh nodes");
-                fixed.insert(ids.begin(), ids.end());
-            }
-            fixed_nodes.assign(fixed.begin(), fixed.end());
-            std::sort(fixed_nodes.begin(), fixed_nodes.end());
+            supports = resolve_supports(study["fixtures"], points, tets, nodes_per_elem);
+            if (!supports.error.empty()) return fail("fea_buckling: " + supports.error);
             if (json failure = resolve_mechanical_loads(
                     study, points, tets, nodes_per_elem, nodal_forces, notes, nullptr, &pressure);
                 !failure.is_null())
@@ -8214,6 +8244,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             out["warnings"].push_back(std::move(text));
         };
         for (std::string& text : pressure.warnings) warn(std::move(text));
+        if (supports.mirror) warn(kMirrorWarning);
         std::array<long double, 3> resultant{};
         long double force_scale = 0.0L;
         for (std::size_t i = 0; i < nodal_forces.size(); ++i) {
@@ -8240,9 +8271,9 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         if (job.cancelled()) return fail("fea_buckling: cancelled");
         FeaBucklingResult result = [&] {
             chudware::prof::phases::PhaseScope phase("solve");
-            return fea_buckling_solve(points, tets, E_mpa, nu, fixed_nodes,
+            return fea_buckling_solve(points, tets, E_mpa, nu, supports.fixed_nodes,
                                       {nodal_forces, pressure.facets, pressure.arms}, n_modes, nodes_per_elem,
-                                      max_load_factor, job.token());
+                                      max_load_factor, job.token(), supports.roller_dofs);
         }();
         if (!result.ok) return fail(result.error);
         // The reference load may be any size, so judge the movement at the critical load.
@@ -8648,23 +8679,9 @@ bool resolve_mechanical_fixtures(const json& fixtures, const PreparedMesh& mesh,
         for (std::size_t i = 0; i < fixtures.size(); ++i) {
             const json& fixture = fixtures[i];
             const std::string label = selector_label(fixture, i);
-            bool fixed[3] = {true, true, true};
-            if (fixture.contains("dofs")) {
-                const json& dofs = fixture["dofs"];
-                if (!dofs.is_array() || dofs.empty() || dofs.size() > 3)
-                    return prepare_refuse(error, context + ": fixture " + label +
-                                                     " dofs must be a non-empty subset of "
-                                                     "[0,1,2]");
-                fixed[0] = fixed[1] = fixed[2] = false;
-                for (const auto& dof : dofs) {
-                    const long long d = dof.is_number_integer() ? dof.get<long long>() : -1;
-                    if (d < 0 || d > 2 || fixed[d])
-                        return prepare_refuse(error, context + ": fixture " + label +
-                                                         " dofs must list distinct "
-                                                         "integers 0 (x), 1 (y), 2 (z)");
-                    fixed[d] = true;
-                }
-            }
+            std::array<bool, 3> fixed;
+            if (const std::string bad = held_axes(fixture, fixed); !bad.empty())
+                return prepare_refuse(error, context + ": fixture " + label + bad);
             ResolvedSelection selection;
             selection.label = label;
             selection.nodes = boundary_faceset_membership(fixture, mesh.points, mesh.tets,

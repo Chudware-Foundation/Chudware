@@ -1372,8 +1372,7 @@ struct SetupTool {
   const char *token, *label, *help;
 };
 
-// Only what the study's solver reads. Modal, frequency response and buckling refuse roller
-// supports; flow and motion take no face conditions.
+// Only what the study's solver reads. Flow and motion take no face conditions.
 inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   static const SetupTool kFixture = {"fixture", "Fixture", "Clamp faces in place."};
   static const SetupTool kRoller = {"roller", "Roller",
@@ -1385,16 +1384,15 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
   static const SetupTool kMass = {"mass", "Mass", "Something bolted on that is not in the model, such as a motor."};
   switch (s.type) {
   case StudyType::Static:
+  case StudyType::Buckling:
+  case StudyType::Modal:
+  case StudyType::FreqResponse:
     return {kFixture, kRoller, kForce, kPressure, kMass};
   case StudyType::Fatigue:
   case StudyType::Contact:
     return {kFixture, kRoller, kForce, kPressure, kMass,
             {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},
             {"weld", "Weld", "Join two parts along the line where they meet."}};
-  case StudyType::Buckling:
-  case StudyType::Modal:
-  case StudyType::FreqResponse:
-    return {kFixture, kForce, kPressure, kMass};
   case StudyType::ThermalFea:
     return {{"temperature", "Fixed temperature", "Hold faces at a temperature."},
             {"flux", "Heat flux", "Heat flowing into faces."},

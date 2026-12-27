@@ -362,6 +362,12 @@ need to stay above an excitation frequency.
 
 This needs exact integration (straight elements) and consistent mass, which the solver uses.
 
+**Supports that slide.** Holding only some directions of a face is one more condition on the shapes, for the part and for its
+mesh alike, so every step above stays as it is. Supports that leave a rigid motion free are refused.
+A cut through a symmetric part, held only across itself, is such a support. It allows only shapes in which both halves move
+alike, so by step 1 no frequency is lower than in the whole part, and those of the uneven shapes are missing. That is the unsafe
+side, for a buckling load as well (P14), so a flat face held only across itself gives the warning `symmetry_plane`.
+
 **How much too high.** By step 3 the squared frequency is too high by at most the energy of what the mesh leaves
 out. The result estimates that energy for every mode: it averages the stress at the nodes, lets none of it push on a free
 surface, and takes the energy of the difference from the elements' own stress (Zienkiewicz and Zhu, 1987). It is
@@ -441,6 +447,8 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
+[C++] `modal: a thick plate on sliding edges converges to the exact 3-D frequencies`
+[C++] `frequencies and buckling with a far end that slides, and half a beam for the whole one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [C++] `a shaken beam that carries a steady load is judged by both stresses together`
 [C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`,
@@ -1462,6 +1470,23 @@ the elements at a point in its own way. Both say that the mesh is too coarse the
 
 To run it again: `ctest -R body_load`, and `test_end_to_end_theory_live.py`.
 
+### Supports that slide
+
+CAD parts in steel through `run_fea_modal` and `run_fea_buckling`, on the default mesh. The beam is 10 × 10 × 300 mm.
+
+| Part | Theory | Chudware | Stated mesh error |
+|---|---|---|---|
+| Beam, one end clamped, the other free to turn and to slide along the beam | Euler-Bernoulli: 397.3 Hz | 397.0 (−0.1 %) | 0.1 % |
+| The same as a column | Euler: 37.39 kN | 37.00 (−1.0 %) | 0.2 % |
+| Beam, one end clamped, the other free to move sideways only | 144.1 Hz | 144.3 (+0.2 %) | 0.1 % |
+| Plate 100 × 80 × 20 on edges that slide, first six | Exact in 3-D: 10,519 to 24,906 Hz | +0.00 to +0.04 % | 0.00 to 0.04 % |
+
+Euler leaves out shear, which lowers the column by 0.6 % or more. The plate has no such gap: its theory (Rayleigh and Lamb)
+has no thin-plate assumption, which would give 12,181 Hz for the first. On finer meshes its error falls at order 3.7, where
+theory says 4. Until December 2026 these studies refused such supports, and a clamp instead reads the first beam 45 % too high.
+
+To run it again: `test_fea_verification`, `test_body_load`, `test_end_to_end_theory_live.py`.
+
 ### Vibration under a load
 
 The square of the first frequency, as a share of that without load. The exact values are those of the beam equation with the
@@ -2364,7 +2389,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, NAFEMS T4, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
-| Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
+| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat and tightened bolts are not in it |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |

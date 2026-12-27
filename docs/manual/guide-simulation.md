@@ -18,9 +18,10 @@ run_fea_static(fixtures, loads, material) — linear static stress.
              A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
              world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and
              floating in z needs a third dofs fixture to stop rigid motion (refused if not).
-             dofs works in static studies, with contact and plasticity too: a cut through parts
-             that touch holds all of them. Modal and buckling refuse it. A cut model reports the
-             forces of the piece that is modelled: a quarter model, a quarter of them.
+             dofs works in every structural study, with contact and plasticity too: a cut through
+             parts that touch holds all of them. A cut model reports the forces of the piece that is
+             modelled: a quarter model, a quarter of them. For frequencies and buckling solve the
+             whole part: a cut misses the shapes in which its halves move unevenly.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
@@ -130,6 +131,7 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces, loads, body_loads
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
+  A bearing that lets a shaft along x slide is {"face": q, "dofs": [1, 2]}: fixing it reads too high.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
   loads and body_loads={"gravity_g":[0,0,-1]} are what the part carries while it vibrates. Tension
