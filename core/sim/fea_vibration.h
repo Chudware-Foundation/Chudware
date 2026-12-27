@@ -31,6 +31,7 @@ struct BaseMotion {
     std::vector<std::array<double, 2>> psd;                // Hz, g^2/Hz, rising frequency; no input outside
     std::vector<std::array<double, 2>> shock;              // Hz, g, rising: the shock response spectrum, absolute acceleration
     double shock_q = 10.0;                                 // of the oscillators it was made with
+    double duration_s = 0.0;                               // of the random shaking; 0 when it is not known
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
 
     // Modes up to here matter: 1.5 times the highest frequency of the sine and the random input, where a mode adds at most 1.8
@@ -65,6 +66,8 @@ struct ShakenStress {
                                         // strongest share of random shaking
     double disp_mm = 0.0;               // highest movement relative to the supports, without that of the steady load
     double disp_at_hz = 0.0;
+    std::vector<double> life_s;         // random, with an endurance limit, n: how long until it cracks, never too long
+    double held_life_s = 0.0;           // and at a held face
     double likely_mpa = 0.0;            // shock: the peak as the usual estimate has it, where peak_mpa is never exceeded
     double accel_g = 0.0;               // shock: no point is accelerated more
     std::string error;                  // non-empty: nothing else is set
@@ -101,6 +104,11 @@ struct ShakenPart {
     const std::vector<double>* load_shape = nullptr;  // n*3, mm: how a steady load moves the part, if it carries one
     const std::vector<double>* load_heat = nullptr;   // FeaMaterials::held_heat_mpa of that load, if it is heated
 };
+
+// Seconds until random shaking cracks a place. `used` is the root mean square of what swings as a share of the endurance
+// limit, `per_s` how often it rises through zero in a second. The strength falls from 0.9 of the ultimate one at 1000 cycles to
+// the endurance limit at a million, straight on log-log paper, and goes on falling beyond. Infinity without shaking.
+double random_life_s(double used, double per_s, double endurance_mpa, double ultimate_mpa);
 
 ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});
 ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});

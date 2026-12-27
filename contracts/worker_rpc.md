@@ -5415,3 +5415,10 @@ random input, or the lowest one at which the shock is strongest when that is hig
 one, but at least `n_modes` and at most 200, fewer of a large model. The reply has `up_to_hz` and `modes_below`, how many modes lie below it.
 The warning `modes_not_reached:` comes when they are more than were given. With `base_motion` the reply also has `steady_shape[n_nodes*3]`,
 the movement in mm under a steady acceleration of one g; `sim_freq_response` takes it to count the modes that were not solved.
+
+## How long a part lasts under random vibration (2026-12-27, additive)
+
+`shaking.random` has `life_s` when the material has an endurance limit and an ultimate strength: seconds until the part cracks, `1e9` for
+never. `study.base_motion.duration_s`, above 0, is how long the random shaking lasts. The block then also has `duration_s` and `life_factor`,
+`life_s` over it, and no `cracks_while_shaking:` comes from the random shaking when that is 4 or more. `life_s` can have marks like the
+safety factors. `run_fea_frequency_response` takes `duration_s`, and `vibration_spec` takes `min_life_factor`.

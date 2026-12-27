@@ -6689,6 +6689,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         sine_levels: Optional[Union[list, str]] = None,
         shock_levels: Optional[Union[list, str]] = None,
         shock_q: float = 10.0,
+        duration_s: Optional[float] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6722,8 +6723,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         shock_levels   : [[f_hz, g], ...], the shock response spectrum of a separation, a pyro or
                          another shock (absolute acceleration, log-log, its end levels beyond it).
                          shock_q is the Q it was made with, nearly always 10: use zeta 0.05 with it.
+        duration_s     : how long the random vibration lasts along this axis, all tests and the
+                         launch together, 120 for the two minutes of a NASA qualification. Then
+                         shaking.random has life_factor, life_s over that time.
         vibration_spec : any of {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
-                         "min_endurance_factor": x} → pass/fail `verdict`
+                         "min_endurance_factor": x, "min_life_factor": x} → pass/fail `verdict`
                          (the DAG verify-node end condition). Omitted → verdict is null.
         loads, body_loads : what stays on the part while it shakes, as in run_fea_modal: forces and
                          pressures, {"gravity_g":[0,0,-1]} for its own weight. Their stress counts in
@@ -6739,7 +6743,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         (likely_von_mises_mpa is the usual estimate, max_accel_g bounds the acceleration), each
         with max_von_mises_mpa, max_disp_mm (relative to the supports), min_fos (against yield)
         and endurance_fos (against endless life of a machined surface; below 1 it cracks in
-        time). max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
+        time). shaking.random.life_s says after how many seconds it cracks, 1e9 for never. It is
+        cautious: peaks below the endurance limit count too, also where endurance_fos is above 1. It needs
+        ultimate_mpa and endurance_mpa. A quarter more stress makes a life three to five times
+        shorter, so ask for a life_factor of 4 (NASA) or more, and add the damage of all three axes:
+        the shares duration_s / life_s at one place must stay below 1/4 together. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
@@ -6818,13 +6826,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 shock_q = _finite_float(shock_q, "shock_q")
                 if shock_q < 0.5:
                     raise ValueError("shock_q must be 0.5 or more; it is nearly always 10.")
+            if duration_s is not None:
+                duration_s = _finite_float(duration_s, "duration_s")
+                if duration_s <= 0.0 or psd is None:
+                    raise ValueError("duration_s is how many seconds the random vibration of psd_breakpoints lasts.")
             if vibration_spec is not None:
                 vibration_spec = require_mapping(
                     vibration_spec,
                     "vibration_spec",
                     'a dict like {"max_peak_accel_g": g} and/or {"min_safety_factor": x}',
                 )
-                allowed = ("max_peak_accel_g", "max_grms", "min_safety_factor", "min_endurance_factor")
+                allowed = ("max_peak_accel_g", "max_grms", "min_safety_factor", "min_endurance_factor", "min_life_factor")
                 unknown = set(vibration_spec) - set(allowed)
                 if unknown:
                     raise ValueError(
@@ -6851,6 +6863,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "sweep_hz": sweep,
                 **({"sine_levels": sine_levels} if sine_levels else {}),
                 **({"psd": psd} if psd else {}),
+                **({"duration_s": duration_s} if duration_s else {}),
                 **({"shock_levels": shock_levels, "shock_q": shock_q} if shock_levels else {}),
             }
             ctx.update({

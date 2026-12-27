@@ -391,6 +391,15 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     return out;
 }
 
+double random_life_s(double used, double per_s, double endurance_mpa, double ultimate_mpa) {
+    const double decades = std::log10(0.9 * ultimate_mpa / endurance_mpa);
+    if (!(used > 0.0) || !(per_s > 0.0)) return std::numeric_limits<double>::infinity();
+    if (!(decades > 0.0)) return 0.0;
+    // The peaks of a narrow band follow Rayleigh, and the mean of peak^k is (sqrt 2 rms)^k Gamma(1 + k/2).
+    const double k = 3.0 / decades;
+    return std::exp(std::log(1e6 / per_s) - k * std::log(std::sqrt(2.0) * used) - std::lgamma(1.0 + 0.5 * k));
+}
+
 ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel) {
     ShakenStress out;
     Response response(part, motion);
@@ -409,10 +418,15 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
     std::sort(grid.begin(), grid.end());
     const Eigen::Index terms = static_cast<Eigen::Index>(response.terms());
     Eigen::MatrixXd product = Eigen::MatrixXd::Zero(terms, terms), before;
+    Eigen::MatrixXd speed = product;  // the same of what changes per second, over (2 pi)^2
     for (std::size_t i = 0; i < grid.size(); ++i) {
         const Coefficients c = response.at(grid[i]);
         const Eigen::MatrixXd here = level_at(motion.psd, grid[i]) * (c * c.adjoint()).real();
-        if (i > 0) product += 0.5 * (grid[i] - grid[i - 1]) * (here + before);
+        if (i > 0) {
+            const double step = 0.5 * (grid[i] - grid[i - 1]);
+            product += step * (here + before);
+            speed += step * (grid[i] * grid[i] * here + grid[i - 1] * grid[i - 1] * before);
+        }
         before = here;
     }
     // Independent stress states whose squares add up to the mean square.
@@ -485,6 +499,34 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
         for (std::size_t i = 0; i < nodes; ++i) out.used[s][i] = counts[i] / strengths[s][i];
     }
     response.finish(out, stress, held_swing, held_steady, left);
+    if (!out.error.empty()) return out;
+    for (std::size_t s = 0; s < strengths.size(); ++s) {
+        if (part.strengths[s].ultimate.empty()) continue;
+        const std::vector<double>&limit = part.strengths[s].limit, &ultimate = part.strengths[s].ultimate;
+        std::vector<double> rate(nodes, 0.0);  // squared
+        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> changes(speed);
+        for (Eigen::Index m = terms - 1; m >= 0 && changes.eigenvalues()(m) > 1e-9 * changes.eigenvalues()(terms - 1); --m) {
+            if (stopped(cancel)) return out.error = "cancelled", out;
+            const Eigen::VectorXd weights = std::sqrt(changes.eigenvalues()(m)) * changes.eigenvectors().col(m);
+            for (std::size_t i = 0; i < nodes; ++i) {
+                Six sum = Six::Zero();
+                for (std::size_t t = 0; t < response.terms(); ++t) sum += weights(static_cast<Eigen::Index>(t)) * response.stress(t, i);
+                rate[i] += mises(sum, sum);
+            }
+        }
+        for (std::size_t i = 0; i < nodes; ++i) {
+            const double rms = stress[i] / motion.sigmas;
+            rate[i] = rms > 0.0 ? std::min(root(rate[i]) / rms, high) : 0.0;
+            out.life_s.push_back(random_life_s(out.used[s][i] / motion.sigmas, rate[i], limit[i], ultimate[i]));
+        }
+        out.held_life_s = std::numeric_limits<double>::infinity();
+        if (out.held_node >= 0)
+            for (const int node : part.fixed_nodes) {  // they can be of several materials
+                const std::size_t i = static_cast<std::size_t>(node);
+                out.held_life_s = std::min(out.held_life_s, random_life_s(out.held_used[s] / motion.sigmas, rate[static_cast<std::size_t>(out.held_node)],
+                                                                          limit[i], ultimate[i]));
+            }
+    }
     return out;
 }
 

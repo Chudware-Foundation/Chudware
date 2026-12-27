@@ -302,12 +302,13 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
     Stress:   shaking.sine (at base_accel_g) and shaking.random (three times the root mean
               square): max_von_mises_mpa and where, max_disp_mm against the supports, min_fos
               against yield, endurance_fos against endless life of a machined surface. Below 1
-              it yields, or cracks in time. Pass what stays on the part meanwhile as loads and
+              it yields, or cracks in time: shaking.random.life_s says after how long. With
+              duration_s (120 for a NASA qualification) life_factor should be 4 or more. Pass what stays on the part meanwhile as loads and
               body_loads={"gravity_g": [...]}, and what it carries as masses: their stress is then
               counted (peak_parts_mpa) and steady tension lowers the endurance limit. Bolt preload is
               not in it.
   vibration_spec {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
-    "min_endurance_factor": x} → pass/fail verdict (DAG-gateable).
+    "min_endurance_factor": x, "min_life_factor": x} → pass/fail verdict (DAG-gateable).
   zeta damping default 0.02 (2%) — an ASSUMPTION, always echoed in the result. Stress at a
   resonance scales with 1/zeta: use a measured value before you rely on it.
 

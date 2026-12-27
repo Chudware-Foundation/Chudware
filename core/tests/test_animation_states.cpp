@@ -177,6 +177,7 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
                                    {R"({"psd": [[20, 0.01]]})", "psd"},
                                    {R"({"psd": [[20, 0.01], [20, 0.02]]})", "psd"},
                                    {R"({"level": 2, "sweep_hz": [20]})", "unknown key: level"},
+                                   {R"({"duration_s": 0, "psd": [[20, 0.01], [90, 0.02]]})", "duration_s"},
                                    {R"({"accel_g": 1})", "sweep_hz, sine_levels, psd or shock_levels"}}) {
     CAPTURE(text);
     shaken["base_motion"] = json::parse(text);

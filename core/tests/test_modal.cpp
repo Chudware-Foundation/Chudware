@@ -868,6 +868,21 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
 }
 
+TEST_CASE("vibration: random shaking cracks a part when the damage of its peaks adds up to one") {
+    using chudware::sim::random_life_s;
+    const double endurance = 120, ultimate = 420, per_s = 250;
+    for (const double used : {0.1, 0.4, 0.8}) {
+        // Miner: each peak s takes 1 / N(s), N = 1e6 (s / S_e)^(-k), and the peaks follow Rayleigh.
+        const double k = 3 / std::log10(0.9 * ultimate / endurance);
+        double damage = 0;
+        for (double z = 0.0005; z < 12; z += 0.001) damage += 0.001 * z * std::exp(-z * z / 2) * std::pow(z * used, k) / 1e6;
+        CHECK(random_life_s(used, per_s, endurance, ultimate) == doctest::Approx(1 / (per_s * damage)).epsilon(1e-4));
+    }
+    // The line itself: 0.9 of the ultimate strength at a thousand cycles, the endurance limit at a million.
+    CHECK(random_life_s(0.0, per_s, endurance, ultimate) == std::numeric_limits<double>::infinity());
+    CHECK(random_life_s(0.4, 2 * per_s, endurance, ultimate) == doctest::Approx(0.5 * random_life_s(0.4, per_s, endurance, ultimate)));
+}
+
 // ── Published benchmarks: NAFEMS, Standard Benchmark Tests, Rev. 3 (1990), section 4 ──
 namespace {
 Mesh10 steel_plate(double a, double b, double t, int nx, int ny, int nz) { return to_tet10(beam_mesh_rect(a, b, t, nx, ny, nz)); }

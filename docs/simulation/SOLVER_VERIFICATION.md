@@ -501,6 +501,20 @@ stiff part. It is no bound. Three half-sine shocks of 0.4, 2 and 11 ms were foll
 The acceleration counts them the same way: `u_s` less what the solved modes hold of it, times `−ω²`. For an exact beam shaken between its
 first two modes and at 0.88 times the second, two modes and this term are within 0.5 %, and without the term 2 % off. A mode `f_n` above the
 input has its share too low by `1/(1 − (f/f_n)²)`, 1.8 at `f_n = 1.5 f`, which is why the study solves modes to there.
+**How long a part lasts under random shaking.** A test or a launch has an end, so a part above its endurance limit can still be good.
+1. The strength line is that of the fatigue study: `N = 10⁶ (s / S_e)^(−k)` cycles at the amplitude `s`, through `0.9 S_u` at 1000 cycles, so
+   `k = 3 / log₁₀(0.9 S_u / S_e)`. `S_e` has the machined surface and Goodman's share of the steady tension taken off. The line goes on
+   below `S_e`, as small peaks count once larger ones have started a crack.
+2. Each peak takes `1 / N` of the life (Miner). The peaks of a narrow band follow Rayleigh, so the mean of `s^k` is
+   `(√2 σ)^k Γ(1 + k/2)`, `σ` the root mean square of what swings.
+3. There are `ν = √(m₂ / m₀)` cycles a second, `m₂` the mean square of the change of stress over `(2π)²`, both with `B` of step 4 above
+   (Preumont's equivalent von Mises stress). The life is `10⁶ / (ν (√2 σ / S_e)^k Γ(1 + k/2))`.
+
+Where the stress keeps one direction, taking a wide band for a narrow one does not make the life longer than its cycles do. Where its
+direction turns, this is an engineering estimate, no bound. On a beam it was 10 % below the life from ten minutes of stress with every
+cycle counted. The line and Miner's rule are far less sure than that, so the life should be at least four times the time it shakes (NASA
+GSFC-STD-7000, 2.4.2.1), over all axes together.
+
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
 static study.
@@ -512,6 +526,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `benchmark: NAFEMS FV12, FV32 and FV52 natural frequencies`
 [C++] `half of a free panel on its plane of symmetry swings as the whole does`
 [C++] `modal: every mode up to a frequency is found, and the next one`
+[C++] `vibration: random shaking cracks a part when the damage of its peaks adds up to one`
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`

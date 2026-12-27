@@ -345,6 +345,54 @@ def test_stress_of_a_bar_whose_support_shakes(tools):
     assert out["verdict"]["passed"] is True, out["verdict"]
 
 
+def _rainflow(stress):
+    """Half the range of every cycle in a history (ASTM E1049, its rests as whole cycles)."""
+    turns = stress[1:-1][np.diff(np.sign(np.diff(stress))) != 0].tolist()
+    stack, out = [], []
+    for value in turns:
+        stack.append(value)
+        while len(stack) >= 4 and abs(stack[-1] - stack[-2]) >= abs(stack[-2] - stack[-3]) <= abs(stack[-3] - stack[-4]):
+            out.append(abs(stack[-2] - stack[-3]) / 2)
+            del stack[-3:-1]
+    return np.array(out + [abs(a - b) / 2 for a, b in zip(stack, stack[1:])])
+
+
+def test_how_long_a_bar_lasts_under_random_vibration(tools):
+    """The stress at the clamp of an Euler-Bernoulli beam, moment by moment for ten minutes, its cycles counted one by one
+    and their damage added (Miner)."""
+    length, high, zeta, density, ultimate, endurance = 200.0, 10.0, 0.02, 0.04, 400.0, 130.0
+    doc = _part(tools, "e2e tired", _box("Bar", (length, 20, high), (0, 0, 0)))
+    study = dict(doc_id=doc, fixtures=["-x"], zeta=zeta, psd_breakpoints=[[20, density], [2000, density]],
+                 material=STEEL | {"ultimate_mpa": ultimate, "endurance_mpa": endurance})
+    out = _run(tools, "run_fea_frequency_response", **study, duration_s=60, vibration_spec={"min_life_factor": 4})
+    random = out["shaking"]["random"]
+
+    rate, seconds = 16384, 600
+    hz = np.fft.rfftfreq(rate * seconds, 1 / rate)
+    unit = RHO * 1e-9 * 9806.65 * length**2 / high  # MPa for one g
+    first = 1.8751**2 / (2 * math.pi * length**2) * math.sqrt(E * high**2 / 12 / (RHO * 1e-9))
+    # What each mode carries of the 3 units under a steady pull, 24 gamma / kL^2: the rest follows the supports.
+    answer = np.full(hz.shape, 3.0, complex)
+    for root, share in ((1.8751, 2.672), (4.6941, 0.236)):
+        r = hz / (first * (root / 1.8751) ** 2)
+        answer += share * (1 / (1 - r * r + 2j * zeta * r) - 1)
+    rng = np.random.default_rng(5)
+    noise = (rng.normal(size=hz.size) + 1j * rng.normal(size=hz.size)) * np.sqrt(density * rate * rate * seconds / 4)
+    noise[(hz < 20) | (hz > 2000)] = 0
+    stress = np.fft.irfft(noise * answer * unit, rate * seconds)
+    assert random["rms_von_mises_mpa"] == pytest.approx(stress.std(), rel=0.05)
+
+    machined = endurance * 0.85 * 4.51 * ultimate**-0.265
+    k = 3 / math.log10(0.9 * ultimate / machined)
+    exact = seconds / np.sum((_rainflow(stress) / machined) ** k / 1e6)
+    # A stress 5 % off changes the life by a third.
+    assert 0.6 * exact < random["life_s"] < 1.25 * exact
+    assert random["life_factor"] == pytest.approx(random["life_s"] / 60, rel=1e-3)
+    assert out["verdict"]["passed"] is (random["life_factor"] >= 4)
+    refused = json.loads(tools["run_fea_frequency_response"](**{**study, "psd_breakpoints": None}, duration_s=60))
+    assert not refused["ok"] and "duration_s" in refused["error"]
+
+
 def test_a_bar_that_shakes_under_a_steady_load(tools):
     """The clamp carries both: 6 F L / (b h^2) of the load, and what the shaking adds. Goodman takes the first,
     as a share of the ultimate strength, off the endurance limit."""

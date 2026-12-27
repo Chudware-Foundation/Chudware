@@ -429,6 +429,12 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     once = {**shaking, "random": {"min_fos": 2.0, "endurance_fos": 1.1}, "shock": {"min_fos": 0.7}}
     judged = evaluate_vibration_spec({"min_safety_factor": 1.0, "min_endurance_factor": 1.0}, harmonic, None, once)
     assert [(c["actual"], c["passed"]) for c in judged["checks"]] == [(0.7, False), (1.1, True)]
+    # Only random vibration has a duration, and a limit on the life needs one.
+    lasting = {"sine": {"endurance_fos": 1.4}, "random": {"life_factor": 5.0}}
+    life = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, lasting)["checks"][0]
+    assert (life["actual"], life["passed"]) == (5.0, True)
+    unknown = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, {"random": {"life_s": 900.0}})["checks"][0]
+    assert unknown["passed"] is False and "duration_s" in unknown["reason"]
     # At a sharp inner corner the factor follows the mesh, so the rest of the part is judged.
     shaking = {"sine": {"min_fos": 0.5, "inner_corner": {"affected": ["min_fos"], "elsewhere": {"min_fos": 2.5}}}}
     assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, shaking)["passed"] is True

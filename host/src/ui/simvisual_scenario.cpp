@@ -1528,8 +1528,11 @@ void buildStates() {
     s.push_back({"modal_turning", "sim_new_modal", turns, true});
     s.push_back({"modal_turning_settings", "sim_new_modal", turns, false, 60, "@Loads"});
     s.push_back({"vibration_load", "sim_new_freqresp", carries, true});
-    // A launch: a sine as in a launcher's user guide, and NASA's general random levels.
+    // A launch: a sine as in a launcher's user guide, and NASA's general random levels for two minutes. What the bracket
+    // carries makes it tire.
     s.push_back({"vibration_launch", "sim_new_freqresp", [](AppState& st, json& d) {
+        d["masses"] = json::array({{{"faces", json::array({wallInner(st)})}, {"mass_g", 1500.0}, {"at", {-15, 0, 35}}}});
+        d["duration_s"] = 120.0;
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
         d["loads"] = json::array();
         d["adv"]["fr_dir"] = 0;

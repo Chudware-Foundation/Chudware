@@ -211,6 +211,10 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Vibration input").atLeast(0.0)
                     .tip("The test spectrum. With it the study also reports the overall random "
                          "response."));
+  out.push_back(form::number("/duration_s", "Time of the random vibration", "s")
+                    .in("Vibration input").above(0.0).empty("Not known").prune()
+                    .tip("How long it lasts along this axis, all tests and the launch together: 120 s for a usual "
+                         "qualification test. The part should last four times as long."));
   out.push_back(form::table("/shock_levels", "Shock spectrum", {"Frequency (Hz)", "Level (g)"})
                     .in("Vibration input").atLeast(0.0)
                     .tip("The shock response spectrum of a separation or another shock, as in a launcher's user guide."));
@@ -229,6 +233,10 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
                     .tip("Lowest factor between the stress its material stands for ever and the stress "
                          "while it shakes. Below 1 the part cracks after some time."));
+  out.push_back(form::number("/vibration_spec/min_life_factor", "Life factor", "")
+                    .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
+                    .tip("How many times as long as the random vibration the part must last before it cracks. "
+                         "NASA asks for 4."));
 }
 
 std::vector<Setting> studySettings(const Study &s, const json &record,

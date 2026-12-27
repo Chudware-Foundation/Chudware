@@ -1995,9 +1995,14 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                                "the pull of bolts are not in it."});
       if (strength.endures)
         chips.push_back({"Endless-life factor", factorText(*strength.endures),
-                         *strength.endures < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
+                         *strength.endures >= 1.0 ? kit::Tone::Ok : strength.fails ? kit::Tone::Err : kit::Tone::Neutral,
                          "What the material stands for ever, with a machined surface, against the highest stress "
                          "while the part shakes. Steady tension lowers it. Below 1 it cracks after some time."});
+      if (strength.life)
+        chips.push_back({"Cracks after", vibration::timeText(*strength.life),
+                         !strength.lives ? kit::Tone::Neutral : *strength.lives < vibration::kLives ? kit::Tone::Err : kit::Tone::Ok,
+                         "How long the part lasts under the random vibration. It is an estimate: a stress a quarter "
+                         "higher makes it three to five times shorter. It should be at least four times as long as the vibration."});
       chips.push_back({"Peak response",
                        kit::fmtQuantity(*peakIt, kit::unitText(kit::Unit::gAccel)), tone(limits.peakOver)});
       const size_t at = (size_t)(peakIt - s.frAccel.begin());
@@ -2122,6 +2127,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       for (const auto &[key, name] : {std::pair{"min_fos", "Safety factor"}, {"endurance_fos", "Endless-life factor"}})
         if (const auto own = vibration::lowest(nlohmann::json{{kind, block}}, key))
           rows.push_back({name, factorText(*own)});
+      if (const auto own = vibration::strength(nlohmann::json{{kind, block}}); own.life) {
+        rows.push_back({"Cracks after", "about " + vibration::timeText(*own.life)});
+        if (own.lives) rows.push_back({"Life over the time it shakes", factorText(*own.lives)});
+      }
       if (finiteNumber(block, "peak_stress_mesh_error_percent", v))
         rows.push_back({"Mesh error of the peak", "about " + kit::fmtValue(v, 2) + " %"});
       kit::keyValueCard(kind, title, "study_vibration", rows);

@@ -58,6 +58,25 @@ int main() {
   part = strength({{"sine", {{"min_fos", 0.5}, {"inner_corner", {{"affected", {"min_fos"}}, {"elsewhere", {{"min_fos", 2.5}}}}}}}});
   check(!part.fails && *part.fos == 2.5 && part.text == "The part does not yield while it shakes.", "corner", part.text);
 
+  // Random vibration has an end. A part that lasts four times as long passes, if the sine does not tire it.
+  json tiring = {{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}},
+                 {"random", {{"min_fos", 2.0}, {"endurance_fos", 0.6}, {"life_s", 720.0}}}};
+  part = strength(tiring);
+  check(part.fails && part.text == "The part does not yield, but it cracks after about 12 min of random vibration.", "says when", part.text);
+  tiring["random"]["life_factor"] = 3.0;
+  check(strength(tiring).fails, "three times is too short", strength(tiring).text);
+  tiring["random"]["life_factor"] = 6.0;
+  part = strength(tiring);
+  check(!part.fails && part.text == "The part does not yield, and it lasts 6 times as long as the random vibration.", "long enough", part.text);
+  tiring["sine"]["endurance_fos"] = 0.9;
+  check(strength(tiring).fails, "the sine has no end", strength(tiring).text);
+  tiring["random"]["endurance_fos"] = 1.2;
+  check(!strength(tiring).life, "a part that stands it for ever has no time for it", strength(tiring).text);
+  tiring["random"]["endurance_fos"] = 0.6;
+  tiring["random"]["life_s"] = 1e9;
+  check(!strength(tiring).life, "a part that never cracks has no time for it", strength(tiring).text);
+  check(ui::vibration::timeText(40) == "40 s" && ui::vibration::timeText(1e4) == "2.8 h" && ui::vibration::timeText(1e6) == "12 days", "times in words", ui::vibration::timeText(1e6));
+
   // A shock comes once: it has no endless-life factor, but it can break what the vibration does not.
   part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}, {"shock", {{"min_fos", 2.0}}}});
   check(part.text == "The part carries the shock, and the vibration for as long as it lasts.", "a shock is named", part.text);

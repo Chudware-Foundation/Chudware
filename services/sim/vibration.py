@@ -394,7 +394,7 @@ def band_warning(harmonic: Optional[dict[str, Any]], random: Optional[dict[str, 
 
 
 #: Limits of a vibration spec on the engine's safety factors, and where those are in its block.
-SAFETY_LIMITS = {"min_safety_factor": "min_fos", "min_endurance_factor": "endurance_fos"}
+SAFETY_LIMITS = {"min_safety_factor": "min_fos", "min_endurance_factor": "endurance_fos", "min_life_factor": "life_factor"}
 
 
 def _own_factor(block: dict[str, Any], name: str) -> Optional[float]:
@@ -475,15 +475,17 @@ def evaluate_vibration_spec(
     for key, name in SAFETY_LIMITS.items():
         if key not in spec or (limit := limit_value(key)) is None:
             continue
-        # A shock comes once, so it has no factor for endless life.
-        kinds = ("sine", "random") if name == "endurance_fos" else ("sine", "random", "shock")
+        # A shock comes once, so it has no factor for endless life. Only the random input has a duration.
+        kinds = {"endurance_fos": ("sine", "random"), "life_factor": ("random",)}.get(name, ("sine", "random", "shock"))
         blocks = [(shaking or {}).get(kind) for kind in kinds]
         values = [_own_factor(block, name) for block in blocks if block is not None]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]
         check = {"check": key, "limit": limit, "actual": min(known) if known else None, "passed": ok}
         if not values or len(known) < len(values):
-            check["reason"] = (shaking or {}).get("no_safety_factor") or "no such safety factor was computed"
+            check["reason"] = (shaking or {}).get("no_safety_factor") or (
+                "a life factor needs random vibration, its duration_s and the material's ultimate_mpa and endurance_mpa"
+                if name == "life_factor" else "no such safety factor was computed")
         elif ok and (gap := _harmonic_gap(harmonic) or _random_gap(random)):
             ok = check["passed"] = False
             check["reason"] = gap
@@ -492,5 +494,5 @@ def evaluate_vibration_spec(
     if not checks:
         return {"passed": False, "checks": [],
                 "reason": "vibration_spec had no recognized keys (use max_peak_accel_g, max_grms, "
-                          "min_safety_factor and/or min_endurance_factor)"}
+                          "min_safety_factor, min_endurance_factor and/or min_life_factor)"}
     return {"passed": passed, "checks": checks}

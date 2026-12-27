@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -32,9 +33,10 @@ inline Limits limits(const nlohmann::json &verdict) {
       continue;
     const std::string check = c.value("check", std::string());
     const bool random = check == "max_grms";
-    const bool factor = check == "min_safety_factor" || check == "min_endurance_factor";
+    const bool factor = check == "min_safety_factor" || check == "min_endurance_factor" || check == "min_life_factor";
     const std::string name = random                          ? "random response"
                              : check == "min_safety_factor" ? "safety factor"
+                             : check == "min_life_factor"   ? "life factor"
                              : factor                       ? "endless-life factor"
                                                             : "peak response";
     char limit[32], actual[32];
@@ -93,9 +95,24 @@ inline bool loaded(const nlohmann::json &shaking) {
   return false;
 }
 
+// A time in words: 40 s, 12 min, 3.5 h, 9 days.
+inline std::string timeText(double s) {
+  const auto [size, unit] = s < 120.0      ? std::pair{1.0, "s"}
+                            : s < 7200.0   ? std::pair{60.0, "min"}
+                            : s < 172800.0 ? std::pair{3600.0, "h"}
+                                           : std::pair{86400.0, "days"};
+  char text[40];
+  std::snprintf(text, sizeof text, s / size < 99.5 ? "%.2g %s" : "%.0f %s", s / size, unit);
+  return text;
+}
+
 // Whether the part survives, in words. Empty when the study has no safety factor.
+constexpr double kLives = 4.0;       // how many times as long as the shaking it has to last (NASA GSFC-STD-7000, 2.4.2.1)
+constexpr double kEndlessLife = 1e9; // s: the engine says no more
 struct Strength {
   std::optional<double> fos, endures;
+  std::optional<double> life;  // s, until random vibration cracks the part, when it does
+  std::optional<double> lives; // and how many times as long as the vibration that is
   bool fails = false;
   std::string text;
 };
@@ -103,16 +120,39 @@ inline Strength strength(const nlohmann::json &shaking) {
   Strength out;
   out.fos = lowest(shaking, "min_fos");
   out.endures = lowest(shaking, "endurance_fos");
+  if (shaking.is_object() && shaking.contains("random")) {
+    const nlohmann::json random{{"random", shaking["random"]}};
+    out.life = lowest(random, "life_s");
+    // The engine counts small peaks too, so it has a life for a part that stands this for ever.
+    const auto endures = lowest(random, "endurance_fos");
+    if (out.life && (*out.life >= kEndlessLife || (endures && *endures >= 1.0))) out.life.reset();
+    if (out.life) out.lives = lowest(random, "life_factor");
+  }
   if (!out.fos) return out;
+  bool tires = out.endures && *out.endures < 1.0;
+  // Only the random vibration tires it, and that ends long before.
+  if (tires && out.lives && *out.lives >= kLives) {
+    nlohmann::json rest = shaking;
+    rest.erase("random");
+    const auto others = lowest(rest, "endurance_fos");
+    tires = others ? *others < 1.0 : rest.contains("sine");
+  }
   if (*out.fos < 1.0)
     out.text = "The part yields while it shakes.";
-  else if (out.endures && *out.endures < 1.0)
-    out.text = "The part does not yield, but it cracks after some time at this level.";
+  else if (tires)
+    out.text = out.life ? "The part does not yield, but it cracks after about " + timeText(*out.life) + " of random vibration."
+                        : "The part does not yield, but it cracks after some time at this level.";
+  else if (out.endures && *out.endures < 1.0) {
+    char times[24];
+    std::snprintf(times, sizeof times, "%.2g", *out.lives);
+    out.text = "The part does not yield, and it lasts " + std::string(*out.lives < 99.5 ? times : "over 99") +
+               " times as long as the random vibration.";
+  }
   else
     out.text = out.endures ? shaking.contains("shock") ? "The part carries the shock, and the vibration for as long as it lasts."
                                                        : "The part carries this vibration for as long as it lasts."
                            : "The part does not yield while it shakes.";
-  out.fails = *out.fos < 1.0 || (out.endures && *out.endures < 1.0);
+  out.fails = *out.fos < 1.0 || tires;
   return out;
 }
 
