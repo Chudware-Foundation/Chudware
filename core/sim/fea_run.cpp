@@ -5018,6 +5018,7 @@ static nlohmann::json fea_run_static_impl(
                           {"unmatched", json::array()}};
     ContactCandidateSet contact_set;
     std::string never_touch;  // declared contact pairs without faces near each other
+    std::vector<std::string> contact_doubts;  // go to the warnings of the result
     std::vector<int> held_by_contact_only;
     std::vector<BondSpring> bond_springs;
     std::size_t bond_ties = 0;  // each is one or more bond_springs
@@ -5381,10 +5382,31 @@ static nlohmann::json fea_run_static_impl(
                         : "which on a curved or nominally-touching fit is the "
                           "discretization's own surface error, not a press fit");
                 notes.push_back(pen);
+                if (contact_resolution.gap_analytic && contact_set.initial_penetration_max_mm > 1e-3) {
+                    std::snprintf(pen, sizeof(pen),
+                                  "parts_overlap: two parts overlap by up to %.3g mm in the CAD. The study takes them as just "
+                                  "touching, so the pressure of a press fit is missing from the result. Move the parts apart, "
+                                  "or check a press fit by hand.",
+                                  contact_set.initial_penetration_max_mm);
+                    contact_doubts.push_back(pen);
+                }
             }
-            // Welds carry the load, so what is left of the faces between them may be coarse.
-            if (!contact_resolution.resolved && !weld_specs.empty())
+            // Welds carry the load, so what is left of the faces between them may be coarse. Other parts that only
+            // touch have no weld to carry it.
+            if (!contact_resolution.resolved && !weld_specs.empty()) {
                 contact_resolution.resolved = true;
+                const std::vector<int> beads = welds.under_beads();
+                const std::unordered_set<int> under(beads.begin(), beads.end());
+                std::unordered_set<int> touching, welded;
+                for (const ContactSpring& s : contact_set.springs) {
+                    touching.insert(s.group);
+                    if (under.count(s.a) || under.count(s.b)) welded.insert(s.group);
+                }
+                if (touching.size() > welded.size())
+                    contact_doubts.push_back("contact_coarse: the elements are too large for the contact between parts that no weld "
+                                             "joins, so the force and pressure there can be far off. Set Element size at contact "
+                                             "(contact.interface_size_mm) to a smaller value.");
+            }
             if (!contact_resolution.resolved)
                 return json{
                     {"ok", false},
@@ -7135,6 +7157,10 @@ static nlohmann::json fea_run_static_impl(
         out["weld_sites"] = welds.sites(r, contact_set);
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
         out["summary"]["contact_resolution_note"] = kClosedFitNote;
+    for (const std::string& text : contact_doubts) {
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back(text);
+    }
     std::vector<std::uint8_t> at_contact_edge;  // nodes beside a sharp edge that presses
     double contact_edge_share = 0.0, contact_edge_off = 0.0;
     std::vector<std::uint8_t> marked_nodes;  // SummaryExtreme::marked

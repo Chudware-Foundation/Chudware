@@ -76,7 +76,7 @@ clamped parts resists sliding in this study; the friction that takes is reported
 
 The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`, `not_checked`,
 `bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
-proof_used, head_pressure_mpa, head_pressure_limit_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
+proof_used, head_pressure_mpa, head_pressure_limit_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share, clamp_kept`: what is left of the clamp around this bolt) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
 

@@ -142,9 +142,11 @@ Around around_bolt(const std::vector<double>& points, const ContactSpring& s, co
 // Friction each clamped face needs so that nothing slides: the net sideways force and twist the
 // load puts on the zone around each bolt. The grip that only balances itself there (the parts
 // squash sideways around a tight bolt) moves nothing. Parts pressed together mainly across the
-// bolts, like a pin in its hole, are held by their shape and have no entry.
+// bolts, like a pin in its hole, are held by their shape and have no entry. clamp_at_bolt gets the force that
+// presses each body pair together around each bolt, tightened and in service.
 std::map<int, double> friction_needed(const std::vector<double>& points, const std::vector<ContactSpring>& springs,
-                                      const std::vector<BoltSpec>& bolts, const Contact& before, const Contact& after) {
+                                      const std::vector<BoltSpec>& bolts, const Contact& before, const Contact& after,
+                                      std::map<int, std::vector<std::array<double, 2>>>& clamp_at_bolt) {
     struct Zone {
         Eigen::Vector3d force = Eigen::Vector3d::Zero();
         double twist = 0.0, press = 0.0, press_arm = 0.0;
@@ -160,6 +162,10 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
         z.force += added;
         z.twist += arm.cross(added).dot(axis);
         z.press += after.press[p];
+        auto& clamp = clamp_at_bolt[springs[p].group];
+        clamp.resize(bolts.size(), {0.0, 0.0});
+        clamp[nearest][0] += before.press[p];
+        clamp[nearest][1] += after.press[p];
         const Eigen::Vector3d normal(springs[p].normal[0], springs[p].normal[1], springs[p].normal[2]);
         across[springs[p].group] += (before.press[p] + after.press[p]) * (0.5 - std::abs(normal.dot(axis)));
         z.press_arm += after.press[p] * arm.norm();
@@ -465,7 +471,8 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
 
     const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
     const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
-    const auto needed = friction_needed(points, contact_springs, specs, tight, service);
+    std::map<int, std::vector<std::array<double, 2>>> clamp_at_bolt;
+    const auto needed = friction_needed(points, contact_springs, specs, tight, service, clamp_at_bolt);
     if (joint) *joint = tight_joint(points, contact_springs, loaded, tight, service, needed, specs, bolts, friction);
 
     json rows = json::array(), faces = json::array(), warnings = json::array();
@@ -536,12 +543,24 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         if (before > 0.0) least_kept = std::min(least_kept, after / before);
         least_slip = std::min(least_slip, slip);
     }
+    // The clamp of the whole joint can hide that it opens at one bolt while the parts press harder elsewhere.
+    std::string least_at;
+    for (std::size_t i = 0; i < bolts.size(); ++i) {
+        double kept = std::numeric_limits<double>::infinity();
+        for (const auto& [group, clamp] : clamp_at_bolt)
+            if (needed.count(group) && clamp[i][0] > 0.2 * specs[i].preload) kept = std::min(kept, clamp[i][1] / clamp[i][0]);
+        rows[i]["clamp_kept"] = std::isfinite(kept) ? json(kept) : json(nullptr);
+        if (kept < least_kept) {
+            least_kept = kept;
+            if (bolts.size() > 1) least_at = " at " + specs[i].name;
+        }
+    }
     if (least_kept < 0.05) {
         lower("fail");
-        warnings.push_back("The joint opens under this load: almost no clamp is left. Raise the preload or use larger or more bolts.");
+        warnings.push_back("The joint opens" + least_at + " under this load: almost no clamp is left. Raise the preload or use larger or more bolts.");
     } else if (least_kept < 0.25) {
         lower("marginal");
-        warnings.push_back("Less than a quarter of the clamp is left under load. Preload scatter could open this joint.");
+        warnings.push_back("Less than a quarter of the clamp is left" + least_at + " under load. Preload scatter could open this joint.");
     }
     if (solved_friction && least_slip <= 1.0) {
         lower("fail");
@@ -558,7 +577,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     std::string line = verdict == "pass" ? "The bolted joint holds." : verdict == "marginal" ? "The bolted joint holds with little margin."
                                                                                               : "The bolted joint is not strong enough.";
     line += " The hardest-worked bolt uses " + num(100.0 * worst_proof) + " % of its proof load, " +
-            num(100.0 * std::max(0.0, least_kept)) + " % of the clamp is left";
+            num(100.0 * std::max(0.0, least_kept)) + " % of the clamp is left" + least_at;
     if (std::isfinite(least_slip)) line += ", and the slip safety factor is " + num(least_slip);
     report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", solved_friction ? json(nullptr) : json(friction)}, {"bolts", rows},
               {"clamped_faces", faces}, {"warnings", warnings},
