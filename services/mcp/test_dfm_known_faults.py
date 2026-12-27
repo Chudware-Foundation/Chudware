@@ -43,6 +43,44 @@ SHEET = [cb.feat("sketch", "outline", {"entities": [{"type": "rectangle", "cente
                  {"plane": "plane.top"}),
          cb.feat("sm_base_flange", "base", {"thickness": 1.5, "default_bend_radius": 2}, {"profile": "$0"})]
 CUT = {"mode": "cut"}
+SOFT = {"op": "set_material", "key": "aluminum_5052_h32_sheet"}
+
+
+def blank(points, thickness=1.5):
+    """A sheet with this outline; its bends get an inside radius of one thickness."""
+    lines = [{"type": "line", "p1": list(a), "p2": list(b)} for a, b in zip(points, points[1:] + points[:1])]
+    return [cb.feat("sketch", "outline", {"entities": lines}, {"plane": "plane.top"}),
+            cb.feat("sm_base_flange", "base", {"thickness": thickness, "default_bend_radius": thickness},
+                    {"profile": "$0"})]
+
+
+def rectangle(length, width, thickness=1.5):
+    x, y = length / 2, width / 2
+    return blank([(-x, -y), (x, -y), (x, y), (-x, y)], thickness)
+
+
+def tab(reach):
+    """A 60 x 40 sheet with a 30 mm wide tab standing out by ``reach``, folded up at its end."""
+    return blank([(-30, -20), (30, -20), (30, 20), (15, 20), (15, 20 + reach), (-15, 20 + reach), (-15, 20), (-30, 20)])
+
+
+def fold(near, kind="sm_edge_flange", **params):
+    params = {"length": 20, "angle": 90, **params} if kind == "sm_edge_flange" else params
+    return cb.feat(kind, f"fold {near}", params, {"edge": {"of": "edge", "surf": "line", "near": list(near), "count": 1}})
+
+
+def drill(diameter, at):
+    return cb.feat("hole", f"drill {at}", {"style": "simple", "diameter": diameter, "end": "through_all",
+                                           "world_points": [list(at)]},
+                   {"face": {"of": "face", "surf": "plane", "near": list(at), "count": 1}})
+
+
+def notches(width, depth):
+    """A cut on both sides of the tab, down from its shoulder."""
+    return [box(width, depth, 10, (side * (15 + width / 2), 20 - depth / 2, 0), **CUT) for side in (1, -1)]
+
+
+BASE, EDGE, FAR = rectangle(60, 40), (30, 0, 1.5), (-30, 0, 1.5)
 UP = {"pull_dir": [0, 0, 1]}
 CUP = [cylinder(20, 30), cylinder(18, 28.5, (0, 0, -0.75), **CUT), ABS]
 
@@ -151,3 +189,95 @@ def test_what_could_not_be_judged_is_named_with_what_to_pass():
     assert set(result["not_evaluated"]) == {"internal_corner_radius", "pocket_depth_reach"}, result
     assert "at most 8 mm" in rows["internal_corner_radius"]["note"]
     assert "10 mm" in rows["pocket_depth_reach"]["note"]
+
+
+@pytest.mark.parametrize("ops", [
+    [*BASE, fold(EDGE)],
+    [*BASE, hole(4, [(-15, 10), (-15, -10)]), fold(EDGE)],
+    [*BASE, fold(EDGE), drill(4, (30, 0, 14))],
+    [*BASE, hole(4, [(0, 10)]), fold(EDGE), fold(FAR)],
+    [*BASE, fold(EDGE, "sm_jog", offset=10, length=20)],
+    [*BASE, fold(EDGE, "sm_hem", hem_type="open", length=8)],
+    [*tab(5), fold((0, 25, 1.5))],
+    [*tab(1), *notches(2, 4), fold((0, 21, 1.5))],
+    [*BASE, fold(EDGE, flip=True, angle=45)],
+], ids=["bracket", "holes away from the bend", "hole in the wall", "channel", "jog", "hem", "tab clear of its sheet",
+        "tab with reliefs", "downward 45 degree"])
+def test_a_good_bent_part_passes(ops):
+    result, rows = check([*ops, SOFT], "sheet_metal")
+    assert result["dfm_pass"] is True, result
+    assert not [r for r in result["checks"] if r["status"] in ("fail", "warn")], result["checks"]
+
+
+@pytest.mark.parametrize("name, status, ops", [
+    ("bend_relief", "fail", [*tab(1), fold((0, 21, 1.5))]),
+    ("bend_relief", "fail", [*tab(1), *notches(2, 0.8), fold((0, 21, 1.5))]),
+    ("bend_relief", "warn", [*tab(1), *notches(0.6, 4), fold((0, 21, 1.5))]),
+    ("bend_relief", "fail", [*BASE, fold(EDGE), fold((0, 20, 1.5))]),
+    ("bend_radius", "fail", [*BASE, fold(EDGE, radius=0.6)]),
+    ("flange_length", "fail", [*BASE, fold(EDGE, length=1.5)]),
+    ("flange_length", "warn", [*BASE, fold(EDGE, length=3.5)]),
+    ("hole_to_bend", "warn", [*BASE, fold(EDGE), drill(4, (22, 0, 1.5))]),
+    ("hole_to_bend", "warn", [*BASE, hole(4, [(22, 0)]), fold(EDGE)]),
+    ("hole_to_bend", "warn", [*BASE, fold(EDGE), drill(4, (30, 0, 6))]),
+    ("hole_size", "warn", [*BASE, hole(1, [(-10, 0)]), fold(EDGE)]),
+    ("hole_to_edge", "warn", [*BASE, hole(4, [(-27, 0)]), fold(EDGE)]),
+    ("sheet_thickness", "warn", [*rectangle(200, 100, 8), fold((100, 0, 8), length=60)]),
+    ("sheet_thickness", "fail", [*rectangle(200, 100, 12), fold((100, 0, 12), length=80)]),
+    ("k_factor", "warn", [*BASE, fold(EDGE, k_factor=0.8)]),
+], ids=["no relief", "shallow relief", "narrow relief", "two folds meet", "tight radius", "short flange",
+        "shortish flange", "hole by the bend", "hole drilled before", "wall hole by the bend", "tiny hole",
+        "hole at the edge", "thick sheet", "plate", "K-factor"])
+def test_a_fault_in_a_bent_part_is_the_only_finding(name, status, ops):
+    result, rows = check([*ops, SOFT if name != "bend_radius" else {"op": "set_material", "key": "steel_1018"}],
+                         "sheet_metal")
+    assert {r["check"]: r["status"] for r in result["checks"] if r["status"] in ("fail", "warn")} == {name: status}, result
+    assert rows[name]["fix"] and rows[name]["regions"][0]["centroid"] and "None" not in rows[name]["note"]
+    assert result["dfm_pass"] is (status == "warn"), result
+
+
+def test_both_relief_sides_and_a_ready_fix():
+    result, rows = check([*tab(1), fold((0, 21, 1.5)), SOFT], "sheet_metal", verify_fixes=True)
+    row = rows["bend_relief"]
+    assert sorted(r["centroid"][0] for r in row["regions"]) == pytest.approx([-15.75, 15.75], abs=1e-3)
+    assert row["limits"]["depth_mm"] == pytest.approx(3)  # radius + thickness
+    assert row["fix_ops"][0]["verified"] is True and len(row["fix_ops"][0]["ops"]) == 2, row
+
+
+def test_the_corners_of_a_tray_get_one_notch_through_both_bends():
+    tray = [*rectangle(80, 60), fold((40, 0, 1.5)), fold((-40, 0, 1.5)), fold((0, 30, 1.5)), fold((0, -30, 1.5)), SOFT]
+    row = check(tray, "sheet_metal", verify_fixes=True)[1]["bend_relief"]
+    assert row["status"] == "fail" and row["metrics"]["findings"] == 4 and "corner notch" in row["fix"][0], row
+    assert row["fix_ops"][0]["verified"] is True, row
+
+
+def test_bends_of_an_imported_part_are_found(tmp_path):
+    from mcp.server.fastmcp import FastMCP
+    from services.mcp.cad_exchange_tools import register_cad_exchange_tools
+
+    path = tmp_path / "tab.step"
+    doc = cb.call("doc_new", {"kind": "part", "name": "tab", "internal": True})["doc_id"]
+    try:
+        for op in [*tab(1), fold((0, 21, 1.5))]:
+            cb.call("doc_apply_ops", {"doc_id": doc, "ops": [_after(op, doc)]})
+        mcp = FastMCP("export")
+        register_cad_exchange_tools(mcp)
+        asyncio.run(mcp.call_tool("export_part", {"path": str(path), "doc_id": doc}))
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+    imported = [cb.feat("import", "imported", {"source_path": str(path), "format": "step"})]
+    result, rows = check(imported, "sheet_metal", material="aluminum_5052_h32_sheet")
+    assert rows["bend_relief"]["status"] == "fail" and rows["bend_relief"]["metrics"]["findings"] == 2, result
+    assert rows["bend_radius"]["status"] == rows["flange_length"]["status"] == "pass", result
+    assert rows["k_factor"]["status"] == "not_applicable", result
+
+
+def test_a_block_is_not_sheet_metal():
+    result, rows = check([box(40, 40, 40), SOFT], "sheet_metal")
+    assert result["dfm_pass"] is None
+    assert "not one sheet" in rows["sheet_thickness"]["note"], rows
+
+
+def test_an_unfolded_part_says_to_fold_it_first():
+    result, rows = check([*BASE, fold(EDGE), cb.feat("sm_flat_pattern", "flat", {}), SOFT], "sheet_metal")
+    assert result["dfm_pass"] is None and "suppress its flat pattern" in rows["bend_relief"]["note"], rows

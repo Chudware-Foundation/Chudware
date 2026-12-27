@@ -321,7 +321,7 @@ class DfmContext:
         return str(material["key"]).lower()
 
     def bores(self) -> list[dict]:
-        """Every round hole of the part, however it was made: ``{faces, built_by, body, diameter_mm,
+        """Every round hole of the part, however it was made: ``{faces, built_by, body, axis, diameter_mm,
         depth_mm, centroid}``. The bore faces one feature made along one axis are one hole, so a
         hole that crosses a slot keeps its whole depth. Rounded pocket corners and slot ends,
         which do not go around, are not holes. Depth is the extent of the bore along its axis."""
@@ -332,7 +332,7 @@ class DfmContext:
         edges are convex cylinders too, but do not go around."""
         return self._memo("pins", lambda: self._round_features("boss"))
 
-    def _round_features(self, concavity: str) -> list[dict]:
+    def _round_features(self, concavity: str, around_deg: float = 200) -> list[dict]:
         found = [f for f in self.faces() if f.get("surf") == "cylinder" and f.get("concavity") == concavity]
         if not found:
             return []
@@ -366,12 +366,12 @@ class DfmContext:
         for g in groups:
             around = g["area"] / (g["radius"] * sum(hi - lo for lo, hi in dict.fromkeys(
                 (round(lo, 6), round(hi, 6)) for lo, hi in g["spans"])) or 1.0)
-            if around < np.radians(200):
+            if around < np.radians(around_deg):
                 continue
             lo, hi = min(a for a, _ in g["spans"]), max(b for _, b in g["spans"])
             middle = g["point"] + ((lo + hi) / 2 - float(g["point"] @ g["axis"])) * g["axis"]
             out.append({"faces": [f.get("sid") for f in g["faces"]], "built_by": g["owner"],
-                        "body": g["body"], "diameter_mm": 2 * g["radius"], "depth_mm": hi - lo,
+                        "body": g["body"], "axis": g["axis"].tolist(), "diameter_mm": 2 * g["radius"], "depth_mm": hi - lo,
                         "centroid": middle.tolist()})
         return out
 

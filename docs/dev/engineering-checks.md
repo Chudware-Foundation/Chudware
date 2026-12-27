@@ -67,9 +67,16 @@ could not be measured: when the faces cannot be read the row stays `not_evaluate
   without warnings and each planted fault must be found by its row, with a place and a fix.
   Add a case there with every new check.
 For native part queries, face and edge `owner_feature` values come from the compiled
-owner map using the body ordinal and body-local topology index. Sheet-metal bend
-screening uses those attributions alongside the recorded bend frame; missing or
-ambiguous surviving geometry remains `not_evaluated`.
+owner map using the body ordinal and body-local topology index. 
+
+Sheet-metal rows find bends on the finished part: coaxial cylinder faces one thickness apart
+with a flat tangent to each side. Imported sheet, jogs, hems and later cuts are therefore
+measured. The construction records only give the K-factor and prove that no recorded bend was
+missed; a bend that cannot be found leaves its rows `not_evaluated`. Bend relief samples the
+sheet beside each bend end, one thickness wide and from the tangent line out over the bend
+zone (inside radius + thickness): material there is not bent with the flange, so it tears.
+Where published sources disagree, the row fails below the loosest limit and warns below the
+strictest.
 
 `dfm_reinforce` in `services/mcp/dfm_fix_tools.py` previews FDM wall edits on detached
 clones, with before/after thickness and side effects; it does not apply edits.
