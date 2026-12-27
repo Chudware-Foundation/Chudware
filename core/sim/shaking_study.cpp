@@ -113,6 +113,16 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
                       "spot by max_von_mises_raw_mpa and the factors that end in _raw.",
                       what, stress[highest], at[0], at[1], at[2], r.peak_mpa);
         warnings.push_back(text);
+    } else if (const int spot = stressed_beside_clamp(part.tets, stress, part.fixed_nodes, r.counted, r.at_face());
+               spot >= 0 && stress[static_cast<std::size_t>(spot)] > 1.05 * r.peak_mpa) {
+        const double* at = &part.points[3 * static_cast<std::size_t>(spot)];
+        std::snprintf(text, sizeof text,
+                      "peak excluded near fixtures: under %s the mesh shows %.4g MPa at (%.4g, %.4g, %.4g) mm, close to a held "
+                      "face but not on it. The reported peak of %.4g MPa leaves that out, because so close to a rigid clamp "
+                      "the mesh cannot tell a real stress from the clamp's own error. If the part has a hole, a notch or a "
+                      "dip there, judge it by that number.",
+                      what, stress[static_cast<std::size_t>(spot)], at[0], at[1], at[2], r.peak_mpa);
+        warnings.push_back(text);
     }
     if (const double fos = factor("min_fos"); fos < 1.0) {
         std::snprintf(text, sizeof text,

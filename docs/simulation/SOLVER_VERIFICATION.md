@@ -1364,6 +1364,27 @@ Theory here is beam and thin-plate theory with the stress across the bar left ou
 difference belong to it. Where the part is too thin behind a fixed face to read a line, the result says so in
 a warning, with both numbers and the place.
 
+A hole or a notch in those two rows must not go missing with them. The mesh follows curved surfaces with small elements,
+so the rows there are thin and such a feature lies outside them. In 14 parts with holes, grooves, slots and dips
+0.5 to 5 mm from the clamp, on elements of 5 to 0.4 mm, the reported peak was at most about 6 % below that of the finest
+mesh. A shallow dip, or the seat of a bolt beside a held face, can still lie inside the rows on coarse elements. The clamp's own error is highest at the face:
+beside plain clamps the next node read at most 1.24 times the stress of the face near it, beside dips more than 3
+times. So a stress in the rows that is the highest of the whole part and at least 1.3 times that of the face near it counts,
+unless the reading at the face gives the same within 5 %: on elements as large as a bar is thick, plain bending peaks a node
+away from the clamp.
+A lower one that is still above the reported peak cannot be told from the clamp's error, and the result warns with its value
+and place. A bar of 10 x 10 mm with a round dip of 5 mm radius and 2 mm depth beside its clamp, pulled with 10 kN:
+
+| Element size | Outside the rows | Reported |
+|---|---|---|
+| 5 mm | 278 MPa | 290 MPa |
+| 3.5 mm | 271 MPa | 287 MPa |
+| 2.5 mm | 291 MPa | 291 MPa |
+| 1 mm | 287 MPa | 287 MPa |
+
+Before, the reading at the face overshot to the same numbers on the two coarse meshes, by luck, and the result named the face
+as the place.
+
 To run it again: `ctest -R fixed_face_stress`.
 
 A fatigue life uses the same reading. Before, it took the field at the clamp, and the life fell with every finer mesh. A

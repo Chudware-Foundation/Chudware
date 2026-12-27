@@ -3,11 +3,13 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Ax2.hxx>
 
 #include <array>
 #include <cmath>
@@ -174,6 +176,54 @@ TEST_CASE("a hole beside a fixed face keeps its stress for the life") {
   CHECK(found.shares == std::vector<double>{0.5, 0.5, 0.5, 0.8});
   at.read[1] = 0;  // the face could not be read there, so nobody knows how much is real
   CHECK(chudware::sim::clamp_shares(tets, stress, fixed, counted, at).nodes.empty());
+}
+
+TEST_CASE("a dip close to the fixed face counts in the peak, at its own place") {
+  // A round dip across the top of a pulled bar, 2 mm deep. On coarse elements all of it lies in the rows beside the
+  // fixed face. The finest mesh is the truth.
+  const double r = 5.0, middle = 0.5 + std::sqrt(r * r - (r - 2) * (r - 2));
+  const TopoDS_Shape bar = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(40.0, 10.0, 10.0).Shape(),
+      BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(middle, -1, 8 + r), gp_Dir(0, 1, 0)), r, 12.0).Shape()).Shape();
+  const auto peak = [&](double size) {
+    const json out = solve(bar, "chudware_dip.step", size, face([](double u, double v) { return json{0.0, 10 * u, 10 * v}; }),
+                           json{{"faces", face([](double u, double v) { return json{40.0, 10 * u, 10 * v}; })},
+                                {"type", "force"}, {"vector", {10000.0, 0.0, 0.0}}});
+    CHECK_FALSE(warned(out, "peak excluded near fixtures"));
+    const json& s = out["summary"];
+    CHECK(s["min_fos"].get<double>() == doctest::Approx(250.0 / s["max_von_mises_mpa"].get<double>()).epsilon(1e-3));
+    double counted = 0.0;
+
+    for (std::size_t i = 0; i < out["von_mises"].size(); ++i)
+      if (out["summary_node"][i].get<int>() == 1 && out["von_mises"][i].get<double>() > counted)
+        counted = out["von_mises"][i].get<double>();
+    MESSAGE("size ", size, ": peak ", s["max_von_mises_mpa"].get<double>(), ", highest counted ", counted);
+    CHECK(counted == doctest::Approx(s["max_von_mises_mpa"].get<double>()).epsilon(1e-3));  // not a reading at the face
+    return counted;
+  };
+  const double exact = peak(1.0);
+  for (const double size : {5.0, 3.5, 2.5}) CHECK(peak(size) == doctest::Approx(exact).epsilon(0.05));
+}
+
+TEST_CASE("only what is stressed more than the fixed face near it is no error of the clamp") {
+  const std::vector<int> tets{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, fixed{0, 1, 2};
+  std::vector<double> stress(10, 50.0);
+  stress[1] = 200.0;
+  std::vector<std::uint8_t> counted(10, 0);
+  chudware::sim::FixedFaceStress at;
+  at.von_mises_mpa = 100.0;
+  at.node = 0;
+  at.read.assign(10, 1);
+  const auto found = [&] { return chudware::sim::stressed_beside_clamp(tets, stress, fixed, counted, at); };
+  CHECK(found() == -1);
+  stress[6] = 250.0;  // as beside the edge of a plain clamp
+  CHECK(found() == -1);
+  stress[7] = 270.0;
+  stress[8] = 280.0;
+  CHECK(found() == 8);
+  counted[8] = 1;
+  CHECK(found() == 7);
+  at.read[1] = 0;  // the face could not be read there
+  CHECK(found() == -1);
 }
 
 TEST_CASE("a safety factor above 1 by less than the mesh error is no pass") {

@@ -5,6 +5,7 @@
 // part, at two distances, continued to the face.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -35,6 +36,18 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
 // real.
 bool clamp_was_read(const std::vector<double>& points, const std::vector<int>& fixed_nodes,
                     const std::vector<std::uint8_t>& read, std::size_t node, double edge_mm, int& nearest);
+
+// The left-out node beside a fixed face with the highest stress that is well above that of the face anywhere near it,
+// -1 for none. The clamp's own error is highest at the face, so this is likely a hole, a notch or a dip in the part. When
+// no stress in the whole part is higher, it surely is. Not where the face could not be read.
+int stressed_beside_clamp(const std::vector<int>& tets, const std::vector<double>& von_mises,
+                          const std::vector<int>& fixed_nodes, const std::vector<std::uint8_t>& counted,
+                          const FixedFaceStress& at_face);
+// Whether that node, when it has the highest stress of the whole part, counts instead of the reading at the face. Not where
+// the two agree: on coarse elements the bending of a plain bar peaks a node away from its clamp.
+inline bool counts_beside_clamp(double highest, double at_face, double elsewhere) {
+    return at_face >= highest || highest > 1.05 * std::max(at_face, elsewhere);
+}
 
 // The share of its stress that counts at each node beside a fixed face, where the field grows with every finer mesh:
 // as much as `at_face` allows. Only nodes with a share below 1 are listed. A node keeps its full stress where the

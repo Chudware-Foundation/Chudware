@@ -15,6 +15,7 @@
 #include <Eigen/Core>
 
 #include "sim/fea_static.h"
+#include "sim/fixed_face_stress.h"
 #include "sim/sim_cancel.h"
 
 namespace chudware::sim {
@@ -50,6 +51,14 @@ struct ShakenStress {
     double disp_mm = 0.0;               // highest movement relative to the supports, without that of the steady load
     double disp_at_hz = 0.0;
     std::string error;                  // non-empty: nothing else is set
+
+    FixedFaceStress at_face() const {
+        FixedFaceStress face;
+        face.von_mises_mpa = held_mpa;
+        face.node = held_node;
+        face.read = held_read;
+        return face;
+    }
 };
 
 // What the stress is held against, n values each, MPa.

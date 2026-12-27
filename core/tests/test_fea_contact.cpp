@@ -3451,18 +3451,20 @@ TEST_CASE("fatigue: a place that is pulled at both ends of the cycle is not at r
 }
 
 TEST_CASE("bolts: a joint pressed together was stressed most by the tightening") {
-    BoltedRings rings(16, 3, false, true);
+    // The seat of the nut lies beside the held ring. Its stress counts as that of the head does, so both must ease.
+    BoltedRings rings(16, 6, false, true);
     // While the head presses within its limit, that is no harm to report.
     const auto held = rings.run(0, -30000);
     REQUIRE(held["ok"] == true);
     CHECK_FALSE(held["summary"].contains("higher_before"));
-    rings = BoltedRings(16, 3, false, true);
+    rings = BoltedRings(16, 6, false, true);
     rings.study["material"]["yield_mpa"] = 80;  // less than the pressure under the head
     const auto tight = rings.run(0, 0);
     const auto pressed = rings.run(0, -30000);
     REQUIRE(tight["ok"] == true);
     REQUIRE(pressed["ok"] == true);
     const double most = tight["summary"]["max_von_mises_mpa"].get<double>();
+    MESSAGE("tightened ", most, " MPa, pressed ", pressed["summary"]["max_von_mises_mpa"].get<double>());
     CHECK(pressed["summary"]["max_von_mises_mpa"].get<double>() < 0.95 * most);
     REQUIRE(pressed["summary"].contains("higher_before"));
     CHECK(pressed["summary"]["higher_before"]["load"].get<double>() == 0.0);

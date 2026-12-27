@@ -158,13 +158,14 @@ bool clamp_was_read(const std::vector<double>& points, const std::vector<int>& f
     return best_read >= 0.0 && best_read <= best + edge_mm;
 }
 
-ClampShares clamp_shares(const std::vector<int>& tets, const std::vector<double>& von_mises,
-                         const std::vector<int>& fixed_nodes, const std::vector<std::uint8_t>& counted,
-                         const FixedFaceStress& at_face) {
-    ClampShares out;
-    if (at_face.node < 0 || !(at_face.von_mises_mpa > 0.0)) return out;
-    constexpr double kUnread = std::numeric_limits<double>::infinity(), kFar = -1.0;
-    std::vector<double> face(von_mises.size(), kFar);  // the highest stress of the fixed nodes near a node
+namespace {
+
+constexpr double kUnread = std::numeric_limits<double>::infinity(), kFar = -1.0;
+
+// Per node, the highest stress of the fixed nodes near it.
+std::vector<double> face_stress_near(const std::vector<int>& tets, const std::vector<double>& von_mises,
+                                     const std::vector<int>& fixed_nodes, const FixedFaceStress& at_face) {
+    std::vector<double> face(von_mises.size(), kFar);
     for (const int n : fixed_nodes) {
         const auto i = static_cast<std::size_t>(n);
         face[i] = at_face.read[i] ? von_mises[i] : kUnread;
@@ -181,6 +182,32 @@ ClampShares clamp_shares(const std::vector<int>& tets, const std::vector<double>
             }
         }
     }
+    return face;
+}
+
+}  // namespace
+
+int stressed_beside_clamp(const std::vector<int>& tets, const std::vector<double>& von_mises,
+                          const std::vector<int>& fixed_nodes, const std::vector<std::uint8_t>& counted,
+                          const FixedFaceStress& at_face) {
+    // At the edge of a plain clamp the averaged stress of the next node came out up to 1.24 times that of the face.
+    constexpr double kWellAbove = 1.3;
+    int most = -1;
+    if (at_face.node < 0 || !(at_face.von_mises_mpa > 0.0)) return most;
+    const std::vector<double> face = face_stress_near(tets, von_mises, fixed_nodes, at_face);
+    for (std::size_t i = 0; i < face.size(); ++i)
+        if (!counted[i] && face[i] != kFar && von_mises[i] > kWellAbove * face[i] &&
+            (most < 0 || von_mises[i] > von_mises[static_cast<std::size_t>(most)]))
+            most = static_cast<int>(i);
+    return most;
+}
+
+ClampShares clamp_shares(const std::vector<int>& tets, const std::vector<double>& von_mises,
+                         const std::vector<int>& fixed_nodes, const std::vector<std::uint8_t>& counted,
+                         const FixedFaceStress& at_face) {
+    ClampShares out;
+    if (at_face.node < 0 || !(at_face.von_mises_mpa > 0.0)) return out;
+    const std::vector<double> face = face_stress_near(tets, von_mises, fixed_nodes, at_face);
     for (std::size_t i = 0; i < face.size(); ++i) {
         if (counted[i] || face[i] == kFar || face[i] == kUnread) continue;
         if (von_mises[i] <= at_face.von_mises_mpa || von_mises[i] > face[i]) continue;

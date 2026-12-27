@@ -4902,6 +4902,11 @@ into the part from outside those rings. The larger stress and the lower safety f
 - The `warnings` entry `peak excluded near fixtures` now comes only where no line behind the fixed face
   could be read, because the part is too thin there. It comes from 5 % difference on, before from 25 %.
 - Nothing changes for linear elements, for `material.plasticity`, and for a study without fixed nodes.
+- Since 2026-12-26: when the highest stress of the whole part lies in those rings but not at the fixed face, and is at
+  least 1.3 times that of the face near it, it is a hole, a notch or a dip. Where the reading at the face does not agree with it
+  within 5 %, or passes it, its node then counts in `summary_node`, in the
+  masked values and in the peak. A lower one that is still more than 5 % above the reported peak gives the warning
+  `peak excluded near fixtures` with its value and place. The same holds for `shaking` of `sim_run_modal`.
 
 ## Buckling under pressure, and the error of its mesh (2026-12-25, additive)
 

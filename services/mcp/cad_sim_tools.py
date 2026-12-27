@@ -5427,7 +5427,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Judge the part by max_von_mises_mpa and min_fos. The warning "peak excluded near
         fixtures" means the part is too thin behind a fixed face to read the stress
         there: judge that spot by max_von_mises_raw_mpa and min_fos_raw, which follow the
-        mesh. The requested .vtu carries von_mises with summary_node beside it, so two
+        mesh. Or it names a spot close to the face with more stress than the reported peak: if
+        the part has a hole, a notch or a dip there, that number is the one to judge. The requested .vtu carries von_mises with summary_node beside it, so two
         numbers are re-derivable from the file: mask==1 gives max_von_mises_masked_mpa,
         the whole array gives max_von_mises_raw_mpa.
 

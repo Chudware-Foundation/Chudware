@@ -193,6 +193,15 @@ public:
         }
         for (std::size_t s = 0; s < out.used.size(); ++s)
             out.held_used[s] = std::min(out.held_used[s], *std::max_element(out.used[s].begin(), out.used[s].end()));
+        // The highest stress of the whole part lies in the rows beside the clamp but not on it: a hole or a notch, which
+        // counts as in a static study.
+        const int beside = stressed_beside_clamp(part_.tets, out.von_mises, part_.fixed_nodes, out.counted, out.at_face());
+        if (beside >= 0 && !(out.von_mises[static_cast<std::size_t>(beside)] < anywhere) &&
+            counts_beside_clamp(anywhere, out.held_mpa, most)) {
+            out.counted[static_cast<std::size_t>(beside)] = 1;
+            most = anywhere;
+            out.peak_node = beside;
+        }
         out.peak_mpa = std::max(most, out.held_mpa);
         const bool held = out.held_mpa > most;
         if (held) out.peak_node = out.held_node;

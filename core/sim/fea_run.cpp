@@ -6617,7 +6617,7 @@ static nlohmann::json fea_run_static_impl(
     // Leaving out the rows beside a fixed face also leaves out the real peak of a cantilever or a
     // clamped plate, so the stress there is read from the field outside them and counts. Yielding
     // levels the stress at a clamp out, and a line through elastic material no longer leads to it.
-    const double masked_peak = r.max_von_mises_mpa, masked_fos = r.min_fos;
+    double masked_peak = r.max_von_mises_mpa, masked_fos = r.min_fos;
     FixedFaceStress at_fixture;
     if (nodes_per_elem == 10 && !plastic_enabled && r.summary_excluded_nodes > 0)
         at_fixture = fixed_face_stress(
@@ -6625,6 +6625,24 @@ static nlohmann::json fea_run_static_impl(
             {&r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz}, [&](int node) {
                 return per_body_material ? element_materials.materials[node_material_id(node)].yield_mpa : yield_mpa;
             });
+    // The highest stress of the whole part lies in those rows, but not on the face: then it is no error of the clamp
+    // but a hole, a notch or a dip of the part, and it counts.
+    int beside_clamp = stressed_beside_clamp(tets, r.von_mises, fixed_nodes, r.summary_node, at_fixture);
+    if (beside_clamp >= 0 && beside_clamp == r.max_von_mises_raw_node &&
+        counts_beside_clamp(r.max_von_mises_raw_mpa, at_fixture.von_mises_mpa, masked_peak)) {
+        const auto node = static_cast<std::size_t>(beside_clamp);
+        r.summary_node[node] = 1;
+        --r.summary_excluded_nodes;
+        masked_peak = r.von_mises[node];
+        if (!per_body_material) masked_fos = std::min(masked_fos, r.factor_of_safety[node]);
+        for (std::size_t e = 0; per_body_material && e < r.element_factor_of_safety.size(); ++e)
+            if (std::find(&tets[10 * e], &tets[10 * e] + 10, beside_clamp) != &tets[10 * e] + 10)
+                masked_fos = std::min(masked_fos, r.element_factor_of_safety[e]);
+        r.max_principal_mpa = std::max(r.max_principal_mpa, r.principal1[node]);
+        r.min_principal_mpa = std::min(r.min_principal_mpa, r.principal3[node]);
+        r.max_shear_mpa = std::max(r.max_shear_mpa, r.max_shear[node]);
+        beside_clamp = -1;
+    }
     // A line can overshoot where something else sits beside the face. The solver's own field is
     // the limit.
     at_fixture.von_mises_mpa = std::min(at_fixture.von_mises_mpa, r.max_von_mises_raw_mpa);
@@ -6695,6 +6713,16 @@ static nlohmann::json fea_run_static_impl(
                 "how much the rigid clamp's own error. To be safe, judge that spot by "
                 "summary.max_von_mises_raw_mpa" +
                 (gives_factor ? " and summary.min_fos_raw (" + mechanical::fmt(r.min_fos_raw) + ")" : std::string());
+        else if (beside_clamp >= 0 && r.von_mises[static_cast<std::size_t>(beside_clamp)] > 1.05 * r.max_von_mises_mpa) {
+            const double* spot = &points[3 * static_cast<std::size_t>(beside_clamp)];
+            std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm", spot[0], spot[1], spot[2]);
+            excluded_peak_warning =
+                "peak excluded near fixtures: the mesh shows " +
+                mechanical::fmt(r.von_mises[static_cast<std::size_t>(beside_clamp)]) + " MPa at " + at + ", close to " +
+                fixture_name(nearest) + " but not on it. The reported peak of " + mechanical::fmt(r.max_von_mises_mpa) +
+                " MPa leaves that out, because so close to a rigid clamp the mesh cannot tell a real stress from the "
+                "clamp's own error. If the part has a hole, a notch or a dip there, judge it by that number.";
+        }
         if (!excluded_peak_warning.empty()) notes.push_back(excluded_peak_warning);
     }
     // Post-processing (failure criteria + result packaging) — dtor fires at function exit,
