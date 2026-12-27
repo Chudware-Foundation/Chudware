@@ -16,6 +16,27 @@ constexpr int kMid[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
 constexpr double kSmoothFrom = 0.1;
 constexpr int kSmoothSteps = 2;
 
+// The entries of the factor of the groups, at six unknowns each.
+std::uint64_t group_factor_entries(const std::vector<int>& elements, std::size_t nodes_per_elem,
+                                   const std::vector<int>& group) {
+    std::vector<Eigen::Triplet<double>> pairs;
+    int groups = 0;
+    for (std::size_t e = 0; e < elements.size(); e += nodes_per_elem)
+        for (std::size_t a = 0; a < nodes_per_elem; ++a) {
+            const int at = group[static_cast<std::size_t>(elements[e + a])];
+            groups = std::max(groups, at + 1);
+            for (std::size_t b = 0; b < nodes_per_elem; ++b)
+                if (const int other = group[static_cast<std::size_t>(elements[e + b])]; other < at)
+                    pairs.emplace_back(at, other, 1.0);
+        }
+    for (int i = 0; i < groups; ++i) pairs.emplace_back(i, i, 1.0);
+    Eigen::SparseMatrix<double> graph(groups, groups);
+    graph.setFromTriplets(pairs.begin(), pairs.end());
+    SupernodalLLT symbolic;
+    if (!symbolic.analyze(graph)) return UINT64_MAX;
+    return 36 * static_cast<std::uint64_t>(symbolic.factor_entries() + symbolic.update_entries_peak());
+}
+
 }  // namespace
 
 void symmetric_multiply(const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& x, Eigen::VectorXd& y,
@@ -46,28 +67,57 @@ std::vector<TwoLevel::Ends> TwoLevel::node_ends(const std::vector<int>& tets, st
     return ends;
 }
 
-TwoLevel::TwoLevel(const std::vector<int>& tets, const std::vector<int>& reduced, int rows)
-    : parents_(static_cast<std::size_t>(rows)) {
-    const std::size_t nodes = reduced.size() / 3;
-    const std::vector<Ends> ends = node_ends(tets, nodes);
-    std::vector<int> coarse(reduced.size(), -1);
-    int n = 0;
-    for (std::size_t node = 0; node < nodes; ++node)
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            if (ends[node][0] == static_cast<int>(node) && reduced[3 * node + axis] >= 0)
-                coarse[3 * node + axis] = n++;
-    std::vector<std::pair<int, int>> first;  // first row of each node, and how many it has
-    for (std::size_t node = 0; node < nodes; ++node) {
-        int low = -1, count = 0;
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-            const int row = reduced[3 * node + axis];
-            if (row < 0) continue;
-            low = count++ == 0 ? row : low;
-            for (std::size_t end = 0; end < 2; ++end)
-                if (ends[node][end] >= 0)
-                    parents_[static_cast<std::size_t>(row)][end] = {
-                        coarse[3 * static_cast<std::size_t>(ends[node][end]) + axis], ends[node][1] < 0 ? 1.0 : 0.5};
+std::vector<int> TwoLevel::node_groups(const std::vector<int>& elements, std::size_t nodes_per_elem,
+                                       std::size_t nodes, std::size_t size) {
+    std::vector<int> start(nodes + 1, 0);  // the elements at each node
+    for (const int n : elements) ++start[static_cast<std::size_t>(n) + 1];
+    for (std::size_t n = 0; n < nodes; ++n) start[n + 1] += start[n];
+    std::vector<int> touching(elements.size()), next(start.begin(), start.end() - 1);
+    for (std::size_t i = 0; i < elements.size(); ++i)
+        touching[static_cast<std::size_t>(next[static_cast<std::size_t>(elements[i])]++)] =
+            static_cast<int>(i / nodes_per_elem);
+    std::vector<int> group(nodes, -1), members;
+    int groups = 0;
+    for (std::size_t seed = 0; seed < nodes; ++seed) {
+        if (group[seed] >= 0 || start[seed] == start[seed + 1]) continue;
+        members.assign(1, static_cast<int>(seed));
+        group[seed] = groups;
+        int beside = -1;  // a finished group
+        for (std::size_t m = 0; m < members.size() && members.size() < size; ++m) {
+            const auto node = static_cast<std::size_t>(members[m]);
+            for (int e = start[node]; e < start[node + 1]; ++e)
+                for (std::size_t c = 0; c < nodes_per_elem; ++c) {
+                    const int n = elements[static_cast<std::size_t>(touching[static_cast<std::size_t>(e)]) * nodes_per_elem + c];
+                    int& of = group[static_cast<std::size_t>(n)];
+                    if (of >= 0) {
+                        if (of != groups) beside = of;
+                    } else {
+                        of = groups;
+                        members.push_back(n);
+                    }
+                }
         }
+        if (beside >= 0 && members.size() < size / 4)
+            for (const int n : members) group[static_cast<std::size_t>(n)] = beside;
+        else
+            ++groups;
+    }
+    return group;
+}
+
+TwoLevel::TwoLevel(Coarse coarse, const std::vector<double>& points, const std::vector<int>& elements,
+                   int nodes_per_elem, const std::vector<int>& reduced, const Eigen::SparseMatrix<double>& K)
+    : parents_(static_cast<std::size_t>(K.rows())) {
+    const int rows = static_cast<int>(K.rows());
+    const int n = coarse == Coarse::Corners
+        ? corner_parents(elements, reduced)
+        : group_parents(points, elements, static_cast<std::size_t>(nodes_per_elem), reduced,
+                        static_cast<std::uint64_t>(K.nonZeros()));
+    std::vector<std::pair<int, int>> first;  // first row of each node, and how many it has
+    for (std::size_t node = 0; node < reduced.size() / 3; ++node) {
+        int low = -1, count = 0;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            if (const int row = reduced[3 * node + axis]; row >= 0) low = count++ == 0 ? row : low;
         if (count > 0) first.push_back({low, count});
     }
     std::sort(first.begin(), first.end());
@@ -83,6 +133,84 @@ TwoLevel::TwoLevel(const std::vector<int>& tets, const std::vector<int>& reduced
     for (int row = 0; row < rows; ++row)
         for (const Parent& up : parents_[static_cast<std::size_t>(row)])
             if (up.row >= 0) child_[static_cast<std::size_t>(next[static_cast<std::size_t>(up.row)]++)] = row;
+}
+
+// Both return the number of coarse unknowns.
+int TwoLevel::corner_parents(const std::vector<int>& tets, const std::vector<int>& reduced) {
+    const std::size_t nodes = reduced.size() / 3;
+    const std::vector<Ends> ends = node_ends(tets, nodes);
+    std::vector<int> coarse(reduced.size(), -1);
+    int n = 0;
+    for (std::size_t node = 0; node < nodes; ++node)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            if (ends[node][0] == static_cast<int>(node) && reduced[3 * node + axis] >= 0)
+                coarse[3 * node + axis] = n++;
+    for (std::size_t node = 0; node < nodes; ++node)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const int row = reduced[3 * node + axis];
+            if (row < 0) continue;
+            for (std::size_t end = 0; end < 2; ++end)
+                if (ends[node][end] >= 0)
+                    parents_[static_cast<std::size_t>(row)][end] = {
+                        coarse[3 * static_cast<std::size_t>(ends[node][end]) + axis], ends[node][1] < 0 ? 1.0 : 0.5};
+        }
+    return n;
+}
+
+int TwoLevel::group_parents(const std::vector<double>& points, const std::vector<int>& elements,
+                            std::size_t nodes_per_elem, const std::vector<int>& reduced, std::uint64_t entries) {
+    std::vector<int> group;
+    for (std::size_t size = 20; size <= 320; size *= 2) {
+        group = node_groups(elements, nodes_per_elem, reduced.size() / 3, size);
+        if (group_factor_entries(elements, nodes_per_elem, group) <= entries) break;
+    }
+    std::vector<std::vector<int>> members;
+    for (std::size_t node = 0; node < group.size(); ++node) {
+        if (group[node] < 0) continue;
+        if (static_cast<std::size_t>(group[node]) >= members.size()) members.resize(static_cast<std::size_t>(group[node]) + 1);
+        members[static_cast<std::size_t>(group[node])].push_back(static_cast<int>(node));
+    }
+    using Rigid = Eigen::Matrix<double, 3, 6>;
+    int n = 0;
+    for (const std::vector<int>& nodes : members) {
+        const auto place = [&](int node) { return Eigen::Vector3d(&points[static_cast<std::size_t>(node) * 3]); };
+        Eigen::Vector3d middle = Eigen::Vector3d::Zero();
+        for (const int node : nodes) middle += place(node) / static_cast<double>(nodes.size());
+        double size = 0.0;
+        for (const int node : nodes) size = std::max(size, (place(node) - middle).norm());
+        const auto rigid = [&](int node) {
+            const Eigen::Vector3d r = (place(node) - middle) / (size > 0.0 ? size : 1.0);
+            Rigid m;
+            m << 1, 0, 0, 0, r.z(), -r.y(), 0, 1, 0, -r.z(), 0, r.x(), 0, 0, 1, r.y(), -r.x(), 0;
+            return m;
+        };
+        // Few free rows may not tell all six motions apart. Such a group only moves along the axes.
+        Eigen::Matrix<double, 6, 6> square = Eigen::Matrix<double, 6, 6>::Zero();
+        for (const int node : nodes) {
+            const Rigid m = rigid(node);
+            for (int axis = 0; axis < 3; ++axis)
+                if (reduced[static_cast<std::size_t>(node) * 3 + static_cast<std::size_t>(axis)] >= 0)
+                    square += m.row(axis).transpose() * m.row(axis);
+        }
+        const auto lengths = Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>>(square).eigenvalues();
+        const bool turns = lengths(0) > 1e-3 * lengths(5);
+        std::array<int, 6> unknown;
+        for (int i = 0; i < 6; ++i)
+            unknown[static_cast<std::size_t>(i)] = turns || (i < 3 && square(i, i) > 0.0) ? n++ : -1;
+        for (const int node : nodes) {
+            const Rigid m = rigid(node);
+            for (int axis = 0; axis < 3; ++axis) {
+                const int row = reduced[static_cast<std::size_t>(node) * 3 + static_cast<std::size_t>(axis)];
+                if (row < 0) continue;
+                Parents& up = parents_[static_cast<std::size_t>(row)];
+                std::size_t at = 0;
+                for (int i = 0; i < 6; ++i)
+                    if (i == axis || (i >= 3 && i != axis + 3))
+                        up[at++] = {unknown[static_cast<std::size_t>(i)], m(axis, i)};
+            }
+        }
+    }
+    return n;
 }
 
 void TwoLevel::coarse_matrix(const Eigen::SparseMatrix<double>& K, int threads) {
