@@ -368,6 +368,13 @@ struct FeaBolt {
     }
 };
 
+// A spring between many nodes: it pulls k times the sum of `row`, weight times the movement of one degree of freedom
+// (3 * node + axis) each.
+struct RowSpring {
+    std::vector<std::pair<int, double>> row;
+    double k = 0.0;  // N/mm
+};
+
 // ── Unilateral (compression-only) contact ────────────────────────────────────────
 // A ContactSpring is a point where two mesh components can press on each other. Unlike BondSpring
 // (which glues all 3 DOFs unconditionally, in tension as well as compression) it acts along ONE

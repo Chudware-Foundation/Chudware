@@ -24,6 +24,7 @@ suites); the services/mcp conftest gives the run its own private hostd.
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -928,20 +929,9 @@ def test_real_stack_open_saddle_refuses_missing_normal_reaction(tools, tmp_path)
         "mesh_quality": out["mesh_quality"], "provenance": out["provenance"]}))
 
 
-def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, tmp_path):
-    """bolt_select's own fea_bolt, on two drilled plates, against statics and the hand numbers."""
-    from services.mcp.mechanical_tools import register_mechanical_tools
-
-    calculators = _CaptureMCP()
-    register_mechanical_tools(calculators)
-    pull = 4000.0
-    picked = json.loads(calculators.tools["bolt_select"](
-        top_thickness_mm=12, bottom_thickness_mm=15, tension_n=pull, more={"count": 1}))
-    assert picked["ok"] and picked["verdict"] == "pass", picked
-    bolt = {**picked["data"]["fea_bolt"], "head": [0, 0, 27], "nut": [0, 0, 0]}
-
-    doc = json.loads(tools["new_part"](name="bolted_plates_live"))["doc_id"]
-    hole = picked["data"]["drawing"]["hole_mm"] / 2
+def _drilled_plates(tools, name, hole):
+    """Two square plates of 60 mm on each other, 15 and 12 mm thick, with one hole of this radius through both."""
+    doc = json.loads(tools["new_part"](name=name))["doc_id"]
 
     def drill(name):  # a cut goes through the newest body only
         return {"op": "add_feature", "feature": {
@@ -959,6 +949,49 @@ def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, 
         drill("Upper hole"),
     ]))
     assert built.get("ok"), built
+    return doc
+
+
+def test_bolted_plates_swing_slower_than_glued_ones(tools):
+    """From the CAD parts and the wall of the hole: the joint is only as wide as the bolt presses it."""
+    doc = _drilled_plates(tools, "bolted_modes_live", 4.5)
+    bolts = [{"face": {"of": "face", "surf": "cylinder"}, "grade": "8.8"}]
+    fixtures = ["bottom"]
+    asked = dict(fixtures=fixtures, material="steel", doc_id=doc, mesh_fineness=0.0)
+
+    def solve(tool, **more):
+        return _contact_result(tools, json.loads(tools[tool](**asked, **more)))
+
+    glued = solve("run_fea_modal", n_modes=3, interfaces={"default": "bonded"})
+    held = solve("run_fea_modal", n_modes=3, bolts=bolts)
+    assert glued["ok"] and held["ok"], held.get("error", glued)
+    assert held["bolts"]["bolts"][0]["size"] == "M8", held["bolts"]
+    assert 0 < held["joint"]["pressed_area_mm2"] < 0.8 * held["joint"]["touching_area_mm2"], held["joint"]
+    assert held["joint"]["touching_area_mm2"] == pytest.approx(60 * 60 - math.pi * 4.5**2, rel=0.01)
+    assert held["freqs_hz"][0] < 0.9 * glued["freqs_hz"][0], (held["freqs_hz"], glued["freqs_hz"])
+
+    shaken = solve("run_fea_frequency_response", sweep_hz=[20, 2000], bolts=bolts)
+    assert shaken["ok"], shaken
+    assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3)
+    assert shaken["joint"] == held["joint"]
+
+    saved = [s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_modal"][-1]
+    assert saved["bolts"][0]["nut"] and saved["joint_results"]["bolts"]["bolts"], saved
+
+
+def test_a_selected_bolt_carries_its_preload_and_share_in_the_real_parts(tools, tmp_path):
+    """bolt_select's own fea_bolt, on two drilled plates, against statics and the hand numbers."""
+    from services.mcp.mechanical_tools import register_mechanical_tools
+
+    calculators = _CaptureMCP()
+    register_mechanical_tools(calculators)
+    pull = 4000.0
+    picked = json.loads(calculators.tools["bolt_select"](
+        top_thickness_mm=12, bottom_thickness_mm=15, tension_n=pull, more={"count": 1}))
+    assert picked["ok"] and picked["verdict"] == "pass", picked
+    bolt = {**picked["data"]["fea_bolt"], "head": [0, 0, 27], "nut": [0, 0, 0]}
+
+    doc = _drilled_plates(tools, "bolted_plates_live", picked["data"]["drawing"]["hole_mm"] / 2)
 
     def solve(**load):
         out = _contact_result(tools, json.loads(tools["run_fea_contact"](

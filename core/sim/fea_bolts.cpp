@@ -327,6 +327,38 @@ static std::array<std::vector<double>, 6> find_squeeze(const std::vector<double>
     return out;
 }
 
+TightJoint tight_joint(const std::vector<ContactSpring>& contact, const FeaContactReport& state,
+                       const std::vector<double>& displacement, const std::vector<BoltSpec>& specs,
+                       const std::vector<FeaBolt>& bolts) {
+    TightJoint out;
+    const Contact now = read_contact(contact, displacement, 1.0, state);
+    for (std::size_t p = 0; p < contact.size(); ++p) {
+        const ContactSpring& s = contact[p];
+        out.touching_mm2 += s.area_mm2;
+        if (!(now.press[p] > 0.0)) continue;
+        out.pressed_mm2 += s.area_mm2;
+        const bool slides = state.friction.empty() ? p < state.slides.size() && state.slides[p] : state.friction[p].slides;
+        const std::vector<std::pair<int, double>> opening =
+            s.opening.empty() ? std::vector<std::pair<int, double>>{{s.a, -1.0}, {s.b, 1.0}} : s.opening;
+        for (int axis = 0; axis < (slides ? 1 : 3); ++axis) {
+            RowSpring spring{{}, s.k};
+            for (const auto& [node, weight] : opening)
+                for (int d = 0; d < 3; ++d)
+                    if (const double way = slides ? s.normal[static_cast<std::size_t>(d)] : d == axis ? 1.0 : 0.0; way != 0.0)
+                        spring.row.emplace_back(3 * node + d, weight * way);
+            out.springs.push_back(std::move(spring));
+        }
+    }
+    for (std::size_t b = 0; b < bolts.size(); ++b)
+        for (std::size_t r = 0; r < 3; ++r) {
+            RowSpring spring{{}, r == 0 ? specs[b].k_axial : specs[b].k_side};
+            for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)
+                for (int d = 0; d < 3; ++d) spring.row.emplace_back(3 * bolts[b].nodes[i] + d, bolts[b].rows[r][i][static_cast<std::size_t>(d)]);
+            out.springs.push_back(std::move(spring));
+        }
+    return out;
+}
+
 FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu,
                              double yield_mpa, const std::vector<int>& fixed_nodes,
                              const std::vector<double>& nodal_forces, int nodes_per_elem,

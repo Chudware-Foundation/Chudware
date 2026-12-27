@@ -109,6 +109,8 @@ inline bool isStaticFamily(StudyType t) {
 
 // Studies of how a part swings. Loads are optional there: they stay while it vibrates and change how stiff it is.
 inline bool vibrates(StudyType t) { return t == StudyType::Modal || t == StudyType::FreqResponse; }
+// Studies in which bolts can hold the parts together. Those of takesJoints() know welds too.
+inline bool takesBolts(StudyType t) { return takesJoints(t) || vibrates(t); }
 
 // How hard the supports of a vibration study shake.
 inline std::string shakingText(const Study &s) {
@@ -1442,16 +1444,17 @@ inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
                                    "One total force, shared by the faces you click."};
   static const SetupTool kPressure = {"pressure", "Pressure", "Uniform pressure on faces."};
   static const SetupTool kMass = {"mass", "Mass", "Something bolted on that is not in the model, such as a motor."};
+  static const SetupTool kBolt = {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."};
   switch (s.type) {
   case StudyType::Static:
   case StudyType::Buckling:
+    return {kFixture, kRoller, kForce, kPressure, kMass};
   case StudyType::Modal:
   case StudyType::FreqResponse:
-    return {kFixture, kRoller, kForce, kPressure, kMass};
+    return {kFixture, kRoller, kForce, kPressure, kMass, kBolt};
   case StudyType::Fatigue:
   case StudyType::Contact:
-    return {kFixture, kRoller, kForce, kPressure, kMass,
-            {"bolt", "Bolt", "Tightened bolts through the parts. Matching holes get the same bolt."},
+    return {kFixture, kRoller, kForce, kPressure, kMass, kBolt,
             {"weld", "Weld", "Join two parts along the line where they meet."}};
   case StudyType::ThermalFea:
     return {{"temperature", "Fixed temperature", "Hold faces at a temperature."},

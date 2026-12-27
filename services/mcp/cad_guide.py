@@ -181,7 +181,7 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, up_to_hz, masses, interfaces, loads, body_loads) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, up_to_hz, masses, interfaces, bolts, loads, body_loads) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
@@ -205,6 +205,9 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, masses, interfaces, loads, 
   material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
   ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+  Bonded faces make a bolted joint too stiff, so its frequencies read too high, sometimes many times.
+  Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only
+  where the tightened bolts press them together (joint.pressed_area_mm2). run_fea_frequency_response takes it too.
 
   fixtures=[] solves the free part, as in orbit: freqs_hz then starts with six rigid motions at 0 Hz, and
   elastic_freqs_hz holds the first n_modes real vibrations, elastic_mesh_error_percent their mesh error.

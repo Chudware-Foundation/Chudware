@@ -4222,9 +4222,54 @@ static void mark_linear_draft(nlohmann::json& out) {
     out["warnings"].insert(out["warnings"].begin(), kLinearDraft);
 }
 
+// A bolted joint after tightening and loading, for studies of small motions about that state.
+struct TightenedParts {
+    std::vector<double> points;
+    std::vector<int> tets;
+    int nodes_per_elem = 4;
+    std::string mesh_type_used, mesh_note;
+    std::optional<MeshAdvisor> mesh_advisor;
+    detail::MeshQualityFacts mesh_quality;
+    std::vector<BondSpring> bonds;
+    TightJoint joint;
+    json bolts;
+};
+// With `tightened` a bolted study stops there: the reply is only ok or an error, and nothing is cached. It may then have no
+// fixtures, because tightening does not push the parts anywhere.
 static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token,
-                                          const MeshLocalRefine* finer = nullptr);
+                                          const MeshLocalRefine* finer = nullptr, TightenedParts* tightened = nullptr);
 static nlohmann::json fea_run_thermal_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
+
+// Six degrees of freedom that hold a part without squeezing it, on nodes far apart.
+static std::vector<int> six_dofs(const std::vector<double>& points, const std::vector<int>& tets) {
+    std::vector<int> nodes = tets;
+    std::sort(nodes.begin(), nodes.end());
+    nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+    const auto at = [&](int node) { return Eigen::Vector3d(Eigen::Vector3d::Map(&points[3 * static_cast<std::size_t>(node)])); };
+    const auto farthest = [&](const auto& distance) {
+        return *std::max_element(nodes.begin(), nodes.end(), [&](int a, int b) { return distance(at(a)) < distance(at(b)); });
+    };
+    const Eigen::Vector3d first = at(nodes.front());
+    const int a = farthest([&](const Eigen::Vector3d& p) { return (p - first).norm(); });
+    const int b = farthest([&](const Eigen::Vector3d& p) { return (p - at(a)).norm(); });
+    const Eigen::Vector3d line = (at(b) - at(a)).normalized();
+    const int c = farthest([&](const Eigen::Vector3d& p) { return (p - at(a)).cross(line).norm(); });
+    const double reach = (at(b) - at(a)).norm();
+    Eigen::Matrix<double, 6, 9> motions;  // how much each rigid motion moves each of the nine
+    for (int i = 0; i < 3; ++i) {
+        const int node = std::array{a, b, c}[static_cast<std::size_t>(i)];
+        const Eigen::Vector3d p = (at(node) - at(a)) / reach;
+        motions.block<3, 3>(0, 3 * i).setIdentity();
+        motions.block<3, 3>(3, 3 * i) << 0, -p(2), p(1), p(2), 0, -p(0), -p(1), p(0), 0;
+    }
+    const Eigen::ColPivHouseholderQR<Eigen::Matrix<double, 6, 9>> best(motions);
+    std::vector<int> out;
+    for (int i = 0; i < 6; ++i) {
+        const int k = best.colsPermutation().indices()(i);
+        out.push_back(3 * std::array{a, b, c}[static_cast<std::size_t>(k / 3)] + k % 3);
+    }
+    return out;
+}
 
 // Adds what `temperature` of a study does to a held part: its nodal forces, and the stress to take off again.
 static std::string deposit_heat(const json& study, const std::vector<double>& points, const std::vector<int>& tets,
@@ -4418,7 +4463,7 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
 }
 
 static nlohmann::json fea_run_static_impl(
-    const nlohmann::json& study, const SimCancelToken& inherited_token, const MeshLocalRefine* finer) {
+    const nlohmann::json& study, const SimCancelToken& inherited_token, const MeshLocalRefine* finer, TightenedParts* tightened) {
     SimJobScope job(study, inherited_token);
     if (!study.is_object())
         return json{{"ok", false}, {"error", "fea_static: study must be an object"}};
@@ -4583,7 +4628,8 @@ static nlohmann::json fea_run_static_impl(
         return json{{"ok", false},
                     {"error", "fea_static: bolts, welds and yielding are judged by the yield strength of each "
                               "material. " + no_yield}};
-    if (json failure = validate_mechanical_boundary_conditions(study); !failure.is_null())
+    const bool afloat = tightened && study.value("fixtures", json::array()).empty();
+    if (json failure = afloat ? json() : validate_mechanical_boundary_conditions(study); !failure.is_null())
         return failure;
     if (json failure = cad_contact_preflight(study); !failure.is_null())
         return failure;
@@ -4595,7 +4641,7 @@ static nlohmann::json fea_run_static_impl(
     const std::string input_hash =
         chudware::sim::cache::hash_fea_study(
             chudware::sim::cache::Kind::FeaStatic, cache_study);
-    if (!finer) {
+    if (!finer && !tightened) {
         auto hit = chudware::sim::cache::lookup(chudware::sim::cache::Kind::FeaStatic, input_hash);
         // A hit whose promised .vtu evidence file no longer exists re-solves: the
         // file IS the request, so echoing a path the filesystem lost would be a lie.
@@ -4797,9 +4843,13 @@ static nlohmann::json fea_run_static_impl(
                 }
         }
     }
+    if (afloat) {
+        roller_dofs = six_dofs(points, tets);
+        for (const int d : roller_dofs) roller_nodes.push_back(d / 3);
+    }
     std::sort(fixed_nodes.begin(), fixed_nodes.end());
     std::sort(roller_dofs.begin(), roller_dofs.end());
-    const std::vector<int> all_roller_dofs = roller_dofs;
+    const std::vector<int> all_roller_dofs = afloat ? std::vector<int>{} : roller_dofs;
     if (!roller_dofs.empty()) {
         // A DOF a full fixture already holds needs no second constraint.
         std::vector<int> kept;
@@ -6175,6 +6225,21 @@ static nlohmann::json fea_run_static_impl(
                    : fea_static_solve(points, tets, E_mpa, nu, yield_mpa, fixed_nodes,
                                       nodal_forces, nodes_per_elem, bond_springs,
                                       job.token(), element_materials, roller_dofs));
+    if (tightened) {
+        if (!r.ok || !contact_report.converged)
+            return json{{"ok", false}, {"error", !r.error.empty() ? r.error : "fea_static: the contact between the bolted parts did not settle"}};
+        tightened->joint = tight_joint(contact_set.springs, contact_report, r.displacement, bolt_specs, bolts);
+        tightened->bonds = std::move(bond_springs);
+        tightened->points = std::move(points);
+        tightened->tets = std::move(tets);
+        tightened->nodes_per_elem = nodes_per_elem;
+        tightened->mesh_type_used = std::move(mesh_type_used);
+        tightened->mesh_note = std::move(mesh_note);
+        tightened->mesh_advisor = std::move(mesh_advisor);
+        tightened->mesh_quality = std::move(mesh_quality);
+        tightened->bolts = std::move(bolt_report);
+        return json{{"ok", true}};
+    }
     // How much too high the mesh can put the collapse load, in percent.
     double collapse_error = kCoarseCollapse;
     if (finer) {
@@ -7711,11 +7776,14 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (std::string bad; !contact_interface_policy(study, false, tie_opts, bad))
         return json{{"ok", false},
                     {"error", "fea_modal" + bad.substr(std::strlen("fea_static"))}};
-    if (tie_opts.default_interface == InterfaceKind::Contact || !tie_opts.contact_pairs.empty())
+    const bool bolted = study.contains("bolts") && !study["bolts"].empty();
+    if (!bolted && (tie_opts.default_interface == InterfaceKind::Contact || !tie_opts.contact_pairs.empty()))
         return json{{"ok", false},
                     {"error", "fea_modal: interfaces can only be bonded or free. A contact that "
                               "opens and closes has no natural frequency; bond the pairs that "
-                              "stay pressed together."}};
+                              "stay pressed together, or give the bolts that press them."}};
+    if (!bolted && study.contains("contact") && !study["contact"].is_null())
+        return json{{"ok", false}, {"error", "fea_modal: contact needs the bolts that keep the parts pressed together"}};
     if (study.contains("fixtures") && !study["fixtures"].is_array())
         return json{{"ok", false},
                     {"error", "fea_modal: fixtures must be an array"}};
@@ -7818,7 +7886,27 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                           study["step_path"].is_string() &&
                           !study["step_path"].get<std::string>().empty();
     if (has_step) modal_study["mesh_order"] = study.value("mesh_order", 2);
-    {
+    TightenedParts tight;
+    if (bolted) {
+        for (const char* key : {"job_id", "base_motion", "up_to_hz", "vtu_path", "export_system_path"}) modal_study.erase(key);
+        if (!loaded) modal_study.erase("masses");
+        const json done = fea_run_static_impl(modal_study, job.token(), nullptr, &tight);
+        if (job.cancelled()) return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
+        if (!done.value("ok", false)) {
+            std::string why = done.value("error", std::string("the bolts could not be tightened"));
+            if (why.rfind("fea_static: ", 0) == 0) why.erase(0, 12);
+            json refused = done;
+            refused["error"] = "fea_modal: " + why;
+            return refused;
+        }
+        points = std::move(tight.points);
+        tets = std::move(tight.tets);
+        nodes_per_elem = tight.nodes_per_elem;
+        mesh_type_used = std::move(tight.mesh_type_used);
+        mesh_note = std::move(tight.mesh_note);
+        mesh_advisor = std::move(tight.mesh_advisor);
+        mesh_quality = std::move(tight.mesh_quality);
+    } else {
         chudware::prof::phases::PhaseScope _p("mesh");
         if (!resolve_mesh(modal_study, points, tets, nodes_per_elem,
                           mesh_type_used, mesh_note, mesh_advisor, mesh_quality, err)) {
@@ -7918,9 +8006,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
-    std::vector<BondSpring> ties;
+    std::vector<BondSpring> ties = std::move(tight.bonds);
     json bonded = json::array();
-    if (study.contains("interfaces") && !study["interfaces"].is_null()) {
+    if (!bolted && study.contains("interfaces") && !study["interfaces"].is_null()) {
         auto ordinal_of = [&](int node) {
             const size_t body = body_index_of(mesh_quality, node);
             return body < mesh_quality.bodies.size() &&
@@ -7996,7 +8084,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
                                element_materials, ties,
                                base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load,
-                               supports.roller_dofs, up_to_hz);
+                               supports.roller_dofs, up_to_hz, tight.joint.springs);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
     PartMovement movement;
@@ -8108,8 +8196,14 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         }
     }
     if (per_body_material) out["material"] = material_packet;
-    if (study.contains("interfaces") && !study["interfaces"].is_null())
+    if (bolted) {
+        const TightJoint& joint = tight.joint;
+        out["bolts"] = std::move(tight.bolts);
+        out["joint"] = {{"pressed_area_mm2", round_nd(joint.pressed_mm2, 3)}, {"touching_area_mm2", round_nd(joint.touching_mm2, 3)}};
+        for (const json& text : out["bolts"].value("warnings", json::array())) warn("bolts: " + text.get<std::string>());
+    } else if (study.contains("interfaces") && !study["interfaces"].is_null()) {
         out["interfaces"] = {{"bonded", bonded}};
+    }
     if (mesh_advisor) out["advisor"] = detail::mesh_advisor_json(*mesh_advisor);
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, points.size() / 3,

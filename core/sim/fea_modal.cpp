@@ -638,7 +638,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<BondSpring>& ties,
                                const std::optional<Eigen::Vector3d>& steady_direction,
                                const std::optional<SteadyLoad>& load,
-                               const std::vector<int>& roller_dofs, double up_to_hz) {
+                               const std::vector<int>& roller_dofs, double up_to_hz,
+                               const std::vector<RowSpring>& joints) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -715,6 +716,13 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         if (tie.a < 0 || tie.a >= n_nodes || tie.b < 0 || tie.b >= n_nodes ||
             !tie.valid()) {
             res.error = "fea_modal: invalid bonded tie";
+            return res;
+        }
+    for (const RowSpring& joint : joints)
+        if (joint.row.empty() || !std::isfinite(joint.k) || joint.k < 0.0 ||
+            std::any_of(joint.row.begin(), joint.row.end(),
+                        [&](const auto& w) { return w.first < 0 || w.first >= n_dof || !std::isfinite(w.second); })) {
+            res.error = "fea_modal: invalid joint spring";
             return res;
         }
     for (double x : points) {
@@ -913,6 +921,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             const int r = reduced[row * 3 + i], c = reduced[column * 3 + j];
             if (r >= 0 && c >= 0) trips.emplace_back(r, c, k);
         });
+    for (const RowSpring& joint : joints)
+        for (const auto& [row, wr] : joint.row)
+            for (const auto& [column, wc] : joint.row)
+                if (reduced[row] >= 0 && reduced[column] >= 0) trips.emplace_back(reduced[row], reduced[column], joint.k * wr * wc);
     // A turning part also feels the centrifugal pull grow as it moves outwards, which takes w^2 (I - n n') m off its
     // stiffness, and the Coriolis force 2 m w x v. In the units of the eigenvalues a speed counts 1e-3 of rad/s.
     std::vector<Eigen::Triplet<double>> outward, sideways;
@@ -1029,6 +1041,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (int e = 0; e < n_tets; ++e)
             for (int j = 1; j < npe; ++j) join(tets[static_cast<std::size_t>(e) * npe], tets[static_cast<std::size_t>(e) * npe + j]);
         for (const BondSpring& tie : ties) join(tie.a, tie.b);
+        for (const RowSpring& joint : joints)
+            for (const auto& [dof, weight] : joint.row) join(joint.row.front().first / 3, dof / 3);
         for (const FeaAttachedMass& mass : attached)
             for (int node : mass.tie.nodes) join(mass.tie.nodes.front(), node);
         std::map<int, std::vector<int>> pieces;
@@ -1348,6 +1362,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (const FeaAttachedMass& mass : attached)
             held.insert(held.end(), mass.tie.nodes.begin(), mass.tie.nodes.end());
         for (const BondSpring& tie : ties) held.insert(held.end(), {tie.a, tie.b});
+        for (const RowSpring& joint : joints)
+            for (const auto& [dof, weight] : joint.row) held.push_back(dof / 3);
         const std::vector<double> error =
             fea_mesh_energy_error(points, tets, E_mpa, nu, materials, held, res.mode_shapes);
         const std::vector<double> later = turns

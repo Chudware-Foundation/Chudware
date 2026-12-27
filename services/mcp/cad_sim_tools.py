@@ -2645,8 +2645,14 @@ def _build_modal_study(
     loads: Optional[Union[list, str]] = None,
     body_loads: Optional[dict] = None,
     temperature: Optional[dict] = None,
+    bolts: Optional[list] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
+    if bolts is not None:
+        bolts = require_list(
+            bolts, "bolts", 'e.g. [{"head":[0,0,20],"nut":[0,0,0],"size":"M8","grade":"8.8"}]')
+        if bolts and temperature is not None:
+            raise ValueError("temperature cannot be combined with bolts yet: how far the bolts expand is not modelled.")
     if isinstance(body_loads, dict) and body_loads.get("masses"):
         raise ValueError("Pass attached masses as masses=[...]. They swing with the part, and with "
                          "body_loads={\"gravity_g\": [...]} they pull on it too.")
@@ -2665,7 +2671,7 @@ def _build_modal_study(
     vtu_path = _norm_vtu_path(vtu_path)
     material = _material_for_doc(material, d, notes, bodies)
     mat = _resolve_study_material(material, "modal")
-    if interfaces is None and "per_body" in mat:
+    if interfaces is None and "per_body" in mat and not bolts:
         # Bodies of different materials stay separate meshes, so something must join them.
         interfaces = {"default": "bonded"}
         notes.append("interfaces: bodies that touch were bonded; pass interfaces= to leave a "
@@ -2721,6 +2727,9 @@ def _build_modal_study(
         study["target_size_mm"] = mesh_size_mm
     if interfaces is not None:
         study["interfaces"] = interfaces
+    if bolts:
+        study["bolts"] = _joints_from_faces(d, "bolt", bolts, 0.5)
+        study["contact"] = {"max_gap_mm": 0.5}
     if mass_specs:
         study["masses"] = mass_specs
         notes.append("attached masses: " + "; ".join(
@@ -2734,6 +2743,7 @@ def _build_modal_study(
         **({"loads": loads} if loads else {}),
         **({"body_loads": body_saved} if body_saved else {}),
         **({"interfaces": interfaces} if interfaces is not None else {}),
+        **({"bolts": study["bolts"]} if bolts else {}),
         **({"target_size_mm": mesh_size_mm} if mesh_size_mm is not None else {}),
         "doc": d,
         "study": study,
@@ -2787,6 +2797,7 @@ _EVIDENCE_KEYS = (
     "vtu_path",
     "contact",
     "bolts",
+    "joint",
     "welds",
     "plasticity",
     "material",
@@ -3049,6 +3060,13 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
     return out
 
 
+def _saved_bolts(meta: dict, reply: dict) -> dict:
+    """The bolts of a saved study are its input, so what the engine says about them goes beside them."""
+    if not meta.get("bolts"):
+        return {}
+    return {"bolts": meta["bolts"], "joint_results": {"bolts": reply.get("bolts")}}
+
+
 def _collect_modal(
     ctx: dict,
     freqs: list,
@@ -3162,6 +3180,7 @@ def _collect_modal(
             "advisor_max_dof": ctx.get("advisor_max_dof", 0),
             "results": {"freqs_hz": freqs, "n_modes": len(freqs)},
             **modal_meta,
+            **_saved_bolts(ctx, modal_meta),
         },
     )
     out = {
@@ -3564,6 +3583,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
                 "verdict": verdict,
             },
             **_evidence_fields(raw),
+            **_saved_bolts(meta, raw),
         },
     )
     out = {
@@ -6158,6 +6178,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         body_loads: Optional[dict] = None,
         temperature: Optional[dict] = None,
         up_to_hz: Optional[float] = None,
+        bolts: Optional[list] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
         all_modes_counted true: it is proven that none is missing up to the last one, equal ones included.
@@ -6186,8 +6207,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    "bonded"|"free"}; a and b are ordinals or body names. With per_body and
                    no interfaces, bodies whose faces are within 0.5 mm are bonded. The reply's
                    interfaces.bonded lists the pairs found: check none is missing. A body
-                   joined to nothing held is refused, and contact is refused (a joint that
-                   opens has no natural frequency).
+                   joined to nothing held is refused. Bonded faces are joined all over, which reads
+                   too high for a bolted joint: there leave the pair out and give the bolts.
+        bolts    : the bolts between the parts, as in run_fea_contact ({"face": <hole wall>, "grade":
+                   "8.8"} finds the rest). They are tightened first, and then the parts swing with the
+                   faces joined only where they stay pressed together, mostly a ring around each bolt.
+                   joint.pressed_area_mm2 of joint.touching_area_mm2 says how much that is. It holds for
+                   small vibrations, in which nothing slips or opens. bolts.verdict is that before any shaking.
+                   Without fixtures the bolted parts float. Not with temperature.
         masses   : what the part carries (a camera, motor or battery), so you do not have to
                    fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z]}].
                    Each is a point mass tied to the mean motion of its face, which stays free
@@ -6196,8 +6223,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    not modeled.
         loads    : the steady load the part vibrates under, as in run_fea_static. Tension raises
                    the frequencies and compression lowers them, to zero where the part buckles, so
-                   give every load that presses on a slender or thin part. Stress from tightening
-                   or welding is not counted.
+                   give every load that presses on a slender or thin part. The stress of tightened
+                   bolts or of welding does not change the stiffness here.
         temperature : heat, as in run_fea_static. A part that cannot expand is pressed and vibrates slower,
                    down to zero where it buckles. The material keeps the stiffness you give.
         body_loads : {"gravity_g":[0,0,-1]}, its own weight or a steady acceleration, likewise.
@@ -6241,6 +6268,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 loads=loads,
                 body_loads=body_loads,
                 temperature=temperature,
+                bolts=bolts,
             )
             ctx["n_modes"] = n_modes
             if up_to_hz is not None:
@@ -6690,6 +6718,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         shock_levels: Optional[Union[list, str]] = None,
         shock_q: float = 10.0,
         duration_s: Optional[float] = None,
+        bolts: Optional[list] = None,
+        interfaces: Optional[dict] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6734,6 +6764,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          the safety factors. Leave them out only when they are small. No rotation.
         temperature    : heat, as in run_fea_modal. Its stress counts too.
         masses         : what the part carries, as in run_fea_modal. They swing with it.
+        bolts, interfaces : how the parts are held together, as in run_fea_modal. The parts move as
+                         they do while the bolts keep them pressed and nothing slips. Whether the
+                         shaking makes them slip or opens the joint is not checked.
 
         Returns {ok, freqs_hz, shaking, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
         per_mode, citation, limitations}, random:{per_mode, total_grms, input_grms, ...} | degraded,
@@ -6751,7 +6784,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
-        Bolt preload is not in it: add that stress from a static study. Damping sets the size of
+        Bolt preload is not in it, also with bolts: add that stress from a static study. Damping sets the size of
         every resonance, so state where zeta comes from.
         """
         try:
@@ -6852,7 +6885,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     vibration_spec[key] = limit
             ctx = _build_modal_study(fixtures, material, mesh_fineness, False, 0, doc_id, bc_notes,
                                      masses=masses, loads=loads, body_loads=body_loads,
-                                     temperature=temperature)
+                                     temperature=temperature, bolts=bolts, interfaces=interfaces)
             study = ctx["study"]
             if every_mode:
                 study["up_to_hz"] = "input"

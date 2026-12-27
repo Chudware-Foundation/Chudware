@@ -3331,6 +3331,110 @@ TEST_CASE("bolts: only the squeeze of the bolt is set aside, not what else stres
     CHECK(judged(0, 100) == doctest::Approx(100));  // never more than the stress itself
 }
 
+TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff") {
+    // Two thin wide rings, which the bolt presses together only around itself. A ton hangs on the upper one, so that they
+    // act only as a spring. How far a small force bends the tight joint is solved with contact that may open and slide, and
+    // the frequency has to be sqrt(k / m).
+    Mesh m;
+    add_tube(m, 8, 24, 2, 5.5, 40.0, 0.0, 6.0, 0.0, 0.0);
+    add_tube(m, 8, 24, 2, 5.5, 40.0, 6.0, 6.0, 0.0, 0.0);
+    m = quadratic(m, true);
+    const auto rim = [&](double z) {
+        nlohmann::json samples = nlohmann::json::array();
+        for (int i : nodes_at_z(m, z))
+            if (std::hypot(m.points[i * 3], m.points[i * 3 + 1]) > 31.0)
+                samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+    };
+    const auto top = rim(12.0);
+    nlohmann::json study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
+                            {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}, {"density_g_cm3", 7.85}}},
+                            {"fixtures", nlohmann::json::array({rim(0.0)})},
+                            {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
+                            {"bolts", nlohmann::json::array({nlohmann::json{{"head", {0, 0, 12}}, {"nut", {0, 0, 0}}, {"size", "M10"},
+                                                                            {"grade", "8.8"}, {"preload_n", 20000}}})}};
+    const double force = 10.0, mass_g = 1e6;
+    const auto pulled = [&](double fx, double fz) {
+        auto s = study;
+        if (fx != 0.0 || fz != 0.0)
+            s["loads"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"type", "force"}, {"vector", {fx, 0, fz}}}});
+        auto out = chudware::sim::fea_run_static(s);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        return out["displacement"].get<std::vector<double>>();
+    };
+    // An even force on ten-node faces goes to the nodes in the middle of their edges, a third of each face to each.
+    std::map<int, double> share;
+    for (std::size_t e = 0; e < m.tets.size(); e += 10)
+        for (const auto& [f, mid] : {std::pair{std::array{0, 1, 2}, std::array{4, 5, 6}}, {std::array{0, 1, 3}, std::array{4, 8, 7}},
+                                     {std::array{1, 2, 3}, std::array{5, 9, 8}}, {std::array{0, 2, 3}, std::array{6, 9, 7}}}) {
+            std::array<Eigen::Vector3d, 3> p;
+            bool on = true;
+            for (std::size_t i = 0; i < 3; ++i) {
+                p[i] = Eigen::Vector3d::Map(&m.points[3 * static_cast<std::size_t>(m.tets[e + static_cast<std::size_t>(f[i])])]);
+                on = on && p[i].z() > 12 - 1e-6 && p[i].head<2>().norm() > 31.0;
+            }
+            if (on)
+                for (const int i : mid) share[m.tets[e + static_cast<std::size_t>(i)]] += (p[1] - p[0]).cross(p[2] - p[0]).norm() / 6;
+        }
+    REQUIRE(!share.empty());
+    const auto rest = pulled(0, 0);
+    const auto hz = [&](const std::vector<double>& u, int axis) {
+        double sum = 0, all = 0;
+        for (const auto& [node, w] : share) {
+            const std::size_t at = 3 * static_cast<std::size_t>(node) + static_cast<std::size_t>(axis);
+            sum += w * (u[at] - rest[at]), all += w;
+        }
+        return std::sqrt(force / (sum / all) * 1e6 / mass_g) / (2 * M_PI);
+    };
+    const double across = hz(pulled(force, 0), 0), along = hz(pulled(0, force), 2);
+
+    const auto swings = [&](nlohmann::json s, int modes) {
+        const auto out = chudware::sim::fea_run_modal(s, modes);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        CHECK(out["all_modes_counted"] == true);
+        return out;
+    };
+    auto heavy = study;
+    heavy["masses"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"mass_g", mass_g}}});
+    const auto swing = swings(heavy, 3);
+    CHECK(swing["n_rigid_modes"] == 0);
+    CHECK(swing["joint"]["pressed_area_mm2"].get<double>() < 0.6 * swing["joint"]["touching_area_mm2"].get<double>());
+    CHECK(swing["bolts"]["bolts"][0]["bolt_force_n"].get<double>() == doctest::Approx(20000).epsilon(1e-6));
+    auto f = swing["freqs_hz"].get<std::vector<double>>();
+    MESSAGE(f[0], ", ", f[1], " and ", f[2], " Hz; by stiffness ", across, " across and ", along, " along the bolt");
+    const std::size_t axial = along < across ? 0 : 2;
+    CHECK(f[axial] == doctest::Approx(along).epsilon(0.005));
+    CHECK(f[1] == doctest::Approx(across).epsilon(0.005));
+
+    // Glued over the whole face it is stiffer.
+    auto glued = heavy;
+    for (const char* key : {"bolts", "contact"}) glued.erase(key);
+    glued["interfaces"] = {{"default", "bonded"}};
+    const auto one = swings(glued, 3);
+    MESSAGE("glued: ", one["freqs_hz"].dump());
+    CHECK(one["freqs_hz"][axial].get<double>() > 1.1 * f[axial]);
+
+    // Turning slowly about the bolt changes little.
+    auto turning = heavy;
+    turning["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, 0, 0}}, {"rpm", 60}};
+    CHECK(swings(turning, 3)["freqs_hz"][axial].get<double>() == doctest::Approx(f[axial]).epsilon(0.01));
+
+    // In orbit nothing holds it.
+    study["fixtures"] = nlohmann::json::array();
+    const auto orbit = swings(study, 8);
+    CHECK(orbit["n_rigid_modes"] == 6);
+    glued.erase("masses");
+    glued["fixtures"] = nlohmann::json::array();
+    const auto whole = swings(glued, 8);
+    MESSAGE("free: ", orbit["freqs_hz"][6].dump(), " Hz, glued ", whole["freqs_hz"][6].dump());
+    CHECK(orbit["freqs_hz"][6].get<double>() < whole["freqs_hz"][6].get<double>());
+
+    study.erase("bolts");
+    CHECK(chudware::sim::fea_run_modal(study, 3)["error"].get<std::string>().find("needs the bolts") != std::string::npos);
+}
+
 TEST_CASE("bolts: a pull right under the head and nut splits by stiffness") {
     // Two springs side by side: the bolt takes k_bolt / (k_bolt + k_parts), no more and no less.
     // Too little would hide fatigue in the bolt. Pulled further out, the parts let go sooner and it takes less.

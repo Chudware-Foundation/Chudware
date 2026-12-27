@@ -727,7 +727,7 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
                ? s.definition[key] : json::array();
   };
   if (isStaticFamily(s.type) || s.type == StudyType::Fatigue)
-    for (const auto &bolt : takesJoints(s.type) ? s.bolts : list("bolts")) {
+    for (const auto &bolt : takesBolts(s.type) ? s.bolts : list("bolts")) {
       Condition c;
       c.sign.kind = BcKind::Bolt;
       if (!bolt.is_object()) continue;
@@ -752,7 +752,7 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
   const std::size_t bodies = mesh ? mesh->bodies.size() : 0;
   if (joins && bodies >= 2 && bodies <= 24) {
     const json &d = s.definition;
-    const bool hasContact = s.type == StudyType::Contact || (takesJoints(s.type) && !(s.bolts.empty() && s.welds.empty())) ||
+    const bool hasContact = s.type == StudyType::Contact || (takesBolts(s.type) && !(s.bolts.empty() && s.welds.empty())) ||
                             (d.is_object() && d.contains("contact") && d["contact"].is_object() &&
                              d["contact"].value("enabled", json(true)) != json(false));
     const json rules = d.is_object() && d.contains("interfaces") && d["interfaces"].is_object()
@@ -819,6 +819,7 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
         c.sign.kind = mode == "contact" ? BcKind::Contact : BcKind::Bond;
         c.title = "Body" + std::to_string(ids.first) + " and Body" + std::to_string(ids.second);
         c.value = mode == "contact" && welded(c.patch) ? "welded together"
+                  : mode == "contact" && vibrates(s.type) ? "joined where the bolts press them together"
                   : mode == "contact" ? "contact: push, but can separate"
                   : mode == "bonded" ? "bonded together"
                   : mode == "free"   ? "not connected"

@@ -1268,8 +1268,12 @@ void SimManager::finishStaticModalPrep(
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
     // Parts of an assembly that touch swing together. One that touches nothing held is refused by name.
-    if (vibrates(prep->type) && !study.contains("interfaces"))
+    if (vibrates(prep->type) && record.contains("bolts") && !record["bolts"].empty()) {
+      copyNativeKeys(study, record, {"bolts", "bolt_friction"});
+      if (!study.contains("contact")) study["contact"] = {{"max_gap_mm", 0.5}};
+    } else if (vibrates(prep->type) && !study.contains("interfaces")) {
       study["interfaces"] = {{"default", "bonded"}};
+    }
     if (isStaticFamily(prep->type) || prep->type == StudyType::Fatigue) {
       if (!solvesFriction(record)) // it replaces the grip that bolted faces have otherwise
         copyNativeKeys(study, record, {"bolt_friction"});
@@ -2073,7 +2077,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
                                        "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
-                                       "effective_mass", "all_modes_counted", "n_rigid_modes"});
+                                       "effective_mass", "all_modes_counted", "n_rigid_modes", "joint"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -2369,7 +2373,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   const std::string sid = s.id;
   nlohmann::json modalEvidence = nlohmann::json::object();
   copyNativeKeys(modalEvidence, modalRes,
-                 {"provenance", "mesh_quality", "input_hash", "warnings", "overlay_aicm"});
+                 {"provenance", "mesh_quality", "input_hash", "warnings", "overlay_aicm", "bolts", "joint"});
   st.rpc.call(
       "sim_freq_response", params,
       [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence),
@@ -2449,6 +2453,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
           stu.advResult = r.result;
           stu.advResult["modal_evidence"] = modalEvidence;
           stu.advResult["shaking"] = shaking;
+          copyNativeKeys(stu.advResult, modalEvidence, {"bolts", "joint"});
           stu.advisor = parseAdvisor(r.result);
           stu.warnings = savedresult::warnings(modalEvidence);
           if (const std::string band = r.result.value("band_warning", std::string()); !band.empty())

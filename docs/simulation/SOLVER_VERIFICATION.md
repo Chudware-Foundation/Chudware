@@ -423,6 +423,18 @@ than its thickness gets stiffer than this says. The stress of heat is in `G` (P2
 load the bound at the top of this proof holds only as closely as that stress is right. `mesh_error_percent` counts the lost
 stiffness: near buckling the same error of the mesh weighs more. Until December 2026 loads were left out, with a note.
 
+**Parts held by bolts.** Faces that are glued all over are stiffer than a bolted joint, which is pressed together only around each bolt.
+1. The study with contact and tightened bolts is solved first (P16), with the steady loads. At each point of the faces it says whether they press
+   on each other or stand apart.
+2. In a small enough swing about that state a pressed point stays pressed, and an open one stays open, because the pressure and the gap
+   change only a little. Bolted faces grip, so a pressed point does not slide either.
+3. So the joint acts as a linear spring: at every pressed point the same stiffness as in the contact study, in all three directions, and
+   each bolt with its own stiffness. That is added to `K`, and everything above holds for the sum. ∎
+
+`joint` says how much of the touching faces is pressed together. Where the pressure is only just zero the smallest swing opens or closes a
+point, but that is a line and has no area. Vibration that overcomes the grip or the clamp makes a joint softer and damps it. The study
+does not check that.
+
 **A part that turns.** Seen from the part, which turns steadily with `ω` about the axis `n`, supports and pull stand still.
 1. A point at `r` that moves by `u` is accelerated by `u″ + 2ω × u′ + ω × (ω × (r + u))`. The part that `r` gives is the pull of P19. It is
    a steady load, and its stress is in `G`. The part `−|ω|² m_⊥(u)` pulls a point farther out that is already out. The part `2ω × u′`
@@ -2381,6 +2393,9 @@ on a plate with a 3 mm fillet weld on each side.
 | Peak stress at a tightened M8 bolt, 4 and 2.5 mm mesh, and 4 mm quadratic | The pressure under its head, 167 MPa | 15 % and 7 % below, 10 % above |
 | Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 14 % and 5 % below, 3 % above |
 
+| Frequencies of the joint with a ton on its rim, along the bolt and across | `√(k/m)/2π`, `k` from the contact study under a small force | 0.01 % and 0.05 % |
+| The same with faces glued all over | The same | 12 times too high along the bolt |
+
 The bolt takes less when the pull is applied away from it. On the same rings, a pull near the outer edge gave
 the bolt 2.5 % of the load, where the spring formula says 15 %. The formula is on the safe side there.
 
@@ -2519,7 +2534,8 @@ How far each solver can be relied on today:
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
 | Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads take enough modes to move 90 % of the mass |
-| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, tightened bolts do not |
+| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, the stress of tightened bolts does not |
+| Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. Check that with the peak forces in a contact study. Glued faces instead read too high. No comparison with a measured joint yet |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |

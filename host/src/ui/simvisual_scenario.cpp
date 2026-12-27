@@ -82,6 +82,7 @@ struct Shot {
     render::DocMesh solved;     // the solver's own file of the result on screen
     bool blocks = false;        // the two blocks on the plate are there
     bool arm = false;     // the arm and its stop are in the model
+    bool plates = false;
     int partTab = -1;
     std::string board, network;
     std::vector<std::string> only;
@@ -1739,6 +1740,17 @@ void buildStates() {
         d["mesh_fineness"] = 0.5;
         return true;
     }, true, 900, nullptr, boltPictures});
+    // The same plates swing: joined only where the bolt presses them together.
+    s.push_back({"modal_bolted", "sim_new_modal", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-18, 200, 57.5})});
+        d["loads"] = json::array();
+        d["material"] = {{"name", "steel_a36"}, {"E_mpa", 200000.0}, {"nu", 0.29}, {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}};
+        d["bolts"] = json::array({{{"head", {0, 200, 77}}, {"nut", {0, 200, 50}}, {"size", "M5"}, {"grade", "8.8"}}});
+        d["masses"] = json::array({{{"faces", json::array({flat(st, {0, 0, 1}, {0, 200, 77})})}, {"mass_g", 20000.0}, {"at", {0, 200, 97}}}});
+        d["n_modes"] = 4;
+        d["mesh_fineness"] = 0.5;
+        return true;
+    }, true});
     // A rib on a plate, welded along both sides and pushed to and fro.
     s.push_back({"welded_rib", "sim_new_fatigue", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {0, 0, -1}, {0, 300, 50})});
@@ -1841,7 +1853,7 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if (s.name == "bolted_plates") {
+        if ((s.name == "bolted_plates" || s.name == "modal_bolted") && !std::exchange(g.plates, true)) {
             sm.handleCommand(st, "sim_material");
             const auto plate = [&](const char* name, double height, double z) {
                 return applyModel(st, json::array({boxOp(name, "new", 36, 36, height, {0, 200, z})})) &&
@@ -1950,12 +1962,15 @@ void simVisualTick(AppState& st) {
     case 6:
         if (st.rpc.busy() && pipingNow() - g.since < 60.0) return;
         if (!g.tabled) capture(s.name + "_result");
-        if (s.name == "modal_bodies" && !std::exchange(g.tabled, true)) g.since = pipingNow();
-        if (s.name == "modal_bodies" && pipingNow() - g.since < 12.0) {  // the table stands below the first screen
-            scenario_detail::shotScrollTo("Mode shape");
-            return;
+        // These stand below the first screen.
+        if (const char* below = s.name == "modal_bodies" ? "Mode shape" : s.name == "modal_bolted" ? "Clamped faces" : nullptr) {
+            if (!std::exchange(g.tabled, true)) g.since = pipingNow();
+            if (pipingNow() - g.since < 12.0) {
+                scenario_detail::shotScrollTo(below);
+                return;
+            }
+            capture(s.name + "_table");
         }
-        if (s.name == "modal_bodies") capture(s.name + "_mass");
         g.step = 0;
         g.pointed = false;
         to(7, 4);

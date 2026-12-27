@@ -347,6 +347,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
   }
   case StudyType::Modal:
     add("Modes", "Modes", SimNode::Study, kStepReady, {});
+    if (!s.bolts.empty()) add("Joints", "Bolts", SimNode::Study, kStepReady, {});
     break;
   case StudyType::Buckling:
     add("Modes", "Modes", SimNode::Study,
@@ -373,6 +374,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     add("Input", "Base excitation", SimNode::Study, ok ? kStepReady : kStepAttention,
         ok ? std::string()
            : std::string("Set base input and damping (0 to 1)."));
+    if (!s.bolts.empty()) add("Joints", "Bolts", SimNode::Study, kStepReady, {});
     break;
   }
   case StudyType::Contact: {
@@ -2045,8 +2047,9 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                                "Also finds every mode below this frequency, and the next one above it. 0 leaves it out.")))
         persist(st, s);
     }
-    kit::dimText("Loads and heat change the frequencies. The pull of bolts and welds is not counted.");
+    kit::dimText("Loads and heat change the frequencies.");
     kit::cardEnd();
+    drawJointsForm(st, s);
     return;
   case StudyType::Buckling:
     (void)takeFocus("modes");
@@ -2123,7 +2126,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
     (void)takeFocus("excitation");
     nlohmann::json changed;
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
-      kit::dimText("Loads and heat change the frequencies. The pull of bolts and welds is not counted.");
+      kit::dimText("Loads and heat change the frequencies.");
       const nlohmann::json record = studyToJson(s);
       kit::FieldGroup g("fr", "Random vibration");
       static const char *const kAxes[3] = {"X", "Y", "Z"};
@@ -2187,6 +2190,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
     kit::cardEnd();
     if (std::string error; !changed.is_null() && !configureActiveStudy(st, changed, error))
       st.toast(ui::ToastLevel::Error, error);
+    drawJointsForm(st, s);
     return;
   }
   case StudyType::Static:

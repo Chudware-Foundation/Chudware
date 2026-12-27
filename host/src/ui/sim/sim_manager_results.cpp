@@ -1605,6 +1605,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
     drawMovingMass(s);
+    drawJointResults(st, s);
   } else if (thermalFlow) {
     // Thermal / CHT result: cpMin/cpMax carry the surface (or solid)
     // temperature range; max and inlet are headline chips.
@@ -2152,6 +2153,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     kit::dimText(res.value("damping_assumption", std::string()).c_str());
     if (!shaking.contains("random"))
       kit::dimText("For random vibration, enter the test spectrum under Random vibration in the study's parameters.");
+    drawJointResults(st, s);
   } else if (s.type == StudyType::ThermalFea && haveRes) {
     const auto sm = res.value("summary", nlohmann::json::object());
     std::vector<kit::KeyValueItem> rows;

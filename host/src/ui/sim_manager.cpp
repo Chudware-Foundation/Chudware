@@ -766,14 +766,14 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
         {"therm_t_init_c", s.thermTInitC}}},
       {"result_summary", s.type == StudyType::Motion ? std::string() : s.summary},
   };
-  if (takesJoints(s.type)) {
+  if (takesBolts(s.type)) {
     if (s.type == StudyType::Contact)
       record["contact"] = {{"max_gap_mm", s.contactGapMm}};
     if (!s.bolts.empty()) {
       record["bolts"] = s.bolts;
       record["bolt_friction"] = s.boltFriction;
     }
-    if (!s.welds.empty())
+    if (takesJoints(s.type) && !s.welds.empty())
       record["welds"] = s.welds;
   }
   if (!masses.empty()) record["masses"] = std::move(masses);

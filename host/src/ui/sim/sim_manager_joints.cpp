@@ -232,7 +232,10 @@ void SimManager::drawJointsForm(AppState &st, Study &s) {
   bool changed = false;
   const bool contact = s.type == StudyType::Contact;
   (void)takeFocus("contact");
-  if (!contact && s.welds.empty())
+  if (vibrates(s.type) && s.bolts.empty())
+    kit::dimText("Parts that touch count as glued together, which makes a bolted joint too stiff. Where bolts hold them, "
+                 "click Bolt above, then the hole.");
+  if (s.type == StudyType::Fatigue && s.welds.empty())
     kit::dimText("Is the part welded? Click Weld above, then the line where two plates meet. A weld cracks long "
                  "before the metal around it, so the life is too long without it.");
   if (contact && s.bolts.empty() && s.welds.empty())
@@ -481,8 +484,12 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
   if (!jointVerdict(s, "bolts").empty()) {
     const json &report = s.advResult["bolts"];
     if (kit::cardBegin("bolt_results", "Bolts", "study_contact")) {
-      kit::inlineStatus(textOf(report, "headline", "").c_str(),
-                        verdictTone(textOf(report, "verdict", "")));
+      const kit::Tone tone = verdictTone(textOf(report, "verdict", ""));
+      if (vibrates(s.type))  // no reason for green: the shaking comes on top
+        kit::inlineStatus(("Before any shaking: " + textOf(report, "headline", "")).c_str(),
+                          tone == kit::Tone::Ok ? kit::Tone::Neutral : tone);
+      else
+        kit::inlineStatus(textOf(report, "headline", "").c_str(), tone);
       caveats(report);
       table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Of proof load"}, "Bolt",
             [&](const json &b, kit::MetricRow &row, std::string &tip) {
@@ -518,6 +525,15 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                     force(numberOf(f, "friction_needed_n", 0.0)) + ".";
             });
       assumptions(report);
+      double pressed = 0.0, touching = 0.0;
+      const json joint = s.advResult.value("joint", json());
+      if (finiteNumber(joint, "pressed_area_mm2", pressed) && finiteNumber(joint, "touching_area_mm2", touching)) {
+        const auto area = [&](double mm2) {
+          return kit::fmtQuantity(mm2 * u.lenFromMm * u.lenFromMm, (std::string(kit::unitText(u.len)) + "\xc2\xb2").c_str(), 3);
+        };
+        kit::keyValueRow("Pressed together", (area(pressed) + " of " + area(touching)).c_str());
+        kit::dimText("The parts swing joined only there. Whether the shaking makes them slip or opens the joint is not checked.");
+      }
     }
     kit::cardEnd();
   }

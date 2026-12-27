@@ -63,4 +63,14 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              const SimCancelToken& cancel_token = {}, const FeaMaterials& materials = {},
                              const std::vector<int>& roller_dofs = {});
 
+// The tightened joint as springs, for motions too small to open it or make it slide: every contact point that is pressed
+// holds in all directions, one that slides only along its normal, and the bolts pull as they do.
+struct TightJoint {
+    std::vector<RowSpring> springs;
+    double pressed_mm2 = 0.0, touching_mm2 = 0.0;  // of the faces that can touch
+};
+TightJoint tight_joint(const std::vector<ContactSpring>& contact, const FeaContactReport& state,
+                       const std::vector<double>& displacement, const std::vector<BoltSpec>& specs,
+                       const std::vector<FeaBolt>& bolts);
+
 }  // namespace chudware::sim

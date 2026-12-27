@@ -5422,3 +5422,11 @@ the movement in mm under a steady acceleration of one g; `sim_freq_response` tak
 never. `study.base_motion.duration_s`, above 0, is how long the random shaking lasts. The block then also has `duration_s` and `life_factor`,
 `life_s` over it, and no `cracks_while_shaking:` comes from the random shaking when that is 4 or more. `life_s` can have marks like the
 safety factors. `run_fea_frequency_response` takes `duration_s`, and `vibration_spec` takes `min_life_factor`.
+
+## Frequencies of parts held by bolts (2026-12-27, additive)
+
+`sim_run_modal` takes `study.bolts` with `study.contact`, as `sim_run_static` does. The bolts are tightened and the steady loads put on first. The
+parts then swing with their faces joined where they are pressed together, and with each bolt as a spring. Fixtures may be missing, as without
+bolts. The reply has `bolts`, the report of `sim_run_static`, and `joint {pressed_area_mm2, touching_area_mm2}`, but no `interfaces`. Warnings of
+the report start with `bolts:`. `temperature` is refused. Contact without bolts is refused as before. `run_fea_modal` and
+`run_fea_frequency_response` take `bolts`, and the second now `interfaces` too.
