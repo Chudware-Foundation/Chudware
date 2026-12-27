@@ -81,6 +81,36 @@ TEST_CASE("a clean solid has no default geometry findings; tiny step has selecta
     }
 }
 
+TEST_CASE("a cylindrical face counts both seam uses in its perimeter but reports the edge once") {
+    const TopoDS_Shape sleeve = BRepPrimAPI_MakeCylinder(2, 10).Face();
+    json options = {{"min_face_area", 0}, {"min_edge_length", 11}, {"sliver_ratio", 0.08},
+                    {"gap_tol", 0}};
+    const auto report = analyze(sleeve, options);
+    const auto& rows = report.at("findings");
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[0]["kind"] == "sliver_face");
+    const double circumference = 4 * std::acos(-1.0);
+    const double perimeter = 2 * (circumference + 10);
+    CHECK(rows[0]["value"].get<double>() == doctest::Approx(10 * circumference / (perimeter * perimeter)));
+    int short_edges = 0, open_edges = 0;
+    for (const auto& row : rows) {
+        if (row["kind"] == "short_edge") {
+            ++short_edges;
+            CHECK(row["value"].get<double>() == doctest::Approx(10));
+        }
+        if (row["kind"] == "open_edge") ++open_edges;
+    }
+    CHECK(short_edges == 1);
+    CHECK(open_edges == 2);
+
+    options["sliver_ratio"] = 0;
+    CHECK(has(analyze(sleeve, options), "short_edge"));
+    options["min_edge_length"] = 0;
+    const auto boundaries = analyze(sleeve, options);
+    REQUIRE(boundaries["findings"].size() == 2);
+    for (const auto& row : boundaries["findings"]) CHECK(row["kind"] == "open_edge");
+}
+
 TEST_CASE("explicit G1 inspection distinguishes sharp corners from fillet tangencies") {
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
     const json options = {{"include_discontinuities", true}};
