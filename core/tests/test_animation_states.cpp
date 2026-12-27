@@ -141,6 +141,70 @@ TEST_CASE("a static result says whether it grows in proportion to the load") {
   CHECK(proportional_to_load(with("plasticity", json{{"max_equivalent_plastic_strain", 0.0}})));
 }
 
+TEST_CASE("a part shaken along three axes in one run gives what three runs give, and their wear adds up") {
+  json shaken = study();
+  shaken["material"]["endurance_mpa"] = 20.0;
+  shaken["material"]["ultimate_mpa"] = 400.0;
+  shaken["loads"] = push_at_end();
+  const json motion = {{"accel_g", 2.0}, {"sweep_hz", {20.0, 5000.0}}, {"sweep_oct_min", 2.0}, {"psd", {{20.0, 0.01}, {2000.0, 0.01}}},
+                       {"duration_s", 60.0}, {"shock_levels", {{100.0, 20.0}, {5000.0, 200.0}}}};
+  const auto run = [&](const char* key, const json& along) {
+    json s = shaken;
+    s["base_motion"] = motion;
+    s["base_motion"][key] = along;
+    const json out = fea_run_modal(s, 6);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    return out["shaking"];
+  };
+  const std::vector<json> ways = {{1, 0, 0}, {0, 2, 0}, {0, 0.6, 0.8}};
+  const json together = run("axes", ways);
+  REQUIRE(together["axes"].size() == 3);
+  CHECK(together["axes"][1]["name"] == "Y");
+  CHECK(together["axes"][2]["name"] == "(0, 0.6, 0.8)");
+  double sum = 0.0, most = 0.0;
+  for (const char* kind : {"sine", "random", "shock"}) CHECK(together[kind]["von_mises"].size() == together[kind]["movement"].size() / 3);
+  for (std::size_t i = 0; i < 3; ++i) {
+    json alone = run("direction", ways[i]);
+    for (const char* kind : {"sine", "random", "shock"}) {
+      CAPTURE(i);
+      CAPTURE(kind);
+      CHECK(together[kind]["max_von_mises_mpa"].get<double>() >= together["axes"][i][kind]["max_von_mises_mpa"].get<double>());
+      if (together[kind]["direction"] == together["axes"][i]["direction"]) CHECK(together[kind]["von_mises"] == alone[kind]["von_mises"]);
+      for (const char* field : {"von_mises", "movement"}) alone[kind].erase(field);
+      for (const auto& [key, value] : alone[kind].items()) {  // down to the last digit but the rounding of a sum in another order
+        CAPTURE(key);
+        if (value.is_number()) CHECK(together["axes"][i][kind][key].get<double>() == doctest::Approx(value.get<double>()).epsilon(1e-5));
+      }
+      CHECK(together["axes"][i][kind]["supports"].size() == alone[kind]["supports"].size());
+      CHECK(together["axes"][i][kind]["supports"][0]["max_force_n"].get<double>() ==
+            doctest::Approx(alone[kind]["supports"][0]["max_force_n"].get<double>()).epsilon(1e-5));
+    }
+    const double used = alone["life"]["used"];
+    sum += used, most = std::max(most, used);
+  }
+  const json& life = together["life"];
+  MESSAGE("life of all: ", life.dump(), ", each axis at its own worst place: ", sum);
+  CHECK(life["used"].get<double>() <= 1.0001 * sum);
+  CHECK(life["used"].get<double>() >= 0.9999 * most);
+  double axes = 0.0, kinds = 0.0;
+  for (const json& share : life["used_by_axis"]) axes += share.get<double>();
+  for (const json& share : life["used_by"]) kinds += share.get<double>();
+  CHECK(axes == doctest::Approx(life["used"].get<double>()).epsilon(1e-4));
+  CHECK(kinds == doctest::Approx(axes).epsilon(1e-4));
+
+  // Three times along one axis wears three times as much.
+  const double thrice = run("axes", {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}})["life"]["used"], once = run("direction", {0, 0, 1})["life"]["used"];
+  CHECK(thrice == doctest::Approx(3.0 * once).epsilon(1e-4));
+
+  json wrong = shaken;
+  wrong["base_motion"] = motion;
+  wrong["base_motion"]["axes"] = {{1, 0, 0}, {0, 0, 0}};
+  CHECK(has(fea_run_modal(wrong, 3).value("error", ""), "one of them has no length"));
+  wrong["base_motion"]["axes"] = {{1, 0, 0}};
+  wrong["base_motion"]["direction"] = {0, 0, 1};
+  CHECK(has(fea_run_modal(wrong, 3).value("error", ""), "not both"));
+}
+
 TEST_CASE("a modal study with shaking supports reports stress, and refuses what it cannot read") {
   json shaken = study();
   shaken["base_motion"] = {{"direction", {0, 0, 3}}, {"accel_g", 2.0}, {"sweep_hz", {20.0, 5000.0}}};

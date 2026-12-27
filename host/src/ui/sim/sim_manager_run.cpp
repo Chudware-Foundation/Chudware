@@ -193,18 +193,20 @@ std::string simExportPath(const std::string &docId,
 
 // The base motion of a vibration study as the user set it.
 struct Shake {
-  std::array<double, 3> axis{};
+  nlohmann::json direction; // one, or a list of those that follow each other
   double damping = 0.02, accelG = 1.0;
 };
 Shake shakeOf(const nlohmann::json &record) {
   Shake out;
-  int direction = 2;
+  int picked = 2;
   if (const auto adv = record.find("adv"); adv != record.end() && adv->is_object()) {
-    if (adv->contains("fr_dir") && (*adv)["fr_dir"].is_number_integer()) direction = (*adv)["fr_dir"].get<int>();
+    if (adv->contains("fr_dir") && (*adv)["fr_dir"].is_number_integer()) picked = (*adv)["fr_dir"].get<int>();
     finiteNumber(*adv, "fr_zeta", out.damping);
     finiteNumber(*adv, "fr_base_g", out.accelG);
   }
-  out.axis[(size_t)(direction < 0 || direction > 2 ? 2 : direction)] = 1.0;
+  out.direction = record.value("excitation_dir", nlohmann::json());
+  if (const auto axes = vibration::axes(out.direction, picked); axes.size() == 1) out.direction = axes[0];
+  else if (!axes.empty()) out.direction = axes; // the engine refuses what cannot be read
   return out;
 }
 
@@ -1346,7 +1348,8 @@ void SimManager::finishStaticModalPrep(
     if (prep->type == StudyType::FreqResponse) {
       const Shake shake = shakeOf(record);
       auto &motion = study["base_motion"];
-      motion = {{"direction", record.value("excitation_dir", nlohmann::json(shake.axis))},
+      const bool several = shake.direction.is_array() && !shake.direction.empty() && shake.direction[0].is_array();
+      motion = {{several ? "axes" : "direction", shake.direction},
                 {"damping", record.value("zeta", nlohmann::json(shake.damping))},
                 {"accel_g", record.value("base_accel_g", nlohmann::json(shake.accelG))},
                 {"sweep_hz", record.value("sweep_hz", nlohmann::json{10.0, 2000.0})}};
@@ -2361,7 +2364,8 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
       {"participation", modalRes.value("participation", nlohmann::json::array())},
       {"steady_shape", modalRes.value("steady_shape", nlohmann::json())},
       {"n_nodes", modalRes.value("n_nodes", 0)},
-      {"excitation_dir", shake.axis},
+      {"more_steady_shapes", modalRes.value("more_steady_shapes", nlohmann::json::array())},
+      {"excitation_dir", shake.direction},
       {"zeta", shake.damping},
       {"base_accel_g", shake.accelG},
   };
@@ -2371,7 +2375,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
       for (const char *field : {"von_mises", "movement"}) shaking[kind].erase(field); // in the overlay
   params["shaking"] = shaking;
   copyNativeKeys(params, record,
-                 {"excitation_dir", "zeta", "base_accel_g",
+                 {"zeta", "base_accel_g",
                   "sweep_hz", "sine_levels", "psd_breakpoints", "vibration_spec", "damping_levels"});
   advRunning_ = true;
   advRunningStudyId_ = s.id;

@@ -288,7 +288,7 @@ def _sim_freq_response(params: dict) -> dict:
     """Validate and post-process a core modal result into harmonic and random response."""
     try:
         from ..sim.vibration import (
-            band_warning, checked_points, damping_note, evaluate_vibration_spec, harmonic_response, random_response,
+            band_warning, checked_points, damping_note, respond_along,
             with_resonances)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"vibration post-processing unavailable: {exc}",
@@ -312,12 +312,14 @@ def _sim_freq_response(params: dict) -> dict:
             raise ValueError("need participation from a modal solve; re-run the modal study")
         direction_raw = params.get("excitation_dir")
         direction_raw = [0.0, 0.0, 1.0] if direction_raw is None else direction_raw
-        if not isinstance(direction_raw, (list, tuple)) or len(direction_raw) != 3:
-            raise ValueError("excitation_dir must contain three components")
-        excitation_dir = [float(value) for value in direction_raw]
-        if (any(not math.isfinite(value) for value in excitation_dir)
-                or not any(value != 0.0 for value in excitation_dir)):
-            raise ValueError("excitation_dir must be finite and non-zero")
+        several = isinstance(direction_raw, (list, tuple)) and direction_raw and isinstance(direction_raw[0], (list, tuple))
+        axes = []
+        for raw in direction_raw if several else [direction_raw]:
+            if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+                raise ValueError("excitation_dir must contain three components")
+            axes.append([float(value) for value in raw])
+            if any(not math.isfinite(value) for value in axes[-1]) or not any(value != 0.0 for value in axes[-1]):
+                raise ValueError("excitation_dir must be finite and non-zero")
         zeta = _finite_param(params, "zeta", 0.02, positive=True)
         if zeta >= 1.0:
             raise ValueError("zeta must be less than 1 for modal resonance response")
@@ -337,28 +339,22 @@ def _sim_freq_response(params: dict) -> dict:
             raise ValueError("sweep_hz must contain finite positive frequencies")
         sweep = with_resonances(sweep, freqs)
 
-        harmonic = harmonic_response(
+        spec = params.get("vibration_spec")
+        if spec is not None and not isinstance(spec, dict):
+            raise ValueError("vibration_spec must be an object")
+        psd_input = params.get("psd_breakpoints") or None
+        harmonic, found, verdict = respond_along(
+            axes, [params.get("steady_shape"), *(params.get("more_steady_shapes") or [])],
+            spec=spec, shaking=params.get("shaking"), sweep_hz=sweep, base_accel_g=base_accel,
+            sine_levels=params.get("sine_levels") or None, psd=psd_input,
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
-            participation=participation, excitation_dir=excitation_dir, sweep_hz=sweep,
-            zeta=zeta, base_accel_g=base_accel, sine_levels=params.get("sine_levels") or None,
-            steady_shape=params.get("steady_shape"), damping_levels=damping_levels)
-        psd_input = params.get("psd_breakpoints")
+            participation=participation, zeta=zeta, damping_levels=damping_levels)
         if psd_input:
-            random: dict = random_response(
-                freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
-                participation=participation, excitation_dir=excitation_dir,
-                psd_breakpoints=psd_input, zeta=zeta, steady_shape=params.get("steady_shape"),
-                damping_levels=damping_levels)
-            random["ok"] = True
+            random: dict = {**(found or {}), "ok": bool(found)}
         else:
             random = {"ok": False, "reason": "no_psd_provided",
                       "hint": "Provide psd_breakpoints=[[f_hz, g2_per_hz], ...] for "
                               "the response to random vibration."}
-        spec = params.get("vibration_spec")
-        if spec is not None and not isinstance(spec, dict):
-            raise ValueError("vibration_spec must be an object")
-        verdict = evaluate_vibration_spec(
-            spec, harmonic, random if random.get("ok") else None, params.get("shaking"))
     except (TypeError, ValueError, OverflowError) as exc:
         return {"ok": False, "error": f"invalid frequency-response setup: {exc}"}
 

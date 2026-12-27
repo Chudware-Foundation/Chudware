@@ -23,11 +23,13 @@ import pytest
 
 from ..sim.vibration import (
     _on_log_paper,
+    axis_name,
     band_warning,
     checked_points,
     evaluate_vibration_spec,
     harmonic_response,
     random_response,
+    respond_along,
     sdof_transmissibility,
 )
 
@@ -379,9 +381,10 @@ def test_random_response_does_not_depend_on_the_mesh():
 
 
 def test_motion_across_a_mode_does_not_excite_it():
+    across = {**_sdof_mode(100.0), "excitation_dir": [1.0, 0.0, 0.0]}
+    assert harmonic_response(sweep_hz=[100.0], **across)["peak_accel_g"] == pytest.approx(1.0)  # it follows its supports
     with pytest.raises(ValueError, match="participates"):
-        harmonic_response(sweep_hz=[100.0], **{**_sdof_mode(100.0),
-                                               "excitation_dir": [1.0, 0.0, 0.0]})
+        harmonic_response(sweep_hz=[100.0], **{**across, "participation": [0.0, 0.0, 0.0]})
 
 
 # ---------------------------------------------------------------------------
@@ -499,6 +502,32 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     harmonic["sweep_hz"] = [10.0, 2000.0]
     late = evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, {"sine": {"min_fos": 3.0}})
     assert late["passed"] is False and "resonances above it are missing" in late["checks"][0]["reason"]
+
+
+def test_every_axis_of_a_test_in_three_axes_is_judged():
+    # A mass that swings along x at 50 Hz and along y at 80, stiff along z.
+    basis = dict(freqs_hz=[50.0, 80.0], mode_shapes_flat=[1, 0, 0, 0, 1, 0], n_nodes=1, participation=[1, 0, 0, 0, 0.5, 0],
+                 zeta=0.02)
+    axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    kwargs = dict(sweep_hz=[20.0, 50.0, 79.0], base_accel_g=1.0, sine_levels=None, psd=[[20, 0.01], [79, 0.01]])
+    shaking = {"life": {"life_factor": 5.0}, "axes": [{"sine": {"min_fos": fos}} for fos in (3.0, 1.2, 9.0)]}
+    spec = {"min_safety_factor": 1.5, "min_life_factor": 4.0, "max_peak_accel_g": 30.0}
+    sine, random, verdict = respond_along(axes, [None] * 3, spec=spec, shaking=shaking, **kwargs, **basis)
+    alone = [respond_along([d], [None], spec=None, shaking=None, **kwargs, **basis) for d in axes]
+    assert [a["peak_accel_g"] for a in sine["axes"]] == [one[0]["peak_accel_g"] for one in alone]
+    assert [a["total_grms"] for a in random["axes"]] == [one[1]["total_grms"] for one in alone]
+    assert (sine["direction"], sine["peak_accel_g"]) == ([1, 0, 0], max(one[0]["peak_accel_g"] for one in alone))
+    assert [(c["check"], c.get("axis"), c["passed"]) for c in verdict["checks"] if not c["passed"]] == [("min_safety_factor", "Y", False)]
+    assert [c for c in verdict["checks"] if c["check"] == "min_life_factor"] == [
+        {"check": "min_life_factor", "limit": 4.0, "actual": 5.0, "passed": True}]
+    assert not verdict["passed"]
+    shaking["axes"][1]["sine"]["min_fos"] = 2.0
+    assert respond_along(axes, [None] * 3, spec=spec, shaking=shaking, **kwargs, **basis)[2]["passed"]
+    sine, random, verdict = respond_along(axes, [None] * 3, spec={"typo": 1}, shaking=shaking, **kwargs, **basis)
+    assert random and not verdict["passed"] and "no recognized keys" in verdict["reason"]
+    with pytest.raises(ValueError, match="run the study again"):
+        respond_along(axes, [None], spec=None, shaking=shaking, **kwargs, **basis)
+    assert (axis_name([0, -2, 0]), axis_name([0, 3, 4])) == ("Y", "(0, 0.6, 0.8)")
 
 
 def test_a_bolted_joint_that_slips_passes_no_limit():

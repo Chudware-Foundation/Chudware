@@ -1551,6 +1551,20 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});
+    // The same along all three axes, one after the other, with the sine of a sweep.
+    const auto threeAxes = [](AppState& st, json& d) {
+        d["masses"] = json::array({{{"faces", json::array({wallInner(st)})}, {"mass_g", 500.0}, {"at", {-15, 0, 35}}}});
+        d["duration_s"] = 120.0;
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        d["adv"]["fr_dir"] = 3;
+        d["sweep_oct_min"] = 2.0;
+        d["psd_breakpoints"] = chudware::sim::launch_levels("gevs_acceptance");
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"vibration_axes", "sim_new_freqresp", threeAxes, true});
+    s.push_back({"vibration_axes_setup", "sim_new_freqresp", threeAxes, false});
     s.push_back({"vibration_shock", "sim_new_freqresp", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
         d["loads"] = json::array();
@@ -2010,7 +2024,7 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest" : nullptr) {
+                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
                 scenario_detail::shotScrollTo(below, nullptr, true);

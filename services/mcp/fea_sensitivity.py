@@ -115,12 +115,18 @@ def answers(result: dict) -> dict[str, float]:
     take("", result.get("summary"), ("max_von_mises_mpa", "min_fos", "max_disp_mm"))
     if "summary" in result:
         joints("", result)
-    for kind, block in (result.get("shaking") or {}).items():
-        if isinstance(block, dict):
-            take(f"{kind}.", block, ("max_von_mises_mpa", "min_fos", "endurance_fos", "max_disp_mm", "life_s"))
-            joints(f"{kind}.", block)
+    for prefix, block in _shaken(result):
+        take(prefix, block, ("max_von_mises_mpa", "min_fos", "endurance_fos", "max_disp_mm", "life_s"))
+        joints(prefix, block)
     # The solver writes 15 for every higher factor, so a change could not be seen there.
     return {k: v for k, v in out.items() if v != 0.0 and not (k.endswith("fos") and v >= 15.0)}
+
+
+def _shaken(result: dict) -> list[tuple[str, dict]]:
+    """Each block of the shaking and what its numbers are called: "sine." or, along several axes, "X.sine."."""
+    shaking = result.get("shaking") or {}
+    axes = [(f"{axis['name']}.", axis) for axis in shaking.get("axes") or []] or [("", shaking)]
+    return [(f"{name}{kind}.", axis[kind]) for name, axis in axes for kind in ("sine", "random", "shock") if isinstance(axis.get(kind), dict)]
 
 
 def mesh_errors(result: dict) -> dict[str, float]:
@@ -129,7 +135,7 @@ def mesh_errors(result: dict) -> dict[str, float]:
     rigid = int(result.get("n_rigid_modes") or 0)
     for i, error in enumerate((result.get("mesh_error_percent") or [])[rigid:rigid + _SHOWN_MODES], 1):
         out[f"mode_{i}_hz"] = error
-    for prefix, block in [("", result.get("summary")), *((f"{k}.", v) for k, v in (result.get("shaking") or {}).items())]:
+    for prefix, block in [("", result.get("summary")), *_shaken(result)]:
         if isinstance(block, dict):
             for key in ("max_von_mises_mpa", "min_fos"):
                 out[prefix + key] = block.get("peak_stress_mesh_error_percent")

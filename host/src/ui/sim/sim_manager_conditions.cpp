@@ -8,6 +8,7 @@
 #include "../viewport_panel.h"
 #include "pipe_sketch.h"
 #include "sim_scene.h"
+#include "vibration_limits.h"
 
 #include <cfloat>
 
@@ -681,15 +682,12 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
     c.title = "Base shaking";
     c.node = SimNode::Study;
     c.selected = node_ == SimNode::Study;
-    P3 axis{};
-    axis[s.frDir < 0 || s.frDir > 2 ? 2 : s.frDir] = 1.0f;
-    if (const auto authored = point3(s.definition, "excitation_dir")) axis = *authored;
-    c.sign.vec = axis;
-    if (std::isfinite(s.frBaseG) && s.frBaseG > 0.0f) {
-      std::string way = directionText(axis);
-      if (!way.empty() && (way[0] == '+' || way[0] == '-')) way.erase(0, 1);
-      c.value = shakingText(s) + ", back and forth in " + way;
-    } else c.missing = "No base input set";
+    const auto axes = vibration::axes(s.definition.is_object() ? s.definition.value("excitation_dir", json()) : json(), s.frDir);
+    for (const auto &axis : axes) c.shakes.push_back({float(axis[0]), float(axis[1]), float(axis[2])});
+    if (!axes.empty()) c.sign.vec = c.shakes[0];
+    if (std::isfinite(s.frBaseG) && s.frBaseG > 0.0f)
+      c.value = shakingText(s) + ", back and forth along " + vibration::axisNames(axes) + (axes.size() > 1 ? ", one after the other" : "");
+    else c.missing = "No base input set";
     for (std::size_t i = firstSupport; i < out.size(); ++i)
       if (out[i].node == SimNode::Fixtures)
         c.faces.insert(c.faces.end(), out[i].faces.begin(), out[i].faces.end());
@@ -922,6 +920,11 @@ const std::vector<SimManager::ConditionBatch> &SimManager::collectConditionBatch
       c.marks.push_back({at, {0, 0, 0}, FLT_MAX});
     } else if (!textOnly && !empty) {
       for (const auto &face : faces) render::appendBcFace(g, c.sign, face, reach, c.strength);
+      for (std::size_t i = 1; i < c.shakes.size(); ++i) {
+        render::BcSign other = c.sign;
+        other.vec = c.shakes[i];
+        for (const auto &face : faces) render::appendBcFace(g, other, face, reach, c.strength);
+      }
     }
     if (turning && (count || c.point))
       render::appendMoment(g, c.point ? *c.point : middle, c.moment, 0.55f * reach);

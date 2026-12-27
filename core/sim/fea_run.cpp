@@ -8261,7 +8261,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
                                element_materials, ties,
                                base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load,
-                               supports.roller_dofs, up_to_hz, tight.joint.springs, mass_percent);
+                               supports.roller_dofs, up_to_hz, tight.joint.springs, mass_percent,
+                               base_motion ? base_motion->more_directions : std::vector<Eigen::Vector3d>{});
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
     PartMovement movement;
@@ -8493,6 +8494,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (base_motion) {
         chudware::prof::phases::PhaseScope _p("post");
         out["steady_shape"] = r.steady_shape;
+        if (!r.more_steady_shapes.empty()) out["more_steady_shapes"] = r.more_steady_shapes;
         const auto material_at = [&](int node) -> const json& {
             if (!per_body_material) return material;
             const std::size_t body = body_index_of(mesh_quality, node);
@@ -8510,10 +8512,21 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             const int node = static_cast<int>(i);
             strengths[i] = {strength(node, "yield_mpa"), strength(node, "endurance_mpa"), strength(node, "ultimate_mpa")};
         }
-        chudware::sim::ShakenPart shaken{points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
-                                         r.steady_shape, {}, mesh_quality.edge_median_mm, bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
-                                         heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr};
-        std::optional<chudware::sim::WeldsWhileShaken> weld_terms;
+        chudware::sim::HeldWhileShaken held;
+        held.places = chudware::sim::held_places(points, tets, nodes_per_elem, supports.fixtures);
+        if (loaded) held.steady = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_load);
+        std::vector<chudware::sim::ShakenAlong> axes;
+        for (std::size_t i = 0; i <= r.more_steady_shapes.size(); ++i) {
+            const bool more = i > 0;
+            if (more && r.held_force.cols() > 0) r.held_force.col(0) = r.more_held_force.col(static_cast<Eigen::Index>(i) - 1);
+            held.terms = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_force);
+            axes.push_back({more ? base_motion->more_directions[i - 1] : base_motion->direction,
+                            {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
+                             more ? r.more_steady_shapes[i - 1] : r.steady_shape, {}, mesh_quality.edge_median_mm,
+                             bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
+                             heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},
+                            held, std::nullopt});
+        }
         if (welded) {
             // Welding leaves the metal beside each line weaker, not softer, so this comes after the solve.
             FeaMaterials softened = element_materials;
@@ -8529,18 +8542,16 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 double& yield = strengths[static_cast<std::size_t>(tets[k])].yield_mpa;
                 yield = std::min(yield, softened.materials[softened.elem_material[k / static_cast<std::size_t>(nodes_per_elem)]].yield_mpa);
             }
-            shaken.unjudged.assign(points.size() / 3, 0);
-            for (const int node : welds.under_beads()) shaken.unjudged[static_cast<std::size_t>(node)] = 1;
-            weld_terms = chudware::sim::welds_while_shaken(welds.spots(joints), shaken);
+            for (chudware::sim::ShakenAlong& at : axes) {
+                at.part.unjudged.assign(points.size() / 3, 0);
+                for (const int node : welds.under_beads()) at.part.unjudged[static_cast<std::size_t>(node)] = 1;
+                at.welds = chudware::sim::welds_while_shaken(welds.spots(joints), at.part);
+            }
         }
         std::vector<std::string> texts;
-        chudware::sim::HeldWhileShaken held;
-        held.places = chudware::sim::held_places(points, tets, nodes_per_elem, supports.fixtures);
-        held.terms = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_force);
-        if (loaded) held.steady = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_load);
         out["shaking"] = chudware::sim::shaking_report(
-            std::move(shaken), *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
-            bolted ? &tight.joint : nullptr, &held, weld_terms ? &*weld_terms : nullptr);
+            std::move(axes), *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
+            bolted ? &tight.joint : nullptr);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
         for (const std::string& text : texts) {
             if (!out.contains("warnings")) out["warnings"] = json::array();

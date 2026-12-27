@@ -793,10 +793,12 @@ def _surface_issues(study: dict) -> list[dict]:
             })
     if "frequency_response" in kind or "vibration" in kind:
         direction = study.get("excitation_dir", [0.0, 0.0, 1.0])
-        direction_drives = (
-            isinstance(direction, (list, tuple))
-            and len(direction) == 3
-            and any((_finite_float(value) or 0.0) != 0.0 for value in direction)
+        several = isinstance(direction, (list, tuple)) and direction and isinstance(direction[0], (list, tuple))
+        direction_drives = direction == "xyz" or all(
+            isinstance(d, (list, tuple))
+            and len(d) == 3
+            and any((_finite_float(value) or 0.0) != 0.0 for value in d)
+            for d in (direction if several else [direction])
         )
         harmonic = (_finite_float(study.get("base_accel_g", 1.0)) or 0.0) != 0.0
         random_input = bool(study.get("psd_breakpoints"))

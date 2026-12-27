@@ -4,18 +4,76 @@
 // factors (contracts/worker_rpc.md, "Stress while the supports shake").
 #pragma once
 
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "loose_note.h"
 
 namespace ui::vibration {
+
+// The directions the supports shake in, one after the other. `authored` is the study's own: one direction, a list of them
+// or "xyz". Without it the axis picked, 3 for all three. Empty when it cannot be read.
+inline std::vector<std::array<double, 3>> axes(const nlohmann::json &authored, int picked) {
+  std::vector<std::array<double, 3>> out;
+  if (authored.is_null() || authored == "xyz") {
+    if (picked == 3 || !authored.is_null()) return {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    out.push_back({});
+    out[0][(std::size_t)(picked < 0 || picked > 2 ? 2 : picked)] = 1.0;
+    return out;
+  }
+  if (!authored.is_array() || authored.empty()) return {};
+  const bool several = authored[0].is_array();
+  for (std::size_t i = 0; i < (several ? authored.size() : 1); ++i) {
+    const auto &one = several ? authored[i] : authored;
+    if (!one.is_array() || one.size() != 3) return {};
+    out.push_back({});
+    for (std::size_t k = 0; k < 3; ++k) {
+      if (!one[k].is_number()) return {};
+      out.back()[k] = one[k].get<double>();
+    }
+  }
+  return out;
+}
+
+// X, Y, Z, or the numbers of a slanted direction, as the engine names it.
+inline std::string axisName(const std::array<double, 3> &d) {
+  const double size = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  for (std::size_t k = 0; k < 3; ++k)
+    if (std::fabs(d[k]) > (1.0 - 1e-9) * size) return std::string(1, "XYZ"[k]);
+  char text[64];
+  std::snprintf(text, sizeof text, "(%.3g, %.3g, %.3g)", d[0] / size, d[1] / size, d[2] / size);
+  return text;
+}
+inline std::string axisNames(const std::vector<std::array<double, 3>> &all) {
+  std::string out;
+  for (std::size_t i = 0; i < all.size(); ++i) out += (i == 0 ? "" : i + 1 == all.size() ? " and " : ", ") + axisName(all[i]);
+  return out;
+}
+
+// The results of each axis: the whole block for a study along one, else its `axes`, which hold every axis and not only the
+// hardest one.
+inline std::vector<nlohmann::json> eachAxis(const nlohmann::json &shaking) {
+  if (shaking.is_object() && shaking.contains("axes") && shaking["axes"].is_array())
+    return shaking["axes"].get<std::vector<nlohmann::json>>();
+  return {shaking};
+}
+// ", along X" for a block of a study along several axes.
+inline std::string along(const nlohmann::json &shaking, const nlohmann::json &block) {
+  if (shaking.is_object() && shaking.contains("axes") && shaking["axes"].is_array())
+    for (const auto &axis : shaking["axes"])
+      if (block.contains("name") ? axis["name"] == block["name"] : axis["direction"] == block.value("direction", nlohmann::json()))
+        return ", along " + axis.value("name", std::string());
+  return {};
+}
 
 struct Limits {
   std::string text;     // empty: no limit was set
@@ -40,6 +98,7 @@ inline Limits limits(const nlohmann::json &verdict) {
                              : check == "min_life_factor"   ? "life factor"
                              : factor                       ? "endless-life factor"
                                                             : "peak response";
+    const std::string where = c.contains("axis") ? " along " + c.value("axis", std::string()) : "";
     char limit[32], actual[32];
     std::snprintf(limit, sizeof limit, factor ? "%.4g" : "%.4g g", c["limit"].get<double>());
     const auto add = [](std::string &list, const std::string &item) { list += (list.empty() ? "" : ", ") + item; };
@@ -55,12 +114,12 @@ inline Limits limits(const nlohmann::json &verdict) {
     if (factor ? beyond < 0.0 : beyond > 0.0) {
       out.over = true;
       if (!factor) (random ? out.randomOver : out.peakOver) = true;
-      add(over, name + " " + actual + ", limit " + limit);
+      add(over, name + " " + actual + where + ", limit " + limit);
     } else if (!c.value("passed", false)) {
       out.open = true;
-      add(open, name + " " + actual + " is " + (factor ? "above " : "under ") + limit + ", but resonances are missing");
+      add(open, name + " " + actual + where + " is " + (factor ? "above " : "under ") + limit + ", but resonances are missing");
     } else {
-      add(held, name + " " + actual + ", limit " + limit);
+      add(held, name + " " + actual + where + ", limit " + limit);
     }
   }
   if (out.over)
@@ -76,15 +135,16 @@ inline Limits limits(const nlohmann::json &verdict) {
 // a sharp inner corner or a loose element follows the mesh.
 inline std::optional<double> lowest(const nlohmann::json &shaking, const char *key) {
   std::optional<double> least;
-  for (const char *kind : {"sine", "random", "shock"}) {
-    if (!shaking.is_object() || !shaking.contains(kind)) continue;
-    if (std::string_view(kind) == "shock" && std::string_view(key) == "endurance_fos") continue; // one shock tires nothing
-    const auto &block = shaking[kind];
-    auto value = loosenote::elsewhere(block, key);
-    if (!value && block.contains(key) && block[key].is_number()) value = block[key].get<double>();
-    if (!value) return std::nullopt;
-    if (!least || *value < *least) least = value;
-  }
+  for (const auto &axis : eachAxis(shaking))
+    for (const char *kind : {"sine", "random", "shock"}) {
+      if (!axis.is_object() || !axis.contains(kind)) continue;
+      if (std::string_view(kind) == "shock" && std::string_view(key) == "endurance_fos") continue; // one shock tires nothing
+      const auto &block = axis[kind];
+      auto value = loosenote::elsewhere(block, key);
+      if (!value && block.contains(key) && block[key].is_number()) value = block[key].get<double>();
+      if (!value) return std::nullopt;
+      if (!least || *value < *least) least = value;
+    }
   return least;
 }
 
@@ -139,21 +199,27 @@ inline Strength strength(const nlohmann::json &shaking) {
   out.fos = lowest(shaking, "min_fos");
   out.endures = lowest(shaking, "endurance_fos");
   // Whether the vibration of one kind cracks the part before it has gone on for long enough.
+  const auto along = eachAxis(shaking);
   const auto tiredBy = [&](const char *kind, const char *key, std::optional<double> &life, std::optional<double> &lives) {
-    if (!shaking.is_object() || !shaking.contains(kind)) return false;
-    const nlohmann::json own{{kind, shaking[kind]}};
-    life = lowest(own, key);
-    // The engine counts small peaks too, so it has a life for a part that stands this for ever.
-    const auto endures = lowest(own, "endurance_fos");
-    if (life && (*life >= kEndlessLife || (endures && *endures >= 1.0))) life.reset();
-    if (life) lives = lowest(own, "life_factor");
-    return endures && *endures < 1.0 && !(lives && *lives >= kLives);
+    bool tires = false;
+    for (const auto &axis : along) {
+      if (!axis.is_object() || !axis.contains(kind)) continue;
+      const nlohmann::json own{{kind, axis[kind]}};
+      auto lasts = lowest(own, key);
+      // The engine counts small peaks too, so it has a life for a part that stands this for ever.
+      const auto endures = lowest(own, "endurance_fos");
+      if (lasts && (*lasts >= kEndlessLife || (endures && *endures >= 1.0))) lasts.reset();
+      const auto times = lasts ? lowest(own, "life_factor") : std::nullopt;
+      if (lasts && (!life || *lasts < *life)) life = lasts, lives = times;
+      tires = tires || (endures && *endures < 1.0 && !(times && *times >= kLives));
+    }
+    return tires;
   };
   const bool randomTires = tiredBy("random", "life_s", out.life, out.lives);
   const bool sineTires = tiredBy("sine", "life_sweeps", out.sweeps, out.sweepLives);
   if (!out.fos) return out;
   const nlohmann::json all = shaking.value("life", nlohmann::json::object());
-  const bool several = all.contains("used_before") || all.value("used_by", nlohmann::json::object()).size() > 1;
+  const bool several = all.contains("used_before") || along.size() > 1 || all.value("used_by", nlohmann::json::object()).size() > 1;
   const bool tires = randomTires || sineTires;
   if (*out.fos < 1.0)
     out.text = "The part yields while it shakes.";
@@ -187,17 +253,33 @@ inline Strength strength(const nlohmann::json &shaking) {
   return out;
 }
 
+inline int rankOf(const nlohmann::json &report) {
+  const std::string v = report.is_object() ? report.value("verdict", std::string()) : std::string();
+  return v == "fail" ? 3 : v == "marginal" ? 2 : v.empty() ? 0 : 1;
+}
+// The report on the bolts or the welds of one kind of shaking: that of the axis where they come off worst, and ", along X"
+// for a study along several. The picture's axis when they come off alike.
+inline std::pair<nlohmann::json, std::string> worstAxis(const nlohmann::json &shaking, const char *kind, const char *joined) {
+  if (!shaking.is_object() || !shaking.contains(kind) || !shaking[kind].contains(joined)) return {};
+  std::pair<nlohmann::json, std::string> worst{shaking[kind][joined], along(shaking, shaking[kind])};
+  if (shaking.contains("axes"))
+    for (const auto &axis : shaking["axes"])
+      if (axis.contains(kind) && axis[kind].contains(joined) && rankOf(axis[kind][joined]) > rankOf(worst.first))
+        worst = {axis[kind][joined], along(shaking, axis)};
+  return worst;
+}
+
 // The joint that comes off worst in the sine, the random shaking and the shock: {verdict, headline} of the engine's `bolts`
 // and `welds` blocks. Empty without them.
 inline std::pair<std::string, std::string> joint(const nlohmann::json &shaking) {
   std::pair<std::string, std::string> worst;
-  const auto rank = [](const std::string &v) { return v == "fail" ? 3 : v == "marginal" ? 2 : v.empty() ? 0 : 1; };
-  for (const auto &[kind, name] : {std::pair{"sine", "In the steady vibration: "}, {"random", "In the random vibration: "}, {"shock", "In the shock: "}}) {
+  int rank = 0;
+  for (const auto &[kind, name] : {std::pair{"sine", "In the steady vibration"}, {"random", "In the random vibration"}, {"shock", "In the shock"}}) {
     for (const char *joined : {"bolts", "welds"}) {
-      if (!shaking.is_object() || !shaking.contains(kind) || !shaking[kind].contains(joined)) continue;
-      const auto &report = shaking[kind][joined];
-      if (const std::string verdict = report.value("verdict", std::string()); rank(verdict) > rank(worst.first))
-        worst = {verdict, name + report.value("headline", std::string())};
+      const auto [report, where] = worstAxis(shaking, kind, joined);
+      if (rankOf(report) <= rank) continue;
+      rank = rankOf(report);
+      worst = {report.value("verdict", std::string()), name + where + ": " + report.value("headline", std::string())};
     }
   }
   return worst;

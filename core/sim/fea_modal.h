@@ -46,10 +46,12 @@ struct FeaModalResult {
     std::vector<double> mesh_error;
     // n*3, mm: how the part moves when its supports accelerate steadily by one g along `steady_direction`.
     std::vector<double> steady_shape;
+    std::vector<std::vector<double>> more_steady_shapes;  // the same along each of `more_directions`
     // With `steady_direction`: what the supports hold (3 * node + axis), and the force of each on the part, N. A column for
     // `steady_shape` and one for every mode as `mode_shapes` has it; and those under the steady load.
     std::vector<int> held_dofs;
     Eigen::MatrixXd held_force;
+    Eigen::MatrixXd more_held_force;  // a column for each of `more_steady_shapes`
     Eigen::VectorXd held_load;
     // n*3, mm: how the part moves under the steady load it vibrates with.
     std::vector<double> load_displacement;
@@ -88,7 +90,8 @@ struct FeaAttachedMass {
 // With `up_to_hz` the modes below it are counted first, and all of them and the next one are given, but at least `n_modes`
 // and at most kMostModes, or fewer of a large model (20 of one with a million unknowns).
 // With `mass_percent` modes are added, up to the same limit, until together they move that much of `movable_mass` along each of
-// x, y and z. That needs supports and a part that does not turn. Never throws.
+// x, y and z. That needs supports and a part that does not turn.
+// `more_directions` are more of the kind of `steady_direction`, which they need. Never throws.
 inline constexpr int kMostModes = 200;
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
@@ -101,6 +104,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<Eigen::Vector3d>& steady_direction = {},
                                const std::optional<SteadyLoad>& load = {},
                                const std::vector<int>& roller_dofs = {}, double up_to_hz = 0.0,
-                               const std::vector<RowSpring>& joints = {}, double mass_percent = 0.0);
+                               const std::vector<RowSpring>& joints = {}, double mass_percent = 0.0,
+                               const std::vector<Eigen::Vector3d>& more_directions = {});
 
 }  // namespace chudware::sim

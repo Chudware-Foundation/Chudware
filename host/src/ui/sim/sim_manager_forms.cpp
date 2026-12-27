@@ -5,6 +5,7 @@
 #include "sim_manager_internal.h"
 #include "loose_note.h"
 #include "sim_interaction.h"
+#include "vibration_limits.h"
 
 #include "imgui_internal.h"
 #include <algorithm>
@@ -519,7 +520,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         step.value = s.thermTransient ? "Transient" : "Steady state";
       else if (s.type == StudyType::FreqResponse)
         step.value = shakingText(s) + " along " +
-                     (s.frDir == 0 ? "X" : s.frDir == 1 ? "Y" : "Z");
+                     vibration::axisNames(vibration::axes(s.definition.is_object() ? s.definition.value("excitation_dir", nlohmann::json()) : nlohmann::json(), s.frDir));
       break;
     case SimNode::Material: {
       const int mi = materialIndexByKey(s.materialKey);
@@ -2136,11 +2137,12 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
       kit::dimText("Loads and heat change the frequencies.");
       const nlohmann::json record = studyToJson(s);
       kit::FieldGroup g("fr", "Random vibration");
-      static const char *const kAxes[3] = {"X", "Y", "Z"};
-      int ax = (s.frDir < 0 || s.frDir > 2) ? 2 : s.frDir;
-      if (kit::fieldEnum("axis", "Axis", &ax, kAxes, 3,
-                         kit::FieldOpts().withTip("Base-excitation direction (the shaker "
-                                                  "axis)."))) {
+      static const char *const kAxes[4] = {"X", "Y", "Z", "X, then Y, then Z"};
+      int ax = (s.frDir < 0 || s.frDir > 3) ? 2 : s.frDir;
+      if (kit::fieldEnum("axis", "Axis", &ax, kAxes, 4,
+                         kit::FieldOpts().withTip("The direction the supports shake in. A vibration test usually shakes a "
+                                                  "part along all three, one after the other: the study then judges "
+                                                  "each and adds up what they take of its life."))) {
         s.frDir = ax;
         persist(st, s);
       }

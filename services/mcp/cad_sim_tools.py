@@ -682,6 +682,22 @@ def _advisor_params(learned_advisor: bool, advisor_max_dof: int) -> dict:
     return {"learned_advisor": learned_advisor, "advisor_max_dof": advisor_max_dof}
 
 
+def _shake_directions(given) -> list:
+    """`excitation_dir` as one unit vector, or a list of two or three of them."""
+    if given is None:
+        return [0.0, 0.0, 1.0]
+    if isinstance(given, str):
+        if given.strip().lower() == "xyz":
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        given = coerce_json_or_repr(given) if given.strip()[:1] in "[({" else given
+    if isinstance(given, (list, tuple)) and given and not all(isinstance(v, (int, float)) for v in given):
+        axes = [_norm_direction(d, "excitation_dir") for d in given]
+        if len(axes) > 3:
+            raise ValueError('excitation_dir takes one direction, or up to three that follow each other, as "xyz".')
+        return axes if len(axes) > 1 else axes[0]
+    return _norm_direction(given, "excitation_dir")
+
+
 def _norm_direction(d, where: str) -> list:
     """A `direction` value -> a UNIT 3-vector. Normalizing first is the whole point: a
     non-unit direction must never silently scale the load magnitude. Zero length is an
@@ -3532,9 +3548,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
     from services.sim.vibration import (  # noqa: PLC0415
         band_warning,
         damping_note,
-        evaluate_vibration_spec,
-        harmonic_response,
-        random_response,
+        respond_along,
         with_resonances,
     )
 
@@ -3543,18 +3557,22 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "mode_shapes_flat": shapes,
         "n_nodes": n_nodes,
         "participation": raw.get("participation") or [],
-        "steady_shape": raw.get("steady_shape"),
-        "excitation_dir": list(meta.get("excitation_dir") or [0.0, 0.0, 1.0]),
         "zeta": zeta,
         "damping_levels": meta.get("damping_levels"),
     }
-    harm = harmonic_response(
-        sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
-        base_accel_g=float(meta.get("base_accel_g") or 1.0), sine_levels=meta.get("sine_levels"), **kwargs
+    # The value at every node is for the app's picture.
+    shaking = {
+        k: {n: x for n, x in v.items() if n not in ("von_mises", "movement")} if isinstance(v, dict) else v
+        for k, v in (raw.get("shaking") or {}).items()
+    }
+    axes = meta.get("excitation_dir") or [0.0, 0.0, 1.0]
+    harm, found, verdict = respond_along(
+        axes if isinstance(axes[0], list) else [axes], [raw.get("steady_shape"), *(raw.get("more_steady_shapes") or [])],
+        spec=meta.get("vibration_spec"), shaking=shaking, sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
+        base_accel_g=float(meta.get("base_accel_g") or 1.0), sine_levels=meta.get("sine_levels"), psd=psd, **kwargs
     )
     if psd is not None:
-        rand: dict = random_response(psd_breakpoints=psd, **kwargs)
-        rand["ok"] = True
+        rand: dict = {**(found or {}), "ok": bool(found)}
         if meta.get("psd_source"):
             rand["input"] = meta["psd_source"]
     else:  # honest degrade — NEVER assume a default vibration profile
@@ -3564,14 +3582,6 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "hint": "Provide psd_breakpoints=[[f_hz, g2_per_hz], ...] "
             "from the qualification spec, or \"gevs_qualification\" for NASA's general launch levels.",
         }
-    # The value at every node is for the app's picture.
-    shaking = {
-        k: {n: x for n, x in v.items() if n not in ("von_mises", "movement")} if isinstance(v, dict) else v
-        for k, v in (raw.get("shaking") or {}).items()
-    }
-    verdict = evaluate_vibration_spec(
-        meta.get("vibration_spec"), harm, rand if rand.get("ok") else None, shaking
-    )
     sid = _persist_study(
         d,
         {
@@ -6771,7 +6781,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         and over the whole spectrum of a random input.
 
         fixtures       : face queries held fixed (base/support) — same syntax as run_fea_modal.
-        excitation_dir : base-excitation unit direction [dx,dy,dz]; default [0,0,1] (Z-up axis).
+        excitation_dir : the direction the supports shake in, [dx,dy,dz]; default [0,0,1] (Z-up axis).
+                         "xyz", or a list of two or three directions, shakes the part along each, one
+                         after the other, as a vibration test does. That takes one solve. Then
+                         shaking.axes has the results of each axis, shaking.sine, random and shock are
+                         those of the hardest one (`direction`), shaking.life adds up all of them, and
+                         every limit of vibration_spec must hold along each axis.
         sweep_hz       : [low, high] = a band, swept at 200 log-spaced points (default
                          10–2000 Hz). A longer list is used as given and one value is a
                          dwell. Every solved mode inside the band is added, so its peak is
@@ -6833,9 +6848,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         ultimate_mpa and endurance_mpa. A quarter more stress makes a life three to five times
         shorter, so ask for a life_factor of 4 (NASA) or more. shaking.life adds up what the sweeps, the random
         vibration and life_used take of the life of the part, its welds and its bolts: life_factor of all together,
-        `used` of this run, used_by, of (the part, a weld or a bolt). min_life_factor judges it. For three axes run
-        them one after the other and give each the `used` of those before as life_used: the last one then
-        judges all three. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
+        `used` of this run, used_by, of (the part, a weld or a bolt). min_life_factor judges it. Give the `used` of
+        tests in other studies as life_used. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
@@ -6882,11 +6896,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "of a free-free body is undefined. Use run_fea_modal(fixtures=[]) only "
                     "when free-free natural frequencies are the intended result."
                 )
-            ex_dir = (
-                _norm_direction(excitation_dir, "excitation_dir")
-                if excitation_dir is not None
-                else [0.0, 0.0, 1.0]
-            )
+            ex_dir = _shake_directions(excitation_dir)
             if sweep_hz is not None:
                 sweep_hz = require_list(
                     sweep_hz,
@@ -6972,7 +6982,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             if every_mode:
                 study["up_to_hz"] = "input"
             study["base_motion"] = {
-                "direction": ex_dir,
+                **({"axes": ex_dir} if isinstance(ex_dir[0], list) else {"direction": ex_dir}),
                 "damping": zeta,
                 **({"damping_levels": damping_levels} if damping_levels else {}),
                 "accel_g": base_accel_g,

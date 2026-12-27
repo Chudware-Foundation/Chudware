@@ -23,6 +23,7 @@ namespace chudware::sim {
 
 struct BaseMotion {
     Eigen::Vector3d direction = Eigen::Vector3d::UnitZ();  // unit length
+    std::vector<Eigen::Vector3d> more_directions;          // the same shaking again along each of these, after the first
     double damping = 0.02;                                 // share of critical, the same for every mode
     std::vector<std::array<double, 2>> damping_levels;     // Hz, share of critical, rising: of a mode by its frequency instead of
                                                            // `damping`, the nearest one beyond the ends

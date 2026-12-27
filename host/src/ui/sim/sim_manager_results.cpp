@@ -693,7 +693,7 @@ void drawMovingMass(const Study &s) {
 }
 
 // What each held place takes. `heads`: a name and the engine's list of places, one table each.
-void drawSupports(const std::vector<std::pair<const char *, nlohmann::json>> &tables, bool us) {
+void drawSupports(const std::vector<std::pair<std::string, nlohmann::json>> &tables, bool us) {
   if (std::all_of(tables.begin(), tables.end(), [](const auto &t) { return !t.second.is_array() || t.second.empty(); })) return;
   if (kit::cardBegin("supports", "Forces at the fixtures", "fixture")) {
     const auto force = [&](double n) { return kit::fmtQuantity(us ? n * 0.224808943 : n, us ? "lbf" : "N"); };
@@ -737,7 +737,7 @@ void drawSupports(const std::vector<std::pair<const char *, nlohmann::json>> &ta
         std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
       std::vector<kit::MetricRow> shown;
       for (size_t i = 0; i < std::min(rows.size(), kShown); ++i) shown.push_back(rows[i].second);
-      kit::metricTable(head, {"Force", "Moment"}, shown, head);
+      kit::metricTable(head.c_str(), {"Force", "Moment"}, shown, head.c_str());
       if (rows.size() > kShown)
         kit::dimText(("The " + std::to_string(kShown) + " that carry the most, of " + std::to_string(rows.size()) + ".").c_str());
     }
@@ -2216,6 +2216,32 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     }
   } else if (s.type == StudyType::FreqResponse && haveRes) {
     const auto shaking = res.value("shaking", nlohmann::json::object());
+    const auto axes = vibration::eachAxis(shaking);
+    if (axes.size() > 1 && kit::cardBegin("each_axis", "Along each axis", "study_vibration")) {
+      std::vector<kit::MetricRow> rows;
+      const nlohmann::json none = nlohmann::json::object();
+      for (const auto &[kind, title] : {std::pair{"sine", "steady"}, {"random", "random"}, {"shock", "shock"}})
+        for (std::size_t i = 0; i < axes.size(); ++i) {
+          if (!axes[i].contains(kind)) continue;
+          const auto &block = axes[i][kind];
+          double v = 0.0;
+          kit::MetricRow row;
+          row.metric = axes[i].value("name", std::string()) + ", " + title;
+          row.values.push_back({finiteNumber(block, "max_von_mises_mpa", v) ? kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress)) : "\xe2\x80\x94"});
+          const auto fos = vibration::lowest(nlohmann::json{{kind, block}}, "min_fos");
+          row.values.push_back({fos ? factorText(*fos) : "\xe2\x80\x94", fos && *fos < 1.0 ? kit::Tone::Err : kit::Tone::Neutral});
+          const auto &rest = std::string_view(kind) == "sine" ? res.value("harmonic", none) : std::string_view(kind) == "random" ? res.value("random", none) : none;
+          const auto each = rest.value("axes", nlohmann::json::array());
+          const bool shock = std::string_view(kind) == "shock";
+          const bool known = shock ? finiteNumber(block, "max_accel_g", v)
+                                   : i < each.size() && finiteNumber(each[i], std::string_view(kind) == "sine" ? "peak_accel_g" : "total_grms", v);
+          row.values.push_back({known ? kit::fmtQuantity(v, kit::unitText(kit::Unit::gAccel)) : "\xe2\x80\x94"});
+          rows.push_back(std::move(row));
+        }
+      kit::metricTable("each_axis", {"Stress", "Safety", "Response"}, rows, "Axis");
+      kit::dimText("Shaken along one after the other. The picture and the cards below show the hardest axis of each kind.");
+    }
+    if (axes.size() > 1) kit::cardEnd();
     for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}, {"shock", "Shock"}}) {
       if (!shaking.is_object() || !shaking.contains(kind)) continue;
       const auto &block = shaking[kind];
@@ -2255,7 +2281,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       }
       if (finiteNumber(block, "peak_stress_mesh_error_percent", v))
         rows.push_back({"Mesh error of the peak", "about " + kit::fmtValue(v, 2) + " %"});
-      kit::keyValueCard(kind, title, "study_vibration", rows);
+      kit::keyValueCard(kind, (title + vibration::along(shaking, block)).c_str(), "study_vibration", rows);
     }
     if (shaking.is_object() && shaking.contains("life")) {
       const auto &life = shaking["life"];
@@ -2267,6 +2293,9 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       if (by.size() > 1)
         for (const auto &[key, name] : {std::pair{"sine", "  by the steady vibration"}, {"random", "  by the random vibration"}})
           if (finiteNumber(by, key, v)) rows.push_back({name, vibration::shareText(v)});
+      const auto byAxis = life.value("used_by_axis", nlohmann::json::array());
+      for (std::size_t i = 0; i < byAxis.size() && i < axes.size(); ++i)
+        if (byAxis[i].is_number()) rows.push_back({"  along " + axes[i].value("name", std::string()), vibration::shareText(byAxis[i].get<double>())});
       if (finiteNumber(life, "used_before", v)) rows.push_back({"Share of other tests", vibration::shareText(v)});
       if (const std::string of = life.value("of", std::string()); of != "the part") rows.push_back({"Weakest", of});
       kit::keyValueCard("life", "All shaking together", "study_vibration", rows);
@@ -2277,9 +2306,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       kit::dimText("A shock spectrum does not say when each mode peaks. The peak stress takes them all at the same moment, so it is "
                    "never too low. The likely one adds them as they usually fall.");
     if (shaking.is_object()) {
-      std::vector<std::pair<const char *, nlohmann::json>> held;
+      std::vector<std::pair<std::string, nlohmann::json>> held;
       for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}, {"shock", "Shock"}})
-        if (shaking.contains(kind)) held.push_back({title, shaking[kind].value("supports", nlohmann::json())});
+        for (const auto &axis : axes)
+          if (axis.contains(kind)) held.push_back({title + vibration::along(shaking, axis), axis[kind].value("supports", nlohmann::json())});
       drawSupports(held, u.us);
     }
     if (vibration::loaded(shaking))

@@ -57,11 +57,13 @@ double factor_of(double used) { return used > 1000.0 ? 0.0 : 1.0 / std::max(used
 struct Wear {
     struct Source {
         const char* kind;
+        std::size_t axis;           // of the directions it is shaken along
         std::vector<double> taken;  // n: 0 where the stress is not counted or not the part's own
         double at_face;             // and at a held face
         int face_node;
     };
     std::vector<Source> sources;
+    std::size_t axis = 0;  // whose blocks are being made
     bool complete = true;  // false when one of them has no end or no known life
     bool tires = false;    // one of them is stronger than the material stands for ever
 };
@@ -134,10 +136,12 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
         if (r.held_node >= 0)
             for (std::size_t k = 0; k < 3; ++k) x.beside_at[k] = part.points[3 * static_cast<std::size_t>(r.held_node) + k];
     }
+    // About a place of the mesh, not about this shaking: the report tells each once.
+    json notes = json::array();
     if (!loose_tets.empty())
-        if (const std::string text = mark_loose_extremes(out, zone, part.points, extremes); !text.empty()) warnings.push_back(text);
-    if (const std::string text = mark_inner_corner(out, corner, inner_edges, part.points, extremes); !text.empty())
-        warnings.push_back(text);
+        if (const std::string text = mark_loose_extremes(out, zone, part.points, extremes); !text.empty()) notes.push_back(text);
+    if (const std::string text = mark_inner_corner(out, corner, inner_edges, part.points, extremes); !text.empty()) notes.push_back(text);
+    if (!notes.empty()) out["mesh_notes"] = std::move(notes);
 
     const double error = mesh_error_percent(r, marked);
     const bool coarse = r.held_too_coarse && r.held_mpa >= r.peak_mpa;
@@ -198,7 +202,7 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
         out["life_factor"] = rounded(life.get<double>() / lasts);
     }
     if (const std::vector<double>& life = sweeps ? r.life_sweeps : r.life_s; !life.empty() && lasts > 0.0) {
-        Wear::Source source{sine ? "sine" : "random", std::vector<double>(n, 0.0),
+        Wear::Source source{sine ? "sine" : "random", wear.axis, std::vector<double>(n, 0.0),
                             r.held_mpa > 0.0 ? lasts / (sweeps ? r.held_life_sweeps : r.held_life_s) : 0.0, r.held_node};
         for (std::size_t i = 0; i < n; ++i)
             if (r.counted[i] && !marked[i]) source.taken[i] = lasts / life[i];
@@ -214,13 +218,23 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
     return out;
 }
 
-// The shares that everything takes at one place, added up (Miner). `other` tests are taken to have worn the same place.
-void add_up_life(json& out, const Wear& wear, double other, const std::vector<double>& points, std::vector<std::string>& warnings) {
+// The shares that everything takes at one place, added up (Miner), as the "life" of `out`. `axes` has the blocks of each direction,
+// and `wear` what they take. `other` tests are taken to have worn the same place.
+void add_up_life(json& out, const std::vector<json>& axes, const Wear& wear, double other, const std::vector<double>& points,
+                 std::vector<std::string>& warnings) {
     if (!wear.complete || wear.sources.empty()) return;
     double most = -1.0;
     bool tires = wear.tires;
     std::string of = "the part";
-    json by, at;
+    json by, at, by_axis;
+    const auto split = [&](auto&& each) {  // each(add) calls add(kind, axis, share)
+        std::map<std::string, double> kinds;
+        std::vector<double> along(axes.size(), 0.0);
+        each([&](const std::string& kind, std::size_t axis, double share) { kinds[kind] += share, along[axis] += share; });
+        by = json::object(), by_axis = json::array();
+        for (const auto& [kind, share] : kinds) by[kind] = rounded(share);
+        for (const double share : along) by_axis.push_back(rounded(share));
+    };
     const auto place = [&](int node) {
         json xyz = json::array();
         for (std::size_t k = 0; k < 3; ++k) xyz.push_back(rounded(points[3 * static_cast<std::size_t>(node) + k]));
@@ -230,42 +244,54 @@ void add_up_life(json& out, const Wear& wear, double other, const std::vector<do
         double all = 0.0;
         for (const Wear::Source& s : wear.sources) all += share(s);
         if (!(all > most)) return;
-        most = all, at = node < 0 ? json() : place(node), by = json::object();
-        for (const Wear::Source& s : wear.sources) by[s.kind] = rounded(share(s));
+        most = all, at = node < 0 ? json() : place(node);
+        split([&](auto&& add) {
+            for (const Wear::Source& s : wear.sources) add(s.kind, s.axis, share(s));
+        });
     };
     for (std::size_t i = 0; i < wear.sources.front().taken.size(); ++i)
         take([&](const Wear::Source& s) { return s.taken[i]; }, static_cast<int>(i));
     const auto face = std::max_element(wear.sources.begin(), wear.sources.end(), [](const auto& a, const auto& b) { return a.at_face < b.at_face; });
     if (face->at_face > 0.0) take([](const Wear::Source& s) { return s.at_face; }, face->face_node);
     // A weld or bolt may crack at another spot of it in each, so its shares are at least what one spot takes.
-    std::map<std::string, std::pair<json, bool>> joints;
-    for (const char* kind : {"sine", "random"})
-        for (const char* of_joint : {"welds", "bolts"})
-            for (const json& each : out.value(kind, json::object()).value(of_joint, json::object()).value(of_joint, json::array())) {
-                const json life = of_joint == std::string("welds") ? each.value("crack", json::object()) : each;
-                const bool tired = life.value("endurance_fos", kMostFos) < 1.0;
-                if (!life.contains("life_factor")) {
-                    if (tired) return;  // nobody said when that ends
-                    continue;
+    struct Share {
+        const char* kind;
+        std::size_t axis;
+        double taken;
+        json at;
+    };
+    std::map<std::string, std::vector<Share>> joints;
+    for (std::size_t axis = 0; axis < axes.size(); ++axis)
+        for (const char* kind : {"sine", "random"})
+            for (const char* of_joint : {"welds", "bolts"})
+                for (const json& each : axes[axis].value(kind, json::object()).value(of_joint, json::object()).value(of_joint, json::array())) {
+                    const json life = of_joint == std::string("welds") ? each.value("crack", json::object()) : each;
+                    const bool tired = life.value("endurance_fos", kMostFos) < 1.0;
+                    if (!life.contains("life_factor")) {
+                        if (tired) return;  // nobody said when that ends
+                        continue;
+                    }
+                    joints[each.value("name", std::string())].push_back(
+                        {kind, axis, 1.0 / std::max(life["life_factor"].get<double>(), 1.0 / kMostLife), life["at_mm"]});
+                    tires = tires || tired;
                 }
-                auto& [shares, weak] = joints[each.value("name", std::string())];
-                shares[kind] = {1.0 / std::max(life["life_factor"].get<double>(), 1.0 / kMostLife), life["at_mm"]};
-                weak = weak || tired;
-            }
-    for (const auto& [name, weld] : joints) {
+    for (const auto& [name, shares] : joints) {
         double all = 0.0, top = 0.0;
-        json own = json::object(), spot;
-        for (const auto& [kind, share] : weld.first.items()) {
-            const double x = share[0].get<double>();
-            all += x, own[kind] = rounded(x);
-            if (x >= top) top = x, spot = share[1];
+        json spot;
+        for (const Share& s : shares) {
+            all += s.taken;
+            if (s.taken >= top) top = s.taken, spot = s.at;
         }
-        tires = tires || weld.second;
-        if (all > most) most = all, of = name, at = spot, by = own;
+        if (!(all > most)) continue;
+        most = all, of = name, at = spot;
+        split([&](auto&& add) {
+            for (const Share& s : shares) add(s.kind, s.axis, s.taken);
+        });
     }
     const double lives = 1.0 / std::max(most + other, 1.0 / kMostLife);
     const bool enough = lives >= kLives || !(tires || other > 0.0);
     out["life"] = {{"life_factor", rounded(lives)}, {"used", rounded(most)}, {"used_by", by}, {"of", of}, {"at_mm", at}, {"enough", enough}};
+    if (axes.size() > 1) out["life"]["used_by_axis"] = by_axis;
     if (other > 0.0) out["life"]["used_before"] = other;
     if (enough || wear.sources.size() + (other > 0.0 ? 1 : 0) < 2) return;
     char text[400];
@@ -274,6 +300,94 @@ void add_up_life(json& out, const Wear& wear, double other, const std::vector<do
                   "It should last %.0f times as long.", other > 0.0 ? ", with the tests before," : "", most + other, of.c_str(),
                   two_digits(lives).c_str(), kLives);
     warnings.push_back(text);
+}
+
+// What a direction is called in a text.
+std::string axis_name(const Eigen::Vector3d& d) {
+    for (int k = 0; k < 3; ++k)
+        if (std::abs(d[k]) > 1.0 - 1e-9) return std::string(1, "XYZ"[k]);
+    char text[80];
+    std::snprintf(text, sizeof text, "(%.3g, %.3g, %.3g)", d.x(), d.y(), d.z());
+    return text;
+}
+
+// Every kind of shaking along one direction. `along` follows its name in a text.
+json shaken_along(const ShakenAlong& at, const BaseMotion& motion, const std::vector<const char*>& factor_keys, const LooseTets& loose_tets,
+                  const std::vector<InnerEdge>& inner_edges, const SimCancelToken& cancel, const std::string& along, const TightJoint* joint,
+                  Wear& wear, std::vector<std::string>& warnings) {
+    const ShakenPart& part = at.part;
+    json out = json::object();
+    if (!motion.sweep_hz.empty()) {
+        const ShakenStress r = shaken_by_sine(part, motion, cancel);
+        if (!r.error.empty()) return json{{"error", r.error}};
+        const double sweeps = motion.sweep_oct_min > 0.0 ? motion.sweeps : 0.0;
+        json sine = block(r, part, factor_keys, loose_tets, inner_edges, ("the sine" + along).c_str(), sweeps, wear, warnings);
+        if (sweeps > 0.0) sine["sweep_oct_min"] = motion.sweep_oct_min, sine["sweeps"] = sweeps;
+        if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
+        else sine["levels"] = motion.levels;
+        sine["peak_stress_hz"] = rounded(r.at_hz);
+        sine["peak_disp_hz"] = rounded(r.disp_at_hz);
+        if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, sweeps, ("the sine" + along).c_str(), warnings);
+        if (at.welds) sine["welds"] = shaken_welds(*at.welds, r, Shaking::Sine, 1.0, sweeps, ("the sine" + along).c_str(), warnings);
+        sine["supports"] = supports_while_shaken(at.held, r, Shaking::Sine, 1.0);
+        out["sine"] = std::move(sine);
+    }
+    if (!motion.psd.empty()) {
+        BaseMotion highest = motion;
+        highest.sigmas = kSigmas;
+        const ShakenStress r = shaken_at_random(part, highest, cancel);
+        if (!r.error.empty()) return json{{"error", r.error}};
+        json random = block(r, part, factor_keys, loose_tets, inner_edges, ("the random shaking" + along).c_str(), motion.duration_s, wear, warnings);
+        random["sigmas"] = kSigmas;
+        random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
+        if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, motion.duration_s, ("the random shaking" + along).c_str(), warnings);
+        if (at.welds) random["welds"] = shaken_welds(*at.welds, r, Shaking::Random, kSigmas, motion.duration_s, ("the random shaking" + along).c_str(), warnings);
+        random["supports"] = supports_while_shaken(at.held, r, Shaking::Random, kSigmas);
+        out["random"] = std::move(random);
+    }
+    if (!motion.shock.empty()) {
+        ShakenPart once = part;  // one shock tires nothing: only yielding counts
+        std::vector<const char*> keys;
+        if (!factor_keys.empty() && once.strengths.front().ultimate.empty()) keys.push_back(factor_keys.front());
+        once.strengths.resize(keys.size());
+        const ShakenStress r = shaken_by_shock(once, motion, cancel);
+        if (!r.error.empty()) return json{{"error", r.error}};
+        Wear none;
+        json shock = block(r, once, keys, loose_tets, inner_edges, ("the shock" + along).c_str(), 0.0, none, warnings);
+        shock["levels"] = motion.shock;
+        shock["q"] = motion.shock_q;
+        shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
+        shock["max_accel_g"] = rounded(r.accel_g);
+        if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, 0.0, ("the shock" + along).c_str(), warnings);
+        if (at.welds) shock["welds"] = shaken_welds(*at.welds, r, Shaking::Shock, 1.0, 0.0, ("the shock" + along).c_str(), warnings);
+        shock["supports"] = supports_while_shaken(at.held, r, Shaking::Shock, 1.0);
+        out["shock"] = std::move(shock);
+        char text[400];
+        double least = 1.0;
+        for (const double hz : part.freqs_hz) least = std::min(least, motion.damping_at(hz));
+        if (least < 0.999 / (2.0 * motion.shock_q)) {
+            std::snprintf(text, sizeof text,
+                          "shock_damping: the shock spectrum is for oscillators with Q = %.3g (%.2g %% damping), and the part has "
+                          "%.2g %%. It can go further than the spectrum says. Use a spectrum for its own damping.",
+                          motion.shock_q, 50.0 / motion.shock_q, 100.0 * least);
+            warnings.push_back(text);
+        }
+        const auto top = std::max_element(motion.shock.begin(), motion.shock.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });
+        if (part.freqs_hz.back() < (*top)[0]) {
+            std::snprintf(text, sizeof text,
+                          "shock_modes: the shock is strongest from %.4g Hz on, and the last solved mode is at %.4g Hz. What lies above is "
+                          "taken to follow the supports. Solve more modes and compare.", (*top)[0], part.freqs_hz.back());
+            warnings.push_back(text);
+        }
+    }
+    return out;
+}
+
+// Whether `a` is harder on the part than `b`, two blocks of one kind.
+bool harder(const json& a, const json& b) {
+    const json fos = own_value(a, "min_fos"), other = own_value(b, "min_fos");
+    if (fos.is_number() && other.is_number() && fos != other) return fos.get<double>() < other.get<double>();
+    return a["max_von_mises_mpa"].get<double>() > b["max_von_mises_mpa"].get<double>();
 }
 
 }  // namespace
@@ -286,18 +400,30 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
     for (const auto& [key, value] : found->items())
         if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
             key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s" &&
-            key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps" && key != "life_used")
+            key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps" && key != "life_used" &&
+            key != "axes")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
-    if (const auto d = found->find("direction"); d != found->end()) {
-        if (!d->is_array() || d->size() != 3) return "base_motion.direction needs three numbers";
+    const auto direction_of = [](const json& d, Eigen::Vector3d& to) -> const char* {
+        if (!d.is_array() || d.size() != 3) return " needs three numbers";
         for (std::size_t k = 0; k < 3; ++k) {
-            if (!(*d)[k].is_number()) return "base_motion.direction needs three numbers";
-            read.direction[static_cast<Eigen::Index>(k)] = (*d)[k].get<double>();
+            if (!d[k].is_number()) return " needs three numbers";
+            to[static_cast<Eigen::Index>(k)] = d[k].get<double>();
         }
-        const double length = read.direction.norm();
-        if (!std::isfinite(length) || !(length > 0.0)) return "base_motion.direction has no length";
-        read.direction /= length;
+        const double length = to.norm();
+        if (!std::isfinite(length) || !(length > 0.0)) return " has no length";
+        to /= length;
+        return nullptr;
+    };
+    if (const auto d = found->find("direction"); d != found->end())
+        if (const char* bad = direction_of(*d, read.direction)) return std::string("base_motion.direction") + bad;
+    if (const auto axes = found->find("axes"); axes != found->end()) {
+        if (found->contains("direction")) return "base_motion takes a direction or axes, not both";
+        if (!axes->is_array() || axes->empty() || axes->size() > 3) return "base_motion.axes needs one to three directions";
+        read.more_directions.resize(axes->size() - 1);
+        for (std::size_t i = 0; i < axes->size(); ++i)
+            if (const char* bad = direction_of((*axes)[i], i == 0 ? read.direction : read.more_directions[i - 1]))
+                return std::string("each of base_motion.axes is a direction: one of them") + bad;
     }
     if (const auto z = found->find("damping"); z != found->end()) {
         if (!positive(*z) || z->get<double>() >= 1.0) return "base_motion.damping must lie between 0 and 1";
@@ -368,89 +494,76 @@ double machined_endurance(double endurance_mpa, double ultimate_mpa) {
     return endurance_mpa * 0.85 * std::min(1.0, 4.51 * std::pow(ultimate_mpa, -0.265));
 }
 
-json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
+json shaking_report(std::vector<ShakenAlong> axes, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
                     const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges,
-                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint, const HeldWhileShaken* held,
-                    const WeldsWhileShaken* welds) {
-    std::vector<const char*> factor_keys;  // beside part.strengths
+                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint) {
+    std::vector<const char*> factor_keys;  // beside the strengths
+    std::vector<Strength> strengths;
     const auto all = [&](auto&& known) { return !of_node.empty() && std::all_of(of_node.begin(), of_node.end(), known); };
     const auto add = [&](const char* key, auto&& value) {
         factor_keys.push_back(key);
-        part.strengths.emplace_back();
-        for (const NodeStrength& s : of_node) part.strengths.back().limit.push_back(value(s));
+        strengths.emplace_back();
+        for (const NodeStrength& s : of_node) strengths.back().limit.push_back(value(s));
     };
     if (all([](const NodeStrength& s) { return s.yield_mpa > 0.0; }))
         add("min_fos", [](const NodeStrength& s) { return s.yield_mpa; });
     if (all([](const NodeStrength& s) { return s.endurance_mpa > 0.0 && s.ultimate_mpa > 0.0; })) {
         add("endurance_fos", [](const NodeStrength& s) { return machined_endurance(s.endurance_mpa, s.ultimate_mpa); });
-        for (const NodeStrength& s : of_node) part.strengths.back().ultimate.push_back(s.ultimate_mpa);
+        for (const NodeStrength& s : of_node) strengths.back().ultimate.push_back(s.ultimate_mpa);
     }
 
-    json out{{"direction", {motion.direction.x(), motion.direction.y(), motion.direction.z()}}};
+    json out = json::object();
+    if (axes.size() == 1) out["direction"] = {axes[0].direction.x(), axes[0].direction.y(), axes[0].direction.z()};
     if (motion.damping_levels.empty()) out["damping"] = motion.damping;
     else out["damping_levels"] = motion.damping_levels;
     Wear wear;
-    if (!motion.sweep_hz.empty()) {
-        const ShakenStress r = shaken_by_sine(part, motion, cancel);
-        if (!r.error.empty()) return json{{"error", r.error}};
-        const double sweeps = motion.sweep_oct_min > 0.0 ? motion.sweeps : 0.0;
-        json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", sweeps, wear, warnings);
-        if (sweeps > 0.0) sine["sweep_oct_min"] = motion.sweep_oct_min, sine["sweeps"] = sweeps;
-        if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
-        else sine["levels"] = motion.levels;
-        sine["peak_stress_hz"] = rounded(r.at_hz);
-        sine["peak_disp_hz"] = rounded(r.disp_at_hz);
-        if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, sweeps, "the sine", warnings);
-        if (welds) sine["welds"] = shaken_welds(*welds, r, Shaking::Sine, 1.0, sweeps, "the sine", warnings);
-        if (held) sine["supports"] = supports_while_shaken(*held, r, Shaking::Sine, 1.0);
-        out["sine"] = std::move(sine);
+    std::vector<json> blocks;
+    for (ShakenAlong& at : axes) {
+        at.part.strengths = strengths;
+        BaseMotion own = motion;
+        own.direction = at.direction;
+        wear.axis = blocks.size();
+        std::vector<std::string> texts;
+        json block = shaken_along(at, own, factor_keys, loose_tets, inner_edges, cancel, axes.size() > 1 ? " along " + axis_name(at.direction) : "", joint, wear, texts);
+        if (block.contains("error")) return block;
+        for (std::string& text : texts)
+            if (std::find(warnings.begin(), warnings.end(), text) == warnings.end()) warnings.push_back(std::move(text));
+        blocks.push_back(std::move(block));
     }
-    if (!motion.psd.empty()) {
-        BaseMotion highest = motion;
-        highest.sigmas = kSigmas;
-        const ShakenStress r = shaken_at_random(part, highest, cancel);
-        if (!r.error.empty()) return json{{"error", r.error}};
-        json random = block(r, part, factor_keys, loose_tets, inner_edges, "the random shaking", motion.duration_s, wear, warnings);
-        random["sigmas"] = kSigmas;
-        random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
-        if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, motion.duration_s, "the random shaking", warnings);
-        if (welds) random["welds"] = shaken_welds(*welds, r, Shaking::Random, kSigmas, motion.duration_s, "the random shaking", warnings);
-        if (held) random["supports"] = supports_while_shaken(*held, r, Shaking::Random, kSigmas);
-        out["random"] = std::move(random);
-    }
-    add_up_life(out, wear, motion.life_used, part.points, warnings);
-    if (!motion.shock.empty()) {
-        ShakenPart once = part;  // one shock tires nothing: only yielding counts
-        std::vector<const char*> keys;
-        if (!factor_keys.empty() && once.strengths.front().ultimate.empty()) keys.push_back(factor_keys.front());
-        once.strengths.resize(keys.size());
-        const ShakenStress r = shaken_by_shock(once, motion, cancel);
-        if (!r.error.empty()) return json{{"error", r.error}};
-        json shock = block(r, once, keys, loose_tets, inner_edges, "the shock", 0.0, wear, warnings);
-        shock["levels"] = motion.shock;
-        shock["q"] = motion.shock_q;
-        shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
-        shock["max_accel_g"] = rounded(r.accel_g);
-        if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, 0.0, "the shock", warnings);
-        if (welds) shock["welds"] = shaken_welds(*welds, r, Shaking::Shock, 1.0, 0.0, "the shock", warnings);
-        if (held) shock["supports"] = supports_while_shaken(*held, r, Shaking::Shock, 1.0);
-        out["shock"] = std::move(shock);
-        char text[400];
-        double least = 1.0;
-        for (const double hz : part.freqs_hz) least = std::min(least, motion.damping_at(hz));
-        if (least < 0.999 / (2.0 * motion.shock_q)) {
-            std::snprintf(text, sizeof text,
-                          "shock_damping: the shock spectrum is for oscillators with Q = %.3g (%.2g %% damping), and the part has "
-                          "%.2g %%. It can go further than the spectrum says. Use a spectrum for its own damping.",
-                          motion.shock_q, 50.0 / motion.shock_q, 100.0 * least);
-            warnings.push_back(text);
+    std::map<std::string, std::pair<double, std::string>> notes;  // of each kind the one with the highest stress
+    for (json& block : blocks)
+        for (const char* kind : kShakingKinds) {
+            if (!block.contains(kind) || !block[kind].contains("mesh_notes")) continue;
+            const double peak = block[kind]["max_von_mises_raw_mpa"];
+            for (const json& note : block[kind]["mesh_notes"]) {
+                const std::string text = note;
+                auto& kept = notes[text.substr(0, text.find(':'))];
+                if (kept.second.empty() || peak > kept.first) kept = {peak, text};
+            }
+            block[kind].erase("mesh_notes");
         }
-        const auto top = std::max_element(motion.shock.begin(), motion.shock.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });
-        if (part.freqs_hz.back() < (*top)[0]) {
-            std::snprintf(text, sizeof text,
-                          "shock_modes: the shock is strongest from %.4g Hz on, and the last solved mode is at %.4g Hz. What lies above is "
-                          "taken to follow the supports. Solve more modes and compare.", (*top)[0], part.freqs_hz.back());
-            warnings.push_back(text);
+    for (auto& [code, note] : notes) warnings.push_back(std::move(note.second));
+    add_up_life(out, blocks, wear, motion.life_used, axes[0].part.points, warnings);
+    if (axes.size() == 1) {
+        out.update(blocks[0]);
+    } else {
+        // The hardest direction of each kind stands for it, with its fields. Of the others only the numbers are kept.
+        for (const char* kind : kShakingKinds) {
+            if (!blocks[0].contains(kind)) continue;
+            std::size_t worst = 0;
+            for (std::size_t i = 1; i < blocks.size(); ++i)
+                if (harder(blocks[i][kind], blocks[worst][kind])) worst = i;
+            const Eigen::Vector3d& d = axes[worst].direction;
+            out[kind] = blocks[worst][kind];
+            out[kind]["direction"] = {d.x(), d.y(), d.z()};
+        }
+        out["axes"] = json::array();
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            const Eigen::Vector3d& d = axes[i].direction;
+            for (json& block : blocks[i]) block.erase("von_mises"), block.erase("movement");
+            blocks[i]["name"] = axis_name(d);
+            blocks[i]["direction"] = {d.x(), d.y(), d.z()};
+            out["axes"].push_back(std::move(blocks[i]));
         }
     }
     for (const char* kind : kShakingKinds)

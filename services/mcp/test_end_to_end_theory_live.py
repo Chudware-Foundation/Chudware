@@ -415,6 +415,29 @@ def test_how_long_a_bar_lasts_under_random_vibration(tools):
         assert not refused["ok"] and says in refused["error"], refused
 
 
+def test_a_bar_tested_along_three_axes_in_one_run(tools):
+    """As three studies, one per axis: the same numbers, the wear of all three added up, every axis judged."""
+    doc = _part(tools, "e2e three axes", _box("Bar", (200.0, 20.0, 10.0), (0, 0, 0)))
+    study = {"doc_id": doc, "fixtures": ["-x"], "sweep_hz": [20, 2000], "base_accel_g": 6.0, "sweep_oct_min": 2, "n_modes": 8,
+             "psd_breakpoints": [[20, 0.05], [2000, 0.05]], "duration_s": 60,
+             "material": STEEL | {"ultimate_mpa": 400.0, "endurance_mpa": 200.0},
+             "vibration_spec": {"min_safety_factor": 1.0, "min_life_factor": 4}}
+    alone = [_run(tools, "run_fea_frequency_response", **study, excitation_dir=d) for d in ("x", "y", "z")]
+    out = _run(tools, "run_fea_frequency_response", **study, excitation_dir="xyz")
+    assert [a["name"] for a in out["shaking"]["axes"]] == ["X", "Y", "Z"]
+    for i, one in enumerate(alone):
+        for kind in ("sine", "random"):
+            assert out["shaking"]["axes"][i][kind]["max_von_mises_mpa"] == pytest.approx(one["shaking"][kind]["max_von_mises_mpa"], rel=1e-5)
+        assert out["harmonic"]["axes"][i]["peak_accel_g"] == pytest.approx(one["harmonic"]["peak_accel_g"], rel=1e-5)
+        assert out["random"]["axes"][i]["total_grms"] == pytest.approx(one["random"]["total_grms"], rel=1e-5)
+    assert out["shaking"]["sine"]["direction"] == [0, 0, 1]  # the soft way
+    life, used = out["shaking"]["life"], [one["shaking"]["life"]["used"] for one in alone]
+    assert max(used) * 0.9999 < life["used"] < sum(used) * 1.0001
+    checks = [(c["check"], c.get("axis")) for c in out["verdict"]["checks"]]
+    assert sorted(checks, key=str) == sorted([("min_safety_factor", a) for a in "XYZ"] + [("min_life_factor", None)], key=str)
+    assert next(c["actual"] for c in out["verdict"]["checks"] if c["check"] == "min_life_factor") == life["life_factor"]
+
+
 def test_a_bar_that_shakes_under_a_steady_load(tools):
     """The clamp carries both: 6 F L / (b h^2) of the load, and what the shaking adds. Goodman takes the first,
     as a share of the ultimate strength, off the endurance limit."""

@@ -201,7 +201,7 @@ struct Study {
     std::string heatStudy;                // FromStudy: id of a heat study of this part
     nlohmann::json heatFaces;             // Given: hot_faces, cold_faces, loads, transient, as a tool wrote them
     // Frequency response (modal superposition over the core modal solve).
-    int   frDir = 2;                // base-excitation axis: 0..2 = X, Y, Z
+    int   frDir = 2;                // base-excitation axis: 0..2 = X, Y, Z, 3 = one after the other
     float frZeta = 0.02f;           // modal damping ratio (assumption, echoed back)
     float frBaseG = 1.0f;           // harmonic base input amplitude (g)
     // Thermal FEA (core conduction solver): fixture faces = fixed temperature; loads =
@@ -495,6 +495,7 @@ public:
         std::optional<std::array<float, 3>> point;  // acts here instead of on the faces' middle
         std::optional<std::array<float, 3>> end;    // bolt: the nut, or the depth of the thread
         std::array<float, 3> moment{};  // a force can carry one
+        std::vector<std::array<float, 3>> shakes;  // the directions of base shaking, one after the other
         render::FaceSamples patch;      // stands here when there is no single model face
         std::vector<float> outline;     // extra lines: the blocks of the contact study
         float diameter = 0.0f;          // bolt

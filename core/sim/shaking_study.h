@@ -31,11 +31,18 @@ struct NodeStrength {
 // The endurance limit that a machined part of ordinary size has, from that of a polished specimen.
 double machined_endurance(double endurance_mpa, double ultimate_mpa);
 
-// The result's "shaking" block. `part` gets its strengths from `of_node`. Texts for the reader go to `warnings`. With a
-// `joint`, `held` or `welds` every kind of shaking also says what it does to the bolts, the supports or the welds.
-nlohmann::json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
+// The part as it moves when it is shaken along one direction: only `part.steady_shape` and what is read from it differ.
+struct ShakenAlong {
+    Eigen::Vector3d direction;
+    ShakenPart part;
+    HeldWhileShaken held;
+    std::optional<WeldsWhileShaken> welds;
+};
+
+// The result's "shaking" block, of the shaking along each of `axes`, one after the other. Each part gets its strengths from
+// `of_node`. Texts for the reader go to `warnings`. With a `joint` every kind of shaking also says what it does to the bolts.
+nlohmann::json shaking_report(std::vector<ShakenAlong> axes, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
                               const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges,
-                              const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint = nullptr,
-                              const HeldWhileShaken* held = nullptr, const WeldsWhileShaken* welds = nullptr);
+                              const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint = nullptr);
 
 }  // namespace chudware::sim

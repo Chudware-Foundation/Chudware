@@ -570,11 +570,10 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
   }
   if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
     for (const auto &[kind, title] : {std::pair{"sine", "Bolts in the steady vibration"}, {"random", "Bolts in the random vibration"}, {"shock", "Bolts in the shock"}}) {
-      const json &shaking = s.advResult["shaking"];
-      if (!shaking.contains(kind) || !shaking[kind].contains("bolts"))
+      const auto [report, where] = vibration::worstAxis(s.advResult["shaking"], kind, "bolts");
+      if (report.is_null())
         continue;
-      const json &report = shaking[kind]["bolts"];
-      if (kit::cardBegin((std::string("bolts_") + kind).c_str(), title, "study_contact")) {
+      if (kit::cardBegin((std::string("bolts_") + kind).c_str(), (title + where).c_str(), "study_contact")) {
         kit::inlineStatus(textOf(report, "headline", "").c_str(), verdictTone(textOf(report, "verdict", "")));
         boltTables(report, true);
       }
@@ -582,12 +581,11 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
     }
   if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
     for (const auto &[kind, title] : {std::pair{"sine", "Welds in the steady vibration"}, {"random", "Welds in the random vibration"}, {"shock", "Welds in the shock"}}) {
-      const json &shaking = s.advResult["shaking"];
-      if (!shaking.contains(kind) || !shaking[kind].contains("welds"))
+      const auto [report, where] = vibration::worstAxis(s.advResult["shaking"], kind, "welds");
+      if (report.is_null())
         continue;
-      const json &report = shaking[kind]["welds"];
       const bool shock = std::string_view(kind) == "shock";
-      if (kit::cardBegin((std::string("welds_") + kind).c_str(), title, "study_contact")) {
+      if (kit::cardBegin((std::string("welds_") + kind).c_str(), (title + where).c_str(), "study_contact")) {
         kit::inlineStatus(textOf(report, "headline", "").c_str(), verdictTone(textOf(report, "verdict", "")));
         table("shaken_welds", rowsOf(report, "welds"), "used", {"Weld used", shock ? "Metal beside it" : "Lasts"}, "Weld",
               [&](const json &w, kit::MetricRow &row, std::string &tip) {

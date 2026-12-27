@@ -310,7 +310,7 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
     Launch:   levels of the launcher's user guide first. If they are not known,
               psd_breakpoints="gevs_qualification" (NASA GSFC-STD-7000), "gevs_acceptance" or
               "gevs_workmanship"; {"profile": ..., "mass_kg": m} for a unit above 22.7 kg.
-              Run each axis by itself.
+              excitation_dir="xyz" runs all three axes, one after the other, in one solve.
     Shock:    shock_levels=[[f_hz, g], ...] is a shock response spectrum (separation, pyro), with
               shock_q=10 and zeta=0.05. shaking.shock takes every mode at its peak at the same
               moment, so its stress and max_accel_g are never too low; likely_von_mises_mpa is the
@@ -321,8 +321,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               it yields, or cracks in time: shaking.random.life_s says after how long. With
               duration_s (120 for a NASA qualification) life_factor should be 4 or more. A sine that sweeps
               gets one too with sweep_oct_min (octaves a minute) and sweeps: life_sweeps over sweeps.
-              shaking.life adds up what all of it takes of the life. Run the three axes one after the other
-              and pass the sum of shaking.life.used so far as life_used. Pass what stays on the part meanwhile as loads and
+              shaking.life adds up what all of it takes of the life, over all axes with
+              excitation_dir="xyz"; shaking.axes has the results of each. Pass what stays on the part meanwhile as loads and
               body_loads={"gravity_g": [...]}, and what it carries as masses: their stress is then
               counted (peak_parts_mpa) and steady tension lowers the endurance limit. With bolts
               the stress of their preload counts too, except what is pressed together under head and nut.

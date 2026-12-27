@@ -91,6 +91,10 @@ def test_a_shaken_part_reports_its_stress_and_both_factors():
         assert text in html, text
     assert "Random vibration" not in html
 
+    html = report("fea_frequency_response", {"shaking": {"sine": sine, "life": {"used": 0.2, "used_by_axis": [0.05, 0.15]}, "axes": [
+        {"name": "X", "sine": {**sine, "max_von_mises_mpa": 17.3}}, {"name": "Z", "sine": sine}]}})["html"]
+    for text in ("Steady vibration, along X", "17.3", "Steady vibration, along Z", "41.2", "Share along Z", "0.15"):
+        assert text in html
     sine["peak_parts_mpa"] = {"steady": 12.5, "shaking": 30.0}
     html = report("fea_frequency_response", {"shaking": {"sine": sine}})["html"]
     assert "together with that of the steady load" in html and "own weight" not in html and "12.5" in html

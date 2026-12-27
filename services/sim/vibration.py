@@ -267,8 +267,8 @@ def harmonic_response(
     elastic = [n for n, fn in enumerate(freqs) if fn > 0.0]  # a rigid motion is at 0 Hz
     if not elastic:
         raise ValueError("modal result contains no elastic modes")
-    if not np.any(gamma[elastic]):
-        raise ValueError("no elastic mode participates in the requested excitation direction")
+    if not np.any(np.reshape(participation, (-1, 3))[elastic]):
+        raise ValueError("no elastic mode participates in any direction; re-run the modal solve")
     # Relative response of mode n to a unit base acceleration, with its phase. The absolute
     # acceleration is the base motion plus the modes, so a stiff part follows its base.
     ratio = sweep[None, :] / freqs[elastic][:, None]
@@ -338,8 +338,8 @@ def random_response(
     elastic = [n for n, fn in enumerate(freqs) if fn > 0.0]
     if not elastic:
         raise ValueError("modal result contains no elastic modes")
-    if not np.any(gamma[elastic]):
-        raise ValueError("no elastic mode participates in the requested excitation direction")
+    if not np.any(np.reshape(participation, (-1, 3))[elastic]):
+        raise ValueError("no elastic mode participates in any direction; re-run the modal solve")
 
     # A resonance is about twice the damping wide: many looks across each one, some everywhere.
     around = np.sinh(np.linspace(-9.0, 9.0, 361))
@@ -552,3 +552,64 @@ def evaluate_vibration_spec(
                 "reason": "vibration_spec had no recognized keys (use max_peak_accel_g, max_grms, "
                           "min_safety_factor, min_endurance_factor and/or min_life_factor)"}
     return {"passed": passed, "checks": checks}
+
+
+def axis_name(direction: Sequence[float]) -> str:
+    """X, Y, Z, or the numbers of a slanted direction."""
+    d = np.asarray(direction, dtype=float)
+    d = d / np.linalg.norm(d)
+    k = int(np.argmax(np.abs(d)))
+    return "XYZ"[k] if abs(d[k]) > 1.0 - 1e-9 else "(" + ", ".join(f"{x:.3g}" for x in d) + ")"
+
+
+def respond_along(
+    axes: Sequence[Sequence[float]],
+    steady_shapes: Sequence[Optional[Sequence[float]]],
+    *,
+    spec: Optional[dict[str, Any]],
+    shaking: Optional[dict[str, Any]],
+    sweep_hz: Sequence[float],
+    base_accel_g: float,
+    sine_levels: Any,
+    psd: Any,
+    **basis: Any,
+) -> tuple[dict[str, Any], Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    """The sine, the random response and the verdict of a part shaken along each of ``axes``, one after the other. With
+    several, the strongest response stands for all, with its ``direction`` and a line for each axis in ``axes``, and every
+    limit holds along each. ``steady_shapes`` is one per axis, ``shaking`` the engine's block, ``basis`` the modes."""
+    if len(steady_shapes) != len(axes) or (len(axes) > 1 and shaking and len(shaking.get("axes") or []) != len(axes)):
+        raise ValueError("the solve and the shaking directions do not belong together; run the study again")
+    sines = [harmonic_response(excitation_dir=d, steady_shape=u, sweep_hz=sweep_hz, base_accel_g=base_accel_g,
+                               sine_levels=sine_levels, **basis) for d, u in zip(axes, steady_shapes)]
+    randoms = [random_response(excitation_dir=d, steady_shape=u, psd_breakpoints=psd, **basis)
+               for d, u in zip(axes, steady_shapes)] if psd else []
+    if len(axes) == 1:
+        random = randoms[0] if randoms else None
+        return sines[0], random, evaluate_vibration_spec(spec, sines[0], random, shaking)
+    names = [axis_name(d) for d in axes]
+
+    def strongest(found: list[dict[str, Any]], *keys: str) -> dict[str, Any]:
+        top = max(range(len(found)), key=lambda i: found[i][keys[0]])
+        return {**found[top], "direction": list(axes[top]),
+                "axes": [{"name": name, **{k: one[k] for k in keys}} for name, one in zip(names, found)]}
+
+    whole = {k: v for k, v in (shaking or {}).items() if k in ("life", "no_safety_factor")}
+    verdict = None
+    if spec:
+        checks: list[dict[str, Any]] = []
+        verdict = {"passed": False, "checks": checks}
+        for i, name in enumerate(names):
+            own = {**((shaking or {}).get("axes") or [{}] * len(axes))[i], **whole}
+            one = evaluate_vibration_spec(spec, sines[i], randoms[i] if randoms else None, own) or {}
+            if not one.get("checks"):  # no limit that is known, along any axis
+                verdict = one
+                break
+            for check in one["checks"]:
+                if check["check"] == "min_life_factor" and "life" in whole:
+                    if i == 0:  # the same for all of them
+                        checks.append(check)
+                else:
+                    checks.append({**check, "axis": name})
+        else:
+            verdict["passed"] = all(c["passed"] for c in checks)
+    return strongest(sines, "peak_accel_g", "peak_freq_hz"), strongest(randoms, "total_grms") if randoms else None, verdict

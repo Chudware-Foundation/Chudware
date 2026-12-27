@@ -16,6 +16,7 @@
 #include "sim/sim_common.h"
 #include "ribbon_def.h"
 #include "sim/sim_interaction.h"
+#include "sim/vibration_limits.h"
 #include "util/managed_tools.h"
 
 namespace ui {
@@ -436,9 +437,8 @@ nlohmann::json SimManager::studyToJson(const Study& s) {
       if (native.contains(mapping.second) && old[mapping.first] != now[mapping.first])
         native[mapping.second] = now[mapping.first];
     if (native.contains("excitation_dir") && old["fr_dir"] != now["fr_dir"]) {
-      auto axis = nlohmann::json::array({0.0, 0.0, 0.0});
-      if (s.frDir >= 0 && s.frDir < 3) axis[s.frDir] = 1.0;
-      native["excitation_dir"] = std::move(axis);
+      if (s.frDir == 3) native.erase("excitation_dir");  // fr_dir says all three
+      else native["excitation_dir"] = vibration::axes({}, s.frDir)[0];
     }
     for (const auto& mapping : {std::pair<const char*, const char*>{"therm_k", "k_w_mk"},
                                {"therm_cp", "cp_j_kgk"}}) {
@@ -997,12 +997,15 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   }
   if (j.contains("zeta")) s.frZeta = j["zeta"].get<float>();
   if (j.contains("base_accel_g")) s.frBaseG = j["base_accel_g"].get<float>();
-  if (j.contains("excitation_dir") && j["excitation_dir"].is_array() &&
-      j["excitation_dir"].size() == 3)
-    for (int axis = 0; axis < 3; ++axis)
-      if (j["excitation_dir"][axis].is_number() &&
-          std::abs(j["excitation_dir"][axis].get<double>()) == 1.0)
-        s.frDir = axis;
+  if (const auto shakes = vibration::axes(j.value("excitation_dir", nlohmann::json()), 2);
+      j.contains("excitation_dir") && !shakes.empty()) {
+    if (shakes == vibration::axes("xyz", 3)) {
+      s.frDir = 3;
+      s.definition.erase("excitation_dir");  // the axis picked says it, and the form can change that
+    } else
+      for (int axis = 0; axis < 3; ++axis)
+        if (std::abs(shakes[0][(size_t)axis]) == 1.0) s.frDir = axis;
+  }
   if (j.contains("material") && j["material"].is_object()) {
     s.thermK = j["material"].value("k_w_mk", s.thermK);
     s.thermCp = j["material"].value("cp_j_kgk", s.thermCp);

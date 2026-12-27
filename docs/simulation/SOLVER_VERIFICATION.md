@@ -549,8 +549,10 @@ counted here. `life_s` of a sine is the time at the one frequency that tires the
 
 **All shaking together.** Miner's rule adds what every test takes of the life at one place, so `1 / life_factor` of a sine and of random
 shaking add up, node by node, and the worst node is reported. For a held face, a weld and a bolt the highest shares are added, which
-may be at two places: that is never too little. The shares of other axes come in as one number, each at its own worst place, so that sum too
-is at least what any place takes. It should stay below 1/4. When something tires under a sine and nobody said when that ends, there is no sum.
+may be at two places: that is never too little. A study that shakes the part along two or three axes, one after the other, adds them the
+same way, node by node. The results of each axis are those of a study along it alone, and three times along one axis take three times as much
+([C++] `a part shaken along three axes in one run gives what three runs give, and their wear adds up`). The shares of other studies come in as one number, each at its own worst place, so that sum too is at least what any place takes.
+It should stay below 1/4. When something tires under a sine and nobody said when that ends, there is no sum.
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them, and so is the tightening of its bolts.

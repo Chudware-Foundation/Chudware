@@ -646,7 +646,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<Eigen::Vector3d>& steady_direction,
                                const std::optional<SteadyLoad>& load,
                                const std::vector<int>& roller_dofs, double up_to_hz,
-                               const std::vector<RowSpring>& joints, double mass_percent) {
+                               const std::vector<RowSpring>& joints, double mass_percent,
+                               const std::vector<Eigen::Vector3d>& more_directions) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -1116,15 +1117,17 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // out of the search, but its matrix still needs a little more to be positive definite.
     double sigma = (rigid.cols() > 0 ? -1e-11 : -1e-12) * evscale;
 
-    // The movement of the held part under a load that stays. Empty when it cannot be solved.
-    const auto steady_solve = [&](const Eigen::VectorXd& force) {
-        Eigen::VectorXd u = force;
+    // The movement of the held part under each column of loads that stay. Empty when it cannot be solved.
+    const auto steady_solve = [&](const Eigen::MatrixXd& force) {
+        Eigen::MatrixXd u = force;
         SupernodalLLT factor;
-        if (!(factor.analyze(Kff) && factor.factorize(Kff) && factor.solve_in_place(u.data())) || !u.allFinite()) {
+        bool solved = factor.analyze(Kff) && factor.factorize(Kff);
+        for (Eigen::Index c = 0; solved && c < u.cols(); ++c) solved = factor.solve_in_place(u.col(c).data());
+        if (!solved || !u.allFinite()) {
             const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
             if (ldlt.info() == Eigen::Success) u = ldlt.solve(force);
         }
-        if (!u.allFinite() || (Kff * u - force).norm() > 1e-6 * force.norm()) u.resize(0);
+        if (!u.allFinite() || (Kff * u - force).colwise().norm().cwiseQuotient(force.colwise().norm().cwiseMax(1e-300)).maxCoeff() > 1e-6) u.resize(0, 1);
         return u;
     };
     const auto scatter = [&](const Eigen::VectorXd& u) {
@@ -1468,13 +1471,21 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
     if (steady_direction) {
         // In the units of the eigenvalues, a mass counts 1e-6 of what it does here.
-        const Eigen::VectorXd u = steady_solve(-9806.65e-6 * (moved_mass.leftCols<3>() * *steady_direction));
+        Eigen::MatrixXd along(3, 1 + static_cast<Eigen::Index>(more_directions.size()));
+        along.col(0) = *steady_direction;
+        for (std::size_t i = 0; i < more_directions.size(); ++i) along.col(static_cast<Eigen::Index>(i) + 1) = more_directions[i];
+        const Eigen::MatrixXd u = steady_solve(-9806.65e-6 * (moved_mass.leftCols<3>() * along));
         if (u.size() == 0) {
             res.error = "fea_modal: the movement under a steady acceleration could not be solved";
             return res;
         }
-        res.steady_shape = scatter(u);
-        if (n_held > 0) res.held_force.col(0) = Khf * u + 9806.65e-6 * (held_moved * *steady_direction);
+        res.steady_shape = scatter(u.col(0));
+        for (Eigen::Index i = 1; i < u.cols(); ++i) res.more_steady_shapes.push_back(scatter(u.col(i)));
+        if (n_held > 0) {
+            const Eigen::MatrixXd forces = Khf * u + 9806.65e-6 * (held_moved * along);
+            res.held_force.col(0) = forces.col(0);
+            res.more_held_force = forces.rightCols(forces.cols() - 1);
+        }
     }
     res.ok = true;
     return res;

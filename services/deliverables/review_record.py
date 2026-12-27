@@ -71,7 +71,8 @@ def not_known(study: dict, result: dict) -> list[str]:
     """What the numbers of this report leave out, in sentences."""
     lines = []
     errors = _find(result, "mesh_error_percent")
-    shaking = [b for b in (result.get("shaking") or {}).values() if isinstance(b, dict)]
+    shaken = result.get("shaking") or {}
+    shaking = [b for axis in (shaken.get("axes") or [shaken]) for b in axis.values() if isinstance(b, dict)]
     life = result.get("mesh_error") if isinstance(result.get("mesh_error"), dict) else {}
     peaks = _numbers([_find(result, "peak_stress_mesh_error_percent"), life.get("stress_percent"),
                       *(b.get("peak_stress_mesh_error_percent") for b in shaking)])

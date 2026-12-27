@@ -5568,3 +5568,18 @@ endurance limit and an ultimate strength, `study.base_motion` holds `duration_s`
 `shaking.life` counts bolts, and `of` may be the name of one. It is missing when the part, a weld or a bolt tires under shaking whose end is not
 given. `vibration_spec.min_life_factor` then does not pass. `min_endurance_factor` counts the `endurance_fos` of welds and bolts too, and does
 not pass when that of a weld is not known.
+
+## Shaking along several axes in one study (2026-12-27, additive)
+
+`study.base_motion.axes`, one to three directions, in place of `direction`: the part is shaken along each, one after the other, at the same levels.
+The modes are solved once. With more than one:
+- `shaking.axes[]` has, for each: `name` (`X`, `Y`, `Z` or the numbers), `direction`, and `sine`, `random`, `shock` as for one direction, without
+  `von_mises` and `movement`.
+- `shaking.sine`, `shaking.random` and `shaking.shock` are those of the axis with the lowest `min_fos`, else the highest stress. Each has its
+  `direction`. `shaking.direction` is missing. Bolts and welds can come off worse along another axis: read `axes`.
+- `shaking.life` adds up all of them at one place, and `used_by_axis` has the share of each.
+- `more_steady_shapes`: `steady_shape` for the second axis and the third.
+`sim_freq_response` takes the same list as `excitation_dir`, and `more_steady_shapes`. `harmonic` and `random` are then those of the axis with the
+strongest response, with `direction` and `axes[]` `{name, peak_accel_g, peak_freq_hz}` or `{name, total_grms}`. Each check of `verdict` has its
+`axis`, but for that of `shaking.life`. `run_fea_frequency_response` takes `excitation_dir: "xyz"` or a list.
+A note on the mesh at the peak (`inner_corner`, a loose element) now comes once in `warnings`, from the shaking with the highest stress there.

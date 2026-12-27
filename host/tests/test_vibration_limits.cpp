@@ -118,6 +118,28 @@ int main() {
   json welded = {{"sine", {{"bolts", {{"verdict", "pass"}, {"headline", "It holds."}}}, {"welds", {{"verdict", "fail"}, {"headline", "The welds are not strong enough."}}}}}};
   check(joint(welded).first == "fail" && joint(welded).second == "In the steady vibration: The welds are not strong enough.", "a weld is a joint too", joint(welded).second);
 
+  // Along three axes in one study: the picture's axis is the hardest for the stress, another one may be it for the rest.
+  using ui::vibration::axes;
+  using ui::vibration::axisNames;
+  check(axisNames(axes(json(), 3)) == "X, Y and Z" && axisNames(axes(json(), 1)) == "Y" && axisNames(axes(json(), -1)) == "Z", "the axis picked");
+  check(axisNames(axes("xyz", 2)) == "X, Y and Z" && axisNames(axes(json{0, 0.6, 0.8}, 2)) == "(0, 0.6, 0.8)", "an authored direction");
+  check(axisNames(axes(json{{1, 0, 0}, {0, 0, -2}}, 2)) == "X and Z", "two of them");
+  check(axes(json{1, 0}, 2).empty() && axes("down", 2).empty() && axes(json::array(), 2).empty(), "not a direction");
+  const json x = {{"name", "X"}, {"direction", {1, 0, 0}},
+                  {"sine", {{"min_fos", 3.0}, {"endurance_fos", 0.9}, {"life_sweeps", 40.0}, {"life_factor", 2.0},
+                            {"bolts", {{"verdict", "fail"}, {"headline", "It slips."}}}}}};
+  const json z = {{"name", "Z"}, {"direction", {0, 0, 1}},
+                  {"sine", {{"min_fos", 2.0}, {"endurance_fos", 1.1}, {"life_sweeps", 900.0}, {"life_factor", 45.0},
+                            {"bolts", {{"verdict", "pass"}, {"headline", "It holds."}}}}}};
+  json both = {{"sine", z["sine"]}, {"axes", {x, z}}, {"life", {{"life_factor", 1.9}, {"enough", false}}}};
+  both["sine"]["direction"] = z["direction"];
+  part = strength(both);
+  check(*part.fos == 2.0 && *part.endures == 0.9 && *part.sweeps == 40.0 && *part.sweepLives == 2.0 && part.fails, "the worst of all axes", part.text);
+  check(joint(both).first == "fail" && joint(both).second == "In the steady vibration, along X: It slips.", "the axis that slips", joint(both).second);
+  check(ui::vibration::along(both, both["sine"]) == ", along Z" && ui::vibration::along(z, z["sine"]).empty(), "the axis of the picture");
+  const auto judged = limits({{"checks", {{{"check", "min_safety_factor"}, {"axis", "X"}, {"limit", 4.0}, {"actual", 3.0}, {"passed", false}}}}});
+  check(judged.text == "Outside the limits: safety factor 3 along X, limit 4.", "a limit along one axis", judged.text);
+
   if (failures == 0) std::printf("vibration limits: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

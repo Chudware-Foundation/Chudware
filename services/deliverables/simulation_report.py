@@ -483,18 +483,22 @@ def _build(params):
     summary = data.pop("summary", {})
     shaking = data.pop("shaking", None) or {}
     parts.append("<h2>Results</h2>")
-    for key, title in (("sine", "Steady vibration"), ("random", "Random vibration, three times the root mean square"),
-                       ("shock", "Shock, every mode at its peak at the same moment")):
-        if shaking.get(key):
+    # Along several axes each has its own tables. A block without axes is that of the one direction.
+    for axis, key, title in [(axis, key, title) for axis in (shaking.get("axes") or [shaking]) for key, title in (
+            ("sine", "Steady vibration"), ("random", "Random vibration, three times the root mean square"),
+            ("shock", "Shock, every mode at its peak at the same moment"))]:
+        if axis.get(key):
             names = {"accel_g": "fr_base_g", **({"levels": "shock_levels", "q": "shock_q"} if key == "shock" else {})}
-            block = {names.get(k, k): v for k, v in shaking[key].items()}
+            block = {names.get(k, k): v for k, v in axis[key].items()}
             if key == "sine" and "life_s" in block:
                 block["Cracks after, at the worst frequency (s)"] = block.pop("life_s")
-            parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
+            along = f", along {escape(str(axis['name']))}" if "name" in axis else ""
+            parts.append(f"<h3>{title}{along}</h3>" + _table(_rows(block)))
     if shaking.get("life"):
         life = shaking["life"]
         rows = {"Life over all of it": life.get("life_factor"), "Share of the life it takes": life.get("used"),
                 **{f"Share of the {name}": share for name, share in life.get("used_by", {}).items()},
+                **{f"Share along {axis['name']}": share for axis, share in zip(shaking.get("axes") or [], life.get("used_by_axis") or [])},
                 **({"Share of other tests": life["used_before"]} if "used_before" in life else {}),
                 "Weakest": life.get("of"), "Near [X, Y, Z] (mm)": life.get("at_mm")}
         parts.append("<h3>All shaking together</h3>" + _table(_rows(rows)))
