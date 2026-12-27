@@ -436,7 +436,8 @@ int repair_folded_quadratic(MeshOut &out);
 // another, so the sweep repeats until stable (bounded). Node numbering is preserved —
 // only the element list shrinks — so every caller's node indices stay valid.
 // Fills lonely_nodes_repaired / hanging_elems_dropped / dropped_volume_mm3 and
-// re-counts lonely_nodes_remaining. Returns the number of elements dropped,
+// re-counts lonely_nodes_remaining if hanging or debris removal changed the
+// mesh. Returns the number of hanging elements dropped (debris is separate),
 // or -1 with out.error if cells overlap across a face or a face has >2 owners.
 int repair_lonely_nodes(MeshOut &out);
 
