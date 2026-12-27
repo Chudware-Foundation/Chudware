@@ -432,7 +432,10 @@ TetShape tet_shape(const double *a, const double *b, const double *c,
 // refused downstream ("invalid or folded quadratic boundary face"), which used
 // to force the whole study back to tet4.
 //
-// This reverts the mid-edge nodes of ONLY the folded elements to the midpoint
+// First the edges inside the part bend along with the surface: in a wall thinner than
+// the bulge of its elements that is enough to unfold them, and nothing leaves the CAD.
+//
+// This then reverts the mid-edge nodes of ONLY the elements still folded to the midpoint
 // of their straight chord — those elements lose the curved geometry, the rest
 // of the mesh keeps it. Reverting a shared mid node can in principle unfold one
 // neighbour and fold another, so the sweep repeats until it converges (bounded).

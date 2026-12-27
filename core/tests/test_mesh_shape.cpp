@@ -671,6 +671,61 @@ TEST_CASE("two blocks with edges a rounding error apart mesh as one line") {
     CHECK(mesh.edge_min_mm > 0.4); // 0.02 mm along the line before
 }
 
+// A block with a bore `wall` below its top.
+TopoDS_Shape bore_under_top(double wall) {
+    return BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(16, 16, 10).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1, 8, 7.0 - wall), gp_Dir(1, 0, 0)), 3, 18).Shape())
+        .Shape();
+}
+
+TEST_CASE("faces that nearly touch need no tiny elements") {
+    const auto bore = [](double y, double r) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1, y, 5), gp_Dir(1, 0, 0)), r, 18).Shape();
+    };
+    const TopoDS_Shape two = BRepAlgoAPI_Cut(
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(16, 20, 10).Shape(), bore(7.4995, 2.5)).Shape(),
+        bore(13.0005, 3)).Shape();
+    // A round bar between two blocks, 0.001 mm above the plate they stand on.
+    const auto block = [](double x, double z, double wide, double high) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x, 0, z), wide, 16, high).Shape();
+    };
+    const TopoDS_Shape frame = BRepAlgoAPI_Fuse(
+        BRepAlgoAPI_Fuse(block(0, 0, 24, 4), block(0, 4, 4, 8)).Shape(), block(20, 4, 4, 8)).Shape();
+    const TopoDS_Shape bar = BRepAlgoAPI_Fuse(
+        frame, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(3, 8, 7.001), gp_Dir(1, 0, 0)), 3, 18).Shape()).Shape();
+    struct Case { const char* name; TopoDS_Shape shape; };
+    for (const Case& c : {Case{"bore_under_top", bore_under_top(0.001)}, Case{"two_bores", two},
+                          Case{"bar_over_plate", bar}}) {
+        const Part part(c.shape, c.name);
+        for (const double size : {1.5, 3.0}) {
+            MeshOptions options;
+            options.order = 2;
+            options.target_size_mm = size;
+            const MeshOut mesh = mesh_step(part.step, options);
+            INFO(c.name << " " << size << " " << mesh.error << " " << mesh.note);
+            REQUIRE(mesh.ok);
+            CHECK(mesh.n_elems < 9000);
+            REQUIRE(mesh.departure.measured);
+            CHECK_FALSE(mesh.departure.reportable());
+        }
+    }
+}
+
+TEST_CASE("a wall thinner than the bulge of its elements bends with the bore beside it") {
+    const Part part(bore_under_top(0.1), "thin_wall");
+    for (const double size : {1.5, 2.0, 3.0}) {
+        MeshOptions options;
+        options.order = 2;
+        options.target_size_mm = size;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(size << " " << mesh.error << " " << mesh.note);
+        REQUIRE(mesh.ok);
+        // 25 to 37 elements in the wall stayed straight when their inner edges did, now up to 8.
+        CHECK(mesh.quadratic_fallback_elems <= 10);
+    }
+}
+
 TEST_CASE("a step far lower than an element does not stop the mesher") {
     // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
     const TopoDS_Shape block = BRepAlgoAPI_Fuse(
