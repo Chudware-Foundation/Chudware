@@ -168,6 +168,58 @@ def test_an_arc_bulging_off_the_bed_is_out_of_bounds(tmp_path):
     assert _verify(tmp_path, text)[0]['bounds']['status'] == 'fail'
 
 
+@pytest.mark.parametrize('tail', [False, True])
+def test_bounds_processes_short_layers_oversized_layer_and_tail_in_batches(tmp_path, monkeypatch, tail):
+    # Five one-segment layers, one larger layer, and an optional two-segment tail.
+    short_layers = ''.join(f'G1 Z{.2 * i:.1f}\nG1 X-1 Y0\nG1 X0 E1\n' for i in range(1, 6))
+    oversized_layer = 'G1 Z1.2\nG1 X0 Y0\n' + 'G1 X11 E1\nG1 X0 E1\n' * 6 + 'G1 X10 E1\n'
+    tail_text = 'G1 Z1.4\nG1 X10 Y10\nG1 X-1 E1\nG1 X10 E1\n' if tail else ''
+    text = _START + short_layers + oversized_layer + tail_text + _END
+
+    calls = []
+    original_inside = gcode_check._inside
+
+    def recording_inside(points, polygon):
+        calls.append(len(points))
+        return original_inside(points, polygon)
+
+    monkeypatch.setattr(gcode_check, '_BOUNDS_BATCH_SEGMENTS', 5)
+    monkeypatch.setattr(gcode_check, '_inside', recording_inside)
+    path = tmp_path / 'batched.gcode'
+    path.write_text(text)
+    result = verify_gcode(path, bed_polygon=[(0, 0), (10, 0), (10, 10), (0, 10)])
+    bounds = next(row for row in result['checks'] if row['check'] == 'bounds')
+    assert calls == ([10, 10, 10, 10] if tail else [10, 10, 10, 6])
+    assert bounds['metrics']['outside_endpoints'] == 17 + 2 * bool(tail)
+
+
+def test_bounds_empty_print_and_missing_bed(tmp_path, monkeypatch):
+    empty_path = tmp_path / 'empty.gcode'
+    empty_path.write_text(_START + _END)
+    empty = verify_gcode(empty_path, bed_polygon=[(0, 0), (10, 0), (10, 10), (0, 10)])
+    assert empty['checks'][0]['check'] == 'bounds'
+    assert empty['checks'][0]['status'] == 'pass'
+    assert empty['checks'][0]['metrics']['outside_endpoints'] == 0
+
+    no_bed_path = tmp_path / 'no-bed.gcode'
+    no_bed_path.write_text(_START + _layer(.2) + _END)
+    monkeypatch.setattr(gcode_check, '_outside_endpoints', lambda *args: pytest.fail('bounds helper called without a bed'))
+    no_bed = verify_gcode(no_bed_path)
+    bounds = next(row for row in no_bed['checks'] if row['check'] == 'bounds')
+    assert bounds['status'] == 'not_evaluated'
+    assert bounds['metrics']['outside_endpoints'] == 0
+
+
+def test_bounds_use_configured_bed_shape_fallback(tmp_path):
+    path = tmp_path / 'configured-bed.gcode'
+    path.write_text(_START + _layer(.2, x=90, length=20) +
+                    '; bed_shape = 0x0,10x0,10x10,0x10\n' + _END)
+    result = verify_gcode(path)
+    bounds = next(row for row in result['checks'] if row['check'] == 'bounds')
+    assert bounds['status'] == 'fail'
+    assert bounds['metrics']['outside_endpoints'] == 6
+
+
 def test_an_arc_without_a_usable_centre_is_not_evaluated(tmp_path):
     text = _START + _layer(.2) + _layer(.4) + 'G1 X10 Y10\nG3 X20 Y10 I50 J0 E1\n' + _END
     floating = _verify(tmp_path, text)[0]['floating_extrusion']
