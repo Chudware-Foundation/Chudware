@@ -1645,6 +1645,30 @@ TEST_CASE("fastener geometry reports trimmed world-space bore and seat evidence"
         CHECK(c["ends"][0]["adjacency_complete"] == true);
         CHECK(c["ends"][1]["classification"] == "open_to_exterior");
     }
+    SUBCASE("parallel bores of a stepped body are each judged by their own ends") {
+        // Half of the top is 5 mm higher. The bores' axes start at different heights, one of
+        // them points down, and one crosses the others' direction.
+        auto bore = [](gp_Pnt from, gp_Dir along, double length) {
+            return BRepPrimAPI_MakeCylinder(gp_Ax2(from, along), 1, length).Shape();
+        };
+        TopoDS_Shape shape = geom::cut(geom::make_box(40, 20, 25),
+            BRepPrimAPI_MakeBox(gp_Pnt(-1, -1, 20), gp_Pnt(20, 21, 26)).Shape());
+        for (const TopoDS_Shape& tool : {bore({5, 5, -3}, {0, 0, 1}, 40), bore({30, 5, -7}, {0, 0, 1}, 40),
+                                         bore({35, 5, 30}, {0, 0, -1}, 40), bore({-2, 14, 10}, {1, 0, 0}, 50)})
+            shape = geom::cut(shape, tool);
+        REQUIRE_FALSE(shape.IsNull());
+        const auto found = rows(shape, "cylinder");
+        REQUIRE(found.size() == 4);
+        int stepped = 0;
+        for (const auto& row : found) {
+            const auto& c = row["cylinder"];
+            const bool low = std::abs(c["axis_point"][0].get<double>() - 5) < 1e-6;
+            stepped += low;
+            CHECK(c["ends"][0]["classification"] == "open_to_exterior");
+            CHECK(c["ends"][1]["classification"] == (low ? "unknown" : "open_to_exterior"));
+        }
+        CHECK(stepped == 1);
+    }
     SUBCASE("counterbore and finite annular shoulder") {
         const TopoDS_Shape shape = geom::cut(geom::cut(block, cylinder(2, -1, 22)),
                                              cylinder(4, 15, 6));

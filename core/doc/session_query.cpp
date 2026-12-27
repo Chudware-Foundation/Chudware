@@ -667,14 +667,15 @@ json doc_query(const std::string& doc_id, const json& query_in) {
         const std::vector<AsmBodyOut>& bodies = s.asm_result->bodies;
         std::vector<std::pair<int, int>> sizes;  // (faces, edges) per placed body
         int total_faces = 0, total_edges = 0;
-        for (const AsmBodyOut& body : bodies) {
-            TopTools_IndexedMapOfShape fm, em;
-            TopExp::MapShapes(body.shape_local, TopAbs_FACE, fm);
-            TopExp::MapShapes(body.shape_local, TopAbs_EDGE, em);
-            sizes.emplace_back(fm.Extent(), em.Extent());
-            total_faces += fm.Extent();
-            total_edges += em.Extent();
-        }
+        if (body_id < 1)
+            for (const AsmBodyOut& body : bodies) {
+                TopTools_IndexedMapOfShape fm, em;
+                TopExp::MapShapes(body.shape_local, TopAbs_FACE, fm);
+                TopExp::MapShapes(body.shape_local, TopAbs_EDGE, em);
+                sizes.emplace_back(fm.Extent(), em.Extent());
+                total_faces += fm.Extent();
+                total_edges += em.Extent();
+            }
         // The whole-document numbering is the bodies' numbering laid end to end unless
         // two bodies share placed topology; then no join is claimed.
         TopTools_IndexedMapOfShape whole_faces, whole_edges;
@@ -682,10 +683,10 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             TopExp::MapShapes(shape, TopAbs_FACE, whole_faces);
             TopExp::MapShapes(shape, TopAbs_EDGE, whole_edges);
         }
-        const bool joinable = sizes.size() == bodies.size() &&
-            (body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
-                          : whole_faces.Extent() == total_faces &&
-                            whole_edges.Extent() == total_edges);
+        const bool joinable =
+            body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
+                         : whole_faces.Extent() == total_faces &&
+                               whole_edges.Extent() == total_edges;
         // A roster can contain thousands of matches for one native part. Group
         // by placement and kind without changing selector order or query numbering.
         std::map<std::pair<std::size_t, std::string>, std::vector<json*>> groups;

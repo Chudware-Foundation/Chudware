@@ -477,6 +477,7 @@ def register_assembly_check_tools(mcp):
                 if isinstance(row, dict) and isinstance(row.get('component'), str):
                     grouped.setdefault(row['component'], []).append(row)
             checks, metadata, source_errors, identity_groups, unsourced = [], {}, {}, {}, []
+            read = {}  # copies of a part share one source file
             for cid in sorted(set(comps) | set(grouped)):
                 group = grouped.get(cid, [])
                 comp = comps.get(cid)
@@ -499,13 +500,17 @@ def register_assembly_check_tools(mcp):
                         check.update(status='fail', reason='BOM source differs from assembly component source.')
                     else:
                         try:
-                            record, generated = _metadata(_source_meta(d, comp))
+                            path = row.get('source') or cid
+                            if path not in read:
+                                record, generated = _metadata(_source_meta(d, comp))
+                                read[path] = (record, generated, record.get('part_id') and
+                                              os.path.realpath(component_source_file(comp, d)))
+                            record, generated, source = read[path]
                             metadata[cid] = (record, generated)
                             check['part_ref'] = record.get('part_id')
                             if record or generated:
                                 check['status'] = 'pass'
                                 if record.get('part_id'):
-                                    source = os.path.realpath(component_source_file(comp, d))
                                     identity_groups.setdefault((record['part_id'], source), []).append(cid)
                                 from services.mcp.assembly_fastener_checks import _FASTENERS
                                 if _fastener_meta(record, generated).get('family') in _FASTENERS:

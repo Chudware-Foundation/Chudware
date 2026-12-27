@@ -588,6 +588,16 @@ components. Each axis is now tried once, and the edges of a tile are traced in o
 one. The sheet of 240 components takes about 20 s instead of 26 s, and the image is the same byte for byte.
 The rest is spread over measuring 166 candidate views, reading the mesh and drawing.
 
+### Fastener and BOM checks of an assembly
+
+`fastener_check`, `tool_access_check` and `bom_consistency_check` read the round and flat faces of every
+placed body and the metadata of every source file. They now ask for the faces of a body once instead of
+twice, and read a file that many components share once. In the engine, `doc_query` with `fastener_geometry`
+measures a body once per bore direction instead of once per bore end, and sets up its inside or outside test
+once. A query for one body of an assembly no longer counts the faces of all the others. With 96 components
+(plates, bolts, washers and nuts) each of the three tools takes about half the time, 2.5 to 4 s instead of
+5 to 6 s, with identical answers.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
