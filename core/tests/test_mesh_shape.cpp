@@ -726,49 +726,82 @@ TEST_CASE("a wall thinner than the bulge of its elements bends with the bore bes
     }
 }
 
-TEST_CASE("a step far lower than an element does not stop the mesher") {
+TEST_CASE("a step far lower than an element is in the mesh") {
     // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
     const TopoDS_Shape block = BRepAlgoAPI_Fuse(
         BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 10)).Shape(),
         BRepPrimAPI_MakeBox(gp_Pnt(-0.03, -0.03, 10), gp_Pnt(20.03, 20.03, 20)).Shape()).Shape();
     const Part part(block, "low_step");
-    for (const double size : {4.0, 2.0}) {
+    for (const double size : {6.0, 4.0, 2.0}) {
         MeshOptions options;
         options.target_size_mm = size;
         const MeshOut mesh = mesh_step(part.step, options);
         INFO(size << " " << mesh.error << cad_departure_warning(mesh.departure));
         REQUIRE(mesh.ok);
-        // The warning says what is left out and which element size keeps it.
-        CHECK(mesh.departure.reportable());
-        CHECK(mesh.departure.step_mm == doctest::Approx(0.03).epsilon(0.01));
-        const std::string said = cad_departure_warning(mesh.departure);
-        CHECK(said.find("a step of the part 0.03 mm high") != std::string::npos);
-        CHECK(said.find("An element size below 0.6 mm keeps this step.") != std::string::npos);
-        CHECK(mesh.departure.max_mm < 0.05);
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
         CHECK(volume_of(mesh) == doctest::Approx(4000.0 + 20.06 * 20.06 * 10.0).epsilon(0.005));
         CHECK(nearest_node(mesh, 0, 0, 0) < 1e-5);
         CHECK(nearest_node(mesh, 20.03, 20.03, 20) < 1e-5);
+        if (size < 5.0) {  // at 6 mm the step is less than a hundredth of an element
+            CHECK(mesh.departure.max_mm < 1e-3);
+            CHECK(nearest_node(mesh, 0, 0, 10) < 1e-5);
+            CHECK(nearest_node(mesh, -0.03, -0.03, 10) < 1e-5);
+        }
     }
 }
 
-TEST_CASE("the element size in the warning keeps the step it is about") {
-    const TopoDS_Shape block = BRepAlgoAPI_Fuse(
-        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 10)).Shape(),
-        BRepPrimAPI_MakeBox(gp_Pnt(-0.1, 0, 10), gp_Pnt(20, 20, 20)).Shape()).Shape();
-    const Part part(block, "named_step");
+TEST_CASE("low steps on a face keep their shape") {
+    const TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, -10, 0), gp_Pnt(24, 10, 6)).Shape();
+    const TopoDS_Shape raised = BRepAlgoAPI_Fuse(
+        plate, BRepPrimAPI_MakeBox(gp_Pnt(6, -4, 6), gp_Pnt(18, 4, 6.05)).Shape()).Shape();
+    const TopoDS_Shape sunk = BRepAlgoAPI_Cut(
+        plate, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(12, 0, 5.95), gp_Dir(0, 0, 1)), 5, 1).Shape()).Shape();
+    const Part parts[] = {Part(raised, "low_pad"), Part(sunk, "shallow_recess")};
+    for (const Part &part : parts)
+        for (const int order : {1, 2}) {
+            MeshOptions options;
+            options.order = order;
+            options.target_size_mm = 2.5;
+            const MeshOut mesh = mesh_step(part.step, options);
+            INFO(part.step << " " << order << " " << mesh.error << cad_departure_warning(mesh.departure));
+            REQUIRE(mesh.ok);
+            REQUIRE(mesh.departure.measured);
+            CHECK_FALSE(mesh.departure.reportable());
+            CHECK(mesh.tets.size() / static_cast<std::size_t>(mesh.nodes_per_elem) < 20000);
+        }
+}
+
+TEST_CASE("merging the flat elements beside a low pad keeps its edge") {
+    // The facets beside a step of 0.02 mm are so slender that the bend of the skin does not show
+    // the edge, and one of its nodes was moved onto the face below.
+    const TopoDS_Shape raised = BRepAlgoAPI_Fuse(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, -10, 0), gp_Pnt(24, 10, 6)).Shape(),
+        BRepPrimAPI_MakeBox(gp_Pnt(6, -4, 6), gp_Pnt(18, 4, 6.02)).Shape()).Shape();
+    const Part part(raised, "lowest_pad");
     MeshOptions options;
-    options.target_size_mm = 4.0;
-    const MeshOut coarse = mesh_step(part.step, options);
-    INFO(coarse.error << cad_departure_warning(coarse.departure));
-    REQUIRE(coarse.ok);
-    REQUIRE(coarse.departure.step_mm == doctest::Approx(0.1).epsilon(0.01));
-    options.target_size_mm = 0.98 * coarse.departure.step_kept_below_mm;
-    const MeshOut fine = mesh_step(part.step, options);
-    INFO(options.target_size_mm << fine.error << fine.note << cad_departure_warning(fine.departure));
-    REQUIRE(fine.ok);
-    REQUIRE(fine.departure.measured);
-    CHECK_FALSE(fine.departure.reportable());
-    CHECK(cad_departure_json(fine.departure).contains("step_mm") == false);
+    options.order = 2;
+    options.target_size_mm = 1.5;
+    const MeshOut mesh = mesh_step(part.step, options);
+    INFO(mesh.error << cad_departure_warning(mesh.departure));
+    REQUIRE(mesh.ok);
+    REQUIRE(mesh.departure.measured);
+    CHECK(mesh.departure.edge_mm < 1e-3);
+}
+
+TEST_CASE("the warning about a step names its height and the size that keeps it") {
+    CadDeparture off;
+    off.measured = true;
+    off.max_mm = 0.1;
+    off.limit_mm = 0.04;
+    off.what = "edge";
+    off.step_mm = 0.1;
+    off.step_kept_below_mm = 1.999;
+    const std::string said = cad_departure_warning(off);
+    INFO(said);
+    CHECK(said.find("a step of the part 0.1 mm high") != std::string::npos);
+    CHECK(said.find("An element size below 1.9 mm keeps this step.") != std::string::npos);
+    CHECK(cad_departure_json(off)["step_mm"] == 0.1);
 }
 
 TEST_CASE("the note names a place where it is on the part, also when the part is turned") {

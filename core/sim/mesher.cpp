@@ -1165,6 +1165,8 @@ struct StarTopology {
   std::vector<char> fixed;
   std::vector<char> corner;
   std::vector<Eigen::Vector3d> edge_dir;
+  // The sharp edges of the part each node lies on. Empty where nobody looked.
+  std::vector<std::vector<std::uint32_t>> cad_edges;
 
   std::size_t size() const { return movable.size(); }
   std::int32_t at(std::uint32_t node) const {
@@ -2059,8 +2061,16 @@ bool keeps_feature_line(const pm::fea::NodalMesh &nodal, const StarTopology &top
   if (from_slot < 0) return false;
   const std::size_t at = static_cast<std::size_t>(from_slot);
   if (topo.corner[at] != 0) return false;
-  if (topo.fixed[at] == 0) return true;
   const std::int32_t into_slot = topo.at(into);
+  // Beside a low step, facets are so slender that the bend of the skin says little.
+  if (!topo.cad_edges.empty() && !topo.cad_edges[at].empty()) {
+    if (into_slot < 0) return false;
+    const auto &there = topo.cad_edges[static_cast<std::size_t>(into_slot)];
+    if (!std::includes(there.begin(), there.end(), topo.cad_edges[at].begin(),
+                       topo.cad_edges[at].end()))
+      return false;
+  }
+  if (topo.fixed[at] == 0) return true;
   if (into_slot < 0 || topo.fixed[static_cast<std::size_t>(into_slot)] == 0)
     return false;
   const Eigen::Vector3d &p = nodal.nodes[from];
@@ -2555,9 +2565,10 @@ bool quality_pass(const pm::geom::TriSurface *surface, pm::fea::NodalMesh &nodal
 // Repair that topology globally, without running the local LEB/smoothing loop.
 int collapse_global_slivers(const LoadedModel &loaded, pm::fea::NodalMesh &nodal) {
   constexpr double kGlobalJacobianFloor = 0.034;
-  constexpr double kOnVertexMm = 1e-6;
+  constexpr double kOnPartMm = 1e-6;
   const pm::geom::TriSurface *const surface = &loaded.model.surface;
-  std::vector<pm::geom::CadVertex> vertices;
+  const bool has_cad = loaded.model.cad && !loaded.model.cad->empty();
+  pm::geom::CadTopology part;
   int collapsed = 0;
   for (int pass = 0; pass < kQualityPasses; ++pass) {
     report_fill_phase("quality pass", pass + 1, kQualityPasses);
@@ -2577,13 +2588,26 @@ int collapse_global_slivers(const LoadedModel &loaded, pm::fea::NodalMesh &nodal
     if (poor.empty()) break;
     StarTopology topo = build_star_topology(nodal, std::move(movable));
     // The bend of the skin does not show a corner where two faces run together almost
-    // smoothly. The part itself knows its corners.
-    if (pass == 0 && loaded.model.cad && !loaded.model.cad->empty())
-      vertices = pm::geom::extract_topology(*loaded.model.cad, 2).vertices;
-    for (std::size_t i = 0; i < topo.movable.size(); ++i)
-      for (const pm::geom::CadVertex &vertex : vertices)
-        if ((nodal.nodes[topo.movable[i]] - vertex.position).norm() < kOnVertexMm)
+    // smoothly. The part itself knows its corners and edges.
+    if (pass == 0 && has_cad)
+      part = pm::geom::extract_topology(*loaded.model.cad, 2);
+    topo.cad_edges.resize(topo.movable.size());
+    for (std::size_t i = 0; i < topo.movable.size(); ++i) {
+      if (topo.on_boundary[i] == 0) continue;
+      const Eigen::Vector3d &p = nodal.nodes[topo.movable[i]];
+      for (const pm::geom::CadVertex &vertex : part.vertices)
+        if ((p - vertex.position).norm() < kOnPartMm)
           topo.corner[i] = 1;
+      for (const pm::geom::CadEdge &edge : part.edges) {
+        if (edge.feature != pm::geom::CadEdgeFeature::kSharp ||
+            pm::geom::edge_distance_lower_bound(*loaded.model.cad, edge.id, p) > kOnPartMm)
+          continue;
+        const auto foot = pm::geom::project_point_on_edge(*loaded.model.cad, edge.id, p);
+        if (foot && foot->distance < kOnPartMm)
+          topo.cad_edges[i].push_back(edge.id);
+      }
+      std::sort(topo.cad_edges[i].begin(), topo.cad_edges[i].end());
+    }
     MeshEdits edits(nodal.elements.size());
     const int before = collapsed;
     collapse_slivers(surface, nodal, poor, topo, edits, {}, collapsed);
