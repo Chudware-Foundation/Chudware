@@ -657,7 +657,7 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
         if (!query["fastener_geometry"].is_boolean())
             throw OpError("invalid_op", "fastener_geometry must be a boolean");
         if (query["fastener_geometry"].get<bool>())
-            chudware::doc::add_fastener_geometry(shape, qp);
+            chudware::doc::add_fastener_geometry(shape, qp, &measurements_for_solve(s).bore_ends);
     }
     // Assembly matches carry the same per-body topology numbering as the geometry evidence
     // above, plus the component that owns the element and, for a native part, the feature

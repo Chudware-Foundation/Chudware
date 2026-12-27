@@ -1669,6 +1669,26 @@ TEST_CASE("fastener geometry reports trimmed world-space bore and seat evidence"
         }
         CHECK(stepped == 1);
     }
+    SUBCASE("placed copies share how their bores end and keep their own places") {
+        const TopoDS_Shape stepped = geom::cut(geom::cut(geom::cut(block, cylinder(2, -1, 22)),
+            cylinder(4, 15, 6)), BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(3, 3, 8), gp_Dir(0, 0, 1)), 1, 13).Shape());
+        const TopoDS_Shape other = geom::cut(block, cylinder(2, 8, 13));
+        gp_Trsf turn, shift;
+        turn.SetRotation(gp_Ax1(gp_Pnt(1, 2, 3), gp_Dir(1, 0, 0)), M_PI);
+        shift.SetTranslation(gp_Vec(100, -50, 7));
+        chudware::doc::BoreEnds ends;
+        std::size_t known = 0;
+        for (const TopoDS_Shape& shape : {stepped, stepped.Moved(TopLoc_Location(turn)),
+                                          stepped.Moved(TopLoc_Location(shift * turn)), other}) {
+            auto picks = resolve_geom_query(shape, json{{"of", "face"}, {"surf", "cylinder"}});
+            REQUIRE(picks.error.empty());
+            add_fastener_geometry(shape, picks, &ends);
+            CHECK(picks.selectors == rows(shape, "cylinder"));
+            if (known && shape.IsPartner(stepped)) CHECK(ends.size() == known);
+            known = ends.size();
+        }
+        CHECK(known == 4);  // three bores of the part, one of the other body
+    }
     SUBCASE("counterbore and finite annular shoulder") {
         const TopoDS_Shape shape = geom::cut(geom::cut(block, cylinder(2, -1, 22)),
                                              cylinder(4, 15, 6));

@@ -93,7 +93,9 @@ public:
     bool at_extreme(const gp_Ax1& axis, const gp_Pnt& p, bool low, double tol) {
         const Reach& r = reach(axis);
         const double at = p.XYZ().Dot(axis.Direction().XYZ());
-        return r.known && std::abs(at - (low ? r.low : r.high)) <= tol;
+        // AddOptimal makes the box of some bodies, such as one with crossing bores, larger by
+        // Precision::Confusion(). Without room for that, rounding decides.
+        return r.known && std::abs(at - (low ? r.low : r.high)) <= tol + 2 * Precision::Confusion();
     }
     bool outside(const gp_Pnt& p, double tol) {
         if (!classified_) {
@@ -137,10 +139,42 @@ private:
     std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> solids_;
     bool classified_ = false;
 };
+// What closes or opens the bore `face` where it ends at `p`, in the plane of the face `next_id`.
+std::string bore_end(FaceNames& names, const TopoDS_Face& face,
+        const TopTools_IndexedMapOfShape& faces,
+        const TopTools_IndexedDataMapOfShapeListOfShape& incidence, BodyOutside& body,
+        const gp_Ax1& axis, double radius, const gp_Pnt& p, int next_id, bool low) {
+    const double tol = std::max(1e-7, radius * 1e-8);
+    const TopoDS_Face next = TopoDS::Face(faces(next_id));
+    BRepAdaptor_Surface ns(next);
+    if (ns.GetType() != GeomAbs_Plane) return "unknown";
+    BRepClass_FaceClassifier classifier(next, p, tol);
+    if (classifier.State() == TopAbs_IN) return "closed_bottom";
+    const GeometryJson ring = fastener_annulus(names, next, faces, incidence);
+    if (ring.is_object() && ring.value("adjacency_complete", false)) {
+        for (const auto& ref : ring["adjacent_faces"]) {
+            const int id = ref["topo"].get<int>();
+            const TopoDS_Face other = TopoDS::Face(faces(id));
+            if (other.IsSame(face)) continue;
+            BRepAdaptor_Surface other_surface(other);
+            if (other_surface.GetType() != GeomAbs_Cylinder) continue;
+            const gp_Cylinder other_cylinder = other_surface.Cylinder();
+            const auto other_concave = cylinder_face_concave(other);
+            if (other_concave && *other_concave &&
+                std::abs(other_cylinder.Radius() - radius) > tol &&
+                fastener_coaxial(axis, other_cylinder.Axis(), tol))
+                return "coaxial_transition";
+        }
+    }
+    // Only certify an opening when the end is at an extreme plane of the
+    // whole body along the bore axis. A clear centerline alone would miss a
+    // narrower bore or other obstruction around that line.
+    return body.at_extreme(axis, p, low, tol) && body.outside(p, tol) ? "open_to_exterior" : "unknown";
+}
 GeometryJson fastener_cylinder(FaceNames& names, const TopoDS_Face& face,
         const TopTools_IndexedMapOfShape& faces,
         const TopTools_IndexedDataMapOfShapeListOfShape& incidence,
-        BodyOutside& body) {
+        BodyOutside& body, std::array<std::string, 2>& ends_known) {
     BRepAdaptor_Surface surface(face);
     if (surface.GetType() != GeomAbs_Cylinder) return nullptr;
     const gp_Cylinder cylinder = surface.Cylinder();
@@ -209,44 +243,19 @@ GeometryJson fastener_cylinder(FaceNames& names, const TopoDS_Face& face,
         end["adjacent_faces"] = adjacent;
         end["adjacency_complete"] = complete;
         if (!full || !concave || !*concave || !complete || adjacent.size() != 1) continue;
-        const TopoDS_Face next = TopoDS::Face(faces(adjacent[0]["topo"].get<int>()));
-        BRepAdaptor_Surface ns(next);
-        if (ns.GetType() != GeomAbs_Plane) continue;
-        BRepClass_FaceClassifier classifier(next, p, tol);
-        if (classifier.State() == TopAbs_IN) {
-            end["classification"] = "closed_bottom";
-            continue;
-        }
-        const GeometryJson ring = fastener_annulus(names, next, faces, incidence);
-        if (ring.is_object() && ring.value("adjacency_complete", false)) {
-            for (const auto& ref : ring["adjacent_faces"]) {
-                const int id = ref["topo"].get<int>();
-                const TopoDS_Face other = TopoDS::Face(faces(id));
-                if (other.IsSame(face)) continue;
-                BRepAdaptor_Surface other_surface(other);
-                if (other_surface.GetType() != GeomAbs_Cylinder) continue;
-                const gp_Cylinder other_cylinder = other_surface.Cylinder();
-                const auto other_concave = cylinder_face_concave(other);
-                if (other_concave && *other_concave &&
-                    std::abs(other_cylinder.Radius() - radius) > tol &&
-                    fastener_coaxial(axis, other_cylinder.Axis(), tol)) {
-                    end["classification"] = "coaxial_transition";
-                    break;
-                }
-            }
-        }
-        if (end["classification"] != "unknown") continue;
-        // Only certify an opening when the end is at an extreme plane of the
-        // whole body along the bore axis. A clear centerline alone would miss a
-        // narrower bore or other obstruction around that line.
-        if (body.at_extreme(axis, p, i == 0, tol) && body.outside(p, tol))
-            end["classification"] = "open_to_exterior";
+        std::string& known = ends_known[i];
+        if (known.empty())
+            known = bore_end(names, face, faces, incidence, body, axis, radius, p,
+                             adjacent[0]["topo"].get<int>(), i == 0);
+        end["classification"] = known;
     }
     return out;
 }
 } // namespace
 
-void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks) {
+void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks, BoreEnds* shared) {
+    BoreEnds own;
+    BoreEnds& ends = shared ? *shared : own;
     if (picks.faces.empty()) return;
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
@@ -259,7 +268,8 @@ void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks) {
         row["cylinder"] = nullptr;
         row["bearing_annulus"] = nullptr;
         try {
-            row["cylinder"] = fastener_cylinder(names, picks.faces[i], faces, incidence, body);
+            row["cylinder"] = fastener_cylinder(names, picks.faces[i], faces, incidence, body,
+                ends[{shape.TShape(), faces.FindIndex(picks.faces[i])}]);
             row["bearing_annulus"] = fastener_annulus(names, picks.faces[i], faces, incidence);
         } catch (const Standard_Failure&) {
             row["geometry_error"] = "OCCT could not determine finite face geometry";

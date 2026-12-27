@@ -9,6 +9,8 @@ import math
 import re
 from typing import Optional
 
+import numpy as np
+
 from services.mcp import core_bridge as cb
 from services.mcp.cad_common import _doc, _dumps, _err
 from services.mcp.cad_asm_tools import component_source_file, open_component_part
@@ -200,36 +202,55 @@ def _shaft(cid, meta, faces):
                      'head_point': head_point}, None
 
 
-def _bores(cid, shaft, faces):
+def _bore_axes(faces):
+    """Every usable bore of the assembly with its axis, in the order of `faces`."""
+    bores = [(cid, body, bore) for cid, groups in faces.items() for body, rounds, _ in groups for bore in rounds
+             if (bore.get('concavity') in ('bore', 'concave') and _positive(bore.get('radius')) and
+                 _vector(bore.get('axis')) and _vector(bore.get('axis_point')))]
+    points = np.array([b['axis_point'] for *_, b in bores], dtype=float).reshape(-1, 3)
+    axes = np.array([_unit(b['axis']) for *_, b in bores], dtype=float).reshape(-1, 3)
+    return bores, points, axes, np.array([max(1., b['radius']) for *_, b in bores], dtype=float)
+
+
+def _maybe_coaxial(point, axis, table):
+    """The bores `_bores` may accept. Leaves out only those that are clearly turned away or off the axis."""
+    bores, points, axes, reach = table
+    axis = np.array(_unit(axis))
+    aligned = np.flatnonzero(np.abs(axes @ axis) >= math.cos(math.radians(.51)))
+    away, axes = points[aligned] - point, axes[aligned]
+    across = np.cross(axis, axes)
+    sine = np.linalg.norm(across, axis=1)
+    offset = np.where(sine < 1e-8, np.linalg.norm(np.cross(away, axis), axis=1),
+                      np.abs(np.sum(away * across, axis=1)) / np.maximum(sine, 1e-8))
+    slack = 1e-6 * (1 + np.linalg.norm(away, axis=1))
+    # Between these the distance of two lines hangs on rounding, so leave those to the exact test.
+    unsure = (sine > 1e-10) & (sine < 1e-8)
+    return [bores[i] for i in aligned[unsure | (offset <= reach[aligned] + slack)]]
+
+
+def _bores(cid, shaft, table):
     found = []
     f, axis = shaft['face'], shaft['axis']
-    for other, groups in faces.items():
+    for other, body, bore in _maybe_coaxial(f['axis_point'], axis, table):
         if other == cid:
             continue
-        for body, rounds, _ in groups:
-            bounds = _bounds(body, axis)
-            for bore in rounds:
-                if (bore.get('concavity') not in ('bore', 'concave') or
-                    not _positive(bore.get('radius')) or not _vector(bore.get('axis')) or
-                    not _vector(bore.get('axis_point'))):
-                    continue
-                angle = _axis_angle_deg(axis, bore['axis'])
-                offset = _perp_distance_between_axes(f['axis_point'], axis, bore['axis_point'], bore['axis'])
-                # Near-coaxial candidates only: assembly topology cannot establish intent.
-                if angle <= .5 and offset <= max(1., bore['radius']):
-                    segment = _cylinder_segment(bore, axis)
-                    cylinder = bore.get('cylinder') if isinstance(bore.get('cylinder'), dict) else {}
-                    ends = cylinder.get('ends')
-                    start, end = cylinder.get('axial_start'), cylinder.get('axial_end')
-                    if isinstance(ends, list) and len(ends) == 2 and _vector(start) and _vector(end):
-                        if _dot(start, axis) > _dot(end, axis):
-                            ends = list(reversed(ends))
-                    found.append({'component': other, 'sid': bore.get('sid'),
-                                  'diameter_mm': 2 * bore['radius'], 'axis_offset_mm': offset,
-                                  'axis_angle_deg': angle, 'axis_point': bore['axis_point'],
-                                  'axial_point_mm': _dot(bore['axis_point'], axis),
-                                  'axial_segment_mm': segment,
-                                  'ends': ends, 'body_axial_bounds_mm': bounds})
+        angle = _axis_angle_deg(axis, bore['axis'])
+        offset = _perp_distance_between_axes(f['axis_point'], axis, bore['axis_point'], bore['axis'])
+        # Near-coaxial candidates only: assembly topology cannot establish intent.
+        if angle <= .5 and offset <= max(1., bore['radius']):
+            segment = _cylinder_segment(bore, axis)
+            cylinder = bore.get('cylinder') if isinstance(bore.get('cylinder'), dict) else {}
+            ends = cylinder.get('ends')
+            start, end = cylinder.get('axial_start'), cylinder.get('axial_end')
+            if isinstance(ends, list) and len(ends) == 2 and _vector(start) and _vector(end):
+                if _dot(start, axis) > _dot(end, axis):
+                    ends = list(reversed(ends))
+            found.append({'component': other, 'sid': bore.get('sid'),
+                          'diameter_mm': 2 * bore['radius'], 'axis_offset_mm': offset,
+                          'axis_angle_deg': angle, 'axis_point': bore['axis_point'],
+                          'axial_point_mm': _dot(bore['axis_point'], axis),
+                          'axial_segment_mm': segment,
+                          'ends': ends, 'body_axial_bounds_mm': _bounds(body, axis)})
     return found[:_MAX], len(found) > _MAX
 
 
@@ -320,7 +341,7 @@ def _bearing_seat(cid, shaft, faces):
     return _unknown('head_washer_seat', 'No fully supporting, coincident finite annular bearing face was established.')
 
 
-def _fastener_row(cid, meta, faces, position, thread_requirements):
+def _fastener_row(cid, meta, faces, position, thread_requirements, bore_axes=None):
     if meta.get('family') not in _SCREWS:
         return {'component': cid, 'family': meta.get('family'), 'size': meta.get('size'),
                 'status': 'not_evaluated', 'checks': [_unknown(
@@ -333,7 +354,7 @@ def _fastener_row(cid, meta, faces, position, thread_requirements):
         checks.append(_unknown('geometry', reason))
         row['status'] = 'not_evaluated'
         return row
-    bores, truncated = _bores(cid, shaft, faces)
+    bores, truncated = _bores(cid, shaft, bore_axes or _bore_axes(faces))
     row['bore_candidates'] = bores
     row['bore_candidates_truncated'] = truncated
     row['geometry'] = {'axis': shaft['axis'], 'shank_diameter_mm': 2 * shaft['face']['radius'],
@@ -579,7 +600,8 @@ def register_fastener_tools(mcp):
                 raise ValueError('thread_requirements must be an object keyed by component ID')
             bodies, candidates, unknown, world = _world(doc, components)
             faces, errors = _faces(doc, bodies)
-            rows = [_fastener_row(cid, meta, faces, position_tolerances, thread_requirements)
+            bore_axes = _bore_axes(faces)
+            rows = [_fastener_row(cid, meta, faces, position_tolerances, thread_requirements, bore_axes)
                     for cid, meta in candidates[:_MAX]] + unknown[:_MAX]
             if errors or world.get('complete') is False or len(candidates) > _MAX or len(unknown) > _MAX:
                 rows.append(_unknown('geometry_completeness', 'Some source geometry or candidates were unavailable or truncated.'))
