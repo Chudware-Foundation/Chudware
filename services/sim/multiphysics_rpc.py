@@ -303,8 +303,8 @@ def _sim_freq_response(params: dict) -> dict:
         freqs = [float(f) for f in raw_freqs]
         if any(not math.isfinite(f) or f < 0.0 for f in freqs):
             raise ValueError("freqs_hz must contain finite non-negative frequencies")
-        if not any(f >= 0.5 for f in freqs):
-            raise ValueError("modal result has no elastic mode at or above 0.5 Hz")
+        if not any(f > 0.0 for f in freqs):
+            raise ValueError("modal result has no elastic mode")
         n_nodes = _positive_int_param(params, "n_nodes", 0)
         participation = params.get("participation")
         if not isinstance(participation, (list, tuple)) or not participation:

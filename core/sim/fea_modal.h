@@ -11,6 +11,7 @@
 // MPa / g, so omega[rad/s] = sqrt(eigenvalue * 1e6), freq[Hz] = omega / 2pi.
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,6 +32,14 @@ struct FeaModalResult {
     // body along x, y, z (supports move too), with the consistent mass matrix. This times
     // the mode shape is the part of a base motion that mode carries. Mesh-independent.
     std::vector<double> participation;
+    // n_modes * 6, empty when the part turns: how much of the part's mass each mode carries when its supports shake along
+    // x, y and z, in g, and of its moments of inertia when they turn about those axes through the centre of mass, in
+    // g mm^2: (phi^T M r)^2 / phi^T M phi. Over all modes of the mesh they add up to `movable_mass`, which is `rigid_mass`,
+    // the whole of the part, less what sits at the supports themselves (SOLVER_VERIFICATION.md, P13).
+    std::vector<double> effective_mass;
+    std::array<double, 6> movable_mass{}, rigid_mass{};
+    double mass_g = 0.0;
+    std::array<double, 3> mass_center{};
     // How much too high each frequency reads because of the mesh, as a fraction of it. An estimate
     // (fea_mesh_energy_error), too low itself on a very coarse mesh. NaN for a rigid motion and tet4.
     std::vector<double> mesh_error;
@@ -41,6 +50,10 @@ struct FeaModalResult {
     // With pressure in that load: about each frequency when the pressure keeps its direction, as that of a
     // solid may, instead of turning with the surface like a fluid's. 0 when the part would then buckle.
     std::vector<double> fixed_direction_hz;
+    // Whether it is proven that no mode is missing up to the last one given (SOLVER_VERIFICATION.md, P13). A mode that is
+    // known to be missing is an error.
+    bool all_counted = false;
+    int n_rigid_modes = 0;  // how many of them, at 0 Hz, are motions of a free part as a whole
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;

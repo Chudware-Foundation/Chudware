@@ -475,6 +475,174 @@ TEST_CASE("modal: bonded bodies vibrate as one part") {
 
 namespace {
 
+// How many of the lowest frequencies of `arms` equal arms side by side are not those of one arm, each of them `arms` times.
+int wrong_of_equal_arms(int cells, bool held, int arms, int modes) {
+    const Mesh10 arm = to_tet10(beam_mesh_rect(80.0, 6.0, 3.0, cells, 1, 1));
+    const auto solve = [&](const Mesh10& mesh, int n_modes) {
+        const auto r = chudware::sim::fea_modal_solve(mesh.pts, mesh.tets, 70000.0, 0.3, 2.7, held ? mesh.fixed : std::vector<int>{},
+                                                      n_modes, 10);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(r.all_counted);
+        return r.freqs_hz;
+    };
+    const std::vector<double> alone = solve(arm, held ? 8 : 14);
+    const int n = static_cast<int>(arm.pts.size() / 3);
+    Mesh10 rack;
+    for (int a = 0; a < arms; ++a) {
+        for (int i = 0; i < n; ++i)
+            rack.pts.insert(rack.pts.end(), {arm.pts[3 * i], arm.pts[3 * i + 1] + 20.0 * a, arm.pts[3 * i + 2]});
+        for (int id : arm.tets) rack.tets.push_back(id + a * n);
+        for (int id : arm.fixed) rack.fixed.push_back(id + a * n);
+    }
+    modes = std::min(modes, arms * static_cast<int>(alone.size()));
+    const std::vector<double> got = solve(rack, modes);
+    int wrong = 0;
+    for (int m = 0; m < modes; ++m) wrong += std::abs(got[m] - alone[m / arms]) > 1e-5 * alone.back();
+    return wrong;
+}
+
+}  // namespace
+
+// Equal parts have equal frequencies, one for each of them. An iteration that starts from one vector can overlook some and
+// give higher modes in their place, as it did in these cases, so the solver counts what lies below (P13).
+TEST_CASE("modal: no mode is missing among many equal ones") {
+    CHECK(wrong_of_equal_arms(8, true, 20, 20) == 0);
+    CHECK(wrong_of_equal_arms(8, false, 3, 7) == 0);
+    CHECK(wrong_of_equal_arms(8, false, 3, 20) == 0);
+    CHECK(wrong_of_equal_arms(4, false, 9, 45) == 0);
+    CHECK(wrong_of_equal_arms(4, false, 40, 45) == 0);
+}
+
+TEST_CASE("modal: no mode is missing among equal arms that turn on a hub") {
+    const Mesh10 arm = to_tet10(beam_mesh_rect(80.0, 6.0, 3.0, 8, 1, 1));
+    const int n = static_cast<int>(arm.pts.size() / 3), arms = 12;
+    const auto solve = [&](const Mesh10& mesh, int modes) {
+        chudware::sim::SteadyLoad turning;
+        turning.nodal_forces.assign(mesh.pts.size(), 0.0);
+        turning.spin = {0.0, 0.0, 1500.0};
+        return chudware::sim::fea_modal_solve(mesh.pts, mesh.tets, 70000.0, 0.3, 2.7, mesh.fixed, modes, 10, {}, {}, {}, {}, {}, turning);
+    };
+    const auto place = [&](int count) {
+        Mesh10 hub;
+        for (int a = 0; a < count; ++a) {
+            const double c = std::cos(6.283185307179586 * a / arms), s = std::sin(6.283185307179586 * a / arms);
+            for (int i = 0; i < n; ++i) {
+                const double x = arm.pts[3 * i] + 20.0, y = arm.pts[3 * i + 1] - 3.0;
+                hub.pts.insert(hub.pts.end(), {c * x - s * y, s * x + c * y, arm.pts[3 * i + 2]});
+            }
+            for (int id : arm.tets) hub.tets.push_back(id + a * n);
+            for (int id : arm.fixed) hub.fixed.push_back(id + a * n);
+        }
+        return hub;
+    };
+    const auto alone = solve(place(1), 4);
+    REQUIRE_MESSAGE(alone.ok, alone.error);
+    CHECK(alone.all_counted);
+    for (const int modes : {1, 5, 12, 20, 30}) {
+        const auto r = solve(place(arms), modes);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(r.all_counted);
+        int wrong = 0;
+        for (int m = 0; m < modes; ++m) wrong += std::abs(r.freqs_hz[m] - alone.freqs_hz[m / arms]) > 1e-5 * alone.freqs_hz[3];
+        CHECK_MESSAGE(wrong == 0, modes << " modes, " << wrong << " wrong");
+    }
+}
+
+// Clamped at one end, mode i of a rod carries 8 / ((2 i - 1) pi)^2 of the mass along it. The bending modes of a slender
+// beam carry 61.3, 18.8 and 6.5 % across it (Blevins, Formulas for Natural Frequency and Mode Shape, 1979).
+TEST_CASE("modal: the mass that each mode carries is that of beam theory") {
+    const double L = 200.0, a = 5.0, rho = 2.7;
+    const Mesh10 m = to_tet10(beam_mesh(L, a, 60, 1, 1));
+    const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 70000.0, 0.0, rho, m.fixed, 16, 10);
+    REQUIRE(r.ok);
+    REQUIRE(r.effective_mass.size() == 16 * 6);
+    const double mass = rho * 1e-3 * L * a * a;
+    CHECK(r.mass_g == doctest::Approx(mass).epsilon(1e-9));
+    CHECK(r.mass_center[0] == doctest::Approx(L / 2).epsilon(1e-9));
+    CHECK(r.mass_center[1] == doctest::Approx(a / 2).epsilon(1e-9));
+    for (int i = 0; i < 3; ++i) CHECK(r.rigid_mass[i] == doctest::Approx(mass).epsilon(1e-9));
+    CHECK(r.rigid_mass[3] == doctest::Approx(mass * a * a / 6).epsilon(1e-9));
+    CHECK(r.rigid_mass[4] == doctest::Approx(mass * (L * L + a * a) / 12).epsilon(1e-9));
+    CHECK(r.rigid_mass[5] == doctest::Approx(mass * (L * L + a * a) / 12).epsilon(1e-9));
+    // The bending modes come in pairs, one for each way across in any mix.
+    std::vector<double> across, along;
+    double sum[6] = {};
+    for (int i = 0; i < 16; ++i) {
+        const double* e = &r.effective_mass[6 * i];
+        for (int c = 0; c < 6; ++c) sum[c] += e[c];
+        if (e[0] > 0.01 * mass) along.push_back(e[0] / mass);
+        if (e[1] + e[2] > 0.01 * mass) {
+            if (across.size() < 2 * 3) across.push_back((e[1] + e[2]) / mass);
+        }
+    }
+    REQUIRE(along.size() >= 1);
+    CHECK(along[0] == doctest::Approx(8 / 9.869604401).epsilon(0.005));
+    REQUIRE(across.size() == 6);
+    const double expected[3] = {0.6131, 0.1883, 0.0647};
+    for (int pair = 0; pair < 3; ++pair)
+        CHECK(across[2 * pair] + across[2 * pair + 1] == doctest::Approx(2 * expected[pair]).epsilon(0.02));
+    for (int c = 0; c < 6; ++c) {
+        CHECK(sum[c] <= r.movable_mass[c] * (1 + 1e-9));
+        CHECK(r.movable_mass[c] < r.rigid_mass[c]);
+    }
+    CHECK(r.movable_mass[0] > 0.98 * mass);
+}
+
+TEST_CASE("modal: the modes together carry all of the mass that can move") {
+    // Nearly every mode of a small mesh, with a mass out on an arm. The two left out are the highest.
+    const Mesh10 m = to_tet10(beam_mesh_rect(30.0, 10.0, 8.0, 2, 1, 1));
+    const int n = static_cast<int>(m.pts.size() / 3);
+    chudware::sim::FeaAttachedMass load;
+    load.mass_g = 5.0;
+    load.at = {40.0, 12.0, 4.0};
+    std::vector<int> end;
+    for (int i = 0; i < n; ++i)
+        if (m.pts[3 * i] > 30.0 - 1e-9) end.push_back(i);
+    load.tie = *chudware::sim::RemotePoint::build(m.pts, end, std::vector<double>(end.size(), 1.0));
+    const int free_dofs = 3 * (n - static_cast<int>(m.fixed.size()));
+    const auto held = chudware::sim::fea_modal_solve(m.pts, m.tets, 70000.0, 0.3, 2.7, m.fixed, free_dofs - 2, 10, {}, {load});
+    REQUIRE_MESSAGE(held.ok, held.error);
+    CHECK(held.mass_g == doctest::Approx(5.0 + 2.7e-3 * 2400).epsilon(1e-9));
+    CHECK(held.mass_center[0] == doctest::Approx((5.0 * 40 + 6.48 * 15) / 11.48).epsilon(1e-9));
+    for (int c = 0; c < 6; ++c) {
+        double sum = 0;
+        for (int i = 0; i < held.n_modes; ++i) sum += held.effective_mass[6 * i + c];
+        CHECK(sum == doctest::Approx(held.movable_mass[c]).epsilon(0.01));
+    }
+    CHECK(held.n_rigid_modes == 0);
+    // A part that nothing holds moves as a whole at 0 Hz, and its other modes carry nothing.
+    const auto loose = chudware::sim::fea_modal_solve(m.pts, m.tets, 70000.0, 0.3, 2.7, {}, 9, 10, {}, {load});
+    REQUIRE_MESSAGE(loose.ok, loose.error);
+    CHECK(loose.n_rigid_modes == 6);
+    CHECK(loose.freqs_hz[5] == 0.0);
+    CHECK(loose.freqs_hz[6] > 100.0);
+    for (int c = 0; c < 6; ++c) {
+        double rigid = 0, rest = 0;
+        for (int i = 0; i < 9; ++i) (i < 6 ? rigid : rest) += loose.effective_mass[6 * i + c];
+        CHECK(rigid == doctest::Approx(loose.rigid_mass[c]).epsilon(1e-6));
+        CHECK(loose.movable_mass[c] == doctest::Approx(loose.rigid_mass[c]).epsilon(1e-6));
+        CHECK(rest < 1e-6 * loose.rigid_mass[c]);
+    }
+}
+
+// A long thin panel in orbit bends slower than once in two seconds. That is a vibration, not a rigid motion: a free beam's
+// first is 22.3733 / (2 pi L^2) sqrt(E I / rho A).
+TEST_CASE("modal: a slow vibration of a free part is told from its rigid motions") {
+    const double L = 8000.0, t = 4.0, E = 70000.0, rho = 2.7;
+    const Mesh10 m = to_tet10(beam_mesh_rect(L, 100.0, t, 80, 1, 1));
+    const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.0, rho, {}, 8, 10);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.all_counted);
+    CHECK(r.n_rigid_modes == 6);
+    CHECK(r.freqs_hz[5] == 0.0);
+    const double theory = 22.3733 / (2 * 3.14159265358979 * L * L) * std::sqrt(E * t * t / 12 / (rho * 1e-9));
+    CHECK(theory < 0.5);
+    CHECK(r.freqs_hz[6] == doctest::Approx(theory).epsilon(0.01));
+    CHECK(std::isfinite(r.mesh_error[6]));
+}
+
+namespace {
+
 // (omega / omega of the unloaded beam)^2 of a clamped beam that carries the force N along itself at its
 // free end, N > 0 pulls. w = A (cosh ax - cos bx) + B (b sinh ax - a sin bx), with no moment at the end and
 // a shear force that keeps the direction of N: the third derivative of w is N/EI times the first. `pull` is N L^2 / EI.

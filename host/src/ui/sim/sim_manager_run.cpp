@@ -1249,9 +1249,8 @@ void SimManager::finishStaticModalPrep(
     // GUI aliases supply defaults; explicitly authored native fields are authoritative.
     if (record.contains("material") && record["material"].is_object()) {
       if (record["material"].contains("per_body") &&
-          !isStaticFamily(prep->type) && prep->type != StudyType::Fatigue) {
-        failStaticModalPrep(st, prep,
-                            "Per-body material assignments are supported by static/fatigue only.");
+          !takesBodyMaterials(prep->type)) {
+        failStaticModalPrep(st, prep, "This study takes one material for the whole part.");
         return;
       }
       auto material = study["material"];
@@ -1268,6 +1267,9 @@ void SimManager::finishStaticModalPrep(
                    {"fineness", "mesh_order", "order", "target_size_mm", "min_size_mm",
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
+    // Parts of an assembly that touch swing together. One that touches nothing held is refused by name.
+    if (vibrates(prep->type) && !study.contains("interfaces"))
+      study["interfaces"] = {{"default", "bonded"}};
     if (isStaticFamily(prep->type) || prep->type == StudyType::Fatigue) {
       if (!solvesFriction(record)) // it replaces the grip that bolted faces have otherwise
         copyNativeKeys(study, record, {"bolt_friction"});
@@ -2061,7 +2063,8 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
-                                       "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load"});
+                                       "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
+                                       "effective_mass", "all_modes_counted"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&

@@ -137,12 +137,14 @@ def test_a_swept_band_finds_the_peak_of_an_exact_cantilever(monkeypatch):
 
 def test_a_free_part_reports_vibrations_beside_its_rigid_motions(monkeypatch):
     monkeypatch.setattr(sim, "_persist_study", lambda *a, **k: "study-1")
-    solved = [0.0, 0.0, 0.0, 1e-4, 2e-4, 3e-4, 1297.0, 2594.0, 3575.0]
+    solved = [0.0] * 6 + [0.3, 2594.0, 3575.0]  # a large panel in orbit does swing that slowly
     out = sim._collect_job_modal(
         {"meta": {"doc": "d", "n_modes": 3, "free_free": True, "material": STEEL}},
-        {"ok": True, "freqs_hz": solved, "n_nodes": 10, "n_dof": 30})
+        {"ok": True, "freqs_hz": solved, "n_nodes": 10, "n_dof": 30, "n_rigid_modes": 6,
+         "all_modes_counted": True, "effective_mass": {"mass_g": 5.0}})
+    assert out["all_modes_counted"] is True and out["effective_mass"] == {"mass_g": 5.0}
     assert out["freqs_hz"] == solved[:3] and out["n_rigid_modes"] == 6
-    assert out["elastic_freqs_hz"] == [1297.0, 2594.0, 3575.0]
+    assert out["elastic_freqs_hz"] == [0.3, 2594.0, 3575.0]
 
 
 # ------------------------------------------------------------------ real geometry

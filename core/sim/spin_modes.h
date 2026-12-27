@@ -23,4 +23,9 @@ SpinModes spin_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMa
                      const Eigen::SparseMatrix<double>& C, const Eigen::MatrixXd& start, int count,
                      const SimCancelToken& cancel = {});
 
+// How many modes lie below `omega`, by the signs of the pivots of K - w^2 M + i w C. `growth` is that of
+// SupernodalLLT::negative_eigenvalues. -1 when there is no answer.
+int spin_modes_below(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M,
+                     const Eigen::SparseMatrix<double>& C, double omega, double& growth);
+
 }  // namespace chudware::sim

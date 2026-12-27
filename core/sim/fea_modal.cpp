@@ -16,7 +16,11 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <limits>
+#include <map>
+#include <numeric>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -385,6 +389,246 @@ bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
     }
 }
 
+namespace {
+
+// The modes of K x = lambda M x from the lowest up, at least as many as asked for when `converged`.
+struct LowestModes {
+    Eigen::VectorXd values;
+    Eigen::MatrixXd vectors;  // x' M x = 1
+    bool converged = false;
+    bool counted = false;     // proven to be every mode up to the last one
+    int missing = 0;          // how many are known to lie among them that could not be found
+};
+
+// The inverse, factored once for every search, without the modes that are known already.
+template <class Op>
+struct WithoutKnown {
+    using Scalar = double;
+    const Op& op;
+    Eigen::MatrixXd known, weighted;  // M known
+    Eigen::Index rows() const { return op.rows(); }
+    Eigen::Index cols() const { return op.cols(); }
+    void set_shift(const double&) {}
+    void perform_op(const double* in, double* out) const {
+        op.perform_op(in, out);
+        Eigen::Map<Eigen::VectorXd> y(out, rows());
+        for (int pass = 0; pass < 2 && known.cols() > 0; ++pass) y -= known * (weighted.transpose() * y);
+    }
+};
+
+// Where to count so that everything below is known: in the widest gap between two found modes, from the one after
+// `count` on. Empty when there is none. `clear` is the least width of a gap, in the units of the eigenvalues.
+std::vector<double> places_above(const Eigen::VectorXd& values, int count, double clear) {
+    int best = -1;
+    double widest = 1e-3;
+    for (int i = count - 1; i + 1 < values.size(); ++i) {
+        const double gap = values(i + 1) - values(i), share = gap / std::max(std::abs(values(i + 1)), clear);
+        if (gap > clear && share > widest) best = i, widest = share;
+    }
+    if (best < 0) return {};
+    const double from = values(best), width = values(best + 1) - from;
+    return {from + 0.5 * width, from + 0.35 * width, from + 0.65 * width};
+}
+
+// Just below the `count`-th mode and those that equal it. With none missing below here, the first `count` values are
+// right, whichever of the equal ones they belong to.
+double place_below(const Eigen::VectorXd& values, int count, double clear) {
+    int first = count - 1;
+    const auto step = [&](int i) { return std::max(1e-4 * std::abs(values(i)), clear); };
+    while (first > 0 && values(first) - values(first - 1) <= step(first)) --first;
+    return values(first) - 0.5 * step(first);
+}
+
+// Up to `wanted` of the lowest modes beside the known ones, by block Lanczos: it starts from as many vectors as there are
+// modes to find, so equal ones come together. Appends those that converged; false when none did.
+template <class Op>
+bool search_rest(const Op& op, const Eigen::SparseMatrix<double>& M, double sigma, int wanted, std::mt19937& random,
+                 LowestModes& modes, const std::function<bool()>& cancelled) {
+    const Eigen::Index n = M.rows(), had = modes.values.size();
+    const Eigen::Index size = std::min<Eigen::Index>(wanted, n - had);
+    if (size < 1) return false;
+    const Eigen::MatrixXd known = modes.vectors, weighted = M * known;
+    Eigen::MatrixXd start(n, size);
+    for (double& x : start.reshaped()) x = static_cast<double>(random()) / 4294967295.0 - 0.5;
+    constexpr int kSteps = 5, kRestarts = 40;
+    constexpr double kTolerance = 1e-7;  // of a shape; the frequency is off by about its square
+    for (int restart = 0; restart < kRestarts; ++restart) {
+        // Q' M Q = 1 and AQ = (K - sigma M)^-1 M Q.
+        const Eigen::Index room = std::min<Eigen::Index>(size * kSteps, n - had);
+        Eigen::MatrixXd Q(n, room), MQ(n, room), AQ(n, room);
+        Eigen::Index filled = 0, done = 0;
+        const auto add = [&](Eigen::VectorXd x) {
+            if (filled == room) return;
+            const double before = std::sqrt(std::max(0.0, x.dot(M * x)));
+            for (int pass = 0; pass < 3; ++pass) {
+                x -= known * (weighted.transpose() * x);
+                x -= Q.leftCols(filled) * (MQ.leftCols(filled).transpose() * x);
+            }
+            const Eigen::VectorXd mx = M * x;
+            const double length = std::sqrt(std::max(0.0, x.dot(mx)));
+            if (!(length > 1e-12 * before) || !std::isfinite(length)) return;
+            Q.col(filled) = x / length;
+            MQ.col(filled++) = mx / length;
+        };
+        for (Eigen::Index i = 0; i < size; ++i) add(start.col(i));
+        for (; done < filled; ++done) {
+            if (cancelled()) return false;
+            Eigen::VectorXd y(n);
+            op.perform_op(MQ.col(done).data(), y.data());
+            y -= known * (weighted.transpose() * y);
+            AQ.col(done) = y;
+            add(std::move(y));
+        }
+        if (filled == 0) return false;
+        const Eigen::MatrixXd T = MQ.leftCols(filled).transpose() * AQ.leftCols(filled);
+        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> small(0.5 * (T + T.transpose()));
+        if (small.info() != Eigen::Success) return false;
+        const Eigen::Index take = std::min(size, filled);
+        const Eigen::MatrixXd turn = small.eigenvectors().rightCols(take).rowwise().reverse();
+        const Eigen::VectorXd inverse = small.eigenvalues().tail(take).reverse();
+        const Eigen::MatrixXd X = Q.leftCols(filled) * turn, AX = AQ.leftCols(filled) * turn;
+        Eigen::Index good = 0;  // from the lowest up, without a gap
+        for (; good < take && inverse(good) > 0.0; ++good) {
+            const Eigen::VectorXd off = AX.col(good) - inverse(good) * X.col(good);
+            if (!(std::sqrt(std::max(0.0, off.dot(M * off))) <= kTolerance * inverse(good))) break;
+        }
+        if (good < take && !(good > 0 && restart + 1 == kRestarts)) {
+            start.leftCols(take) = X;
+            for (Eigen::Index i = take; i < size; ++i)
+                for (double& x : start.col(i)) x = static_cast<double>(random()) / 4294967295.0 - 0.5;
+            continue;
+        }
+        Eigen::VectorXd values(had + good);
+        Eigen::MatrixXd vectors(n, had + good);
+        values << modes.values, (sigma + inverse.head(good).array().inverse()).matrix();
+        vectors << known, X.leftCols(good);
+        std::vector<int> order(static_cast<std::size_t>(had + good));
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int i, int j) { return values(i) < values(j); });
+        modes.values = values(order);
+        modes.vectors = vectors(Eigen::all, order);
+        return true;
+    }
+    return false;
+}
+
+// Lanczos starts from one vector, and what that vector lacks it cannot find: of equal frequencies it can return one and
+// go on to higher modes as if they were the next. So the modes below a place in between are counted, by the signs of
+// the pivots of K - place M, and the search is repeated without the known ones until none is missing (P13).
+template <class Op>
+LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count,
+                         double sigma, double scale, const Eigen::MatrixXd& rigid, const SimCancelToken& cancel) {
+    LowestModes out;
+    out.values.setZero(rigid.cols());
+    out.vectors = rigid;
+    const int n = static_cast<int>(K.rows());
+    const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
+    Spectra::SparseSymMatProd<double> metric(M);
+    std::mt19937 random(1);
+    op.set_shift(sigma);
+    const auto search = [&](int wanted) {
+        const int known = static_cast<int>(rigid.cols());
+        wanted = std::min(wanted, n - known - 2);
+        if (wanted < 1) return false;
+        WithoutKnown<Op> rest{op, rigid, M * rigid};
+        Spectra::SymGEigsShiftSolver<WithoutKnown<Op>, Spectra::SparseSymMatProd<double>, Spectra::GEigsMode::ShiftInvert>
+            eigs(rest, metric, wanted, std::min(n - known, std::max(3 * wanted + 1, 30)), sigma);
+        Eigen::VectorXd start(n);
+        for (double& x : start) x = static_cast<double>(random()) / 4294967295.0 - 0.5;
+        if (known > 0) start -= rigid * (rest.weighted.transpose() * start);
+        eigs.init(start.data());
+        eigs.compute(Spectra::SortRule::LargestMagn, 1000, 1e-10, Spectra::SortRule::SmallestAlge);
+        if (eigs.info() != Spectra::CompInfo::Successful || !eigs.eigenvalues().allFinite() || !eigs.eigenvectors().allFinite())
+            return false;
+        out.values.conservativeResize(known + wanted);
+        out.values.tail(wanted) = eigs.eigenvalues();
+        out.vectors.conservativeResize(n, known + wanted);
+        out.vectors.rightCols(wanted) = eigs.eigenvectors();
+        return true;
+    };
+    // A few more than asked for show where the next gap is.
+    const int beside = std::max(0, count - static_cast<int>(rigid.cols()));
+    if (!search(beside + 3)) search(beside);
+    out.converged = out.values.size() >= std::min(count, n - 2);
+    if (!out.converged || cancelled()) return out;
+
+    SupernodalLLT pivots;
+    Eigen::SparseMatrix<double> shifted = K - sigma * M;
+    shifted.makeCompressed();
+    if (!pivots.analyze(shifted)) return out;
+    const double clear = 1e-12 * scale;
+    // How many modes lie below `place`, -1 when that cannot be told. The count is that of a matrix which differs from
+    // this one by rounding, so no mode may be that close.
+    const auto modes_below = [&](double place) {
+        shifted = K - place * M;
+        shifted.makeCompressed();
+        double growth = 0.0;
+        const int below = pivots.negative_eigenvalues(shifted, growth);
+        const double nearest = (out.values.array() - place).abs().minCoeff();
+        return 100.0 * std::numeric_limits<double>::epsilon() * growth * scale < nearest ? below : -1;
+    };
+    const auto found_below = [&](double place) { return static_cast<int>((out.values.array() < place).count()); };
+    const auto keep = [&](int modes) {  // what is above the place of a count may have gaps
+        out.counted = true;
+        out.missing = 0;
+        out.values.conservativeResize(modes);
+        out.vectors.conservativeResize(Eigen::NoChange, modes);
+        return out;
+    };
+    count = std::min<int>(count, static_cast<int>(out.values.size()));
+    double place = 0.0;
+    int below = -1;
+    for (const double at : places_above(out.values, count, clear)) {
+        if (cancelled()) return out;
+        if ((below = modes_below(at)) >= 0) {
+            place = at;
+            break;
+        }
+    }
+    const auto complete = [&] { return below >= 0 && found_below(place) == below; };
+    if (complete()) return keep(below);
+    for (double lowest = std::numeric_limits<double>::infinity();;) {
+        if (cancelled()) return out;
+        if (const double at = place_below(out.values, count, clear); at < lowest) {
+            lowest = at;
+            const int under = modes_below(at);
+            if (under >= 0 && found_below(at) == under) return keep(count);
+            if (under >= 0) place = at, below = under;
+        }
+        if (below < 0) return out;
+        out.missing = std::max(0, below - found_below(place));
+        if (out.missing == 0) return out;  // more than there are: rounding is in the way
+        if (!search_rest(op, M, sigma, std::min(out.missing, 40), random, out, cancelled)) return out;
+        if (complete()) return keep(std::max(below, count));  // the last may be among those just above the place
+    }
+}
+
+LowestModes lowest_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count, double sigma,
+                         double scale, const Eigen::MatrixXd& rigid, const SimCancelToken& cancel) {
+    cap_solver_threads_for_host();
+#ifdef CHUDWARE_WITH_CHOLMOD
+    try {
+        CholmodShiftInvert op(K, M);
+        return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
+    } catch (const FactorOutOfMemory&) {
+        throw;
+    } catch (const std::exception&) {}
+#else
+    try {
+        SupernodalShiftInvert op(K, M);
+        return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
+    } catch (const std::exception&) {}
+#endif
+    try {
+        LdltShiftInvert op(K, M);
+        return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+}  // namespace
+
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
@@ -527,10 +771,29 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // split + low reading (Bug N-1).
     std::vector<Eigen::Triplet<double>> trips;
     std::vector<Eigen::Triplet<double>> mtrips;
-    // Mass each free DOF feels when the whole body translates along x, y or z (the
-    // columns): row sums over ALL nodes,
-    // fixed ones included, because a moving base carries them.
-    Eigen::MatrixX3d translated_mass = Eigen::MatrixX3d::Zero(n_free, 3);
+    // Mass each free DOF feels when the whole body moves rigidly by one of six motions (the columns): along x, y and z,
+    // and turning about them through `about`. The sums are over ALL nodes, fixed ones included, because a moving base
+    // carries them. `whole_mass` is the mass matrix of those six motions.
+    Eigen::Matrix<double, Eigen::Dynamic, 6> moved_mass = Eigen::Matrix<double, Eigen::Dynamic, 6>::Zero(n_free, 6);
+    Eigen::Matrix<double, 6, 6> whole_mass = Eigen::Matrix<double, 6, 6>::Zero();
+    const Eigen::Vector3d about = Eigen::Map<const Eigen::Matrix3Xd>(points.data(), 3, n_nodes).rowwise().mean();
+    const auto rigid_motion = [&](const Eigen::Vector3d& at) {
+        const Eigen::Vector3d r = at - about;
+        Eigen::Matrix<double, 3, 6> motion;
+        motion << 1, 0, 0, 0, r(2), -r(1), 0, 1, 0, -r(2), 0, r(0), 0, 0, 1, r(1), -r(0), 0;
+        return motion;
+    };
+    const auto add_moved = [&](const int* nodes, const Eigen::MatrixXd& mass) {
+        std::array<Eigen::Matrix<double, 3, 6>, 10> motion;
+        for (Eigen::Index a = 0; a < mass.rows(); ++a) motion[static_cast<std::size_t>(a)] = rigid_motion(node_pt(nodes[a]));
+        for (Eigen::Index a = 0; a < mass.rows(); ++a) {
+            Eigen::Matrix<double, 3, 6> feels = Eigen::Matrix<double, 3, 6>::Zero();
+            for (Eigen::Index b = 0; b < mass.cols(); ++b) feels += mass(a, b) * motion[static_cast<std::size_t>(b)];
+            whole_mass += motion[static_cast<std::size_t>(a)].transpose() * feels;
+            for (int k = 0; k < 3; ++k)
+                if (const int ra = reduced[nodes[a] * 3 + k]; ra >= 0) moved_mass.row(ra) += feels.row(k);
+        }
+    };
     const int npe = nodes_per_elem;
     trips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 900 : 144));
     mtrips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 300 : 48));
@@ -562,16 +825,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             // Consistent mass: block(a,b) = rho*V/20 * (2 if a==b else 1) on each of the 3
             // translational DOFs (the mass couples only same-direction DOFs).
             const double m0 = density * vol / 20.0;
+            add_moved(tn.data(), m0 * (Eigen::Matrix4d::Ones() + Eigen::Matrix4d::Identity()));
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b) {
                     const double coef = m0 * (a == b ? 2.0 : 1.0);
                     for (int k = 0; k < 3; ++k) {
                         int ra = reduced[tn[a] * 3 + k];
                         int rb = reduced[tn[b] * 3 + k];
-                        if (ra < 0) continue;
-                        translated_mass(ra, k) += coef;
-                        if (rb < 0) continue;
-                        mtrips.emplace_back(ra, rb, coef);
+                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, coef);
                     }
                 }
             if ((e & 255) == 0 && cancelled()) return cancel_result();
@@ -634,16 +895,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                     trips.emplace_back(ra, rb, Ke(a, b));
                 }
             }
+            add_moved(tn.data(), Ms);
             for (int a = 0; a < 10; ++a)
                 for (int b = 0; b < 10; ++b) {
                     const double coef = Ms(a, b);
                     for (int k = 0; k < 3; ++k) {
                         int ra = reduced[tn[a] * 3 + k];
                         int rb = reduced[tn[b] * 3 + k];
-                        if (ra < 0) continue;
-                        translated_mass(ra, k) += coef;
-                        if (rb < 0) continue;
-                        mtrips.emplace_back(ra, rb, coef);
+                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, coef);
                     }
                 }
             if ((e & 255) == 0 && cancelled()) return cancel_result();
@@ -681,12 +940,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         std::vector<Eigen::Matrix3d> follow;
         for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i)
             follow.push_back(mass.tie.follow(points, i, mass.at));
+        const Eigen::Matrix<double, 3, 6> motion = rigid_motion(mass.at);
+        whole_mass += mass.mass_g * motion.transpose() * motion;
         for (std::size_t i = 0; i < follow.size(); ++i) {
-            // The point translates with the body, so its row sum is m T_i^T. An offset
+            // The point moves rigidly with the body, so it adds m T_i^T times that motion. An offset
             // mass also loads a DOF across its own axis.
             for (int a = 0; a < 3; ++a) {
                 const int ra = reduced[mass.tie.nodes[i] * 3 + a];
-                if (ra >= 0) translated_mass.row(ra) += mass.mass_g * follow[i].col(a).transpose();
+                if (ra >= 0) moved_mass.row(ra) += mass.mass_g * follow[i].col(a).transpose() * motion;
             }
             for (std::size_t j = 0; j < follow.size(); ++j) {
                 const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
@@ -715,6 +976,20 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     }
     if (cancelled()) return cancel_result();
 
+    // Turn about the centre of mass c instead: e x (p - c) = e x (p - about) + (c - about) x e.
+    {
+        const double mass = whole_mass(0, 0);
+        const Eigen::Vector3d off = Eigen::Vector3d(whole_mass(1, 5), whole_mass(2, 3), whole_mass(0, 4)) / mass;
+        Eigen::Matrix<double, 6, 6> shift = Eigen::Matrix<double, 6, 6>::Identity();
+        shift.topRightCorner<3, 3>() << 0, -off(2), off(1), off(2), 0, -off(0), -off(1), off(0), 0;
+        moved_mass = (moved_mass * shift).eval();
+        whole_mass = (shift.transpose() * whole_mass * shift).eval();
+        const Eigen::Vector3d center = about + off;
+        res.mass_g = mass;
+        res.mass_center = {center(0), center(1), center(2)};
+        for (int i = 0; i < 6; ++i) res.rigid_mass[static_cast<std::size_t>(i)] = whole_mass(i, i);
+    }
+
     // Shift-invert generalized eigensolve for the lowest modes. A SMALL NEGATIVE spectral
     // shift sigma makes (K - sigma*M) = (K + |sigma|*M) strictly positive-definite, so the
     // shift-invert factorization is robust even when K is ill-conditioned (a slender tet10
@@ -727,25 +1002,16 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     int k_req = std::min(n_modes, n_free - 2);
     if (k_req < 1) k_req = 1;
 
-    // FREE-FREE (no fixed DOFs): the zero eigenvalue is 6-FOLD DEGENERATE (3 translations +
-    // 3 rotations). Shift-invert Lanczos converges degenerate clusters only when the Krylov
-    // subspace is comfortably larger than the cluster; with k_req = n_modes and ncv = 2k+1
-    // it routinely converged only PART of the rigid cluster and silently substituted higher
-    // elastic modes into the "lowest k" list (observed: n_modes=8 on a slender tet10 beam
-    // returned 3 rigid + 5 elastic — the C4 defect, previously papered over caller-side in
-    // cad_tools). Fix where it belongs: over-request so the subspace can resolve all 6
-    // rigid modes, VERIFY the rigid count, enlarge + retry if short, then truncate the
-    // ascending list back to the caller's k_req.
-    int k_solve = free_free ? std::min(std::max(k_req + 6, 14), n_free - 2)
-                  : turns   ? std::min(2 * k_req + 4, n_free - 2) : k_req;
-    if (k_solve < k_req) k_solve = k_req;
+    // A free part has six rigid motions at 0 Hz, and each loose body six of its own. The rigid motions of one are
+    // always all looked for, to check the model. A part that turns needs more shapes than it has modes to give.
+    const int k_solve = std::max(k_req, std::min(free_free ? std::max(k_req, 6) : turns ? 2 * k_req + 4 : k_req, n_free - 2));
 
     double kdiag = 0.0, mdiag = 0.0;
     for (int i = 0; i < n_free; ++i) { kdiag += Kff.coeff(i, i); mdiag += Mff.coeff(i, i); }
     const double evscale = (mdiag > 0.0) ? kdiag / mdiag : 1.0;
-    // A held body has no rigid modes, so its shift only has to clear roundoff. A free one
-    // keeps the wide shift that resolves the six-fold zero.
-    double sigma = (free_free ? -1e-5 : -1e-12) * evscale;
+    // A held body has no rigid modes, so its shift only has to clear roundoff. Those of a free one are known and kept
+    // out of the search, but its matrix still needs a little more to be positive definite.
+    double sigma = (free_free ? -1e-11 : -1e-12) * evscale;
     if (!std::isfinite(kdiag) || !std::isfinite(mdiag) || !(kdiag > 0.0) ||
         !(mdiag > 0.0) || !std::isfinite(evscale) || !(evscale > 0.0)) {
         res.error = "fea_modal: assembled stiffness/mass is non-finite or degenerate";
@@ -831,17 +1097,58 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
 
     Eigen::VectorXd evals;
     Eigen::MatrixXd evecs;
-    auto eigensolve = [&](int ks) {
-        return fea_shift_invert(Kff, Mff, ks, sigma, false, evals, evecs);
+    // The rigid motions of a free part: six for each piece that elements, bonds and attached masses do not join. They are
+    // known without a search, three along the axes and three about the piece's centre of mass, scaled to phi' M phi = 1.
+    Eigen::MatrixXd rigid(n_free, 0);
+    if (free_free) {
+        std::vector<int> piece(static_cast<std::size_t>(n_nodes), -1);
+        const auto root = [&](int node) {
+            while (piece[static_cast<std::size_t>(node)] != node) {
+                piece[static_cast<std::size_t>(node)] = piece[static_cast<std::size_t>(piece[static_cast<std::size_t>(node)])];
+                node = piece[static_cast<std::size_t>(node)];
+            }
+            return node;
+        };
+        const auto join = [&](int a, int b) { piece[static_cast<std::size_t>(root(a))] = root(b); };
+        for (int node : tets) piece[static_cast<std::size_t>(node)] = node;
+        for (int e = 0; e < n_tets; ++e)
+            for (int j = 1; j < npe; ++j) join(tets[static_cast<std::size_t>(e) * npe], tets[static_cast<std::size_t>(e) * npe + j]);
+        for (const BondSpring& tie : ties) join(tie.a, tie.b);
+        for (const FeaAttachedMass& mass : attached)
+            for (int node : mass.tie.nodes) join(mass.tie.nodes.front(), node);
+        std::map<int, std::vector<int>> pieces;
+        for (int node = 0; node < n_nodes; ++node)
+            if (piece[static_cast<std::size_t>(node)] >= 0) pieces[root(node)].push_back(node);
+        rigid.setZero(n_free, 6 * static_cast<Eigen::Index>(pieces.size()));
+        Eigen::Index column = 0;
+        for (const auto& [first, nodes] : pieces) {
+            for (int node : nodes)
+                for (int k = 0; k < 3; ++k) rigid.row(reduced[node * 3 + k]).segment<6>(column) = rigid_motion(node_pt(node)).row(k);
+            auto motions = rigid.middleCols<6>(column);
+            for (int pass = 0; pass < 2; ++pass) {
+                const Eigen::Matrix<double, 6, 6> mass = motions.transpose() * (Mff * motions);
+                const Eigen::LLT<Eigen::Matrix<double, 6, 6>> root_of_mass(mass);
+                if (root_of_mass.info() != Eigen::Success) {
+                    res.error = "fea_modal: a loose piece has no mass that can turn";
+                    return res;
+                }
+                root_of_mass.matrixU().solveInPlace<Eigen::OnTheRight>(motions);
+            }
+            column += 6;
+        }
+        if (!((rigid.transpose() * (Kff * rigid)).cwiseAbs().maxCoeff() <= 1e-9 * evscale)) {
+            res.error = "fea_modal: the model resists a motion of the free part as a whole, so its stiffness is wrong";
+            return res;
+        }
+    }
+    LowestModes found;
+    const auto eigensolve = [&] {
+        found = lowest_modes(Kff, Mff, k_solve, sigma, evscale, rigid, cancel_token);
+        evals = found.values;
+        evecs = found.vectors;
+        return found.converged;
     };
-    const double rigid_eigenvalue_tol = 1e-8 * evscale;
-    auto n_rigid = [&] {
-        int n = 0;
-        for (int i = 0; i < evals.size(); ++i)
-            if (std::abs(evals(i)) <= rigid_eigenvalue_tol) ++n;
-        return n;
-    };
-    bool solved = eigensolve(k_solve);
+    bool solved = eigensolve();
     if (!solved && load && !cancelled()) {
         const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(Kff);
         res.error = pivots.info() == Eigen::Success && (pivots.vectorD().array() <= 0.0).any()
@@ -852,9 +1159,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             : "fea_modal: eigensolve did not converge";
         return res;
     }
-    if (!solved && !free_free && !cancelled()) {  // fixtures that leave a rigid motion
+    if (!solved && !cancelled()) {  // fixtures that leave a rigid motion
         sigma = -1e-5 * evscale;
-        solved = eigensolve(k_solve);
+        solved = eigensolve();
     }
     if (!solved) {
         if (cancelled()) return cancel_result();
@@ -862,18 +1169,12 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         return res;
     }
     if (cancelled()) return cancel_result();
-    if (free_free) {
-        for (int attempt = 0; attempt < 2 && n_rigid() < std::min(6, k_solve); ++attempt) {
-            const int bigger = std::min(k_solve + 6, n_free - 2);
-            if (bigger <= k_solve) break;
-            k_solve = bigger;
-            if (!eigensolve(k_solve)) break;  // keep the last good result
-        }
-    }
-    if (free_free && n_rigid() < 6) {
-        res.error = "fea_modal: eigensolve did not resolve all 6 rigid-body modes";
+    if (found.missing > 0) {
+        res.error = "fea_modal: " + std::to_string(found.missing) + " of the lowest modes could not be found, so no list of "
+                    "frequencies can be given. Ask for a few more or fewer modes.";
         return res;
     }
+    res.all_counted = found.counted;
     if (evals.size() < k_req || evecs.cols() < k_req || !evals.allFinite() ||
         !evecs.allFinite()) {
         res.error = "fea_modal: eigensolve returned incomplete or non-finite modes";
@@ -892,13 +1193,42 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     if (turns) {
         Eigen::SparseMatrix<double> C(n_free, n_free);
         C.setFromTriplets(sideways.begin(), sideways.end());
-        spun = spin_modes(Kff, Mff, C, evecs, k, cancel_token);
-        if (cancelled()) return cancel_result();
-        if (!spun.ok) {
-            res.error = "fea_modal: the frequencies of the turning part did not converge";
-            return res;
+        // One more than asked for shows where the next one is. A mode that these shapes leave out is looked for once more
+        // from twice as many.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            spun = spin_modes(Kff, Mff, C, evecs, std::min<int>(k + 1, static_cast<int>(evecs.cols())), cancel_token);
+            if (cancelled()) return cancel_result();
+            if (!spun.ok) {
+                res.error = "fea_modal: the frequencies of the turning part did not converge";
+                return res;
+            }
+            const Eigen::VectorXd squares = spun.omega.array().square();
+            const double clear = 1e-12 * evscale;
+            std::vector<double> places = places_above(squares, k, clear);
+            places.push_back(place_below(squares, k, clear));
+            int missing = 0;
+            res.all_counted = false;
+            for (const double place : places) {
+                double growth = 0.0;
+                const int below = place > 0.0 ? spin_modes_below(Kff, Mff, C, std::sqrt(place), growth) : 0;
+                if (cancelled()) return cancel_result();
+                const double nearest = (squares.array() - place).abs().minCoeff();
+                if (below < 0 || !(100.0 * std::numeric_limits<double>::epsilon() * growth * evscale < nearest)) continue;
+                missing = below - static_cast<int>((squares.array() < place).count());
+                res.all_counted = missing == 0;
+                break;
+            }
+            if (missing <= 0) break;
+            const LowestModes more = attempt == 0
+                ? lowest_modes(Kff, Mff, std::min(2 * k_solve, n_free - 2), sigma, evscale, rigid, cancel_token) : LowestModes();
+            if (!more.converged) {
+                res.error = "fea_modal: " + std::to_string(missing) + " of the lowest modes of the turning part could not be found, "
+                            "so no list of frequencies can be given. Ask for a few more or fewer modes.";
+                return res;
+            }
+            evecs = more.vectors;
         }
-        evals = spun.omega.array().square();
+        evals = spun.omega.head(k).array().square();
         evecs = spun.now;
     }
 
@@ -915,9 +1245,16 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
               [](const auto& a, const auto& b) { return a.first < b.first; });
 
     res.n_modes = k;
+    res.n_rigid_modes = std::min(static_cast<int>(rigid.cols()), k);
     res.freqs_hz.resize(k);
     res.mode_shapes.assign(static_cast<std::size_t>(k) * n_nodes * 3, 0.0);
-    if (!turns) res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
+    if (!turns) {
+        res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
+        // What all modes of this mesh carry together. The rest sits at the supports and moves with them.
+        const Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> spread(Mff);
+        for (int i = 0; i < 6; ++i)
+            res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(spread.solve(moved_mass.col(i)));
+    }
     for (int m = 0; m < k; ++m) {
         res.freqs_hz[m] = order[m].first;
         int src = order[m].second;
@@ -949,11 +1286,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
         // Dividing by the unscaled modal mass and by inv expresses it for the scaled shape.
         const double modal_mass = evecs.col(src).dot(Mff * evecs.col(src));
-        for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0)
-                for (int c = 0; c < 3; ++c)
-                    res.participation[static_cast<std::size_t>(m) * 3 + c] +=
-                        u_full[d] * translated_mass(reduced[d], c) / (modal_mass * inv);
+        const Eigen::Matrix<double, 6, 1> carried = moved_mass.transpose() * evecs.col(src);
+        for (int c = 0; c < 3; ++c)
+            res.participation[static_cast<std::size_t>(m) * 3 + c] = carried(c) / (modal_mass * inv);
+        for (int c = 0; c < 6; ++c) res.effective_mass.push_back(carried(c) * carried(c) / modal_mass);
     }
     res.mesh_error.assign(static_cast<std::size_t>(k), std::numeric_limits<double>::quiet_NaN());
     if (nodes_per_elem == 10) {
@@ -969,7 +1305,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         // The square of the frequency is too high by the energy the mesh leaves out (P13). A motion
         // without strain has none.
         for (std::size_t m = 0; m < error.size(); ++m)
-            if (evals(order[m].second) > (free_free ? rigid_eigenvalue_tol : 1e-11 * evscale)) {
+            if (static_cast<int>(m) >= res.n_rigid_modes && evals(order[m].second) > 1e-13 * evscale) {
                 double part = error[m];
                 if (turns) {
                     // By the first-order change of w in x* (K - w^2 M + i w C) x = 0 with an error e of K: e / (w^2 m + k) of it.
@@ -1007,7 +1343,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         }
     if (steady_direction && !free_free) {
         // In the units of the eigenvalues, a mass counts 1e-6 of what it does here.
-        const Eigen::VectorXd u = steady_solve(-9806.65e-6 * (translated_mass * *steady_direction));
+        const Eigen::VectorXd u = steady_solve(-9806.65e-6 * (moved_mass.leftCols<3>() * *steady_direction));
         if (u.size() == 0) {
             res.error = "fea_modal: the movement under a steady acceleration could not be solved";
             return res;

@@ -7971,8 +7971,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                             {"unjoined_bodies", loose},
                             {"interfaces", {{"bonded", bonded}}}};
         }
-        notes.push_back("bonded joints: " + std::to_string(bonded.size()) + " body pair(s), " +
-                        std::to_string(found.bonded.size()) + " tie(s)");
+        if (found.n_components > 1)
+            notes.push_back("bonded joints: " + std::to_string(bonded.size()) + " body pair(s), " +
+                            std::to_string(found.bonded.size()) + " tie(s)");
     }
 
     if (job.cancelled())
@@ -8014,6 +8015,40 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         out["warnings"].push_back(std::move(text));
     };
     if (supports.mirror) warn(kMirrorWarning);
+    out["all_modes_counted"] = r.all_counted;
+    out["n_rigid_modes"] = r.n_rigid_modes;
+    if (!r.all_counted)
+        warn("modes_not_counted: rounding is too large on this model to prove that no mode is missing up to the last one. Compare "
+             "with a run that asks for more modes.");
+    if (r.n_rigid_modes > 6)
+        warn("loose_bodies: the model falls into " + std::to_string(r.n_rigid_modes / 6) + " pieces that nothing joins. Each moves by "
+             "itself at 0 Hz, six times. Join them with interfaces if they are one part.");
+    {
+        json& mass = out["effective_mass"] = {{"mass_g", r.mass_g}, {"center_mm", r.mass_center},
+                                              {"inertia_g_mm2", {r.rigid_mass[3], r.rigid_mass[4], r.rigid_mass[5]}}};
+        // Of a part that nothing holds the rigid motions carry everything, and of one that turns the modes have no such share.
+        if (!turns && !supports.none()) {
+            std::array<double, 6> sum{}, held{};
+            json rows = json::array();
+            for (int m = 0; m < r.n_modes; ++m) {
+                json row = json::array();
+                for (std::size_t c = 0; c < 6; ++c) {
+                    const double part = r.movable_mass[c] > 1e-9 * r.rigid_mass[c]
+                        ? 100.0 * r.effective_mass[static_cast<std::size_t>(m) * 6 + c] / r.movable_mass[c] : 0.0;
+                    sum[c] += part;
+                    row.push_back(round_nd(part, 3));
+                }
+                rows.push_back(std::move(row));
+            }
+            for (std::size_t c = 0; c < 6; ++c) {
+                sum[c] = round_nd(sum[c], 3);
+                held[c] = round_nd(100.0 * std::max(0.0, 1.0 - r.movable_mass[c] / r.rigid_mass[c]), 3);
+            }
+            mass["percent"] = std::move(rows);
+            mass["sum_percent"] = sum;
+            mass["at_supports_percent"] = held;
+        }
+    }
     if (turns) out["quarter_shapes"] = r.quarter_shapes;
     else out["participation"] = r.participation;
     if (loaded) {

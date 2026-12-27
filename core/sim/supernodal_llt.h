@@ -54,6 +54,13 @@ public:
     // indefinite matrix.
     bool refactorize(const Eigen::SparseMatrix<double>& A, int threads = 0);
 
+    // How many eigenvalues of a symmetric matrix with the analyzed pattern are negative, by Sylvester's law from the
+    // signs of the pivots of A = L D L^T. Keeps no factor, so it needs only the memory of the updates, and leaves the
+    // one of factorize() as it is. There is no pivoting: `growth` is the largest sum of the squares of a row of
+    // L |D|^1/2 over its diagonal entry. It is 1 at most for a positive definite matrix, and the count is that of a
+    // matrix that differs from A by rounding times `growth`. -1 when there is no answer, and with `changing` unknowns.
+    int negative_eigenvalues(const Eigen::SparseMatrix<double>& A, double& growth, int threads = 0);
+
     // Solve A x = b in place (x holds b on entry). Requires a successful factorize().
     bool solve_in_place(double* x) const;
     // The two halves of that solve, with P the fill-reducing permutation:
@@ -86,10 +93,12 @@ public:
     static void use_portable_kernel(bool portable);
 
 private:
+    struct Inertia;
     void reset();
-    bool process_front(int s, const double* ax, int inner_threads);
+    // With `inertia` the front is eliminated as L D L^T, counted and dropped.
+    bool process_front(int s, const double* ax, int inner_threads, Inertia* inertia);
     // Eliminates the fronts of the unknowns that change, or all the others.
-    bool eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing);
+    bool eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing, Inertia* inertia = nullptr);
     void drop_updates(bool all);
     // Whether the update of supernode `c`, a child of `s`, is needed again by refactorize().
     bool kept(int c, int s) const { return changes_[s] && !changes_[c]; }

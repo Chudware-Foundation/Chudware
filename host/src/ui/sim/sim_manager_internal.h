@@ -109,6 +109,9 @@ inline bool isStaticFamily(StudyType t) {
 // Studies of how a part swings. Loads are optional there: they stay while it vibrates and change how stiff it is.
 inline bool vibrates(StudyType t) { return t == StudyType::Modal || t == StudyType::FreqResponse; }
 
+// Studies in which each body can have a material of its own.
+inline bool takesBodyMaterials(StudyType t) { return isStaticFamily(t) || t == StudyType::Fatigue || vibrates(t); }
+
 // Studies whose parts can be pulled by their own weight, and carry attached masses.
 inline bool takesWeight(StudyType t) {
   return isStaticFamily(t) || t == StudyType::Fatigue || t == StudyType::Buckling || vibrates(t);
@@ -1536,7 +1539,7 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
   bool valid = elastic(material) ||
                (library && std::isfinite(library->E_mpa) && library->E_mpa > 0.0 &&
                 std::isfinite(library->nu) && library->nu > -1.0 && library->nu < 0.5);
-  if ((isStaticFamily(s.type) || s.type == StudyType::Fatigue) &&
+  if (takesBodyMaterials(s.type) &&
       material.contains("per_body") && material["per_body"].is_object()) {
     valid = !material["per_body"].empty() || material.contains("default");
     for (const auto &leaf : material["per_body"])

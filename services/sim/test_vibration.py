@@ -156,9 +156,11 @@ def test_harmonic_sdof_peak_at_resonance():
 
 
 def test_harmonic_skips_rigid_body_modes():
-    """Free-free solves emit ~0 Hz rigid-body modes — they must not amplify."""
+    """The rigid motions of a free part are at 0 Hz and must not amplify, but a slow vibration counts."""
+    slow = harmonic_response(sweep_hz=[0.2], zeta=0.02, base_accel_g=1.0, **_sdof_mode(0.2))
+    assert _pct_err(slow["peak_accel_g"], 25.0200) < PRECISE
     out = harmonic_response(
-        freqs_hz=[1e-6, 100.0],
+        freqs_hz=[0.0, 100.0],
         mode_shapes_flat=[0.0, 0.0, 1.0, 0.0, 0.0, 1.0],  # 2 modes * 1 node * 3
         n_nodes=1, participation=[0, 0, 1, 0, 0, 1], excitation_dir=[0, 0, 1],
         sweep_hz=[100.0], zeta=0.02)

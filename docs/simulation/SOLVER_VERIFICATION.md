@@ -362,6 +362,35 @@ need to stay above an excitation frequency.
 
 This needs exact integration (straight elements) and consistent mass, which the solver uses.
 
+**No mode is missing.** The search for modes starts from one vector. What that vector lacks it cannot find, and rounding only
+sometimes brings it back. Of twenty equal arms, one was left out and the twentieth frequency read 781 Hz instead of 393. So the
+modes are counted.
+1. Take a place `s` between two found values of `ω²`. By Sylvester's law of inertia `K − sM = L D Lᵀ` has as many negative numbers in the diagonal
+   `D` as `K − sM` has negative eigenvalues.
+2. In the modes, `φᵢᵀ(K − sM)φⱼ` is `ωᵢ² − s` for `i = j` and 0 otherwise. So that is the number of modes below `s`.
+3. If fewer were found, the search is repeated at right angles to the known ones, from as many vectors as are missing, until the
+   numbers agree. If they never do, the study is refused.
+4. When the last mode asked for is one of many equal ones, `s` is put just below them. Then every mode below is known, and the list of
+   frequencies is right whichever of the equal ones it holds. ∎
+
+The count is that of a matrix that differs from `K − sM` by rounding, so `s` must be farther from every found mode than rounding
+reaches. The solver measures how much its elimination enlarges rounding. If no such place exists, `all_modes_counted` is false and the warning
+`modes_not_counted` comes. For a part that turns, `K − ω²M + iωC` has one more negative eigenvalue beyond each frequency, because for its mode
+the derivative of `φ*(K − ω²M + iωC)φ` is `−(φ*Kφ + ω²φ*Mφ)/ω < 0`. The same count proves its list.
+
+**A part that nothing holds.** It has six modes at 0 Hz, which are its rigid motions, and so has every loose piece. They are
+known without a solve. The solver puts them in and looks for the others at right angles to them, so a panel in orbit that swings
+once in three seconds is not mistaken for a rigid motion. `n_rigid_modes` says how many there are.
+
+**How much of the part a mode moves.** Launch and earthquake loads shake the supports. For the rigid motion `r` of the supports, mode `i`
+carries the effective mass `mᵢ = (φᵢᵀM r)² / φᵢᵀMφᵢ`.
+1. Over all modes the `mᵢ` add up to `tᵀM⁻¹t`, `t = M r` at the free nodes, because the modes scaled by `1/√(φᵢᵀMφᵢ)` satisfy `Σ φᵢφᵢᵀ = M⁻¹`.
+2. That is the mass of the part, less what sits at the supports and moves with them. With a finer mesh the rest goes to 0.
+3. Shaken with the acceleration `a` at the frequency of mode `i`, the supports feel the force `mᵢ a / 2ζ` from that mode, by step 3 of
+   "Shaking the supports". So modes with little effective mass hardly load them. ∎
+
+`effective_mass.percent` is `mᵢ` in percent of that sum, for `r` along x, y, z and turning about them through the centre of mass.
+
 **Supports that slide.** Holding only some directions of a face is one more condition on the shapes, for the part and for its
 mesh alike, so every step above stays as it is. Supports that leave a rigid motion free are refused.
 A cut through a symmetric part, held only across itself, is such a support. It allows only shapes in which both halves move
@@ -448,6 +477,11 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
 [C++] `modal: a thick plate on sliding edges converges to the exact 3-D frequencies`
+[C++] `modal: no mode is missing among many equal ones`
+[C++] `modal: no mode is missing among equal arms that turn on a hub`
+[C++] `modal: the mass that each mode carries is that of beam theory`
+[C++] `modal: the modes together carry all of the mass that can move`
+[C++] `modal: a slow vibration of a free part is told from its rigid motions`
 [C++] `frequencies and buckling with a far end that slides, and half a beam for the whole one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [C++] `a shaken beam that carries a steady load is judged by both stresses together`
@@ -2412,7 +2446,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, NAFEMS T4, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
-| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
+| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads take enough modes to move 90 % of the mass |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, tightened bolts do not |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |

@@ -21,6 +21,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <memory>
 
 #include <Eigen/Dense>
 #include <Eigen/OrderingMethods>
@@ -552,10 +553,10 @@ constexpr std::uint64_t update_column(int m, int col) {
     return skipped * (skipped + kChunk) / 2 + col * (m - skipped);
 }
 
-// C -= P * Ptop^T on the lower trapezoid of C (rows x cols, rows >= cols), where P
-// is rows x rank and Ptop its first `cols` rows. Column chunks are independent.
+// C -= P * Q^T on the lower trapezoid of C (rows x cols, rows >= cols), where P is rows x rank and Q is
+// cols x rank: P's first rows themselves, or those with the signs of the pivots. Column chunks are independent.
 void lower_update(double* c, std::ptrdiff_t ldc, int rows, int cols, const double* p,
-                  std::ptrdiff_t ldp, int rank, int threads, bool packed = false) {
+                  std::ptrdiff_t ldp, const double* q, std::ptrdiff_t ldq, int rank, int threads, bool packed = false) {
     const ProductSub product = product_sub();
     const int chunks = (cols + kChunk - 1) / kChunk;
 #ifdef CHUDWARE_HAVE_OPENMP
@@ -565,12 +566,18 @@ void lower_update(double* c, std::ptrdiff_t ldc, int rows, int cols, const doubl
         const int c0 = cb * kChunk;
         const int nc = std::min(kChunk, cols - c0);
         double* dst = packed ? c + update_column(rows, c0) : c + c0 + c0 * ldc;
-        product(dst, packed ? rows - c0 : ldc, rows - c0, nc, p + c0, ldp, p + c0, ldp, rank);
+        product(dst, packed ? rows - c0 : ldc, rows - c0, nc, p + c0, ldp, q + c0, ldq, rank);
     }
     (void)threads;
 }
 
 }  // namespace
+
+struct SupernodalLLT::Inertia {
+    std::vector<double> diagonal;  // |a_ii| in elimination order
+    std::atomic<int> negative{0};
+    std::vector<double> growth;    // of each supernode
+};
 
 SupernodalLLT::~SupernodalLLT() { reset(); }
 
@@ -903,12 +910,17 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
     }
 }
 
-bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads) {
+bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads, Inertia* inertia) {
     const int b = b_;
     const int k = (sfirst_[s + 1] - sfirst_[s]) * b;
     const int m = (rstart_[s + 1] - rstart_[s]) * b;
     const std::ptrdiff_t f = static_cast<std::ptrdiff_t>(k) + m;
-    double* blk = lx_ + lstart_[s];
+    std::unique_ptr<double, decltype(&std::free)> own(nullptr, &std::free);
+    if (inertia) {
+        own.reset(static_cast<double*>(std::malloc(sizeof(double) * static_cast<std::size_t>(f) * k)));
+        if (!own) return false;
+    }
+    double* blk = inertia ? own.get() : lx_ + lstart_[s];
     std::memset(blk, 0, sizeof(double) * static_cast<std::size_t>(f) * k);
     for (int64_t e = amap_start_[s]; e < amap_start_[s + 1]; ++e)
         blk[amap_dst_[static_cast<std::size_t>(e)]] += ax[amap_src_[static_cast<std::size_t>(e)]];
@@ -965,18 +977,44 @@ bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads) {
 
     // Partial Cholesky of the front's first k columns, one panel at a time.
     DMap front(blk, f, k, Eigen::OuterStride<>(f));
+    Eigen::VectorXd sign = Eigen::VectorXd::Ones(inertia ? k : 0);
+    // Rows r0 to r1 of columns c0 to c1 with the signs of their pivots, for the right side of a product.
+    Eigen::MatrixXd with_signs;
+    const auto signed_rows = [&](int r0, int r1, int c0, int c1, std::ptrdiff_t& ld) -> const double* {
+        ld = f;
+        if (!inertia || (sign.segment(c0, c1 - c0).array() > 0.0).all()) return blk + r0 + c0 * f;
+        with_signs = front.block(r0, c0, r1 - r0, c1 - c0) * sign.segment(c0, c1 - c0).asDiagonal();
+        ld = with_signs.outerStride();
+        return with_signs.data();
+    };
+    std::ptrdiff_t ldq = f;
     for (int j0 = 0; j0 < k; j0 += kPanel) {
         const int jb = std::min(kPanel, k - j0);
         const int j1 = j0 + jb;
         auto diag = front.block(j0, j0, jb, jb);
-        Eigen::LLT<Eigen::Ref<Eigen::MatrixXd>, Eigen::Lower> llt(diag);
-        if (llt.info() != Eigen::Success) return false;
+        if (inertia) {
+            for (int j = 0; j < jb; ++j) {
+                const double pivot = diag(j, j);
+                if (pivot == 0.0 || !std::isfinite(pivot)) return false;
+                const int rest = jb - j - 1;
+                sign(j0 + j) = pivot < 0.0 ? -1.0 : 1.0;
+                if (pivot < 0.0) inertia->negative.fetch_add(1, std::memory_order_relaxed);
+                diag(j, j) = std::sqrt(std::abs(pivot));
+                diag.col(j).tail(rest) *= sign(j0 + j) / diag(j, j);
+                for (int c = j + 1; c < jb; ++c)
+                    diag.col(c).tail(jb - c) -= sign(j0 + j) * diag(c, j) * diag.col(j).tail(jb - c);
+            }
+        } else {
+            Eigen::LLT<Eigen::Ref<Eigen::MatrixXd>, Eigen::Lower> llt(diag);
+            if (llt.info() != Eigen::Success) return false;
+        }
         for (int j = 0; j < jb; ++j)
             if (!std::isfinite(diag(j, j))) return false;
         const int below = static_cast<int>(f) - j1;
         if (below == 0) continue;
         // panel = panel * diag^-T, by rows (independent) and in column sub-blocks:
-        // solve one sub-block, then eliminate it from the columns to its right.
+        // solve one sub-block, then eliminate it from the columns to its right. With signs that
+        // gives the panel times them, which are taken off below.
         const ProductSub product = product_sub();
         const int row_chunks = (below + kSolveRows - 1) / kSolveRows;
 #ifdef CHUDWARE_HAVE_OPENMP
@@ -998,11 +1036,29 @@ bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads) {
                             f, blk + (j0 + q0 + qb) + (j0 + q0) * f, f, qb);
             }
         }
-        if (j1 < k)
+        if (inertia)
+            for (int j = j0; j < j1; ++j)
+                if (sign(j) < 0.0) front.col(j).tail(below) *= -1.0;
+        if (j1 < k) {
+            const double* q = signed_rows(j1, k, j0, j1, ldq);
             lower_update(blk + j1 + j1 * f, f, static_cast<int>(f) - j1, k - j1,
-                         blk + j1 + j0 * f, f, jb, inner_threads);
+                         blk + j1 + j0 * f, f, q, ldq, jb, inner_threads);
+        }
     }
-    if (m > 0) lower_update(upd, m, m, m, blk + k, f, k, inner_threads, true);
+    if (m > 0) {
+        const double* q = signed_rows(k, static_cast<int>(f), 0, k, ldq);
+        lower_update(upd, m, m, m, blk + k, f, q, ldq, k, inner_threads, true);
+    }
+    if (inertia) {
+        Eigen::VectorXd squares = Eigen::VectorXd::Zero(f);
+        for (int j = 0; j < k; ++j) squares.tail(f - j) += front.col(j).tail(f - j).cwiseAbs2();
+        double& growth = inertia->growth[static_cast<std::size_t>(s)];
+        for (int i = 0; i < f; ++i) {
+            const int node = i < k ? sfirst_[s] + i / b : rows_[rstart_[s] + (i - k) / b];
+            const double part = squares(i) / inertia->diagonal[static_cast<std::size_t>(node) * b + i % b];
+            if (!(part <= growth)) growth = part;
+        }
+    }
     return true;
 }
 
@@ -1021,11 +1077,31 @@ bool SupernodalLLT::refactorize(const Eigen::SparseMatrix<double>& A, int thread
     return factored_;
 }
 
-bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing) {
+int SupernodalLLT::negative_eigenvalues(const Eigen::SparseMatrix<double>& A, double& growth, int threads) {
+    growth = std::numeric_limits<double>::infinity();
+    if (n_ == 0 || A.rows() != n_ || std::find(changes_.begin(), changes_.end(), char{1}) != changes_.end()) return -1;
+    try {
+        Inertia inertia;
+        inertia.diagonal.resize(static_cast<std::size_t>(n_));
+        inertia.growth.assign(static_cast<std::size_t>(supernodes()), 0.0);
+        const Eigen::VectorXd diagonal = A.diagonal();
+        for (int i = 0; i < n_; ++i)
+            inertia.diagonal[static_cast<std::size_t>(inv_[i / b_]) * b_ + i % b_] = std::abs(diagonal(i));
+        if (!eliminate(A, threads, false, &inertia)) return -1;
+        growth = 0.0;
+        for (const double part : inertia.growth)
+            if (!(part <= growth)) growth = part;
+        return inertia.negative.load();
+    } catch (const std::exception&) {
+        return -1;
+    }
+}
+
+bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing, Inertia* inertia) {
     if (n_ == 0 || A.rows() != n_ || A.cols() != n_ || !A.isCompressed() ||
         A.nonZeros() != pattern_nnz_)
         return false;
-    if (!lx_) {
+    if (!lx_ && !inertia) {
         if (static_cast<uint64_t>(lx_size_) >
             std::numeric_limits<std::size_t>::max() / sizeof(double))
             return false;
@@ -1061,7 +1137,7 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
             if ((changes_[s] != 0) != changing || is_big(s) || failed.load(std::memory_order_relaxed)) continue;
             bool good = false;
             try {
-                good = process_front(s, ax, 1);
+                good = process_front(s, ax, 1, inertia);
             } catch (const std::exception&) {
             }
             if (!good) failed.store(true, std::memory_order_relaxed);
@@ -1071,7 +1147,7 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
             if ((changes_[s] != 0) != changing || !is_big(s)) continue;
             bool good = false;
             try {
-                good = process_front(s, ax, threads);
+                good = process_front(s, ax, threads, inertia);
             } catch (const std::exception&) {
             }
             if (!good) failed.store(true, std::memory_order_relaxed);

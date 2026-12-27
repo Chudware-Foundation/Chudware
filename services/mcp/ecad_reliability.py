@@ -451,7 +451,7 @@ def band_split(freqs: list, lo: float, hi: float) -> tuple:
         if not math.isfinite(freq) or freq < 0.0 or freq < previous:
             raise ValueError("modal frequencies must be finite, non-negative, and sorted")
         previous = freq
-        rigid = freq < 0.5
+        rigid = freq <= 0.0
         inside = (not rigid) and lo <= freq <= hi
         modes.append({"mode": i + 1, "freq_hz": round(freq, 2),
                       "rigid_body": rigid, "in_band": inside})
@@ -776,7 +776,7 @@ def register_ecad_reliability_tools(mcp) -> None:
                 **base, "ok": False, "solved": False, "dry_run": False,
                 "error": f"invalid modal solver result: {exc}",
             }, envelope))
-        elastic = [freq for freq in freqs if freq >= 0.5]
+        elastic = [freq for freq in freqs if freq > 0.0]
         if not elastic:
             _VIBE["last"] = None
             return _dumps(sh.attach({

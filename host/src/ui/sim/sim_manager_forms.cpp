@@ -2039,7 +2039,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                             "How many natural frequencies and mode shapes to compute.")))
         persist(st, s);
     }
-    kit::dimText("Loads change the frequencies. Heat and the pull of bolts and welds are not counted.");
+    kit::dimText("Loads and heat change the frequencies. The pull of bolts and welds is not counted.");
     kit::cardEnd();
     return;
   case StudyType::Buckling:
@@ -2116,7 +2116,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
   case StudyType::FreqResponse:
     (void)takeFocus("excitation");
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
-      kit::dimText("Loads change the frequencies. Heat and the pull of bolts and welds are not counted.");
+      kit::dimText("Loads and heat change the frequencies. The pull of bolts and welds is not counted.");
       kit::FieldGroup g("fr", "Damping ratio");
       static const char *const kAxes[3] = {"X", "Y", "Z"};
       int ax = (s.frDir < 0 || s.frDir > 2) ? 2 : s.frDir;

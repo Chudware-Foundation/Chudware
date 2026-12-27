@@ -3048,16 +3048,11 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
     return out
 
 
-def _n_rigid_modes(freqs: list) -> int:
-    return sum(1 for f in freqs if f < 0.5)  # rigid ~0 Hz, elastic >> 0.5 Hz
-
-
 def _collect_modal(
     ctx: dict,
     freqs: list,
     n_modes: int,
     notes: list,
-    note: Optional[str] = None,
     diagnostics: Optional[dict] = None,
     all_freqs: Optional[list] = None,
 ) -> dict:
@@ -3097,7 +3092,7 @@ def _collect_modal(
         }
     # A free part spends its first six modes on rigid motion, so "the first n" can hold no
     # vibration at all; the solve already over-requests, so report the elastic ones too.
-    rigid = _n_rigid_modes(all_freqs or [])
+    rigid = int((diagnostics or {}).get("n_rigid_modes") or 0) if all_freqs else 0
     elastic = [float(f) for f in all_freqs[rigid:rigid + n_modes]] if all_freqs else None
     modal_meta: dict = {}
     if diagnostics is not None:
@@ -3125,8 +3120,9 @@ def _collect_modal(
         }
         if isinstance(diagnostics.get("advisor"), dict):
             modal_meta["advisor"] = diagnostics["advisor"]
-        for key in ("interfaces", "steady_load", "body_load"):
-            if diagnostics.get(key):
+        for key in ("interfaces", "steady_load", "body_load", "all_modes_counted", "effective_mass",
+                    "n_rigid_modes"):
+            if diagnostics.get(key) is not None:
                 modal_meta[key] = diagnostics[key]
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
@@ -3141,7 +3137,6 @@ def _collect_modal(
                         w for w in modal_meta["warnings"] if not w.startswith("mesh_too_coarse:")]
     modal_meta.update(_setup_fields(ctx, {}))
     if elastic is not None:
-        modal_meta["n_rigid_modes"] = rigid
         modal_meta["elastic_freqs_hz"] = elastic
     sid = _persist_study(
         d,
@@ -3176,28 +3171,12 @@ def _collect_modal(
             f"the results could not be written into document {d} (it is not open in this "
             "process). The frequencies above are unaffected."
         )
-    if note:
-        out["note"] = note
     return _interpreted(out, notes)
 
 
 def _modal_solve_n(n_modes: int, free_free: bool) -> int:
-    """How many modes to ASK the eigensolver for. A free-free part spends its first six on
-    rigid-body motion, so over-request (and widen the Krylov subspace) to still get n_modes
-    elastic ones."""
-    return max(n_modes + 6, 14) if free_free else n_modes
-
-
-def _modal_rigid_note(freqs: list) -> Optional[str]:
-    """The free-free sanity warning, or None when all six rigid modes came back."""
-    n = _n_rigid_modes(freqs)
-    if n >= 6:
-        return None
-    return (
-        f"warning: free-free solve resolved only {n}/6 rigid-body modes — the mode list "
-        "may be missing rigid modes (eigensolver degenerate-cluster limitation); "
-        "elastic frequencies are unaffected"
-    )
+    """How many modes to ask for. The first six of a free part are rigid motions."""
+    return n_modes + 6 if free_free else n_modes
 
 
 def _log_sweep(lo: float, hi: float, count: int = 200) -> list:
@@ -3252,13 +3231,10 @@ def _collect_job_modal(st: dict, raw: dict) -> dict:
         }
     n = int(meta.get("n_modes") or 6)
     freqs = list(raw.get("freqs_hz", []))
-    note = all_freqs = None
+    all_freqs = None
     if meta.get("free_free"):
-        # The subspace widening itself happened in the child (jobs._stage_modal_rpc), so
-        # this is the SAME verdict the synchronous path reports, not a weaker one.
-        note, all_freqs = _modal_rigid_note(freqs), freqs
-        freqs = freqs[:n]
-    return _collect_modal(meta, freqs, n, notes, note, raw, all_freqs)
+        all_freqs, freqs = freqs, freqs[:n]
+    return _collect_modal(meta, freqs, n, notes, raw, all_freqs)
 
 
 def _no_life_after_yield(life: dict, yield_fos) -> None:
@@ -6150,6 +6126,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         temperature: Optional[dict] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
+        all_modes_counted true: it is proven that none is missing up to the last one, equal ones included.
+        effective_mass says how much of the part each mode moves when the supports shake: percent has one
+        row per mode, for x, y, z and for turning about them through the center of mass, sum_percent adds
+        them up. Launch and seismic loads usually need 90 % along each axis: raise n_modes until sum_percent
+        is there. The rows are percent of what can move; at_supports_percent moves with the supports.
         A coarse mesh reads too high. mesh_error_percent estimates by how much for each mode (null for a
         rigid motion). Above 3 % the warning mesh_too_coarse comes: then use a smaller mesh_size_mm.
 
@@ -6222,14 +6203,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 temperature=temperature,
             )
             ctx["n_modes"] = n_modes
-            # Free-free (no fixtures): the 0 Hz rigid-body cluster is 6-fold degenerate.
-            # FIXED IN THE ENGINE 2026-07-12 (fea_modal.cpp over-requests + widens the
-            # Krylov subspace + verifies the rigid count internally), so the over-request
-            # and the re-solve below it are a redundant SAFETY NET — kept because they are
-            # cheap and turn any regression into a visible warning note instead of silently
-            # wrong mode numbering. Both live in the SOLVE stage (jobs._stage_modal_rpc) so
-            # the synchronous and background answers cannot drift apart.
-            free_free = ctx["free_free"]
             _autosave_all_open()
             return _dumps(
                 _run_solve(
@@ -6237,8 +6210,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "modal_rpc",
                     {
                         "study": ctx["study"],
-                        "solve_n": _modal_solve_n(n_modes, free_free),
-                        "widen_free_free": free_free,
+                        "solve_n": _modal_solve_n(n_modes, ctx["free_free"]),
                     },
                     _job_meta(ctx, bc_notes),
                     background=background,
@@ -6361,7 +6333,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 payload = {
                     "study": ctx["study"],
                     "solve_n": _modal_solve_n(n_modes, ctx["free_free"]),
-                    "widen_free_free": ctx["free_free"],
                 }
             _autosave_all_open()
             meta = _job_meta(ctx, notes, {"label": label} if label else None)

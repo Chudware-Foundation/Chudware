@@ -472,45 +472,11 @@ def _stage_core_rpc(payload: dict, emit) -> dict:
     return _core_call(str(method), params, emit)
 
 
-def _n_rigid(freqs) -> int:
-    """How many of `freqs` sit in the ~0 Hz rigid-body cluster (elastic modes are >> 0.5)."""
-    n = 0
-    for f in freqs or ():
-        try:
-            if float(f) < 0.5:
-                n += 1
-        except (TypeError, ValueError):
-            continue
-    return n
-
-
 def _stage_modal_rpc(payload: dict, emit) -> dict:
-    """``sim_run_modal`` plus the free-free rigid-mode safety net.
-
-    A free-free part spends its first six modes on rigid-body motion and that 0 Hz cluster
-    is six-fold degenerate, so an eigensolver can hand back fewer than six of them. The
-    synchronous tool has always widened the subspace and re-solved (up to twice) in that
-    case. Doing it HERE — inside the one killable child — is what keeps the asynchronous
-    answer IDENTICAL to the synchronous one instead of making the background path a
-    second, weaker physics that silently renumbers modes.
-    """
-    study = payload.get("study")
+    """``sim_run_modal``. The engine counts the modes itself and refuses a list with a gap."""
     solve_n = int(payload.get("solve_n") or 0)
     emit({"stage": "sim_run_modal", "n_modes": solve_n, "note": "eigensolve in flight"})
-    res = _core_call("sim_run_modal", {"study": study, "n_modes": solve_n}, emit)
-    if not payload.get("widen_free_free") or not res.get("ok"):
-        return res
-    for _ in range(2):
-        if _n_rigid(res.get("freqs_hz")) >= 6:
-            break
-        solve_n += 6
-        emit({"stage": "sim_run_modal", "n_modes": solve_n,
-              "note": "widening the Krylov subspace for the rigid-body cluster"})
-        retry = _core_call("sim_run_modal", {"study": study, "n_modes": solve_n}, emit)
-        if not retry.get("ok"):
-            break
-        res = retry
-    return res
+    return _core_call("sim_run_modal", {"study": payload.get("study"), "n_modes": solve_n}, emit)
 
 
 #: OpenFOAM mesh/solve presets, in the vocabulary services/sim/foam_case.py accepts.

@@ -533,6 +533,40 @@ def test_a_frequency_says_how_much_the_mesh_adds(tools):
     assert len(free["elastic_mesh_error_percent"]) == 4 and all(free["elastic_mesh_error_percent"])
 
 
+def test_modes_of_a_square_post_and_the_mass_they_move(tools):
+    """A clamped square post bends the same way along x and y, so its frequencies come in pairs. The first two pairs carry
+    61.3 % and 18.8 % of the mass across it, and its first stretching mode 8 / pi^2 of the mass along it."""
+    length, side = 150.0, 8.0
+    doc = _part(tools, "e2e post", _box("Post", (side, side, length), (0, 0, 0)))
+    out = _run(tools, "run_fea_modal", doc_id=doc, material=STEEL, fixtures=["bottom"], n_modes=12)
+    assert out["all_modes_counted"] is True and out["n_rigid_modes"] == 0
+    f, mass = out["freqs_hz"], out["effective_mass"]
+    assert f[0] == pytest.approx(f[1], rel=1e-3) and f[2] == pytest.approx(f[3], rel=1e-3)
+    assert mass["mass_g"] == pytest.approx(RHO * 1e-3 * side**2 * length, rel=1e-6)
+    assert mass["center_mm"] == pytest.approx([side / 2, side / 2, length / 2], abs=1e-6)
+    share = np.array(mass["percent"])
+    assert share.shape == (12, 6)
+    for axis in (0, 1):
+        assert share[:2, axis].sum() == pytest.approx(61.3, abs=1.5)
+        assert share[2:4, axis].sum() == pytest.approx(18.8, abs=1.0)
+    along = int(share[:, 2].argmax())
+    assert share[along, 2] == pytest.approx(800 / math.pi**2, abs=1.5)
+    assert f[along] == pytest.approx(math.sqrt(E / (RHO * 1e-9)) / (4 * length), rel=0.01)
+    assert mass["sum_percent"] == pytest.approx(share.sum(axis=0), abs=0.02)
+    assert all(0 < held < 5 for held in mass["at_supports_percent"][:3])
+
+
+def test_a_panel_in_orbit_swings_slower_than_once_a_second(tools):
+    """A free beam's first frequency is 22.3733 / (2 pi L^2) sqrt(E I / rho A). At 0.4 Hz it is no rigid motion."""
+    length, thick = 7000.0, 4.0
+    doc = _part(tools, "e2e panel", _box("Panel", (length, 100, thick), (0, 0, 0)))
+    out = _run(tools, "run_fea_modal", doc_id=doc, material=STEEL, fixtures=[], n_modes=2, mesh_size_mm=100)
+    first = 22.3733 / (2 * math.pi * length**2) * math.sqrt(E * thick**2 / 12 / (RHO * 1e-9))
+    assert first < 0.5
+    assert out["n_rigid_modes"] == 6 and out["freqs_hz"] == [0.0, 0.0]
+    assert out["elastic_freqs_hz"][0] == pytest.approx(first, rel=0.02)
+
+
 def test_hollow_sphere_that_yields(tools, tmp_path):
     """R. Hill, The Mathematical Theory of Plasticity (1950), chapter V: a hollow sphere under inner
     pressure that yields from the bore out to a radius c. One octant between three symmetry planes."""

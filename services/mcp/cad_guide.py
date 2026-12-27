@@ -185,6 +185,11 @@ run_fea_modal(fixtures, material, n_modes, masses, interfaces, loads, body_loads
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
+  all_modes_counted true means that no mode is missing up to the last one, equal ones of symmetric or repeated
+  parts included. effective_mass.percent has one row per mode: the share of the mass that it moves when the supports
+  shake along x, y, z or turn about them. For launch or seismic loads raise n_modes until sum_percent is 90 or more
+  along each axis that shakes. The mode with the largest share along an axis is the one to keep away from the
+  launcher's own frequencies.
   A bearing that lets a shaft along x slide is {"face": q, "dofs": [1, 2]}: fixing it reads too high.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.

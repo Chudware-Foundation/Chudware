@@ -5362,3 +5362,20 @@ assembly is brought up to date and placed once for all of them. An older engine 
 
 Each of `solids` in `eval_envelope_clearance` can have its own `ignore: [component]`, on top of the one of the request. So the
 tools of many screws can be checked in one request.
+
+## All modes counted, and the mass that each one moves (2026-12-26, additive)
+
+`sim_run_modal` also returns:
+
+- `all_modes_counted`: true when it is proven that no mode is missing up to the last one. When rounding prevents the proof it is
+  false and the warning `modes_not_counted:` comes. A list with a known gap is refused: `N of the lowest modes could not be found`.
+- `n_rigid_modes`: how many of the first modes are rigid motions, 0 with supports and 6 for each loose piece without. Their
+  frequency is exactly 0. More than one piece gives the warning `loose_bodies:`. Callers used to take everything below 0.5 Hz for a
+  rigid motion; a slower vibration is one too.
+- `effective_mass`: `{mass_g, center_mm: [x, y, z], inertia_g_mm2: [x, y, z]}` of the whole part with its attached masses, the inertia about
+  the axes through that center. With supports, and when the part does not turn, also `percent` (one row of six per mode: the share of the mass
+  that moves when the supports shake along x, y, z, and of the inertia when they turn about them), `sum_percent` (six numbers) and
+  `at_supports_percent` (six numbers: what moves with the supports and is in no mode). The shares are of what can move, so over all
+  modes they add up to 100.
+
+`run_fea_modal` passes all three on. `sim_freq_response` counts every mode above 0 Hz.

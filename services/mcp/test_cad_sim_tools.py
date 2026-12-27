@@ -1472,11 +1472,10 @@ def test_adaptive_sync_metadata_overrides_the_static_setup_analysis(
     assert captured["payload"]["method"] == "sim_run_adaptive"
 
 
-def test_modal_widening_lives_in_the_stage_so_both_paths_solve_the_same_physics(
+def test_both_ways_to_run_a_modal_study_ask_for_the_same_modes(
         tmp_path, monkeypatch, registry, started, tools):
-    """A free-free part's 0 Hz cluster is six-fold degenerate and the tool has always
-    widened the subspace and re-solved. run_fea_modal and sim_run must hand the child the
-    SAME instruction, or the async answer is a second, weaker physics."""
+    """The first six modes of a free part are rigid motions, so six more are asked for. run_fea_modal
+    and sim_run must hand the child the SAME instruction."""
     step = tmp_path / "modal.step"
     step.write_text("ISO-10303-21;", encoding="utf-8")
     ctx = {"analysis": "fea_modal", "doc": "doc-2", "material": _MATERIAL,
@@ -1491,8 +1490,7 @@ def test_modal_widening_lives_in_the_stage_so_both_paths_solve_the_same_physics(
     json.loads(tools["sim_run"](analysis="fea_modal", fixtures=[], n_modes=6))
     assert [j["stage"] for j in started] == ["modal_rpc", "modal_rpc"], started
     assert started[0]["payload"] == started[1]["payload"], started
-    assert started[0]["payload"]["widen_free_free"] is True
-    assert started[0]["payload"]["solve_n"] == sim_tools._modal_solve_n(6, True)
+    assert started[0]["payload"]["solve_n"] == 12
 
 
 def test_cfd_flow_payload_carries_its_geometry_and_a_spool_relative_progress_file(

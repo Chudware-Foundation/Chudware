@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Eigenvalues>
 #include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 
@@ -296,6 +297,44 @@ TEST_CASE("strict: an indefinite or non-finite matrix is refused, not perturbed"
 
     A.coeffRef(A.rows() / 2, A.rows() / 2) = std::numeric_limits<double>::quiet_NaN();
     CHECK_FALSE(llt.factorize(A));
+}
+
+TEST_CASE("the negative eigenvalues of an indefinite matrix are counted exactly") {
+    // Enough unknowns for fronts of several panels, whose eigenvalues can still all be had.
+    for (const int b : {1, 3}) {
+        const SpMat A = b == 1 ? tet10_box(6, 5, 4, 1, 3u) : tet10_box(4, 3, 3, 3, 5u);
+        const Eigen::VectorXd all = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(Eigen::MatrixXd(A), Eigen::EigenvaluesOnly).eigenvalues();
+        SupernodalLLT llt;
+        REQUIRE(llt.analyze(A));
+        REQUIRE(llt.factorize(A));
+        const Eigen::VectorXd rhs = Eigen::VectorXd::Ones(A.rows());
+        const Eigen::VectorXd before = supernodal_solve(llt, rhs);
+        const int n = static_cast<int>(all.size());
+        for (const int below : {0, 1, 2, 7, 40, n / 3, n / 2, n - 1, n}) {
+            const double shift = below == 0 ? 0.5 * all(0) : below == n ? 1.1 * all(n - 1) : 0.5 * (all(below - 1) + all(below));
+            SpMat shifted = A;
+            for (int i = 0; i < n; ++i) shifted.coeffRef(i, i) -= shift;
+            for (const int threads : {1, 4})
+                for (const bool portable : {false, true}) {
+                    SupernodalLLT::use_portable_kernel(portable);
+                    double growth = 0.0;
+                    CHECK(llt.negative_eigenvalues(shifted, growth, threads) == below);
+                    CHECK(growth > 0.0);
+                    if (below == 0) CHECK(growth <= 1.0 + 1e-12);
+                }
+            SupernodalLLT::use_portable_kernel(false);
+        }
+        // The factor of the other matrix is still there.
+        CHECK((supernodal_solve(llt, rhs) - before).norm() == 0.0);
+    }
+    // A zero pivot gives no count, and unknowns that change have no use for one.
+    SpMat zero(2, 2);
+    zero.insert(0, 0) = 0.0, zero.insert(1, 0) = 1.0, zero.insert(0, 1) = 1.0, zero.insert(1, 1) = 0.0;
+    zero.makeCompressed();
+    SupernodalLLT llt;
+    double growth = 0.0;
+    REQUIRE(llt.analyze(zero));
+    CHECK(llt.negative_eigenvalues(zero, growth) == -1);
 }
 
 TEST_CASE("unsupported inputs are rejected up front") {

@@ -638,6 +638,36 @@ void drawAdvisorDisclosure(const Study &s) {
   kit::cardEnd();
 }
 
+// How much of the part each mode moves when its supports shake: the ones to design a launch or an earthquake for.
+void drawMovingMass(const Study &s) {
+  const auto mass = s.advResult.is_object() ? s.advResult.value("effective_mass", nlohmann::json()) : nlohmann::json();
+  if (!mass.is_object() || !mass.contains("percent") || !mass.contains("sum_percent"))
+    return;
+  const auto cells = [](const nlohmann::json &row, bool sum) {
+    std::vector<kit::MetricCell> out;
+    for (size_t c = 0; c < 3 && c < row.size(); ++c) {
+      const double part = row[c].is_number() ? row[c].get<double>() : 0.0;
+      out.push_back({part < 0.05 ? std::string("0") : kit::fmtValue(part, part < 10.0 ? 2 : 3),
+                     !sum ? kit::Tone::Neutral : part >= 90.0 ? kit::Tone::Ok : kit::Tone::Warn});
+    }
+    return out;
+  };
+  std::vector<kit::MetricRow> rows;
+  for (size_t i = 0; i < mass["percent"].size(); ++i)
+    rows.push_back({"Mode " + std::to_string(i + 1), "", cells(mass["percent"][i], false)});
+  const auto &sum = mass["sum_percent"];
+  rows.push_back({"Together", "", cells(sum, true)});
+  if (kit::cardBegin("moving_mass", "Mass that moves, in %", "study_modal")) {
+    kit::metricTable("modes", {"X", "Y", "Z"}, rows, "Mode");
+    std::string low;
+    for (size_t c = 0; c < 3 && c < sum.size(); ++c)
+      if (sum[c].is_number() && sum[c].get<double>() < 90.0) low += (low.empty() ? "" : ", ") + std::string(1, "XYZ"[c]);
+    kit::dimText("When the supports shake along an axis, each mode moves this share of the part.");
+    if (!low.empty())
+      kit::dimText(("Below 90 % along " + low + ". For launch or earthquake loads, solve more modes.").c_str());
+  }
+  kit::cardEnd();
+}
 } // namespace
 
 void simmgr::drawEngineWarnings(const nlohmann::json &warnings) {
@@ -1566,6 +1596,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (const std::string heat = heatRange(s.advResult, "temperature_load"); !heat.empty()) rows.push_back({"At", heat});
     }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
+    drawMovingMass(s);
   } else if (thermalFlow) {
     // Thermal / CHT result: cpMin/cpMax carry the surface (or solid)
     // temperature range; max and inlet are headline chips.

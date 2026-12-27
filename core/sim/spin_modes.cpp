@@ -111,4 +111,31 @@ SpinModes spin_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMa
     return out;
 }
 
+// For a mode x of that matrix at w, d/dw of x* (K - w^2 M + i w C) x is -(x* K x + w^2 x* M x) / w < 0: as w grows from
+// 0, where the matrix is positive, each mode turns one more of its eigenvalues negative and none turns back. A Hermitian
+// matrix A + iB has the eigenvalues of the real one [A -B; B A], each twice.
+int spin_modes_below(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M,
+                     const Eigen::SparseMatrix<double>& C, double omega, double& growth) {
+    const Eigen::Index n = K.rows();
+    const Eigen::SparseMatrix<double> A = K - omega * omega * M;
+    std::vector<Eigen::Triplet<double>> entries;
+    entries.reserve(static_cast<std::size_t>(2 * (A.nonZeros() + C.nonZeros())));
+    for (Eigen::Index c = 0; c < n; ++c) {
+        for (Eigen::SparseMatrix<double>::InnerIterator it(A, c); it; ++it) {
+            entries.emplace_back(it.row(), c, it.value());
+            entries.emplace_back(it.row() + n, c + n, it.value());
+        }
+        for (Eigen::SparseMatrix<double>::InnerIterator it(C, c); it; ++it) {
+            entries.emplace_back(it.row() + n, c, omega * it.value());
+            entries.emplace_back(c, it.row() + n, omega * it.value());
+        }
+    }
+    Eigen::SparseMatrix<double> both(2 * n, 2 * n);
+    both.setFromTriplets(entries.begin(), entries.end());
+    both.makeCompressed();
+    SupernodalLLT pivots;
+    const int negative = pivots.analyze(both) ? pivots.negative_eigenvalues(both, growth) : -1;
+    return negative < 0 || negative % 2 != 0 ? -1 : negative / 2;
+}
+
 }  // namespace chudware::sim

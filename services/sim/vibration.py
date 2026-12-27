@@ -220,9 +220,9 @@ def harmonic_response(
     shapes, gamma, direction = _modal_basis(
         freqs, mode_shapes_flat, n_nodes, participation, excitation_dir)
 
-    elastic = [n for n, fn in enumerate(freqs) if fn >= 0.5]  # skip rigid-body modes
+    elastic = [n for n, fn in enumerate(freqs) if fn > 0.0]  # a rigid motion is at 0 Hz
     if not elastic:
-        raise ValueError("modal result contains no elastic modes at or above 0.5 Hz")
+        raise ValueError("modal result contains no elastic modes")
     if not np.any(gamma[elastic]):
         raise ValueError("no elastic mode participates in the requested excitation direction")
     # Relative response of mode n to a unit base acceleration, with its phase. The absolute
@@ -292,7 +292,7 @@ def miles_response(
     total_sq = np.zeros(n_nodes)
     has_participating_mode = False
     for n, fn in enumerate(freqs):
-        if fn < 0.5:
+        if fn <= 0.0:
             continue
         density = _interp_psd(points, float(fn))
         amp = abs(float(gamma[n])) * math.sqrt(float(size_sq[n].max()))
@@ -310,7 +310,7 @@ def miles_response(
             "grms": grms,
         })
     if not per_mode:
-        raise ValueError("modal result contains no elastic modes at or above 0.5 Hz")
+        raise ValueError("modal result contains no elastic modes")
     if not has_participating_mode:
         raise ValueError("no elastic mode participates in the requested excitation direction")
     total_grms = math.sqrt(float(total_sq.max()))

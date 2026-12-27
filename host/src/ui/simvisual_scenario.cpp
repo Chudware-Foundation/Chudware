@@ -70,7 +70,7 @@ struct Shot {
     size_t index = 0;
     double since = 0.0, started = 0.0;
     int studies = 0;
-    bool clicked = false, scrolled = false;
+    bool clicked = false, scrolled = false, tabled = false;
     bool pointed = false;       // the pointer rests on the result
     scenario_detail::SceneShotInput pointer;
     std::string dir, capture;
@@ -1645,6 +1645,19 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true, 900, nullptr, contactPictures});
+    // Parts of three metals that touch vibrate as one, and enough modes to see how much of the mass they move.
+    s.push_back({"modal_bodies", "sim_new_modal", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        const auto metal = [](double e, double nu, double density) {
+            return json{{"E_mpa", e}, {"nu", nu}, {"density_g_cm3", density}};
+        };
+        d["material"] = {{"default", metal(68900, 0.33, 2.7)},
+                         {"per_body", {{"1", metal(68900, 0.33, 2.7)}, {"2", metal(200000, 0.29, 7.85)}, {"3", metal(113800, 0.34, 4.43)}}}};
+        d["n_modes"] = 16;
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
     s.push_back({"bolts", "sim_new_static", [](AppState& st, json& d) {
         d["fixtures"] = json::array({roller(bottom(st))});
         d["loads"] = json::array({force(wallTop(st), 400, 0, 0)});
@@ -1783,7 +1796,7 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if ((s.name == "joints" || s.name == "contact") && !std::exchange(g.blocks, true)) {
+        if ((s.name == "joints" || s.name == "contact" || s.name == "modal_bodies") && !std::exchange(g.blocks, true)) {
             sm.handleCommand(st, "sim_material");  // away from a result: its mesh has no model faces
             if (!applyModel(st, json::array({boxOp("Glued block", "new", 24, 20, 15, {0, 15, 13.5})})) ||
                 !applyModel(st, json::array({boxOp("Loose block", "new", 24, 20, 15, {0, -15, 13.5})}))) {
@@ -1907,7 +1920,13 @@ void simVisualTick(AppState& st) {
     }
     case 6:
         if (st.rpc.busy() && pipingNow() - g.since < 60.0) return;
-        capture(s.name + "_result");
+        if (!g.tabled) capture(s.name + "_result");
+        if (s.name == "modal_bodies" && !std::exchange(g.tabled, true)) g.since = pipingNow();
+        if (s.name == "modal_bodies" && pipingNow() - g.since < 12.0) {  // the table stands below the first screen
+            scenario_detail::shotScrollTo("Mode shape");
+            return;
+        }
+        if (s.name == "modal_bodies") capture(s.name + "_mass");
         g.step = 0;
         g.pointed = false;
         to(7, 4);
