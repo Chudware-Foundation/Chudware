@@ -603,6 +603,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no "
             "vibration_spec means verdict=null. shaking.sine / shaking.random answer whether it "
             "survives: min_fos against yield, endurance_fos against cracking in time, max_disp_mm. "
+            "Give what stays on the part as loads / body_loads, or its stress is missing. "
             "State the damping you assumed: every resonance scales with 1/zeta."
         ),
         "timeout_s": _FEA_TIMEOUT_S,

@@ -45,6 +45,13 @@ json study() {
           {"fixtures", json::array({held})}};
 }
 
+json push_at_end() {
+  json end = {{"points", json::array()}, {"tol_mm", 0.01}};
+  for (int j = 0; j <= 20; ++j)
+    for (int k = 0; k <= 20; ++k) end["points"].push_back({60.0, 0.5 * j, 0.5 * k});
+  return json::array({{{"type", "force"}, {"vector", {0.0, 0.0, -100.0}}, {"faces", end}}});
+}
+
 std::string file_text() {
   std::ifstream file(kVtu);
   return {std::istreambuf_iterator<char>(file), {}};
@@ -89,10 +96,7 @@ TEST_CASE("a transient run keeps evenly spaced states, and the file holds them")
 
 TEST_CASE("a static result says whether it grows in proportion to the load") {
   json push = study();
-  json end = {{"points", json::array()}, {"tol_mm", 0.01}};
-  for (int j = 0; j <= 20; ++j)
-    for (int k = 0; k <= 20; ++k) end["points"].push_back({60.0, 0.5 * j, 0.5 * k});
-  push["loads"] = json::array({{{"type", "force"}, {"vector", {0.0, 0.0, -100.0}}, {"faces", end}}});
+  push["loads"] = push_at_end();
   const json linear = fea_run_static(push);
   REQUIRE_MESSAGE(linear.value("ok", false), linear.value("error", ""));
   CHECK(proportional_to_load(linear));
@@ -129,6 +133,42 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   CHECK(sine.contains("min_fos"));
   CHECK_FALSE(sine.contains("endurance_fos"));  // the material has no fatigue strength
   CHECK_FALSE(out["shaking"].contains("random"));
+  CHECK_FALSE(sine.contains("peak_parts_mpa"));
+
+  // The same with a load that stays on the part.
+  json loaded = shaken;
+  loaded["loads"] = push_at_end();
+  const json both = fea_run_modal(loaded, 3);
+  REQUIRE_MESSAGE(both.value("ok", false), both.value("error", ""));
+  const json& judged = both["shaking"]["sine"];
+  const double steady = judged["peak_parts_mpa"]["steady"], shaking = judged["peak_parts_mpa"]["shaking"];
+  CHECK(steady > 0.0);
+  CHECK(shaking > 0.0);
+  CHECK(judged["max_von_mises_mpa"].get<double>() > std::max(steady, shaking));
+  CHECK(judged["max_von_mises_mpa"].get<double>() <= 1.02 * (steady + shaking));
+  CHECK(judged["min_fos"].get<double>() < sine["min_fos"].get<double>());
+
+  // The error of the rigid clamp in the elements beside it passes the ultimate strength here, the stress of the face
+  // does not. It must not take the strength away.
+  json still = loaded;
+  still["base_motion"]["accel_g"] = 1e-3;
+  const double raw = fea_run_modal(still, 3)["shaking"]["sine"]["max_von_mises_raw_mpa"], ultimate = 1.05 * steady;
+  REQUIRE(raw > ultimate);
+  loaded["material"]["ultimate_mpa"] = ultimate;
+  loaded["material"]["endurance_mpa"] = 100.0;
+  const json near_it = fea_run_modal(loaded, 3);
+  const double left = near_it["shaking"]["sine"]["endurance_fos"];
+  const double machined = 85.0 * std::min(1.0, 4.51 * std::pow(ultimate, -0.265));
+  MESSAGE("steady ", steady, " MPa, raw ", raw, ", endless-life factor ", left);
+  CHECK(left == doctest::Approx(machined * (1.0 - steady / ultimate) / shaking).epsilon(0.15));
+
+  // A steady pull above the ultimate strength leaves nothing to swing against.
+  loaded["material"]["ultimate_mpa"] = 0.2 * steady;
+  loaded["material"]["endurance_mpa"] = 100.0;
+  loaded["material"]["yield_mpa"] = 1e5;  // so that only cracking is told
+  const json torn = fea_run_modal(loaded, 3);
+  CHECK(torn["shaking"]["sine"]["endurance_fos"].get<double>() == 0.0);
+  CHECK(torn["warnings"].dump().find("the steady load alone pulls harder") != std::string::npos);
 
   for (const auto& [text, says] : {std::pair{R"({"direction": [0, 0, 0], "sweep_hz": [20]})", "direction"},
                                    {R"({"damping": 0, "sweep_hz": [20]})", "damping"},

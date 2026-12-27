@@ -5213,6 +5213,11 @@ quadratic elements. The result then has `shaking: {direction, damping, sine?, ra
   of elements beside a support and read the stress at the support from the field behind them, as a static study does. Where that
   cannot be read, a warning starts with `peak excluded near fixtures:`.
 - Marks (`inner_corner`, `loose_elements`) are inside `sine` and `random` as they are in the summary of a static study.
+- With a steady load (`loads`, `gravity_g`) the stresses and factors are those of both together, and each block has
+  `peak_parts_mpa: {steady, shaking}`, the von Mises stress of each alone at the peak. For `sine` the sum is the highest in the
+  cycle. For `random` it is the steady stress plus three times the root mean square, which is never too low. Steady tension takes
+  its share of the ultimate strength off the endurance limit (Goodman). `max_disp_mm` and `movement` are of the shaking alone.
+  A factor is the lowest at any frequency of the sweep.
 - Warnings start with `yields_while_shaking:`, `cracks_while_shaking:` or `peak_stress_coarse:`.
 - With a `step_path`, `overlay_aicm` holds the fields `shaking_sine` and `shaking_random` instead of the mode shapes.
 
@@ -5249,10 +5254,10 @@ frequencies now. They need `fixtures` and `mesh_order` 2. For `rotation` see bel
 - `steady_load: {force_n: [x, y, z], max_disp_mm}`: the sum of all loads, and how far they move the part. Also `body_load`
   with `gravity_g`, and `plausibility`.
 - The error "the part buckles under this load" when it does, and `code: movement_too_large` when it moves by more than its size.
-- Warnings that start with `large_movement:`, `pressure_direction:` (a solid that presses and keeps its direction gives another
-  frequency) and, with `base_motion`, `steady_stress_not_included:`.
+- Warnings that start with `large_movement:` and `pressure_direction:` (a solid that presses and keeps its direction gives another
+  frequency).
 
-`run_fea_modal` and `sim_run` take them as `loads` and `body_loads: {gravity_g, rotation}`. In the app they are on the page Loads of frequency
+`run_fea_modal`, `run_fea_frequency_response` and `sim_run` take them as `loads` and `body_loads: {gravity_g, rotation}`. In the app they are on the page Loads of frequency
 and vibration studies, with the attached masses.
 
 ### A turning part in `sim_run_modal` (2026-12-26, additive)

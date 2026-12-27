@@ -8,6 +8,7 @@
 
 #include "sim/fea_element.h"
 #include "sim/fixed_face_stress.h"
+#include "sim/stress_field.h"
 
 namespace chudware::sim {
 namespace {
@@ -27,6 +28,41 @@ double mises(const Six& a, const Six& b) {
 
 // Highest value of |re cos t - im sin t|^2 over a cycle, from the three products of re and im.
 double cycle_peak(double rr, double ii, double ri) { return 0.5 * (rr + ii) + std::hypot(0.5 * (rr - ii), ri); }
+double cycle_phase(double rr, double ii, double ri) { return 0.5 * std::atan2(-2.0 * ri, rr - ii); }
+
+// The same of |still + re cos t - im sin t|^2, and the t at which it comes. It has at most two maxima in a cycle, so
+// sixteen looks find both, and Newton's method the exact place.
+double cycle_peak(const Six& still, const Six& re, const Six& im, double& phase) {
+    const double ss = mises(still, still), rr = mises(re, re), ii = mises(im, im), ri = mises(re, im), sr = mises(still, re), si = mises(still, im);
+    const auto value = [&](double t) {
+        const double c = std::cos(t), s = std::sin(t);
+        return ss + rr * c * c + ii * s * s + 2.0 * (sr * c - si * s - ri * c * s);
+    };
+    constexpr int kLooks = 16;
+    std::array<double, kLooks> seen{};
+    for (int k = 0; k < kLooks; ++k) seen[static_cast<std::size_t>(k)] = value(2.0 * kPi * k / kLooks);
+    double most = -1.0;
+    for (int k = 0; k < kLooks; ++k) {
+        const double here = seen[static_cast<std::size_t>(k)];
+        if (here < seen[static_cast<std::size_t>((k + 1) % kLooks)] || here < seen[static_cast<std::size_t>((k + kLooks - 1) % kLooks)]) continue;
+        double t = 2.0 * kPi * k / kLooks;
+        if (here > most) most = here, phase = t;
+        for (int step = 0; step < 8; ++step) {
+            const double c = std::cos(t), s = std::sin(t);
+            const double slope = 2.0 * ((ii - rr) * s * c - sr * s - si * c - ri * (c * c - s * s));
+            const double bend = 2.0 * ((ii - rr) * (c * c - s * s) - sr * c + si * s + 4.0 * ri * c * s);
+            if (!(bend < 0.0)) break;
+            t += std::clamp(-slope / bend, -kPi / kLooks, kPi / kLooks);
+        }
+        if (const double refined = value(t); refined > most) most = refined, phase = t;
+    }
+    return most;
+}
+
+double root(double square) { return std::sqrt(std::max(square, 0.0)); }
+
+// What steady tension leaves of an endurance limit. Next to nothing where the tension alone breaks the part.
+double left_by(double steady_share) { return std::max(1.0 - steady_share, 1e-6); }
 
 class Response {
 public:
@@ -42,6 +78,14 @@ public:
             stress_.push_back(fea_nodal_stress(part.points, part.tets, part.E_mpa, part.nu, part.materials, shape(m)));
             if (stress_.back().empty()) {
                 error = "stress under shaking: the mesh has a folded element";
+                return;
+            }
+        }
+        still_.assign(nodes_, Six::Zero());
+        if (part.load_shape) {
+            still_ = fea_nodal_stress(part.points, part.tets, part.E_mpa, part.nu, part.materials, part.load_shape->data());
+            if (part.load_shape->size() != 3 * nodes_ || still_.empty()) {
+                error = "stress under shaking: the stress of the steady load could not be read";
                 return;
             }
         }
@@ -77,48 +121,65 @@ public:
         return c;
     }
 
-    // One moment of the whole part, a sum of the terms: the stress at the held faces and how much the elements
-    // differ. Several moments that do not depend on each other add up as squares, to be closed by finish().
-    void add_moment(const Eigen::VectorXd& weights, ShakenStress& out) {
-        std::vector<double> u(3 * nodes_, 0.0), scatter;
-        for (std::size_t t = 0; t < terms(); ++t)
-            for (std::size_t i = 0; i < u.size(); ++i) u[i] += weights(static_cast<Eigen::Index>(t)) * shape(t)[i];
-        const std::vector<Six> stress =
-            fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, part_.materials, u.data(), &scatter);
-        if (out.movement.empty()) out.movement = u;  // the strongest comes first
-        out.scatter.resize(nodes_, 0.0);
-        for (std::size_t i = 0; i < nodes_; ++i) out.scatter[i] += scatter[i] * scatter[i];
-        const auto read = [&](const std::vector<double>* strength) {
-            std::array<std::vector<double>, 6> s;
-            for (std::size_t k = 0; k < 6; ++k) {
-                s[k].resize(nodes_);
-                for (std::size_t i = 0; i < nodes_; ++i)
-                    s[k][i] = stress[i](static_cast<Eigen::Index>(k)) / (strength ? (*strength)[i] : 1.0);
-            }
-            return fixed_face_stress(part_.points, part_.tets, part_.fixed_nodes,
-                                     {&s[0], &s[1], &s[2], &s[3], &s[4], &s[5]}, [](int) { return 0.0; });
-        };
-        const FixedFaceStress at_face = read(nullptr);
-        if (at_face.von_mises_mpa > strongest_) {
-            strongest_ = at_face.von_mises_mpa;
-            out.held_node = at_face.node;
-            out.held_read = at_face.read;
-            out.held_error_gain = at_face.error_gain;
-            out.held_too_coarse = at_face.too_coarse;
+    const Six& still(std::size_t node) const { return still_[node]; }
+    bool loaded() const { return part_.load_shape != nullptr; }
+
+    // What is left of every strength at every node beside the steady stress there. A yield strength is left whole:
+    // the steady stress counts in the stress held against it.
+    std::vector<std::vector<double>> strengths() const {
+        std::vector<std::vector<double>> left;
+        for (const Strength& of : part_.strengths) {
+            left.push_back(of.limit);
+            if (loaded() && !of.ultimate.empty())
+                for (std::size_t i = 0; i < nodes_; ++i) left.back()[i] *= left_by(tension_of(still_[i], root(mises(still_[i], still_[i]))) / of.ultimate[i]);
         }
-        out.held_mpa += at_face.von_mises_mpa * at_face.von_mises_mpa;  // not all at one node: on the safe side
-        out.held_used.resize(part_.strengths.size(), 0.0);
-        for (std::size_t s = 0; s < part_.strengths.size(); ++s) {
-            const double used = read(&part_.strengths[s]).von_mises_mpa;
-            out.held_used[s] += used * used;
-        }
+        return left;
     }
 
-    void finish(ShakenStress& out) const {
+    struct Moment {
+        std::vector<double> u;
+        std::vector<Six> stress;
+        std::vector<double> scatter;
+    };
+    // A sum of the terms, and the steady load `load` times.
+    Moment moment(const Eigen::VectorXd& weights, double load) const {
+        Moment m;
+        m.u.assign(3 * nodes_, 0.0);
+        for (std::size_t t = 0; t < terms(); ++t)
+            for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += weights(static_cast<Eigen::Index>(t)) * shape(t)[i];
+        if (loaded() && load != 0.0)
+            for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += load * (*part_.load_shape)[i];
+        m.stress = fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, part_.materials, m.u.data(), &m.scatter);
+        return m;
+    }
+    // The steady load alone.
+    Moment steady() const { return moment(Eigen::VectorXd::Zero(static_cast<Eigen::Index>(terms())), 1.0); }
+    // What that leaves of an endurance limit at the held faces. The largest pull there counts wherever the part swings
+    // most, so this is never too much. The two are read apart: beside the clamp the pull can seem to break the part.
+    double left_at_face(const Moment& steady, std::size_t s) const {
+        return left_by(at_face(steady, &part_.strengths[s].ultimate).tension_mpa);
+    }
+    // Its stress at the held faces, each value as a share of `strength` if there is one.
+    FixedFaceStress at_face(const Moment& m, const std::vector<double>* strength = nullptr) const {
+        std::array<std::vector<double>, 6> s;
+        for (std::size_t k = 0; k < 6; ++k) {
+            s[k].resize(nodes_);
+            for (std::size_t i = 0; i < nodes_; ++i)
+                s[k][i] = m.stress[i](static_cast<Eigen::Index>(k)) / (strength ? (*strength)[i] : 1.0);
+        }
+        return fixed_face_stress(part_.points, part_.tets, part_.fixed_nodes,
+                                 {&s[0], &s[1], &s[2], &s[3], &s[4], &s[5]}, [](int) { return 0.0; });
+    }
+    static void read_from(const FixedFaceStress& face, ShakenStress& out) {
+        out.held_node = face.node;
+        out.held_read = face.read;
+        out.held_error_gain = face.error_gain;
+        out.held_too_coarse = face.too_coarse;
+    }
+
+    // `swing`: what swings at each node, and `held_swing`, `held_steady` at the held faces.
+    void finish(ShakenStress& out, const std::vector<double>& swing, double held_swing, double held_steady) const {
         out.counted = counted_;
-        out.held_mpa = std::sqrt(out.held_mpa);
-        for (double& used : out.held_used) used = std::sqrt(used);
-        for (double& s : out.scatter) s = std::sqrt(s);
         double most = 0.0, anywhere = 0.0;
         for (std::size_t i = 0; i < nodes_; ++i) {
             anywhere = std::max(anywhere, out.von_mises[i]);
@@ -126,11 +187,18 @@ public:
         }
         // A line can overshoot where something else sits beside the face.
         if (out.held_mpa > anywhere) {
-            for (double& used : out.held_used) used *= anywhere / out.held_mpa;
+            held_swing *= anywhere / out.held_mpa;
+            held_steady *= anywhere / out.held_mpa;
             out.held_mpa = anywhere;
         }
+        for (std::size_t s = 0; s < out.used.size(); ++s)
+            out.held_used[s] = std::min(out.held_used[s], *std::max_element(out.used[s].begin(), out.used[s].end()));
         out.peak_mpa = std::max(most, out.held_mpa);
-        if (out.held_mpa > most) out.peak_node = out.held_node;
+        const bool held = out.held_mpa > most;
+        if (held) out.peak_node = out.held_node;
+        const std::size_t peak = static_cast<std::size_t>(out.peak_node);
+        out.swing_mpa = held ? held_swing : swing[peak];
+        out.steady_mpa = held ? held_steady : root(mises(still_[peak], still_[peak]));
         if (!std::isfinite(out.peak_mpa) || !std::isfinite(out.disp_mm)) out.error = "stress under shaking is not finite";
     }
 
@@ -145,9 +213,9 @@ private:
     const BaseMotion& motion_;
     std::size_t nodes_ = 0;
     std::vector<std::vector<Six>> stress_;
+    std::vector<Six> still_;
     std::vector<double> gamma_;
     std::vector<std::uint8_t> counted_;
-    double strongest_ = 0.0;
 };
 
 double density(const std::vector<std::array<double, 2>>& psd, double hz) {
@@ -170,12 +238,12 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
         out.error = response.error.empty() ? "no frequency was given" : response.error;
         return out;
     }
-    std::vector<double> sweep = motion.sweep_hz;
+    // The resonances first: most of what comes after them is lower and quickly passed over.
+    std::vector<double> sweep;
     const auto [low, high] = std::minmax_element(motion.sweep_hz.begin(), motion.sweep_hz.end());
-    if (*high > *low)
-        for (const double f : part.freqs_hz)
-            if (f > *low && f < *high) sweep.push_back(f);
-    std::sort(sweep.begin(), sweep.end());
+    for (const double f : part.freqs_hz)
+        if (f > *low && f < *high) sweep.push_back(f);
+    sweep.insert(sweep.end(), motion.sweep_hz.begin(), motion.sweep_hz.end());
 
     // Six components of stress and three of movement, real and imaginary part.
     const auto look = [&](double hz, auto&& each) {
@@ -193,29 +261,87 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
             each(i, re, im, cycle_peak(u.squaredNorm(), v.squaredNorm(), u.dot(v)));
         }
     };
-    double most = -1.0, farthest = -1.0;
+    const std::size_t nodes = response.nodes();
+    const std::vector<std::vector<double>> strengths = response.strengths();
+    const auto swings = [&](std::size_t s) { return !part.strengths[s].ultimate.empty(); };  // else the whole stress counts
+    std::vector<double> rest(nodes), highest(nodes, 0.0);
+    for (std::size_t i = 0; i < nodes; ++i) rest[i] = root(mises(response.still(i), response.still(i)));
+    out.used.assign(strengths.size(), std::vector<double>(nodes, 0.0));
+    out.held_used.assign(strengths.size(), 0.0);
+
+    // The whole stress and what swings of it can be highest at different frequencies.
+    double most = -1.0, farthest = -1.0, most_tiring = -1.0, tiring_hz = 0.0;
     for (const double hz : sweep) {
         if (stopped(cancel)) return out.error = "cancelled", out;
         look(hz, [&](std::size_t i, const Six& re, const Six& im, double moved) {
             if (moved > farthest) farthest = moved, out.disp_at_hz = hz;
-            if (!response.counted()[i]) return;
-            const double here = cycle_peak(mises(re, re), mises(im, im), mises(re, im));
-            if (here > most) most = here, out.at_hz = hz;
+            const double swing = root(cycle_peak(mises(re, re), mises(im, im), mises(re, im)));
+            for (std::size_t s = 0; s < strengths.size(); ++s) {
+                if (!swings(s)) continue;
+                const double used = swing / strengths[s][i];
+                out.used[s][i] = std::max(out.used[s][i], used);
+                if (response.counted()[i] && used > most_tiring) most_tiring = used, tiring_hz = hz;
+            }
+            double whole = rest[i] + swing, phase = 0.0;  // never less than the highest in the cycle
+            if (response.loaded() && whole > highest[i]) whole = root(cycle_peak(response.still(i), re, im, phase));
+            highest[i] = std::max(highest[i], whole);
+            if (response.counted()[i] && whole > most) most = whole, out.at_hz = hz;
         });
     }
-    out.disp_mm = std::sqrt(std::max(farthest, 0.0));
-    out.von_mises.resize(response.nodes());
+    out.disp_mm = root(farthest);
+    for (std::size_t s = 0; s < strengths.size(); ++s)
+        for (std::size_t i = 0; i < nodes && !swings(s); ++i) out.used[s][i] = highest[i] / strengths[s][i];
+
+    std::vector<double> swing(nodes);
+    out.von_mises.resize(nodes);
     double phase = 0.0;
     most = -1.0;
     look(out.at_hz, [&](std::size_t i, const Six& re, const Six& im, double) {
-        const double rr = mises(re, re), ii = mises(im, im), ri = mises(re, im), here = cycle_peak(rr, ii, ri);
-        out.von_mises[i] = std::sqrt(std::max(here, 0.0));
-        if (response.counted()[i] && here > most) most = here, phase = 0.5 * std::atan2(-2.0 * ri, rr - ii);
+        const double rr = mises(re, re), ii = mises(im, im), ri = mises(re, im);
+        double when = cycle_phase(rr, ii, ri);
+        swing[i] = root(cycle_peak(rr, ii, ri));
+        out.von_mises[i] = response.loaded() ? root(cycle_peak(response.still(i), re, im, when)) : swing[i];
+        if (response.counted()[i] && out.von_mises[i] > most) most = out.von_mises[i], phase = when;
     });
-    // At the held face, the moment in the cycle at which the highest stress outside comes.
-    const Coefficients c = response.at(out.at_hz) * motion.accel_g;
-    response.add_moment(c.real() * std::cos(phase) - c.imag() * std::sin(phase), out);
-    response.finish(out);
+    // At the held face, the moment in the cycle at which the highest stress outside comes. With a steady load also the
+    // opposite one: another side of the part may then be stressed most.
+    const auto weights = [&](double hz, double when) -> Eigen::VectorXd {
+        const Coefficients c = response.at(hz) * motion.accel_g;
+        return c.real() * std::cos(when) - c.imag() * std::sin(when);
+    };
+    double held_swing = 0.0, held_steady = 0.0;
+    for (int half = 0; half < (response.loaded() ? 2 : 1); ++half) {
+        Response::Moment whole = response.moment(weights(out.at_hz, phase + half * kPi), 1.0);
+        const FixedFaceStress face = response.at_face(whole);
+        if (half == 0 || face.von_mises_mpa > out.held_mpa) out.held_mpa = face.von_mises_mpa, Response::read_from(face, out);
+        if (half == 0) out.scatter = std::move(whole.scatter), out.movement = std::move(whole.u);
+        for (std::size_t s = 0; s < strengths.size() && out.held_mpa > 0.0; ++s)
+            if (!swings(s)) out.held_used[s] = std::max(out.held_used[s], response.at_face(whole, &strengths[s]).von_mises_mpa);
+    }
+    held_swing = out.held_mpa;
+    if (response.loaded()) {
+        Response::Moment alone = response.moment(weights(out.at_hz, phase), 0.0);
+        held_swing = response.at_face(alone).von_mises_mpa;
+        held_steady = response.at_face(response.steady()).von_mises_mpa;
+        out.movement = std::move(alone.u);
+    }
+    if (most_tiring >= 0.0) {
+        double when = 0.0;
+        most_tiring = -1.0;
+        look(tiring_hz, [&](std::size_t i, const Six& re, const Six& im, double) {
+            if (!response.counted()[i]) return;
+            const double rr = mises(re, re), ii = mises(im, im), ri = mises(re, im), here = root(cycle_peak(rr, ii, ri));
+            for (std::size_t s = 0; s < strengths.size(); ++s)
+                if (swings(s) && here / strengths[s][i] > most_tiring) most_tiring = here / strengths[s][i], when = cycle_phase(rr, ii, ri);
+        });
+        const Response::Moment alone = response.moment(weights(tiring_hz, when), 0.0);
+        const Response::Moment still = response.loaded() ? response.steady() : Response::Moment{};
+        for (std::size_t s = 0; s < strengths.size(); ++s)
+            if (swings(s))
+                out.held_used[s] = response.at_face(alone, &part.strengths[s].limit).von_mises_mpa /
+                                   (response.loaded() ? response.left_at_face(still, s) : 1.0);
+    }
+    response.finish(out, swing, held_swing, held_steady);
     return out;
 }
 
@@ -245,7 +371,12 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
     }
     // Independent stress states whose squares add up to the mean square.
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> states(product);
-    std::vector<double> stress(response.nodes(), 0.0), moved(response.nodes(), 0.0);
+    const std::size_t nodes = response.nodes();
+    const std::vector<std::vector<double>> strengths = response.strengths();
+    std::vector<double> stress(nodes, 0.0), moved(nodes, 0.0);
+    double held_swing = 0.0, strongest = -1.0;
+    out.scatter.assign(nodes, 0.0);
+    out.held_used.assign(strengths.size(), 0.0);
     for (Eigen::Index s = terms - 1; s >= 0; --s) {
         if (stopped(cancel)) return out.error = "cancelled", out;
         const double share = states.eigenvalues()(s);
@@ -265,12 +396,48 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
             moved[i] += u.squaredNorm();
         }
         if (most < 1e-6 * *std::max_element(stress.begin(), stress.end())) continue;
-        response.add_moment(weights, out);
+        Response::Moment state = response.moment(weights, 0.0);
+        const FixedFaceStress face = response.at_face(state);
+        held_swing += face.von_mises_mpa * face.von_mises_mpa;
+        if (most > strongest) {
+            strongest = most;
+            Response::read_from(face, out);
+            out.movement = std::move(state.u);
+            for (double& u : out.movement) u *= motion.sigmas;
+        }
+        for (std::size_t i = 0; i < nodes; ++i) out.scatter[i] += state.scatter[i] * state.scatter[i];
+        for (std::size_t s = 0; s < strengths.size(); ++s)
+            out.held_used[s] += std::pow(response.at_face(state, &part.strengths[s].limit).von_mises_mpa, 2);
     }
-    for (double& s : stress) s = std::sqrt(s);
-    out.von_mises = std::move(stress);
-    out.disp_mm = std::sqrt(*std::max_element(moved.begin(), moved.end()));
-    response.finish(out);
+    held_swing = motion.sigmas * std::sqrt(held_swing);
+    for (double& s : out.scatter) s = motion.sigmas * std::sqrt(s);
+    for (double& used : out.held_used) used = motion.sigmas * std::sqrt(used);
+    for (double& s : stress) s = motion.sigmas * std::sqrt(s);
+    out.disp_mm = motion.sigmas * std::sqrt(*std::max_element(moved.begin(), moved.end()));
+
+    // The von Mises stress of a sum is at most the sum of the two, whatever their directions. So this is never too low.
+    double held_steady = 0.0;
+    out.von_mises = stress;
+    if (response.loaded()) {
+        const Response::Moment still = response.steady();
+        const FixedFaceStress face = response.at_face(still);
+        held_steady = face.von_mises_mpa;
+        if (held_steady > held_swing) Response::read_from(face, out);
+        for (std::size_t i = 0; i < nodes; ++i) {
+            out.von_mises[i] += root(mises(response.still(i), response.still(i)));
+            out.scatter[i] += still.scatter[i];
+        }
+        for (std::size_t s = 0; s < strengths.size(); ++s)
+            if (part.strengths[s].ultimate.empty()) out.held_used[s] += response.at_face(still, &strengths[s]).von_mises_mpa;
+            else out.held_used[s] /= response.left_at_face(still, s);
+    }
+    out.held_mpa = held_swing + held_steady;
+    for (std::size_t s = 0; s < strengths.size(); ++s) {
+        const std::vector<double>& counts = part.strengths[s].ultimate.empty() ? out.von_mises : stress;
+        out.used.emplace_back(nodes);
+        for (std::size_t i = 0; i < nodes; ++i) out.used[s][i] = counts[i] / strengths[s][i];
+    }
+    response.finish(out, stress, held_swing, held_steady);
     return out;
 }
 

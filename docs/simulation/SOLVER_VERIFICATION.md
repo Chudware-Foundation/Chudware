@@ -416,10 +416,20 @@ acceleration `a(t)` along the unit rigid motion `r`.
 4. The von Mises stress squared is a quadratic form `B(σ, σ)`. With `σ(t) = R cos ωt − I sin ωt` its largest value in a
    cycle is `(P + Q)/2 + √((P − Q)²/4 + B(R, I)²)`, `P = B(R, R)`, `Q = B(I, I)`.
 5. Random shaking with the spectrum `W(f)` gives the mean square `Σ G_ij B(σ_i, σ_j)`, `G_ij = ∫ W Re(c_i c̄_j) df`,
-   where `c_i` are the factors in step 2. The integral has 160 points around every resonance. ∎
+   where `c_i` are the factors in step 2. The integral has 160 points around every resonance.
+6. A load that stays on the part adds a stress `σ₀` that does not swing. In step 4 the square is then
+   `B(σ₀ + σ(t), σ₀ + σ(t))`, a trigonometric polynomial of degree 2. It has at most four turning points in a cycle, so at most two
+   maxima. The solver looks at 16 moments and finishes with Newton's method.
+7. In step 5, `√B` is a seminorm: `√B(σ₀ + σ) ≤ √B(σ₀) + √B(σ)`. So the steady stress plus three times the root mean square is
+   never too low. It is exact where both point the same way, as in a bent beam.
+8. Against cracking, `σ(t)` alone swings. Goodman's rule takes `σ_m / S_u` off the endurance limit, `σ_m` the largest steady
+   tension, 0 where the load only presses. This is the rule of the fatigue study.
+9. The whole stress and what swings of it can be highest at different frequencies, so each safety factor is the lowest over
+   the whole sweep. ∎
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
-The part's own weight (P19) and the pull of its bolts are not in the stress: add them from a static study.
+Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
+static study.
 
 `Γ_i` must use the full mass matrix `M`, supported nodes included. Guessing it from nodal averages
 gave answers up to four times wrong, depending on how the mesh was graded (section 4).
@@ -431,6 +441,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
+[C++] `a shaken beam that carries a steady load is judged by both stresses together`
 [C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`,
 `the frequency of a tube in the shape that buckles falls to zero as outside pressure nears its buckling pressure`
 [C++] `a mass that stands on a column swings slower the nearer its weight is to buckling it`
@@ -2273,7 +2284,7 @@ How far each solver can be relied on today:
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat and tightened bolts are not in it |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
-| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Add the stress of weight, other steady loads and bolts from a static study |
+| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |

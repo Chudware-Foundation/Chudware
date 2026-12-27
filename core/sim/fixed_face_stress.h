@@ -15,6 +15,7 @@ namespace chudware::sim {
 struct FixedFaceStress {
     double von_mises_mpa = 0.0;  // 0: no line into the part could be read
     int node = -1;               // where, on a fixed face
+    double tension_mpa = 0.0;    // the largest pull in any direction there or elsewhere on a fixed face (tension_of)
     double min_fos = 15.0;       // lowest yield over stress, 0 to 15
     double error_gain = 1.0;     // how often an error of the stresses it was read from counts in von_mises_mpa
     bool too_coarse = false;     // read where the elements are larger than the part is thick

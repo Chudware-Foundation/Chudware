@@ -37,7 +37,10 @@ double mesh_error_percent(const ShakenStress& r, const std::vector<std::uint8_t>
     return r.held_mpa > peak ? error * r.held_error_gain + kReadingAtFace : error;
 }
 
-json block(const ShakenStress& r, double times, const ShakenPart& part, const std::vector<const char*>& factor_keys,
+// 0 where the steady tension alone breaks the part, which leaves no strength to swing against.
+double factor_of(double used) { return used > 1000.0 ? 0.0 : 1.0 / std::max(used, 1.0 / kMostFos); }
+
+json block(const ShakenStress& r, const ShakenPart& part, const std::vector<const char*>& factor_keys,
            const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges, const char* what,
            std::vector<std::string>& warnings) {
     const std::size_t n = r.von_mises.size();
@@ -50,14 +53,15 @@ json block(const ShakenStress& r, double times, const ShakenPart& part, const st
     json field = json::array();
     std::size_t highest = 0;  // with the rows beside held faces
     for (std::size_t i = 0; i < n; ++i) {
-        field.push_back(rounded(stress[i] = times * r.von_mises[i]));
+        field.push_back(rounded(stress[i] = r.von_mises[i]));
         if (stress[i] > stress[highest]) highest = i;
     }
-    json out{{"max_von_mises_mpa", rounded(times * r.peak_mpa)},
+    json out{{"max_von_mises_mpa", rounded(r.peak_mpa)},
              {"max_von_mises_raw_mpa", rounded(stress[highest])},
-             {"max_disp_mm", rounded(times * r.disp_mm)},
+             {"max_disp_mm", rounded(r.disp_mm)},
              {"peak_at_mm", place(r.peak_node)},
              {"peak_at_fixed_face", r.peak_node == r.held_node && r.held_mpa > 0.0}};
+    if (part.load_shape) out["peak_parts_mpa"] = {{"steady", rounded(r.steady_mpa)}, {"shaking", rounded(r.swing_mpa)}};
 
     const auto zone = loose_zone(loose_tets, part.tets, 10, n);
     const auto corner = inner_corner_zone(inner_edges, part.points, part.tets, 10, stress);
@@ -70,17 +74,17 @@ json block(const ShakenStress& r, double times, const ShakenPart& part, const st
     for (std::size_t s = 0; s < factors.size(); ++s) {
         double least = kMostFos, raw = kMostFos;
         for (std::size_t i = 0; i < n; ++i) {
-            factors[s].push_back(std::min(kMostFos, part.strengths[s][i] / std::max(stress[i], 1e-9)));
+            factors[s].push_back(factor_of(r.used[s][i]));
             if (r.counted[i]) least = std::min(least, factors[s].back());
             raw = std::min(raw, factors[s].back());
         }
-        const double held = std::min(kMostFos, 1.0 / std::max(times * r.held_used[s], 1e-9));
+        const double held = factor_of(r.held_used[s]);
         out[factor_keys[s]] = rounded(std::min(least, held));
         out[std::string(factor_keys[s]) + "_raw"] = rounded(raw);
         extremes.push_back({factor_keys[s], &factors[s], false, &r.counted});
         if (r.held_mpa > 0.0) extremes.back().beside = held;
     }
-    if (r.held_mpa > 0.0) extremes.front().beside = times * r.held_mpa;
+    if (r.held_mpa > 0.0) extremes.front().beside = r.held_mpa;
     for (SummaryExtreme& x : extremes) {
         x.marked = &marked;
         if (r.held_node >= 0)
@@ -99,7 +103,7 @@ json block(const ShakenStress& r, double times, const ShakenPart& part, const st
         return own.is_number() ? own.get<double>() : kMostFos;
     };
     char text[600];
-    if (int beside = -1; stress[highest] > 1.05 * times * r.peak_mpa &&
+    if (int beside = -1; stress[highest] > 1.05 * r.peak_mpa &&
                          !clamp_was_read(part.points, part.fixed_nodes, r.held_read, highest, part.edge_mm, beside)) {
         const double* at = &part.points[3 * highest];
         std::snprintf(text, sizeof text,
@@ -107,7 +111,7 @@ json block(const ShakenStress& r, double times, const ShakenPart& part, const st
                       "%.4g) mm, and the reported peak of %.4g MPa leaves that out. The part is too thin behind that face "
                       "to tell how much of it is real and how much the rigid clamp's own error. To be safe, judge that "
                       "spot by max_von_mises_raw_mpa and the factors that end in _raw.",
-                      what, stress[highest], at[0], at[1], at[2], times * r.peak_mpa);
+                      what, stress[highest], at[0], at[1], at[2], r.peak_mpa);
         warnings.push_back(text);
     }
     if (const double fos = factor("min_fos"); fos < 1.0) {
@@ -115,16 +119,19 @@ json block(const ShakenStress& r, double times, const ShakenPart& part, const st
                       "yields_while_shaking: under %s the part yields, with a safety factor of %.2g. The numbers past "
                       "yielding only show that, they are not the real stress.", what, fos);
         warnings.push_back(text);
-    } else if (const double cracks = factor("endurance_fos"); cracks < 1.0) {
+    } else if (const double cracks = factor("endurance_fos"); cracks < 1e-3) {
+        warnings.push_back(std::string("cracks_while_shaking: the steady load alone pulls harder than the material's ultimate "
+                                       "strength, so under ") + what + " the part cracks. Lower the steady load.");
+    } else if (cracks < 1.0) {
         std::snprintf(text, sizeof text,
                       "cracks_while_shaking: under %s the part does not yield, but the stress is %.2g times what "
-                      "its material stands for ever. It cracks after some time. Lower the stress, or limit how long it "
-                      "shakes.", what, 1.0 / cracks);
+                      "its material stands for ever%s. It cracks after some time. Lower the stress, or limit how long it "
+                      "shakes.", what, 1.0 / cracks, part.load_shape ? " beside the steady load" : "");
         warnings.push_back(text);
     }
     out["von_mises"] = std::move(field);
     json movement = json::array();
-    for (const double u : r.movement) movement.push_back(rounded(times * u));
+    for (const double u : r.movement) movement.push_back(rounded(u));
     out["movement"] = std::move(movement);
     return out;
 }
@@ -197,29 +204,33 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
     const auto add = [&](const char* key, auto&& value) {
         factor_keys.push_back(key);
         part.strengths.emplace_back();
-        for (const NodeStrength& s : of_node) part.strengths.back().push_back(value(s));
+        for (const NodeStrength& s : of_node) part.strengths.back().limit.push_back(value(s));
     };
     if (all([](const NodeStrength& s) { return s.yield_mpa > 0.0; }))
         add("min_fos", [](const NodeStrength& s) { return s.yield_mpa; });
-    if (all([](const NodeStrength& s) { return s.endurance_mpa > 0.0 && s.ultimate_mpa > 0.0; }))
+    if (all([](const NodeStrength& s) { return s.endurance_mpa > 0.0 && s.ultimate_mpa > 0.0; })) {
         add("endurance_fos", [](const NodeStrength& s) { return machined_endurance(s.endurance_mpa, s.ultimate_mpa); });
+        for (const NodeStrength& s : of_node) part.strengths.back().ultimate.push_back(s.ultimate_mpa);
+    }
 
     json out{{"direction", {motion.direction.x(), motion.direction.y(), motion.direction.z()}}, {"damping", motion.damping}};
     if (!motion.sweep_hz.empty()) {
         const ShakenStress r = shaken_by_sine(part, motion, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
-        json sine = block(r, 1.0, part, factor_keys, loose_tets, inner_edges, "the sine", warnings);
+        json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", warnings);
         sine["accel_g"] = motion.accel_g;
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
         out["sine"] = std::move(sine);
     }
     if (!motion.psd.empty()) {
-        const ShakenStress r = shaken_at_random(part, motion, cancel);
+        BaseMotion highest = motion;
+        highest.sigmas = kSigmas;
+        const ShakenStress r = shaken_at_random(part, highest, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
-        json random = block(r, kSigmas, part, factor_keys, loose_tets, inner_edges, "the random shaking", warnings);
+        json random = block(r, part, factor_keys, loose_tets, inner_edges, "the random shaking", warnings);
         random["sigmas"] = kSigmas;
-        random["rms_von_mises_mpa"] = rounded(r.peak_mpa);
+        random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
         out["random"] = std::move(random);
     }
     for (const char* kind : {"sine", "random"})

@@ -118,7 +118,9 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                 for (; inside && clear + h < far; clear += h) inside = field.read(from + (clear + h) * along, n, s);
                 if (!inside) break;
                 any = true;
-                const double here = von_mises(near_stress + (near_stress - far_stress) * (near / (far - near)));
+                const Tensor at_face = near_stress + (near_stress - far_stress) * (near / (far - near));
+                const double here = von_mises(at_face);
+                out.tension_mpa = std::max(out.tension_mpa, tension_of(at_face, here));
                 if (here > out.von_mises_mpa) {
                     out.von_mises_mpa = here;
                     out.node = n;

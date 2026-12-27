@@ -58,6 +58,10 @@ int main() {
   part = strength({{"sine", {{"min_fos", 0.5}, {"inner_corner", {{"affected", {"min_fos"}}, {"elsewhere", {{"min_fos", 2.5}}}}}}}});
   check(!part.fails && *part.fos == 2.5 && part.text == "The part does not yield while it shakes.", "corner", part.text);
 
+  using ui::vibration::loaded;
+  check(!loaded(json()) && !loaded({{"sine", {{"min_fos", 2.0}}}}), "shaking alone");
+  check(loaded({{"random", {{"peak_parts_mpa", {{"steady", 12.0}, {"shaking", 30.0}}}}}}), "with a steady load");
+
   if (failures == 0) std::printf("vibration limits: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

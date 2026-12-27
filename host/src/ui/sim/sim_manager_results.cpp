@@ -1945,13 +1945,16 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       if (strength.fos)
         chips.push_back({"Safety factor", factorText(*strength.fos),
                          *strength.fos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
-                         "Yield strength against the highest stress while the part shakes. The part's weight and "
-                         "the pull of bolts are not in it."});
+                         vibration::loaded(res["shaking"])
+                             ? "Yield strength against the highest stress while the part shakes, with that of the "
+                               "steady load. The pull of bolts is not in it."
+                             : "Yield strength against the highest stress while the part shakes. The part's weight and "
+                               "the pull of bolts are not in it."});
       if (strength.endures)
         chips.push_back({"Endless-life factor", factorText(*strength.endures),
                          *strength.endures < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          "What the material stands for ever, with a machined surface, against the highest stress "
-                         "while the part shakes. Below 1 it cracks after some time."});
+                         "while the part shakes. Steady tension lowers it. Below 1 it cracks after some time."});
       chips.push_back({"Peak response",
                        kit::fmtQuantity(*peakIt, kit::unitText(kit::Unit::gAccel)), tone(limits.peakOver)});
       const size_t at = (size_t)(peakIt - s.frAccel.begin());
@@ -2052,6 +2055,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                             ? "Peak stress, " + std::string(loosenote::words(block, "max_von_mises_mpa").where)
                             : "Peak stress",
                         kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress))});
+      if (block.contains("peak_parts_mpa"))
+        for (const auto &[key, name] : {std::pair{"steady", "  by the steady load"}, {"shaking", "  by the shaking"}})
+          if (finiteNumber(block["peak_parts_mpa"], key, v))
+            rows.push_back({name, kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress))});
       if (const auto rest = loosenote::elsewhere(block, "max_von_mises_mpa"))
         rows.push_back({"Peak stress elsewhere", kit::fmtQuantity(*rest * u.stressFromMpa, kit::unitText(u.stress))});
       // The picture shows the elements beside the supports too, where the stress is partly the rigid clamp's own error.
@@ -2070,6 +2077,8 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     }
     if (shaking.contains("random"))
       kit::dimText("Random values are three times the root mean square. The part stays below them 99.7 % of the time.");
+    if (vibration::loaded(shaking))
+      kit::dimText("Stress is that of the steady load and the shaking together. Movement is that of the shaking alone.");
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)

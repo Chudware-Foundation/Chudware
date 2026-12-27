@@ -448,7 +448,10 @@ def _build(params):
             block = {"fr_base_g" if k == "accel_g" else k: v for k, v in shaking[key].items()}
             parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
     if shaking.get("sine") or shaking.get("random"):
-        parts.append("<p>Stress while the supports shake, without the part's own weight and the pull of bolts. Movement is "
+        loaded = any("peak_parts_mpa" in (shaking.get(k) or {}) for k in ("sine", "random"))
+        counted = (("together with that of the steady load", "the pull of bolts") if loaded
+                   else ("alone", "the part's own weight and the pull of bolts"))
+        parts.append(f"<p>Stress while the supports shake, {counted[0]}, without {counted[1]}. Movement is that of the shaking, "
                      "relative to the supports. The endless-life factor is for a machined surface. Below 1 the part cracks "
                      "after some time.</p>")
     if isinstance(summary, dict):

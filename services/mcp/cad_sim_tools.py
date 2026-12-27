@@ -570,7 +570,6 @@ def _resolve_study_material(
         "buckling": ("E_mpa", "nu"),
         "fatigue": ("E_mpa", "nu", "yield_mpa", "ultimate_mpa", "endurance_mpa"),
         "modal": ("E_mpa", "nu", "density_g_cm3"),
-        "frequency_response": ("E_mpa", "nu", "density_g_cm3"),
         "thermal_steady": ("conductivity_w_mk",),
         "thermal_transient": ("density_g_cm3", "conductivity_w_mk", "cp_j_kgk"),
     }
@@ -3282,6 +3281,9 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "engine": "cpp+py_modal_superposition",
             "material": mat,
             "fixtures": meta.get("fixtures"),
+            **{k: meta[k] for k in ("masses", "loads", "interfaces") if meta.get(k)},
+            **(meta.get("body_loads") or {}),
+            **({"steady_load": raw["steady_load"]} if raw.get("steady_load") else {}),
             "n_modes": n_modes,
             "mesh_fineness": meta.get("mesh_fineness"),
             "results": {
@@ -3306,6 +3308,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "verdict": verdict,
         "damping_assumption": f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
+        **({"steady_load": raw["steady_load"]} if raw.get("steady_load") else {}),
         "saved_to_study": bool(sid),
         # The response is built on this modal solve, so what it says about its mesh holds here.
         **_evidence_fields(raw),
@@ -6384,6 +6387,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         mesh_fineness: Union[float, str] = 0.5,
         doc_id: Optional[str] = None,
         background: bool = False,
+        loads: Optional[Union[list, str]] = None,
+        body_loads: Optional[dict] = None,
+        masses: Optional[list] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6408,6 +6414,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         vibration_spec : any of {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
                          "min_endurance_factor": x} → pass/fail `verdict`
                          (the DAG verify-node end condition). Omitted → verdict is null.
+        loads, body_loads : what stays on the part while it shakes, as in run_fea_modal: forces and
+                         pressures, {"gravity_g":[0,0,-1]} for its own weight. Their stress counts in
+                         the safety factors. Leave them out only when they are small. No rotation.
+        masses         : what the part carries, as in run_fea_modal. They swing with it.
 
         Returns {ok, freqs_hz, shaking, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
         per_mode, citation, limitations}, random:{per_mode, total_grms, ...} | degraded,
@@ -6416,8 +6426,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         with max_von_mises_mpa, max_disp_mm (relative to the supports), min_fos (against yield)
         and endurance_fos (against endless life of a machined surface; below 1 it cracks in
         time). max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
-        a held face: use them where a "peak excluded near fixtures" warning says so. Damping sets the size of every resonance, so state where zeta comes from. The
-        part's own weight and bolt preload are not in it: add those stresses from a static study.
+        a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
+        load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
+        steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
+        Bolt preload is not in it: add that stress from a static study. Damping sets the size of
+        every resonance, so state where zeta comes from.
         """
         try:
             n_modes = _positive_int(n_modes, "n_modes")
@@ -6432,22 +6445,16 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "base_accel_g must be > 0; a zero base excitation produces "
                     "an identically zero response, not an analysis."
                 )
-            d = _doc(doc_id)
-            _require_sim_geometry(d)
             fixtures = require_list(
                 fixtures, "fixtures", 'face queries held fixed, e.g. ["bottom"]'
             )
             bc_notes: list = []
-            fixtures = _norm_bc_list(
-                fixtures, "fixtures", unwrap_query=True, notes=bc_notes
-            )
             if not fixtures:
                 raise ValueError(
                     "frequency response needs at least one fixed support face; base excitation "
                     "of a free-free body is undefined. Use run_fea_modal(fixtures=[]) only "
                     "when free-free natural frequencies are the intended result."
                 )
-            mesh_fineness = _norm_fineness(mesh_fineness)
             ex_dir = (
                 _norm_direction(excitation_dir, "excitation_dir")
                 if excitation_dir is not None
@@ -6514,49 +6521,27 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     if limit < 0.0:
                         raise ValueError(f"vibration_spec.{key} must be >= 0.")
                     vibration_spec[key] = limit
-            material = _material_for_doc(material, d, bc_notes)
-            mat = _resolve_study_material(material, "frequency_response")
-            fixture_sets: list = []
-            for q in fixtures:
-                fixture_sets.extend(_sim_face_points(d, q))
-            if not fixture_sets:
-                raise ValueError(
-                    "no fixture faces resolved — use query_geometry() to confirm the fixed "
-                    "support face before running frequency response."
-                )
-            step = _tmp(".step")
-            cb.call("doc_export_step", {"doc_id": d, "path": step})
-            study = {
-                "step_path": step,
-                "material": mat,
-                "fixtures": fixture_sets,
-                "mesh_order": 2,
-                "fineness": mesh_fineness,
-                "base_motion": {
-                    "direction": ex_dir,
-                    "damping": zeta,
-                    "accel_g": base_accel_g,
-                    "sweep_hz": sweep,
-                    # One point has no width, so there is no random stress.
-                    **({"psd": psd} if psd and len({f for f, _ in psd}) > 1 else {}),
-                },
+            ctx = _build_modal_study(fixtures, material, mesh_fineness, False, 0, doc_id, bc_notes,
+                                     masses=masses, loads=loads, body_loads=body_loads)
+            study = ctx["study"]
+            study["base_motion"] = {
+                "direction": ex_dir,
+                "damping": zeta,
+                "accel_g": base_accel_g,
+                "sweep_hz": sweep,
+                # One point has no width, so there is no random stress.
+                **({"psd": psd} if psd and len({f for f, _ in psd}) > 1 else {}),
             }
-            ctx = {
+            ctx.update({
                 "analysis": "fea_frequency_response",
-                "doc": d,
-                "material": mat,
-                "material_arg": material,
-                "fixtures": fixtures,
                 "n_modes": n_modes,
-                "mesh_fineness": mesh_fineness,
-                "step_path": step,
                 "excitation_dir": ex_dir,
                 "sweep_hz": sweep,
                 "zeta": zeta,
                 "base_accel_g": base_accel_g,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,
                 "vibration_spec": vibration_spec,
-            }
+            })
             _autosave_all_open()
             return _dumps(
                 _run_solve(
@@ -6568,9 +6553,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     },
                     _job_meta(ctx, bc_notes),
                     background=background,
-                    doc_id=d,
+                    doc_id=ctx["doc"],
                 )
             )
+        except _StudyRefusal as r:
+            return _dumps(r.payload)
         except Exception as e:  # noqa: BLE001
             return _err(e)
 

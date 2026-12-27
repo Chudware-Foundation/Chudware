@@ -15,6 +15,14 @@ namespace chudware::sim {
 
 using StressTensor = Eigen::Matrix<double, 6, 1>;  // xx, yy, zz, xy, yz, xz
 
+// The largest pull in any direction, at least 0 and at most the von Mises stress, as in a fatigue study (mean_tension).
+inline double tension_of(const StressTensor& s, double von_mises) {
+    Eigen::Matrix3d m;
+    m << s[0], s[3], s[5], s[3], s[1], s[4], s[5], s[4], s[2];
+    const double pull = Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(m, Eigen::EigenvaluesOnly).eigenvalues()(2);
+    return std::clamp(pull, 0.0, von_mises);
+}
+
 inline constexpr int kTetMiddle[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
 // Straight elements cut the arc of a curved wall, so a line along that wall runs just outside them.
 inline constexpr double kOutsideElement = -0.15;

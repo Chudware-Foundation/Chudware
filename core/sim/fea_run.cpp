@@ -7902,9 +7902,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                           other, r.freqs_hz[0]);
             warn(text);
         }
-        if (base_motion)
-            warn("steady_stress_not_included: the stress and safety factors here are of the shaking alone. Add the "
-                 "stress of the steady load from a static study.");
     }
     if (per_body_material) out["material"] = material_packet;
     if (study.contains("interfaces") && !study["interfaces"].is_null())
@@ -7954,7 +7951,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         std::vector<std::string> texts;
         out["shaking"] = chudware::sim::shaking_report(
             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
-             r.steady_shape, {}, mesh_quality.edge_median_mm},
+             r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr},
             *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
         for (const std::string& text : texts) {

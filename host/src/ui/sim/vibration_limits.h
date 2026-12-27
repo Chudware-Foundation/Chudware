@@ -83,6 +83,14 @@ inline std::optional<double> lowest(const nlohmann::json &shaking, const char *k
   return least;
 }
 
+// Whether the stress of a load that stays on the part is counted.
+inline bool loaded(const nlohmann::json &shaking) {
+  if (!shaking.is_object()) return false;
+  for (const char *kind : {"sine", "random"})
+    if (shaking.contains(kind) && shaking[kind].contains("peak_parts_mpa")) return true;
+  return false;
+}
+
 // Whether the part survives, in words. Empty when the study has no safety factor.
 struct Strength {
   std::optional<double> fos, endures;

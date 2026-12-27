@@ -277,6 +277,36 @@ def test_stress_of_a_bar_whose_support_shakes(tools):
     assert out["verdict"]["passed"] is True, out["verdict"]
 
 
+def test_a_bar_that_shakes_under_a_steady_load(tools):
+    """The clamp carries both: 6 F L / (b h^2) of the load, and what the shaking adds. Goodman takes the first,
+    as a share of the ultimate strength, off the endurance limit."""
+    length, wide, high, force = 200.0, 20.0, 10.0, 150.0
+    doc = _part(tools, "e2e shaken loaded", _box("Bar", (length, wide, high), (0, 0, 0)))
+    study = {"doc_id": doc, "fixtures": ["-x"], "sweep_hz": [20, 2000], "base_accel_g": 2.0,
+             "psd_breakpoints": [[20, 0.01], [2000, 0.01]], "material": STEEL | {"ultimate_mpa": 400.0, "endurance_mpa": 200.0}}
+    light = _run(tools, "run_fea_frequency_response", **study)["shaking"]
+    out = _run(tools, "run_fea_frequency_response", **study, loads=[{"face": "+x", "force": [0, 0, -force]}])
+    steady = 6 * force * length / (wide * high**2)
+    assert out["steady_load"]["force_n"] == pytest.approx([0, 0, -force], rel=1e-6, abs=1e-6)
+    for kind in ("sine", "random"):
+        alone, both = light[kind], out["shaking"][kind]
+        assert "peak_parts_mpa" not in alone
+        assert both["peak_parts_mpa"]["steady"] == pytest.approx(steady, rel=0.05)
+        assert both["peak_parts_mpa"]["shaking"] == pytest.approx(alone["max_von_mises_mpa"], rel=0.02)
+        assert both["max_von_mises_mpa"] == pytest.approx(steady + alone["max_von_mises_mpa"], rel=0.05)
+        assert both["min_fos"] == pytest.approx(YIELD / (steady + alone["max_von_mises_mpa"]), rel=0.05)
+        assert both["endurance_fos"] == pytest.approx(alone["endurance_fos"] * (1 - steady / 400.0), rel=0.05)
+        assert both["max_disp_mm"] == pytest.approx(alone["max_disp_mm"], rel=0.02)
+
+    # Its own weight loads it too, and a motor on its end pulls and swings.
+    motor = {"face": "+x", "mass_g": 300}
+    heavy = _run(tools, "run_fea_frequency_response", **study, body_loads={"gravity_g": [0, 0, -1]}, masses=[motor])
+    weight = RHO * 1e-6 * length * wide * high * 9.80665
+    assert heavy["steady_load"]["force_n"][2] == pytest.approx(-(weight + 0.3 * 9.80665), rel=1e-4)
+    assert heavy["freqs_hz"][0] < 0.8 * _frequencies(_run(
+        tools, "run_fea_modal", doc_id=doc, material=STEEL, fixtures=["-x"], n_modes=1))[0]
+
+
 def test_shaking_that_breaks_a_bar_says_so(tools):
     doc = _part(tools, "e2e shaken hard", _box("Bar", (200, 20, 10), (0, 0, 0)))
     study = {"doc_id": doc, "fixtures": ["-x"], "sweep_hz": [20, 2000],

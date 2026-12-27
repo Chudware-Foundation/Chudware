@@ -13,6 +13,7 @@
 #include "sim_film.h"
 #include "sim_manager_internal.h"
 #include "sim_scene.h"
+#include "vibration_limits.h"
 
 namespace ui::simanim {
 namespace {
@@ -74,10 +75,12 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
             const bool sine = field == "shaking_sine" && s.advResult.contains("shaking") &&
                               finiteNumber(s.advResult["shaking"].value("sine", nlohmann::json::object()),
                                            "peak_stress_hz", hz);
-            return sine ? "One full swing at " + kit::fmtQuantity(hz, "Hz", 4) +
+            const std::string load = vibration::loaded(s.advResult.value("shaking", nlohmann::json()))
+                                         ? " The colors count the steady load. The movement leaves it out." : "";
+            return (sine ? "One full swing at " + kit::fmtQuantity(hz, "Hz", 4) +
                               ", where the stress is highest, slowed down. The movement is relative to the supports."
                         : "The movement that adds most to the stress, at three times its root mean square. Random "
-                          "shaking mixes it with others.";
+                          "shaking mixes it with others.") + load;
         }
         const int mode = shapeModeOf(field);
         std::string text = "One full swing";

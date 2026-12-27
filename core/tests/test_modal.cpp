@@ -631,3 +631,102 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     CHECK(random.von_mises[quarter] == doctest::Approx(root_mean_square(25)).epsilon(0.03));
     CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
 }
+
+TEST_CASE("a shaken beam that carries a steady load is judged by both stresses together") {
+    const double L = 100, b = 10, h = 5, zeta = 0.02, E = 200000, Se = 100, Su = 400, Sy = 300;
+    const auto m = to_tet10(beam_mesh_rect(L, b, h, 40, 4, 2));
+    const std::size_t nodes = m.pts.size() / 3;
+    const auto at = [&](double x, double y, double z) {
+        for (std::size_t i = 0; i < nodes; ++i)
+            if (std::hypot(m.pts[3 * i] - x, m.pts[3 * i + 1] - y, m.pts[3 * i + 2] - z) < 1e-6) return i;
+        return nodes;
+    };
+    const std::size_t top = at(25, 5, h), bottom = at(25, 5, 0);
+    REQUIRE((top < nodes && bottom < nodes));
+    std::vector<std::size_t> end;
+    for (std::size_t i = 0; i < nodes; ++i)
+        if (std::abs(m.pts[3 * i] - L) < 1e-6) end.push_back(i);
+    const ShakenBeam beam{L, h, E, 7.85e-9, zeta};
+    const chudware::sim::FeaMaterials one;
+    const std::vector<double> yield(nodes, Sy), endurance(nodes, Se), ultimate(nodes, Su);
+    chudware::sim::BaseMotion motion;
+    motion.damping = zeta;
+    motion.accel_g = 60;  // stresses the beam about as much as the load
+    motion.sigmas = 3;
+    motion.psd = {{20, 0.01}, {80, 0.04}, {350, 0.04}, {2000, 0.007}};
+
+    const auto shaken = [&](const std::vector<double>& forces, auto&& look) {
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, m.fixed, 6, 10, {}, {}, {}, {},
+                                                      Eigen::Vector3d::UnitZ(), chudware::sim::SteadyLoad{forces});
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const chudware::sim::ShakenPart part{m.pts, m.tets, E, 0.3, one, m.fixed, r.freqs_hz, r.mode_shapes, r.participation,
+                                             r.steady_shape, {{yield, {}}, {endurance, ultimate}}, 2.5, &r.load_displacement};
+        look(part);
+    };
+
+    // A pull of 20 N upwards at the end: it stretches the lower side and presses the upper one.
+    std::vector<double> up(m.pts.size(), 0.0);
+    for (const std::size_t i : end) up[3 * i + 2] = 20.0 / end.size();
+    const auto steady = [&](double x) { return 20.0 * (L - x) * 6 / (b * h * h); };
+    shaken(up, [&](const chudware::sim::ShakenPart& part) {
+        for (const double hz : {50.0, 300.0}) {
+            motion.sweep_hz = {hz};
+            const auto sine = chudware::sim::shaken_by_sine(part, motion);
+            REQUIRE_MESSAGE(sine.error.empty(), sine.error);
+            const double swing = motion.accel_g * std::abs(beam.stress(hz, 25)), held = motion.accel_g * std::abs(beam.stress(hz, 0));
+            MESSAGE(hz, " Hz: ", sine.von_mises[top], " against ", steady(25) + swing, ", clamp ", sine.held_mpa, " against ", steady(0) + held);
+            for (const std::size_t i : {top, bottom}) {
+                CHECK(sine.von_mises[i] == doctest::Approx(steady(25) + swing).epsilon(0.03));
+                CHECK(sine.used[0][i] == doctest::Approx((steady(25) + swing) / Sy).epsilon(0.03));
+            }
+            // Goodman: only the stretched side loses strength.
+            CHECK(sine.used[1][top] == doctest::Approx(swing / Se).epsilon(0.03));
+            CHECK(sine.used[1][bottom] == doctest::Approx(swing / (Se * (1 - steady(25) / Su))).epsilon(0.03));
+            CHECK(sine.held_mpa == doctest::Approx(steady(0) + held).epsilon(0.04));
+            CHECK(sine.held_used[0] == doctest::Approx((steady(0) + held) / Sy).epsilon(0.04));
+            CHECK(sine.held_used[1] == doctest::Approx(held / (Se * (1 - steady(0) / Su))).epsilon(0.05));
+            CHECK(sine.swing_mpa == doctest::Approx(held).epsilon(0.05));
+            CHECK(sine.steady_mpa == doctest::Approx(steady(0)).epsilon(0.04));
+        }
+        const auto random = chudware::sim::shaken_at_random(part, motion);
+        chudware::sim::ShakenPart alone = part;
+        alone.load_shape = nullptr;
+        const auto light = chudware::sim::shaken_at_random(alone, motion);
+        CHECK(random.von_mises[top] == doctest::Approx(steady(25) + light.von_mises[top]).epsilon(0.01));
+        CHECK(random.held_mpa == doctest::Approx(steady(0) + light.held_mpa).epsilon(0.03));
+        CHECK(random.used[1][top] == doctest::Approx(light.used[1][top]).epsilon(1e-9));
+        CHECK(random.used[1][bottom] == doctest::Approx(light.used[1][bottom] / (1 - steady(25) / Su)).epsilon(0.01));
+        CHECK(random.disp_mm == light.disp_mm);
+
+        // Every frequency of a sweep counts, whatever the order.
+        motion.sweep_hz = {300};
+        const auto worst = chudware::sim::shaken_by_sine(part, motion);
+        motion.sweep_hz = {300, 50, 200};
+        const auto swept = chudware::sim::shaken_by_sine(part, motion);
+        CHECK(swept.at_hz == 300);
+        for (int s = 0; s < 2; ++s) CHECK(swept.used[s][bottom] == doctest::Approx(worst.used[s][bottom]).epsilon(1e-9));
+    });
+
+    // A steady twist is shear, and shaking bends: the two never add up straight, they are the sides of a triangle.
+    std::vector<double> twist(m.pts.size(), 0.0);
+    double square = 0;
+    for (const std::size_t i : end) square += std::pow(m.pts[3 * i + 1] - b / 2, 2) + std::pow(m.pts[3 * i + 2] - h / 2, 2);
+    for (const std::size_t i : end) {
+        twist[3 * i + 1] = -3000 * (m.pts[3 * i + 2] - h / 2) / square;
+        twist[3 * i + 2] = 3000 * (m.pts[3 * i + 1] - b / 2) / square;
+    }
+    shaken(twist, [&](const chudware::sim::ShakenPart& part) {
+        motion.sweep_hz = {300};
+        const auto both = chudware::sim::shaken_by_sine(part, motion);
+        chudware::sim::ShakenPart alone = part;
+        alone.load_shape = nullptr;
+        const auto light = chudware::sim::shaken_by_sine(alone, motion);
+        // The largest shear of a twisted 2 : 1 bar is T / (0.246 b h^2), in the middle of its wide side.
+        const double shear = std::sqrt(3.0) * 3000 / (0.246 * b * h * h);
+        MESSAGE("twist: ", both.von_mises[top], " against ", std::hypot(shear, light.von_mises[top]));
+        CHECK(both.von_mises[top] == doctest::Approx(std::hypot(shear, light.von_mises[top])).epsilon(0.03));
+        const auto random = chudware::sim::shaken_at_random(part, motion);
+        const auto light_random = chudware::sim::shaken_at_random(alone, motion);
+        CHECK(random.von_mises[top] >= std::hypot(shear * 0.97, light_random.von_mises[top]));
+    });
+}
