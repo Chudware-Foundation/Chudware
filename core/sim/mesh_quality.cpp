@@ -943,8 +943,10 @@ int repair_lonely_nodes(MeshOut &out) {
   const int lonely_before = count_lonely_nodes(out);
   if (lonely_before < 0)
     return -1;
+  // The initial count already checked every fragment for the same one- or
+  // two-corner attachment. With none, only the independent debris check remains.
   const int components_before =
-      element_component_count(out, stride, node_count);
+      lonely_before > 0 ? element_component_count(out, stride, node_count) : 0;
   // The pre-repair element list, captured lazily at the first drop: a fragment
   // that hangs off TWO corners can be the only thing joining two halves of the
   // mesh, and dissolving it then SPLITS the domain — a defect worse than the
@@ -959,7 +961,7 @@ int repair_lonely_nodes(MeshOut &out) {
   // vacuously: the only elements whose shape changes are the ones that leave.
   // Dropping a fragment can expose another one behind it, so this iterates.
   int total_dropped = 0;
-  for (int pass = 0; pass < 16; ++pass) {
+  for (int pass = 0; lonely_before > 0 && pass < 16; ++pass) {
     const size_t element_count = out.tets.size() / static_cast<size_t>(stride);
     if (element_count < 2)
       break;
@@ -1011,7 +1013,7 @@ int repair_lonely_nodes(MeshOut &out) {
   }
   // ── A repair may not delete the domain, nor break it into more pieces ─────
   // Both refusals restore the mesh EXACTLY and leave the mechanism in place, so
-  // count_lonely_nodes below still reports it and the solve refuses NAMING it —
+  // the initial count still reports it and the solve refuses NAMING it —
   // which is the honest outcome. Deleting the whole mesh, or handing back one
   // in more islands than it came in, replaces a diagnosable mechanism with a
   // mesh nobody can solve or read.
@@ -1044,7 +1046,11 @@ int repair_lonely_nodes(MeshOut &out) {
   out.debris_components_dissolved = 0;
   out.debris_elems_dropped = 0;
   out.debris_volume_mm3 = 0.0;
-  dissolve_debris_components(out, stride, node_count);
+  const int debris_dropped = dissolve_debris_components(out, stride, node_count);
+  // No change (including a refused drop): the first count still describes
+  // every corner and loose tet in the returned mesh.
+  if (total_dropped == 0 && debris_dropped == 0)
+    return 0;
   const int lonely_after = count_lonely_nodes(out);
   if (lonely_after < 0)
     return -1;

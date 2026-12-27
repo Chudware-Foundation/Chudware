@@ -179,6 +179,35 @@ TEST_CASE("the hanging-fragment dissolve refuses to delete the whole mesh") {
     CHECK(mesh.note.find("dissolve refused") != std::string::npos);
 }
 
+TEST_CASE("repair without hanging nodes still removes debris and reports loose tets") {
+  MeshOut m;
+  // Two cells share a face. A third touches three of their corners but no
+  // face. Only the tiny, disconnected fourth cell should be removed.
+  m.points = {0, 0, 0,  1, 0, 0,  0, 1, 0,  0, 0, 1,  -1, 0, -1,  -1, -1, 0,
+              2, 0, 0,  2.001, 0, 0,  2, .001, 0,  2, 0, .001};
+  m.tets = {0, 1, 2, 3,  0, 2, 1, 4,  0, 3, 4, 5,  6, 7, 8, 9};
+  const std::vector<std::array<int, 4>> loose = {{0, 3, 4, 5}};
+  REQUIRE(detail::count_lonely_nodes(m) == 0);
+  CHECK(m.single_element_nodes == 5);
+  REQUIRE(detail::repair_lonely_nodes(m) == 0);
+  CHECK(m.debris_components_dissolved == 1);
+  CHECK(m.debris_elems_dropped == 1);
+  CHECK(m.debris_volume_mm3 > 0.0);
+  CHECK(m.n_elems == 3);
+  CHECK(m.single_element_nodes == 1);
+  CHECK(m.loose_tets == loose);
+
+  // A second pass keeps the classification and resets the removal counters.
+  const auto kept = m.tets;
+  REQUIRE(detail::repair_lonely_nodes(m) == 0);
+  CHECK(m.tets == kept);
+  CHECK(m.debris_components_dissolved == 0);
+  CHECK(m.debris_elems_dropped == 0);
+  CHECK(m.debris_volume_mm3 == 0.0);
+  CHECK(m.single_element_nodes == 1);
+  CHECK(m.loose_tets == loose);
+}
+
 TEST_CASE("adjacent tetrahedra must be on opposite sides regardless of winding") {
   MeshOut m;
   m.nodes_per_elem = 4;
