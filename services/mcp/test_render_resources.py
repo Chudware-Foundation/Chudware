@@ -191,7 +191,7 @@ def test_component_tags_cover_reused_hues_and_count_only_visible_instances(tmp_p
     mesh = {"body_components": {i: f"k{i}" for i in range(1, 16)},
             "faces": [{"body": i} for i in range(1, 16)]}
     monkeypatch.setattr(cc, "_doc_mesh", lambda doc: mesh)
-    monkeypatch.setattr(cc, "_mesh_depth_buffer", lambda *a: (None, faces, None))
+    monkeypatch.setattr(cc, "_drawn_buffers", lambda *a: (None, faces))
     monkeypatch.setattr(cc, "_handoff_doc_name", lambda doc: "Instances")
     source = str(tmp_path / "source.png")
     Image.new("RGB", (480, 300), "white").save(source)

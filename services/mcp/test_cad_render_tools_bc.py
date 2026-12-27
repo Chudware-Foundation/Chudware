@@ -288,14 +288,14 @@ def test_render_depth_is_opt_in_and_uses_one_pass_per_camera(block, monkeypatch,
     run = tools.tools["render_part"]
     doc, _ = block
     monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
-    original = cc._mesh_depth_buffer
+    original = cc._drawn_buffers
     frames = []
 
     def record(mesh, frame):
         frames.append(frame)
         return original(mesh, frame)
 
-    monkeypatch.setattr(cc, "_mesh_depth_buffer", record)
+    monkeypatch.setattr(cc, "_drawn_buffers", record)
     image, caption = run(doc_id=doc, view="top", depth=mode, save_path="pair.png")
     assert len(frames) == 1
     assert "span 0 mm" in caption
@@ -874,13 +874,13 @@ def test_wide_section_depth_stacks_aligned_panels_and_preserves_explicit_view(bl
     render.register_cad_render_tools(tools)
     run = tools.tools["render_part"]
     frames = []
-    original = cc._mesh_depth_buffer
+    original = cc._drawn_buffers
 
     def record(mesh, frame):
         frames.append(frame)
         return original(mesh, frame)
 
-    monkeypatch.setattr(cc, "_mesh_depth_buffer", record)
+    monkeypatch.setattr(cc, "_drawn_buffers", record)
     image, text = run(doc_id=doc, section="front", depth="color", annotate=False)
     frame = frames[-1]
     np.testing.assert_allclose(frame["d"], frame["section"]["normal"])
@@ -1008,3 +1008,32 @@ def test_relief_edges_only_on_clean_axis_aligned_overviews(block, monkeypatch):
         tools.tools["render_part"](doc_id=doc, view=view, **options)
     assert [bool(v.get("relief_edges")) for v in views] == [
         False, False, False, True, True, False, False]
+
+
+def test_the_pixels_of_a_render_are_those_of_the_depth_pass(tmp_path):
+    import numpy as np
+
+    doc = cc.cb.call("doc_new", {"name": "pixels", "kind": "part", "resume_if_open": False})["doc_id"]
+    try:
+        cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            cc.cb.feat("box", "Base", {"length": cc.cb.dim(40), "width": cc.cb.dim(30), "height": cc.cb.dim(10)}),
+            cc.cb.feat("cylinder", "Boss", {"radius": cc.cb.dim(6), "height": cc.cb.dim(14), "at": [5, 0, 12]})]})
+        mesh = cc._doc_mesh(doc)
+        for i, section in enumerate((None, {"point": [0, 2, 0], "normal": [0, -1, 0]})):
+            png = tmp_path / f"{i}.png"
+            _, frame, _ = cc._render_view_png(doc, (1, -1, 1), str(png), annotate=False, section=section)
+            shape = (frame["H"], frame["W"])
+            cap, own = (np.zeros(shape, dtype=np.uint32) for _ in range(2))
+            depth, face, _ = cc._mesh_depth_buffer(mesh, frame, cap_owner=own)
+            drawn_depth, drawn_face = cc._drawn_buffers(mesh, frame, cap_owner=cap)
+            assert drawn_face is frame["pixels"]["face"]
+            assert np.array_equal(drawn_face, face) and np.array_equal(cap, own)
+            assert np.allclose(drawn_depth, depth, rtol=0, atol=1e-6)
+            assert (face == -2).any() == (section is not None)
+            assert [p.name for p in tmp_path.glob("*.pixels")] == []
+            # Pixels of another mesh or image size are not used.
+            for other in ({"faces": 99}, {"face": face[1:]}):
+                stale = dict(frame, pixels={**frame["pixels"], **other})
+                assert np.array_equal(cc._drawn_buffers(mesh, stale)[1], face)
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})

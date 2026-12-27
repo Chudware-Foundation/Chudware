@@ -1103,3 +1103,19 @@ def test_strip_keeps_text_axes_and_scale_off_the_picture():
     out = cc._caption_band(im, rows, frame)
     assert out.width == im.width and out.height > im.height
     assert out.crop((0, 0, *im.size)).tobytes() == im.tobytes()
+
+
+def test_rows_come_from_the_file_or_from_an_older_engines_lists(tmp_path):
+    face, edge = [[0, 9, 4.5, .5, 9], [2, 1, .5, .25, 3]], [[1, 1, 12.5, .5, 0]]
+    path = tmp_path / "rows"
+    np.asarray(face + edge + edge, dtype="<f8").tofile(path)
+    views = [{"rows": [2, 1]}, {"rows": [0, 1]}]
+    sp._take_rows(views, str(path))
+    path.write_bytes(b"")
+    listed = [{"face_vis": face, "edge_vis": edge}, {"face_vis": [], "edge_vis": edge}]
+    sp._take_rows(listed, str(path))
+    for a, b in zip(views, listed):
+        assert set(a) == set(b) == {"face_vis", "edge_vis"}
+        for key in a:
+            assert a[key].shape[1] == 5 and np.array_equal(a[key], b[key])
+    assert views[0]["face_vis"].tolist() == face and len(views[1]["face_vis"]) == 0
