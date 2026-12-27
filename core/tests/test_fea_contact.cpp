@@ -3331,11 +3331,8 @@ TEST_CASE("bolts: only the squeeze of the bolt is set aside, not what else stres
     CHECK(judged(0, 100) == doctest::Approx(100));  // never more than the stress itself
 }
 
-TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff") {
-    // Two thin wide rings, which the bolt presses together only around itself. A ton hangs on the upper one, so that they
-    // act only as a spring. How far a small force bends the tight joint is solved with contact that may open and slide, and
-    // the frequency has to be sqrt(k / m).
-    Mesh m;
+// Two thin wide rings, which an M10 bolt presses together only around itself, held at the rim below. `top` is the rim above.
+static nlohmann::json bolted_rings(Mesh& m, nlohmann::json& top) {
     add_tube(m, 8, 24, 2, 5.5, 40.0, 0.0, 6.0, 0.0, 0.0);
     add_tube(m, 8, 24, 2, 5.5, 40.0, 6.0, 6.0, 0.0, 0.0);
     m = quadratic(m, true);
@@ -3346,13 +3343,90 @@ TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff")
                 samples.push_back({m.points[i * 3], m.points[i * 3 + 1], m.points[i * 3 + 2]});
         return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
     };
-    const auto top = rim(12.0);
-    nlohmann::json study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
-                            {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}, {"density_g_cm3", 7.85}}},
-                            {"fixtures", nlohmann::json::array({rim(0.0)})},
-                            {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
-                            {"bolts", nlohmann::json::array({nlohmann::json{{"head", {0, 0, 12}}, {"nut", {0, 0, 0}}, {"size", "M10"},
-                                                                            {"grade", "8.8"}, {"preload_n", 20000}}})}};
+    top = rim(12.0);
+    return {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
+            {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}, {"density_g_cm3", 7.85}}},
+            {"fixtures", nlohmann::json::array({rim(0.0)})},
+            {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
+            {"bolts", nlohmann::json::array({nlohmann::json{{"head", {0, 0, 12}}, {"nut", {0, 0, 0}}, {"size", "M10"},
+                                                            {"grade", "8.8"}, {"preload_n", 20000}}})}};
+}
+
+TEST_CASE("bolts: shaking loads the joint with the mass that it carries") {
+    // 200 kg on the upper ring. What the joint carries at any moment is that mass times its acceleration, so the forces are
+    // known without the joint. Of a pull the clamp loses all, and what the bolt lets go too: at the rim it bends the rings so that
+    // the bolt is eased. A side force is shared by grip and bolt.
+    Mesh m;
+    nlohmann::json top;
+    auto study = bolted_rings(m, top);
+    const double mass_g = 2e5, weight = mass_g * 1e-3 * 9.80665, damping = 0.02, psd = 1e-4, f0 = 20.0;
+    study["masses"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"mass_g", mass_g}}});
+    const auto shaken = [&](nlohmann::json direction, double g) {
+        auto s = study;
+        s["base_motion"] = {{"direction", direction}, {"damping", damping}, {"accel_g", g}, {"sweep_hz", {f0}},
+                            {"psd", {{1.0, psd}, {3000.0, psd}}}, {"shock_levels", {{1.0, g}, {10000.0, g}}}};
+        const auto out = chudware::sim::fea_run_modal(s, 8);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        return out;
+    };
+    const auto still = [&](double fz) {
+        auto s = study;
+        s.erase("masses");
+        s["loads"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"type", "force"}, {"vector", {0, 0, fz}}}});
+        const auto out = chudware::sim::fea_run_static(s);
+        REQUIRE(out["ok"] == true);
+        return out["bolts"];
+    };
+    for (const bool along : {true, false}) {
+        const auto out = shaken(along ? nlohmann::json{0, 0, 1} : nlohmann::json{1, 0, 0}, 1.0);
+        const double hz = out["freqs_hz"][along ? 0 : 1].get<double>(), r = f0 / hz;
+        const auto carried = [&](const char* kind) {
+            const auto& bolts = out["shaking"][kind]["bolts"];
+            const auto &bolt = bolts["bolts"][0], &face = bolts["clamped_faces"][0];
+            return along ? 20000.0 - face["clamp_left_n"].get<double>() - bolt["added_by_shaking_n"].get<double>()
+                         : face["friction_needed_n"].get<double>() + bolt["side_force_n"].get<double>();
+        };
+        const double sine = weight / std::hypot(1.0 - r * r, 2.0 * damping * r);
+        const double random = 3.0 * weight * std::sqrt(M_PI / 2.0 * hz / (2.0 * damping) * psd);
+        MESSAGE(std::string(along ? "along the bolt, " : "across, "), hz, " Hz. Sine ", carried("sine"), " for ", sine, " N, random ", carried("random"), " for ", random,
+                " N, shock ", carried("shock"), " for ", weight, " N");
+        CHECK(carried("sine") == doctest::Approx(sine).epsilon(0.01));
+        CHECK(carried("random") == doctest::Approx(random).epsilon(0.02));
+        CHECK(carried("shock") >= 0.999 * weight);
+        CHECK(carried("shock") < 1.05 * weight);
+        const auto& bolts = out["shaking"]["sine"]["bolts"];
+        CHECK(bolts["verdict"].get<std::string>() == "pass");
+        if (along) {
+            CHECK(out["warnings"].dump().find("joint_moves: under the sine") != std::string::npos);
+            // A tenth of that, against the same pull and push in a study with contact that may open.
+            const auto gentle = shaken({0, 0, 1}, 0.1);
+            const auto &one = gentle["shaking"]["sine"]["bolts"], &face = one["clamped_faces"][0];
+            CHECK(gentle.value("warnings", nlohmann::json::array()).dump().find("under the sine") == std::string::npos);
+            CHECK(face["lifts_off_percent"].get<double>() < 25.0);
+            const double most = still(-0.1 * sine)["bolts"][0]["bolt_force_n"].get<double>();
+            const double least = still(0.1 * sine)["clamped_faces"][0]["clamp_in_service_n"].get<double>();
+            MESSAGE("bolt ", one["bolts"][0]["bolt_force_n"].dump(), " N, with contact ", most, "; clamp ", face["clamp_left_n"].dump(), " N, with contact ", least,
+                    "; lifts ", face["lifts_off_percent"].dump(), " %, closes ", face["closes_percent"].dump(), " %");
+            CHECK(one["bolts"][0]["bolt_force_n"].get<double>() == doctest::Approx(most).epsilon(0.001));
+            CHECK(face["clamp_left_n"].get<double>() == doctest::Approx(least).epsilon(0.003));
+            CHECK(bolts["bolts"][0]["swing_stress_mpa"].get<double>() == doctest::Approx(bolts["bolts"][0]["added_by_shaking_n"].get<double>() / 58.0).epsilon(0.01));
+        } else {
+            CHECK(bolts["clamped_faces"][0]["slip_safety_factor"].get<double>() ==
+                  doctest::Approx(0.15 * 20000.0 / bolts["clamped_faces"][0]["friction_needed_n"].get<double>()).epsilon(0.02));
+            const auto harder = shaken({1, 0, 0}, 3.0);
+            CHECK(harder["shaking"]["sine"]["bolts"]["verdict"] == "fail");
+            CHECK(harder["warnings"].dump().find("joint_slips: under the sine") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff") {
+    // A ton hangs on the upper ring, so that the rings act only as a spring. How far a small force bends the tight joint is
+    // solved with contact that may open and slide, and the frequency has to be sqrt(k / m).
+    Mesh m;
+    nlohmann::json top;
+    auto study = bolted_rings(m, top);
     const double force = 10.0, mass_g = 1e6;
     const auto pulled = [&](double fx, double fz) {
         auto s = study;

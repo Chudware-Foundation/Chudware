@@ -90,7 +90,7 @@ std::optional<Seat> find_seat(const std::vector<double>& points, const std::unor
 // What each contact spring carries: the force pressing it closed and the friction force along it.
 struct Contact {
     std::map<int, double> clamp;  // total pressing force per body pair
-    std::vector<double> press;
+    std::vector<double> press, gap_mm;
     std::vector<Eigen::Vector3d> grip;
 };
 
@@ -99,6 +99,7 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
     const std::vector<char>& slides = state.slides;
     Contact out;
     out.press.assign(springs.size(), 0.0);
+    out.gap_mm.assign(springs.size(), 0.0);
     out.grip.assign(springs.size(), Eigen::Vector3d::Zero());
     for (std::size_t p = 0; p < springs.size(); ++p) {
         const ContactSpring& s = springs[p];
@@ -107,6 +108,7 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
         if (s.opening.empty()) du = RemotePoint::node(u, s.b) - RemotePoint::node(u, s.a);
         for (const auto& [node, weight] : s.opening) du += weight * RemotePoint::node(u, node);
         const double gap = s.gap0_mm + n.dot(du);
+        out.gap_mm[p] = gap;
         double& total = out.clamp[s.group];
         if (gap >= 0.0) continue;  // open here
         out.press[p] = -s.k * gap;
@@ -115,6 +117,24 @@ Contact read_contact(const std::vector<ContactSpring>& springs, const std::vecto
         else if (p >= slides.size() || !slides[p])
             out.grip[p] = s.k * grip_ratio * (du - n.dot(du) * n);
         total += out.press[p];
+    }
+    return out;
+}
+
+// The bolt that a contact point is nearest to, and the way there from its axis.
+struct Around {
+    std::size_t bolt = 0;
+    Eigen::Vector3d arm = Eigen::Vector3d::Zero(), axis = Eigen::Vector3d::Zero();
+};
+Around around_bolt(const std::vector<double>& points, const ContactSpring& s, const std::vector<BoltSpec>& bolts) {
+    const Eigen::Vector3d at = s.at ? Eigen::Vector3d(Eigen::Vector3d::Map(s.at->data())) : RemotePoint::node(points, s.a);
+    Around out;
+    for (std::size_t i = 0; i < bolts.size(); ++i) {
+        const Eigen::Vector3d along = (bolts[i].nut - bolts[i].head).normalized();
+        const Eigen::Vector3d r = at - bolts[i].head;
+        const Eigen::Vector3d away = r - r.dot(along) * along;
+        if (i > 0 && away.norm() >= out.arm.norm()) continue;
+        out = {i, away, along};
     }
     return out;
 }
@@ -132,19 +152,7 @@ std::map<int, double> friction_needed(const std::vector<double>& points, const s
     std::map<int, std::vector<Zone>> zones;
     std::map<int, double> across;  // above zero: pressed more across the bolts than along them
     for (std::size_t p = 0; p < springs.size(); ++p) {
-        const Eigen::Vector3d at = springs[p].at ? Eigen::Vector3d(Eigen::Vector3d::Map(springs[p].at->data()))
-                                                 : RemotePoint::node(points, springs[p].a);
-        std::size_t nearest = 0;
-        Eigen::Vector3d arm = Eigen::Vector3d::Zero(), axis = Eigen::Vector3d::Zero();
-        for (std::size_t i = 0; i < bolts.size(); ++i) {
-            const Eigen::Vector3d along = (bolts[i].nut - bolts[i].head).normalized();
-            const Eigen::Vector3d r = at - bolts[i].head;
-            const Eigen::Vector3d out = r - r.dot(along) * along;
-            if (i > 0 && out.norm() >= arm.norm()) continue;
-            nearest = i;
-            arm = out;
-            axis = along;
-        }
+        const auto [nearest, arm, axis] = around_bolt(points, springs[p], bolts);
         auto& around = zones[springs[p].group];
         around.resize(bolts.size());
         Zone& z = around[nearest];
@@ -226,6 +234,11 @@ bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& err
             return fail(e.what());
         }
         if (!std::isfinite(s.preload) || !(s.preload > 0.0)) return fail("the preload must be above zero");
+        {   // as the bolted_joint calculator: Goodman beside the preload, and the limit of the thread's size
+            const mechanical::BoltGrade g = mechanical::find_grade(s.grade, s.d);
+            s.endurance = std::min(mechanical::thread_endurance(s.d), g.endurance * std::max(0.0, g.ultimate - s.preload / s.area) /
+                                                                          (g.ultimate + g.endurance));
+        }
         out.push_back(std::move(s));
     }
     return true;
@@ -327,15 +340,29 @@ static std::array<std::vector<double>, 6> find_squeeze(const std::vector<double>
     return out;
 }
 
-TightJoint tight_joint(const std::vector<ContactSpring>& contact, const FeaContactReport& state,
-                       const std::vector<double>& displacement, const std::vector<BoltSpec>& specs,
-                       const std::vector<FeaBolt>& bolts) {
+// `tight` and `now`: the contact before and with the steady loads. `clamped`: the pairs that the bolts clamp. The pull and
+// side force of the bolts are left to the caller.
+static TightJoint tight_joint(const std::vector<double>& points, const std::vector<ContactSpring>& contact, const FeaContactReport& state,
+                              const Contact& tight, const Contact& now, const std::map<int, double>& clamped,
+                              const std::vector<BoltSpec>& specs, const std::vector<FeaBolt>& bolts, double friction) {
     TightJoint out;
-    const Contact now = read_contact(contact, displacement, 1.0, state);
+    std::map<int, int> face_of;
+    for (const auto& [group, before] : tight.clamp) {
+        if (!(before > 0.0) || !clamped.count(group)) continue;
+        face_of[group] = static_cast<int>(out.faces.size());
+        out.faces.push_back({group, before, now.clamp.at(group), state.friction.empty() ? friction : 0.0, std::vector<TightJoint::Grip>(specs.size())});
+    }
+    std::vector<std::vector<double>> press(out.faces.size(), std::vector<double>(specs.size(), 0.0));
     for (std::size_t p = 0; p < contact.size(); ++p) {
         const ContactSpring& s = contact[p];
         out.touching_mm2 += s.area_mm2;
-        if (!(now.press[p] > 0.0)) continue;
+        const auto found = face_of.find(s.group);
+        if (!(now.press[p] > 0.0)) {
+            if (found != face_of.end() && !s.opening.empty())
+                out.points.push_back({s.opening, s.k, Eigen::Vector3d(s.normal[0], s.normal[1], s.normal[2]), Eigen::Vector3d::Zero(), found->second, 0,
+                                      -s.k * now.gap_mm[p], s.area_mm2, true});
+            continue;
+        }
         out.pressed_mm2 += s.area_mm2;
         const bool slides = state.friction.empty() ? p < state.slides.size() && state.slides[p] : state.friction[p].slides;
         const std::vector<std::pair<int, double>> opening =
@@ -348,14 +375,35 @@ TightJoint tight_joint(const std::vector<ContactSpring>& contact, const FeaConta
                         spring.row.emplace_back(3 * node + d, weight * way);
             out.springs.push_back(std::move(spring));
         }
+        if (found == face_of.end()) continue;
+        TightJoint::Face& face = out.faces[static_cast<std::size_t>(found->second)];
+        const auto [bolt, arm, axis] = around_bolt(points, s, specs);
+        TightJoint::Grip& grip = face.grips[bolt];
+        const Eigen::Vector3d added = now.grip[p] - tight.grip[p];
+        grip.steady_n.head<3>() += added;
+        grip.steady_n(3) += arm.cross(added).dot(axis);
+        grip.arm_mm += now.press[p] * arm.norm();
+        press[static_cast<std::size_t>(found->second)][bolt] += now.press[p];
+        if (!state.friction.empty() && face.clamp_n > 0.0) face.friction += s.friction * now.press[p] / face.clamp_n;
+        out.points.push_back({opening, s.k, Eigen::Vector3d(s.normal[0], s.normal[1], s.normal[2]), arm, found->second, static_cast<int>(bolt),
+                              now.press[p], s.area_mm2, slides});
     }
-    for (std::size_t b = 0; b < bolts.size(); ++b)
+    for (std::size_t f = 0; f < out.faces.size(); ++f)
+        for (std::size_t b = 0; b < specs.size(); ++b) {
+            TightJoint::Grip& grip = out.faces[f].grips[b];
+            if (press[f][b] > 0.0) grip.arm_mm /= press[f][b];
+            grip.steady_n(3) = grip.arm_mm > 0.0 ? grip.steady_n(3) / grip.arm_mm : 0.0;
+        }
+    for (std::size_t b = 0; b < bolts.size(); ++b) {
+        const BoltSpec& s = specs[b];
+        out.bolts.push_back({s.name, bolts[b], (s.nut - s.head).normalized(), s.k_axial, s.k_side, 0.0, s.area, s.area * s.proof, s.endurance});
         for (std::size_t r = 0; r < 3; ++r) {
             RowSpring spring{{}, r == 0 ? specs[b].k_axial : specs[b].k_side};
             for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)
                 for (int d = 0; d < 3; ++d) spring.row.emplace_back(3 * bolts[b].nodes[i] + d, bolts[b].rows[r][i][static_cast<std::size_t>(d)]);
             out.springs.push_back(std::move(spring));
         }
+    }
     return out;
 }
 
@@ -367,7 +415,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              const std::vector<BoltSpec>& specs, std::vector<FeaBolt> bolts, double friction,
                              FeaContactReport& tightened, FeaContactReport& loaded, json& report,
                              const SimCancelToken& cancel_token, const FeaMaterials& materials,
-                             const std::vector<int>& roller_dofs) {
+                             const std::vector<int>& roller_dofs, TightJoint* joint) {
     options.tangential_stabilization = 1.0;  // clamped faces grip; the need for it is checked below
     // With contact.friction they stick and slide as the friction law says instead.
     const bool solved_friction = std::any_of(contact_springs.begin(), contact_springs.end(),
@@ -418,6 +466,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
     const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
     const auto needed = friction_needed(points, contact_springs, specs, tight, service);
+    if (joint) *joint = tight_joint(points, contact_springs, loaded, tight, service, needed, specs, bolts, friction);
 
     json rows = json::array(), faces = json::array(), warnings = json::array();
     std::string verdict = "pass";
@@ -429,8 +478,10 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     for (std::size_t i = 0; i < bolts.size(); ++i) {
         const BoltSpec& s = specs[i];
         const double tension = s.preload + bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(last.displacement, 0);
-        const double side = s.k_side * std::hypot(bolts[i].stretch(last.displacement, 1) - bolts[i].stretch(first.displacement, 1),
-                                                  bolts[i].stretch(last.displacement, 2) - bolts[i].stretch(first.displacement, 2));
+        const Eigen::Vector2d sideways(bolts[i].stretch(last.displacement, 1) - bolts[i].stretch(first.displacement, 1),
+                                       bolts[i].stretch(last.displacement, 2) - bolts[i].stretch(first.displacement, 2));
+        const double side = s.k_side * sideways.norm();
+        if (joint) joint->bolts[i].pull_n = tension, joint->bolts[i].side_n = s.k_side * sideways;
         const double proof_load = s.area * s.proof, used = tension / proof_load;
         const double parts = squash[i] > 0.0 ? s.preload / squash[i] : 0.0;
         json row = {{"name", s.name}, {"size", s.size}, {"grade", s.grade}, {"preload_n", s.preload},

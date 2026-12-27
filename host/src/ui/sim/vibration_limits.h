@@ -156,4 +156,18 @@ inline Strength strength(const nlohmann::json &shaking) {
   return out;
 }
 
+// The joint that comes off worst in the sine, the random shaking and the shock: {verdict, headline} of the engine's `bolts`
+// blocks. Empty without bolts.
+inline std::pair<std::string, std::string> joint(const nlohmann::json &shaking) {
+  std::pair<std::string, std::string> worst;
+  const auto rank = [](const std::string &v) { return v == "fail" ? 3 : v == "marginal" ? 2 : v.empty() ? 0 : 1; };
+  for (const auto &[kind, name] : {std::pair{"sine", "In the steady vibration: "}, {"random", "In the random vibration: "}, {"shock", "In the shock: "}}) {
+    if (!shaking.is_object() || !shaking.contains(kind) || !shaking[kind].contains("bolts")) continue;
+    const auto &bolts = shaking[kind]["bolts"];
+    if (const std::string verdict = bolts.value("verdict", std::string()); rank(verdict) > rank(worst.first))
+      worst = {verdict, name + bolts.value("headline", std::string())};
+  }
+  return worst;
+}
+
 } // namespace ui::vibration

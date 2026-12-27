@@ -207,7 +207,8 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, masses, interfaces, bolts, 
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
   Bonded faces make a bolted joint too stiff, so its frequencies read too high, sometimes many times.
   Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only
-  where the tightened bolts press them together (joint.pressed_area_mm2). run_fea_frequency_response takes it too.
+  where the tightened bolts press them together (joint.pressed_area_mm2). run_fea_frequency_response takes it too,
+  and its shaking.sine/random/shock.bolts say whether the joint holds: verdict, proof_used, clamp_kept, slip_safety_factor.
 
   fixtures=[] solves the free part, as in orbit: freqs_hz then starts with six rigid motions at 0 Hz, and
   elastic_freqs_hz holds the first n_modes real vibrations, elastic_mesh_error_percent their mesh error.

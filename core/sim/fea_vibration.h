@@ -70,6 +70,10 @@ struct ShakenStress {
     double held_life_s = 0.0;           // and at a held face
     double likely_mpa = 0.0;            // shock: the peak as the usual estimate has it, where peak_mpa is never exceeded
     double accel_g = 0.0;               // shock: no point is accelerated more
+    Eigen::MatrixXcd waves;             // how much of ShakenPart::steady_shape and of every mode is in the movement. Sine: a column
+                                        // for each of `waves_hz`. Random: independent parts, one root mean square each. Shock:
+                                        // the most of each part
+    std::vector<double> waves_hz;
     std::string error;                  // non-empty: nothing else is set
 
     FixedFaceStress at_face() const {

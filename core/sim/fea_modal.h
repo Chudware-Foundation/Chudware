@@ -77,7 +77,7 @@ struct FeaAttachedMass {
 // about its rest position under it; that needs supports and tet10 elements. With `load->spin` the supports
 // turn with the part, and the frequencies are those that the part itself feels. `roller_dofs` (3 * node + axis)
 // are held in that one direction. What the supports leave of the rigid motions comes first, at 0 Hz.
-// `joints` are more springs between the bodies (tight_joint in fea_bolts.h).
+// `joints` are more springs between the bodies (TightJoint in fea_bolts.h).
 // With `up_to_hz` the modes below it are counted first, and all of them and the next one are given, but at least `n_modes`
 // and at most kMostModes, or fewer of a large model (20 of one with a million unknowns). Never throws.
 inline constexpr int kMostModes = 200;

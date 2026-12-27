@@ -6215,7 +6215,7 @@ static nlohmann::json fea_run_static_impl(
                            nodes_per_elem, bond_springs, contact_set.springs,
                            contact_solver_opts, bolt_specs, bolts, bolt_friction,
                            tightened_report, contact_report, bolt_report, job.token(),
-                           element_materials, roller_dofs)
+                           element_materials, roller_dofs, tightened ? &tightened->joint : nullptr)
             : (contact_enabled
                    ? fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa,
                                               fixed_nodes, nodal_forces, nodes_per_elem,
@@ -6228,7 +6228,6 @@ static nlohmann::json fea_run_static_impl(
     if (tightened) {
         if (!r.ok || !contact_report.converged)
             return json{{"ok", false}, {"error", !r.error.empty() ? r.error : "fea_static: the contact between the bolted parts did not settle"}};
-        tightened->joint = tight_joint(contact_set.springs, contact_report, r.displacement, bolt_specs, bolts);
         tightened->bonds = std::move(bond_springs);
         tightened->points = std::move(points);
         tightened->tets = std::move(tets);
@@ -8252,7 +8251,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
              r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr,
              heated ? &steady_load->held_heat_mpa : nullptr},
-            *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts);
+            *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
+            bolted ? &tight.joint : nullptr);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
         for (const std::string& text : texts) {
             if (!out.contains("warnings")) out["warnings"] = json::array();

@@ -31,6 +31,7 @@ struct BoltSpec {
     double d = 0.0, seat_radius = 0.0, engagement = 0.0;  // mm
     double preload = 0.0, area = 0.0, proof = 0.0;        // N, mm^2, MPa
     double k_axial = 0.0, k_side = 0.0;                   // N/mm
+    double endurance = 0.0;                               // MPa: how far the pull may swing each way, for ever
 };
 
 // {"head", "nut", "size", "grade"?, "preload_n"? | "torque_nm"? + "nut_factor"?, "tapped"?,
@@ -51,6 +52,43 @@ using FaceWeights = std::function<std::vector<double>(const std::unordered_set<i
 bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights,
                FeaBolt& out, std::string& error);
 
+// The tightened and loaded joint as springs, for motions too small to open it or make it slide: every contact point that is
+// pressed holds in all directions, one that slides only along its normal, and the bolts pull as they do.
+struct TightJoint {
+    std::vector<RowSpring> springs;
+    double pressed_mm2 = 0.0, touching_mm2 = 0.0;  // of the faces that can touch
+
+    // What it carries, for judging whether a motion is that small.
+    struct Point {  // between faces that the bolts clamp, pressed together or not
+        std::vector<std::pair<int, double>> opening;  // node, weight
+        double k = 0.0;                               // N/mm
+        Eigen::Vector3d normal, arm;                  // arm: from the axis of the nearest bolt, mm
+        int face = 0, bolt = 0;                       // of `faces`, and the nearest of `bolts`
+        double press_n = 0.0, area_mm2 = 0.0;         // below zero: open, and this much is missing until it touches
+        bool slides = false;
+    };
+    struct Grip {                                             // around one bolt
+        Eigen::Vector4d steady_n = Eigen::Vector4d::Zero();   // what the steady loads ask of it: the force, and the twist over arm_mm
+        double arm_mm = 0.0;                                  // where the friction acts, on average
+    };
+    struct Face {
+        int group = 0;
+        double tightened_n = 0.0, clamp_n = 0.0;  // clamp before the steady loads and with them
+        double friction = 0.0;
+        std::vector<Grip> grips;  // one per bolt
+    };
+    struct Bolt {
+        std::string name;
+        FeaBolt seat;
+        Eigen::Vector3d axis;
+        double k_axial = 0.0, k_side = 0.0, pull_n = 0.0, area_mm2 = 0.0, proof_n = 0.0, endurance_mpa = 0.0;
+        Eigen::Vector2d side_n = Eigen::Vector2d::Zero();
+    };
+    std::vector<Point> points;
+    std::vector<Face> faces;
+    std::vector<Bolt> bolts;
+};
+
 // Tighten, then load. `report` gets the result's "bolts" block; `tightened` the contact state
 // before the working loads. With no working load the tightened state is the answer.
 FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa,
@@ -61,16 +99,6 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              const std::vector<BoltSpec>& specs, std::vector<FeaBolt> bolts, double friction,
                              FeaContactReport& tightened, FeaContactReport& loaded, nlohmann::json& report,
                              const SimCancelToken& cancel_token = {}, const FeaMaterials& materials = {},
-                             const std::vector<int>& roller_dofs = {});
-
-// The tightened joint as springs, for motions too small to open it or make it slide: every contact point that is pressed
-// holds in all directions, one that slides only along its normal, and the bolts pull as they do.
-struct TightJoint {
-    std::vector<RowSpring> springs;
-    double pressed_mm2 = 0.0, touching_mm2 = 0.0;  // of the faces that can touch
-};
-TightJoint tight_joint(const std::vector<ContactSpring>& contact, const FeaContactReport& state,
-                       const std::vector<double>& displacement, const std::vector<BoltSpec>& specs,
-                       const std::vector<FeaBolt>& bolts);
+                             const std::vector<int>& roller_dofs = {}, TightJoint* joint = nullptr);
 
 }  // namespace chudware::sim

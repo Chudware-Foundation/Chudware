@@ -119,7 +119,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /76: the acceleration of a shaken part counts the modes that were not solved.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/77";
+constexpr const char* kCacheSchema = "chudware-simcache/78";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

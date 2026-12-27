@@ -6,6 +6,7 @@
 #include <tuple>
 
 #include "sim/fixed_face_stress.h"
+#include "sim/shaken_joint.h"
 
 namespace chudware::sim {
 namespace {
@@ -17,11 +18,7 @@ constexpr double kMostFos = 15.0;  // as in a static study
 constexpr double kMostLife = 1e9;  // s, thirty years: longer than any shaking
 constexpr double kLives = 4.0;     // how many times as long a part has to last, NASA GSFC-STD-7000, 2.4.2.1
 
-double rounded(double value) {
-    char text[32];
-    std::snprintf(text, sizeof text, "%.6g", value);
-    return std::strtod(text, nullptr);
-}
+double rounded(double value) { return six_digits(value); }
 
 bool positive(const json& value) { return value.is_number() && std::isfinite(value.get<double>()) && value.get<double>() > 0.0; }
 
@@ -260,7 +257,7 @@ double machined_endurance(double endurance_mpa, double ultimate_mpa) {
 
 json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
                     const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges,
-                    const SimCancelToken& cancel, std::vector<std::string>& warnings) {
+                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint) {
     std::vector<const char*> factor_keys;  // beside part.strengths
     const auto all = [&](auto&& known) { return !of_node.empty() && std::all_of(of_node.begin(), of_node.end(), known); };
     const auto add = [&](const char* key, auto&& value) {
@@ -284,6 +281,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         else sine["levels"] = motion.levels;
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
+        if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, "the sine", warnings);
         out["sine"] = std::move(sine);
     }
     if (!motion.psd.empty()) {
@@ -294,6 +292,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         json random = block(r, part, factor_keys, loose_tets, inner_edges, "the random shaking", motion.duration_s, warnings);
         random["sigmas"] = kSigmas;
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
+        if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, "the random shaking", warnings);
         out["random"] = std::move(random);
     }
     if (!motion.shock.empty()) {
@@ -308,6 +307,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         shock["q"] = motion.shock_q;
         shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
         shock["max_accel_g"] = rounded(r.accel_g);
+        if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, "the shock", warnings);
         out["shock"] = std::move(shock);
         char text[400];
         if (motion.damping < 0.999 / (2.0 * motion.shock_q)) {

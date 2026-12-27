@@ -315,6 +315,9 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
 
     // The whole stress and what swings of it can be highest at different frequencies.
     double most = -1.0, farthest = -1.0, most_tiring = -1.0, tiring_hz = 0.0;
+    out.waves.resize(static_cast<Eigen::Index>(response.terms()), static_cast<Eigen::Index>(sweep.size()));
+    for (std::size_t w = 0; w < sweep.size(); ++w) out.waves.col(static_cast<Eigen::Index>(w)) = response.at(sweep[w]) * level(sweep[w]);
+    out.waves_hz = sweep;
     for (const double hz : sweep) {
         if (stopped(cancel)) return out.error = "cancelled", out;
         look(hz, [&](std::size_t i, const Six& re, const Six& im, double moved) {
@@ -431,6 +434,7 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
     }
     // Independent stress states whose squares add up to the mean square.
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> states(product);
+    out.waves = (states.eigenvectors() * states.eigenvalues().cwiseMax(0.0).cwiseSqrt().asDiagonal()).cast<std::complex<double>>();
     const std::size_t nodes = response.nodes();
     const std::vector<std::vector<double>> strengths = response.strengths();
     std::vector<double> stress(nodes, 0.0), moved(nodes, 0.0);
@@ -562,6 +566,7 @@ ShakenStress shaken_by_shock(const ShakenPart& part, const BaseMotion& motion, c
         parts(row, last) = -response.share_of(m) * rest;
     }
     parts(0, last) = rest;
+    out.waves = parts.cast<std::complex<double>>();
     const auto stress_of = [&](const Eigen::VectorXd& weights, std::size_t node) {
         Six sum = Six::Zero();
         for (Eigen::Index t = 0; t < terms; ++t)

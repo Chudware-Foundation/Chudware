@@ -481,6 +481,48 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
         kit::dimText(a.get_ref<const std::string &>().c_str());
   };
 
+  // The bolts and the faces they clamp. `shaken`: at the worst moment of the shaking.
+  const auto boltTables = [&](const json &report, bool shaken) {
+    table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Of proof load"}, "Bolt",
+          [&](const json &b, kit::MetricRow &row, std::string &tip) {
+            const double used = numberOf(b, "proof_used", 0.0);
+            row.metric = textOf(b, "name", "Bolt");
+            row.values = {{force(numberOf(b, "bolt_force_n", 0.0))},
+                          {percent(used), used > 1.0    ? kit::Tone::Err
+                                          : used > 0.95 ? kit::Tone::Warn
+                                                        : kit::Tone::Neutral}};
+            if (shaken)
+              tip = "The shaking pulls " + force(numberOf(b, "added_by_shaking_n", 0.0)) +
+                    " more and less on it. With what stays on the part it carries " +
+                    force(numberOf(b, "side_force_n", 0.0)) + " sideways.";
+            else
+              tip = textOf(b, "size", "") + " " + textOf(b, "grade", "") + ", tightened to " +
+                    force(numberOf(b, "preload_n", 0.0)) + ". The load adds " +
+                    force(numberOf(b, "added_by_load_n", 0.0)) + " along the bolt and " +
+                    force(numberOf(b, "side_force_n", 0.0)) + " sideways.";
+          });
+    table("clamp", rowsOf(report, "clamped_faces"), "friction_needed_n",
+          {"Clamp left", "Slip safety"}, "Clamped faces",
+          [&](const json &f, kit::MetricRow &row, std::string &tip) {
+            row.metric = "Pair " + kit::fmtValue(numberOf(f, "group", 0.0) + 1.0, 3);
+            double kept = 0.0, slip = 0.0;
+            const bool haveKept = finiteNumber(f, "clamp_kept", kept);
+            const bool haveSlip = finiteNumber(f, "slip_safety_factor", slip);
+            row.values = {{haveKept ? percent(kept) : "\xe2\x80\x94",
+                           haveKept && kept < 0.05   ? kit::Tone::Err
+                           : haveKept && kept < 0.25 ? kit::Tone::Warn
+                                                     : kit::Tone::Neutral},
+                          {haveSlip ? kit::fmtValue(slip, 3) : "No side load",
+                           haveSlip && slip < 1.0   ? kit::Tone::Err
+                           : haveSlip && slip < 1.5 ? kit::Tone::Warn
+                                                    : kit::Tone::Neutral}};
+            tip = "Pressed together with " + force(numberOf(f, shaken ? "clamp_left_n" : "clamp_in_service_n", 0.0)) +
+                  (shaken ? " at the least. Friction can hold " : " under load. Friction can hold ") +
+                  force(numberOf(f, "friction_available_n", 0.0)) + " and needs to hold " +
+                  force(numberOf(f, "friction_needed_n", 0.0)) + ".";
+          });
+  };
+
   if (!jointVerdict(s, "bolts").empty()) {
     const json &report = s.advResult["bolts"];
     if (kit::cardBegin("bolt_results", "Bolts", "study_contact")) {
@@ -491,39 +533,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       else
         kit::inlineStatus(textOf(report, "headline", "").c_str(), tone);
       caveats(report);
-      table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Of proof load"}, "Bolt",
-            [&](const json &b, kit::MetricRow &row, std::string &tip) {
-              const double used = numberOf(b, "proof_used", 0.0);
-              row.metric = textOf(b, "name", "Bolt");
-              row.values = {{force(numberOf(b, "bolt_force_n", 0.0))},
-                            {percent(used), used > 1.0    ? kit::Tone::Err
-                                            : used > 0.95 ? kit::Tone::Warn
-                                                          : kit::Tone::Neutral}};
-              tip = textOf(b, "size", "") + " " + textOf(b, "grade", "") + ", tightened to " +
-                    force(numberOf(b, "preload_n", 0.0)) + ". The load adds " +
-                    force(numberOf(b, "added_by_load_n", 0.0)) + " along the bolt and " +
-                    force(numberOf(b, "side_force_n", 0.0)) + " sideways.";
-            });
-      table("clamp", rowsOf(report, "clamped_faces"), "friction_needed_n",
-            {"Clamp left", "Slip safety"}, "Clamped faces",
-            [&](const json &f, kit::MetricRow &row, std::string &tip) {
-              row.metric = "Pair " + kit::fmtValue(numberOf(f, "group", 0.0) + 1.0, 3);
-              double kept = 0.0, slip = 0.0;
-              const bool haveKept = finiteNumber(f, "clamp_kept", kept);
-              const bool haveSlip = finiteNumber(f, "slip_safety_factor", slip);
-              row.values = {{haveKept ? percent(kept) : "\xe2\x80\x94",
-                             haveKept && kept < 0.05   ? kit::Tone::Err
-                             : haveKept && kept < 0.25 ? kit::Tone::Warn
-                                                       : kit::Tone::Neutral},
-                            {haveSlip ? kit::fmtValue(slip, 3) : "No side load",
-                             haveSlip && slip < 1.0   ? kit::Tone::Err
-                             : haveSlip && slip < 1.5 ? kit::Tone::Warn
-                                                      : kit::Tone::Neutral}};
-              tip = "Pressed together with " + force(numberOf(f, "clamp_in_service_n", 0.0)) +
-                    " under load. Friction can hold " +
-                    force(numberOf(f, "friction_available_n", 0.0)) + " and needs to hold " +
-                    force(numberOf(f, "friction_needed_n", 0.0)) + ".";
-            });
+      boltTables(report, false);
       assumptions(report);
       double pressed = 0.0, touching = 0.0;
       const json joint = s.advResult.value("joint", json());
@@ -532,11 +542,24 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
           return kit::fmtQuantity(mm2 * u.lenFromMm * u.lenFromMm, (std::string(kit::unitText(u.len)) + "\xc2\xb2").c_str(), 3);
         };
         kit::keyValueRow("Pressed together", (area(pressed) + " of " + area(touching)).c_str());
-        kit::dimText("The parts swing joined only there. Whether the shaking makes them slip or opens the joint is not checked.");
+        kit::dimText(s.type == StudyType::Modal ? "The parts swing joined only there. A vibration study says whether shaking makes them slip or opens the joint."
+                                                : "The parts swing joined only there.");
       }
     }
     kit::cardEnd();
   }
+  if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
+    for (const auto &[kind, title] : {std::pair{"sine", "Bolts in the steady vibration"}, {"random", "Bolts in the random vibration"}, {"shock", "Bolts in the shock"}}) {
+      const json &shaking = s.advResult["shaking"];
+      if (!shaking.contains(kind) || !shaking[kind].contains("bolts"))
+        continue;
+      const json &report = shaking[kind]["bolts"];
+      if (kit::cardBegin((std::string("bolts_") + kind).c_str(), title, "study_contact")) {
+        kit::inlineStatus(textOf(report, "headline", "").c_str(), verdictTone(textOf(report, "verdict", "")));
+        boltTables(report, true);
+      }
+      kit::cardEnd();
+    }
 
   // Under a repeated load each weld has a life of its own.
   if (s.type == StudyType::Fatigue && s.advResult.is_object() && s.advResult.contains("welds") &&

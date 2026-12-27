@@ -88,6 +88,13 @@ int main() {
   check(!loaded(json()) && !loaded({{"sine", {{"min_fos", 2.0}}}}), "shaking alone");
   check(loaded({{"random", {{"peak_parts_mpa", {{"steady", 12.0}, {"shaking", 30.0}}}}}}), "with a steady load");
 
+  using ui::vibration::joint;
+  check(joint(json()).first.empty() && joint({{"sine", {{"min_fos", 2.0}}}}).first.empty(), "no bolts, no joint");
+  json bolted = {{"sine", {{"bolts", {{"verdict", "pass"}, {"headline", "It holds."}}}}},
+                 {"random", {{"bolts", {{"verdict", "fail"}, {"headline", "It slips."}}}}},
+                 {"shock", {{"bolts", {{"verdict", "marginal"}, {"headline", "Little margin."}}}}}};
+  check(joint(bolted).first == "fail" && joint(bolted).second == "In the random vibration: It slips.", "the worst joint", joint(bolted).second);
+
   if (failures == 0) std::printf("vibration limits: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

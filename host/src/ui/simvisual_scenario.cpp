@@ -1751,6 +1751,19 @@ void buildStates() {
         d["mesh_fineness"] = 0.5;
         return true;
     }, true});
+    // And shaken from side to side, so hard that the joint slips in the random part.
+    s.push_back({"vibration_bolted", "sim_new_freqresp", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-18, 200, 57.5})});
+        d["loads"] = json::array();
+        d["material"] = {{"name", "steel_a36"}, {"E_mpa", 200000.0}, {"nu", 0.29}, {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}};
+        d["bolts"] = json::array({{{"head", {0, 200, 77}}, {"nut", {0, 200, 50}}, {"size", "M5"}, {"grade", "8.8"}}});
+        d["masses"] = json::array({{{"faces", json::array({flat(st, {0, 0, 1}, {0, 200, 77})})}, {"mass_g", 5000.0}, {"at", {0, 200, 97}}}});
+        d["adv"]["fr_dir"] = 0;
+        d["sine_levels"] = {{5, 1.0}, {20, 5.0}, {100, 5.0}};
+        d["psd_breakpoints"] = chudware::sim::launch_levels("gevs_qualification");
+        d["mesh_fineness"] = 0.5;
+        return true;
+    }, true});
     // A rib on a plate, welded along both sides and pushed to and fro.
     s.push_back({"welded_rib", "sim_new_fatigue", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {0, 0, -1}, {0, 300, 50})});
@@ -1853,7 +1866,7 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if ((s.name == "bolted_plates" || s.name == "modal_bolted") && !std::exchange(g.plates, true)) {
+        if ((s.name == "bolted_plates" || s.name == "modal_bolted" || s.name == "vibration_bolted") && !std::exchange(g.plates, true)) {
             sm.handleCommand(st, "sim_material");
             const auto plate = [&](const char* name, double height, double z) {
                 return applyModel(st, json::array({boxOp(name, "new", 36, 36, height, {0, 200, z})})) &&
@@ -1963,9 +1976,9 @@ void simVisualTick(AppState& st) {
         if (st.rpc.busy() && pipingNow() - g.since < 60.0) return;
         if (!g.tabled) capture(s.name + "_result");
         // These stand below the first screen.
-        if (const char* below = s.name == "modal_bodies" ? "Mode shape" : s.name == "modal_bolted" ? "Clamped faces" : nullptr) {
+        if (const char* below = s.name == "modal_bodies" ? "Mode shape" : s.name == "modal_bolted" ? "Clamped faces" : s.name == "vibration_bolted" ? "Bolts in the random vibration" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
-            if (pipingNow() - g.since < 12.0) {
+            if (pipingNow() - g.since < (s.name == "vibration_bolted" ? 40.0 : 12.0)) {
                 scenario_detail::shotScrollTo(below);
                 return;
             }

@@ -58,6 +58,7 @@ struct JointLayer {
 double member_stiffness(const std::vector<JointLayer>& layers, double d, double bearing_d);
 // Bolt stiffness of unthreaded plus threaded grip (Shigley Eq. 8-17).
 double bolt_stiffness(const ThreadSize& s, double E, double grip, double unthreaded);
+double thread_endurance(double d);  // MPa each way, whatever the grade and preload (VDI 2230)
 
 // Shear engagement needed for a tapped thread to outlast `bolt_force` (Shigley 8-5; von Mises).
 double strip_engagement(double d, double bolt_force, double tapped_yield);

@@ -6765,8 +6765,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         temperature    : heat, as in run_fea_modal. Its stress counts too.
         masses         : what the part carries, as in run_fea_modal. They swing with it.
         bolts, interfaces : how the parts are held together, as in run_fea_modal. The parts move as
-                         they do while the bolts keep them pressed and nothing slips. Whether the
-                         shaking makes them slip or opens the joint is not checked.
+                         they do while the bolts keep them pressed and nothing slips, and
+                         shaking.*.bolts says whether that lasts.
 
         Returns {ok, freqs_hz, shaking, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
         per_mode, citation, limitations}, random:{per_mode, total_grms, input_grms, ...} | degraded,
@@ -6784,7 +6784,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
-        Bolt preload is not in it, also with bolts: add that stress from a static study. Damping sets the size of
+        Bolt preload is not in it, also with bolts: add that stress from a static study. With bolts each
+        kind of shaking has its own bolts {verdict, headline, bolts, clamped_faces} at its worst moment:
+        the pull in each bolt with preload (proof_used), endurance_fos of its thread, clamp_kept and
+        slip_safety_factor. On "fail" the joint slips or opens, and the frequencies and stresses, which
+        take it as tight, no longer hold: raise the preload or add bolts. The top-level bolts is before
+        any shaking. Damping sets the size of
         every resonance, so state where zeta comes from.
         """
         try:

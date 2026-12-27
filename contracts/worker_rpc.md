@@ -5430,3 +5430,15 @@ parts then swing with their faces joined where they are pressed together, and wi
 bolts. The reply has `bolts`, the report of `sim_run_static`, and `joint {pressed_area_mm2, touching_area_mm2}`, but no `interfaces`. Warnings of
 the report start with `bolts:`. `temperature` is refused. Contact without bolts is refused as before. `run_fea_modal` and
 `run_fea_frequency_response` take `bolts`, and the second now `interfaces` too.
+
+## Whether a bolted joint holds while it shakes (2026-12-27, additive)
+
+With `study.bolts` and `base_motion`, each of `shaking.sine`, `shaking.random` and `shaking.shock` has `bolts {verdict, headline, bolts, clamped_faces}` at
+its worst moment, steady loads and preload included. `verdict` is `pass`, `marginal` or `fail`.
+- `bolts[] {name, bolt_force_n, added_by_shaking_n, side_force_n, proof_used, swing_stress_mpa, endurance_fos}`: `added_by_shaking_n` is the swing
+  each way. `endurance_fos` is at most 15 and missing for a shock.
+- `clamped_faces[] {group, clamp_left_n, clamp_kept, friction_needed_n, friction_available_n, slip_safety_factor, lifts_off_percent,
+  closes_percent, slip_at_hz}`: `slip_safety_factor` is null without a side load, and `slip_at_hz` comes for the sine only.
+- Warnings start with `bolt_overloaded:`, `bolt_tires:`, `joint_opens:`, `joint_slips:` or `joint_moves:`.
+- `vibration_spec` does not pass when one of the verdicts is `fail`; `verdict.checks` then ends with `{check: "bolts", passed: false, reason}`.
+The top-level `bolts` stays the state before any shaking.

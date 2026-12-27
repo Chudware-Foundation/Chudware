@@ -1436,6 +1436,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/mesh_size_band.cpp
       sim/stress_path.cpp
       sim/shaking_study.cpp
+      sim/shaken_joint.cpp
       sim/body_load.cpp
       sim/heat_load.cpp
       sim/fea_run.cpp

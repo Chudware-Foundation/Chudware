@@ -974,6 +974,9 @@ def test_bolted_plates_swing_slower_than_glued_ones(tools):
     assert shaken["ok"], shaken
     assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3)
     assert shaken["joint"] == held["joint"]
+    tight = shaken["shaking"]["sine"]["bolts"]
+    assert tight["verdict"] == "pass", tight
+    assert tight["bolts"][0]["bolt_force_n"] >= held["bolts"]["bolts"][0]["preload_n"], (tight, held["bolts"])
 
     saved = [s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_modal"][-1]
     assert saved["bolts"][0]["nut"] and saved["joint_results"]["bolts"]["bolts"], saved

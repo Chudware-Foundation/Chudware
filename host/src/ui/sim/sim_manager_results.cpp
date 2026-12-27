@@ -2020,7 +2020,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         verdict = strength.text + " " + verdict;
       if (!limits.text.empty())
         verdict = limits.text + " " + verdict;
-      if (limits.over || limits.open || strength.fails)
+      const auto [joint, says] = vibration::joint(haveRes ? res.value("shaking", nlohmann::json()) : nlohmann::json());
+      if (joint == "fail")
+        verdict = says + " " + verdict;
+      if (limits.over || limits.open || strength.fails || joint == "fail")
         status = kit::Status::Failed;
     } else if (s.type == StudyType::ThermalFea && haveRes) {
       const auto sm = res.value("summary", nlohmann::json::object());

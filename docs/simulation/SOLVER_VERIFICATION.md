@@ -432,8 +432,8 @@ stiffness: near buckling the same error of the mesh weighs more. Until December 
    each bolt with its own stiffness. That is added to `K`, and everything above holds for the sum. ∎
 
 `joint` says how much of the touching faces is pressed together. Where the pressure is only just zero the smallest swing opens or closes a
-point, but that is a line and has no area. Vibration that overcomes the grip or the clamp makes a joint softer and damps it. The study
-does not check that.
+point, but that is a line and has no area. Vibration that overcomes the grip or the clamp makes a joint softer and damps it. A vibration
+study checks that ("Whether a bolted joint holds" below).
 
 **A part that turns.** Seen from the part, which turns steadily with `ω` about the axis `n`, supports and pull stand still.
 1. A point at `r` that moves by `u` is accelerated by `u″ + 2ω × u′ + ω × (ω × (r + u))`. The part that `r` gives is the pull of P19. It is
@@ -531,6 +531,23 @@ Resonances inside the band that were not solved are missing from the stress. The
 Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
 static study.
 
+**Whether a bolted joint holds.** The frequencies and stresses above take the joint as tight. This checks it.
+1. The joint is a linear spring here, so the pull in a bolt, the clamp of two faces and the friction around each bolt are linear in the
+   movement. They are read from `u_s` and from every mode, and added with the same factors as the stress.
+2. The steady loads and the tightening come from the contact study (P16), and the shaking is added to them.
+3. Sine: 72 moments of the cycle at every frequency of the sweep. Between two of them a swing is missed by at most 0.1 % of itself.
+4. Random: the movement is a sum of independent parts, so the root mean square of a force is the square root of the sum of their squares. It
+   is taken three times, over all directions of the force together. Shock: every part at its peak at once, as for the stress.
+5. In both, the least clamp is set against the largest friction force, though they need not come together. So the slip safety factor is
+   never too high. The friction that is needed counts the force around each bolt and its twist, as in a contact study. ∎
+
+`clamp_kept`, `slip_safety_factor` and `proof_used` have the limits of the contact study. `endurance_fos` is what the thread stands for ever
+against the swing of its stress: VDI 2230's `0.85 (150/d + 45)` MPa, or Goodman beside the preload if that is less. Bending of the bolt is not
+in it. `lifts_off_percent` and `closes_percent` say how much of the pressed area comes apart for a moment, and how much of the open area
+meets. Then the joint is softer one way and stiffer the other, and its frequency depends on the level. On two thin rings pulled at the rim
+the stiffness changed by 2 % one way and by 60 % the other when 30 % of the pressed area lifted. Above 25 % of either a warning
+says that the frequencies are approximate.
+
 `Γ_i` must use the full mass matrix `M`, supported nodes included. Guessing it from nodal averages
 gave answers up to four times wrong, depending on how the mesh was graded (section 4).
 
@@ -553,6 +570,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `frequencies and buckling with a far end that slides, and half a beam for the whole one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [C++] `the launch levels are those of the NASA standard`
+[C++] `bolts: shaking loads the joint with the mass that it carries`
 [C++] `a shock never stresses a beam more than its response spectrum says (tet10)`
 [C++] `a shaken beam that carries a steady load is judged by both stresses together`
 [C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`,
@@ -2535,7 +2553,7 @@ How far each solver can be relied on today:
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
 | Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads take enough modes to move 90 % of the mass |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, the stress of tightened bolts does not |
-| Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. Check that with the peak forces in a contact study. Glued faces instead read too high. No comparison with a measured joint yet |
+| Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. No comparison with a measured joint yet |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |

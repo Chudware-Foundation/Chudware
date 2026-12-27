@@ -446,6 +446,15 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     assert late["passed"] is False and "resonances above it are missing" in late["checks"][0]["reason"]
 
 
+def test_a_bolted_joint_that_slips_passes_no_limit():
+    harmonic = {"sweep_hz": [1.0, 10.0], "peak_accel_g": 1.0}
+    holds, slips = ({"sine": {"min_fos": 3.0, "bolts": {"verdict": v}}} for v in ("marginal", "fail"))
+    assert evaluate_vibration_spec({"max_peak_accel_g": 2.0}, harmonic, None, holds)["passed"] is True
+    late = evaluate_vibration_spec({"max_peak_accel_g": 2.0}, harmonic, None, slips)
+    assert late["passed"] is False
+    assert late["checks"][0]["passed"] is True and "does not hold in the sine" in late["checks"][1]["reason"]
+
+
 def test_spec_verdict_none_when_no_spec():
     assert evaluate_vibration_spec(None, {"peak_accel_g": 1.0}, None) is None
     assert evaluate_vibration_spec({}, {"peak_accel_g": 1.0}, None) is None
