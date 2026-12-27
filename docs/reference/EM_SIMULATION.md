@@ -77,6 +77,9 @@ ecad_antenna_* tools ──> antenna_bridge.py ──> antenna_model.py ──> 
 
 Key seams:
 
+- `fdfd.py` assembles the five-point stencil for all active cells one direction at a time.
+  At each wall face, TE drops the outward flux and TM adds twice the face weight to the
+  diagonal. The same rule applies at the grid edge and along a stair-stepped circular wall.
 - `OpenEmsAdapter.build_plan(spec)` is pure (spec → mesh lines / modal ports / boundaries /
   Gaussian excitation plan); plan-builder unit tests run without the solver.
 - `openems.py` is the only way to the solver. `Case` writes openEMS's XML, starts the program, reads its
