@@ -780,7 +780,7 @@ def test_n_modes_is_the_only_mode_count_slot_on_every_tool_that_takes_it():
     each of the three solvers has exactly ONE parameter a mode COUNT could mean, so no
     spelling of "how many modes" can be misrouted."""
     import inspect
-    for tool, default in (("run_fea_modal", 6), ("run_fea_frequency_response", 6),
+    for tool, default in (("run_fea_modal", 6), ("run_fea_frequency_response", None),
                           ("run_fea_buckling", 4)):
         params = inspect.signature(at._bind_tool(tool)).parameters
         assert params["n_modes"].default == default, (tool, params["n_modes"])
