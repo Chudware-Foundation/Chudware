@@ -5,6 +5,7 @@ import asyncio
 import json
 from collections import deque
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -164,6 +165,39 @@ def test_reconnect_duplicate_commit_is_not_applied_twice() -> None:
     result = asyncio.run(scenario())
     assert applied == [1]
     assert [event["seq"] for event in result["events"]] == [1]
+
+
+@pytest.mark.parametrize("advertised", [False, True])
+def test_join_canonicalizes_snapshot_once(advertised, monkeypatch) -> None:
+    document = _document(3)
+    message = _joined(document, 3)
+    expected = state_hash(document)
+    if advertised:
+        message["state_hash"] = expected
+    canonical = Mock(wraps=live_client._canonical_bytes)
+    monkeypatch.setattr(live_client, "_canonical_bytes", canonical)
+    install = Mock(return_value=None)
+    client = _primed(install_snapshot=install)
+    asyncio.run(client._handle_joined(message))
+    canonical.assert_called_once_with(document)
+    install.assert_called_once_with(document, expected)
+    assert client.last_seq == 3
+
+
+@pytest.mark.parametrize(("fields", "reason"), [
+    ({"state_hash": "sha256:" + "0" * 64}, "hash_mismatch"),
+    ({"state_hash": ""}, "invalid_hash"),
+    ({"item_id": "other"}, "wrong_session"),
+    ({"snapshot": {"encoding": "canonical-json", "document": []}}, "invalid_snapshot"),
+])
+def test_invalid_join_does_not_install_snapshot(fields, reason) -> None:
+    install = Mock()
+    client = _primed(install_snapshot=install)
+    with pytest.raises(LiveClientError) as error:
+        asyncio.run(client._handle_joined({**_joined(_document(3), 3), **fields}))
+    assert error.value.reason == reason
+    install.assert_not_called()
+    assert client.last_seq == 0
 
 
 def test_identical_reconnect_snapshot_is_not_installed_twice() -> None:
