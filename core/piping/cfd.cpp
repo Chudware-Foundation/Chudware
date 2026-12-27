@@ -2,7 +2,10 @@
 // kernel-free functions). Contract-shaped soft failures throughout.
 #include "piping/cfd.h"
 
+#include <algorithm>
 #include <cmath>
+#include <map>
+#include <string>
 
 namespace chudware::piping {
 namespace {
@@ -202,7 +205,15 @@ ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
         // dp_kpa carries the sign of the flow (to -> from is negative); the loss is its size.
         dp_1d_kpa = std::abs(num(target.value("dp_kpa", ojson(0.0))));
     } else {
-        // Total network drop: sum all link dp_kpa (conservative: worst-case path)
+        // The links add up to one loss only where they follow each other.
+        std::map<std::string, int> meet;
+        for (const auto& lk : links)
+            for (const char* end : {"from", "to"})
+                if (lk.contains(end)) ++meet[lk[end].dump()];
+        const auto ends = std::count_if(meet.begin(), meet.end(), [](const auto& node) { return node.second == 1; });
+        if (!meet.empty() && (ends != 2 || std::any_of(meet.begin(), meet.end(), [](const auto& node) { return node.second > 2; })))
+            return jerr("the network has branches, so its links do not add up to the loss of one run",
+                        "pass run_id, the link that the CFD was solved for");
         dp_1d_kpa = 0.0;
         for (const auto& lk : links) dp_1d_kpa += std::abs(num(lk.value("dp_kpa", ojson(0.0))));
     }

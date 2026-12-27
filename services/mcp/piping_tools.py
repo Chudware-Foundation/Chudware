@@ -987,7 +987,8 @@ def register_piping_tools(mcp) -> None:
         ``piping_cfd_handoff``) and the output of ``run_pipe_flow`` (or its ``cfd`` field) and:
 
         * Compares the CFD ``total_loss_pa`` with the 1D drop of ``run_id`` (default: the run
-          the CFD was solved for, else the sum over all links).
+          the CFD was solved for, else the sum over all links). A network with branches
+          has no such sum and needs ``run_id``.
         * Reports PASS / FAIL at ``tolerance_pct`` (default 20 %), or INCONCLUSIVE when the CFD
           result is not rated ``verified`` or not converged.
         * Checks every pipe link for velocity limits (> 3 m/s = erosion advisory for

@@ -258,6 +258,18 @@ def test_verify_fail_outside_tolerance():
     assert res["deviation_pct"] > 20.0
 
 
+def test_verify_refuses_to_add_up_branches():
+    link = {"dp_kpa": 10.0, "velocity_ms": 1.0}
+    cr = _mock_cfd_result(20000.0)
+    in_line = [{**link, "id": "a", "from": "n0", "to": "n1"}, {**link, "id": "b", "from": "n1", "to": "n2"}]
+    res = ch.verify_pressure_drop({"ok": True, "links": in_line}, cr)
+    assert res["ok"] and res["dp_1d_kpa"] == 20.0, res
+    side_by_side = [{**link, "id": "a", "from": "n0", "to": "n1"}, {**link, "id": "b", "from": "n0", "to": "n1"}]
+    res = ch.verify_pressure_drop({"ok": True, "links": side_by_side}, cr)
+    assert res["ok"] is False and "branches" in res["reason"], res
+    assert ch.verify_pressure_drop({"ok": True, "links": side_by_side}, cr, run_id="a")["dp_1d_kpa"] == 10.0
+
+
 def test_verify_velocity_limit_flagged():
     """Links exceeding 3 m/s are flagged in velocity_limits.violations."""
     sr = dict(_mock_solve_result())

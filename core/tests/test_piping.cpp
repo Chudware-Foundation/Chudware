@@ -883,6 +883,12 @@ TEST_CASE("cfd: verify 1D vs 3D pressure drop + velocity advisory") {
     CHECK(verify_pressure_drop(two, cfd, 20.0)["dp_1d_kpa"].get<double>() ==
           doctest::Approx(dp).epsilon(0.001));
 
+    // Without a run, two pipes side by side have no sum to compare with.
+    ojson nameless = cfd;
+    nameless.erase("one_d_breakdown");
+    CHECK(verify_pressure_drop(res, nameless, 20.0)["dp_1d_kpa"].get<double>() == doctest::Approx(dp).epsilon(0.001));
+    CHECK(verify_pressure_drop(two, nameless, 20.0)["reason"].get<std::string>().find("branches") != std::string::npos);
+
     // Agreement means nothing from a CFD result that is not rated verified or not converged.
     for (const char* change : {R"({"accuracy":{"rating":"approximate"}})", R"({"accuracy":null})",
                                R"({"converged":false})"}) {
