@@ -15,7 +15,7 @@ Endpoints:
   sim_openfoam_start/status/cancel  airflow study of the Simulate panel on OpenFOAM, as a
                       sim.jobs background job (the job run_cfd_accurate starts).
   sim_run_contact     CalculiX nonlinear contact two-block proxy (run_fea_contact).
-  sim_freq_response   modal-superposition harmonic + Miles random post-processing over
+  sim_freq_response   modal-superposition sine and random post-processing over
                       a C++ core sim_run_modal result (run_fea_frequency_response's
                       math, engine_oracle/sim/vibration.py).
   ecad_thermal_handoff  board JSON -> solved thermal FEA study + aicad.simhandoff/1
@@ -288,7 +288,7 @@ def _sim_freq_response(params: dict) -> dict:
     """Validate and post-process a core modal result into harmonic and random response."""
     try:
         from ..sim.vibration import (
-            band_warning, evaluate_vibration_spec, harmonic_response, miles_response, with_resonances)
+            band_warning, checked_points, evaluate_vibration_spec, harmonic_response, random_response, with_resonances)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"vibration post-processing unavailable: {exc}",
                 "hint": "numpy is required for the frequency-response leg"}
@@ -326,7 +326,11 @@ def _sim_freq_response(params: dict) -> dict:
         if raw_sweep:
             sweep = [float(f) for f in raw_sweep]
         else:
-            sweep = [10.0 * (2000.0 / 10.0) ** (i / 199.0) for i in range(200)]
+            low, high = 10.0, 2000.0
+            if params.get("sine_levels"):
+                points = checked_points(params["sine_levels"], "sine_levels", "g")
+                low, high = points[0][0], points[-1][0]
+            sweep = [low * (high / low) ** (i / 199.0) for i in range(199)] + [high]
         if not sweep or any(not math.isfinite(f) or f <= 0.0 for f in sweep):
             raise ValueError("sweep_hz must contain finite positive frequencies")
         sweep = with_resonances(sweep, freqs)
@@ -334,10 +338,10 @@ def _sim_freq_response(params: dict) -> dict:
         harmonic = harmonic_response(
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
             participation=participation, excitation_dir=excitation_dir, sweep_hz=sweep,
-            zeta=zeta, base_accel_g=base_accel)
+            zeta=zeta, base_accel_g=base_accel, sine_levels=params.get("sine_levels") or None)
         psd_input = params.get("psd_breakpoints")
         if psd_input:
-            random: dict = miles_response(
+            random: dict = random_response(
                 freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
                 participation=participation, excitation_dir=excitation_dir,
                 psd_breakpoints=psd_input, zeta=zeta)
@@ -345,7 +349,7 @@ def _sim_freq_response(params: dict) -> dict:
         else:
             random = {"ok": False, "reason": "no_psd_provided",
                       "hint": "Provide psd_breakpoints=[[f_hz, g2_per_hz], ...] for "
-                              "random-vibration GRMS via Miles' equation."}
+                              "the response to random vibration."}
         spec = params.get("vibration_spec")
         if spec is not None and not isinstance(spec, dict):
             raise ValueError("vibration_spec must be an object")

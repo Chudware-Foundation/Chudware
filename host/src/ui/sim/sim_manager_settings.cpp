@@ -202,11 +202,21 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Vibration input").above(0.0).empty("10 to 2,000 Hz")
                     .tip("Frequencies to calculate the response at. The part's resonances between the "
                          "first and the last are always added."));
+  out.push_back(form::table("/sine_levels", "Sine levels", {"Frequency (Hz)", "Level (g)"})
+                    .in("Vibration input").atLeast(0.0)
+                    .tip("For a sine whose level changes with the frequency, as in a launcher's user guide. It "
+                         "takes the place of the base input. Enter a frequency twice for a step."));
   out.push_back(form::table("/psd_breakpoints", "Random vibration",
                             {"Frequency (Hz)", "Level (g\xc2\xb2/Hz)"})
                     .in("Vibration input").atLeast(0.0)
                     .tip("The test spectrum. With it the study also reports the overall random "
                          "response."));
+  out.push_back(form::table("/shock_levels", "Shock spectrum", {"Frequency (Hz)", "Level (g)"})
+                    .in("Vibration input").atLeast(0.0)
+                    .tip("The shock response spectrum of a separation or another shock, as in a launcher's user guide."));
+  out.push_back(form::number("/shock_q", "Q of the shock spectrum", "")
+                    .in("Vibration input").atLeast(0.5).empty("10").prune()
+                    .tip("The Q the spectrum was made with, nearly always 10. The part's own damping ratio should then be 0.05."));
   out.push_back(form::number("/vibration_spec/max_peak_accel_g", "Peak acceleration", "g")
                     .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune());
   out.push_back(form::number("/vibration_spec/max_grms", "Random response", "g")

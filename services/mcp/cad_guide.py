@@ -327,19 +327,29 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   for a weldment modelled as one solid. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
-run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,
-  psd_breakpoints, vibration_spec, ...) — harmonic + random vibration response.
+run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g, sine_levels,
+  psd_breakpoints, shock_levels, vibration_spec, ...) — harmonic + random vibration and shock.
   Answers "does this part resonate and fail under the vibe spec", not just "what are its
   natural frequencies". Builds on run_fea_modal's modes via modal superposition:
-    Harmonic: SDOF-per-mode transmissibility sweep → response acceleration (g) vs frequency
-              (peak_accel_g, peak_freq_hz). base_accel_g sets the input amplitude.
+    Harmonic: response acceleration (g) vs frequency (peak_accel_g, peak_freq_hz).
+              base_accel_g sets the input amplitude, or sine_levels=[[f_hz, g], ...] a level
+              that changes with the frequency, as in launcher user guides.
               sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
               "band_warning" means modes above the last solved one are missing: raise n_modes.
               Until then no limit in vibration_spec passes.
-    Random:   Miles' equation per mode (Steinberg Eq. 6.6) → per-mode + total GRMS.
+    Random:   base motion and modes together over the whole spectrum → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER
               assumes a default vibration profile).
+    Launch:   levels of the launcher's user guide first. If they are not known,
+              psd_breakpoints="gevs_qualification" (NASA GSFC-STD-7000), "gevs_acceptance" or
+              "gevs_workmanship"; {"profile": ..., "mass_kg": m} for a unit above 22.7 kg.
+              Run each axis by itself. run_fea_modal says how much of the mass the modes move:
+              take enough for 90 % along each axis, and past the end of the spectrum.
+    Shock:    shock_levels=[[f_hz, g], ...] is a shock response spectrum (separation, pyro), with
+              shock_q=10 and zeta=0.05. shaking.shock takes every mode at its peak at the same
+              moment, so its stress and max_accel_g are never too low; likely_von_mises_mpa is the
+              usual estimate. "shock_modes:" in the warnings: raise n_modes.
     Stress:   shaking.sine (at base_accel_g) and shaking.random (three times the root mean
               square): max_von_mises_mpa and where, max_disp_mm against the supports, min_fos
               against yield, endurance_fos against endless life of a machined surface. Below 1
@@ -488,7 +498,7 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   large un-netted plated holes, or explicit mount_holes=[[x,y],…]) and fixes them, runs
   the core modal solve, FLAGS every natural frequency inside the excitation band
   (default 20-2000 Hz random-vibe screening), then estimates the 3-sigma board
-  deflection at the worst in-band mode (Miles' response, Z=9.8*G/f^2) and screens each
+  deflection at the worst in-band mode (random response, Z=9.8*G/f^2) and screens each
   component against Steinberg's 0.00022*B/(C*h*r*sqrt(L)) deflection limit — a CITED
   HEURISTIC for solder-joint fatigue risk, not a life prediction. Default PSD is a
   flat 0.04 g^2/Hz screening level (echoed as an assumption); pass the qualification

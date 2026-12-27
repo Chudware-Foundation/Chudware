@@ -1133,19 +1133,19 @@ def audit_thermal_transient() -> None:
 def audit_vibration() -> None:
     print("\n--- FAMILY: vibration / frequency response (services.sim.vibration) ---")
     try:
-        from services.sim.vibration import harmonic_response, miles_response
+        from services.sim.vibration import harmonic_response, random_response
         from services.sim.multiphysics_rpc import WORKER_METHODS
     except ModuleNotFoundError as exc:
         _skip("frequency_response [harmonic]", f"dependency import failed: {exc}",
               install="pip install numpy")
-        _skip("frequency_response [Miles]", f"dependency import failed: {exc}",
+        _skip("frequency_response [random]", f"dependency import failed: {exc}",
               install="pip install numpy")
         _skip("frequency_response [input guard]", f"dependency import failed: {exc}",
               install="pip install numpy")
         return
     except Exception as exc:  # noqa: BLE001
         for name in ("frequency_response [harmonic]",
-                     "frequency_response [Miles]",
+                     "frequency_response [random]",
                      "frequency_response [input guard]"):
             _record(name, "BROKEN", f"module import failed: {exc}")
         return
@@ -1177,20 +1177,21 @@ def audit_vibration() -> None:
 
     try:
         psd = 0.01
-        random = miles_response(
+        random = random_response(
             freqs_hz=[0.0, 20.0], mode_shapes_flat=shapes, n_nodes=2,
             participation=[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], excitation_dir=[1.0, 0.0, 0.0],
-            psd_breakpoints=[[10.0, psd], [100.0, psd]], zeta=zeta)
-        expected = math.sqrt(math.pi / 2.0 * 20.0
+            psd_breakpoints=[[0.01, psd], [1e5, psd]], zeta=zeta)
+        # One oscillator under white noise. The spectrum ends at 1e5 Hz, so next to nothing is missing.
+        expected = math.sqrt(math.pi / 2.0 * 20.0 * (1.0 + 4.0 * zeta * zeta)
                              * (1.0 / (2.0 * zeta)) * psd)
         got = float(random["total_grms"])
         err = _pct_err(got, expected)
-        _record("frequency_response [Miles]",
+        _record("frequency_response [random]",
                 "VALIDATED" if err < 0.01 else "BROKEN",
-                f"flat-PSD GRMS={got:.7f} vs Miles {expected:.7f} "
+                f"flat-PSD GRMS={got:.7f} vs {expected:.7f} "
                 f"(err={err:.5f}%)")
     except Exception as exc:  # noqa: BLE001
-        _record("frequency_response [Miles]", "BROKEN", f"runtime error: {exc}")
+        _record("frequency_response [random]", "BROKEN", f"runtime error: {exc}")
 
     try:
         bad = WORKER_METHODS["sim_freq_response"]({"freqs_hz": [20.0]}, lambda _: None)

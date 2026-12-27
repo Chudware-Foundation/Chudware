@@ -35,6 +35,7 @@
 #include "doc_tabs.h"
 #include "legend.h"
 #include "scenarios_internal.h"
+#include "sim/launch_levels.h"
 #include "sim/loose_note.h"
 #include "sim/sim_scene.h"
 #include "sim_manager.h"
@@ -1521,6 +1522,27 @@ void buildStates() {
     s.push_back({"modal_turning", "sim_new_modal", turns, true});
     s.push_back({"modal_turning_settings", "sim_new_modal", turns, false, 60, "@Loads"});
     s.push_back({"vibration_load", "sim_new_freqresp", carries, true});
+    // A launch: a sine as in a launcher's user guide, and NASA's general random levels.
+    s.push_back({"vibration_launch", "sim_new_freqresp", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        d["adv"]["fr_dir"] = 0;
+        d["sine_levels"] = {{5, 1.0}, {20, 10.0}, {100, 10.0}};
+        d["psd_breakpoints"] = chudware::sim::launch_levels("gevs_qualification");
+        d["n_modes"] = 12;
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
+    s.push_back({"vibration_shock", "sim_new_freqresp", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        d["adv"]["fr_dir"] = 0;
+        d["adv"]["fr_zeta"] = 0.05;
+        d["shock_levels"] = {{100, 20.0}, {1000, 1000.0}, {10000, 1000.0}};
+        d["n_modes"] = 12;
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
     s.push_back({"weight_mass", "sim_new_static", [motor](AppState& st, json& d) {
         d["loads"] = json::array();
         d["gravity_g"] = {0, 0, -5};

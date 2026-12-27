@@ -79,6 +79,9 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
                                          ? " The colors count the steady load. The movement leaves it out." : "";
             return (sine ? "One full swing at " + kit::fmtQuantity(hz, "Hz", 4) +
                               ", where the stress is highest, slowed down. The movement is relative to the supports."
+                    : field == "shaking_shock"
+                        ? std::string("How far the shock bends the part at most, if every mode reaches its peak at the same moment. "
+                                      "The movement is relative to the supports.")
                         : "The movement that adds most to the stress, at three times its root mean square. Random "
                           "shaking mixes it with others.") + load;
         }

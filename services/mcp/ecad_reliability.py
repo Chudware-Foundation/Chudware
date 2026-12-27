@@ -13,7 +13,7 @@ Tool:
                     positions) -> fixed BCs at the mounts -> core modal solve
                     (sim_run_modal) -> natural frequencies flagged against the
                     excitation band (default 20-2000 Hz random-vibe screening) ->
-                    Miles'-equation response at the worst in-band mode -> board
+                    random response at the worst in-band mode -> board
                     deflection estimate -> Steinberg 3-sigma deflection-limit screen
                     per component (HEURISTIC, cited — not a life prediction).
 
@@ -35,7 +35,7 @@ deflection limit for ~20e6 random-vibration stress cycles,
 with B = board edge length parallel to the component, h = board thickness, L =
 component length, r = relative position factor (1.0 at the board center) and C = a
 component-packaging constant. The estimated board deflection comes from the classic
-Z(in) = 9.8 * G / f^2 relation at the worst in-band mode's Miles'-equation GRMS
+Z(in) = 9.8 * G / f^2 relation at the worst in-band mode's GRMS
 response (x3 for 3-sigma). THIS IS A SCREENING HEURISTIC — it flags solder-joint
 fatigue RISK; it is NOT a life prediction (no cycle counting, no joint geometry).
 
@@ -515,7 +515,7 @@ def register_ecad_reliability_tools(mcp) -> None:
         3. Core modal solve (sim_run_modal, tet10) -> modes table; every natural
            frequency inside [band_lo_hz, band_hi_hz] is FLAGGED (default 20-2000 Hz —
            the common random-vibe screening band).
-        4. Random response at the worst in-band mode via Miles' equation
+        4. Random response at the worst in-band mode
            (participation-scaled, services.sim.vibration). psd_breakpoints
            [[f_hz, g2_per_hz], ...] sets the input; DEFAULT = flat 0.04 g^2/Hz across
            the band (NAVMAT P-9492-class screening level, simplified flat — echoed in
@@ -799,14 +799,14 @@ def register_ecad_reliability_tools(mcp) -> None:
         response: dict = {"available": False}
         response_error = None
         try:
-            from services.sim.vibration import miles_response  # STAYS: no C++ counterpart
+            from services.sim.vibration import random_response  # STAYS: no C++ counterpart
             shapes = res.get("mode_shapes")
             n_nodes = res.get("n_nodes")
             if (not isinstance(shapes, list) or not shapes
                     or isinstance(n_nodes, bool) or not isinstance(n_nodes, int)
                     or n_nodes <= 0):
                 raise ValueError("modal solve returned no valid mode shapes/n_nodes")
-            rand = miles_response(
+            rand = random_response(
                 freqs_hz=freqs, mode_shapes_flat=shapes, n_nodes=n_nodes,
                 participation=res.get("participation") or [],
                 excitation_dir=[0.0, 0.0, 1.0],
@@ -879,7 +879,7 @@ def register_ecad_reliability_tools(mcp) -> None:
         result = sh.attach({
             **base, "ok": complete, "solved": True, "dry_run": False,
             "complete": complete, "pass": passed,
-            "solver": "C++ core modal (tet10) + Miles'-equation modal response",
+            "solver": "C++ core modal (tet10) + modal random response",
             "n_nodes": res.get("n_nodes"), "n_dof": res.get("n_dof"),
             "modes": modes, "f1_hz": round(f1, 2),
             "band": {"lo_hz": lo, "hi_hz": hi,

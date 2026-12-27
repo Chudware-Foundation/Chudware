@@ -58,6 +58,12 @@ int main() {
   part = strength({{"sine", {{"min_fos", 0.5}, {"inner_corner", {{"affected", {"min_fos"}}, {"elsewhere", {{"min_fos", 2.5}}}}}}}});
   check(!part.fails && *part.fos == 2.5 && part.text == "The part does not yield while it shakes.", "corner", part.text);
 
+  // A shock comes once: it has no endless-life factor, but it can break what the vibration does not.
+  part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}, {"shock", {{"min_fos", 2.0}}}});
+  check(!part.fails && *part.fos == 2.0 && *part.endures == 1.4, "shock holds", part.text);
+  part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}, {"shock", {{"min_fos", 0.9}}}});
+  check(part.fails && part.text == "The part yields while it shakes.", "shock breaks", part.text);
+
   using ui::vibration::loaded;
   check(!loaded(json()) && !loaded({{"sine", {{"min_fos", 2.0}}}}), "shaking alone");
   check(loaded({{"random", {{"peak_parts_mpa", {{"steady", 12.0}, {"shaking", 30.0}}}}}}), "with a steady load");

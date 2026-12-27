@@ -441,7 +441,18 @@ acceleration `a(t)` along the unit rigid motion `r`.
    `q_i″ + 2ζω_i q_i′ + ω_i² q_i = −Γ_i a`, with `Γ_i = φ_iᵀM r / φ_iᵀM φ_i`.
 3. For `a = A e^{iωt}` and `ρ = ω/ω_i`, the total acceleration at a point is
    `A (r + Σ Γ_i φ_i ρ² / (1 − ρ² + 2iζρ))`. The terms are complex: they must be added with their
-   phases, not as magnitudes. ∎
+   phases, not as magnitudes.
+4. In random shaking with the spectrum `W(f)` its mean square is `∫ W |r + Σ …|² df`, the area below the spectrum of the
+   response. The integral is taken over the given band, with 360 points around every resonance. ∎
+
+Until December 2026 step 4 used Miles' equation, `√(π f_i Q W(f_i) / 2)` for every mode. It leaves out the motion of the supports, and it
+takes the input to go on at `f_i` beyond the end of the spectrum. Under NASA's launch levels (20 to 2000 Hz) it gave the tip of a beam
+38 % too little at 10 Hz and 5 times too much at 3000 Hz. Between 60 and 1900 Hz the two agree within 3 %.
+
+A sine can have a level that changes with the frequency (`sine_levels`). The equations are linear, so the response at each frequency is that
+to 1 g times the level there. The highest one is looked for at every resonance and every corner of the levels. The general launch levels
+`gevs_qualification`, `gevs_acceptance` and `gevs_workmanship` are tables 2.4-3 and 2.4-4 of NASA GSFC-STD-7000. Their areas give the overall
+levels printed there: 14.1, 10.0 and 6.8 g.
 
 **Stress while it shakes.** Stress needs the relative motion `v`, and all of it, not only what the solved modes hold.
 1. For the same `a`, `v = −A g Σ Γ_i φ_i H_i / ω_i²` with `H_i = 1 / (1 − ρ² + 2iζρ)`, over all modes.
@@ -462,6 +473,23 @@ acceleration `a(t)` along the unit rigid motion `r`.
    tension, 0 where the load only presses. This is the rule of the fatigue study.
 9. The whole stress and what swings of it can be highest at different frequencies, so each safety factor is the lowest over
    the whole sweep. ∎
+
+**A shock.** A shock is given by its response spectrum `S(f)`: the highest acceleration of an oscillator of frequency `f` on the same supports.
+1. At the peak of `q_i` its speed is 0, so `ω_i² |q_i| = |Γ_i| · |acceleration of the oscillator| ≤ |Γ_i| S(f_i)`. This holds for
+   any damping, if the spectrum was made with that of the part.
+2. The spectrum does not say when each mode peaks. But `√B` is a seminorm, so at every moment
+   `√B(σ) ≤ Σ_i |Γ_i| S(f_i) √B(σ_i) / ω_i² + S_r √B(σ_r)`. That is the reported stress. Modes of one frequency, as in a
+   square bar, have the same `q_i / Γ_i` at every moment, so they are added with their signs first. A mesh
+   splits them a little. Two oscillators that differ by a share `δ` in frequency drift apart by at most `δ / (e ζ)` of their peak before they
+   have died down, and modes count as one up to `δ = ζ / 20`, which is under 2 %.
+3. `σ_r` is what the solved modes do not hold: the stress of `u_s` less that of every mode at rest. Modes above the solved ones follow the
+   supports, and `S_r` is the highest level from the last solved frequency on. This step is exact only for modes that follow the supports, so
+   a warning comes when the spectrum still rises beyond the last solved mode.
+4. The absolute acceleration is bounded in the same way: `Σ |Γ_i φ_i| S(f_i) + |r − Σ Γ_i φ_i| S_r`. ∎
+
+The likely stress is the usual estimate: the complete quadratic combination of the modes, or their sum with signs where that is more, as in a
+stiff part. It is no bound. Three half-sine shocks of 0.4, 2 and 11 ms were followed step by step on a beam: the bound lies 1.4 % below to
+16 % above the highest stress at the clamp (what is below is the mesh).
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
@@ -484,6 +512,8 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: a slow vibration of a free part is told from its rigid motions`
 [C++] `frequencies and buckling with a far end that slides, and half a beam for the whole one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
+[C++] `the launch levels are those of the NASA standard`
+[C++] `a shock never stresses a beam more than its response spectrum says (tet10)`
 [C++] `a shaken beam that carries a steady load is judged by both stresses together`
 [C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`,
 `the frequency of a tube in the shape that buckles falls to zero as outside pressure nears its buckling pressure`
@@ -1033,6 +1063,8 @@ fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibratio
 | Static, tet10 | CalculiX, same mesh, three parts | displacement 0.00003 %; stress 0.3 to 1.1 % rms of the peak |
 | Modal, tet10 | CalculiX, same mesh, three parts, six modes | 0.004 % |
 | Vibration of a shaken beam: acceleration | Closed form, three gradings | 0.5 % |
+| The same: stress in a shock | Beam theory followed step by step through three half-sine shocks | at most 1.4 % below and 16 % above |
+| The same, random | One oscillator under white noise (Crandall and Mark) and under NASA's launch levels, 10 to 3000 Hz | 0.2 % |
 | The same: stress, steady and random | Closed form with five modes | 0.6 % along the beam; 2.5 % at the clamp |
 | Fatigue, five mean-stress rules | Hand calculation | none to 6 digits |
 | Circuits: operating points | ngspice 47 | 0.01 % |

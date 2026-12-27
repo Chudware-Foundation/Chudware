@@ -3179,6 +3179,28 @@ def _modal_solve_n(n_modes: int, free_free: bool) -> int:
     return n_modes + 6 if free_free else n_modes
 
 
+def _launch_levels(given: Any) -> tuple:
+    """(points, None) for a list, (points, where they come from) for the name of a standard's levels."""
+    if isinstance(given, str) and not given.lstrip().startswith(("[", "{")):
+        given = {"profile": given.strip()}
+    elif isinstance(given, str):
+        given = json.loads(given)
+    if not isinstance(given, dict):
+        return given, None
+    if unknown := set(given) - {"profile", "mass_kg"}:
+        raise ValueError(f"psd_breakpoints has unsupported keys {sorted(unknown)!r}; use profile and mass_kg.")
+    params = {"profile": str(given.get("profile") or "")}
+    if given.get("mass_kg") is not None:
+        params["mass_kg"] = _finite_float(given["mass_kg"], "psd_breakpoints.mass_kg")
+        if params["mass_kg"] <= 0.0:
+            raise ValueError("psd_breakpoints.mass_kg must be above 0.")
+    levels = cb.call("sim_launch_levels", params)
+    if not levels.get("ok"):
+        raise ValueError(f"psd_breakpoints: {levels.get('error')}")
+    unit = f", for a unit of {params['mass_kg']:g} kg" if "mass_kg" in params else ""
+    return levels["psd"], f"{levels['source']}{unit}, {levels['grms']:.3g} g RMS"
+
+
 def _log_sweep(lo: float, hi: float, count: int = 200) -> list:
     return [lo * (hi / lo) ** (i / (count - 1.0)) for i in range(count)]
 
@@ -3474,7 +3496,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         band_warning,
         evaluate_vibration_spec,
         harmonic_response,
-        miles_response,
+        random_response,
         with_resonances,
     )
 
@@ -3488,18 +3510,19 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
     }
     harm = harmonic_response(
         sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
-        base_accel_g=float(meta.get("base_accel_g") or 1.0), **kwargs
+        base_accel_g=float(meta.get("base_accel_g") or 1.0), sine_levels=meta.get("sine_levels"), **kwargs
     )
     if psd is not None:
-        rand: dict = miles_response(psd_breakpoints=psd, **kwargs)
+        rand: dict = random_response(psd_breakpoints=psd, **kwargs)
         rand["ok"] = True
+        if meta.get("psd_source"):
+            rand["input"] = meta["psd_source"]
     else:  # honest degrade — NEVER assume a default vibration profile
         rand = {
             "ok": False,
             "reason": "no_psd_provided",
             "hint": "Provide psd_breakpoints=[[f_hz, g2_per_hz], ...] "
-            "(e.g. from the qualification spec) for random-"
-            "vibration GRMS via Miles' equation.",
+            "from the qualification spec, or \"gevs_qualification\" for NASA's general launch levels.",
         }
     # The value at every node is for the app's picture.
     shaking = {
@@ -6633,7 +6656,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         sweep_hz: Optional[Union[list, str]] = None,
         zeta: float = 0.02,
         base_accel_g: float = 1.0,
-        psd_breakpoints: Optional[Union[list, str]] = None,
+        psd_breakpoints: Optional[Union[list, dict, str]] = None,
         vibration_spec: Optional[Union[dict, str]] = None,
         n_modes: int = 6,
         material: Optional[Union[str, dict]] = None,
@@ -6644,13 +6667,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         body_loads: Optional[dict] = None,
         masses: Optional[list] = None,
         temperature: Optional[dict] = None,
+        sine_levels: Optional[Union[list, str]] = None,
+        shock_levels: Optional[Union[list, str]] = None,
+        shock_q: float = 10.0,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
         Extends run_fea_modal into a frequency-response solve by modal superposition:
-        each mode becomes an SDOF oscillator (participation-factor weighted); harmonic
-        response uses the classical transmissibility sweep, random response uses Miles'
-        equation per mode (Steinberg 2000 Eq. 6.6). Modes combine by SRSS.
+        the base motion and every mode are added with their phases, at each frequency of a sine
+        and over the whole spectrum of a random input.
 
         fixtures       : face queries held fixed (base/support) — same syntax as run_fea_modal.
         excitation_dir : base-excitation unit direction [dx,dy,dz]; default [0,0,1] (Z-up axis).
@@ -6662,9 +6687,21 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          vibration_spec cannot pass before that.
         zeta           : modal damping ratio (default 0.02 = 2% — an assumption, echoed back).
         base_accel_g   : harmonic base input amplitude in g (default 1.0 = unit sweep).
+        sine_levels    : [[f_hz, g], ...] instead, when the level of the sine changes with the
+                         frequency, as in launcher user guides. Straight on log-log paper, no input
+                         outside; give a frequency twice for a step.
         psd_breakpoints: [[f_hz, psd_g2_per_hz], ...] random-vibration input (log-log
-                         interpolated). OMITTED → the random field returns
-                         {ok:false, reason:"no_psd_provided"} — no default profile is assumed.
+                         interpolated, nothing outside). For a part going to space whose launcher's
+                         levels are not known: "gevs_qualification" (NASA GSFC-STD-7000, 14.1 g RMS
+                         from 20 to 2000 Hz), "gevs_acceptance" or "gevs_workmanship"; for a unit
+                         above 22.7 kg {"profile": "gevs_qualification", "mass_kg": 40}, which
+                         lowers them. mass_kg is that of the whole unit on the shaker. OMITTED → the
+                         random field returns {ok:false, reason:"no_psd_provided"} — no default
+                         profile is assumed. Each axis needs a run of its own.
+        shock_levels   : [[f_hz, g], ...], the shock response spectrum of a separation, a pyro or
+                         another shock (absolute acceleration, log-log, its end levels beyond it).
+                         shock_q is the Q it was made with, nearly always 10: use zeta 0.05 with it.
+                         Ask for enough n_modes to reach the frequency where it is highest.
         vibration_spec : any of {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
                          "min_endurance_factor": x} → pass/fail `verdict`
                          (the DAG verify-node end condition). Omitted → verdict is null.
@@ -6675,9 +6712,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         masses         : what the part carries, as in run_fea_modal. They swing with it.
 
         Returns {ok, freqs_hz, shaking, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
-        per_mode, citation, limitations}, random:{per_mode, total_grms, ...} | degraded,
+        per_mode, citation, limitations}, random:{per_mode, total_grms, input_grms, ...} | degraded,
         verdict, damping_assumption}. `shaking` says whether the part survives: shaking.sine at
-        base_accel_g and, with a PSD, shaking.random at three times its root mean square, each
+        base_accel_g and, with a PSD, shaking.random at three times its root mean square, and with
+        shock_levels shaking.shock, where every mode peaks at the same moment, so it is never too low
+        (likely_von_mises_mpa is the usual estimate, max_accel_g bounds the acceleration), each
         with max_von_mises_mpa, max_disp_mm (relative to the supports), min_fos (against yield)
         and endurance_fos (against endless life of a machined surface; below 1 it cracks in
         time). max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
@@ -6736,26 +6775,28 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     sweep = sorted({sweep[0], sweep[1], *_log_sweep(*sweep)[1:-1]})
             else:
                 sweep = _log_sweep(10.0, 2000.0)
-            psd = None
+            from services.sim.vibration import checked_points  # noqa: PLC0415
+            psd = psd_source = None
             if psd_breakpoints is not None:
-                psd_breakpoints = require_list(
-                    psd_breakpoints,
-                    "psd_breakpoints",
-                    "a non-empty list of [f_hz, psd_g2_per_hz] pairs",
-                )
-                if not psd_breakpoints:
-                    raise ValueError("psd_breakpoints cannot be empty when supplied.")
-                psd = []
-                for i, point in enumerate(psd_breakpoints):
-                    if not isinstance(point, (list, tuple)) or len(point) != 2:
-                        raise ValueError(
-                            f"psd_breakpoints[{i}] must be [f_hz, g2_per_hz]."
-                        )
-                    f = _finite_float(point[0], f"psd_breakpoints[{i}][0]")
-                    level = _finite_float(point[1], f"psd_breakpoints[{i}][1]")
-                    if f <= 0.0 or level <= 0.0:
-                        raise ValueError("PSD frequencies and levels must both be > 0.")
-                    psd.append((f, level))
+                psd_breakpoints, psd_source = _launch_levels(psd_breakpoints)
+                psd = checked_points(
+                    require_list(psd_breakpoints, "psd_breakpoints", "a list of [f_hz, psd_g2_per_hz] pairs"),
+                    "psd_breakpoints", "g2_per_hz")
+                if psd_source:
+                    bc_notes.append(
+                        f"psd_breakpoints: {psd_source}. General levels for when the launcher's own are not "
+                        "known: use those of the launcher and the place in it once you have them.")
+            if sine_levels is not None:
+                sine_levels = checked_points(
+                    require_list(sine_levels, "sine_levels", "a list of [f_hz, g] pairs"), "sine_levels", "g")
+                if sweep_hz is None:
+                    sweep = _log_sweep(sine_levels[0][0], sine_levels[-1][0])
+            if shock_levels is not None:
+                shock_levels = checked_points(
+                    require_list(shock_levels, "shock_levels", "a list of [f_hz, g] pairs"), "shock_levels", "g")
+                shock_q = _finite_float(shock_q, "shock_q")
+                if shock_q < 0.5:
+                    raise ValueError("shock_q must be 0.5 or more; it is nearly always 10.")
             if vibration_spec is not None:
                 vibration_spec = require_mapping(
                     vibration_spec,
@@ -6785,8 +6826,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "damping": zeta,
                 "accel_g": base_accel_g,
                 "sweep_hz": sweep,
-                # One point has no width, so there is no random stress.
-                **({"psd": psd} if psd and len({f for f, _ in psd}) > 1 else {}),
+                **({"sine_levels": sine_levels} if sine_levels else {}),
+                **({"psd": psd} if psd else {}),
+                **({"shock_levels": shock_levels, "shock_q": shock_q} if shock_levels else {}),
             }
             ctx.update({
                 "analysis": "fea_frequency_response",
@@ -6795,7 +6837,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "sweep_hz": sweep,
                 "zeta": zeta,
                 "base_accel_g": base_accel_g,
+                "sine_levels": [list(p) for p in sine_levels] if sine_levels else None,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,
+                "psd_source": psd_source,
                 "vibration_spec": vibration_spec,
             })
             _autosave_all_open()

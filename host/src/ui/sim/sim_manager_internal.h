@@ -29,6 +29,7 @@
 #include "saved_result.h"
 #include "../widgets/kit.h" // kit::dimText — the app-wide dim/secondary prose renderer
 #include "materials/isotropic_refusal.h"
+#include "sim/launch_levels.h"
 
 namespace ui {
 
@@ -108,6 +109,30 @@ inline bool isStaticFamily(StudyType t) {
 
 // Studies of how a part swings. Loads are optional there: they stay while it vibrates and change how stiff it is.
 inline bool vibrates(StudyType t) { return t == StudyType::Modal || t == StudyType::FreqResponse; }
+
+// How hard the supports of a vibration study shake.
+inline std::string shakingText(const Study &s) {
+  const auto points = [&](const char *key) {
+    std::vector<chudware::sim::SpectrumPoint> out;
+    if (!s.definition.is_object() || !s.definition.contains(key)) return out;
+    try {
+      out = s.definition[key].get<std::vector<chudware::sim::SpectrumPoint>>();
+    } catch (const nlohmann::json::exception &) { // an unfinished table
+    }
+    return out;
+  };
+  const char *g = kit::unitText(kit::Unit::gAccel);
+  std::string text = kit::fmtQuantity(s.frBaseG, g);
+  if (const auto levels = points("sine_levels"); !levels.empty()) {
+    const auto [least, most] = std::minmax_element(levels.begin(), levels.end(),
+                                                   [](const auto &a, const auto &b) { return a[1] < b[1]; });
+    text = ((*least)[1] < (*most)[1] ? kit::fmtValue((*least)[1], 3) + " to " : "") + kit::fmtQuantity((*most)[1], g);
+  }
+  if (const double rms = chudware::sim::spectrum_rms(points("psd_breakpoints")); std::isfinite(rms) && rms > 0.0)
+    text += " and " + kit::fmtQuantity(rms, g, 3) + " RMS";
+  if (points("shock_levels").size() > 1) text += " and a shock";
+  return text;
+}
 
 // Studies in which each body can have a material of its own.
 inline bool takesBodyMaterials(StudyType t) { return isStaticFamily(t) || t == StudyType::Fatigue || vibrates(t); }
@@ -625,6 +650,7 @@ inline std::string factorText(double factor) {
 inline const ResultField kShakingFields[] = {
     {"shaking_sine", "Peak stress, steady vibration", 0},
     {"shaking_random", "Peak stress, random vibration", 0},
+    {"shaking_shock", "Peak stress, shock", 0},
 };
 
 // Fields a FLOW study's overlay carries. kind 3 = velocity (m/s,
@@ -753,7 +779,7 @@ inline void fieldMeta(const AppState &st, const std::string &chunk, std::string 
     return;
   if (scan(kFlowFields, kNFlowFields))
     return;
-  if (scan(kShakingFields, 2))
+  if (scan(kShakingFields, (int)std::size(kShakingFields)))
     return;
   label = chunk;
   unit = "";

@@ -24,8 +24,12 @@ struct BaseMotion {
     Eigen::Vector3d direction = Eigen::Vector3d::UnitZ();  // unit length
     double damping = 0.02;                                 // share of critical, the same for every mode
     double accel_g = 1.0;                                  // of the sine
+    std::vector<std::array<double, 2>> levels;             // Hz, g, rising: of the sine instead of accel_g; none outside. At a
+                                                           // step the frequency stands twice, and the higher level counts
     std::vector<double> sweep_hz;                          // where the sine is looked at; resonances between them are added
     std::vector<std::array<double, 2>> psd;                // Hz, g^2/Hz, rising frequency; no input outside
+    std::vector<std::array<double, 2>> shock;              // Hz, g, rising: the shock response spectrum, absolute acceleration
+    double shock_q = 10.0;                                 // of the oscillators it was made with
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
 };
 
@@ -50,6 +54,8 @@ struct ShakenStress {
                                         // strongest share of random shaking
     double disp_mm = 0.0;               // highest movement relative to the supports, without that of the steady load
     double disp_at_hz = 0.0;
+    double likely_mpa = 0.0;            // shock: the peak as the usual estimate has it, where peak_mpa is never exceeded
+    double accel_g = 0.0;               // shock: no point is accelerated more
     std::string error;                  // non-empty: nothing else is set
 
     FixedFaceStress at_face() const {
@@ -87,5 +93,7 @@ struct ShakenPart {
 
 ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});
 ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});
+// A shock known by its spectrum: how far each oscillator goes, but not when. So every mode counts in full at the same moment.
+ShakenStress shaken_by_shock(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});
 
 }  // namespace chudware::sim

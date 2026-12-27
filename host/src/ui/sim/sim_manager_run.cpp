@@ -1346,6 +1346,11 @@ void SimManager::finishStaticModalPrep(
       if (const auto psd = record.find("psd_breakpoints");
           psd != record.end() && psd->is_array() && psd->size() > 1)
         motion["psd"] = *psd;
+      copyNativeKeys(motion, record, {"shock_levels", "shock_q"});
+      if (record.contains("sine_levels")) {
+        motion["sine_levels"] = record["sine_levels"];
+        if (!record.contains("sweep_hz")) motion.erase("sweep_hz"); // all of them
+      }
     }
     // Canonical mesh aliases are used only when the native key was not explicitly authored.
     for (const auto &alias : {std::pair<const char *, const char *>{"mesh_fineness", "fineness"},
@@ -2345,13 +2350,13 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
       {"base_accel_g", shake.accelG},
   };
   nlohmann::json shaking = modalRes.value("shaking", nlohmann::json::object());
-  for (const char *kind : {"sine", "random"})
+  for (const char *kind : {"sine", "random", "shock"})
     if (shaking.contains(kind))
       for (const char *field : {"von_mises", "movement"}) shaking[kind].erase(field); // in the overlay
   params["shaking"] = shaking;
   copyNativeKeys(params, record,
                  {"excitation_dir", "zeta", "base_accel_g",
-                  "sweep_hz", "psd_breakpoints", "vibration_spec"});
+                  "sweep_hz", "sine_levels", "psd_breakpoints", "vibration_spec"});
   advRunning_ = true;
   advRunningStudyId_ = s.id;
   advStage_ = "Post-processing (modal superposition)";
@@ -2451,8 +2456,13 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
                         (limits.text.empty() ? "" : limits.text + " \xc2\xb7 ") +
                         simJsonText(r.result, "damping_assumption", "damping_assumption", "assumed damping");
           stu.hasResult = true;
-          if (shaking.contains("sine"))
-            showSolvedField(st, stu, modalEvidence, "shaking_sine", simOriginActive(st, this, docId));
+          double most = -1.0; // first the one that stresses the part most
+          std::string strongest;
+          for (const char *kind : {"sine", "random", "shock"})
+            if (double v = 0.0; shaking.contains(kind) && finiteNumber(shaking[kind], "max_von_mises_mpa", v) && v > most)
+              most = v, strongest = std::string("shaking_") + kind;
+          if (!strongest.empty())
+            showSolvedField(st, stu, modalEvidence, strongest.c_str(), simOriginActive(st, this, docId));
           persist(st, docId, stu);
           node_ = SimNode::Results;
           st.addLog("[sim] frequency response done: " + stu.summary);

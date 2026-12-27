@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 #include "sim/fixed_face_stress.h"
 
@@ -21,6 +22,13 @@ double rounded(double value) {
 }
 
 bool positive(const json& value) { return value.is_number() && std::isfinite(value.get<double>()) && value.get<double>() > 0.0; }
+
+// Frequencies that cover a band.
+std::vector<double> band(double low, double high) {
+    std::vector<double> out{low, high};
+    for (int i = 1; i < 200; ++i) out.push_back(low * std::pow(high / low, i / 200.0));
+    return out;
+}
 
 // What throws the peak off, in percent: the elements at the highest stresses differ by so much.
 double mesh_error_percent(const ShakenStress& r, const std::vector<std::uint8_t>& marked) {
@@ -154,7 +162,8 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
     if (found == study.end() || found->is_null()) return {};
     if (!found->is_object()) return "base_motion must be an object";
     for (const auto& [key, value] : found->items())
-        if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd")
+        if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
+            key != "sine_levels" && key != "shock_levels" && key != "shock_q")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
     if (const auto d = found->find("direction"); d != found->end()) {
@@ -181,22 +190,29 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
             if (!positive(f)) return "base_motion.sweep_hz needs positive frequencies";
             read.sweep_hz.push_back(f.get<double>());
         }
-        if (read.sweep_hz.size() == 2 && read.sweep_hz[1] > read.sweep_hz[0]) {  // a band
-            const double low = read.sweep_hz[0], high = read.sweep_hz[1];
-            for (int i = 1; i < 200; ++i) read.sweep_hz.push_back(low * std::pow(high / low, i / 200.0));
-        }
+        if (read.sweep_hz.size() == 2 && read.sweep_hz[1] > read.sweep_hz[0]) read.sweep_hz = band(read.sweep_hz[0], read.sweep_hz[1]);
     }
-    if (const auto psd = found->find("psd"); psd != found->end() && !psd->is_null()) {
-        if (!psd->is_array() || psd->size() < 2 || psd->size() > 1000) return "base_motion.psd needs at least two points [Hz, g^2/Hz]";
-        for (const json& point : *psd) {
+    for (const auto& [name, unit, points] : {std::tuple{"psd", "[Hz, g^2/Hz]", &read.psd}, {"sine_levels", "[Hz, g]", &read.levels},
+                                            {"shock_levels", "[Hz, g]", &read.shock}}) {
+        const auto given = found->find(name);
+        if (given == found->end() || given->is_null()) continue;
+        const std::string key = std::string("base_motion.") + name;
+        if (!given->is_array() || given->size() < 2 || given->size() > 1000) return key + " needs at least two points " + unit;
+        for (const json& point : *given) {
             if (!point.is_array() || point.size() != 2 || !positive(point[0]) || !positive(point[1]))
-                return "each point of base_motion.psd is [Hz, g^2/Hz], both positive";
-            read.psd.push_back({point[0].get<double>(), point[1].get<double>()});
+                return "each point of " + key + " is " + unit + ", both positive";
+            points->push_back({point[0].get<double>(), point[1].get<double>()});
         }
-        std::stable_sort(read.psd.begin(), read.psd.end(), [](const auto& a, const auto& b) { return a[0] < b[0]; });
-        if (!(read.psd.back()[0] > read.psd.front()[0])) return "base_motion.psd covers no frequencies";
+        std::stable_sort(points->begin(), points->end(), [](const auto& a, const auto& b) { return a[0] < b[0]; });
+        if (!(points->back()[0] > points->front()[0])) return key + " covers no frequencies";
     }
-    if (read.sweep_hz.empty() && read.psd.empty()) return "base_motion needs sweep_hz, psd or both";
+    if (read.sweep_hz.empty() && !read.levels.empty()) read.sweep_hz = band(read.levels.front()[0], read.levels.back()[0]);
+    if (const auto q = found->find("shock_q"); q != found->end() && !q->is_null()) {
+        if (!positive(*q) || q->get<double>() < 0.5) return "base_motion.shock_q must be 0.5 or more";
+        read.shock_q = q->get<double>();
+    }
+    if (read.sweep_hz.empty() && read.psd.empty() && read.shock.empty())
+        return "base_motion needs sweep_hz, sine_levels, psd or shock_levels";
     motion = std::move(read);
     return {};
 }
@@ -228,7 +244,8 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         const ShakenStress r = shaken_by_sine(part, motion, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
         json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", warnings);
-        sine["accel_g"] = motion.accel_g;
+        if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
+        else sine["levels"] = motion.levels;
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
         out["sine"] = std::move(sine);
@@ -243,7 +260,36 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
         out["random"] = std::move(random);
     }
-    for (const char* kind : {"sine", "random"})
+    if (!motion.shock.empty()) {
+        ShakenPart once = part;  // one shock tires nothing: only yielding counts
+        std::vector<const char*> keys;
+        if (!factor_keys.empty() && once.strengths.front().ultimate.empty()) keys.push_back(factor_keys.front());
+        once.strengths.resize(keys.size());
+        const ShakenStress r = shaken_by_shock(once, motion, cancel);
+        if (!r.error.empty()) return json{{"error", r.error}};
+        json shock = block(r, once, keys, loose_tets, inner_edges, "the shock", warnings);
+        shock["levels"] = motion.shock;
+        shock["q"] = motion.shock_q;
+        shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
+        shock["max_accel_g"] = rounded(r.accel_g);
+        out["shock"] = std::move(shock);
+        char text[400];
+        if (motion.damping < 0.999 / (2.0 * motion.shock_q)) {
+            std::snprintf(text, sizeof text,
+                          "shock_damping: the shock spectrum is for oscillators with Q = %.3g (%.2g %% damping), and the part has "
+                          "%.2g %%. It can go further than the spectrum says. Use a spectrum for its own damping.",
+                          motion.shock_q, 50.0 / motion.shock_q, 100.0 * motion.damping);
+            warnings.push_back(text);
+        }
+        const auto top = std::max_element(motion.shock.begin(), motion.shock.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });
+        if (part.freqs_hz.back() < (*top)[0]) {
+            std::snprintf(text, sizeof text,
+                          "shock_modes: the shock is strongest from %.4g Hz on, and the last solved mode is at %.4g Hz. What lies above is "
+                          "taken to follow the supports. Solve more modes and compare.", (*top)[0], part.freqs_hz.back());
+            warnings.push_back(text);
+        }
+    }
+    for (const char* kind : kShakingKinds)
         if (out.contains(kind) && !(out[kind]["peak_stress_mesh_error_percent"].is_number() &&
                                     out[kind]["peak_stress_mesh_error_percent"].get<double>() <= 10.0)) {
             warnings.push_back("peak_stress_coarse: the mesh can throw the peak stress under shaking and its safety factor off "

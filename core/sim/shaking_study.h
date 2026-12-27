@@ -17,6 +17,9 @@ namespace chudware::sim {
 // Reads study["base_motion"]. Returns why it cannot be used, empty when it can or is not there.
 std::string read_base_motion(const nlohmann::json& study, std::optional<BaseMotion>& motion);
 
+// The blocks of the result's "shaking".
+inline constexpr const char* kShakingKinds[] = {"sine", "random", "shock"};
+
 struct NodeStrength {
     double yield_mpa = 0.0;      // 0: not known
     double endurance_mpa = 0.0;  // of a polished specimen, 0: not known

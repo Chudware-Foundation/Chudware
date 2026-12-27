@@ -5379,3 +5379,25 @@ tools of many screws can be checked in one request.
   modes they add up to 100.
 
 `run_fea_modal` passes all three on. `sim_freq_response` counts every mode above 0 Hz.
+
+## Launch vibration (2026-12-26, additive)
+
+- `study.base_motion.sine_levels: [[Hz, g], …]` in place of `accel_g`: a sine whose level changes with the frequency, straight between the
+  points on log-log paper, none outside. A frequency that stands twice is a step, where the higher level counts. Without `sweep_hz` all of it is
+  looked at. `shaking.sine` then has `levels` in place of `accel_g`. `sim_freq_response` takes the same `sine_levels`, and `harmonic` returns
+  them in place of `base_accel_g`.
+- `sim_launch_levels {profile, mass_kg?}` returns `{ok, psd: [[Hz, g²/Hz], …], grms, source}`, the general random vibration of NASA
+  GSFC-STD-7000: `gevs_qualification`, `gevs_acceptance` or `gevs_workmanship`. `mass_kg` is that of the whole unit; above 22.7 kg (45.4 for
+  workmanship) the levels fall.
+- `random.total_grms` of `sim_freq_response` is the area below the spectrum of the response: base motion and all modes together, nothing outside
+  the given band. It was Miles' equation. `random.input_grms` is new. `per_mode[].grms` is the acceleration that would bend the part as much if
+  it did not change, and `psd_at_fn_g2_per_hz` is 0 outside the band. A spectrum needs two points with different frequencies.
+- `run_fea_frequency_response` takes `sine_levels`, and for `psd_breakpoints` also the name of a profile or `{profile, mass_kg}`. It says where
+  the levels come from in `random.input`.
+- `study.base_motion.shock_levels: [[Hz, g], …]` is a shock response spectrum (absolute acceleration, its end levels beyond it), made with
+  `shock_q` (10). It gives `shaking.shock`, with the keys of `sine` and `random` but no `endurance_fos`, and `levels`, `q`,
+  `likely_von_mises_mpa` and `max_accel_g`. The stress takes every mode at its peak at the same moment, so it is never too low; the likely
+  one is the complete quadratic combination, or all modes with their signs if that is more. `overlay_aicm` then holds `shaking_shock`.
+  Warnings start with `shock_damping:` or `shock_modes:`. `run_fea_frequency_response` takes `shock_levels` and `shock_q`.
+- With a steady load `endurance_fos` at a held face was up to 9 % too high: the highest value of the nodes capped it, and they read the steady
+  tension at a clamp too low. Now only what swings is capped.

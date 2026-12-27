@@ -164,7 +164,7 @@ def test_random_with_psd(freq_tool):
     rand = out["random"]
     assert rand["ok"] is True
     assert rand["total_grms"] == pytest.approx(12.533, rel=1e-2)
-    assert "Steinberg" in rand["citation"]
+    assert "Crandall" in rand["citation"]
 
 
 # ---------------------------------------------------------------------------

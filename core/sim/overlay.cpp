@@ -17,6 +17,7 @@
 
 #include "geom/aicm.h"
 #include "sim/result_surface.h"
+#include "sim/shaking_study.h"
 #include "util/aicm_handoff.h"
 
 namespace chudware::sim {
@@ -773,7 +774,7 @@ std::string shaking_overlay(const std::vector<double>& vol_points, const std::ve
         why = "a result field is incomplete or holds invalid values";
         const double diagonal = bbox_diag(surface_verts(fs.body));
         std::vector<std::vector<uint8_t>> chunks;
-        for (const std::string kind : {"sine", "random"}) {
+        for (const std::string kind : kShakingKinds) {
             if (!shaking.contains(kind)) continue;
             std::vector<double> stress, movement;
             if (!map_to_surface_direct(fs.surf_to_vol, shaking[kind].at("von_mises").get<std::vector<double>>(), vol_nodes, 1, stress) ||

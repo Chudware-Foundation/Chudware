@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -68,12 +69,13 @@ inline Limits limits(const nlohmann::json &verdict) {
   return out;
 }
 
-// The lowest value of `key` over the sine and the random shaking, each by the part's own places: a value at
+// The lowest value of `key` over the sine, the random shaking and the shock, each by the part's own places: a value at
 // a sharp inner corner or a loose element follows the mesh.
 inline std::optional<double> lowest(const nlohmann::json &shaking, const char *key) {
   std::optional<double> least;
-  for (const char *kind : {"sine", "random"}) {
+  for (const char *kind : {"sine", "random", "shock"}) {
     if (!shaking.is_object() || !shaking.contains(kind)) continue;
+    if (std::string_view(kind) == "shock" && std::string_view(key) == "endurance_fos") continue; // one shock tires nothing
     const auto &block = shaking[kind];
     auto value = loosenote::elsewhere(block, key);
     if (!value && block.contains(key) && block[key].is_number()) value = block[key].get<double>();
@@ -86,7 +88,7 @@ inline std::optional<double> lowest(const nlohmann::json &shaking, const char *k
 // Whether the stress of a load that stays on the part is counted.
 inline bool loaded(const nlohmann::json &shaking) {
   if (!shaking.is_object()) return false;
-  for (const char *kind : {"sine", "random"})
+  for (const char *kind : {"sine", "random", "shock"})
     if (shaking.contains(kind) && shaking[kind].contains("peak_parts_mpa")) return true;
   return false;
 }

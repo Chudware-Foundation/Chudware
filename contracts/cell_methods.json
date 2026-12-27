@@ -3039,6 +3039,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "sim_launch_levels": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "sim_mesh": {
     "cell": "allow",
     "right": "run",

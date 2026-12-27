@@ -18,7 +18,7 @@ services.mcp.core_bridge) exactly like the MCP tools do:
   * Frequency response (multiphysics worker path,
     engine_oracle/sim/multiphysics_rpc.sim_freq_response): the harmonic response
     must peak at the first natural frequency, rigid-body modes must not amplify,
-    and Miles' random leg + spec verdict must be wired.
+    and the random leg + spec verdict must be wired.
 
 TOLERANCE (modal vs Euler-Bernoulli): 5 %.
   Sources of legitimate deviation: coarse-tet10 discretization (measured ~0.1-0.5 %

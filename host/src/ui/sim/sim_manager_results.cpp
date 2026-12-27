@@ -2084,7 +2084,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     }
   } else if (s.type == StudyType::FreqResponse && haveRes) {
     const auto shaking = res.value("shaking", nlohmann::json::object());
-    for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}}) {
+    for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}, {"shock", "Shock"}}) {
       if (!shaking.is_object() || !shaking.contains(kind)) continue;
       const auto &block = shaking[kind];
       std::vector<kit::KeyValueItem> rows;
@@ -2104,6 +2104,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       double raw = 0.0;
       if (finiteNumber(block, "max_von_mises_raw_mpa", raw) && raw > 1.05 * block.value("max_von_mises_mpa", 0.0))
         rows.push_back({"Peak incl. fixtures", kit::fmtQuantity(raw * u.stressFromMpa, kit::unitText(u.stress))});
+      if (finiteNumber(block, "likely_von_mises_mpa", v))
+        rows.push_back({"Likely peak stress", kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress))});
+      if (finiteNumber(block, "max_accel_g", v))
+        rows.push_back({"Largest acceleration", kit::fmtQuantity(v, kit::unitText(kit::Unit::gAccel))});
       if (finiteNumber(block, "peak_stress_hz", v))
         rows.push_back({"Frequency of the peak", kit::fmtQuantity(v, "Hz", 4)});
       if (finiteNumber(block, "max_disp_mm", v)) rows.push_back({"Largest movement", kit::fmtQuantity(v * u.lenFromMm, kit::unitText(u.len))});
@@ -2116,6 +2120,9 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     }
     if (shaking.contains("random"))
       kit::dimText("Random values are three times the root mean square. The part stays below them 99.7 % of the time.");
+    if (shaking.contains("shock"))
+      kit::dimText("A shock spectrum does not say when each mode peaks. The peak stress takes them all at the same moment, so it is "
+                   "never too low. The likely one adds them as they usually fall.");
     if (vibration::loaded(shaking))
       kit::dimText("Stress is that of the steady load and the shaking together. Movement is that of the shaking alone.");
     if (!s.freqs.empty()) {

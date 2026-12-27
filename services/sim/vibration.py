@@ -1,4 +1,4 @@
-"""Vibration frequency-response solver — modal superposition (harmonic) + Miles' equation (random PSD).
+"""Vibration frequency-response solver: modal superposition for sine and random (PSD) input.
 
 Builds on the C++ modal solver's output (``sim_run_modal`` → natural frequencies +
 unit-max-normalized mode shapes) — NO new solver dependency. Pure Python + numpy.
@@ -23,20 +23,23 @@ Harmonic (sine sweep, base excitation):
     motion with their phases, node by node, and reports the largest node.
 
 Random (PSD base input):
-    Miles' equation for the RMS acceleration response of a lightly damped SDOF under a
-    flat-near-resonance base PSD (Steinberg [1], Eq. 6.6):
+    The same sum of the base motion and the modes, with their phases, squared and integrated over the
+    input spectrum W(f) (straight lines on log-log paper, no input outside its ends):
 
-        GRMS_n = sqrt( (pi / 2) * fn * Q * W(fn) ),   Q = 1 / (2 * zeta)
+        GRMS^2 = integral of W(f) |T(f)|^2 df
 
-    with W(fn) the input PSD (g^2/Hz) log-log interpolated at the natural frequency.
-    Per-mode responses are scaled by (Gamma_n / m_n) and combined by SRSS. This is an
-    APPROXIMATION — Miles assumes the input PSD is flat near each resonance and modes
-    respond independently. Do not read more precision into the result than that.
+    For one mode under white noise this is (pi / 2) fn Q W (1 + 4 zeta^2) (Crandall & Mark 1963), which is
+    Miles' equation at low damping. Miles' equation itself is not used: it leaves out the base motion and
+    takes the input to go on at the natural frequency. Under the NASA GEVS levels it gives a part at
+    3000 Hz five times too much, and one at 10 Hz 40 % too little.
+
+    Per mode the result gives the acceleration that would bend the part as much if it did not change
+    (|1 / (1 - r^2 + 2i zeta r)|^2 over the spectrum), which near a resonance is Miles' value.
 
 References
 ----------
-[1] Steinberg, D. S. (2000). "Vibration Analysis for Electronic Equipment", 3rd ed.,
-    Wiley. Miles' equation: Eq. 6.6.
+[1] Crandall, S. H. & Mark, W. D. (1963). "Random Vibration in Mechanical Systems",
+    Academic Press. Response of one oscillator to white noise: Sec. 2.2.
 [2] Craig, R. R. & Kurdila, A. J. (2006). "Fundamentals of Structural Dynamics",
     2nd ed., Wiley. Modal participation / generalized mass: Sec. 12.3; cantilever
     eigenvalue coefficients (beta_1*L = 1.8751): Table 8.1.
@@ -48,9 +51,8 @@ Units: mm / kg / N internally; frequencies Hz; accelerations g; PSD g^2/Hz.
 Known limitations (stated honestly in every result payload):
   * This module gives accelerations only. Stress, movement and safety factors come from the
     engine (``sim_run_modal`` with ``base_motion``, core/sim/fea_vibration.h).
-  * Modes above the solved ones contribute only their static part (harmonic) or nothing
-    (random), so solve modes to well above the highest excitation frequency.
-  * SRSS combination of random modes assumes well-separated modes.
+  * Modes above the solved ones are missing, so solve modes to well above the highest
+    excitation frequency.
 """
 from __future__ import annotations
 
@@ -64,12 +66,10 @@ from . import loose_elements
 _CITATION_HARMONIC = ("Craig & Kurdila 2006, Fundamentals of Structural Dynamics 2e, "
                       "Sec. 12.3 (modal participation); Harris & Piersol 2002, Harris' "
                       "Shock and Vibration Handbook 5e, Ch. 2 Eq. 2.41 (transmissibility)")
-_CITATION_MILES = ("Steinberg 2000, Vibration Analysis for Electronic Equipment 3e, "
-                   "Eq. 6.6 (Miles' equation)")
+_CITATION_RANDOM = ("Crandall & Mark 1963, Random Vibration in Mechanical Systems, Sec. 2.2 (one oscillator "
+                    "under white noise); Craig & Kurdila 2006, Sec. 12.3 (modal participation)")
 _LIMITATIONS = ("Accelerations; stress and movement are in `shaking`. Solve modes to well above "
-                "the highest excitation frequency; random modes are combined by SRSS, which "
-                "assumes they are well separated; Miles assumes flat input PSD near each "
-                "resonance.")
+                "the highest excitation frequency: those above the solved ones are missing.")
 
 
 # ---------------------------------------------------------------------------
@@ -83,25 +83,20 @@ def _damping_ratio(value: float) -> float:
     return zeta
 
 
-def _validated_psd_points(
-    psd_breakpoints: Sequence[Sequence[float]],
-) -> list[tuple[float, float]]:
-    points: list[tuple[float, float]] = []
-    for index, point in enumerate(psd_breakpoints):
-        if len(point) != 2:
-            raise ValueError(f"PSD breakpoint {index} must be [frequency_hz, g2_per_hz]")
-        frequency, density = float(point[0]), float(point[1])
-        if not math.isfinite(frequency) or not math.isfinite(density):
-            raise ValueError("PSD breakpoints must be finite")
-        if frequency <= 0.0 or density <= 0.0:
-            raise ValueError("PSD breakpoints must have positive frequency and PSD")
-        points.append((frequency, density))
-    if not points:
-        raise ValueError("psd_breakpoints is empty")
-    points.sort()
-    if any(right[0] <= left[0] for left, right in zip(points, points[1:])):
-        raise ValueError("PSD breakpoint frequencies must be unique")
-    return points
+def checked_points(points: Any, name: str, unit: str) -> list[tuple[float, float]]:
+    """The points [frequency_hz, level] of an input spectrum, at least two, by rising frequency."""
+    out: list[tuple[float, float]] = []
+    for index, point in enumerate(points if isinstance(points, (list, tuple)) else []):
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise ValueError(f"{name}[{index}] must be [frequency_hz, {unit}]")
+        frequency, level = float(point[0]), float(point[1])
+        if not (0.0 < frequency < math.inf and 0.0 < level < math.inf):
+            raise ValueError(f"{name}[{index}] needs a finite frequency and level, both above 0")
+        out.append((frequency, level))
+    out.sort(key=lambda p: p[0])
+    if len(out) < 2 or out[0][0] == out[-1][0]:
+        raise ValueError(f"{name} needs at least two points [frequency_hz, {unit}]; one covers no frequencies")
+    return out
 
 
 def _modal_basis(freqs, mode_shapes_flat, n_nodes, participation, excitation_dir):
@@ -146,21 +141,15 @@ def sdof_transmissibility(freq_hz: float, sweep_hz: Sequence[float], zeta: float
     return result
 
 
-def _interp_psd(psd_breakpoints: Sequence[Sequence[float]], f_hz: float) -> float:
-    """Log-log interpolate a PSD table, with flat endpoint extrapolation."""
-    points = _validated_psd_points(psd_breakpoints)
-    f_hz = float(f_hz)
-    if not math.isfinite(f_hz) or f_hz <= 0.0:
-        raise ValueError("PSD interpolation frequency must be finite and positive")
-    if f_hz <= points[0][0]:
-        return points[0][1]
-    if f_hz >= points[-1][0]:
-        return points[-1][1]
-    for (f0, w0), (f1, w1) in zip(points, points[1:]):
-        if f0 <= f_hz <= f1:
-            fraction = (math.log(f_hz) - math.log(f0)) / (math.log(f1) - math.log(f0))
-            return math.exp(math.log(w0) + fraction * (math.log(w1) - math.log(w0)))
-    raise RuntimeError("validated PSD interpolation interval was not found")
+def _on_log_paper(points: Sequence[tuple[float, float]], hz) -> np.ndarray:
+    """Levels at ``hz``, straight between rising points on log-log paper, 0 outside them. At a step, where a
+    frequency stands twice, the higher level."""
+    f, level = (np.asarray(column, dtype=float) for column in zip(*points))
+    at = np.asarray(hz, dtype=float)
+    out = np.exp(np.interp(np.log(at), np.log(f), np.log(level)))
+    for step in f:
+        out = np.where(at == step, level[f == step].max(), out)
+    return np.where((at < f[0]) | (at > f[-1]), 0.0, out)
 
 
 def _reshape_modes(mode_shapes_flat: Sequence[float], n_modes: int, n_nodes: int) -> np.ndarray:
@@ -201,8 +190,10 @@ def harmonic_response(
     sweep_hz: Sequence[float],
     zeta: float = 0.02,
     base_accel_g: float = 1.0,
+    sine_levels: Optional[Sequence[Sequence[float]]] = None,
 ) -> dict[str, Any]:
-    """Harmonic base-excitation response spectrum by modal superposition."""
+    """Harmonic base-excitation response spectrum by modal superposition. ``sine_levels`` [[Hz, g], ...]
+    replaces ``base_accel_g``: the response is then looked at inside them only."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
@@ -216,6 +207,15 @@ def harmonic_response(
     if (sweep.ndim != 1 or sweep.size == 0 or not np.all(np.isfinite(sweep))
             or np.any(sweep <= 0.0)):
         raise ValueError("sweep_hz must contain finite positive frequencies")
+    level = np.full(sweep.size, base_accel_g)
+    if sine_levels is not None:
+        points = checked_points(sine_levels, "sine_levels", "g")
+        corners = [f for f, _ in points if sweep.min() < f < sweep.max()]
+        sweep = np.unique(np.concatenate([sweep, corners]))
+        sweep = sweep[(sweep >= points[0][0]) & (sweep <= points[-1][0])]
+        if sweep.size == 0:
+            raise ValueError("sine_levels has no level at the frequencies of sweep_hz")
+        level = _on_log_paper(points, sweep)
 
     shapes, gamma, direction = _modal_basis(
         freqs, mode_shapes_flat, n_nodes, participation, excitation_dir)
@@ -237,15 +237,15 @@ def harmonic_response(
         power = (base + basis.T @ coef.real) ** 2 + (basis.T @ coef.imag) ** 2
         total[start:start + 32] = np.sqrt(
             power.reshape(n_nodes, 3, -1).sum(axis=1).max(axis=0))
-    total *= base_accel_g
+    total *= level
     if not np.all(np.isfinite(total)):
         raise ValueError("harmonic response produced non-finite acceleration")
     per_mode: list[dict[str, Any]] = []
     for n in elastic:
         amp = abs(float(gamma[n])) * float(np.linalg.norm(shapes[n], axis=1).max())
-        peak = sdof_transmissibility(float(freqs[n]), sweep, zeta).max()
+        peak = (sdof_transmissibility(float(freqs[n]), sweep, zeta) * level).max()
         per_mode.append({"mode": n, "freq_hz": float(freqs[n]), "gamma_over_m": amp,
-                         "peak_accel_g": amp * float(peak) * base_accel_g})
+                         "peak_accel_g": amp * float(peak)})
     peak_idx = int(total.argmax())
     return {
         "sweep_hz": sweep.tolist(),
@@ -254,7 +254,7 @@ def harmonic_response(
         "peak_freq_hz": float(sweep[peak_idx]),
         "per_mode": per_mode,
         "zeta": zeta,
-        "base_accel_g": base_accel_g,
+        **({"base_accel_g": base_accel_g} if sine_levels is None else {"sine_levels": [list(p) for p in points]}),
         "method": "modal_superposition_sdof",
         "combination": "complex modal sum per node",
         "citation": _CITATION_HARMONIC,
@@ -263,10 +263,10 @@ def harmonic_response(
 
 
 # ---------------------------------------------------------------------------
-# Random response (Miles' equation)
+# Random response
 # ---------------------------------------------------------------------------
 
-def miles_response(
+def random_response(
     freqs_hz: Sequence[float],
     mode_shapes_flat: Sequence[float],
     n_nodes: int,
@@ -275,56 +275,69 @@ def miles_response(
     psd_breakpoints: Sequence[Sequence[float]],
     zeta: float = 0.02,
 ) -> dict[str, Any]:
-    """Random-vibration GRMS by Miles' equation and modal SRSS."""
+    """Root mean square of the acceleration of the node that shakes most under a random base motion."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
     if np.any(freqs < 0.0):
         raise ValueError("freqs_hz cannot contain negative frequencies")
     zeta = _damping_ratio(zeta)
-    points = _validated_psd_points(psd_breakpoints)
-    shapes, gamma, _ = _modal_basis(
+    points = checked_points(psd_breakpoints, "psd_breakpoints", "g2_per_hz")
+    low, high = points[0][0], points[-1][0]
+    shapes, gamma, direction = _modal_basis(
         freqs, mode_shapes_flat, n_nodes, participation, excitation_dir)
-    size_sq = (shapes**2).sum(axis=2)
+    elastic = [n for n, fn in enumerate(freqs) if fn > 0.0]
+    if not elastic:
+        raise ValueError("modal result contains no elastic modes")
+    if not np.any(gamma[elastic]):
+        raise ValueError("no elastic mode participates in the requested excitation direction")
 
-    quality = 1.0 / (2.0 * zeta)
+    # A resonance is about twice the damping wide: many looks across each one, some everywhere.
+    around = 1.0 + zeta * np.sinh(np.linspace(-9.0, 9.0, 361))
+    grid = np.concatenate([[f for f, _ in points], np.geomspace(low, high, 2000),
+                           *(freqs[n] * around for n in elastic)])
+    grid = np.unique(grid[(grid >= low) & (grid <= high)])
+    width = np.diff(grid)
+    share = _on_log_paper(points, grid) * 0.5 * (np.append(width, 0.0) + np.append(0.0, width))
+
+    ratio = grid[None, :] / freqs[elastic][:, None]
+    bent = 1.0 / (1.0 - ratio**2 + 2j * zeta * ratio)
+    terms = np.vstack([np.ones(grid.size), gamma[elastic][:, None] * ratio**2 * bent])
+    products = ((terms * share) @ terms.conj().T).real
+    basis = np.vstack([np.tile(direction, n_nodes), shapes[elastic].reshape(len(elastic), -1)])
+    squares = np.zeros(n_nodes)
+    sizes, states = np.linalg.eigh(products)
+    for size, state in zip(sizes, states.T):
+        if size > 0.0:
+            squares += size * ((state[None, :] @ basis).reshape(n_nodes, 3) ** 2).sum(axis=1)
+    total_grms = math.sqrt(float(squares.max()))
+    if not math.isfinite(total_grms):
+        raise ValueError("random response produced a non-finite GRMS value")
+
     per_mode: list[dict[str, Any]] = []
-    total_sq = np.zeros(n_nodes)
-    has_participating_mode = False
-    for n, fn in enumerate(freqs):
-        if fn <= 0.0:
-            continue
-        density = _interp_psd(points, float(fn))
-        amp = abs(float(gamma[n])) * math.sqrt(float(size_sq[n].max()))
-        has_participating_mode = has_participating_mode or amp > 0.0
-        grms_sdof = math.sqrt(math.pi / 2.0 * float(fn) * quality * density)
-        grms = amp * grms_sdof
-        total_sq += (float(gamma[n]) * grms_sdof) ** 2 * size_sq[n]
+    for row, n in enumerate(elastic):
+        fn = float(freqs[n])
+        amp = abs(float(gamma[n])) * float(np.linalg.norm(shapes[n], axis=1).max())
+        grms_sdof = math.sqrt(float((share * np.abs(bent[row]) ** 2).sum()))
         per_mode.append({
             "mode": n,
-            "freq_hz": float(fn),
-            "psd_at_fn_g2_per_hz": density,
-            "Q": quality,
+            "freq_hz": fn,
+            "psd_at_fn_g2_per_hz": float(_on_log_paper(points, fn)),
+            "Q": 1.0 / (2.0 * zeta),
             "gamma_over_m": amp,
             "grms_sdof": grms_sdof,
-            "grms": grms,
+            "grms": amp * grms_sdof,
         })
-    if not per_mode:
-        raise ValueError("modal result contains no elastic modes")
-    if not has_participating_mode:
-        raise ValueError("no elastic mode participates in the requested excitation direction")
-    total_grms = math.sqrt(float(total_sq.max()))
-    if not math.isfinite(total_grms):
-        raise ValueError("Miles response produced a non-finite GRMS value")
     return {
         "per_mode": per_mode,
         "total_grms": total_grms,
-        "psd_top_hz": points[-1][0],
-        "Q": quality,
+        "input_grms": math.sqrt(float(share.sum())),
+        "psd_top_hz": high,
+        "Q": 1.0 / (2.0 * zeta),
         "zeta": zeta,
-        "method": "miles_equation",
-        "combination": "SRSS",
-        "citation": _CITATION_MILES,
+        "method": "modal_superposition_psd",
+        "combination": "complex modal sum per node, squared and integrated over the spectrum",
+        "citation": _CITATION_RANDOM,
         "limitations": _LIMITATIONS,
     }
 
@@ -442,7 +455,9 @@ def evaluate_vibration_spec(
     for key, name in SAFETY_LIMITS.items():
         if key not in spec or (limit := limit_value(key)) is None:
             continue
-        blocks = [(shaking or {}).get(kind) for kind in ("sine", "random")]
+        # A shock comes once, so it has no factor for endless life.
+        kinds = ("sine", "random") if name == "endurance_fos" else ("sine", "random", "shock")
+        blocks = [(shaking or {}).get(kind) for kind in kinds]
         values = [_own_factor(block, name) for block in blocks if block is not None]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]

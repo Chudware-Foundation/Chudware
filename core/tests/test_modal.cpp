@@ -16,6 +16,7 @@
 
 #include "sim/fea_modal.h"
 #include "sim/fea_vibration.h"
+#include "sim/launch_levels.h"
 
 namespace {
 
@@ -627,6 +628,25 @@ TEST_CASE("modal: the modes together carry all of the mass that can move") {
 
 // A long thin panel in orbit bends slower than once in two seconds. That is a vibration, not a rigid motion: a free beam's
 // first is 22.3733 / (2 pi L^2) sqrt(E I / rho A).
+// NASA GSFC-STD-7000, tables 2.4-3 and 2.4-4: the overall levels printed there, and the rules for heavy units.
+TEST_CASE("the launch levels are those of the NASA standard") {
+    using chudware::sim::launch_levels, chudware::sim::spectrum_rms;
+    CHECK(spectrum_rms(launch_levels("gevs_qualification")) == doctest::Approx(14.1).epsilon(0.005));
+    CHECK(spectrum_rms(launch_levels("gevs_acceptance")) == doctest::Approx(10.0).epsilon(0.005));
+    CHECK(spectrum_rms(launch_levels("gevs_workmanship")) == doctest::Approx(6.8).epsilon(0.005));
+    CHECK(spectrum_rms(launch_levels("gevs_workmanship", 200)) == doctest::Approx(4.4).epsilon(0.02));
+    CHECK(launch_levels("gevs_qualification", 22.7) == launch_levels("gevs_qualification"));
+    const auto heavy = launch_levels("gevs_qualification", 45.4);  // half as much, with the same slopes
+    CHECK(heavy[1][1] == doctest::Approx(0.08));
+    CHECK(heavy[0][1] == doctest::Approx(0.013));
+    CHECK(launch_levels("gevs_qualification", 100)[0][1] == 0.01);
+    CHECK(launch_levels("gevs_qualification", 500) == launch_levels("gevs_qualification", 182));
+    const auto wide = launch_levels("gevs_workmanship", 90.8);  // the plateau reaches the same slopes later
+    CHECK(wide[1][0] == doctest::Approx(40));
+    CHECK(wide[2][0] == doctest::Approx(1000));
+    CHECK(launch_levels("other").empty());
+}
+
 TEST_CASE("modal: a slow vibration of a free part is told from its rigid motions") {
     const double L = 8000.0, t = 4.0, E = 70000.0, rho = 2.7;
     const Mesh10 m = to_tet10(beam_mesh_rect(L, 100.0, t, 80, 1, 1));
@@ -782,6 +802,21 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     MESSAGE("resonance: clamp ", peak.held_mpa, " against ", 3 * std::abs(beam.stress(first, 0)));
     CHECK(peak.held_mpa == doctest::Approx(3 * std::abs(beam.stress(first, 0))).epsilon(0.05));
 
+    // A level that changes with the frequency: at each one the part answers to the level there.
+    chudware::sim::BaseMotion levels = motion;
+    levels.levels = {{20, 1}, {80, 4}, {200, 4}, {200, 2}, {250, 2}};
+    for (const auto& [hz, level] : {std::pair{40.0, 2.0}, {150.0, 4.0}, {200.0, 4.0}, {225.0, 2.0}}) {
+        levels.sweep_hz = {hz};
+        const auto sine = chudware::sim::shaken_by_sine(part, levels);
+        REQUIRE_MESSAGE(sine.error.empty(), sine.error);
+        CHECK(sine.von_mises[quarter] == doctest::Approx(level * std::abs(beam.stress(hz, 25))).epsilon(0.03));
+    }
+    levels.sweep_hz = {10, 5000};  // nothing below 20 and above 250 Hz: the resonance is not reached, the step is worst
+    REQUIRE(4 * std::abs(beam.stress(200, 0)) > 2 * std::abs(beam.stress(250, 0)));
+    CHECK(chudware::sim::shaken_by_sine(part, levels).at_hz == 200.0);
+    levels.sweep_hz = {300, 5000};
+    CHECK(chudware::sim::shaken_by_sine(part, levels).error.find("no level") != std::string::npos);
+
     motion.psd = {{20, 0.01}, {80, 0.04}, {350, 0.04}, {2000, 0.007}};
     const auto random = chudware::sim::shaken_at_random(part, motion);
     REQUIRE_MESSAGE(random.error.empty(), random.error);
@@ -798,6 +833,117 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     MESSAGE("random: ", random.von_mises[quarter], " against ", root_mean_square(25), ", clamp ", random.held_mpa, " against ", root_mean_square(0));
     CHECK(random.von_mises[quarter] == doctest::Approx(root_mean_square(25)).epsilon(0.03));
     CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
+}
+
+TEST_CASE("a shock never stresses a beam more than its response spectrum says (tet10)") {
+    const double L = 100, h = 5, zeta = 0.05, g = 9806.65, pi = 3.14159265358979;
+    const auto m = to_tet10(beam_mesh_rect(L, 10, h, 40, 4, 2));
+    const auto modes = chudware::sim::fea_modal_solve(m.pts, m.tets, 200000, 0.3, 7.85, m.fixed, 8, 10, {}, {}, {}, {}, Eigen::Vector3d::UnitZ());
+    REQUIRE_MESSAGE(modes.ok, modes.error);
+    const ShakenBeam beam{L, h, 200000, 7.85e-9, zeta};
+    const chudware::sim::FeaMaterials one;
+    const chudware::sim::ShakenPart part{m.pts, m.tets, 200000, 0.3, one, m.fixed, modes.freqs_hz,
+                                         modes.mode_shapes, modes.participation, modes.steady_shape};
+    std::size_t quarter = m.pts.size();
+    for (std::size_t i = 0; i < m.pts.size() / 3; ++i)
+        if (std::abs(m.pts[3 * i] - 25) < 1e-6 && std::abs(m.pts[3 * i + 1] - 5) < 1e-6 && std::abs(m.pts[3 * i + 2] - h) < 1e-6) quarter = i;
+    REQUIRE(quarter < m.pts.size());
+
+    // How an oscillator follows a half-sine push of the supports: w^2 q / g and its own acceleration, step by step.
+    const double dt = 1e-6;
+    for (const double length_s : {0.0004, 0.002, 0.011}) {
+        const auto push = [&](double t) { return t < length_s ? 50 * std::sin(pi * t / length_s) : 0.0; };
+        const auto follow = [&](double hz, auto&& each) {
+            const double w = 2 * pi * hz;
+            double q = 0, v = 0;
+            for (double t = 0; t < length_s + 1.5 / hz; t += dt) {
+                const auto pull = [&](double at, double x, double speed) { return -push(at) * g - 2 * zeta * w * speed - w * w * x; };
+                const double a1 = pull(t, q, v), v2 = v + dt / 2 * a1, a2 = pull(t + dt / 2, q + dt / 2 * v, v2);
+                const double v3 = v + dt / 2 * a2, a3 = pull(t + dt / 2, q + dt / 2 * v2, v3), v4 = v + dt * a3;
+                const double a4 = pull(t + dt, q + dt * v3, v4);
+                q += dt / 6 * (v + 2 * v2 + 2 * v3 + v4);
+                v += dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4);
+                each(t + dt, q, (2 * zeta * w * v + w * w * q) / g);
+            }
+        };
+        chudware::sim::BaseMotion motion;
+        motion.damping = zeta;
+        for (double hz = 100; hz < 45000; hz *= 1.06) {
+            double most = 0;
+            follow(hz, [&](double, double, double own) { most = std::max(most, std::abs(own)); });
+            motion.shock.push_back({hz, most});
+        }
+        const auto shock = chudware::sim::shaken_by_shock(part, motion);
+        REQUIRE_MESSAGE(shock.error.empty(), shock.error);
+
+        // The beam theory, moment by moment, with the five lowest bending modes and the rest following the supports.
+        const auto real = [&](double x) {
+            std::vector<double> stress;
+            double left = -beam.rho * g * (L - x) * (L - x) / 2;
+            const auto add = [&](std::size_t i, double value) {
+                if (stress.size() <= i) stress.resize(i + 1, 0.0);
+                stress[i] += value;
+            };
+            const double steps = length_s + 1.5 / (beam.omega(0) / 2 / pi);
+            for (int n = 0; n < 5; ++n) {
+                const double w = beam.omega(n), k = std::sqrt(w / std::sqrt(beam.E * h * h / 12 / beam.rho)), kL = k * L;
+                const double s = (std::sinh(kL) - std::sin(kL)) / (std::cosh(kL) + std::cos(kL));
+                const double bend = beam.E * h * h / 12 * k * k * 2 * s / kL *
+                                    (std::cosh(k * x) + std::cos(k * x) - s * (std::sinh(k * x) + std::sin(k * x)));
+                left += bend * g / (w * w);
+                std::size_t i = 0;
+                follow(w / 2 / pi, [&](double, double q, double) { add(i++, bend * q); });
+            }
+            double most = 0;
+            for (std::size_t i = 0; i * dt < steps && i < stress.size(); ++i)
+                most = std::max(most, std::abs(stress[i] + left * push((i + 1) * dt)));
+            return most * 6 / h;
+        };
+        const double at_quarter = real(25), at_clamp = real(0);
+        MESSAGE(length_s * 1000, " ms: quarter ", shock.von_mises[quarter], " against ", at_quarter, ", clamp ", shock.held_mpa,
+                " against ", at_clamp, ", likely ", shock.likely_mpa, ", acceleration ", shock.accel_g);
+        CHECK(shock.von_mises[quarter] >= 0.98 * at_quarter);
+        CHECK(shock.held_mpa >= 0.98 * at_clamp);
+        CHECK(shock.held_mpa <= 2 * at_clamp);
+        CHECK(shock.likely_mpa <= shock.peak_mpa);
+        CHECK(shock.likely_mpa >= 0.8 * at_clamp);
+        CHECK(shock.accel_g >= 50);
+    }
+
+    // With one level at every frequency the bound can be summed by hand.
+    chudware::sim::BaseMotion flat;
+    flat.damping = zeta;
+    flat.shock = {{10, 40}, {100000, 40}};
+    const auto even = chudware::sim::shaken_by_shock(part, flat);
+    double sum = 0, left = beam.rho * g * L * L / 2;
+    for (int n = 0; n < 5 && beam.omega(n) / 2 / pi < 1.02 * modes.freqs_hz.back(); ++n) {
+        const double w = beam.omega(n), k = std::sqrt(w / std::sqrt(beam.E * h * h / 12 / beam.rho)), kL = k * L;
+        const double s = (std::sinh(kL) - std::sin(kL)) / (std::cosh(kL) + std::cos(kL));
+        const double one_g = beam.E * h * h / 12 * k * k * 2 * s / kL * 2 * g / (w * w);
+        sum += std::abs(one_g);
+        left -= one_g;
+    }
+    CHECK(even.held_mpa == doctest::Approx(40 * 6 / h * (sum + std::abs(left))).epsilon(0.05));
+    // A square bar has two modes at every frequency, and they point anywhere across it. Shaken along any direction it is the same.
+    const auto bar = to_tet10(beam_mesh_rect(L, 10, 10, 20, 2, 2));
+    std::vector<double> movement, acceleration;
+    for (const double turn : {0.0, 0.3, 0.785398163}) {
+        flat.direction = {0, std::cos(turn), std::sin(turn)};
+        const auto r = chudware::sim::fea_modal_solve(bar.pts, bar.tets, 200000, 0.3, 7.85, bar.fixed, 6, 10, {}, {}, {}, {}, flat.direction);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        REQUIRE(r.freqs_hz[1] - r.freqs_hz[0] < 0.05 * flat.damping * r.freqs_hz[0]);
+        const auto s = chudware::sim::shaken_by_shock({bar.pts, bar.tets, 200000, 0.3, one, bar.fixed, r.freqs_hz, r.mode_shapes, r.participation, r.steady_shape}, flat);
+        REQUIRE_MESSAGE(s.error.empty(), s.error);
+        movement.push_back(s.disp_mm);
+        acceleration.push_back(s.accel_g);
+    }
+    MESSAGE("square bar: movement ", movement[0], " ", movement[1], " ", movement[2], ", acceleration ", acceleration[0], " ", acceleration[1], " ", acceleration[2]);
+    for (std::size_t i = 1; i < 3; ++i) {
+        CHECK(std::abs(movement[i] / movement[0] - 1) < 0.01);
+        CHECK(std::abs(acceleration[i] / acceleration[0] - 1) < 0.02);
+    }
+    flat.shock.pop_back();
+    CHECK_FALSE(chudware::sim::shaken_by_shock(part, flat).error.empty());
 }
 
 TEST_CASE("a shaken beam that carries a steady load is judged by both stresses together") {
@@ -852,7 +998,9 @@ TEST_CASE("a shaken beam that carries a steady load is judged by both stresses t
             CHECK(sine.used[1][bottom] == doctest::Approx(swing / (Se * (1 - steady(25) / Su))).epsilon(0.03));
             CHECK(sine.held_mpa == doctest::Approx(steady(0) + held).epsilon(0.04));
             CHECK(sine.held_used[0] == doctest::Approx((steady(0) + held) / Sy).epsilon(0.04));
-            CHECK(sine.held_used[1] == doctest::Approx(held / (Se * (1 - steady(0) / Su))).epsilon(0.05));
+            // Relative to the value alone: this share is small beside 1.
+            CHECK(std::abs(sine.held_used[1] / (held / (Se * (1 - steady(0) / Su))) - 1) < 0.05);
+            CHECK(sine.held_used[1] >= 0.98 * sine.swing_mpa / (Se * (1 - sine.steady_mpa / Su)));
             CHECK(sine.swing_mpa == doctest::Approx(held).epsilon(0.05));
             CHECK(sine.steady_mpa == doctest::Approx(steady(0)).epsilon(0.04));
         }
@@ -863,6 +1011,7 @@ TEST_CASE("a shaken beam that carries a steady load is judged by both stresses t
         CHECK(random.von_mises[top] == doctest::Approx(steady(25) + light.von_mises[top]).epsilon(0.01));
         CHECK(random.held_mpa == doctest::Approx(steady(0) + light.held_mpa).epsilon(0.03));
         CHECK(random.used[1][top] == doctest::Approx(light.used[1][top]).epsilon(1e-9));
+        CHECK(random.held_used[1] >= 0.98 * light.held_mpa / (Se * (1 - steady(0) / Su)));
         CHECK(random.used[1][bottom] == doctest::Approx(light.used[1][bottom] / (1 - steady(25) / Su)).epsilon(0.01));
         CHECK(random.disp_mm == light.disp_mm);
 

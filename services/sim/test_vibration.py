@@ -22,11 +22,12 @@ import math
 import pytest
 
 from ..sim.vibration import (
-    _interp_psd,
+    _on_log_paper,
     band_warning,
+    checked_points,
     evaluate_vibration_spec,
     harmonic_response,
-    miles_response,
+    random_response,
     sdof_transmissibility,
 )
 
@@ -46,7 +47,7 @@ def _sdof_mode(fn_hz: float):
     """A synthetic single-node, single-mode system with unit mode shape along Z.
 
     gamma = m * 1, gen_mass = m * 1^2  =>  participation = 1 exactly, the classical
-    SDOF base-excitation problem, so Miles/transmissibility references apply directly.
+    SDOF base-excitation problem, so the references for one oscillator apply directly.
     """
     return {
         "freqs_hz": [fn_hz],
@@ -83,56 +84,88 @@ def test_transmissibility_isolation_region():
 
 
 # ---------------------------------------------------------------------------
-# Miles' equation — SDOF textbook case
+# Random response
 # ---------------------------------------------------------------------------
 
-def test_miles_sdof_flat_psd():
-    """[1] Eq. 6.6: GRMS = sqrt(pi/2 * fn * Q * W).
-
-    fn = 100 Hz, zeta = 0.02 => Q = 25, W = 0.04 g^2/Hz (flat):
-      pi/2 * 100 = 157.0796...; * 25 = 3926.990...; * 0.04 = 157.0796...
-      GRMS = sqrt(157.0796) = 12.5332 g  (literal)
-    """
-    sys_ = _sdof_mode(100.0)
-    out = miles_response(psd_breakpoints=[(10.0, 0.04), (2000.0, 0.04)],
-                         zeta=0.02, **sys_)
-    assert len(out["per_mode"]) == 1
-    assert _pct_err(out["per_mode"][0]["grms"], 12.5332) < PRECISE
-    assert _pct_err(out["total_grms"], 12.5332) < PRECISE
-    assert out["per_mode"][0]["Q"] == pytest.approx(25.0)
-    # Citation must be carried in the payload (honesty requirement).
-    assert "Steinberg" in out["citation"]
-    assert "limitations" in out
+#: NASA GSFC-STD-7000 table 2.4-3, qualification: 14.1 g RMS.
+GEVS = [(20.0, 0.026), (50.0, 0.16), (800.0, 0.16), (2000.0, 0.026)]
 
 
-# ---------------------------------------------------------------------------
-# Cantilever beam first mode — textbook natural frequency + Miles response
-# ---------------------------------------------------------------------------
+def test_one_oscillator_under_white_noise():
+    """Crandall & Mark 1963: GRMS^2 = pi/2 fn Q W (1 + 4 zeta^2) for a spectrum without ends."""
+    for zeta in (0.02, 0.1):
+        out = random_response(psd_breakpoints=[(0.01, 0.04), (1e6, 0.04)], zeta=zeta, **_sdof_mode(100.0))
+        exact = math.sqrt(math.pi / 2 * 100.0 / (2 * zeta) * 0.04 * (1 + 4 * zeta**2))
+        assert out["total_grms"] == pytest.approx(exact, rel=1e-3)
+        # What bends it has no base motion in it: Miles' value.
+        assert out["per_mode"][0]["grms"] == pytest.approx(math.sqrt(math.pi / 2 * 100.0 / (2 * zeta) * 0.04), rel=1e-3)
+    assert out["per_mode"][0]["Q"] == pytest.approx(5.0)
+    assert "limitations" in out and "Crandall" in out["citation"]
 
-def test_cantilever_first_mode_miles():
-    """Steel cantilever 50x50 mm, L = 1000 mm ([2] Table 8.1, beta_1*L = 1.8751):
 
-      fn1 = (1.8751^2 / (2 pi L^2)) * sqrt(E I / (rho A))
-      E = 200e9 Pa, I = 0.05^4/12 = 5.208333e-7 m^4, rho = 7850 kg/m^3,
-      A = 2.5e-3 m^2, L = 1 m
-      E I = 1.0416667e5;  rho A = 19.625;  E I/(rho A) = 5307.856
-      sqrt(...) = 72.8551;  1.8751^2/(2 pi) = 3.51600/6.28319 = 0.559590
-      fn1 = 40.769 Hz  (literal; matches SIM_AUDIT.md's ~40.8 Hz for the same part)
+def test_a_stiff_part_shakes_like_its_supports():
+    """Resonances far above the spectrum are not excited. Miles' equation gave 158 g here."""
+    out = random_response(psd_breakpoints=GEVS, zeta=0.02, **_sdof_mode(20000.0))
+    assert out["input_grms"] == pytest.approx(14.14, rel=2e-3)
+    assert out["total_grms"] == pytest.approx(out["input_grms"], rel=0.01)
+    assert out["per_mode"][0]["psd_at_fn_g2_per_hz"] == 0.0
 
-    Miles at that mode, Q = 25 (zeta = 0.02), flat W = 0.1 g^2/Hz:
-      GRMS = sqrt(pi/2 * 40.769 * 25 * 0.1) = sqrt(160.113) = 12.6536 g  (literal)
-    """
-    # Independent hand computation of fn1 (kept in-test, never from the module):
-    E, rho, L, b = 200e9, 7850.0, 1.0, 0.05
-    I = b * b**3 / 12.0
-    A = b * b
-    fn1 = (1.8751**2 / (2.0 * math.pi * L**2)) * math.sqrt(E * I / (rho * A))
-    assert _pct_err(fn1, 40.769) < PRECISE  # guard the hand-calc itself
 
-    sys_ = _sdof_mode(fn1)
-    out = miles_response(psd_breakpoints=[(10.0, 0.1), (2000.0, 0.1)],
-                         zeta=0.02, **sys_)
-    assert _pct_err(out["total_grms"], 12.6536) < PRECISE
+@pytest.mark.parametrize("fn", [10.0, 60.0, 700.0, 1900.0, 3000.0])
+def test_random_response_is_the_area_below_the_spectrum(fn):
+    """The transmissibility of one oscillator over the spectrum, summed in small steps."""
+    zeta, step, total = 0.02, 0.02, 0.0
+    slope = [(a, b, math.log(b[1] / a[1]) / math.log(b[0] / a[0])) for a, b in zip(GEVS, GEVS[1:])]
+    for i in range(int((2000.0 - 20.0) / step)):
+        f = 20.0 + (i + 0.5) * step
+        a, _, power = next(s for s in slope if f <= s[1][0])
+        r = f / fn
+        total += step * a[1] * (f / a[0]) ** power * (1 + (2 * zeta * r) ** 2) / ((1 - r * r) ** 2 + (2 * zeta * r) ** 2)
+    out = random_response(psd_breakpoints=GEVS, zeta=zeta, **_sdof_mode(fn))
+    assert out["total_grms"] == pytest.approx(math.sqrt(total), rel=2e-3)
+
+
+def test_modes_that_are_close_shake_together():
+    """Two equal modes that share the motion are one: added as if apart, they would give 1 / sqrt(2) of it."""
+    one = _sdof_mode(100.0)
+    two = {**one, "freqs_hz": one["freqs_hz"] * 2, "mode_shapes_flat": one["mode_shapes_flat"] * 2,
+           "participation": [0.5 * p for p in one["participation"]] * 2}
+    flat = [(10.0, 0.04), (2000.0, 0.04)]
+    assert (random_response(psd_breakpoints=flat, **two)["total_grms"]
+            == pytest.approx(random_response(psd_breakpoints=flat, **one)["total_grms"], rel=1e-9))
+
+
+def test_random_response_of_a_beam_is_that_of_its_sines():
+    """Every node of a beam with eight modes: the mean square is the area below the spectrum times the square of the
+    response to one g, which the beam's own formula checks above."""
+    import numpy as np
+    x = np.linspace(0.0, 1.0, 101)
+    beam = _beam(x, 8)
+    grid = np.unique(np.concatenate([np.geomspace(20, 2000, 4000)] +
+                                    [f * (1 + 0.02 * np.sinh(np.linspace(-8, 8, 800))) for f in beam["freqs_hz"]]))
+    grid = grid[(grid >= 20) & (grid <= 2000)]
+    ratio = grid[None, :] / np.asarray(beam["freqs_hz"])[:, None]
+    shapes = np.asarray(beam["mode_shapes_flat"]).reshape(8, len(x), 3)
+    direction = np.asarray(beam["excitation_dir"], dtype=float)
+    gamma = np.asarray(beam["participation"]).reshape(8, 3) @ direction
+    response = direction[None, :, None] + np.einsum("mnc,mf->ncf", shapes, gamma[:, None] * ratio**2 / (1 - ratio**2 + 0.04j * ratio))
+    square = np.trapezoid(_on_log_paper(GEVS, grid) * (np.abs(response) ** 2).sum(axis=1), grid, axis=1)
+    out = random_response(psd_breakpoints=GEVS, zeta=0.02, **beam)
+    assert out["total_grms"] == pytest.approx(math.sqrt(square.max()), rel=3e-3)
+
+
+def test_a_sine_whose_level_changes_with_the_frequency():
+    levels = [[20.0, 1.0], [80.0, 4.0], [100.0, 4.0], [100.0, 2.0], [200.0, 2.0]]
+    sweep = [10.0, 40.0, 100.0, 150.0, 300.0]
+    unit = harmonic_response(sweep_hz=sweep, **_sdof_mode(130.0))
+    out = harmonic_response(sweep_hz=sweep, sine_levels=levels, **_sdof_mode(130.0))
+    per_g = dict(zip(unit["sweep_hz"], unit["accel_g"]))
+    got = dict(zip(out["sweep_hz"], out["accel_g"]))
+    assert sorted(got) == [20.0, 40.0, 80.0, 100.0, 150.0, 200.0]
+    for hz, level in ((40.0, 2.0), (100.0, 4.0), (150.0, 2.0)):
+        assert got[hz] == pytest.approx(level * per_g[hz], rel=1e-9)
+    with pytest.raises(ValueError, match="no level"):
+        harmonic_response(sweep_hz=[300.0], sine_levels=levels, **_sdof_mode(130.0))
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +321,7 @@ def test_harmonic_response_matches_the_shaken_beam_on_any_mesh(mesh):
 def test_random_response_does_not_depend_on_the_mesh():
     import numpy as np
     x = np.linspace(0.0, 1.0, 801)
-    totals = [miles_response(psd_breakpoints=[(10.0, 0.04), (2000.0, 0.04)], zeta=0.02,
+    totals = [random_response(psd_breakpoints=[(10.0, 0.04), (2000.0, 0.04)], zeta=0.02,
                              **_beam(nodes, 4))["total_grms"]
               for nodes in (x, x**2, 1.0 - (1.0 - x) ** 2)]
     assert totals == pytest.approx([totals[0]] * 3, rel=1e-6)
@@ -311,32 +344,24 @@ def test_psd_loglog_interpolation():
     W(40) = 0.01 * (40/20)^1 = 0.02 g^2/Hz  (literal, EXACT tier — same closed form).
     """
     bp = [(20.0, 0.01), (80.0, 0.04), (350.0, 0.04), (2000.0, 0.007)]
-    assert _pct_err(_interp_psd(bp, 40.0), 0.02) < EXACT
-    # Flat extrapolation outside the table (conservative):
-    assert _interp_psd(bp, 5.0) == pytest.approx(0.01)
-    assert _interp_psd(bp, 3000.0) == pytest.approx(0.007)
+    assert _pct_err(float(_on_log_paper(bp, 40.0)), 0.02) < EXACT
+    # Nothing outside the table, as on the shaker:
+    assert _on_log_paper(bp, [5.0, 3000.0]).tolist() == [0.0, 0.0]
     # Flat mid-band:
-    assert _interp_psd(bp, 200.0) == pytest.approx(0.04)
+    assert float(_on_log_paper(bp, 200.0)) == pytest.approx(0.04)
 
 
-def test_psd_rejects_nonpositive():
-    with pytest.raises(ValueError):
-        _interp_psd([(0.0, 0.01)], 10.0)
-    with pytest.raises(ValueError):
-        _interp_psd([], 10.0)
-
-
-def test_psd_rejects_duplicate_or_nonfinite_breakpoints():
-    with pytest.raises(ValueError, match="unique"):
-        _interp_psd([(20.0, 0.01), (20.0, 0.02)], 20.0)
-    with pytest.raises(ValueError, match="finite"):
-        _interp_psd([(20.0, float("inf"))], 20.0)
+@pytest.mark.parametrize("points", [[], [(20.0, 0.01)], [(0.0, 0.01), (10.0, 0.01)], [(20.0, 0.01), (20.0, 0.02)],
+                                    [(20.0, float("inf")), (30.0, 1.0)], [(20.0, -1.0), (30.0, 1.0)], "gevs"])
+def test_a_spectrum_that_covers_nothing_is_refused(points):
+    with pytest.raises(ValueError, match="psd"):
+        checked_points(points, "psd", "g2_per_hz")
 
 
 @pytest.mark.parametrize("zeta", [0.0, -0.01, 1.0, float("nan")])
-def test_miles_rejects_invalid_damping(zeta):
+def test_random_rejects_invalid_damping(zeta):
     with pytest.raises(ValueError, match="zeta"):
-        miles_response(
+        random_response(
             psd_breakpoints=[(10.0, 0.04), (2000.0, 0.04)],
             zeta=zeta, **_sdof_mode(100.0))
 
@@ -382,6 +407,10 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     fos, endless = evaluate_vibration_spec(limits, harmonic, None, shaking)["checks"]
     assert (fos["actual"], fos["passed"]) == (2.0, True)
     assert (endless["actual"], endless["passed"]) == (0.8, False)
+    # A shock comes once, so only its yielding counts.
+    once = {**shaking, "random": {"min_fos": 2.0, "endurance_fos": 1.1}, "shock": {"min_fos": 0.7}}
+    judged = evaluate_vibration_spec({"min_safety_factor": 1.0, "min_endurance_factor": 1.0}, harmonic, None, once)
+    assert [(c["actual"], c["passed"]) for c in judged["checks"]] == [(0.7, False), (1.1, True)]
     # At a sharp inner corner the factor follows the mesh, so the rest of the part is judged.
     shaking = {"sine": {"min_fos": 0.5, "inner_corner": {"affected": ["min_fos"], "elsewhere": {"min_fos": 2.5}}}}
     assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, shaking)["passed"] is True

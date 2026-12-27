@@ -284,7 +284,7 @@ VIBRATION RELIABILITY SCREEN (aicad.simhandoff/1 coupling ecad_to_structural_fea
       footprints, NPTH pads >= 1.5 mm, un-netted plated holes >= 2 mm; or pass
       mount_holes=[[x,y],[x,y,drill_d],...]) and FIXED (screw-land patches on both
       faces) -> core modal solve -> every natural frequency inside the excitation
-      band FLAGGED (default 20-2000 Hz random-vibe screening band) -> Miles'
+      band FLAGGED (default 20-2000 Hz random-vibe screening band) ->
       random response at the worst in-band mode -> 3-sigma board deflection
       (Z = 9.8*G/f^2) screened per component against Steinberg's
       0.00022*B/(C*h*r*sqrt(L)) deflection limit.

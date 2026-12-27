@@ -93,8 +93,8 @@ const char *studyAbout(StudyType t) {
     return "Stress in parts that press on each other, held together by tightened bolts and welds. "
            "Checks the bolts, the clamp between the parts, the welds and the metal beside them.";
   case StudyType::FreqResponse:
-    return "Harmonic base-excitation response by modal superposition (each mode an SDOF "
-           "oscillator, combined by SRSS).";
+    return "How the part answers when its supports shake: at every frequency of a sine, and in random "
+           "vibration. Shows whether it survives.";
   case StudyType::ThermalFea:
     return "Heat conduction in the part: fixed-temperature faces plus heat-flux or convection "
            "loads, steady or transient.";
@@ -512,7 +512,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
       else if (s.type == StudyType::ThermalFea)
         step.value = s.thermTransient ? "Transient" : "Steady state";
       else if (s.type == StudyType::FreqResponse)
-        step.value = kit::fmtQuantity(s.frBaseG, "g") + " along " +
+        step.value = shakingText(s) + " along " +
                      (s.frDir == 0 ? "X" : s.frDir == 1 ? "Y" : "Z");
       break;
     case SimNode::Material: {
@@ -2113,11 +2113,13 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
   case StudyType::Contact:
     drawJointsForm(st, s);
     return;
-  case StudyType::FreqResponse:
+  case StudyType::FreqResponse: {
     (void)takeFocus("excitation");
+    nlohmann::json changed;
     if (kit::cardBegin("excitation", "Excitation", studyTypeIcon(s.type))) {
       kit::dimText("Loads and heat change the frequencies. The pull of bolts and welds is not counted.");
-      kit::FieldGroup g("fr", "Damping ratio");
+      const nlohmann::json record = studyToJson(s);
+      kit::FieldGroup g("fr", "Random vibration");
       static const char *const kAxes[3] = {"X", "Y", "Z"};
       int ax = (s.frDir < 0 || s.frDir > 2) ? 2 : s.frDir;
       if (kit::fieldEnum("axis", "Axis", &ax, kAxes, 3,
@@ -2130,6 +2132,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                            kit::FieldOpts()
                                .withUnit(kit::Unit::gAccel)
                                .withMin(0.0)
+                               .withDisabled(record.contains("sine_levels"), "Replaced by the sine levels in Advanced parameters.")
                                .withIssue(s.frBaseG > 0.0f ? nullptr : "Must be greater than zero.")
                                .withTip("Harmonic base acceleration amplitude.")))
         persist(st, s);
@@ -2142,12 +2145,40 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
                                         "result). 0.02 = Q of 25.")))
         persist(st, s);
       if (kit::fieldInt("modes", "Modes", &s.nModes,
-                        kit::FieldOpts().withRange(1, 12).withTip(
-                            "Modes in the superposition basis.")))
+                        kit::FieldOpts().withRange(1, 60).withTip(
+                            "How many natural frequencies to use. The last one should lie above the highest frequency of the "
+                            "vibration.")))
         persist(st, s);
+      // The spectrum itself is the table in Advanced parameters. Here a standard one can be filled in.
+      const auto spectrum = record.value("psd_breakpoints", nlohmann::json());
+      std::vector<const char *> names{"None"};
+      int chosen = spectrum.is_array() && !spectrum.empty() ? -1 : 0;
+      for (const auto &standard : chudware::sim::kLaunchLevels) {
+        if (chosen < 0 && spectrum == nlohmann::json(chudware::sim::launch_levels(standard.key))) chosen = (int)names.size();
+        names.push_back(standard.name);
+      }
+      if (chosen < 0) chosen = (int)names.size(), names.push_back("Own table");
+      if (kit::fieldEnum("levels", "Random vibration", &chosen, names.data(), (int)names.size(),
+                         kit::FieldOpts().withTip("General launch levels for a unit of a spacecraft up to 22.7 kg, from NASA "
+                                                  "GSFC-STD-7000. Use those of your launcher when you know them: enter them "
+                                                  "under Advanced parameters."))) {
+        changed = record;
+        changed.erase("psd_breakpoints");
+        if (chosen > 0 && chosen <= (int)std::size(chudware::sim::kLaunchLevels))
+          changed["psd_breakpoints"] = chudware::sim::launch_levels(chudware::sim::kLaunchLevels[chosen - 1].key);
+      }
+      try {
+        const double rms = chudware::sim::spectrum_rms(spectrum.get<std::vector<chudware::sim::SpectrumPoint>>());
+        if (std::isfinite(rms) && rms > 0.0)
+          kit::dimText((kit::fmtValue(rms, 3) + " g RMS in all. The stress is given at three times the root mean square.").c_str());
+      } catch (const nlohmann::json::exception &) { // none, or an unfinished table
+      }
     }
     kit::cardEnd();
+    if (std::string error; !changed.is_null() && !configureActiveStudy(st, changed, error))
+      st.toast(ui::ToastLevel::Error, error);
     return;
+  }
   case StudyType::Static:
   default: {
     // Static has no study-level inputs. Readiness is said once — by the stepper chips and the

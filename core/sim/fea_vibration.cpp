@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 
 #include <Eigen/Eigenvalues>
 
@@ -121,6 +122,10 @@ public:
         return c;
     }
 
+    // How much of mode `m` is in the movement under one g that does not change, and how much of the support's motion it is.
+    double share_of(std::size_t m) const { return -gamma_[m] * kGravity / std::pow(2.0 * kPi * part_.freqs_hz[m], 2); }
+    double gamma(std::size_t m) const { return gamma_[m]; }
+
     const Six& still(std::size_t node) const { return still_[node]; }
     bool loaded() const { return part_.load_shape != nullptr; }
 
@@ -186,8 +191,10 @@ public:
         out.held_too_coarse = face.too_coarse;
     }
 
-    // `swing`: what swings at each node, and `held_swing`, `held_steady` at the held faces.
-    void finish(ShakenStress& out, const std::vector<double>& swing, double held_swing, double held_steady) const {
+    // `swing`: what swings at each node, and `held_swing`, `held_steady` at the held faces. `left`: what the steady load
+    // leaves of each strength there, where out.held_used does not count that yet.
+    void finish(ShakenStress& out, const std::vector<double>& swing, double held_swing, double held_steady,
+                const std::vector<double>& left = {}) const {
         out.counted = counted_;
         double most = 0.0, anywhere = 0.0;
         for (std::size_t i = 0; i < nodes_; ++i) {
@@ -200,8 +207,13 @@ public:
             held_steady *= anywhere / out.held_mpa;
             out.held_mpa = anywhere;
         }
-        for (std::size_t s = 0; s < out.used.size(); ++s)
-            out.held_used[s] = std::min(out.held_used[s], *std::max_element(out.used[s].begin(), out.used[s].end()));
+        const std::vector<std::vector<double>> strengths = left.empty() ? std::vector<std::vector<double>>{} : this->strengths();
+        for (std::size_t s = 0; s < out.used.size(); ++s) {
+            double highest = 0.0;  // of what swings alone: the nodes at a clamp read the steady pull there too low
+            for (std::size_t i = 0; i < nodes_; ++i)
+                highest = std::max(highest, out.used[s][i] * (left.empty() ? 1.0 : strengths[s][i] / part_.strengths[s].limit[i]));
+            out.held_used[s] = std::min(out.held_used[s], highest) / (left.empty() ? 1.0 : left[s]);
+        }
         // The highest stress of the whole part lies in the rows beside the clamp but not on it: a hole or a notch, which
         // counts as in a static study.
         const int beside = stressed_beside_clamp(part_.tets, out.von_mises, part_.fixed_nodes, out.counted, out.at_face());
@@ -236,11 +248,17 @@ private:
     std::vector<std::uint8_t> counted_;
 };
 
-double density(const std::vector<std::array<double, 2>>& psd, double hz) {
-    const auto above = std::upper_bound(psd.begin(), psd.end(), hz, [](double f, const auto& p) { return f < p[0]; });
-    if (above == psd.begin()) return psd.front()[1];
-    if (above == psd.end()) return psd.back()[1];
+// The level at `hz`, straight between the points on log-log paper.
+double level_at(const std::vector<std::array<double, 2>>& points, double hz) {
+    const auto above = std::upper_bound(points.begin(), points.end(), hz, [](double f, const auto& p) { return f < p[0]; });
+    if (above == points.begin()) return points.front()[1];
     const auto below = above - 1;
+    if (!((*below)[0] < hz)) {
+        double most = 0.0;
+        for (auto p = above; p != points.begin() && !((*(p - 1))[0] < hz); --p) most = std::max(most, (*(p - 1))[1]);
+        return most;
+    }
+    if (above == points.end()) return points.back()[1];
     const double share = std::log(hz / (*below)[0]) / std::log((*above)[0] / (*below)[0]);
     return (*below)[1] * std::pow((*above)[1] / (*below)[1], share);
 }
@@ -262,10 +280,18 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     for (const double f : part.freqs_hz)
         if (f > *low && f < *high) sweep.push_back(f);
     sweep.insert(sweep.end(), motion.sweep_hz.begin(), motion.sweep_hz.end());
+    if (!motion.levels.empty()) {
+        for (const auto& p : motion.levels)
+            if (p[0] > *low && p[0] < *high) sweep.push_back(p[0]);
+        const double from = motion.levels.front()[0], to = motion.levels.back()[0];
+        sweep.erase(std::remove_if(sweep.begin(), sweep.end(), [&](double f) { return f < from || f > to; }), sweep.end());
+        if (sweep.empty()) return out.error = "the sine has no level at the frequencies that were asked for", out;
+    }
+    const auto level = [&](double hz) { return motion.levels.empty() ? motion.accel_g : level_at(motion.levels, hz); };
 
     // Six components of stress and three of movement, real and imaginary part.
     const auto look = [&](double hz, auto&& each) {
-        const Coefficients c = response.at(hz) * motion.accel_g;
+        const Coefficients c = response.at(hz) * level(hz);
         for (std::size_t i = 0; i < response.nodes(); ++i) {
             Six re = Six::Zero(), im = Six::Zero();
             Eigen::Vector3d u = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
@@ -324,7 +350,7 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     // At the held face, the moment in the cycle at which the highest stress outside comes. With a steady load also the
     // opposite one: another side of the part may then be stressed most.
     const auto weights = [&](double hz, double when) -> Eigen::VectorXd {
-        const Coefficients c = response.at(hz) * motion.accel_g;
+        const Coefficients c = response.at(hz) * level(hz);
         return c.real() * std::cos(when) - c.imag() * std::sin(when);
     };
     double held_swing = 0.0, held_steady = 0.0;
@@ -343,6 +369,7 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
         held_steady = response.at_face(response.steady()).von_mises_mpa;
         out.movement = std::move(alone.u);
     }
+    std::vector<double> left(strengths.size(), 1.0);
     if (most_tiring >= 0.0) {
         double when = 0.0;
         most_tiring = -1.0;
@@ -355,11 +382,12 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
         const Response::Moment alone = response.moment(weights(tiring_hz, when), 0.0);
         const Response::Moment still = response.loaded() ? response.steady() : Response::Moment{};
         for (std::size_t s = 0; s < strengths.size(); ++s)
-            if (swings(s))
-                out.held_used[s] = response.at_face(alone, &part.strengths[s].limit).von_mises_mpa /
-                                   (response.loaded() ? response.left_at_face(still, s) : 1.0);
+            if (swings(s)) {
+                out.held_used[s] = response.at_face(alone, &part.strengths[s].limit).von_mises_mpa;
+                if (response.loaded()) left[s] = response.left_at_face(still, s);
+            }
     }
-    response.finish(out, swing, held_swing, held_steady);
+    response.finish(out, swing, held_swing, held_steady, left);
     return out;
 }
 
@@ -383,7 +411,7 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
     Eigen::MatrixXd product = Eigen::MatrixXd::Zero(terms, terms), before;
     for (std::size_t i = 0; i < grid.size(); ++i) {
         const Coefficients c = response.at(grid[i]);
-        const Eigen::MatrixXd here = density(motion.psd, grid[i]) * (c * c.adjoint()).real();
+        const Eigen::MatrixXd here = level_at(motion.psd, grid[i]) * (c * c.adjoint()).real();
         if (i > 0) product += 0.5 * (grid[i] - grid[i - 1]) * (here + before);
         before = here;
     }
@@ -435,6 +463,7 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
 
     // The von Mises stress of a sum is at most the sum of the two, whatever their directions. So this is never too low.
     double held_steady = 0.0;
+    std::vector<double> left(strengths.size(), 1.0);
     out.von_mises = stress;
     if (response.loaded()) {
         const Response::Moment still = response.steady();
@@ -447,7 +476,7 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
         }
         for (std::size_t s = 0; s < strengths.size(); ++s)
             if (part.strengths[s].ultimate.empty()) out.held_used[s] += response.at_face(still, &strengths[s]).von_mises_mpa;
-            else out.held_used[s] /= response.left_at_face(still, s);
+            else left[s] = response.left_at_face(still, s);
     }
     out.held_mpa = held_swing + held_steady;
     for (std::size_t s = 0; s < strengths.size(); ++s) {
@@ -455,7 +484,133 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
         out.used.emplace_back(nodes);
         for (std::size_t i = 0; i < nodes; ++i) out.used[s][i] = counts[i] / strengths[s][i];
     }
+    response.finish(out, stress, held_swing, held_steady, left);
+    return out;
+}
+
+ShakenStress shaken_by_shock(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel) {
+    ShakenStress out;
+    Response response(part, motion);
+    if (!response.error.empty() || motion.shock.size() < 2) {
+        out.error = response.error.empty() ? "a shock needs at least two points of its spectrum" : response.error;
+        return out;
+    }
+    const std::size_t nodes = response.nodes(), modes = part.freqs_hz.size();
+    // Below and above the spectrum its nearest level.
+    const auto level = [&](double hz) { return level_at(motion.shock, std::clamp(hz, motion.shock.front()[0], motion.shock.back()[0])); };
+    double rest = level(part.freqs_hz.back());  // the most that a mode above the solved ones can have
+    for (const auto& p : motion.shock)
+        if (p[0] >= part.freqs_hz.back()) rest = std::max(rest, p[1]);
+
+    // What moves by itself: every mode, and what the modes above the solved ones hold, which follows the supports. Modes
+    // of one frequency, as in a square bar, move as one: which way each of them points means nothing.
+    // A mesh tells them apart by a little: a twentieth of their width changes the sum by less than 2 %.
+    std::vector<std::size_t> group(modes, 0);
+    std::vector<double> group_hz;
+    for (std::size_t m = 0; m < modes; ++m) {
+        if (group_hz.empty() || part.freqs_hz[m] - group_hz.back() > 0.05 * motion.damping * group_hz.back()) group_hz.push_back(part.freqs_hz[m]);
+        group[m] = group_hz.size() - 1;
+    }
+    const std::size_t groups = group_hz.size();
+    const Eigen::Index terms = static_cast<Eigen::Index>(response.terms()), last = static_cast<Eigen::Index>(groups);
+    Eigen::MatrixXd parts = Eigen::MatrixXd::Zero(terms, last + 1);
+    for (std::size_t m = 0; m < modes; ++m) {
+        const Eigen::Index row = static_cast<Eigen::Index>(m) + 1;
+        parts(row, static_cast<Eigen::Index>(group[m])) = response.share_of(m) * level(part.freqs_hz[m]);
+        parts(row, last) = -response.share_of(m) * rest;
+    }
+    parts(0, last) = rest;
+    const auto stress_of = [&](const Eigen::VectorXd& weights, std::size_t node) {
+        Six sum = Six::Zero();
+        for (Eigen::Index t = 0; t < terms; ++t)
+            if (weights(t) != 0.0) sum += weights(t) * response.stress(static_cast<std::size_t>(t), node);
+        return sum;
+    };
+
+    // The von Mises stress of a sum is at most the sum of the von Mises stresses, and so is the length of a movement.
+    std::vector<double> stress(nodes, 0.0), moved(nodes, 0.0), shaken(nodes, 0.0);
+    std::vector<Eigen::Vector3d> follows(nodes, motion.direction);
+    double held_swing = 0.0, strongest = -1.0;
+    for (Eigen::Index p = 0; p <= last; ++p) {
+        if (stopped(cancel)) return out.error = "cancelled", out;
+        const Eigen::VectorXd weights = parts.col(p);
+        double most = 0.0;
+        for (std::size_t i = 0; i < nodes; ++i) {
+            Eigen::Vector3d u = Eigen::Vector3d::Zero();
+            for (Eigen::Index t = 0; t < terms; ++t)
+                if (weights(t) != 0.0) u += weights(t) * response.move(static_cast<std::size_t>(t), i);
+            const double here = root(mises(stress_of(weights, i), stress_of(weights, i)));
+            most = std::max(most, here);
+            stress[i] += here;
+            moved[i] += u.norm();
+            if (p < last) {
+                Eigen::Vector3d own = Eigen::Vector3d::Zero();
+                for (std::size_t m = 0; m < modes; ++m)
+                    if (group[m] == static_cast<std::size_t>(p)) own += response.gamma(m) * response.move(m + 1, i);
+                shaken[i] += own.norm() * level(group_hz[static_cast<std::size_t>(p)]);
+                follows[i] -= own;
+            }
+        }
+        if (most <= 1e-6 * *std::max_element(stress.begin(), stress.end())) continue;
+        const FixedFaceStress face = response.at_face(response.moment(weights, 0.0));
+        held_swing += face.von_mises_mpa;
+        if (most > strongest) strongest = most, Response::read_from(face, out);
+    }
+    for (std::size_t i = 0; i < nodes; ++i) out.accel_g = std::max(out.accel_g, shaken[i] + follows[i].norm() * rest);
+    out.disp_mm = *std::max_element(moved.begin(), moved.end());
+
+    double held_steady = 0.0;
+    out.von_mises = stress;
+    if (response.loaded()) {
+        held_steady = response.at_face(response.steady()).von_mises_mpa;
+        for (std::size_t i = 0; i < nodes; ++i) out.von_mises[i] += root(mises(response.still(i), response.still(i)));
+    }
+    out.held_mpa = held_swing + held_steady;
+    const std::vector<std::vector<double>> strengths = response.strengths();
+    for (const std::vector<double>& limit : strengths) {
+        out.used.emplace_back(nodes);
+        for (std::size_t i = 0; i < nodes; ++i) out.used.back()[i] = out.von_mises[i] / limit[i];
+        // The face is read as a stress, so in parts of several materials the weakest one there counts.
+        double least = std::numeric_limits<double>::infinity();
+        for (int node : part.fixed_nodes) least = std::min(least, limit[static_cast<std::size_t>(node)]);
+        out.held_used.push_back(out.held_mpa / least);
+    }
     response.finish(out, stress, held_swing, held_steady);
+    if (!out.error.empty()) return out;
+
+    // The usual estimate at the same place: the modes at random moments, close ones together (complete quadratic
+    // combination, Der Kiureghian 1981), but no less than all of them at once with their signs, as in a stiff part.
+    const std::size_t peak = static_cast<std::size_t>(out.peak_node);
+    std::vector<Six> own;
+    for (Eigen::Index p = 0; p <= last; ++p) own.push_back(stress_of(parts.col(p), peak));
+    Six together = Six::Zero();
+    double square = 0.0;
+    const double z = motion.damping;
+    for (std::size_t i = 0; i < own.size(); ++i) {
+        together += own[i];
+        for (std::size_t j = 0; j < own.size(); ++j) {
+            double alike = i == j ? 1.0 : 0.0;
+            if (i != j && i < groups && j < groups) {
+                const double r = group_hz[i] / group_hz[j];
+                alike = 8.0 * z * z * (1.0 + r) * std::pow(r, 1.5) /
+                        (std::pow(1.0 - r * r, 2) + 4.0 * z * z * r * std::pow(1.0 + r, 2));
+            }
+            square += alike * mises(own[i], own[j]);
+        }
+    }
+    const double estimate = std::max(root(square), root(mises(together, together)));
+    out.likely_mpa = out.swing_mpa * (stress[peak] > 0.0 ? std::min(1.0, estimate / stress[peak]) : 1.0) + out.steady_mpa;
+
+    // For the picture: every part of the movement with the sign that adds to the stress there.
+    Eigen::Index first = 0;
+    for (Eigen::Index p = 0; p <= last; ++p)
+        if (mises(own[static_cast<std::size_t>(p)], own[static_cast<std::size_t>(p)]) > mises(own[static_cast<std::size_t>(first)], own[static_cast<std::size_t>(first)])) first = p;
+    Eigen::VectorXd worst = Eigen::VectorXd::Zero(terms);
+    for (Eigen::Index p = 0; p <= last; ++p)
+        worst += (mises(own[static_cast<std::size_t>(p)], own[static_cast<std::size_t>(first)]) < 0.0 ? -1.0 : 1.0) * parts.col(p);
+    Response::Moment state = response.moment(worst, 0.0);
+    out.scatter = std::move(state.scatter);
+    out.movement = std::move(state.u);
     return out;
 }
 

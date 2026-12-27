@@ -556,6 +556,42 @@ def test_modes_of_a_square_post_and_the_mass_they_move(tools):
     assert all(0 < held < 5 for held in mass["at_supports_percent"][:3])
 
 
+def test_a_stiff_bracket_under_launch_levels(tools):
+    """A post at 5 kHz answers to NASA's launch levels like its supports, 14.1 g RMS, and bends as under a steady pull of
+    that size. Miles' equation, taken past the end of the spectrum, gave eight times as much."""
+    length, side = 40.0, 12.0
+    doc = _part(tools, "e2e stiff", _box("Post", (side, side, length), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, fixtures=["bottom"])
+    out = _run(tools, "run_fea_frequency_response", **study, excitation_dir=[1, 0, 0], psd_breakpoints="gevs_qualification",
+               sine_levels=[[5, 2], [20, 20], [100, 20]])
+    assert out["freqs_hz"][0] > 4000
+    random = out["random"]
+    assert random["input_grms"] == pytest.approx(14.14, rel=5e-3) and "GSFC-STD-7000" in random["input"]
+    assert random["total_grms"] == pytest.approx(random["input_grms"], rel=0.12)
+    # The mean square of a beam pulled sideways by its own weight, amplified by up to 1 / (1 - r^2) below the resonance.
+    still = 6 * RHO * 1e-9 * 9806.65 * length**2 / side * 0.5
+    bent = out["shaking"]["random"]["rms_von_mises_mpa"] / (still * random["input_grms"])
+    assert 0.95 < bent < 1.2
+    assert out["shaking"]["sine"]["levels"] == [[5, 2], [20, 20], [100, 20]]
+    assert out["harmonic"]["peak_accel_g"] == pytest.approx(20, rel=0.01)
+    assert max(out["harmonic"]["sweep_hz"]) == 100
+    # A shock with 100 g at every frequency. Every mode bends the foot the same way, so it is a steady pull of 100 g.
+    strong = {**study, "material": {**STEEL, "yield_mpa": 300, "ultimate_mpa": 500, "endurance_mpa": 200}}
+    out = _run(tools, "run_fea_frequency_response", **strong, excitation_dir=[1, 0, 0], zeta=0.05, shock_levels=[[100, 100], [1e4, 100]],
+               vibration_spec={"min_safety_factor": 1.0, "min_endurance_factor": 1.0})
+    shock = out["shaking"]["shock"]
+    assert shock["max_von_mises_mpa"] == pytest.approx(100 * still, rel=0.03)
+    assert 0.96 * 100 * still < shock["likely_von_mises_mpa"] <= shock["max_von_mises_mpa"]
+    # The end of a beam moves 1.566 and -0.868 times as much as its supports in its two lowest modes, and the rest follows them.
+    assert shock["max_accel_g"] == pytest.approx(100 * (1.566 + 0.868 + 1 - 1.566 + 0.868), rel=0.03)
+    assert shock["q"] == 10 and "endurance_fos" not in shock
+    assert all(c["actual"] is not None for c in out["verdict"]["checks"])
+    lighter = _run(tools, "run_fea_frequency_response", **study, psd_breakpoints={"profile": "gevs_qualification", "mass_kg": 45.4})
+    assert lighter["random"]["input_grms"] == pytest.approx(14.14 / math.sqrt(2), rel=5e-3)
+    other = json.loads(tools["run_fea_frequency_response"](**study, psd_breakpoints="ariane"))
+    assert not other["ok"] and "gevs_workmanship" in json.dumps(other)
+
+
 def test_a_panel_in_orbit_swings_slower_than_once_a_second(tools):
     """A free beam's first frequency is 22.3733 / (2 pi L^2) sqrt(E I / rho A). At 0.4 Hz it is no rigid motion."""
     length, thick = 7000.0, 4.0

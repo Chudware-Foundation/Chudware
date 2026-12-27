@@ -114,6 +114,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "sim/fea_fatigue.h"
 #include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
+#include "sim/launch_levels.h"
 #include "sim/topopt_run.h"
 #include "sim/mesher.h"
 #endif
@@ -2367,6 +2368,22 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 for (json& frame : res["plot_frames"]) frame.erase("temperature");
             return emit(std::move(res), out_json, 0);
         }
+        if (m == "sim_launch_levels") {
+            // {"profile": <key>, "mass_kg"?: <kg>} -> the spectrum of a launch vibration test (sim/launch_levels.h).
+            const std::string key = params.value("profile", std::string());
+            const double mass = params.value("mass_kg", 0.0);
+            const auto psd = chudware::sim::launch_levels(key, mass);
+            if (psd.empty() || !(mass >= 0.0)) {
+                std::string known;
+                for (const auto& l : chudware::sim::kLaunchLevels) known += (known.empty() ? "" : ", ") + std::string(l.key);
+                return emit(json{{"ok", false}, {"error", psd.empty() ? "there are no launch levels \"" + key + "\"; use one of " + known
+                                                                      : "mass_kg must not be negative"}}, out_json, 0);
+            }
+            json out{{"ok", true}, {"psd", psd}, {"grms", chudware::sim::spectrum_rms(psd)}};
+            for (const auto& l : chudware::sim::kLaunchLevels)
+                if (key == l.key) out["source"] = l.source;
+            return emit(std::move(out), out_json, 0);
+        }
         if (m == "sim_run_modal") {
             // P50b: combined mesh + fixture-resolve + modal solve. Params:
             // {"study": {...}, "n_modes": <int, default 6>}. Returns {ok, freqs_hz,
@@ -2379,7 +2396,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // mode shapes (best-effort; an overlay failure NEVER fails the solve).
             attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
                                                     std::string& why) {
-                if (const json& shaking = field_or_empty(res, "shaking"); shaking.contains("sine") || shaking.contains("random"))
+                if (const json& shaking = field_or_empty(res, "shaking"); !shaking.empty() && !shaking.contains("error"))
                     return chudware::sim::shaking_overlay(mesh.points, mesh.tets, mesh.nodes_per_elem, shaking, why);
                 return chudware::sim::modal_overlay(
                     step_path, mesh.points, mesh.tets, mesh.nodes_per_elem,

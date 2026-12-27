@@ -688,7 +688,7 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
     if (std::isfinite(s.frBaseG) && s.frBaseG > 0.0f) {
       std::string way = directionText(axis);
       if (!way.empty() && (way[0] == '+' || way[0] == '-')) way.erase(0, 1);
-      c.value = kit::fmtQuantity(s.frBaseG, kit::unitText(kit::Unit::gAccel)) + ", back and forth in " + way;
+      c.value = shakingText(s) + ", back and forth in " + way;
     } else c.missing = "No base input set";
     for (std::size_t i = firstSupport; i < out.size(); ++i)
       if (out[i].node == SimNode::Fixtures)

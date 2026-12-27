@@ -54,6 +54,10 @@ _LABELS = {
     "therm_t_end_s": "End time (s)", "therm_dt_s": "Time step (s)",
     "n_nodes": "Nodes", "n_elems": "Elements", "n_dof": "Degrees of freedom",
     "fr_zeta": "Modal damping ratio", "fr_base_g": "Base acceleration (g)",
+    "sine_levels": "Sine levels [Hz, g]", "levels": "Sine levels [Hz, g]",
+    "shock_levels": "Shock spectrum [Hz, g]", "shock_q": "Q of the shock spectrum",
+    "likely_von_mises_mpa": "Likely peak stress [MPa]", "max_accel_g": "Largest acceleration [g]",
+    "psd_breakpoints": "Random vibration [Hz, g²/Hz]",
     "therm_k": "Conductivity (W/m·K)", "therm_cp": "Specific heat (J/kg·K)",
     "speed": "Speed (m/s)", "aoa": "Angle of attack (°)", "sideslip": "Sideslip (°)",
     "viscosity": "Kinematic viscosity (m²/s)", "density": "Density (kg/m³)",
@@ -446,12 +450,14 @@ def _build(params):
     summary = data.pop("summary", {})
     shaking = data.pop("shaking", None) or {}
     parts.append("<h2>Results</h2>")
-    for key, title in (("sine", "Steady vibration"), ("random", "Random vibration, three times the root mean square")):
+    for key, title in (("sine", "Steady vibration"), ("random", "Random vibration, three times the root mean square"),
+                       ("shock", "Shock, every mode at its peak at the same moment")):
         if shaking.get(key):
-            block = {"fr_base_g" if k == "accel_g" else k: v for k, v in shaking[key].items()}
+            names = {"accel_g": "fr_base_g", **({"levels": "shock_levels", "q": "shock_q"} if key == "shock" else {})}
+            block = {names.get(k, k): v for k, v in shaking[key].items()}
             parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
-    if shaking.get("sine") or shaking.get("random"):
-        loaded = any("peak_parts_mpa" in (shaking.get(k) or {}) for k in ("sine", "random"))
+    if any(shaking.get(k) for k in ("sine", "random", "shock")):
+        loaded = any("peak_parts_mpa" in (shaking.get(k) or {}) for k in ("sine", "random", "shock"))
         counted = (("together with that of the steady load", "the pull of bolts") if loaded
                    else ("alone", "the part's own weight and the pull of bolts"))
         parts.append(f"<p>Stress while the supports shake, {counted[0]}, without {counted[1]}. Movement is that of the shaking, "
