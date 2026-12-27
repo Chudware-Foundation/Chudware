@@ -933,6 +933,32 @@ TEST_CASE("post: extended work offset emits G54.1 P<n>") {
     CHECK_FALSE(has(r.gcode, "G55\n"));
 }
 
+TEST_CASE("post: linear moves suppress unchanged words and defer feed changes until motion") {
+    Toolpath tp;
+    tp.tool_number = 1;
+    auto move = [&](MoveKind kind, Vec3 to, double feed = 0) {
+        Move m;
+        m.kind = kind;
+        m.to = to;
+        m.feed = feed;
+        tp.moves.push_back(m);
+    };
+    move(MoveKind::Rapid, {1, 2, 3});
+    move(MoveKind::Cut, {2, 2, -1}, 100);
+    move(MoveKind::Cut, {2, 2, -1}, 150);  // no travel, no block
+    move(MoveKind::Cut, {2, 3, -1}, 150);
+    move(MoveKind::Cut, {4, 3, -1}, 150);
+    move(MoveKind::Retract, {4, 3, 5});
+
+    const auto r = post_setup(Setup{}, ToolLibrary{}, "linuxcnc", {tp});
+    REQUIRE(r.ok);
+    CHECK(has(r.gcode, "\nG0 X1.000 Y2.000 Z3.000\n"
+                       "G1 X2.000 Z-1.000 F100.0\n"
+                       "Y3.000 F150.0\n"
+                       "X4.000\n"
+                       "G0 Z5.000\n"));
+}
+
 TEST_CASE("post: controller words keep decimal points under the system numeric locale") {
     const Built b = build_mill_job();
     struct RestoreNumeric {
