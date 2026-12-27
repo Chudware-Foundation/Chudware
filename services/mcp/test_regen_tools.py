@@ -399,6 +399,63 @@ def test_failed_add_features_carries_structural_findings_and_calls_no_model(monk
         assert "regen_diagnose" in findings["hint"]
 
 
+_PART = {"rebuild": {"ok": True, "feature_status": [{"id": "f1", "ok": True, "warning": None}],
+                     "doc_status": {"mates": None}},
+         "model_history": {"findings": []}}
+_ASSEMBLY = {"rebuild": {"complete": True, "converged": True, "over_defined": False,
+                         "feature_status": [{"id": "k1", "ok": True}],
+                         "components": [{"id": "k1", "ok": True, "dangling_refs": []}],
+                         "doc_status": {"mates": "ok"}}}
+
+
+@pytest.mark.parametrize(("clean", "path", "value"), [
+    (_PART, (), None),
+    (_PART, ("rebuild", "ok"), False),
+    (_PART, ("rebuild", "feature_status"), []),
+    (_PART, ("rebuild", "feature_status", 0, "ok"), False),
+    (_PART, ("rebuild", "feature_status", 0, "warning"), "fillet radius adjusted"),
+    (_PART, ("equation_errors",), [{"name": "w", "error": "unknown name"}]),
+    (_PART, ("warnings",), ["something"]),
+    (_PART, ("model_history", "findings"), [{"rule": "dangling"}]),
+    (_ASSEMBLY, (), None),
+    (_ASSEMBLY, ("rebuild", "converged"), False),
+    (_ASSEMBLY, ("rebuild", "complete"), False),
+    (_ASSEMBLY, ("rebuild", "over_defined"), True),
+    (_ASSEMBLY, ("rebuild", "doc_status", "mates"), "conflict"),
+    (_ASSEMBLY, ("rebuild", "components", 0, "ok"), False),
+    (_ASSEMBLY, ("rebuild", "components", 0, "dangling_refs"), ["f9"]),
+])
+def test_only_a_clean_rebuild_is_answered_without_a_model(monkeypatch, clean, path, value):
+    from services.mcp import core_bridge as cb
+
+    rebuilt = json.loads(json.dumps(clean))
+    if path:
+        at = rebuilt
+        for key in path[:-1]:
+            at = at[key]
+        at[path[-1]] = value
+    tree = {"tree": {"features": [{"id": "f1", "type": "box", "params": {}, "refs": {}}]}}
+    monkeypatch.setattr(cb, "lease_document", lambda doc_id: None)
+    monkeypatch.setattr(cb, "call", lambda method, params: json.loads(json.dumps(
+        tree if method == "doc_tree" else rebuilt)))
+    asked = []
+    monkeypatch.setattr(RT, "diagnose_failed_document",
+                        lambda document, **kwargs: asked.append(document) or {"ok": True, "card": {}})
+    tools = {}
+    RT.register_regen_tools(SimpleNamespace(
+        tool=lambda: lambda fn: tools.setdefault(fn.__name__, fn)))
+    diagnose = tools["regen_diagnose"]
+
+    result = json.loads(diagnose(doc_id="live"))
+    assert len(asked) == (1 if path else 0)
+    if not path:
+        assert result["ok"] is True and result["card"] is None and result["failures"] == []
+        assert "no model was called" in result["reason"]
+        diagnose(doc_id="live", engine_error="it failed in the app")
+        diagnose(doc_id="live", reference_json="{}")
+        assert len(asked) == 2
+
+
 def test_native_failure_survives_unavailable_model_and_verifier(monkeypatch):
     doc = _failed_candidate()
     monkeypatch.setattr(RT, "_resolve_provider", lambda *args: (_ for _ in ()).throw(

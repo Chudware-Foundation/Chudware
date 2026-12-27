@@ -139,6 +139,23 @@ def diagnose_failed_document(document: dict, *, provider=None,
     return {"ok": True, "artifact_id": d.artifact_id, "card": card}
 
 
+def _rebuilt_cleanly(rebuilt: dict) -> bool:
+    """Whether a ``doc_rebuild`` reply leaves nothing to repair, not even a warning."""
+    rebuild = rebuilt.get("rebuild", rebuilt)
+    rows = rebuild.get("feature_status")
+    if not rows or any(not row.get("ok") or row.get("warning") for row in rows):
+        return False
+    if (rebuilt.get("equation_errors") or rebuilt.get("warnings")
+            or (rebuilt.get("model_history") or {}).get("findings")):
+        return False
+    if "components" not in rebuild:
+        return rebuild.get("ok") is True
+    return bool(rebuild.get("complete") and rebuild.get("converged")
+                and not rebuild.get("over_defined")
+                and (rebuild.get("doc_status") or {}).get("mates") == "ok"
+                and all(c.get("ok") and not c.get("dangling_refs") for c in rebuild["components"]))
+
+
 def register_regen_tools(mcp) -> None:
     """Register the ``regen_diagnose`` MCP tool onto *mcp* (append-only, IP-18)."""
 
@@ -155,7 +172,9 @@ def register_regen_tools(mcp) -> None:
         Returns a JSON card: ``{ok, artifact_id, card:{diagnosis, fix_ops, changes, semantic_diff,
         verifier, actions}}``. The fix ops are editable doc-ops (R1 parity). The call is logged as
         an IP-18 correction trace. ``ok=false`` (with the detected failures and the reason) when
-        the model step is unavailable or fails.
+        the model step is unavailable or fails. ``card=null`` with a ``reason`` when the open
+        document rebuilds without a failure or warning: there is nothing to fix, so no model is
+        called. reference_json or engine_error asks the model anyway.
         """
         if bool(document_json.strip()) == bool(doc_id):
             return json.dumps({"ok": False, "error": "Pass exactly one of doc_id or document_json."})
@@ -166,6 +185,12 @@ def register_regen_tools(mcp) -> None:
                 document = cb.call("doc_tree", {"doc_id": doc_id})
                 rebuilt = cb.call("doc_rebuild", {"doc_id": doc_id})
                 document["rebuild"] = rebuilt.get("rebuild", rebuilt)
+                if (not engine_error and not reference_json.strip() and _rebuilt_cleanly(rebuilt)
+                        and not diagnostic_failures(document)):
+                    return json.dumps({
+                        "ok": True, "card": None, "failures": [],
+                        "reason": "the document rebuilds without a failure or warning; "
+                                  "no model was called"})
             else:
                 document = json.loads(document_json)
             if not isinstance(document, dict):
