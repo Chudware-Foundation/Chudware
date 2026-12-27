@@ -4470,6 +4470,9 @@ mesh measured against the corners, sharp edges and faces of its CAD part.
 - `limit_mm`: the largest departure that is not reported, 1 % of the element size. `matches_cad` is false above it.
 - `warning`: present when `matches_cad` is false. A study repeats it in `warnings`, starting with
   `mesh_shape:`, and names the place and the distance.
+- `step_mm`, `step_kept_below_mm` (2026-12-27, additive): present when the largest departure is at a long,
+  low step of the part that the mesh leaves out on purpose. They give the height of the step and the element
+  size below which the mesh keeps it, and `warning` names both.
 
 ## Wind tunnel range and accuracy fields (append-only, 2026-12-22)
 

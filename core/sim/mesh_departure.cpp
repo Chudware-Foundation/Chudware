@@ -167,6 +167,10 @@ nlohmann::json cad_departure_json(const CadDeparture &d) {
                         {"edge_mm", d.edge_mm},         {"face_mm", d.face_mm},
                         {"limit_mm", d.limit_mm},
                         {"matches_cad", !d.reportable()}};
+  if (d.step_mm > 0.0) {
+    out["step_mm"] = d.step_mm;
+    out["step_kept_below_mm"] = d.step_kept_below_mm;
+  }
   if (d.reportable())
     out["warning"] = cad_departure_warning(d);
   return out;
@@ -176,6 +180,17 @@ std::string cad_departure_warning(const CadDeparture &d, const char *belongs) {
   if (!d.reportable())
     return {};
   char text[384];
+  if (d.step_mm > 0.0) {
+    // Rounded down, so that the size as printed keeps the step.
+    const double unit = std::pow(10.0, std::floor(std::log10(d.step_kept_below_mm)) - 1.0);
+    std::snprintf(text, sizeof(text),
+                  "mesh_shape: the mesh leaves out a step of the part %.3g mm high near [%.4g, %.4g, "
+                  "%.4g] mm, because it is far lower than an element. So %s to a slightly different "
+                  "shape. An element size below %.3g mm keeps this step.",
+                  d.step_mm, d.point[0], d.point[1], d.point[2], belongs,
+                  unit * std::floor(d.step_kept_below_mm / unit + 1e-9));
+    return text;
+  }
   std::snprintf(text, sizeof(text),
                 "mesh_shape: the mesh does not follow the CAD part everywhere. It is %.3g mm away "
                 "from %s %s of the part near [%.4g, %.4g, %.4g] mm, so %s to a slightly "
@@ -301,6 +316,20 @@ CadDeparture measure_cad_departure(const pg::CadModel &cad, const pg::CadTopolog
     const Vec &p = points[node[0]];
     if (const auto foot = pg::project_point_on_surface(cad, p))
       record(foot->distance, p, "face", out.face_mm);
+  }
+
+  if (out.reportable()) {
+    const Vec worst(out.point[0], out.point[1], out.point[2]);
+    double nearest = std::numeric_limits<double>::infinity();
+    for (const auto &step : mesh.left_out) {
+      const auto foot = pg::project_point_on_face(cad, step.face, worst);
+      if (!foot || foot->distance >= nearest || foot->distance > step.height_mm ||
+          out.max_mm > 1.5 * step.height_mm)
+        continue;
+      nearest = foot->distance;
+      out.step_mm = step.height_mm;
+      out.step_kept_below_mm = step.kept_below_mm;
+    }
   }
   return out;
 }

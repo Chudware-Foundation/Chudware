@@ -809,10 +809,10 @@ double thin_wall_ratio(const pm::pipeline::Model &model, const MeshOut &out,
 std::string in_model_units(std::string diagnostic) {
   for (size_t at = diagnostic.find(" m"); at != std::string::npos;
        at = diagnostic.find(" m", at + 2)) {
-    // Only unit tokens: a space-m that follows a number and is not already "mm"
-    // (and never a word like " mesh" or " max").
-    if (at == 0 ||
-        !std::isdigit(static_cast<unsigned char>(diagnostic[at - 1])))
+    // Only unit tokens: a space-m that follows a number or a place "(x, y, z)" and is
+    // not already "mm" (and never a word like " mesh" or " max").
+    if (at == 0 || (diagnostic[at - 1] != ')' &&
+                    !std::isdigit(static_cast<unsigned char>(diagnostic[at - 1]))))
       continue;
     const char next = at + 2 < diagnostic.size() ? diagnostic[at + 2] : '\0';
     if (next == 'm' || (std::isalpha(static_cast<unsigned char>(next)) != 0))
@@ -4043,6 +4043,8 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // floor, non-integrable cells) instead of only Chudware's verdict. Same
   // metre/millimetre relabel the success path uses (see in_model_units).
   append_note(out.note, in_model_units(volume.mesher_note));
+  for (const auto &step : volume.left_out)
+    out.left_out.push_back({step.face, step.height, step.drawn_below});
 
   chudware::prof::phases::PhaseScope extract_phase("extract");
   const int stride = options.order == 2 ? 10 : 4;
@@ -5625,8 +5627,27 @@ MeshOptions turned_options(const MeshOptions &options, const Eigen::Matrix3d &tu
   return out;
 }
 
+// The same for the places that a message names, "(x, y, z) mm".
+void turn_places(const Eigen::Matrix3d &turn, std::string &message) {
+  for (std::size_t open = message.find('('); open != std::string::npos;
+       open = message.find('(', open + 1)) {
+    std::array<double, 3> place{};
+    int length = 0;
+    if (std::sscanf(message.c_str() + open, "(%lf, %lf, %lf) mm%n", &place[0], &place[1],
+                    &place[2], &length) != 3 ||
+        length == 0)
+      continue;
+    turn_point(turn, place);
+    char text[96];
+    std::snprintf(text, sizeof(text), "(%.4g, %.4g, %.4g) mm", place[0], place[1], place[2]);
+    message.replace(open, static_cast<std::size_t>(length), text);
+  }
+}
+
 void turn_back(const Eigen::Matrix3d &turn, MeshOut &out) {
   const Eigen::Matrix3d back = turn.transpose();
+  turn_places(back, out.note);
+  turn_places(back, out.error);
   turn_points(back, out.points);
   turn_point(back, out.departure.point);
   for (InnerEdge &edge : out.inner_edges)

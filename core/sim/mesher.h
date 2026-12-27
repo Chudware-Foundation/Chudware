@@ -84,6 +84,10 @@ struct CadDeparture {
   double edge_mm = 0.0;
   double face_mm = 0.0;
   double limit_mm = 0.0;         // a departure above this is reported
+  // Set when the mesh leaves out a step of the part there: its height, and the
+  // element size below which the mesh keeps it.
+  double step_mm = 0.0;
+  double step_kept_below_mm = 0.0;
 
   bool reportable() const { return measured && max_mm > limit_mm; }
 };
@@ -92,6 +96,13 @@ nlohmann::json cad_departure_json(const CadDeparture &departure);
 // `belongs` names the results that are off there.
 std::string cad_departure_warning(const CadDeparture &departure,
                                   const char *belongs = "stiffness, frequencies and stress there belong");
+
+// A long step in the skin, far lower than an element, that the mesh does not follow.
+struct LeftOutStep {
+  std::uint32_t face = 0; // of the CAD part
+  double height_mm = 0.0;
+  double kept_below_mm = 0.0; // element size
+};
 
 struct MeshOut {
   std::vector<double> points; // n*3 flat, row-major, millimetres
@@ -165,6 +176,7 @@ struct MeshOut {
   double buried_cad_area_mm2 = 0.0;
   std::array<double, 3> buried_cad_point{};
   CadDeparture departure;
+  std::vector<LeftOutStep> left_out; // for the check against the CAD part
   std::vector<InnerEdge> inner_edges; // sharp inner corners of the CAD part
   double min_wall_mm = 0.0;
 
