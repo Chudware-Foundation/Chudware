@@ -2553,9 +2553,11 @@ bool quality_pass(const pm::geom::TriSurface *surface, pm::fea::NodalMesh &nodal
 
 // Projection can create a short-edge sliver without any requested local band.
 // Repair that topology globally, without running the local LEB/smoothing loop.
-int collapse_global_slivers(const pm::geom::TriSurface *surface,
-                            pm::fea::NodalMesh &nodal) {
+int collapse_global_slivers(const LoadedModel &loaded, pm::fea::NodalMesh &nodal) {
   constexpr double kGlobalJacobianFloor = 0.034;
+  constexpr double kOnVertexMm = 1e-6;
+  const pm::geom::TriSurface *const surface = &loaded.model.surface;
+  std::vector<pm::geom::CadVertex> vertices;
   int collapsed = 0;
   for (int pass = 0; pass < kQualityPasses; ++pass) {
     report_fill_phase("quality pass", pass + 1, kQualityPasses);
@@ -2573,7 +2575,15 @@ int collapse_global_slivers(const pm::geom::TriSurface *surface,
       movable.insert(movable.end(), element.nodes.begin(), element.nodes.begin() + 4);
     }
     if (poor.empty()) break;
-    const StarTopology topo = build_star_topology(nodal, std::move(movable));
+    StarTopology topo = build_star_topology(nodal, std::move(movable));
+    // The bend of the skin does not show a corner where two faces run together almost
+    // smoothly. The part itself knows its corners.
+    if (pass == 0 && loaded.model.cad && !loaded.model.cad->empty())
+      vertices = pm::geom::extract_topology(*loaded.model.cad, 2).vertices;
+    for (std::size_t i = 0; i < topo.movable.size(); ++i)
+      for (const pm::geom::CadVertex &vertex : vertices)
+        if ((nodal.nodes[topo.movable[i]] - vertex.position).norm() < kOnVertexMm)
+          topo.corner[i] = 1;
     MeshEdits edits(nodal.elements.size());
     const int before = collapsed;
     collapse_slivers(surface, nodal, poor, topo, edits, {}, collapsed);
@@ -4000,7 +4010,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // refuses a left-handed cell, and the fill emits a few on sharp edges.
   out.reoriented_elems = orient_tets_right_handed(nodal);
   const int global_collapses =
-      collapse_global_slivers(&loaded.model.surface, nodal);
+      collapse_global_slivers(loaded, nodal);
   if (global_collapses > 0)
     append_note(out.note, "global sub-0.034 Jacobian repair: " +
                              std::to_string(global_collapses) + " sliver collapses");
