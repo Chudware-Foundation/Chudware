@@ -7,12 +7,13 @@ for tests of your own.
 ```bash
 python -m benchmarks.measured.twisted_plates      # about a minute
 python -m benchmarks.measured.notched_sheets      # about five minutes
+python -m benchmarks.measured.bent_plate          # less than a minute
 python -m benchmarks.measured.bolted_beams        # about two minutes
 python -m benchmarks.measured.bolted_cap          # about six minutes
 ```
 
-The first two take `--quick`. Run them from the root of the checkout, in the environment of
-[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first two lay out their elements
+The first two take `--quick`. Run all of them from the root of the checkout, in the environment of
+[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three lay out their elements
 themselves, so they judge the solver and not the mesher. The others build their parts with the CAD tools and let Chudware mesh them.
 
 ## What is here
@@ -21,6 +22,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 |---|---|---|
 | [Twisted plates](twisted_plates.json), [NASA RP-1150](https://ntrs.nasa.gov/citations/19860001112): 20 machined aluminium plates held at one end, in two laboratories | 162 natural frequencies | Half of them within 6.5 %, nearly all too high. The report's best calculation differs from the measurements in the same way, and from ours by about 1 % |
 | [Notched sheets](notched_sheets.json), [NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288): 6 aluminium sheets with notches or fillets, pulled until they yielded at the root | Stress at the root from strain gauges, 6 elastic and 31 yielding | Elastic: +5 to +6 % at the notches, −5 and −8 % at two fillets, +14 % at the widest fillet. Yielding: within 2.5 % for 29 of 31 loads, at most 5.2 % |
+| [Bent plate](bent_plate.json), [NACA TN 740](https://ntrs.nasa.gov/citations/19930081505): an aluminium plate of 55 × 55 × 1.06 inches with an 8 inch hole, bent over rollers | Stress at 14 places on both faces, and how far the plate sinks | Highest stress, at the edge of the hole: +3 to +5 %. Farther out +1 to +22 %. Stress across the span 25 to 39 % low. Movement +6 % |
 | [Bolted beams](bolted_beams.json), [SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568): two steel beams bolted together at both ends, hung free, and each beam alone | 5 frequencies of each beam, 8 of the pair | Each beam: −1.8 to −2.2 %. The pair, with the modulus that fits the single beams: within 0.7 % for the five modes that hardly work the joint, −4.2 to −4.8 % for the three that do. With the pads joined all over those three read +1.5 to +2.9 % |
 | [Bolted cap](bolted_cap.json), [NASA/TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461): a steel cap on a spacer, held by one bolt and pulled at its rim | Force in the bolt at 7 pairs of preload and load, from strain gauges in the bolt | At the two higher preloads −1.5 to +0.6 %. At the low preload −1.4, −4.6 and −6.9 % as a growing load opens the joint |
 
@@ -35,6 +37,11 @@ What to know before quoting these:
   stress changes quickly along the edge: 13 % between the gauge and the peak on the sharpest fillet. The scripts read
   the stress where the gauge was. Two sheets had the gauge on the face beside the edge, where the stress is lower than on
   the edge itself; the report does not say how far, so that is left in the difference.
+- **The rollers did not press evenly on the bent plate.** It was warped, and in places the rollers did not touch it. The measured
+  stresses across the middle add up to only 93 % of the moment, so a right calculation reads 7 % high on average there. The stress across the
+  span depends on how the rollers hold the plate flat; the textbook formula that the report compares with misses it to the same side, by about 10 to 30 %.
+  Holding the supports straight or the loads straight makes 1 % at the hole. One gauge at the hole's edge read 6200 psi where
+  the report takes 6750 from its other readings, and so does the figure above.
 - **A yielding stress says little about strain.** Past yield this alloy's curve is almost flat, so 1 % in stress is
   roughly 10 % in strain.
 - **A bolted joint lies between two calculations.** With `bolts` the faces are joined only where the bolts press them
@@ -79,4 +86,3 @@ None of these has been compared yet.
 |---|---|---|
 | [Tribomechadynamics benchmark](https://arxiv.org/abs/2403.07438), a thin panel bolted to a frame; drawings and CAD at [doi 10.18419/darus-3147](https://doi.org/10.18419/darus-3147) | Frequencies of a bolted assembly: 101 and 191 Hz | The licence of the CAD files; the contact faces are inclined, so tightening the bolts bends the panel |
 | [Jim Beam](https://ntrs.nasa.gov/citations/20180001306), three aluminium plates and six screws, hung free | Ten frequencies in two laboratories, no clamp | Its dimensions; they are not in the report |
-| [NACA TN 740](https://ntrs.nasa.gov/citations/19930081505), a plate with a hole, bent | Stress at a hole in bending: 1.59 times that of the net section | Reading the dimensions |

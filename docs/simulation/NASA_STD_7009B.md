@@ -21,7 +21,7 @@ or averaged. It sets no level to reach: the project does.
 |---|---|---|---|
 | Data pedigree | 1 | Handbook material values with a source for some, no uncertainty | Values traceable to formal documents, with their scatter |
 | Verification | 1, most of 2 | [Proofs, exact solutions, manufactured solutions and published benchmarks](SOLVER_VERIFICATION.md), run on every change; an estimate of the mesh error with static, modal and fatigue results | Every feature and coupling covered by a documented practice, and errors judged against a project's own limits |
-| Validation | 1 | The equations suit the uses listed below. [Four sets of published measurements](../../benchmarks/measured/README.md) agree with the solver within stated differences, but they are simple test pieces, and nobody has set limits for the difference | Measurements on a system like yours, in the range you use |
+| Validation | 1 | The equations suit the uses listed below. [Five sets of published measurements](../../benchmarks/measured/README.md) agree with the solver within stated differences, but they are simple test pieces, and nobody has set limits for the difference | Measurements on a system like yours, in the range you use |
 | Development technical review | 0 | No recorded review by a person who knows the field | A peer review, then an independent one |
 | Development process | 1 | Version control, automatic tests, review rules, release notes | A documented and approved process with named roles |
 
@@ -45,13 +45,13 @@ or averaged. It sets no level to reach: the project does.
 | R 40 intended use, R 6 criticality, R 41 life-cycle plan, R 42–44 metrics, criteria and reporting needs | Project | Fields in the review record of the simulation report | – |
 | R 9 technical reviews | Project | – | None held for the solvers |
 | R 51 defects, from discovery to closure | Chudware | [Corrections that changed results](CHANGED_RESULTS.md), with the versions they affect; the app marks a result of an older solver | Open defects are in the issue tracker only |
-| R 10 the real system, R 45 data sets kept | Both | The measured sets keep source, specimen and values | Four sets only |
+| R 10 the real system, R 45 data sets kept | Both | The measured sets keep source, specimen and values | Five sets only |
 | R 46 units and coordinate frames | Chudware | mm, N, MPa, g and world axes, in the [contracts](../../contracts/README.md) and beside each value | – |
 | R 11 assumptions, R 12 equations | Chudware | [Assumptions and proofs](SOLVER_VERIFICATION.md#1-the-assumptions-in-plain-language) | Consequence of each broken assumption is given for some |
 | R 13 limits, R 14 permitted uses | Chudware | [Limits](SOLVER_VERIFICATION.md#5-what-is-not-proven), and [the list below](#permitted-uses-and-limits) | – |
 | R 47 user guidance | Chudware | [Simulation guide](../manual/guide-simulation.md) | No page on retiring old versions |
 | R 15 verified, R 16 domain of verification | Chudware | [What the tests measured](SOLVER_VERIFICATION.md#4-what-the-tests-measured) | – |
-| R 17 validated, R 18 domain of validation | Both | [Measured comparisons](../../benchmarks/measured/README.md): frequencies of aluminium plates held at one end, and of two steel beams bolted together and hung free; stress at notches in aluminium sheet up to 1.5–2 % strain; the force in one bolt while a load opens its joint | Nothing measured for several bolts together, slipping, welds, vibration response, buckling, fatigue or your part |
+| R 17 validated, R 18 domain of validation | Both | [Measured comparisons](../../benchmarks/measured/README.md): frequencies of aluminium plates held at one end, and of two steel beams bolted together and hung free; stress at notches in aluminium sheet up to 1.5–2 % strain, and at a hole in a bent plate; the force in one bolt while a load opens its joint | Nothing measured for several bolts together, slipping, welds, vibration response, buckling, fatigue or your part |
 | R 19, R 21 uncertainty of measurements and of the model | Both | Repeatability and reading error are given with the measured sets | Not combined into one figure for the model |
 | R 48, R 50 capability assessment, gaps to the thresholds | Both | The table above | Thresholds are the project's |
 | R 22, R 23 proposed use against permitted use | Project | The list below, and a field for the use | – |
@@ -102,7 +102,7 @@ open report on the same framework by people from the same community,
 | Conceptual and mathematical model, with assumptions | [Sections 1 to 3](SOLVER_VERIFICATION.md) | – |
 | Code verification: is the program right? | Exact and manufactured solutions with their order of convergence, benchmarks, automatic tests | – |
 | Calculation verification: is this mesh fine enough? | Mesh error with the result; [how to refine](SOLVER_VERIFICATION.md#p18-how-to-put-an-error-bar-on-your-own-result) | Not for every quantity |
-| Hierarchy: single parts first, then joints, then the assembly | Two sets of single parts, one that goes from single beams to the bolted pair, and one joint with a single bolt | Joints that slip, welds, larger assemblies |
+| Hierarchy: single parts first, then joints, then the assembly | Three sets of single parts, one that goes from single beams to the bolted pair, and one joint with a single bolt | Joints that slip, welds, larger assemblies |
 | Validation experiment, planned with the prediction made first | [How to add one](../../benchmarks/measured/README.md#adding-a-test-of-your-own) | Ours use published tests, so nothing was predicted beforehand |
 | Uncertainty of experiment and calculation, compared as distributions | Differences, value by value | Quantified uncertainty |
 | Decide whether the agreement is good enough, else revise | – | Project |

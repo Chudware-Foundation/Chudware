@@ -1,0 +1,29 @@
+{
+ "source": "C. Dumont, Stress Concentration around an Open Circular Hole in a Plate Subjected to Bending Normal to the Plane of the Plate, NACA TN 740, 1939, text and figures 1 to 3, 8, 10 and 16",
+ "url": "https://ntrs.nasa.gov/citations/19930081505",
+ "rights": "Work of the US Gov. Public Use Permitted",
+ "plate_in": {"size": 55, "thickness": 1.062, "hole_diameter": 8, "hole_to_near_side": 20, "hole_to_far_side": 35},
+ "rollers_in": {"load": 12, "support": 18, "note": "On both sides of the hole's centre, along the span. The loads press on the top, the supports carry the bottom."},
+ "material": {"name": "17S-T aluminium", "E_psi": 10300000, "nu": 0.3333, "from": "The report's values for the alloy, not measured on this plate"},
+ "moment_in_lb": 38220,
+ "how": "Huggenberger tensiometers on both faces, 0.5 in long near the hole and 1 in elsewhere; stress from the strain in two directions. A dial gauge of 0.001 in for the movement.",
+ "accuracy": "Top and bottom mostly agree within 500 psi. The rollers did not touch the plate everywhere, and the stresses across the middle add up to 93 % of the moment.",
+ "stations": [
+  {"along": "width", "at_in": 4, "stress": "span", "psi": [6750, 6960], "note": "edge of the hole"},
+  {"along": "width", "at_in": -4, "stress": "span", "psi": [6950, 6200], "note": "edge of the hole; the report takes 6750 for the second value, from its graph against the load"},
+  {"along": "width", "at_in": 6.5, "stress": "span", "psi": [4560, 5350]},
+  {"along": "width", "at_in": -6.5, "stress": "span", "psi": [4910, 4930]},
+  {"along": "width", "at_in": 9, "stress": "span", "psi": [4170, 4080]},
+  {"along": "width", "at_in": 17.5, "stress": "span", "psi": [3850, 4170], "note": "the second value is printed as 417.0; the graph shows the average, 4000"},
+  {"along": "width", "at_in": -16, "stress": "span", "psi": [3300, 3360]},
+  {"along": "width", "at_in": -24, "stress": "span", "psi": [3730, 3240]},
+  {"along": "width", "at_in": -32.5, "stress": "span", "psi": [3510, 4150]},
+  {"along": "span", "at_in": 4, "stress": "width", "psi": [3220, 3430], "note": "edge of the hole; here and below one value from each side of the hole, both on the bottom"},
+  {"along": "span", "at_in": 6.5, "stress": "width", "psi": [2150, 2140]},
+  {"along": "span", "at_in": 10, "stress": "width", "psi": [1930, 1950]},
+  {"along": "span", "at_in": 6.5, "stress": "span", "psi": [1800, 2170]},
+  {"along": "span", "at_in": 10, "stress": "span", "psi": [3170, 3240]}
+ ],
+ "left_out": "9 in from the hole's centre towards the far side the drawing repeats the values of the station at 24 in, and the graph shows about 4200 psi there.",
+ "deflection_in": {"value": 0.107, "at": "the edge of the hole, against the supports", "from": "read from figure 16, to about 0.001"}
+}

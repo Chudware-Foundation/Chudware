@@ -54,6 +54,18 @@ def test_a_bolt_carries_what_strain_gauges_measured_in_a_closed_joint_and_little
         assert low < cap.bolt_lb(cap.pull(tools, doc, test, 4.0)) / test["after_lb"] - 1 < high, test
 
 
+def test_the_stress_at_a_hole_in_a_bent_plate_is_a_little_above_what_gauges_measured():
+    from benchmarks.measured import bent_plate
+
+    rows, sinks = bent_plate.compare()
+    for station, _, *ours in rows[:2]:
+        assert station["note"].startswith("edge of the hole")
+        for stress in ours:
+            assert 1.02 < stress / 6850 < 1.06, station  # the report's value at both edges
+    for depth in sinks:
+        assert depth == pytest.approx(bent_plate.DATA["deflection_in"]["value"], rel=0.07)
+
+
 def test_the_stress_at_a_notch_is_what_gauges_measured_before_and_after_it_yields():
     from benchmarks.measured import notched_sheets
 
