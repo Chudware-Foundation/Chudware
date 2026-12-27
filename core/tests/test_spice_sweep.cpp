@@ -145,9 +145,10 @@ TEST_CASE("spice_sweep: divider R sweep parity + order vs serial single-runs") {
         CHECK(op_equal(parallel[i], serial[i]));
         CHECK(op_equal(parallel[i], serial_direct[i]));
         // Analytic: Vout = 3.3 * R2 / (R1 + R2), R2=2000
-        const double expect = 3.3 * 2000.0 / (values[i] + 2000.0);
+        // and the solver's floor of 1e-12 S from the node to ground.
+        const double expect = 3.3 / values[i] / (1.0 / values[i] + 1.0 / 2000.0 + 1e-12);
         CHECK(parallel[i]["op"]["V(OUT)"].get<double>() ==
-              doctest::Approx(expect).epsilon(1e-9));
+              doctest::Approx(expect).epsilon(1e-12));
     }
 
     const double ms =

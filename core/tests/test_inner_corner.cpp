@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
 #include "sim/inner_corner.h"
+#include "sim/mesher.h"
 
 using namespace chudware::sim;
 using nlohmann::json;
@@ -109,6 +111,23 @@ struct Part {
                           {"density_g_cm3", 7.85}, {"name", "steel"}}},
             {"fixtures", json::array({fixed})},
             {"loads", json::array({{{"faces", pushed}, {"type", "force"}, {"vector", vec(force)}}})}};
+  }
+  // How many elements the mesh of a study puts along the inner edge of the bracket.
+  std::size_t elements_along_edge(double size_mm) const {
+    MeshOptions options;
+    options.order = 2;
+    options.target_size_mm = size_mm;
+    const MeshOut mesh = mesh_step(path.string(), options);
+    REQUIRE_MESSAGE(mesh.ok, mesh.error);
+    std::set<int> corners;
+    for (std::size_t e = 0; e < mesh.tets.size(); e += 10)
+      for (std::size_t k = 0; k < 4; ++k) {
+        const double* p = &mesh.points[static_cast<std::size_t>(mesh.tets[e + k]) * 3];
+        const gp_Pnt q = local({p[0], p[1], p[2]});
+        if (std::hypot(q.X() - 10.0, q.Y() - 10.0) < 1e-6) corners.insert(mesh.tets[e + k]);
+      }
+    REQUIRE(corners.size() > 1);
+    return corners.size() - 1;
   }
   // Held at the end of one leg, pushed across the end of the other, so the corner bends open.
   json bent(double size_mm) const {
@@ -212,8 +231,11 @@ TEST_CASE("a peak at a sharp inner corner is marked, rises as the theory says, a
             corner["left_out_mm"].get<double>(), " mm, movement ", summary["max_disp_mm"].get<double>());
     CHECK(rest.back() < peak.back());
   }
-  for (std::size_t i = 1; i < peak.size(); ++i)
-    CHECK(peak[i] / peak[i - 1] == doctest::Approx(1.371).epsilon(0.08));
+  // 37.1 % per halving of the elements along the edge. One step scatters with their shape; all of them together do not.
+  for (std::size_t i = 1; i < peak.size(); ++i) CHECK(peak[i] / peak[i - 1] > 1.15);
+  const double finer = static_cast<double>(part.elements_along_edge(1.0)) / static_cast<double>(part.elements_along_edge(4.0));
+  CHECK(finer > 3.0);
+  CHECK(peak.back() / peak.front() == doctest::Approx(std::pow(finer, std::log2(1.371))).epsilon(0.05));
   // From 2 mm on, the elements at the edge lie inside 0.4 of the wall, or nearly.
   CHECK(rest[2] == doctest::Approx(rest[1]).epsilon(0.06));
 }

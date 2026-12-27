@@ -160,7 +160,8 @@ TEST_CASE("fea_run_static: a force at a point off the face carries its lever arm
     const double L = 100.0, b = 10.0, E = 200000.0, force = -50.0, arm = 80.0;
     const Tet10Box mesh = make_tet10_box(20, 2, 2, L, b, b);
     json fixed = json::array(), end = json::array();
-    for (int n = 0; n < mesh.n_corner; ++n) {
+    // The middle nodes too: held at the corners of its elements only, the end would give by a tenth.
+    for (std::size_t n = 0; n < mesh.points.size() / 3; ++n) {
         const json p = {mesh.points[n * 3], mesh.points[n * 3 + 1], mesh.points[n * 3 + 2]};
         if (std::abs(mesh.points[n * 3]) < 1e-9) fixed.push_back(p);
         if (std::abs(mesh.points[n * 3] - L) < 1e-9) end.push_back(p);

@@ -325,7 +325,8 @@ TEST_CASE("wind tunnel: flow between walls placed anywhere between cells decays 
             for (int i = 0; i < settle; ++i) b->step(nullptr);
             const double before = middle();
             for (int i = 0; i < steps; ++i) b->step(nullptr);
-            CHECK(std::log(before / middle()) / steps == doctest::Approx(rate).epsilon(H < 10 ? 0.03 : 0.01));
+            // Second order in space: 4 % on 6.3 cells across, a quarter of that on twice as many.
+            CHECK(std::log(before / middle()) / steps == doctest::Approx(rate).epsilon(0.04 * std::pow(6.3 / H, 2)));
         }
 }
 

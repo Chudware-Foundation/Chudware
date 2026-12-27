@@ -136,7 +136,7 @@ TEST_CASE("tet10 axial extension matches F*L/(A*E)") {
     BoxMesh m4 = make_box_tet4(4, 2, 2, 4.0, 1.0, 1.0);  // 4mm long, 1x1 section
     BoxMesh m10 = promote_to_tet10(m4);
     const int n_nodes = static_cast<int>(m10.points.size() / 3);
-    const double E = 200000.0, nu = 0.3;
+    const double E = 200000.0, nu = 0.0;  // no sideways strain, so the held base does not disturb the exact field
     const double Lx = m10.Lx, A = m10.Ly * m10.Lz, Ftot = 1000.0;
 
     std::vector<int> base;
@@ -147,16 +147,31 @@ TEST_CASE("tet10 axial extension matches F*L/(A*E)") {
         if (std::abs(x - Lx) < 1e-9) tip.push_back(nid);
     }
     std::vector<double> forces(static_cast<size_t>(n_nodes) * 3, 0.0);
-    const double per = Ftot / static_cast<double>(tip.size());
-    for (int nid : tip) forces[nid * 3 + 0] = per;  // pull +x
+    // An even pull on a six-node triangle: a third on each middle node, nothing on the corners.
+    const auto at = [&](int nid) { return &m10.points[static_cast<size_t>(nid) * 3]; };
+    double pulled = 0.0;
+    for (size_t e = 0; e + 4 <= m4.tets.size(); e += 4)
+        for (int skip = 0; skip < 4; ++skip) {
+            int f[3];
+            for (int k = 0, n = 0; k < 4; ++k)
+                if (k != skip) f[n++] = m4.tets[e + static_cast<size_t>(k)];
+            if (std::abs(at(f[0])[0] - Lx) + std::abs(at(f[1])[0] - Lx) + std::abs(at(f[2])[0] - Lx) > 1e-9) continue;
+            const double area = 0.5 * std::abs((at(f[1])[1] - at(f[0])[1]) * (at(f[2])[2] - at(f[0])[2]) -
+                                               (at(f[1])[2] - at(f[0])[2]) * (at(f[2])[1] - at(f[0])[1]));
+            for (int k = 0; k < 3; ++k)
+                for (int nid : tip)
+                    if (std::abs(at(nid)[1] - 0.5 * (at(f[k])[1] + at(f[(k + 1) % 3])[1])) +
+                            std::abs(at(nid)[2] - 0.5 * (at(f[k])[2] + at(f[(k + 1) % 3])[2])) < 1e-9) {
+                        forces[static_cast<size_t>(nid) * 3] += Ftot / A * area / 3.0;
+                        pulled += Ftot / A * area / 3.0;
+                    }
+        }
+    REQUIRE(pulled == doctest::Approx(Ftot).epsilon(1e-9));
 
     FeaStaticResult r = fea_static_solve(m10.points, m10.tets, E, nu, 250.0, base, forces, 10);
     REQUIRE(r.ok);
-    const double delta_axial = Ftot * Lx / (A * E);
-    // Max disp is the tip extension. Loose 12% for the coarse mesh + Poisson side-flow
-    // (the corner tip nodes also move laterally, slightly inflating ||u||).
-    CHECK(r.max_disp_mm == doctest::Approx(delta_axial).epsilon(0.12));
-    CHECK(r.max_von_mises_mpa > 0.0);
+    CHECK(r.max_disp_mm == doctest::Approx(Ftot * Lx / (A * E)).epsilon(1e-6));
+    CHECK(r.max_von_mises_mpa == doctest::Approx(Ftot / A).epsilon(1e-6));
 }
 
 // ── (b) Cantilever bending: tet10 relieves tet4 shear-locking ─────────────────
