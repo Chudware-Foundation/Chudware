@@ -93,7 +93,7 @@ json analyze_body(const TopoDS_Shape& shape, int body_id, Bnd_Box box, const jso
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
     TopExp::MapShapes(shape, TopAbs_EDGE, edges);
     TopTools_IndexedDataMapOfShapeListOfShape owners;
-    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, owners);
+    if (discontinuities) TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, owners);
     const bool valid = BRepCheck_Analyzer(shape).IsValid();
     json findings = json::array();
     auto add = [&](const char* kind, int face, int edge, double value, double limit) {
@@ -102,7 +102,18 @@ json analyze_body(const TopoDS_Shape& shape, int body_id, Bnd_Box box, const jso
     };
     if (!valid) add("brep_invalid", 0, 0, 0, 0);
 
-    for (int i = 1; i <= faces.Extent(); ++i) {
+    // Length is independent of orientation. Cache it by body-local edge ID but
+    // keep every occurrence in the perimeter, including both sides of a seam.
+    std::vector<double> lengths;
+    if (ratio_limit > 0) lengths.assign(edges.Extent() + 1, -1.0);
+    auto length = [&](const TopoDS_Edge& edge, int id) {
+        if (id < 1 || lengths.empty()) return edge_length(edge);
+        double& len = lengths[id];
+        if (len < 0) len = edge_length(edge);
+        return len;
+    };
+    const int faces_to_measure = area_limit > 0 || ratio_limit > 0 ? faces.Extent() : 0;
+    for (int i = 1; i <= faces_to_measure; ++i) {
         const auto face = TopoDS::Face(faces.FindKey(i));
         GProp_GProps p;
         BRepGProp::SurfaceProperties(face, p);
@@ -112,9 +123,11 @@ json analyze_body(const TopoDS_Shape& shape, int body_id, Bnd_Box box, const jso
         // the absolute small-face threshold. Degenerate edges do not add length.
         if (ratio_limit > 0 && area > 0) {
             double perimeter = 0;
-            for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next())
-                if (!BRep_Tool::Degenerated(TopoDS::Edge(e.Current())))
-                    perimeter += edge_length(TopoDS::Edge(e.Current()));
+            for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+                const auto& edge = TopoDS::Edge(e.Current());
+                if (BRep_Tool::Degenerated(edge)) continue;
+                perimeter += length(edge, edges.FindIndex(edge));
+            }
             if (perimeter > 0 && area / (perimeter * perimeter) < ratio_limit)
                 add("sliver_face", i, 0, area / (perimeter * perimeter), ratio_limit);
         }
@@ -136,8 +149,10 @@ json analyze_body(const TopoDS_Shape& shape, int body_id, Bnd_Box box, const jso
     for (int i = 1; i <= edges.Extent(); ++i) {
         const auto edge = TopoDS::Edge(edges.FindKey(i));
         if (BRep_Tool::Degenerated(edge)) continue;
-        const double len = edge_length(edge);
-        if (edge_limit > 0 && len < edge_limit) add("short_edge", 0, i, len, edge_limit);
+        if (edge_limit > 0) {
+            const double len = length(edge, i);
+            if (len < edge_limit) add("short_edge", 0, i, len, edge_limit);
+        }
         const bool free = boundary[i] == 1 || (boundary[i] == 0 && !embedded[i]);
         if (free) {
             add("open_edge", 0, i, 1, 2);
