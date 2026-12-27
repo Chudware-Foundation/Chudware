@@ -647,6 +647,29 @@ TEST_CASE("a post that breaks a little through a rounded wall keeps its rim") {
     }
 }
 
+TEST_CASE("two blocks with edges a rounding error apart mesh as one line") {
+    const auto prism = [](std::initializer_list<gp_Pnt> corners, double depth) {
+        BRepBuilderAPI_MakePolygon outline;
+        for (const gp_Pnt& corner : corners)
+            outline.Add(corner);
+        outline.Close();
+        return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(depth, 0, 0)).Shape();
+    };
+    // The top edges of the two run side by side for 12 mm, 0.0003 mm apart.
+    const TopoDS_Shape low = prism({{-8, 0, 0}, {-8, 20, 0}, {-8, 20, 10}, {-8, 0, 10}}, 8);
+    const TopoDS_Shape high = prism({{0, 0, 0}, {0, 20, 0}, {0, 20, 15}, {0, 12, 15},
+                                     {0, 12, 10.0003}, {0, 0, 10.0003}}, 8);
+    const Part part(BRepAlgoAPI_Fuse(low, high).Shape(), "hair_thin_tail");
+    MeshOptions options;
+    options.target_size_mm = 2.5;
+    const MeshOut mesh = mesh_step(part.step, options);
+    INFO(mesh.error << mesh.note << cad_departure_warning(mesh.departure));
+    REQUIRE(mesh.ok);
+    REQUIRE(mesh.departure.measured);
+    CHECK_FALSE(mesh.departure.reportable());
+    CHECK(mesh.edge_min_mm > 0.4); // 0.02 mm along the line before
+}
+
 TEST_CASE("a step far lower than an element does not stop the mesher") {
     // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
     const TopoDS_Shape block = BRepAlgoAPI_Fuse(
