@@ -269,10 +269,11 @@ class LiveClient:
         snapshot_value = message.get("snapshot")
         if snapshot_value is not None:
             snap = _snapshot(snapshot_value)
-            computed = state_hash(snap["document"])
             advertised = message.get("state_hash")
             if advertised is not None:
                 computed = _hash(advertised, snap["document"])
+            else:
+                computed = state_hash(snap["document"])
             if head_seq < self._last_seq:
                 raise LiveClientError(
                     "sequence_regressed", "The live server sequence moved backwards."
