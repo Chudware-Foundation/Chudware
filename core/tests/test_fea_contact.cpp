@@ -2948,24 +2948,27 @@ TEST_CASE("ICCG: ten-node tets with too many corners for the memory are solved w
     const auto roomy = chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, fixed, loads, 10);
     REQUIRE_MESSAGE(roomy.ok, roomy.error);
     REQUIRE(roomy.iterative.solves.size() == 1);
-    const uint64_t nodes = m.points.size() / 3;
-    const uint64_t corners = chudware::sim::fea_two_level_storage_bytes(
-        m.tets, nodes, chudware::sim::fea_node_pairs(m.tets, 10, nodes));
+    // How much the process holds besides differs between systems, so the limit goes down from
+    // what the solver counted until the corners no longer fit.
     static uint64_t budget;
-    budget = chudware::governor::process_rss_bytes() + corners * 6 / 10;
     SolverEnvironment governor("CHUDWARE_GOVERNOR", "1");
     SolverEnvironment fraction("CHUDWARE_MEM_FRAC", "1");
     SolverEnvironment headroom("CHUDWARE_HEADROOM_GB", "0");
     const auto previous = chudware::governor::set_host_memory_probe(
         +[] { return chudware::governor::HostMem{budget, budget}; });
-    const auto tight = chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, fixed, loads, 10);
+    chudware::sim::FeaStaticResult tight;
+    budget = roomy.iterative.maximum_projected_peak_bytes;
+    do {
+        budget -= budget / 20;
+        tight = chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, fixed, loads, 10);
+    } while (tight.ok && tight.iterative.solves.size() == 1);
     chudware::governor::set_host_memory_probe(previous);
     REQUIRE_MESSAGE(tight.ok, tight.error);
     CHECK(tight.solver == "CG(two-level)");
     REQUIRE(tight.iterative.solves.size() == 2);
     CHECK_FALSE(tight.iterative.solves[0].converged);
-    const uint64_t corners_mib = corners / 1048576;
-    MESSAGE(corners_mib << " MiB for the corners: " << roomy.iterative.solves[0].iterations << " steps with the corners, "
+    const uint64_t limit_mib = budget / 1048576;
+    MESSAGE("limit " << limit_mib << " MiB: " << roomy.iterative.solves[0].iterations << " steps with the corners, "
             << tight.iterative.solves[1].iterations << " with groups");
     CHECK(tight.iterative.solves[1].iterations < 100);
     CHECK(tight.max_disp_mm == doctest::Approx(roomy.max_disp_mm).epsilon(1e-7));
