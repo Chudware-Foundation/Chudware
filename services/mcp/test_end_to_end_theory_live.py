@@ -658,6 +658,39 @@ def test_a_stiff_bracket_under_launch_levels(tools):
     assert not other["ok"] and "gevs_workmanship" in json.dumps(other)
 
 
+def test_every_bolt_hole_of_one_fixture_says_what_it_carries(tools):
+    """A box on a plate with four holes, all held by one fixture. Pulled at its top the holes share the force evenly along it
+    and the tilt in pairs; together they balance force and moment exactly."""
+    holes = [(x, y) for x in (-40, 40) for y in (-25, 25)]
+    doc = _part(tools, "e2e holes", _box("Plate", (100, 70, 8), (-50, -35, 0)), _box("Box", (40, 30, 50), (-20, -15, 8), "join"),
+                *[{"op": "add_feature", "feature": {"type": "cylinder", "name": f"Hole {i}", "mode": "cut", "at": [x, y, 4],
+                                                    "params": {"radius": 3.3, "height": 20}}} for i, (x, y) in enumerate(holes)])
+    study = dict(doc_id=doc, material=STEEL, fixtures=[{"of": "face", "surf": "cylinder"}])
+    pull = 1000.0
+    out = _run(tools, "run_fea_static", **study, loads=[{"face": "+z", "force": [pull, 0, 0]}])
+
+    def balances(places, force, height):
+        assert sorted((round(p["at_mm"][0]), round(p["at_mm"][1])) for p in places) == sorted(holes), places
+        assert all(p["at_mm"][2] == pytest.approx(4, abs=0.05) for p in places)
+        assert sum(p["force_n"][0] for p in places) == pytest.approx(-force, rel=1e-3)
+        assert sum(p["force_n"][2] for p in places) == pytest.approx(0, abs=1e-3 * force)
+        turns = sum(p["moment_nmm"][1] + p["at_mm"][2] * p["force_n"][0] - p["at_mm"][0] * p["force_n"][2] for p in places)
+        assert turns == pytest.approx(-force * height, rel=2e-3)
+
+    places = out["reactions"]["supports"]
+    balances(places, pull, 58)
+    for p in places:
+        assert p["force_n"][0] == pytest.approx(-pull / 4, rel=0.02)
+        assert p["force_n"][2] * p["at_mm"][0] > 0  # the holes behind the pull hold down, those before it push up
+    # Shaken slowly, the part only follows: each hole carries its share of the mass times the acceleration.
+    shaken = _run(tools, "run_fea_frequency_response", **study, excitation_dir=[1, 0, 0], base_accel_g=20, sweep_hz=[20, 21])
+    grams = (100 * 70 * 8 + 40 * 30 * 50 - 4 * math.pi * 3.3**2 * 8) * RHO * 1e-3
+    each = shaken["shaking"]["sine"]["supports"]
+    assert len(each) == 4
+    for p in each:
+        assert p["force_n"][0] == pytest.approx(grams * 1e-6 * 9806.65 * 20 / 4, rel=0.02)
+
+
 def test_a_panel_in_orbit_swings_slower_than_once_a_second(tools):
     """A free beam's first frequency is 22.3733 / (2 pi L^2) sqrt(E I / rho A). At 0.4 Hz it is no rigid motion."""
     length, thick = 7000.0, 4.0

@@ -6,7 +6,6 @@
 #include <tuple>
 
 #include "sim/fixed_face_stress.h"
-#include "sim/shaken_joint.h"
 
 namespace chudware::sim {
 namespace {
@@ -257,7 +256,7 @@ double machined_endurance(double endurance_mpa, double ultimate_mpa) {
 
 json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
                     const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges,
-                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint) {
+                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint, const HeldWhileShaken* held) {
     std::vector<const char*> factor_keys;  // beside part.strengths
     const auto all = [&](auto&& known) { return !of_node.empty() && std::all_of(of_node.begin(), of_node.end(), known); };
     const auto add = [&](const char* key, auto&& value) {
@@ -282,6 +281,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
         if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, "the sine", warnings);
+        if (held) sine["supports"] = supports_while_shaken(*held, r, Shaking::Sine, 1.0);
         out["sine"] = std::move(sine);
     }
     if (!motion.psd.empty()) {
@@ -293,6 +293,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         random["sigmas"] = kSigmas;
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
         if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, "the random shaking", warnings);
+        if (held) random["supports"] = supports_while_shaken(*held, r, Shaking::Random, kSigmas);
         out["random"] = std::move(random);
     }
     if (!motion.shock.empty()) {
@@ -308,6 +309,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
         shock["max_accel_g"] = rounded(r.accel_g);
         if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, "the shock", warnings);
+        if (held) shock["supports"] = supports_while_shaken(*held, r, Shaking::Shock, 1.0);
         out["shock"] = std::move(shock);
         char text[400];
         if (motion.damping < 0.999 / (2.0 * motion.shock_q)) {

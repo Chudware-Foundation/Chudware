@@ -4006,6 +4006,7 @@ std::string held_axes(const json& fixture, std::array<bool, 3>& held) {
 struct Supports {
     std::vector<int> fixed_nodes;  // held in every direction, sorted
     std::vector<int> roller_dofs;  // 3 * node + axis, held in that direction only, sorted
+    std::vector<std::vector<int>> fixtures;  // the nodes of each
     int left_free = 0;             // of the six rigid motions, when rollers leave some
     bool mirror = false;           // one holds a flat face across itself, as a cut through a symmetric part would
     std::string error;
@@ -4034,6 +4035,7 @@ Supports resolve_supports(const json& fixtures, const std::vector<double>& point
             out.error += " resolved to 0 mesh nodes";
             return out;
         }
+        out.fixtures.push_back(nodes);
         const int count = axes[0] + axes[1] + axes[2];
         for (std::size_t d = 0; d < 3; ++d) {
             if (!axes[d]) continue;
@@ -4804,6 +4806,7 @@ static nlohmann::json fea_run_static_impl(
     // answer "did THIS selector span the interface" (first fixture wins a shared
     // node). Only populated while `contact_declared`.
     std::vector<std::vector<int>> fixture_selections;
+    std::vector<std::vector<int>> held_by;  // the nodes of each fixture
     // A fixture with `dofs` (a subset of [0,1,2]) is a roller / symmetry-plane
     // support: only those world axes are held, as flat DOF indices node*3 + axis.
     std::vector<int> roller_dofs;
@@ -4828,6 +4831,7 @@ static nlohmann::json fea_run_static_impl(
                             {"error", "fea_static: fixture faces resolved to 0 mesh nodes "
                                       "(tol=" +
                                           std::to_string(tol) + " mm)"}};
+            held_by.push_back(node_ids);
             if (rolls) {
                 for (int nid : node_ids) {
                     roller_nodes.push_back(nid);
@@ -7474,6 +7478,12 @@ static nlohmann::json fea_run_static_impl(
                             {"equilibrium_error_pct",
                              round_nd(r.equilibrium_error_pct, 6)},
                             {"moment_error_pct", round_nd(r.moment_error_pct, 6)}};
+    if (!held_by.empty()) {
+        const auto places = chudware::sim::held_places(points, tets, nodes_per_elem, held_by);
+        out["reactions"]["supports"] = chudware::sim::supports_at_rest(
+            places, chudware::sim::held_loads(points, places, r.held_dofs,
+                                              Eigen::Map<const Eigen::VectorXd>(r.held_force.data(), static_cast<Eigen::Index>(r.held_force.size()))));
+    }
     if (r.moment_error_pct > 5.0) {
         char text[320];
         std::snprintf(text, sizeof text,
@@ -8247,12 +8257,16 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             strengths[i] = {strength("yield_mpa"), strength("endurance_mpa"), strength("ultimate_mpa")};
         }
         std::vector<std::string> texts;
+        chudware::sim::HeldWhileShaken held;
+        held.places = chudware::sim::held_places(points, tets, nodes_per_elem, supports.fixtures);
+        held.terms = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_force);
+        if (loaded) held.steady = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_load);
         out["shaking"] = chudware::sim::shaking_report(
             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
              r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr,
              heated ? &steady_load->held_heat_mpa : nullptr},
             *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
-            bolted ? &tight.joint : nullptr);
+            bolted ? &tight.joint : nullptr, &held);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
         for (const std::string& text : texts) {
             if (!out.contains("warnings")) out["warnings"] = json::array();

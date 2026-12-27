@@ -531,6 +531,17 @@ Resonances inside the band that were not solved are missing from the stress. The
 Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
 static study.
 
+**What the supports carry.** This sizes the bolts that hold the part.
+1. The supports push with what the equation of motion leaves over in the held rows: `R = K v + M(v″ + r a) + C v′`. Modes have `φ = 0` there.
+2. For a mode this is `R_i = (K − ω_i² M) φ_i`, and for `u_s` it is `R_s = K u_s + M r g`. Both are read from the held rows of the matrices.
+3. With `v` of step 2 above and all modes, everything else cancels: `R = A [R_s − g Σ Γ_i R_i (H_i − 1) / ω_i²]`. So the forces add up with the
+   same factors as the stress.
+4. The rows of each held place are summed, and their moment is taken about its middle. Nodes that hang together along held edges are one place, so
+   every bolt hole has its own. ∎
+
+The total along the shaking is `A g [m + Σ m_i (H_i − 1)]`, `m_i` the effective masses, and at rest `A g m`. Each component is the largest over
+the cycle; for random shaking it is three times the root mean square, and for a shock all parts at their peak at once.
+
 **Whether a bolted joint holds.** The frequencies and stresses above take the joint as tight. This checks it.
 1. The joint is a linear spring here, so the pull in a bolt, the clamp of two faces and the friction around each bolt are linear in the
    movement. They are read from `u_s` and from every mode, and added with the same factors as the stress.
@@ -571,6 +582,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [C++] `the launch levels are those of the NASA standard`
 [C++] `bolts: shaking loads the joint with the mass that it carries`
+[C++] `each held place of a beam takes its share, at rest and while it shakes`
 [C++] `a shock never stresses a beam more than its response spectrum says (tet10)`
 [C++] `a shaken beam that carries a steady load is judged by both stresses together`
 [C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`,

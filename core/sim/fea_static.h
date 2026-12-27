@@ -212,6 +212,8 @@ struct FeaStaticResult {
     std::array<double, 3> reaction_force_n{0.0, 0.0, 0.0};
     std::array<double, 3> applied_moment_nmm{0.0, 0.0, 0.0};
     std::array<double, 3> reaction_moment_nmm{0.0, 0.0, 0.0};
+    std::vector<int> held_dofs;      // 3 * node + axis, what the supports hold
+    std::vector<double> held_force;  // and the force of each on the part, N
     double equilibrium_error_pct = 0.0;
     // The same balance for moments: |M_R + M_F| over the applied moment about the
     // supports' centre (or over 1% of force x model size when the load passes through

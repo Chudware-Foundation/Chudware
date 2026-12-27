@@ -5187,6 +5187,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const std::size_t d = static_cast<std::size_t>(i) * 3 + k;
                 node_applied[k] = nodal_forces[d];
                 node_reaction[k] = fixed_dof[d] ? f_int[d] - nodal_forces[d] : 0.0;
+                if (fixed_dof[d]) res.held_dofs.push_back(static_cast<int>(d)), res.held_force.push_back(node_reaction[k]);
                 reaction[k] += node_reaction[k];
                 applied[k] += node_applied[k];
             }

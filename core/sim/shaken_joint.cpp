@@ -66,6 +66,12 @@ struct BoltWorst {
 
 }  // namespace
 
+Eigen::VectorXd largest_swing(const Eigen::MatrixXcd& parts, Shaking kind, double sigmas) {
+    if (kind == Shaking::Sine) return parts.cwiseAbs().rowwise().maxCoeff();
+    if (kind == Shaking::Random) return sigmas * parts.rowwise().norm();
+    return parts.cwiseAbs().rowwise().sum();
+}
+
 json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas,
                   const char* what, std::vector<std::string>& warnings) {
     const Terms terms = read_terms(joint, part);
@@ -85,10 +91,10 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
     };
     const auto steady_grip = [&](std::size_t f, std::size_t b) -> const Eigen::Vector4d& { return joint.faces[f].grips[b].steady_n; };
 
-    Eigen::VectorXd change;  // the most that the shaking takes off each point or adds to it
+    // The most that the shaking takes off each point or adds to it.
+    const Eigen::VectorXd change = largest_swing(terms.press * r.waves, kind, sigmas);
     if (kind == Shaking::Sine) {
         const Eigen::MatrixXcd clamp = terms.clamp * r.waves, grip = terms.grip * r.waves, pull = terms.bolt * r.waves;
-        change = (terms.press * r.waves).cwiseAbs().rowwise().maxCoeff();
         constexpr int kMoments = 72;
         for (Eigen::Index w = 0; w < r.waves.cols(); ++w) {
             const double hz = r.waves_hz[static_cast<std::size_t>(w)];
@@ -117,8 +123,6 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
             const Eigen::MatrixXd each = of.middleRows(row, rows) * parts;
             return kind == Shaking::Random ? sigmas * each.norm() : each.colwise().norm().sum();
         };
-        const Eigen::MatrixXd press = terms.press * parts;
-        change = kind == Shaking::Random ? Eigen::VectorXd(sigmas * press.rowwise().norm()) : Eigen::VectorXd(press.cwiseAbs().rowwise().sum());
         for (std::size_t f = 0; f < faces; ++f) {
             double need = 0.0;
             for (std::size_t b = 0; b < bolts; ++b) need += steady_grip(f, b).norm() + most(terms.grip, static_cast<Eigen::Index>(4 * (f * bolts + b)), 4);

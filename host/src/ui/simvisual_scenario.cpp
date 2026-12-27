@@ -1976,10 +1976,11 @@ void simVisualTick(AppState& st) {
         if (st.rpc.busy() && pipingNow() - g.since < 60.0) return;
         if (!g.tabled) capture(s.name + "_result");
         // These stand below the first screen.
-        if (const char* below = s.name == "modal_bodies" ? "Mode shape" : s.name == "modal_bolted" ? "Clamped faces" : s.name == "vibration_bolted" ? "Bolts in the random vibration" : nullptr) {
+        if (const char* below = s.name == "modal_bodies" ? "Mode shape" : s.name == "modal_bolted" || s.name == "vibration_bolted" ? "Clamped faces"
+                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
-            if (pipingNow() - g.since < (s.name == "vibration_bolted" ? 40.0 : 12.0)) {
-                scenario_detail::shotScrollTo(below);
+            if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
+                scenario_detail::shotScrollTo(below, nullptr, true);
                 return;
             }
             capture(s.name + "_table");

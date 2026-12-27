@@ -768,6 +768,20 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     for (int d = 0; d < n_dof; ++d)
         if (!fixed[d]) reduced[d] = n_free++;
     if (n_free < 3) { res.error = "fea_modal: too few free DOFs"; return res; }
+    // The rows of what is held give the force of the supports: (K - w^2 M) phi there.
+    std::vector<int> held_row(n_dof, -1);
+    if (steady_direction)
+        for (int d = 0; d < n_dof; ++d)
+            if (fixed[d]) held_row[d] = static_cast<int>(res.held_dofs.size()), res.held_dofs.push_back(d);
+    const int n_held = static_cast<int>(res.held_dofs.size());
+    std::vector<Eigen::Triplet<double>> held_k, held_m;
+    Eigen::Matrix<double, Eigen::Dynamic, 3> held_moved = Eigen::Matrix<double, Eigen::Dynamic, 3>::Zero(n_held, 3);
+    const auto entry = [&](std::vector<Eigen::Triplet<double>>& free, std::vector<Eigen::Triplet<double>>& held, int row, int column, double value) {
+        const int c = reduced[column];
+        if (c < 0) return;
+        if (reduced[row] >= 0) free.emplace_back(reduced[row], c, value);
+        else if (held_row[row] >= 0) held.emplace_back(held_row[row], c, value);
+    };
 
     // Reduced free-free K + CONSISTENT M. A consistent mass matrix (vs the old diagonal-
     // lumped one) restores the near-degenerate first bending PAIR on a square cross-section
@@ -798,8 +812,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             Eigen::Matrix<double, 3, 6> feels = Eigen::Matrix<double, 3, 6>::Zero();
             for (Eigen::Index b = 0; b < mass.cols(); ++b) feels += mass(a, b) * motion[static_cast<std::size_t>(b)];
             whole_mass += motion[static_cast<std::size_t>(a)].transpose() * feels;
-            for (int k = 0; k < 3; ++k)
+            for (int k = 0; k < 3; ++k) {
                 if (const int ra = reduced[nodes[a] * 3 + k]; ra >= 0) moved_mass.row(ra) += feels.row(k);
+                if (const int h = held_row[nodes[a] * 3 + k]; h >= 0) held_moved.row(h) += feels.row(k).head<3>();
+            }
         }
     };
     const int npe = nodes_per_elem;
@@ -821,15 +837,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             int dof_map[12];
             for (int j = 0; j < 4; ++j)
                 for (int k = 0; k < 3; ++k) dof_map[j * 3 + k] = tn[j] * 3 + k;
-            for (int a = 0; a < 12; ++a) {
-                int ra = reduced[dof_map[a]];
-                if (ra < 0) continue;
-                for (int b = 0; b < 12; ++b) {
-                    int rb = reduced[dof_map[b]];
-                    if (rb < 0) continue;
-                    trips.emplace_back(ra, rb, Ke(a, b));
-                }
-            }
+            for (int a = 0; a < 12; ++a)
+                for (int b = 0; b < 12; ++b) entry(trips, held_k, dof_map[a], dof_map[b], Ke(a, b));
             // Consistent mass: block(a,b) = rho*V/20 * (2 if a==b else 1) on each of the 3
             // translational DOFs (the mass couples only same-direction DOFs).
             const double m0 = density * vol / 20.0;
@@ -837,11 +846,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b) {
                     const double coef = m0 * (a == b ? 2.0 : 1.0);
-                    for (int k = 0; k < 3; ++k) {
-                        int ra = reduced[tn[a] * 3 + k];
-                        int rb = reduced[tn[b] * 3 + k];
-                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, coef);
-                    }
+                    for (int k = 0; k < 3; ++k) entry(mtrips, held_m, tn[a] * 3 + k, tn[b] * 3 + k, coef);
                 }
             if ((e & 255) == 0 && cancelled()) return cancel_result();
         }
@@ -894,37 +899,24 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             int dof_map[30];
             for (int j = 0; j < 10; ++j)
                 for (int k = 0; k < 3; ++k) dof_map[j * 3 + k] = tn[j] * 3 + k;
-            for (int a = 0; a < 30; ++a) {
-                int ra = reduced[dof_map[a]];
-                if (ra < 0) continue;
-                for (int b = 0; b < 30; ++b) {
-                    int rb = reduced[dof_map[b]];
-                    if (rb < 0) continue;
-                    trips.emplace_back(ra, rb, Ke(a, b));
-                }
-            }
+            for (int a = 0; a < 30; ++a)
+                for (int b = 0; b < 30; ++b) entry(trips, held_k, dof_map[a], dof_map[b], Ke(a, b));
             add_moved(tn.data(), Ms);
             for (int a = 0; a < 10; ++a)
                 for (int b = 0; b < 10; ++b) {
                     const double coef = Ms(a, b);
-                    for (int k = 0; k < 3; ++k) {
-                        int ra = reduced[tn[a] * 3 + k];
-                        int rb = reduced[tn[b] * 3 + k];
-                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, coef);
-                    }
+                    for (int k = 0; k < 3; ++k) entry(mtrips, held_m, tn[a] * 3 + k, tn[b] * 3 + k, coef);
                 }
             if ((e & 255) == 0 && cancelled()) return cancel_result();
         }
     }
     for (const BondSpring& tie : ties)
         tie.stiffness([&](int row, int i, int column, int j, double k) {
-            const int r = reduced[row * 3 + i], c = reduced[column * 3 + j];
-            if (r >= 0 && c >= 0) trips.emplace_back(r, c, k);
+            entry(trips, held_k, row * 3 + i, column * 3 + j, k);
         });
     for (const RowSpring& joint : joints)
         for (const auto& [row, wr] : joint.row)
-            for (const auto& [column, wc] : joint.row)
-                if (reduced[row] >= 0 && reduced[column] >= 0) trips.emplace_back(reduced[row], reduced[column], joint.k * wr * wc);
+            for (const auto& [column, wc] : joint.row) entry(trips, held_k, row, column, joint.k * wr * wc);
     // A turning part also feels the centrifugal pull grow as it moves outwards, which takes w^2 (I - n n') m off its
     // stiffness, and the Coriolis force 2 m w x v. In the units of the eigenvalues a speed counts 1e-3 of rad/s.
     std::vector<Eigen::Triplet<double>> outward, sideways;
@@ -958,8 +950,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             // The point moves rigidly with the body, so it adds m T_i^T times that motion. An offset
             // mass also loads a DOF across its own axis.
             for (int a = 0; a < 3; ++a) {
-                const int ra = reduced[mass.tie.nodes[i] * 3 + a];
-                if (ra >= 0) moved_mass.row(ra) += mass.mass_g * follow[i].col(a).transpose() * motion;
+                const int dof = mass.tie.nodes[i] * 3 + a, ra = reduced[dof];
+                const Eigen::Matrix<double, 1, 6> feels = mass.mass_g * follow[i].col(a).transpose() * motion;
+                if (ra >= 0) moved_mass.row(ra) += feels;
+                if (held_row[dof] >= 0) held_moved.row(held_row[dof]) += feels.head<3>();
             }
             for (std::size_t j = 0; j < follow.size(); ++j) {
                 const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
@@ -967,10 +961,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 const Eigen::Matrix3d side = mass.mass_g * follow[i].transpose() * coriolis * follow[j];
                 for (int a = 0; a < 3; ++a)
                     for (int b = 0; b < 3; ++b) {
+                        entry(mtrips, held_m, mass.tie.nodes[i] * 3 + a, mass.tie.nodes[j] * 3 + b, block(a, b));
                         const int ra = reduced[mass.tie.nodes[i] * 3 + a];
                         const int rb = reduced[mass.tie.nodes[j] * 3 + b];
                         if (ra < 0 || rb < 0) continue;
-                        mtrips.emplace_back(ra, rb, block(a, b));
                         if (turns) outward.emplace_back(ra, rb, out(a, b)), sideways.emplace_back(ra, rb, side(a, b));
                     }
             }
@@ -1137,12 +1131,15 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             return res;
         }
         res.load_displacement = scatter(rest);
+        if (n_held > 0) {
+            Eigen::SparseMatrix<double> rows(n_held, n_free);
+            rows.setFromTriplets(held_k.begin(), held_k.end());
+            res.held_load = rows * rest;
+            for (int h = 0; h < n_held; ++h) res.held_load(h) -= load->nodal_forces[static_cast<std::size_t>(res.held_dofs[static_cast<std::size_t>(h)])];
+        }
         std::vector<Eigen::Triplet<double>>& added = trips;
         added.clear();
-        const auto add = [&](int a, int i, int b, int j, double value) {
-            const int ra = reduced[3 * a + i], rb = reduced[3 * b + j];
-            if (ra >= 0 && rb >= 0) added.emplace_back(ra, rb, value);
-        };
+        const auto add = [&](int a, int i, int b, int j, double value) { entry(added, held_k, 3 * a + i, 3 * b + j, value); };
         for (int e = 0; e < n_tets; ++e) {
             if ((e & 255) == 0 && cancelled()) return cancel_result();
             const int* nodes = &tets[static_cast<std::size_t>(e) * 10];
@@ -1319,6 +1316,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (int i = 0; i < 6; ++i)
             res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(spread.solve(moved_mass.col(i)));
     }
+    Eigen::SparseMatrix<double> Khf(n_held, n_free), Mhf(n_held, n_free);
+    Khf.setFromTriplets(held_k.begin(), held_k.end());
+    Mhf.setFromTriplets(held_m.begin(), held_m.end());
+    res.held_force.resize(n_held, n_held > 0 ? k + 1 : 0);
     for (int m = 0; m < k; ++m) {
         res.freqs_hz[m] = order[m].first;
         int src = order[m].second;
@@ -1348,6 +1349,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 res.quarter_shapes.push_back(reduced[d] >= 0 ? spun.quarter(reduced[d], src) * inv : 0.0);
             continue;
         }
+        if (n_held > 0) res.held_force.col(m + 1) = inv * (Khf * evecs.col(src) - evals(src) * (Mhf * evecs.col(src)));
         // Dividing by the unscaled modal mass and by inv expresses it for the scaled shape.
         const double modal_mass = evecs.col(src).dot(Mff * evecs.col(src));
         const Eigen::Matrix<double, 6, 1> carried = moved_mass.transpose() * evecs.col(src);
@@ -1415,6 +1417,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             return res;
         }
         res.steady_shape = scatter(u);
+        if (n_held > 0) res.held_force.col(0) = Khf * u + 9806.65e-6 * (held_moved * *steady_direction);
     }
     res.ok = true;
     return res;

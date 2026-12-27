@@ -16,6 +16,7 @@
 
 #include "sim/fea_modal.h"
 #include "sim/fea_vibration.h"
+#include "sim/support_forces.h"
 #include "sim/launch_levels.h"
 
 namespace {
@@ -866,6 +867,40 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     MESSAGE("random: ", random.von_mises[quarter], " against ", root_mean_square(25), ", clamp ", random.held_mpa, " against ", root_mean_square(0));
     CHECK(random.von_mises[quarter] == doctest::Approx(root_mean_square(25)).epsilon(0.03));
     CHECK(random.held_mpa == doctest::Approx(root_mean_square(0)).epsilon(0.05));
+
+    // What the clamp does: its moment is that of beam theory, and its force the mass of each mode times how it answers.
+    using chudware::sim::Shaking;
+    chudware::sim::HeldWhileShaken held;
+    held.places = chudware::sim::held_places(m.pts, m.tets, 10, {m.fixed});
+    REQUIRE(held.places.size() == 1);
+    CHECK((held.places[0].at - Eigen::Vector3d(0, 5, h / 2)).norm() < 1e-9);
+    held.terms = chudware::sim::held_loads(m.pts, held.places, modes.held_dofs, modes.held_force);
+    const double weight = modes.mass_g * 9806.65e-6, section = 10 * h * h / 6;
+    CHECK(held.terms(2, 0) == doctest::Approx(weight).epsilon(1e-9));
+    CHECK(held.terms(4, 0) == doctest::Approx(-weight * L / 2).epsilon(1e-9));
+    motion.accel_g = 3;
+    motion.levels.clear();
+    for (const double hz : {50.0, 300.0, 1200.0}) {
+        motion.sweep_hz = {hz};
+        const auto at = chudware::sim::supports_while_shaken(held, chudware::sim::shaken_by_sine(part, motion), Shaking::Sine, 1.0)[0];
+        std::complex<double> answers = modes.mass_g;
+        for (std::size_t i = 0; i < modes.freqs_hz.size(); ++i) {
+            const double r = hz / modes.freqs_hz[i];
+            answers += modes.effective_mass[6 * i + 2] * (1.0 / std::complex<double>(1 - r * r, 2 * zeta * r) - 1.0);
+        }
+        MESSAGE(hz, " Hz: force ", at["max_force_n"].dump(), " for ", 3 * 9806.65e-6 * std::abs(answers), " N, moment ", at["max_moment_nmm"].dump(), " for ",
+                3 * std::abs(beam.stress(hz, 0)) * section, " N mm");
+        CHECK(at["max_force_n"].get<double>() == doctest::Approx(3 * 9806.65e-6 * std::abs(answers)).epsilon(1e-3));
+        CHECK(at["force_n"][2].get<double>() == doctest::Approx(3 * 9806.65e-6 * std::abs(answers)).epsilon(1e-5));
+        CHECK(at["max_moment_nmm"].get<double>() == doctest::Approx(3 * std::abs(beam.stress(hz, 0)) * section).epsilon(0.03));
+        CHECK(at["max_force_hz"].get<double>() == hz);
+    }
+    const auto shaken = chudware::sim::supports_while_shaken(held, random, Shaking::Random, 1.0)[0];
+    MESSAGE("random: moment ", shaken["max_moment_nmm"].dump(), " for ", root_mean_square(0) * section, " N mm");
+    CHECK(shaken["moment_nmm"][1].get<double>() == doctest::Approx(root_mean_square(0) * section).epsilon(0.03));
+    motion.shock = {{1, 10}, {10000, 10}};  // the same level for every mode: ten times the weight
+    const auto hit = chudware::sim::supports_while_shaken(held, chudware::sim::shaken_by_shock(part, motion), Shaking::Shock, 1.0)[0];
+    CHECK(hit["force_n"][2].get<double>() == doctest::Approx(10 * weight).epsilon(1e-3));
 }
 
 TEST_CASE("vibration: random shaking cracks a part when the damage of its peaks adds up to one") {

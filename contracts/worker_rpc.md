@@ -5442,3 +5442,11 @@ its worst moment, steady loads and preload included. `verdict` is `pass`, `margi
 - Warnings start with `bolt_overloaded:`, `bolt_tires:`, `joint_opens:`, `joint_slips:` or `joint_moves:`.
 - `vibration_spec` does not pass when one of the verdicts is `fail`; `verdict.checks` then ends with `{check: "bolts", passed: false, reason}`.
 The top-level `bolts` stays the state before any shaking.
+
+## The force at each support (2026-12-27, additive)
+
+`reactions.supports` of `sim_run_static` and `supports` of each of `shaking.sine`, `shaking.random` and `shaking.shock` list the held places: the nodes
+of one fixture that hang together, so four holes in one fixture are four. Each is `{fixture, at_mm, force_n[3], moment_nmm[3], max_force_n,
+max_moment_nmm}`, `fixture` counted from 0. The force is that on the part, its moment is about `at_mm`, the middle of the held area.
+At rest the values have signs, and the `max_` ones are the lengths. While it shakes each is the largest over time, without a sign, the steady load
+included; `steady_force_n` and `steady_moment_nmm` come when there is one, and `max_force_hz` for the sine.

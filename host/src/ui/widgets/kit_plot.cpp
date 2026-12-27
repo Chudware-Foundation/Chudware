@@ -26,6 +26,7 @@
 
 #include "../anim.h"
 #include "../metrics.h"
+#include "../ui_audit.h"
 
 namespace ui {
 namespace kit {
@@ -1676,6 +1677,7 @@ void metricTable(const char* id, const std::vector<const char*>& valueHeaders,
     }
 
     ImGui::Dummy(ImVec2(W, y - p0.y));
+    ui::audit::nameItem(0, mHead);  // drawn text has no item of its own: a scenario finds the table by this
     ImGui::PopID();
 }
 

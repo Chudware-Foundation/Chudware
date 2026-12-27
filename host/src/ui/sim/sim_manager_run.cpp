@@ -2077,7 +2077,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
                                        "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
-                                       "effective_mass", "all_modes_counted", "n_rigid_modes", "joint"});
+                                       "effective_mass", "all_modes_counted", "n_rigid_modes", "joint", "reactions"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&

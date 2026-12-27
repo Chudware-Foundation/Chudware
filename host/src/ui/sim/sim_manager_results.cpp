@@ -8,6 +8,8 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <map>
+#include <tuple>
 
 #include "../../renderer.h"
 #include "../legend.h"
@@ -665,6 +667,60 @@ void drawMovingMass(const Study &s) {
     kit::dimText("When the supports shake along an axis, each mode moves this share of the part.");
     if (!low.empty())
       kit::dimText(("Below 90 % along " + low + ". For launch or earthquake loads, solve more modes.").c_str());
+  }
+  kit::cardEnd();
+}
+
+// What each held place takes. `heads`: a name and the engine's list of places, one table each.
+void drawSupports(const std::vector<std::pair<const char *, nlohmann::json>> &tables, bool us) {
+  if (std::all_of(tables.begin(), tables.end(), [](const auto &t) { return !t.second.is_array() || t.second.empty(); })) return;
+  if (kit::cardBegin("supports", "Forces at the fixtures", "fixture")) {
+    const auto force = [&](double n) { return kit::fmtQuantity(us ? n * 0.224808943 : n, us ? "lbf" : "N"); };
+    const auto moment = [&](double nmm) {
+      return kit::fmtQuantity(nmm * (us ? 0.00885074579 : 1e-3), us ? "lbf\xc2\xb7in" : "N\xc2\xb7m");
+    };
+    for (const auto &[head, places] : tables) {
+      if (!places.is_array() || places.empty()) continue;
+      std::map<int, int> count, seen;
+      for (const auto &p : places) ++count[p.value("fixture", 0)];
+      std::vector<std::pair<double, kit::MetricRow>> rows;
+      std::vector<std::string> tips;
+      tips.reserve(places.size());
+      for (const auto &p : places) {
+        const int fixture = p.value("fixture", 0), place = ++seen[fixture];
+        double most = 0.0, turns = 0.0;
+        finiteNumber(p, "max_force_n", most);
+        finiteNumber(p, "max_moment_nmm", turns);
+        std::string tip;
+        for (const auto &[key, name, text] : {std::tuple{"force_n", "Force", 0}, {"moment_nmm", "Moment", 1}}) {
+          const auto v = p.value(key, nlohmann::json::array());
+          tip += std::string(name) + " along X, Y and Z: ";
+          for (size_t k = 0; k < v.size(); ++k)
+            tip += (k ? ", " : "") + (v[k].is_number() ? (text ? moment(v[k].get<double>()) : force(v[k].get<double>())) : std::string("\xe2\x80\x94"));
+          tip += ". ";
+        }
+        if (const auto at = p.value("at_mm", nlohmann::json()); at.is_array() && at.size() == 3) {
+          char middle[96];
+          std::snprintf(middle, sizeof middle, "About its middle at X %.4g  Y %.4g  Z %.4g mm.", at[0].get<double>(), at[1].get<double>(), at[2].get<double>());
+          tip += middle;
+        }
+        tips.push_back(std::move(tip));
+        kit::MetricRow row;
+        row.metric = "Fixture " + std::to_string(fixture + 1) + (count[fixture] > 1 ? ", place " + std::to_string(place) : "");
+        row.values = {{force(most)}, {moment(turns)}};
+        row.tooltip = tips.back().c_str();
+        rows.push_back({most, std::move(row)});
+      }
+      constexpr size_t kShown = 12;
+      if (rows.size() > kShown)
+        std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+      std::vector<kit::MetricRow> shown;
+      for (size_t i = 0; i < std::min(rows.size(), kShown); ++i) shown.push_back(rows[i].second);
+      kit::metricTable(head, {"Force", "Moment"}, shown, head);
+      if (rows.size() > kShown)
+        kit::dimText(("The " + std::to_string(kShown) + " that carry the most, of " + std::to_string(rows.size()) + ".").c_str());
+    }
+    kit::dimText("Size the bolts there with these. Hover a row for the directions.");
   }
   kit::cardEnd();
 }
@@ -1584,6 +1640,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       }
     }
     kit::cardEnd();
+    if (s.advResult.is_object() && s.advResult.contains("reactions") && s.advResult["reactions"].is_object())
+      drawSupports({{"At rest", s.advResult["reactions"].value("supports", nlohmann::json())}}, u.us);
     if (takesJoints(s.type))
       drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
@@ -2144,6 +2202,12 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     if (shaking.contains("shock"))
       kit::dimText("A shock spectrum does not say when each mode peaks. The peak stress takes them all at the same moment, so it is "
                    "never too low. The likely one adds them as they usually fall.");
+    if (shaking.is_object()) {
+      std::vector<std::pair<const char *, nlohmann::json>> held;
+      for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}, {"shock", "Shock"}})
+        if (shaking.contains(kind)) held.push_back({title, shaking[kind].value("supports", nlohmann::json())});
+      drawSupports(held, u.us);
+    }
     if (vibration::loaded(shaking))
       kit::dimText("Stress is that of the steady load and the shaking together. Movement is that of the shaking alone.");
     if (!s.freqs.empty()) {

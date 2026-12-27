@@ -85,6 +85,36 @@ TEST_CASE("a hanging bar stretches under its own weight exactly as the theory sa
     CHECK(out["reactions"]["reaction_force_n"][0].get<double>() == doctest::Approx(-pull * 6000).epsilon(1e-6));
 }
 
+TEST_CASE("each held place of a beam takes its share, at rest and while it shakes") {
+    // Built in at both ends, which are one fixture: half the weight each, and w L^2 / 12 against each other.
+    const Box bar{0, 0, 0, 120, 10, 6};
+    json s = study({bar}, 4.0, 0.3);
+    s["fixtures"].push_back({{"facesets", {face(bar, 0, 0.0), face(bar, 0, 120.0)}}});
+    s["gravity_g"] = {0, 0, -10};
+    const double weight = 120 * 10 * 6 * kRho * 1e-9 * kG, moment = weight * 120 / 12;
+    const json rest = solved(s)["reactions"]["supports"];
+    REQUIRE(rest.size() == 2);
+    for (const json& place : rest) {
+        const double end = place["at_mm"][0].get<double>() > 60 ? 120.0 : 0.0;
+        CHECK(place["fixture"] == 0);
+        CHECK(place["at_mm"][0].get<double>() == doctest::Approx(end));
+        CHECK(place["at_mm"][2].get<double>() == doctest::Approx(3.0));
+        CHECK(place["force_n"][2].get<double>() == doctest::Approx(5 * weight).epsilon(1e-3));
+        CHECK(place["moment_nmm"][1].get<double>() == doctest::Approx((end > 0 ? 10 : -10) * moment).epsilon(0.02));
+    }
+    // Shaken so slowly that it only follows, beside that weight.
+    s["base_motion"] = {{"direction", {0, 0, 1}}, {"accel_g", 4.0}, {"sweep_hz", {5.0}}};
+    const json out = fea_run_modal(s, 4);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    const json shaken = out["shaking"]["sine"]["supports"];
+    REQUIRE(shaken.size() == 2);
+    for (const json& place : shaken) {
+        CHECK(place["steady_force_n"][2].get<double>() == doctest::Approx(5 * weight).epsilon(1e-3));
+        CHECK(place["force_n"][2].get<double>() == doctest::Approx(7 * weight).epsilon(1e-3));
+        CHECK(place["max_moment_nmm"].get<double>() == doctest::Approx(14 * moment).epsilon(0.02));
+    }
+}
+
 TEST_CASE("curved elements carry the whole weight and the whole pull of rotation") {
     // One element with an edge bent outwards. A linear pull over it: total force = mass times the pull at its centre of mass.
     std::vector<double> points{0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10, 5, -1, -0.5, 5, 5, 0, 0, 5, 0, 0, 0, 5, 0, 5, 5, 5, 0, 5};

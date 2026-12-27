@@ -45,6 +45,11 @@ struct FeaModalResult {
     std::vector<double> mesh_error;
     // n*3, mm: how the part moves when its supports accelerate steadily by one g along `steady_direction`.
     std::vector<double> steady_shape;
+    // With `steady_direction`: what the supports hold (3 * node + axis), and the force of each on the part, N. A column for
+    // `steady_shape` and one for every mode as `mode_shapes` has it; and those under the steady load.
+    std::vector<int> held_dofs;
+    Eigen::MatrixXd held_force;
+    Eigen::VectorXd held_load;
     // n*3, mm: how the part moves under the steady load it vibrates with.
     std::vector<double> load_displacement;
     // With pressure in that load: about each frequency when the pressure keeps its direction, as that of a

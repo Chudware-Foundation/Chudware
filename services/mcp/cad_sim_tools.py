@@ -5742,7 +5742,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         unfixed_components and thin_wall_ratio — the wall thickness in element sizes,
         under 1 meaning one element spans the wall), "reactions" (applied vs reaction
         force/moment plus equilibrium_error_pct and moment_error_pct — check both before
-        trusting a stress; a large moment_error_pct means a joint between bodies loses it),
+        trusting a stress; a large moment_error_pct means a joint between bodies loses it;
+        reactions.supports has force_n and moment_nmm of each held place on the part, about
+        its middle at_mm: size mounting bolts with those),
         "plausibility" ({max_disp_over_bbox_diag, bbox_diag_mm, flag}) and "provenance"
         (engine_build_id, polymesh_commit, solver, mesher, timestamp_utc).
         A mesh whose components do not ALL reach a fixture is REFUSED, not solved: an
@@ -6789,7 +6791,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         the pull in each bolt with preload (proof_used), endurance_fos of its thread, clamp_kept and
         slip_safety_factor. On "fail" the joint slips or opens, and the frequencies and stresses, which
         take it as tight, no longer hold: raise the preload or add bolts. The top-level bolts is before
-        any shaking. Damping sets the size of
+        any shaking. Each kind also has supports, the loads for mounting bolts and the interface: for
+        every held place (each hole of a fixture is its own) force_n and moment_nmm, the largest of each
+        component, steady load included, about its middle at_mm, and max_force_n of the whole force.
+        Hold every bolt hole by itself to get the load of every bolt. Damping sets the size of
         every resonance, so state where zeta comes from.
         """
         try:

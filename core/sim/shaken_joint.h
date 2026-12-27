@@ -22,6 +22,9 @@ inline double six_digits(double value) {
 
 enum class Shaking { Sine, Random, Shock };
 
+// How far each row swings at the most. `parts` has a column for each one of ShakenStress::waves.
+Eigen::VectorXd largest_swing(const Eigen::MatrixXcd& parts, Shaking kind, double sigmas);
+
 // The "bolts" of a shaking block. `r` is what the shaking of that kind gave, `what` its name for the reader.
 nlohmann::json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas,
                             const char* what, std::vector<std::string>& warnings);
