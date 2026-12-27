@@ -617,6 +617,13 @@ each with its own `ignore`. `tool_access_check` also reads the faces of the scre
 them screws, it takes 3 s instead of 40 s. For the bores of a body the engine now describes each neighbouring face
 once, where a plate described its top and bottom again for every hole.
 
+What closes or opens the ends of a bore does not depend on where the part is, and finding it took two thirds of a
+query. The engine now keeps it per part geometry for as long as the solved assembly is current, so the copies of a
+part share it. `fastener_check` compared every screw with every bore one by one. It now leaves out the bores that
+are clearly turned away or off the axis in one step and tests only the others exactly. With 240 components of 12
+parts it takes 4 s instead of 10 s. An opening in the outermost plane of a body with crossing bores, which could be
+reported as `unknown` depending on the position of the body, is now always `open_to_exterior`.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

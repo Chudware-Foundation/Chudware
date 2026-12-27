@@ -205,9 +205,15 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
                               const std::set<int>* admitted = nullptr,
                               bool collect_shared_sids = false, QueryCache* cache = nullptr);
 
+// What closes or opens the two ends of each bore: (body geometry, 1-based face) -> low end, high
+// end, empty until found. It does not depend on where the body is, so the placed copies of a
+// part share it, and finding it takes most of the time.
+using BoreEnds = std::map<std::pair<Handle(TopoDS_TShape), int>, std::array<std::string, 2>>;
+
 // Add read-only, world-space finite cylinder and annular-seat evidence to selected
 // face rows. Unsupported or ambiguous trim/topology is reported as unknown.
-void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks);
+// `ends` carries the bore ends from one body or query to the next.
+void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks, BoreEnds* ends = nullptr);
 
 // True if `v` is a geometry-query object (a json object carrying "of", or kind=="query").
 // Feature compilers use this to branch a query payload vs an explicit pick selector.

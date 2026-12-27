@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 import uuid
 
 import pytest
 
 from services.mcp import assembly_fastener_checks as fasteners
 from services.mcp import core_bridge as cb
+from services.mcp.interface_check_tools import _cross
 
 
 class Tools:
@@ -408,5 +411,61 @@ def test_several_bodies_in_one_query_answer_like_one_each():
         for bad in ([0], ['1'], 1):
             with pytest.raises(Exception, match='body_ids'):
                 ask(body_ids=bad)
+    finally:
+        cb.call('doc_close', {'doc_id': doc})
+
+
+def test_quick_bore_filter_keeps_every_bore_the_exact_test_accepts():
+    rng = random.Random(5)
+
+    def turned(axis, degrees):
+        side = fasteners._unit([rng.gauss(0, 1) for _ in range(3)])
+        return [a + math.tan(math.radians(degrees)) * s for a, s in zip(axis, side)]
+    accepted = 0
+    for _ in range(120):
+        axis = fasteners._unit([rng.gauss(0, 1) for _ in range(3)])
+        point = [rng.uniform(-900, 900) for _ in range(3)]
+        rounds = []
+        for i in range(60):
+            radius = rng.choice([.4, 1, 3, 25])
+            along, off = rng.uniform(-2000, 2000), rng.choice([0, .5, .999999, 1, 1.000001, 3, 25, 60])
+            side = fasteners._unit(_cross(axis, [rng.gauss(0, 1) for _ in range(3)]))
+            bent = turned(axis, rng.choice([0, 1e-9, 5e-8, 1e-6, .01, .3, .499, .501, 2, 90]))
+            rounds.append({'sid': i, 'radius': radius, 'concavity': rng.choice(['bore', 'concave', 'boss']),
+                           'axis': [rng.choice([-1, 1, 7]) * a for a in bent],
+                           'axis_point': [p + along * a + off * s for p, a, s in zip(point, axis, side)]})
+        rounds += [{'radius': 1, 'concavity': 'bore', 'axis': bad, 'axis_point': point}
+                   for bad in ([0, 0, 0], None, [1, 2])]
+        want = [r['sid'] for r in rounds[:60] if r['concavity'] != 'boss'
+                and fasteners._axis_angle_deg(axis, r['axis']) <= .5
+                and fasteners._perp_distance_between_axes(point, axis, r['axis_point'], r['axis']) <= max(1., r['radius'])]
+        shaft = {'face': {'axis_point': point}, 'axis': axis}
+        table = fasteners._bore_axes({'bolt': [({}, rounds, [])], 'plate': [({}, rounds, [])]})
+        found, truncated = fasteners._bores('bolt', shaft, table)
+        assert [b['sid'] for b in found] == want and {b['component'] for b in found} <= {'plate'} and not truncated
+        accepted += len(want)
+    assert accepted > 200
+    assert fasteners._bores('bolt', shaft, fasteners._bore_axes({})) == ([], False)
+
+
+@pytest.mark.skipif(not cb.available(), reason='CAD engine unavailable')
+def test_bore_from_the_outermost_plane_of_a_body_with_crossing_bores_is_open():
+    # The kernel's box of this body is 1e-7 mm too large, and the opening was called unknown.
+    doc = cb.call('doc_new', {'name': 'open_' + uuid.uuid4().hex, 'kind': 'part', 'resume_if_open': False})['doc_id']
+
+    def hole(name, side, at, **params):
+        return {'op': 'add_feature', 'feature': {'type': 'hole', 'name': name, 'params': {
+            'face': {'of': 'face', 'side': side}, 'style': 'simple', 'positions': [at], **params}}}
+    try:
+        cb.call('doc_apply_ops', {'doc_id': doc, 'ops': [
+            cb.feat('box', 'B', {'length': cb.dim(60), 'width': cb.dim(40), 'height': cb.dim(12.5)}),
+            hole('H1', 'top', [-1.34, -14.82], diameter=6.6, end='blind', depth=6.25),
+            hole('H4', 'front', [4.61, 0], diameter=4.2, end='through_all', style='cbore', cbore_d=9, cbore_depth=2),
+            hole('H6', 'top', [.95, 11.63], diameter=6.6, end='blind', depth=6.25)]})
+        rows = cb.call('doc_query', {'doc_id': doc, 'query': {
+            'of': 'face', 'surf': 'cylinder', 'fastener_geometry': True}})['matches']
+        bore = next(r['cylinder'] for r in rows if r['cylinder']['radius'] == pytest.approx(3.3)
+                    and r['cylinder']['axis_point'][1] == pytest.approx(-14.82))
+        assert sorted(e['classification'] for e in bore['ends']) == ['closed_bottom', 'open_to_exterior']
     finally:
         cb.call('doc_close', {'doc_id': doc})
