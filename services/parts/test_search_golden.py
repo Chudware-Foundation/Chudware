@@ -46,3 +46,10 @@ def test_first_result_is_the_nearest_size(query, key, size):
     ("needle bearing", "needle"), ("nylock nut M5", "nylock"), ("compression spring", "compression")])
 def test_a_part_the_library_lacks_is_reported(query, word):
     assert word in unmatched_words(_search(query), query)
+
+
+def test_repeated_query_matches_each_records_words_independently():
+    query = "needle bearings"
+    assert unmatched_words([{"title": "Needle bearing"}], query) == []
+    assert unmatched_words([{"title": "Needle bearing2"}], query) == ["bearings"]
+    assert unmatched_words([{"title": "Ball bearings"}], query) == ["needle"]
