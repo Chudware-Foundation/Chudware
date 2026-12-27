@@ -34,6 +34,7 @@
 #include "harness/geometry.h"
 
 #include <array>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -162,6 +163,21 @@ nlohmann::json doc_activate(const std::string& doc_id, bool with_exact = true);
 // preserved by the caller against changes up to the point of removal.
 bool doc_close(const std::string& doc_id, long expected_revision = -1,
                long expected_metadata_revision = -1);
+
+// While one lives, this thread looks at the part files of an assembly once per revision. For a
+// call of many steps, each of which reads the source: every look visits all files on disk.
+class AssemblyCheckedOnce {
+public:
+    AssemblyCheckedOnce();
+    ~AssemblyCheckedOnce();
+    AssemblyCheckedOnce(const AssemblyCheckedOnce&) = delete;
+    AssemblyCheckedOnce& operator=(const AssemblyCheckedOnce&) = delete;
+    // The revisions found current, by doc id; null outside such a call.
+    static std::map<std::string, long>* current();
+private:
+    std::map<std::string, long> checked_;
+    std::map<std::string, long>* previous_;
+};
 
 // Live source tree + equation env for an associative re-pull by a drawing / derived
 // consumer (mirrors engine/doc/drawing.py pulling an OPEN source DocSession's current

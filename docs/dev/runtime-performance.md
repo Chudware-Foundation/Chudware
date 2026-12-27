@@ -491,6 +491,27 @@ Hiding the bodies in groups side by side was tried and left out. Each thread nee
 kernel's data (it keeps a bit for every pair of edges, about 200 MB for 26,000 edges), and curves and
 crossings remember earlier questions, so line ends then depend on the grouping. It gained little more.
 
+### Making a drawing of a large assembly
+
+`drawing_make` works out its views together. The outline search must stay on one thread, but the rest of
+a view need not wait for the search in the others: `hide_lines` hands each view to a worker as soon as
+its outlines are known, and starts with the isometric one, which takes longest. Two things ran more often
+than needed. Each of about 14 steps looked at all part files on disk; `AssemblyCheckedOnce` makes one
+look do for a call. And balloons projected the parts in every view, although the first view that shows
+all items gets them all.
+
+Seconds for `make_drawing` with four views on a Windows laptop, best of five alternating runs:
+
+| | First drawing before | after | Another before | after |
+| --- | ---: | ---: | ---: | ---: |
+| 240 components, 12 distinct parts | 6.4 | 4.4 | 0.82 | 0.35 |
+| 74 components, a bolted stack | 1.9 | 1.9 | 0.19 | 0.09 |
+| Plate with 196 holes | 0.67 | 0.57 | 0.24 | 0.24 |
+
+The drawings are the same to the last bit, also for 248 random parts and assemblies with balloons,
+sections and part files that change between two drawings. Hiding the lines of the isometric view is most
+of what is left. It cannot be split over threads: see the section above.
+
 ### Exporting a drawing of a large assembly
 
 Before it wrote anything, an export looked for stale annotations through `json::value()`, which copied

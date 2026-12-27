@@ -51,6 +51,13 @@ namespace chudware::doc {
 using nlohmann::json;
 using namespace session_detail;
 
+namespace {
+thread_local std::map<std::string, long>* t_checked_once = nullptr;
+}
+AssemblyCheckedOnce::AssemblyCheckedOnce() : previous_(t_checked_once) { t_checked_once = &checked_; }
+AssemblyCheckedOnce::~AssemblyCheckedOnce() { t_checked_once = previous_; }
+std::map<std::string, long>* AssemblyCheckedOnce::current() { return t_checked_once; }
+
 namespace session_detail {
 
 namespace {
@@ -252,10 +259,18 @@ void rebuild_assembly(Session& s) {
 }
 
 void ensure_assembly_current(Session& s, bool force) {
+    std::map<std::string, long>* const checked = AssemblyCheckedOnce::current();
+    if (checked && !force && s.asm_result) {
+        const auto it = checked->find(s.doc_id);
+        if (it != checked->end() && it->second == s.revision) return;
+    }
     AssemblySourceScope source_scope(assembly_sources_for_session(s));
     const bool sources_match =
         asm_live_fingerprints_match(s.doc, component_source_base(s), s.asm_sources);
-    if (!force && s.asm_result && sources_match) return;
+    if (!force && s.asm_result && sources_match) {
+        if (checked) (*checked)[s.doc_id] = s.revision;
+        return;
+    }
 
     const auto prior = s.asm_result;
     const bool had_cached_display = !s.cached_assembly_response.empty();

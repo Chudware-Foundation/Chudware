@@ -4026,22 +4026,41 @@ json drawing_auto_balloon(const std::string& doc_id, const std::string& view_id)
                it->second.orientation == v.value("orientation", std::string("front")) &&
                it->second.scale == v.value("scale", 1.0);
     };
-    bool need_shapes = false;
-    for (const json* v : all_views(s.doc))
-        if (supported(*v) && (view_id.empty() || v->value("id", std::string()) == view_id) &&
-            !cache_matches(*v)) {
-            need_shapes = true;
-            break;
+    auto coverage = [&](const json& components) {
+        std::size_t count = 0;
+        for (const json& row : rows) {
+            const std::string source = row.value("source", std::string());
+            const std::string name = row.value("name", std::string());
+            for (const json& c : components)
+                if ((!source.empty() && c.value("source", std::string()) == source) ||
+                    (source.empty() && c.value("source", std::string()).empty() &&
+                     c.value("name", std::string()) == name)) {
+                    ++count;
+                    break;
+                }
         }
+        return count;
+    };
+    // The first view that shows every item gets all the balloons: the views after it are not
+    // looked at, here or below.
+    bool need_shapes = false;
+    for (const json* v : all_views(s.doc)) {
+        const std::string id = v->value("id", std::string());
+        if (!supported(*v) || (!view_id.empty() && id != view_id)) continue;
+        need_shapes = !cache_matches(*v);
+        if (need_shapes || coverage(s.component_views.at(id).local_components) == rows.size()) break;
+    }
 
     // The ordinary drawing fetch projects only the combined assembly. Only a cache
     // miss on THIS command asks for the placed component bodies and their own HLR.
     std::vector<ComponentShape> shapes;
     json full = drawing_get_locked_unsafe(doc_id, need_shapes ? &shapes : nullptr);
-    struct Candidate { const json* view; json components; };
+    struct Candidate { const json* view; json components; std::size_t coverage; };
     std::vector<Candidate> candidates;
+    bool complete = false;
     for (const json& sheet : full["sheets"])
         for (const json& projected : sheet["views"]) {
+            if (complete) break;
             const std::string id = projected.value("view_id", std::string());
             if (!view_id.empty() && id != view_id) continue;
             const json* stored = find_view_c(s.doc, id);
@@ -4066,26 +4085,13 @@ json drawing_auto_balloon(const std::string& doc_id, const std::string& view_id)
                     c["bbox"][axis] = c["bbox"][axis].get<double>() + pos[axis];
                     c["bbox"][axis + 2] = c["bbox"][axis + 2].get<double>() + pos[axis];
                 }
-            candidates.push_back({&projected, std::move(components)});
+            const std::size_t shown = coverage(components);
+            candidates.push_back({&projected, std::move(components), shown});
+            complete = shown == rows.size();
         }
     std::stable_sort(candidates.begin(), candidates.end(),
-                     [&](const Candidate& lhs, const Candidate& rhs) {
-        auto coverage = [&](const Candidate& candidate) {
-            int count = 0;
-            for (const json& row : rows) {
-                const std::string source = row.value("source", std::string());
-                const std::string name = row.value("name", std::string());
-                for (const json& c : candidate.components)
-                    if ((!source.empty() && c.value("source", std::string()) == source) ||
-                        (source.empty() && c.value("source", std::string()).empty() &&
-                         c.value("name", std::string()) == name)) {
-                        ++count;
-                        break;
-                    }
-            }
-            return count;
-        };
-        return coverage(lhs) > coverage(rhs);
+                     [](const Candidate& lhs, const Candidate& rhs) {
+        return lhs.coverage > rhs.coverage;
     });
     struct Choice {
         std::string view;
@@ -5917,6 +5923,7 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
     // Orchestrates the public single-step RPCs (each takes g_mtx itself) — so we must NOT hold
     // the lock here. This is the copilot's high-level entry: one compact spec -> a full drawing.
     const json& s = spec.is_object() ? spec : json::object();
+    const AssemblyCheckedOnce one_source_check;
     std::string name = s.value("name", std::string());
     json created = drawing_new(json::object(), json::object(), name, source_doc_id);
     std::string doc_id = created.value("doc_id", std::string());
