@@ -5017,6 +5017,7 @@ static nlohmann::json fea_run_static_impl(
     json interface_packet{{"bonded", json::array()}, {"contact", json::array()},
                           {"unmatched", json::array()}};
     ContactCandidateSet contact_set;
+    std::string never_touch;  // declared contact pairs without faces near each other
     std::vector<int> held_by_contact_only;
     std::vector<BondSpring> bond_springs;
     std::size_t bond_ties = 0;  // each is one or more bond_springs
@@ -5209,16 +5210,34 @@ static nlohmann::json fea_run_static_impl(
                 for (const auto& [pair, f] : facts)
                     interface_packet[kind].push_back(json{{"a", pair[0]}, {"b", pair[1]},
                         {"pairs", f.pairs}, {"area_mm2", round_nd(f.area, 6)}});
+                // Bodies that the mesher joined into one carry the number of the first.
+                const auto carried_by = [&](int ordinal) {
+                    for (const auto& body : mesh_quality.bodies)
+                        if (std::find(body.source_ordinals.begin(), body.source_ordinals.end(), ordinal) != body.source_ordinals.end())
+                            return body.source_ordinals.front();
+                    return ordinal;
+                };
                 std::set<std::array<int, 2>> seen;
+                std::string missing;
                 for (auto pair : declared) {
                     std::sort(pair.begin(), pair.end());
-                    if (!facts.count(pair) && seen.insert(pair).second)
-                        interface_packet["unmatched"].push_back(json{{"a", pair[0]},
-                            {"b", pair[1]}, {"type", kind}});
+                    const int a = carried_by(pair[0]), b = carried_by(pair[1]);
+                    if (a == b || facts.count({std::min(a, b), std::max(a, b)}) || !seen.insert(pair).second) continue;
+                    interface_packet["unmatched"].push_back(json{{"a", pair[0]},
+                        {"b", pair[1]}, {"type", kind}});
+                    missing += (missing.empty() ? "" : ", ") + std::to_string(pair[0]) + " and " + std::to_string(pair[1]);
                 }
+                return missing;
             };
-            describe_interfaces("bonded", contact_set.bonded, contact_opts.bonded_pairs);
-            describe_interfaces("contact", contact_set.springs, contact_opts.contact_pairs);
+            const std::string not_bonded = describe_interfaces("bonded", contact_set.bonded, contact_opts.bonded_pairs);
+            never_touch = describe_interfaces("contact", contact_set.springs, contact_opts.contact_pairs);
+            if (!not_bonded.empty())
+                return json{{"ok", false},
+                            {"error", "fea_static: interfaces.bonded names bodies " + not_bonded +
+                                          ", but no faces of theirs lie close enough to bond. Check the body numbers, "
+                                          "and set bond_gap_mm or contact.max_gap_mm above the gap between them."},
+                            {"contact", {{"enabled", true}, {"interfaces", interface_packet}}},
+                            {"notes", notes}};
             for (ContactSpring& s : contact_set.springs)
                 s.friction = contact_friction.between(body_ordinal(s.a), body_ordinal(s.b));
             for (const auto& [pair, coefficient] : contact_friction.pairs) {
@@ -7563,6 +7582,10 @@ static nlohmann::json fea_run_static_impl(
             out["warnings"] = json::array();
         out["warnings"].push_back("contact_unheld: " + contact_resolution.load_path_note);
     }
+    if (!never_touch.empty())
+        friction_warnings.push_back("contact_pair_apart: interfaces.contact names bodies " + never_touch +
+                                    ", but no faces of theirs lie within max_gap_mm, so they pass on no load and could move "
+                                    "through each other. Check the body numbers, or raise contact.max_gap_mm.");
     for (const std::string& text : friction_warnings) {
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();

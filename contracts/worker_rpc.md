@@ -1394,7 +1394,9 @@ The packet's `contact.interfaces` contains `bonded` and `contact` arrays of
 `{a,b,pairs,area_mm2}` using canonical ascending STEP ordinals, geometric candidate
 counts, and tributary interface areas. `unmatched:[{a,b,type}]` reports declared
 pairs for which no candidate survived the geometric/gap criteria, including on
-the resulting disconnected-body refusal. Bonded candidates do not contribute to
+the resulting disconnected-body refusal. Since 2026-12-26 an unmatched bonded pair refuses the
+study, and an unmatched contact pair adds a `contact_pair_apart` warning. Bodies that the mesher
+fused count as joined. Bonded candidates do not contribute to
 the unilateral `contact.resolution` gap, area, seating or pressure guards.
 
 MCP contact controls follow its flat-argument convention:
