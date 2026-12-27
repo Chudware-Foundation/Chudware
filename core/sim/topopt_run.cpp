@@ -2678,6 +2678,10 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
     if (!shape_warning.empty())
       result["warnings"].push_back(shape_warning);
     result["mesh_quality"] = std::move(mesh_quality);
+    if (settings.physics != PhysicsKind::Thermal && settings.physics != PhysicsKind::Flow && settings.physics != PhysicsKind::Cht)
+      result["warnings"].push_back("linear_elements: topology optimization uses linear elements, which are too stiff in bending. "
+                                   "Stress and movement can read too low and frequencies and buckling loads too high, so a limit "
+                                   "that counts as met here can fail. Check the final part with its own study.");
 
     summary["elapsed_s"] = elapsed();
     result["summary"] = std::move(summary);

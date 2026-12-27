@@ -5200,6 +5200,8 @@ in one. It gives the same `welds` entry, with the thickness of the thinner wall.
   shorter, with at most 2000 steps (fewer above 20,000 nodes). `n_steps` and `solver_notes` say what was used.
 - A warning that starts with `pulse_between_steps:` means that a step is too long to follow a pulse. It says about how many
   degrees the peak misses.
+- A warning that starts with `few_time_steps:` means that the first temperatures asked for come after so few steps that they
+  can be more than 2 % of the temperature change off. It says by how much and which step is short enough.
 - A warning that starts with `heat_layer_thin:` means that heat has not got through one element yet when the run, or a
   single pulse, ends.
 
