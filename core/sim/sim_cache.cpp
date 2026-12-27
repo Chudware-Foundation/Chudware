@@ -126,9 +126,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /93: a wind tunnel run waits for vortices to grow to full strength before it averages the forces.
 // /100: elements where faces run close together are repaired in a fixed order, and keep the part's corners.
 // /101: round bars against walls, thin ends of shallow ramps and posts that break through a wall are meshed along their own shape.
+// /102: two edges that a rounding error keeps apart are meshed as one.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/101";
+constexpr const char* kCacheSchema = "chudware-simcache/102";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
