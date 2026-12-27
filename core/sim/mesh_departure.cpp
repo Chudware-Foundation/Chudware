@@ -62,6 +62,32 @@ public:
                       (points_[c] - points_[a]).norm()})};
   }
 
+  // Calls `visit` with each item closer than `reach`, its distance and longest side.
+  template <class Visit> void each_within(const Vec &p, double reach, Visit &&visit) const {
+    std::vector<int> open;
+    if (!nodes_.empty())
+      open.push_back(0);
+    while (!open.empty()) {
+      const Node &node = nodes_[open.back()];
+      open.pop_back();
+      if (node.box.squaredExteriorDistance(p) > reach * reach)
+        continue;
+      if (node.left >= 0) {
+        open.insert(open.end(), {node.left, node.right});
+        continue;
+      }
+      for (int i = node.begin; i < node.end; ++i) {
+        const auto &[a, b, c] = items_[i];
+        const double d =
+            (closest_on_triangle(p, points_[a], points_[b], points_[c]) - p).norm();
+        if (d < reach)
+          visit(items_[i], d,
+                std::max({(points_[a] - points_[b]).norm(), (points_[b] - points_[c]).norm(),
+                          (points_[c] - points_[a]).norm()}));
+      }
+    }
+  }
+
 private:
   struct Node {
     Eigen::AlignedBox3d box;
@@ -278,6 +304,16 @@ CadDeparture measure_cad_departure(const pg::CadModel &cad, const pg::CadTopolog
     record(on_node.nearest(p).first, p, "corner", out.corner_mm);
   }
 
+  // Whether a node of the mesh lies on a face of the part.
+  std::map<std::pair<std::uint32_t, int>, bool> known;
+  const auto lies_on = [&](std::uint32_t f, int node) {
+    const auto [it, unknown] = known.try_emplace({f, node}, false);
+    if (unknown) {
+      const auto foot = pg::project_point_on_face(cad, f, points[node]);
+      it->second = foot && foot->distance < 1e-3 * out.limit_mm;
+    }
+    return it->second;
+  };
   constexpr std::size_t kSurfaceSamples = 20000;
   const auto samples =
       pg::sample_brep_surface(cad, std::max(kSurfaceSamples, 4 * topology.faces.size()));
@@ -292,6 +328,19 @@ CadDeparture measure_cad_departure(const pg::CadModel &cad, const pg::CadTopolog
     // A fillet that tapers bends a thousand times more at its thin end than at the other.
     if (off > out.limit_mm && f < topology.faces.size())
       off = std::min(off, d - allowed_sag(side, bend_near(topology.faces[f], samples.points[i])));
+    // Across a thin wall the nearest facet can be one of the other side's, which bends the
+    // other way. Those of the face itself count too.
+    if (off > out.limit_mm && f < topology.faces.size() && kappa[f] > 0.0) {
+      const double bend = bend_near(topology.faces[f], samples.points[i]);
+      on_skin.each_within(samples.points[i],
+                          out.limit_mm + allowed_sag(4.0 * mesh.char_len_mm, bend),
+                          [&](const std::array<int, 3> &facet, double far, double longest) {
+                            const double beyond = far - allowed_sag(longest, bend);
+                            if (beyond < off && lies_on(f, facet[0]) && lies_on(f, facet[1]) &&
+                                lies_on(f, facet[2]))
+                              off = beyond;
+                          });
+    }
     // Between a curved rim and the element sides that cut across it, any face
     // is missing a sliver, a flat one too.
     if (off > out.limit_mm && f < topology.faces.size())

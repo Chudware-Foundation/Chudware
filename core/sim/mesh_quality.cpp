@@ -1,6 +1,8 @@
 #include "sim/mesher.h"
 #include "sim/tet10_jacobian.h"
 
+#include <Eigen/Dense>
+
 #include <array>
 #include <functional>
 #include <unordered_map>
@@ -136,6 +138,182 @@ bool has_projected_mids(const std::vector<double> &p, const int *element,
         return true;
   }
   return false;
+}
+
+// Has a projected mid node turned the element, or one of its faces, inside out?
+bool element_folded(const MeshOut &out, const int *element) {
+  const double scale = element_scale(out.points, element);
+  if (!has_projected_mids(out.points, element, scale))
+    return false;
+  const double tolerance = 64.0 * std::numeric_limits<double>::epsilon() *
+                           std::max(1.0, scale * scale * scale);
+  if (!tet10_jacobians_valid(out, element, tolerance))
+    return true;
+  for (int f = 0; f < 4; ++f)
+    if (!tri6_face_unfolded(out.points, element, f))
+      return true;
+  return false;
+}
+
+// In a curved wall that is thinner than the bulge of its facets, the surface
+// mids lie on the CAD faces while the straight edges between the two faces cut
+// through them. So the inner edges of folded elements bend too. The numbers
+// that bound an element's Jacobian are linear in the place of one mid, so each
+// mid goes where the lowest of them, over the elements around it, is highest.
+void bend_edges_inside_walls(MeshOut &out) {
+  const size_t element_count = out.tets.size() / 10;
+  const size_t node_count = out.points.size() / 3;
+  for (const int node : out.tets)
+    if (node < 0 || static_cast<size_t>(node) >= node_count)
+      return;  // fill_quality is the validator
+  const auto element = [&](size_t e) { return &out.tets[e * 10]; };
+  std::vector<char> near(node_count, 0), folded(element_count, 0);
+  bool any = false;
+  for (size_t e = 0; e < element_count; ++e)
+    if (element_folded(out, element(e))) {
+      folded[e] = 1;
+      any = true;
+      for (int i = 0; i < 4; ++i)
+        near[static_cast<size_t>(element(e)[i])] = 1;
+    }
+  if (!any)
+    return;
+  // The mids of the surface, among the elements around the folded ones.
+  std::vector<size_t> around;
+  std::vector<std::array<int, 6>> faces;  // sorted corners, then mids
+  for (size_t e = 0; e < element_count; ++e) {
+    const int *n = element(e);
+    if (!near[static_cast<size_t>(n[0])] && !near[static_cast<size_t>(n[1])] &&
+        !near[static_cast<size_t>(n[2])] && !near[static_cast<size_t>(n[3])])
+      continue;
+    around.push_back(e);
+    for (int f = 0; f < 4; ++f) {
+      std::array<int, 6> face{};
+      bool counted = false;
+      for (int i = 0; i < 3; ++i) {
+        face[static_cast<size_t>(i)] = n[kTetFaceCorners[f][i]];
+        face[static_cast<size_t>(i + 3)] = n[kTetFaceMids[f][i]];
+        counted = counted || near[static_cast<size_t>(n[kTetFaceCorners[f][i]])];
+      }
+      if (!counted)
+        continue;  // its other element may be missing here
+      std::sort(face.begin(), face.begin() + 3);
+      faces.push_back(face);
+    }
+  }
+  std::sort(faces.begin(), faces.end());
+  std::vector<char> on_surface(node_count, 0);
+  const auto same = [](const std::array<int, 6> &a, const std::array<int, 6> &b) {
+    return std::equal(a.begin(), a.begin() + 3, b.begin());
+  };
+  for (size_t i = 0; i < faces.size(); ++i)
+    if ((i == 0 || !same(faces[i - 1], faces[i])) &&
+        (i + 1 == faces.size() || !same(faces[i], faces[i + 1])))
+      for (size_t m = 3; m < 6; ++m)
+        on_surface[static_cast<size_t>(faces[i][m])] = 1;
+
+  // The inner edges of the folded elements, and the elements around each.
+  std::vector<int> mids;
+  std::unordered_map<int, std::vector<size_t>> beside;
+  for (const size_t e : around)
+    if (folded[e])
+      for (int m = 4; m < 10; ++m)
+        if (const int mid = element(e)[m];
+            !on_surface[static_cast<size_t>(mid)] && beside.try_emplace(mid).second)
+          mids.push_back(mid);
+  std::unordered_map<int, Eigen::Vector3d> before;
+  for (const int mid : mids)
+    before[mid] = Eigen::Map<const Eigen::Vector3d>(&out.points[static_cast<size_t>(mid) * 3]);
+  for (const size_t e : around)
+    for (int m = 4; m < 10; ++m)
+      if (const auto it = beside.find(element(e)[m]); it != beside.end())
+        it->second.push_back(e);
+  // The bounds of the elements around a mid, as parts of their straight volume.
+  const auto bounds = [&](const std::vector<size_t> &elements) {
+    Eigen::VectorXd all(20 * static_cast<Eigen::Index>(elements.size()));
+    Eigen::Index k = 0;
+    for (const size_t e : elements) {
+      const double *nodes[10];
+      for (int i = 0; i < 10; ++i)
+        nodes[i] = &out.points[static_cast<size_t>(element(e)[i]) * 3];
+      const double volume6 = tet10_volume6(nodes);
+      visit_tet10_jacobian(nodes, [&](double sum) {
+        all[k++] = sum / (6.0 * volume6);
+        return true;
+      });
+    }
+    return all;
+  };
+  constexpr int kSweeps = 30;
+  for (int sweep = 0; sweep < kSweeps; ++sweep) {
+    double gain = 0.0;
+    for (const int mid : mids) {
+      const auto &elements = beside[mid];
+      Eigen::Map<Eigen::Vector3d> place(&out.points[static_cast<size_t>(mid) * 3]);
+      const Eigen::Vector3d from = place;
+      const Eigen::VectorXd here = bounds(elements);
+      const double least = here.minCoeff();
+      if (!std::isfinite(least) || least > 0.1)
+        continue;
+      const double unit = 0.1 * element_scale(out.points, element(elements.front()));
+      Eigen::MatrixXd slope(here.size(), 3);
+      for (int c = 0; c < 3; ++c) {
+        place[c] += unit;
+        slope.col(c) = bounds(elements) - here;
+        place = from;
+      }
+      // The highest lowest one, of a smooth stand-in for the minimum that gets sharper.
+      Eigen::Vector3d step = Eigen::Vector3d::Zero();
+      const auto soft = [&](const Eigen::Vector3d &y, double sharp) {
+        const Eigen::ArrayXd v = here + slope * y;
+        const double low = v.minCoeff();
+        return low - std::log((-sharp * (v - low)).exp().sum()) / sharp;
+      };
+      const double spread = std::max(0.1, std::abs(least));
+      for (double sharp = 3.0 / spread; sharp < 3000.0 / spread; sharp *= 4.0)
+        for (int turn = 0; turn < 6; ++turn) {
+          const Eigen::ArrayXd v = here + slope * step;
+          Eigen::VectorXd w = (-sharp * (v - v.minCoeff())).exp();
+          w /= w.sum();
+          const Eigen::Vector3d up = slope.transpose() * w;
+          Eigen::Matrix3d bend = slope.transpose() * w.asDiagonal() * slope - up * up.transpose();
+          bend.diagonal().array() += 1e-9 * bend.trace() + 1e-300;
+          Eigen::Vector3d way = bend.ldlt().solve(up) / sharp;
+          const double now = soft(step, sharp);
+          while (way.norm() > 1e-9 && !(soft(step + way, sharp) > now))
+            way *= 0.5;
+          if (!(way.norm() > 1e-9))
+            break;
+          step += way;
+        }
+      place = from + unit * step;
+      const double reached = bounds(elements).minCoeff();
+      if (!(reached > least))
+        place = from;
+      else
+        gain = std::max(gain, (reached - least) / spread);
+    }
+    if (gain < 1e-3)
+      break;
+  }
+  const auto put = [&](int node, const Eigen::Vector3d &p) {
+    for (int c = 0; c < 3; ++c)
+      out.points[static_cast<size_t>(node) * 3 + static_cast<size_t>(c)] = p[c];
+  };
+  // An element that was sound has to stay so.
+  for (bool again = true; again;) {
+    again = false;
+    for (const size_t e : around) {
+      if (folded[e] || !element_folded(out, element(e)))
+        continue;
+      for (int m = 4; m < 10; ++m)
+        if (const auto it = before.find(element(e)[m]); it != before.end()) {
+          put(it->first, it->second);
+          before.erase(it);
+          again = true;
+        }
+    }
+  }
 }
 
 // " at (x, y, z) mm" for the corner centroid of an element — a diagnostic
@@ -415,6 +593,7 @@ int repair_folded_quadratic(MeshOut &out) {
     return 0;
   const size_t element_count = out.tets.size() / 10;
   const int node_count = static_cast<int>(out.points.size() / 3);
+  bend_edges_inside_walls(out);
 
   // Straightened elements are stable: a straight mid node sits at the midpoint
   // of its two corners, and those corners are shared verbatim by every element
@@ -434,15 +613,7 @@ int repair_folded_quadratic(MeshOut &out) {
           indices_valid = false;
       if (!indices_valid)
         continue;  // fill_quality is the validator; never read out of range
-      const double scale = element_scale(out.points, element);
-      if (!has_projected_mids(out.points, element, scale))
-        continue;
-      const double tolerance = 64.0 * std::numeric_limits<double>::epsilon() *
-                               std::max(1.0, scale * scale * scale);
-      bool folded = !tet10_jacobians_valid(out, element, tolerance);
-      for (int f = 0; !folded && f < 4; ++f)
-        folded = !tri6_face_unfolded(out.points, element, f);
-      if (!folded)
+      if (!element_folded(out, element))
         continue;
       for (int m = 0; m < 6; ++m) {
         const double *A =
