@@ -490,9 +490,11 @@ def _build(params):
             parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
     if any(shaking.get(k) for k in ("sine", "random", "shock")):
         loaded = any("peak_parts_mpa" in (shaking.get(k) or {}) for k in ("sine", "random", "shock"))
-        counted = (("together with that of the steady load", "the pull of bolts") if loaded
-                   else ("alone", "the part's own weight and the pull of bolts"))
-        parts.append(f"<p>Stress while the supports shake, {counted[0]}, without {counted[1]}. Movement is that of the shaking, "
+        counted = ("alone, without the part's own weight and the pull of bolts" if not loaded
+                   else "together with that of the steady load" if not result.get("bolts")
+                   else "together with that of the tightened bolts and any steady load. What a bolt presses together under "
+                        "its head and nut is left out")
+        parts.append(f"<p>Stress while the supports shake, {counted}. Movement is that of the shaking, "
                      "relative to the supports. The endless-life factor is for a machined surface. Below 1 the part cracks "
                      "after some time.</p>")
     if isinstance(summary, dict):

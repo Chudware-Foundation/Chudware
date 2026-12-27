@@ -5528,3 +5528,9 @@ A bolt of `study.bolts` also bends and twists between its head and nut. `bolts.b
 bending take together, 1 when the whole section yields. `verdict` and `headline` follow it. `proof_used` stays the pull alone. In
 `shaking.*.bolts.bolts[]` there are `bending_stress_mpa` and `used_with_bending`, and `swing_stress_mpa` is that of pull and bending together
 at one spot of the thread. A joint that opens until its parts touch at a few points only is refused with an error that names the bolt.
+
+## The stress of tight bolts while a part shakes (2026-12-27, additive)
+
+With `study.bolts`, each of `shaking.sine`, `shaking.random` and `shaking.shock` counts the stress that tightening the bolts and the steady loads
+leave in the parts, as a steady load does without bolts: in `max_von_mises_mpa`, the factors and `life_s`. `peak_parts_mpa` is then always there,
+and its `steady` is that stress. The part of it that a bolt presses together between head and nut is left out where that lowers the stress.

@@ -983,6 +983,8 @@ def test_bolted_plates_swing_slower_than_glued_ones(tools):
     assert shaken["joint"] == held["joint"]
     tight = shaken["shaking"]["sine"]["bolts"]
     assert tight["verdict"] == "pass", tight
+    parts = shaken["shaking"]["sine"]["peak_parts_mpa"]  # nothing but the bolt loads the plates at rest
+    assert parts["steady"] > 1.0, parts
     assert tight["bolts"][0]["bolt_force_n"] >= held["bolts"]["bolts"][0]["preload_n"], (tight, held["bolts"])
 
     saved = [s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_modal"][-1]

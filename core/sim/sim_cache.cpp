@@ -126,9 +126,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /93: a wind tunnel run waits for vortices to grow to full strength before it averages the forces.
 // /94: frequency and vibration studies follow welds, and a bolted joint gives the range of its frequencies.
 // /95: bolts bend and twist, and their bending counts in what they carry and in how they tire.
+// /96: the stress of a shaken part counts what tightening its bolts puts on it.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/95";
+constexpr const char* kCacheSchema = "chudware-simcache/96";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -76,7 +76,7 @@ std::string explain(const Study& s, const Clip& clip, const std::string& field) 
                               finiteNumber(s.advResult["shaking"].value("sine", nlohmann::json::object()),
                                            "peak_stress_hz", hz);
             const std::string load = vibration::loaded(s.advResult.value("shaking", nlohmann::json()))
-                                         ? " The colors count the steady load. The movement leaves it out." : "";
+                                         ? " The colors count the stress at rest too. The movement is that of the shaking alone." : "";
             return (sine ? "One full swing at " + kit::fmtQuantity(hz, "Hz", 4) +
                               ", where the stress is highest, slowed down. The movement is relative to the supports."
                     : field == "shaking_shock"

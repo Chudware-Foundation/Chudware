@@ -321,8 +321,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               it yields, or cracks in time: shaking.random.life_s says after how long. With
               duration_s (120 for a NASA qualification) life_factor should be 4 or more. Pass what stays on the part meanwhile as loads and
               body_loads={"gravity_g": [...]}, and what it carries as masses: their stress is then
-              counted (peak_parts_mpa) and steady tension lowers the endurance limit. Bolt preload is
-              not in it.
+              counted (peak_parts_mpa) and steady tension lowers the endurance limit. With bolts
+              the stress of their preload counts too, except what is pressed together under head and nut.
   vibration_spec {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
     "min_endurance_factor": x, "min_life_factor": x} → pass/fail verdict (DAG-gateable).
   zeta damping default 0.02 (2%) — an ASSUMPTION, always echoed in the result. Stress at a

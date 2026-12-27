@@ -4245,6 +4245,8 @@ struct TightenedParts {
     ContactCandidateSet pairs;
     TightJoint joint;
     json bolts;
+    std::vector<double> displacement;                // n*3, mm: by the tightening and the steady loads
+    std::array<std::vector<double>, 6> squeeze;      // LoadState::squeeze
 };
 // With `tightened` a bolted study stops there: the reply is only ok or an error, and nothing is cached. It may then have no
 // fixtures, because tightening does not push the parts anywhere.
@@ -6300,6 +6302,8 @@ static nlohmann::json fea_run_static_impl(
         tightened->mesh_advisor = std::move(mesh_advisor);
         tightened->mesh_quality = std::move(mesh_quality);
         tightened->bolts = std::move(bolt_report);
+        tightened->displacement = std::move(r.displacement);
+        tightened->squeeze = std::move(r.bolt_squeeze);
         return json{{"ok", true}};
     }
     // How much too high the mesh can put the collapse load, in percent.
@@ -8507,8 +8511,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             strengths[i] = {strength(node, "yield_mpa"), strength(node, "endurance_mpa"), strength(node, "ultimate_mpa")};
         }
         chudware::sim::ShakenPart shaken{points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
-                                         r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr,
-                                         heated ? &steady_load->held_heat_mpa : nullptr};
+                                         r.steady_shape, {}, mesh_quality.edge_median_mm, bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
+                                         heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr};
         std::optional<chudware::sim::WeldsWhileShaken> weld_terms;
         if (welded) {
             // Welding leaves the metal beside each line weaker, not softer, so this comes after the solve.

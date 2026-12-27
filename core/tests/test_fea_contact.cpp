@@ -29,6 +29,7 @@
 #include "sim/fea_contact.h"
 #include "sim/fea_contact_faces.h"
 #ifdef CHUDWARE_WITH_POLYMESH
+#include "sim/fea_element.h"
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
 #include "sim/stress_path.h"
@@ -3463,6 +3464,47 @@ TEST_CASE("bolts: shaking loads the joint with the mass that it carries") {
             CHECK(harder["warnings"].dump().find("joint_slips: under the sine") != std::string::npos);
         }
     }
+}
+
+TEST_CASE("bolts: a part that hardly shakes is stressed by what tightened and loaded it") {
+    // The stress that stays is that of the contact study at every node, without what the bolt presses together under its head and nut.
+    Mesh m;
+    nlohmann::json top;
+    auto study = bolted_rings(m, top);
+    study["loads"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"type", "force"}, {"vector", {300, 0, 2000}}}});
+    study["material"]["endurance_mpa"] = 200.0;
+    study["material"]["ultimate_mpa"] = 500.0;
+    auto still = study;
+    still["stress_rate"] = true;  // so that the reply has the squeeze
+    const auto rest = chudware::sim::fea_run_static(still);
+    REQUIRE(rest["ok"] == true);
+    study["base_motion"] = {{"direction", {0, 0, 1}}, {"damping", 0.02}, {"accel_g", 1e-6}, {"sweep_hz", {20.0}}};
+    const auto out = chudware::sim::fea_run_modal(study, 4);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& shaken = out["shaking"]["sine"];
+    // Averaged at the nodes as a vibration study does: every element by its volume.
+    const auto moved = rest["displacement"].get<std::vector<double>>();
+    const auto stress = chudware::sim::fea_nodal_stress(m.points, m.tets, study["material"]["E_mpa"], study["material"]["nu"], {}, moved.data());
+    double most = 0.0, off = 0.0, squeezed = 0.0;
+    for (std::size_t i = 0; i < m.points.size() / 3; ++i) {
+        const auto von_mises = [&](bool without) {
+            double s[6];
+            for (std::size_t k = 0; k < 6; ++k)
+                s[k] = stress[i](static_cast<Eigen::Index>(k)) + (without ? rest["bolt_squeeze"][k][i].get<double>() : 0.0);
+            return std::sqrt(0.5 * ((s[0] - s[1]) * (s[0] - s[1]) + (s[1] - s[2]) * (s[1] - s[2]) + (s[2] - s[0]) * (s[2] - s[0])) +
+                             3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]));
+        };
+        const double whole = von_mises(false), expected = std::min(whole, von_mises(true));
+        most = std::max(most, expected);
+        squeezed = std::max(squeezed, whole);
+        off = std::max(off, std::abs(shaken["von_mises"][i].get<double>() - expected));
+    }
+    MESSAGE("up to ", most, " MPa, ", squeezed, " with the squeeze, off by at most ", off, "; reported ", shaken["max_von_mises_mpa"].dump());
+    CHECK(off < 1e-3 * most);
+    CHECK(most < squeezed);
+    CHECK(shaken["max_von_mises_mpa"].get<double>() == doctest::Approx(most).epsilon(0.01));
+    CHECK(shaken["peak_parts_mpa"]["steady"].get<double>() == doctest::Approx(most).epsilon(0.01));
 }
 
 TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff") {

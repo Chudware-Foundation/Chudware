@@ -191,7 +191,7 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   loaded["material"]["yield_mpa"] = 1e5;  // so that only cracking is told
   const json torn = fea_run_modal(loaded, 3);
   CHECK(torn["shaking"]["sine"]["endurance_fos"].get<double>() == 0.0);
-  CHECK(torn["warnings"].dump().find("the steady load alone pulls harder") != std::string::npos);
+  CHECK(torn["warnings"].dump().find("what stays on the part alone pulls harder") != std::string::npos);
 
   for (const auto& [text, says] : {std::pair{R"({"direction": [0, 0, 0], "sweep_hz": [20]})", "direction"},
                                    {R"({"damping": 0, "sweep_hz": [20]})", "damping"},

@@ -110,8 +110,10 @@ struct ShakenPart {
     const std::vector<double>& steady_shape;
     std::vector<Strength> strengths = {};
     double edge_mm = 0.0;                          // median length of an element edge
-    const std::vector<double>* load_shape = nullptr;  // n*3, mm: how a steady load moves the part, if it carries one
+    const std::vector<double>* load_shape = nullptr;  // n*3, mm: how a steady load and tight bolts move the part, if there are any
     const std::vector<double>* load_heat = nullptr;   // FeaMaterials::held_heat_mpa of that load, if it is heated
+    // MPa: what tight bolts press on the metal between head and nut (LoadState::squeeze). It is left out of the stress that stays.
+    const std::array<std::vector<double>, 6>* load_squeeze = nullptr;
     std::vector<std::uint8_t> unjudged = {};  // n, or empty: 1 where the mesh shows no real stress, as under a weld bead
 };
 

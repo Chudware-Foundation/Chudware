@@ -89,6 +89,16 @@ public:
                 error = "stress under shaking: the stress of the steady load could not be read";
                 return;
             }
+            if (part.load_squeeze && !(*part.load_squeeze)[0].empty()) {
+                eased_.assign(nodes_, Six::Zero());
+                for (std::size_t i = 0; i < nodes_; ++i) {
+                    Six without = still_[i];
+                    for (std::size_t k = 0; k < 6; ++k) without(static_cast<Eigen::Index>(k)) += (*part.load_squeeze)[k][i];
+                    if (!(mises(without, without) < mises(still_[i], still_[i]))) continue;
+                    eased_[i] = without - still_[i];
+                    still_[i] = without;
+                }
+            }
         }
         for (std::size_t m = 0; m < modes; ++m) {
             gamma_.push_back(Eigen::Vector3d::Map(&part.participation[3 * m]).dot(motion.direction));
@@ -168,6 +178,7 @@ public:
         if (loaded() && load != 0.0)
             for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += load * (*part_.load_shape)[i];
         m.stress = fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, under(load), m.u.data(), &m.scatter);
+        for (std::size_t i = 0; i < eased_.size(); ++i) m.stress[i] += load * eased_[i];
         return m;
     }
     // The steady load alone.
@@ -253,6 +264,7 @@ private:
     std::size_t nodes_ = 0;
     std::vector<std::vector<Six>> stress_;
     std::vector<Six> still_;
+    std::vector<Six> eased_;  // what is left out of it, n or empty
     std::vector<double> gamma_, damping_;
     std::vector<std::uint8_t> counted_;
 };

@@ -6827,7 +6827,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
-        Bolt preload is not in it, also with bolts: add that stress from a static study. With bolts each
+        With bolts the stress of their preload is in it like a steady load, except what is pressed
+        together between head and nut (run_fea_contact judges that). Without bolts, preload is missing. With bolts each
         kind of shaking has its own bolts {verdict, headline, bolts, clamped_faces} at its worst moment:
         the pull in each bolt with preload (used_with_bending: pull and bending; proof_used: pull alone), endurance_fos of its thread, clamp_kept and
         slip_safety_factor. On "fail" the joint slips or opens, and the frequencies and stresses, which

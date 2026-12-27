@@ -538,8 +538,11 @@ cycle counted. The line and Miner's rule are far less sure than that, so the lif
 GSFC-STD-7000, 2.4.2.1), over all axes together.
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
-Loads and the part's own weight (P19) are in the stress when the study holds them. The pull of bolts is not: add it from a
-static study.
+Loads and the part's own weight (P19) are in the stress when the study holds them, and so is the tightening of its bolts.
+With bolts the part at rest is the solved contact study (P16), and its movement `u₀` gives the stress `C ε(u₀)` that the shaking
+is added to. The faces stay joined as they are at rest, so the sum is exact while the joint neither slips nor opens, which the
+check below tells. What a bolt squeezes between head and nut is set aside wherever that lowers the stress, as in a static study:
+the pressure under the head judges it. A bolt that the study does not model is not in the stress.
 
 **What the supports carry.** This sizes the bolts that hold the part.
 1. The supports push with what the equation of motion leaves over in the held rows: `R = K v + M(v″ + r a) + C v′`. Modes have `φ = 0` there.
@@ -593,6 +596,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [C++] `the launch levels are those of the NASA standard`
 [C++] `bolts: shaking loads the joint with the mass that it carries`
+[C++] `bolts: a part that hardly shakes is stressed by what tightened and loaded it`
 [C++] `each held place of a beam takes its share, at rest and while it shakes`
 [C++] `a shock never stresses a beam more than its response spectrum says (tet10)`
 [C++] `a shaken beam that carries a steady load is judged by both stresses together`
@@ -2653,9 +2657,9 @@ How far each solver can be relied on today:
 | Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX, [measured plates and bolted beams](#measured-metal-parts) | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads set `mass_percent` to 90: it solves the modes that move 90 % of the mass |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, the stress of tightened bolts does not |
 | Modal and vibration, welded parts | P13; [section 4](#bolts-and-welds-in-a-contact-study) | Design work with welds on both sides. With a weld on one side, only with its bead drawn as part of the solid. No comparison with a test yet |
-| Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. No comparison with a measured joint yet |
+| Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. Compared with [measured bolted beams](#measured-metal-parts) |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
-| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |
+| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight, the other steady loads and the bolts |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding), [measured notches](#measured-metal-parts) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |

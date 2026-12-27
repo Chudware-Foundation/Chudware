@@ -155,8 +155,8 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
                       "yielding only show that, they are not the real stress.", what, fos);
         warnings.push_back(text);
     } else if (const double cracks = factor("endurance_fos"); cracks < 1e-3) {
-        warnings.push_back(std::string("cracks_while_shaking: the steady load alone pulls harder than the material's ultimate "
-                                       "strength, so under ") + what + " the part cracks. Lower the steady load.");
+        warnings.push_back(std::string("cracks_while_shaking: what stays on the part alone pulls harder than the material's ultimate "
+                                       "strength, so under ") + what + " the part cracks. Lower the steady load or the preload of the bolts.");
     } else if (const json life = own_value(out, "life_s"); cracks < 1.0 && !(duration_s > 0.0 && life.is_number() && life.get<double>() >= kLives * duration_s)) {
         std::string when = "after some time";
         if (life.is_number()) when = "after about " + time_text(life.get<double>());
@@ -168,7 +168,7 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
         std::snprintf(text, sizeof text,
                       "cracks_while_shaking: under %s the part does not yield, but the stress is %.2g times what "
                       "its material stands for ever%s. It cracks %s. Lower the stress, or limit how long it "
-                      "shakes.", what, 1.0 / cracks, part.load_shape ? " beside the steady load" : "", when.c_str());
+                      "shakes.", what, 1.0 / cracks, part.load_shape ? " beside the stress that stays" : "", when.c_str());
         warnings.push_back(text);
     }
     if (const json life = own_value(out, "life_s"); life.is_number() && duration_s > 0.0) {

@@ -2095,7 +2095,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                          *strength.fos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          vibration::loaded(res["shaking"])
                              ? "Yield strength against the highest stress while the part shakes, with that of the "
-                               "steady load. The pull of bolts is not in it."
+                               "study's steady loads and tightened bolts."
                              : "Yield strength against the highest stress while the part shakes. The part's weight and "
                                "the pull of bolts are not in it."});
       if (strength.endures)
@@ -2216,7 +2216,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                             : "Peak stress",
                         kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress))});
       if (block.contains("peak_parts_mpa"))
-        for (const auto &[key, name] : {std::pair{"steady", "  by the steady load"}, {"shaking", "  by the shaking"}})
+        for (const auto &[key, name] : {std::pair{"steady", "  at rest"}, {"shaking", "  by the shaking"}})
           if (finiteNumber(block["peak_parts_mpa"], key, v))
             rows.push_back({name, kit::fmtQuantity(v * u.stressFromMpa, kit::unitText(u.stress))});
       if (const auto rest = loosenote::elsewhere(block, "max_von_mises_mpa"))
@@ -2255,7 +2255,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       drawSupports(held, u.us);
     }
     if (vibration::loaded(shaking))
-      kit::dimText("Stress is that of the steady load and the shaking together. Movement is that of the shaking alone.");
+      kit::dimText(res.contains("bolts")
+                       ? "Stress is that at rest, with the bolts tight, and that of the shaking together. What a bolt presses together "
+                         "under its head and nut is left out. Movement is that of the shaking alone."
+                       : "Stress is that of the steady load and the shaking together. Movement is that of the shaking alone.");
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)
