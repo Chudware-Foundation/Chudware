@@ -8,6 +8,7 @@
 #include "sim/fea_adaptive.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -27,6 +28,7 @@ namespace detail {
 // reports. Declared here rather than duplicated: an adaptive result's advisor envelope
 // must be field-for-field the same object an ordinary study returns.
 json mesh_advisor_json(const MeshAdvisor& advisor);
+std::string closed_gap_warning(double area_mm2, const std::array<double, 3>& at, double size_mm);
 }  // namespace detail
 
 namespace {
@@ -88,10 +90,11 @@ json fea_run_adaptive(const json& study) {
         std::string stop_reason;
         int passes_run = 0;
 
-        MeshOut mesh;  // survives the loop: the overlay must be built on the FINAL mesh
+        MeshOut mesh;  // survives the loop: the overlay must be built on the last mesh SOLVED
         int prev_elems = 0;
         for (int pass = 0; pass < max_passes; ++pass) {
-            if (!mesher->mesh(mesh, error))
+            MeshOut next;
+            if (!mesher->mesh(next, error))
                 return job.cancelled()
                            ? json{{"ok", false}, {"error", "fea_adaptive: cancelled"}}
                            : json{{"ok", false},
@@ -101,11 +104,12 @@ json fea_run_adaptive(const json& study) {
             // its size floor, say) yields the same mesh again. Solving it a second time
             // would burn the pass budget to reproduce a number we already have, and would
             // report "budget exhausted" as if the run had been trying.
-            if (pass > 0 && mesh.n_elems <= prev_elems) {
+            if (pass > 0 && next.n_elems <= prev_elems) {
                 stop_reason = "refinement_exhausted: the mesher produced no additional "
                               "elements at the requested refinement";
                 break;
             }
+            mesh = std::move(next);
             prev_elems = mesh.n_elems;
 
             pass_study["points"] = mesh.points;
@@ -196,6 +200,14 @@ json fea_run_adaptive(const json& study) {
                     quality["shape"] = cad_departure_json(mesh.departure);
                 if (mesh.departure.reportable())
                     result["warnings"].push_back(cad_departure_warning(mesh.departure));
+                // An inline mesh cannot tell what the mesher had to fill or leave out.
+                quality["lonely_nodes_repaired"] = mesh.lonely_nodes_repaired;
+                quality["hanging_elems_dropped"] = mesh.hanging_elems_dropped;
+                if (mesh.buried_cad_area_mm2 > 0.0) {
+                    quality["closed_gap"] = {{"area_mm2", mesh.buried_cad_area_mm2}, {"near_mm", mesh.buried_cad_point}};
+                    result["warnings"].push_back(detail::closed_gap_warning(mesh.buried_cad_area_mm2, mesh.buried_cad_point,
+                                                                            mesh.char_len_mm));
+                }
                 quality["size_band"] = {{"applied_floor_mm", mesh.size_band_applied_floor_mm},
                                          {"reason", mesh.size_band_reason}};
                 quality["edge_mm"] = {{"min", mesh.edge_min_mm},
