@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <future>
+#include <memory>
 #include <stdexcept>
 
 #include <BRep_Builder.hxx>
@@ -58,10 +60,6 @@
 
 #include "doc/picks.h"
 #include "util/thread_pool.h"
-
-#ifdef _WIN32
-#include <excpt.h>
-#endif
 
 using nlohmann::json;
 
@@ -438,12 +436,13 @@ struct HlrLayers {
 struct LoadedView {
     Handle(HLRBRep_Algo) algo;
     BRepTopAdaptor_MapOfShapeTool tools;  // the point tests of its faces
+    bool outlined = true;                 // every shape has its outlines
 };
 
-// The exact HLR of `shapes` seen along `ax`, ready for hide(). Call it on one thread at a time:
+// The outlines of `shapes` seen along `ax`, ready for Update(). Call it on one thread at a time:
 // the contour search under Fill() keeps the bounds of the face it samples in plain globals
-// (Contap_HContTool).
-LoadedView load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+// (Contap_HContTool). Nothing after it searches contours, unless a shape failed here.
+LoadedView load_outlines(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
     LoadedView view;
     view.algo = new HLRBRep_Algo();
     const HLRAlgo_Projector projector(ax);
@@ -452,11 +451,12 @@ LoadedView load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
         Handle(HLRTopoBRep_OutLiner) outliner = new HLRTopoBRep_OutLiner(sh);
         try {
             outliner->Fill(projector, view.tools, 0);
-        } catch (const Standard_Failure&) { /* Update() leaves the shape out */ }
+        } catch (const Standard_Failure&) {
+            view.outlined = false;  // Update() tries once more, and leaves the shape out
+        }
         view.algo->Load(outliner);
     }
     view.algo->Projector(projector);
-    view.algo->Update();
     return view;
 }
 
@@ -543,39 +543,14 @@ void hide(LoadedView& view) {
         HLRBRep_Hider hider(ds);
         for (const int f : hiding[j]) hider.Hide(f, view.tools);
     };
-    for (int i = 1; i <= n; ++i) {
-        algo.Select(i);
-        algo.InitEdgeStatus();
-        hide_behind(i, i);
-    }
+    algo.Select();
+    algo.InitEdgeStatus();
+    for (int i = 1; i <= n; ++i) hide_behind(i, i);
     for (int i = 1; i <= n; ++i)
         for (int j = 1; j <= n; ++j)
             if (i != j && may_hide(algo.ShapeBounds(i).MinMax(), algo.ShapeBounds(j).MinMax()))
                 hide_behind(i, j);
-    algo.Select();
 }
-
-// hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
-// hardware fault only on its own thread, so one here is caught here.
-bool try_hide(LoadedView& view) {
-    try {
-        hide(view);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-#ifdef _WIN32
-bool try_hide_guarded(LoadedView& view) {
-    __try {
-        return try_hide(view);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-#else
-bool try_hide_guarded(LoadedView& view) { return try_hide(view); }
-#endif
 
 // The lines a finished HLR left, each with its source (traces[i] routes shape i back to its
 // source body).
@@ -609,6 +584,14 @@ ViewLines collect_lines(const Handle(HLRBRep_Algo)& algo, const std::vector<Body
     hlr_pieces(ds, 5, false, out.hidden_sharp);
     hlr_pieces(ds, 2, false, out.hidden_outline);
     return out;
+}
+
+// The lines of a view whose outlines are known; `updated` when its algo has been updated.
+ViewLines finish_view(LoadedView& view, bool updated, const std::vector<BodyTrace>& traces,
+                      const std::vector<SourceTopology>* topology) {
+    if (!updated) view.algo->Update();
+    hide(view);
+    return collect_lines(view.algo, traces, topology);
 }
 
 // `lines` as sheet-mm polylines + analytic arcs, each carrying its source. Draws the sets
@@ -849,9 +832,8 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         HlrLayers layers;
         ViewLines own;
         if (!lines) {
-            LoadedView hlr = load_hlr(shapes, ax);
-            hide(hlr);
-            own = collect_lines(hlr.algo, traces_of(shapes), topology);
+            LoadedView hlr = load_outlines(shapes, ax);
+            own = finish_view(hlr, false, traces_of(shapes), topology);
             lines = &own;
         }
         draw_lines(*lines, scale, position, lin_defl, ang_defl, show_hidden, layers);
@@ -890,26 +872,50 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
-    std::vector<LoadedView> hlr(orientations.size());
-    for (std::size_t i = 0; i < hlr.size(); ++i) {
+    // Each view is finished on a worker while the next one's outlines are searched here, a view
+    // at an angle first: most bodies overlap in it, so it takes longest. The tasks own what
+    // they use, so one that outlives a fault on this thread stays harmless.
+    struct Work {
+        std::vector<LoadedView> hlr;
+        std::vector<BodyTrace> traces;
+        std::vector<std::shared_ptr<const ViewLines>> out;
+        std::vector<SourceTopology> topology;
+    };
+    const auto work = std::make_shared<Work>();
+    work->hlr.resize(orientations.size());
+    work->out.resize(orientations.size());
+    work->traces = traces_of(shapes);
+    if (topology) work->topology = *topology;
+    const bool traced = topology != nullptr;
+    std::vector<std::pair<std::size_t, gp_Ax2>> views;
+    for (std::size_t i = 0; i < orientations.size(); ++i) {
         Vec3 view_dir, screen_x;
         if (!orient_axes(orientations[i], view_dir, screen_x)) continue;
+        const bool square = std::count(view_dir.begin(), view_dir.end(), 0.0) == 2;
+        views.emplace(square ? views.end() : views.begin(), i, hlr_frame(view_dir, screen_x));
+    }
+    std::vector<std::future<void>> tasks;
+    for (const auto& [i, ax] : views) {
+        bool updated = false;
         try {
-            hlr[i] = load_hlr(shapes, hlr_frame(view_dir, screen_x));
+            work->hlr[i] = load_outlines(shapes, ax);
+            if (!work->hlr[i].outlined) {  // searches contours again, so not beside this loop
+                work->hlr[i].algo->Update();
+                updated = true;
+            }
+        } catch (...) { continue; /* left out; project_view reports it */ }
+        tasks.push_back(chudware::pool::shared().submit([work, i = i, updated, traced] {
+            work->out[i] = std::make_shared<const ViewLines>(finish_view(
+                work->hlr[i], updated, work->traces, traced ? &work->topology : nullptr));
+            work->hlr[i] = LoadedView{};
+        }));
+    }
+    for (std::future<void>& task : tasks) {
+        try {
+            task.get();
         } catch (...) { /* left out; project_view reports it */ }
     }
-    chudware::pool::shared().parallel_for(static_cast<int>(hlr.size()), [&](int i) {
-        if (!hlr[i].algo.IsNull() && !try_hide_guarded(hlr[i])) hlr[i].algo.Nullify();
-    });
-    const std::vector<BodyTrace> traces = traces_of(shapes);
-    std::vector<std::shared_ptr<const ViewLines>> out(hlr.size());
-    for (std::size_t i = 0; i < hlr.size(); ++i) {
-        if (hlr[i].algo.IsNull()) continue;
-        try {
-            out[i] = std::make_shared<const ViewLines>(collect_lines(hlr[i].algo, traces, topology));
-        } catch (...) { /* left out; project_view reports it */ }
-    }
-    return out;
+    return work->out;
 }
 
 namespace {
@@ -1225,9 +1231,8 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        LoadedView hlr = load_hlr(cut_shapes, ax);
-        hide(hlr);
-        draw_lines(collect_lines(hlr.algo, traces, topology), scale, position, lin_defl, ang_defl,
+        LoadedView hlr = load_outlines(cut_shapes, ax);
+        draw_lines(finish_view(hlr, false, traces, topology), scale, position, lin_defl, ang_defl,
                    show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
