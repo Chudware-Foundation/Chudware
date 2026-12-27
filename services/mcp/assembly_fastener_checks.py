@@ -92,11 +92,15 @@ def _world(doc, components):
     bodies = world.get('bodies') or []
     selected = set(components) if components is not None else set(comps)
     candidates, unknown = [], []
+    read = {}  # copies of a part share one source file
     for cid, comp in comps.items():
         if cid not in selected:
             continue
         try:
-            meta = _source(doc, comp)
+            path = (comp.get('source') or {}).get('path') or cid
+            if path not in read:
+                read[path] = _source(doc, comp)
+            meta = read[path]
         except Exception as exc:
             unknown.append({'component': cid, 'status': 'not_evaluated',
                             'reason': f'Source metadata unavailable: {exc}'})
@@ -114,13 +118,12 @@ def _faces(doc, bodies):
     for index, body in enumerate(bodies, 1):
         cid = body.get('component')
         try:
-            replies = [cb.call('doc_query', {'doc_id': doc, 'query': {
-                'of': 'face', 'surf': surf, 'body_id': index, 'fastener_geometry': True}}) for surf in ('round', 'flat')]
-            if any(not isinstance(r, dict) or r.get('ok') is False or not isinstance(r.get('matches'), list)
-                   for r in replies):
+            reply = cb.call('doc_query', {'doc_id': doc, 'query': {
+                'of': 'face', 'body_id': index, 'fastener_geometry': True}})
+            if not isinstance(reply, dict) or reply.get('ok') is False or not isinstance(reply.get('matches'), list):
                 raise ValueError('Face query failed or omitted matches')
-            round_faces = [f for f in replies[0]['matches'] if f.get('surf') == 'cylinder']
-            planes = [f for f in replies[1]['matches'] if f.get('surf') in ('plane', 'flat')]
+            round_faces = [f for f in reply['matches'] if f.get('surf') == 'cylinder']
+            planes = [f for f in reply['matches'] if f.get('surf') in ('plane', 'flat')]
             result.setdefault(cid, []).append((body, round_faces, planes))
         except Exception as exc:
             errors.append({'component': cid, 'reason': str(exc)})

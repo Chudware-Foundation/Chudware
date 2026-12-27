@@ -65,9 +65,65 @@ GeometryJson fastener_annulus(const TopoDS_Shape& shape, const TopoDS_Face& face
             {"inner_radius", inner}, {"outer_radius", outer},
             {"adjacent_faces", adjacent}, {"adjacency_complete", complete}};
 }
+// What the ends of all bores of one body are judged by. Each part of it takes a pass over the
+// whole body, and the bores share it.
+class BodyOutside {
+public:
+    explicit BodyOutside(const TopoDS_Shape& shape) : shape_(shape) {}
+
+    // True when `p`, on `axis`, lies at the body's last plane in that direction (its first when
+    // `low`).
+    bool at_extreme(const gp_Ax1& axis, const gp_Pnt& p, bool low, double tol) {
+        const Reach& r = reach(axis);
+        const double at = p.XYZ().Dot(axis.Direction().XYZ());
+        return r.known && std::abs(at - (low ? r.low : r.high)) <= tol;
+    }
+    bool outside(const gp_Pnt& p, double tol) {
+        if (!classified_) {
+            for (TopExp_Explorer ex(shape_, TopAbs_SOLID); ex.More(); ex.Next())
+                solids_.push_back(std::make_unique<BRepClass3d_SolidClassifier>(ex.Current()));
+            classified_ = true;
+        }
+        for (const auto& solid : solids_) {
+            solid->Perform(p, tol);
+            if (solid->State() != TopAbs_OUT) return false;
+        }
+        return !solids_.empty();
+    }
+
+private:
+    struct Reach { gp_XYZ direction; bool known; double low, high; };  // measured from the origin
+    const Reach& reach(const gp_Ax1& axis) {
+        const gp_XYZ& d = axis.Direction().XYZ();
+        for (const Reach& r : reaches_)
+            if (d.X() == r.direction.X() && d.Y() == r.direction.Y() && d.Z() == r.direction.Z())
+                return r;
+        gp_Trsf local;
+        local.SetTransformation(gp_Ax3(axis.Location(), axis.Direction()));
+        const TopoDS_Shape aligned = BRepBuilderAPI_Transform(shape_, local, true).Shape();
+        Bnd_Box box;
+        box.SetGap(0.0);
+        BRepBndLib::AddOptimal(aligned, box, false, false);
+        Reach r{d, !box.IsVoid() && !box.IsOpen(), 0, 0};
+        if (r.known) {
+            double xmin, ymin, xmax, ymax;
+            box.Get(xmin, ymin, r.low, xmax, ymax, r.high);
+            const double at = axis.Location().XYZ().Dot(d);
+            r.low += at;
+            r.high += at;
+        }
+        reaches_.push_back(r);
+        return reaches_.back();
+    }
+    const TopoDS_Shape& shape_;
+    std::vector<Reach> reaches_;
+    std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> solids_;
+    bool classified_ = false;
+};
 GeometryJson fastener_cylinder(const TopoDS_Shape& shape, const TopoDS_Face& face,
         const TopTools_IndexedMapOfShape& faces,
-        const TopTools_IndexedDataMapOfShapeListOfShape& incidence) {
+        const TopTools_IndexedDataMapOfShapeListOfShape& incidence,
+        BodyOutside& body) {
     BRepAdaptor_Surface surface(face);
     if (surface.GetType() != GeomAbs_Cylinder) return nullptr;
     const gp_Cylinder cylinder = surface.Cylinder();
@@ -166,24 +222,8 @@ GeometryJson fastener_cylinder(const TopoDS_Shape& shape, const TopoDS_Face& fac
         // Only certify an opening when the end is at an extreme plane of the
         // whole body along the bore axis. A clear centerline alone would miss a
         // narrower bore or other obstruction around that line.
-        gp_Trsf local;
-        local.SetTransformation(gp_Ax3(axis.Location(), axis.Direction()));
-        const TopoDS_Shape aligned = BRepBuilderAPI_Transform(shape, local, true).Shape();
-        Bnd_Box box;
-        box.SetGap(0.0);
-        BRepBndLib::AddOptimal(aligned, box, false, false);
-        if (box.IsVoid() || box.IsOpen()) continue;
-        double xmin, ymin, zmin, xmax, ymax, zmax;
-        box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
-        if (std::abs(ends[i].t - (i == 0 ? zmin : zmax)) > tol) continue;
-        bool outside = true;
-        int solids = 0;
-        for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
-            ++solids;
-            BRepClass3d_SolidClassifier solid(ex.Current(), p, tol);
-            if (solid.State() != TopAbs_OUT) { outside = false; break; }
-        }
-        if (outside && solids) end["classification"] = "open_to_exterior";
+        if (body.at_extreme(axis, p, i == 0, tol) && body.outside(p, tol))
+            end["classification"] = "open_to_exterior";
     }
     return out;
 }
@@ -195,12 +235,13 @@ void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks) {
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
     TopTools_IndexedDataMapOfShapeListOfShape incidence;
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, incidence);
+    BodyOutside body(shape);
     for (std::size_t i = 0; i < picks.faces.size(); ++i) {
         auto& row = picks.selectors[i];
         row["cylinder"] = nullptr;
         row["bearing_annulus"] = nullptr;
         try {
-            row["cylinder"] = fastener_cylinder(shape, picks.faces[i], faces, incidence);
+            row["cylinder"] = fastener_cylinder(shape, picks.faces[i], faces, incidence, body);
             row["bearing_annulus"] = fastener_annulus(shape, picks.faces[i], faces, incidence);
         } catch (const Standard_Failure&) {
             row["geometry_error"] = "OCCT could not determine finite face geometry";

@@ -85,6 +85,28 @@ def test_live_bom_checks_pattern_quantity_and_missing_identity(tools, monkeypatc
     assert tools['bom_consistency_check'](doc_id='d')['status'] == 'pass'
 
 
+def test_bom_reads_the_file_of_repeated_components_once(tools, monkeypatch):
+    comps = {cid: {'id': cid, 'source': {'path': path}} for cid, path in
+             (('k1', 'a.step+'), ('k2', 'b.step+'), ('k3', 'a.step+'))}
+    monkeypatch.setattr(checks, '_doc', lambda d: d)
+    monkeypatch.setattr(checks, '_components', lambda d: comps)
+    monkeypatch.setattr(checks, '_hardware_coverage', lambda *args: {'status': 'pass', 'patterns': []})
+    monkeypatch.setattr(checks, 'component_source_file', lambda comp, doc: '/parts/' + comp['source']['path'])
+    read = []
+    def meta(doc, comp):
+        read.append(comp['source']['path'])
+        return {'part_record': {'part_id': comp['source']['path'][0]}}
+    monkeypatch.setattr(checks, '_source_meta', meta)
+    monkeypatch.setattr(checks.cb, 'call', lambda method, params: {
+        'ok': True, 'components': [{'component': cid, 'quantity': 1, 'source': comp['source']['path']}
+                                   for cid, comp in comps.items()]}
+        if method == 'asm_bom_components' else {'bodies': [{'component': cid} for cid in comps]})
+    result = tools['bom_consistency_check'](doc_id='d')
+    assert read == ['a.step+', 'b.step+']
+    assert [c['part_ref'] for c in result['checks']] == ['a', 'b', 'a']
+    assert [r['components'] for r in result['repeated_source_lines']] == [['k1', 'k3']]
+
+
 def test_bore_pattern_reports_missing_recognized_hardware(monkeypatch):
     from services.mcp import assembly_fastener_checks as fast
     def bore(x, sid):
