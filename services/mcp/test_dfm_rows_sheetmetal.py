@@ -83,10 +83,11 @@ def test_later_geometry_and_missing_sources_never_pass(evidence):
     ctx, _, _ = evidence
     ctx._cache["features"].append({"id": "f3", "type": "hole", "params": {}})
     assert sheet.rows(ctx, ["flange_length"])[0]["status"] == "not_evaluated"
-    assert all(row["status"] == "not_evaluated" for row in
-               sheet.rows(ctx, ["hole_to_bend", "hole_to_edge", "bend_relief"]))
+    # The hole feature left no round face, so there is no hole to place.
+    edge, relief = sheet.rows(ctx, ["hole_to_edge", "bend_relief"])
+    assert edge["status"] != "pass" and relief["status"] == "not_evaluated"
     del ctx.profile["params"]["rules"]["k_factor_min"]
-    assert sheet.rows(ctx, ["k_factor"])[0]["status"] == "not_evaluated"
+    assert sheet.rows(ctx, ["k_factor"])[0]["status"] == "not_applicable"
 
 
 def test_hole_to_edge_uses_outer_wire_not_inner_hole(evidence, monkeypatch):
@@ -123,7 +124,8 @@ def test_hole_to_edge_uses_outer_wire_not_inner_hole(evidence, monkeypatch):
     result = sheet._hole_to_edge(ctx)
     assert result["check"] == "hole_edge_distance"
     assert result["status"] == "warn"
-    assert result["regions"][0]["minimum_mm"] == pytest.approx(3)
+    # 1.5 diameters from the hole's centre leave one diameter of material.
+    assert result["regions"][0]["minimum_mm"] == pytest.approx(2)
 
 
 def test_one_short_flange_among_several_is_named_and_fixed_together(evidence):

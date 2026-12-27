@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import math
 
-from services.mcp.dfm_common import make_row, not_evaluated, num, op_fillet, fix_proposal, region
+from services.mcp.dfm_common import (
+    DfmEvidenceError, fix_proposal, make_row, not_applicable, not_evaluated, num, op_fillet, region,
+)
 
 PROCESSES = frozenset({"fdm", "sla", "sls", "mjf"})
 CHECKS = ("sharp_internal_corners", "layer_anisotropy", "min_pin")
@@ -14,14 +16,18 @@ def _sharp(ctx):
     from services.mcp.dfm_fix_tools import _local_field_min
 
     data = ctx.edge_analysis(kinds=("concave",))
-    edges = data["edges"]
+    # The bottom rim of a drilled hole is sharp by nature and carries little load.
+    drilled = {sid for bore in ctx.bores() for sid in bore["faces"]}
+    edges = [e for e in data["edges"] if drilled.isdisjoint(e.get("faces") or [])]
     wall = num(ctx.params.get("min_wall_mm"))
     ratio = num(ctx.rule_or_none("internal_corner_radius_wall_ratio"))
-    if wall is None or ratio is None or wall <= 0 or ratio <= 0:
-        return not_evaluated("sharp_internal_corners", "Profile needs a sourced internal_corner_radius_wall_ratio and minimum wall.")
     if not edges:
         return make_row("sharp_internal_corners", "pass", "No sharp concave edges found.",
                         basis="B-rep signed edge dihedral", confidence="geometry_heuristic")
+    if ratio is None:
+        return not_applicable("sharp_internal_corners", f"{len(edges)} sharp inside corners; no corner radius limit is published for {ctx.process}.")
+    if wall is None or wall <= 0 or ratio <= 0:
+        return not_evaluated("sharp_internal_corners", "Profile needs a positive internal_corner_radius_wall_ratio and minimum wall.")
     thickness, fields = _eval_thickness_all_bodies(ctx.doc_id, wall)
     spacing = num((thickness.get("measurement_basis") or {}).get("spacing_mm"))
     if not spacing or spacing <= 0:
@@ -62,10 +68,11 @@ def _sharp(ctx):
             kind="fillet", verified=True, requested_radius_mm=radius,
             effective_radius_mm=effective, adjustment=report.get("adjustment"),
             effect="Built on a detached clone; load and fit remain unverified."))
-    return make_row("sharp_internal_corners", "fail", f"{len(edges)} sharp concave edges found.",
+    return make_row("sharp_internal_corners", "warn", f"{len(edges)} sharp inside corners concentrate stress; round the ones that carry load.",
                     basis="B-rep signed dihedral and sampled local wall; fillet builds on an internal detached clone",
                     confidence="geometry_heuristic", metrics={"sharp_edges": len(edges)},
                     regions=regions, fix_ops=fixes, omitted=max(0, len(edges)-ctx.limit),
+                    fix=["Round loaded inside corners to about the wall thickness; corners without load can stay sharp."],
                     detail=ctx.detail, rule=ctx.rule_source("internal_corner_radius_wall_ratio"))
 
 
@@ -73,14 +80,16 @@ def _pins(ctx):
     threshold = num(ctx.rule_or_none("min_pin_mm"))
     if threshold is None:
         return not_evaluated("min_pin", "Process profile has no sourced minimum pin diameter.")
-    features = [f for f in ctx.faces() if f.get("surf") == "cylinder" and f.get("concavity") == "boss" and num(f.get("radius")) is not None]
-    if not features:
-        return not_evaluated("min_pin", "No identifiable convex cylindrical pin faces were evaluated.")
-    bad = [f for f in features if 2 * num(f["radius"]) < threshold]
-    found = [region(faces=[f.get("sid")], built_by=[f.get("owner_feature")], centroid=f.get("centroid"), diameter_mm=2*num(f["radius"])) for f in bad]
-    return make_row("min_pin", "fail" if bad else "pass", f"{len(bad)} of {len(features)} cylindrical protrusions below minimum pin diameter.",
-                    basis="B-rep convex cylindrical face radius; protrusions screened as pins", confidence="geometry_heuristic",
-                    assumptions=["Convex cylinders are treated as possible pins; some may be bosses or fillets."],
+    if not ctx.faces():
+        return not_evaluated("min_pin", "The part has no faces to measure.")
+    pins = ctx.pins()
+    if not pins:
+        return not_applicable("min_pin", "The part has no round pins.")
+    bad = sorted((p for p in pins if p["diameter_mm"] < threshold - 1e-6), key=lambda p: p["diameter_mm"])
+    found = [region(faces=p["faces"], built_by=[p["built_by"]], centroid=p["centroid"],
+                    diameter_mm=p["diameter_mm"], length_mm=p["depth_mm"]) for p in bad]
+    return make_row("min_pin", "fail" if bad else "pass", f"{len(bad)} of {len(pins)} round pins are thinner than {threshold:g} mm.",
+                    basis="B-rep convex cylindrical faces that go around", confidence="geometry_heuristic",
                     limits={"min_pin_mm": threshold}, regions=found[:ctx.limit], omitted=max(0,len(found)-ctx.limit),
                     fix=["Increase the controlling pin diameter or use an inserted pin."] if bad else [], rule=ctx.rule_source("min_pin_mm"))
 
@@ -95,6 +104,9 @@ def _anisotropy(ctx):
     direction = np.asarray(ctx.direction, dtype=float)
     candidates = []
     evaluated = 0
+    if not ctx.faces():
+        raise DfmEvidenceError("The part has no faces to measure.")
+    round_faces = {sid for pin in ctx.pins() for sid in pin["faces"]}
     by_sid = {}
     for face in ctx.faces():
         by_sid.setdefault(face.get("sid"), face)
@@ -102,7 +114,7 @@ def _anisotropy(ctx):
     starts = np.searchsorted(mesh.tri_face[order], np.arange(len(mesh.faces) + 1))
     for index, info in enumerate(mesh.faces):
         face = by_sid.get(info.sid)
-        if not face or face.get("surf") != "cylinder" or face.get("concavity") != "boss":
+        if not face or info.sid not in round_faces:
             continue
         radius = num(face.get("radius"))
         axis = face.get("axis")
@@ -177,12 +189,12 @@ def _anisotropy(ctx):
                     length_mm=length, slenderness=length / thickness, build_alignment=alignment,
                     suggested_rotation={"axis": rotation_axis.tolist(),
                         "angle_deg": math.degrees(math.acos(float(np.clip(axis @ in_plane, -1, 1))))}))
-        except Exception:  # noqa: BLE001 -- do not erase measured cylindrical findings
-            pass
-    if not evaluated:
-        return not_evaluated("layer_anisotropy", "No protrusion or thin region with measured axial extent and section was found.")
-    return make_row("layer_anisotropy", "warn" if candidates else "not_evaluated",
-                    f"{len(candidates)} elongated build-aligned protrusions or thin regions may load across layers.",
+        except Exception as exc:  # noqa: BLE001 -- do not erase measured cylindrical findings
+            if not candidates:
+                raise DfmEvidenceError(f"Thin regions could not be measured: {exc}") from exc
+    return make_row("layer_anisotropy", "warn" if candidates else "pass",
+                    f"{len(candidates)} slender pins or thin regions stand along the build direction and may break between layers."
+                    if candidates else "No slender pin or thin region stands along the build direction.",
                     basis="Tessellated cylinder axial extent / diameter, or principal thin-region sample extent / inscribed-sphere thickness; axis compared with build direction. Prusa Research, Modeling with 3D printing in mind: https://help.prusa3d.com/article/modeling-with-3d-printing-in-mind_164135",
                     confidence="geometry_heuristic",
                     assumptions=["Actual load direction and whether a thin region is a cantilever are unknown; unsampled regions are not assessed."],

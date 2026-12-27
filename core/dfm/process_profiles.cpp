@@ -219,13 +219,17 @@ void add_rules(const std::string& process, json& params) {
         // edge distance: below 1.5 hole diameters risks breakout/burrs.
         // https://www.aivon.com/blog/cnc-design/hole-design-guidelines-for-cnc-machining/
         add("hole_to_edge_diameter_factor", 1.5,
-            "AIVON Hole Design Guidelines for CNC Machining, hole spacing and edge distance: 1.5 hole diameters as a production planning screen; source does not specify datum, conservatively interpreted as edge ligament");
+            "AIVON Hole Design Guidelines for CNC Machining, hole spacing and edge distance: 1.5 hole diameters as a production planning screen; source does not specify datum, read as hole centre to edge");
     }
     if (process == "cnc_mill") {
         // machining_reference.json, internal-corner-radius-cutter: D/2
         // geometric minimum; recommended 0.55D = 1.1 cutter radii.
         add("internal_corner_radius_tool_ratio_min", 1.0, "machining_reference.json internal-corner-radius-cutter: geometric minimum D/2, one cutter radius");
         add("internal_corner_radius_tool_ratio_recommended", 1.1, "machining_reference.json internal-corner-radius-cutter: recommended finish clearance starts at 0.55D, 1.1 cutter radii; planning guidance");
+        // Protolabs Network, How to design parts for CNC machining, cavities and pockets:
+        // https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/
+        add("pocket_max_depth_to_width", 4.0, "Protolabs Network, How to design parts for CNC machining, cavities and pockets: recommended cavity depth 4 times cavity width");
+        add("pocket_max_depth_to_tool_dia", 4.0, "Protolabs Network, How to design parts for CNC machining, cavities and pockets: end mills typically cut 3 to 4 times their diameter deep");
     }
     if (process == "fdm") {
         // Prusa Knowledge Base, Extrusion Multiplier Calibration: 0.4 mm

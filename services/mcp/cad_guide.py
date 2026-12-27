@@ -1647,10 +1647,14 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
     (then leave stock on that face and tell the supplier). Without supplier, limits are the
     strictest published and tolerance rows name who can hold each size. Limits are the
     suppliers' published guidance, not a quote; the supplier's own review still decides.
-  For molding specify pull_dir=[x,y,z] to evaluate release in the intended direction.
-  DFM evaluates available feature sizes and reports unsupported evidence as not_evaluated,
-  not a pass. Open concave fillet patches are not complete holes; split cylindrical bore
-  faces can represent one hole. A simple custom bore is not a thread: specify actual thread
+  For molding specify pull_dir=[x,y,z], the line the two mold halves open along: a face may
+  taper towards either half. Set the material (or pass material=) before trusting wall limits.
+  For machining pass tool_diameter_mm, the finishing cutter; without it a sharp vertical
+  corner still fails, and the row names the largest cutter the rounded corners allow.
+  dfm_check rows come sorted by urgency. not_evaluated rows say what to pass or set and keep
+  dfm_pass null; not_applicable rows have nothing to check. Holes are measured on the part,
+  so imported and cut holes count. Open concave fillet patches are not complete holes; split
+  cylindrical bore faces can represent one hole. A simple custom bore is not a thread: specify actual thread
   style/designation and manufacturing strategy where applicable.
 """
 
