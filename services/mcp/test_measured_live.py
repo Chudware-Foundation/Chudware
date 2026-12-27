@@ -52,6 +52,8 @@ def test_a_bolt_carries_what_strain_gauges_measured_in_a_closed_joint_and_little
     for number, low, high in ((2, -0.08, -0.05), (4, 0.0, 0.01)):
         test = cap.DATA["tests"][number]
         assert low < cap.bolt_lb(cap.pull(tools, doc, test, 4.0)) / test["after_lb"] - 1 < high, test
+    # Just open, a few points go on touching and letting go. The bolt then carries the whole load.
+    assert cap.bolt_lb(cap.pull(tools, doc, {**cap.DATA["tests"][2], "load_lb": 2250}, 4.6)) == pytest.approx(2250, rel=1e-3)
 
 
 def test_the_stress_at_a_hole_in_a_bent_plate_is_a_little_above_what_gauges_measured():

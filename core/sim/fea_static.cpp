@@ -4207,6 +4207,21 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             std::vector<char> slides(static_cast<std::size_t>(n_pairs), 0);
             const int max_it = contact_options.max_iterations;
             int solves = 0;
+            // Where a joint has all but opened, a few pairs with next to no push can go on changing
+            // for ever. A round whose wrong pushes are small enough to take is kept, and the search
+            // goes back to it as soon as a later round is worse or the rounds run out.
+            struct Kept {
+                Eigen::VectorXd u;
+                std::vector<char> touching;
+                std::vector<double> kt;
+            } kept;
+            const auto go_back = [&] {
+                uf = std::move(kept.u);
+                contact_active = std::move(kept.touching);
+                for (std::size_t p = 0; p < pairs.size(); ++p) pairs[p].kt = kept.kt[p];
+                set_stable = true;
+                prof.note("contact: back to the last round that was good enough");
+            };
             // With friction neither search below applies: which pairs touch, stick and slide is
             // found together (fea_friction.h).
             if (frictional) {
@@ -4423,9 +4438,20 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 prof.note("contact iteration %d: %d pair(s) changed state", iter, n_changed);
                 solved = true;  // uf holds this iterate's solution
+                const bool good = !travel_retained && all.wrong <= allowed(all) && slid <= 0.01 * all.right;
+                if (n_changed == 0 && good) {
+                    set_stable = true;
+                    break;
+                }
+                if (good && !bolts.empty()) {
+                    kept = {uf, contact_active, {}};
+                    for (const ContactPair& cp : pairs) kept.kt.push_back(cp.kt);
+                }
+                if (kept.u.size() > 0 && (!good || iter == max_it)) {
+                    go_back();
+                    break;
+                }
                 if (n_changed == 0 && !travel_retained) {
-                    set_stable = all.wrong <= allowed(all) && slid <= 0.01 * all.right;
-                    if (set_stable) break;
                     // The search has stopped with pairs left out that should push. They are let
                     // back in and the search goes on.
                     for (int p : left_out) released[static_cast<std::size_t>(p)] = 0;
