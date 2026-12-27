@@ -161,7 +161,8 @@ json FeaWelds::sites(const FeaStaticResult& result, const ContactCandidateSet& p
         }
         if (!weld.ties.empty())
             for (const LineLoad& load : line_loads(w, result, pairs))
-                row["throat"].push_back({{"at_mm", list(load.at)}, {"force_n_mm", list(load.force)}});
+                row["throat"].push_back({{"at_mm", list(load.at)}, {"force_n_mm", list(load.force)},
+                                         {"bending_n", list(s.butt ? Vector3d(load.bending * load.normal) : Vector3d::Zero())}});
         row["unread"] = unread;
         row["through"] = !s.butt || s.size > 0.9 * thickest;
         for (std::size_t k = 0; k < points_.size() / 3; ++k) {
@@ -236,11 +237,15 @@ json weld_lives(const std::vector<WeldState>& states, const std::vector<std::pai
         if (!is_butt || !weld["through"].get<bool>())
             for (std::size_t k = 0; k < weld["throat"].size(); ++k)
                 for (const auto& [from, to] : ranges) {
-                    const auto force = [&](std::size_t state) {
-                        return Vector3d(states[state].factor * vec((*states[state].sites)[w]["throat"][k]["force_n_mm"]));
+                    const auto change = [&](const char* what) {
+                        const auto of = [&](std::size_t state) {
+                            return Vector3d(states[state].factor * vec((*states[state].sites)[w]["throat"][k][what]));
+                        };
+                        return Vector3d(of(to) - of(from));
                     };
                     const double throat = weld["size_mm"].get<double>() * (is_butt ? 1.0 : mechanical::kThroat);
-                    take((force(to) - force(from)).norm() / throat, classes.throat, "through the weld", weld["throat"][k]["at_mm"]);
+                    const Vector3d even = change("force_n_mm") / throat, bent = 6.0 * change("bending_n") / (throat * throat);
+                    take(std::max((even + bent).norm(), (even - bent).norm()), classes.throat, "through the weld", weld["throat"][k]["at_mm"]);
                 }
         one_piece = one_piece || (!is_butt && !weld["tied"].get<bool>());
         if (weld["edge"].empty()) {

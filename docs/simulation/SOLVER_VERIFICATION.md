@@ -2452,6 +2452,8 @@ on a plate with a 3 mm fillet weld on each side.
 | Stress in the weld throat, same cases | Force over throat area | 1 to 8 % high |
 | Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 49, 22 and 26 % above it, on the safe side |
 | Peak stress at a tightened M8 bolt, 4 and 2.5 mm mesh, and 4 mm quadratic | The pressure under its head, 167 MPa | 15 % and 7 % below, 10 % above |
+| Butt weld through a bent 10 mm plate, two meshes, its line on the face or in the middle | `6 M / (w t²)`, 180 MPa | below 2 % |
+| Butt weld half through that plate, bent open | `6 M / (w d²)`, 360 MPa | below 5 % |
 | Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 14 % and 5 % below, 3 % above |
 
 | Frequencies of the joint with a ton on its rim, along the bolt and across | `√(k/m)/2π`, `k` from the contact study under a small force | 0.01 % and 0.05 % |
@@ -2465,7 +2467,7 @@ value. A weld on a part with only one linear element through it does not get a p
 for tipping: check that by hand. The results say both.
 
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
-along their length, butt welds under a steady load, the peak stress at the ends of a weld, and the width of the zone that the heat of
+along their length, the peak stress at the ends of a weld, and the width of the zone that the heat of
 welding softens. Its strength comes from EN 1999-1-1 for common aluminum alloys and is an estimate, marked as one,
 for cold-worked and high-strength steels. No case was compared with another program or a physical test.
 
@@ -2482,7 +2484,7 @@ weld lasts 200,000 cycles. The cases are the `welds:` tests named above and one 
 | The same with 8 mm elements, one through the plate | The finer meshes | throat 20 % low and the life twice as long. The result warns |
 | 6 mm steel rib with 3 mm welds, pushed to and fro and pulled, two meshes | Bending and pull by hand, 112.5 and 33.3 MPa | 3 to 5 % above, and within 2 % |
 | Butt weld through a pulled and a bent plate | 50 and 63 MPa by hand | below 0.3 % |
-| Butt weld half through a plate, pulled | Force over the area of the weld, 100 MPa | below 1 % |
+| Butt weld half through a plate, pulled 2.5 mm off its middle | Pull and bending by hand, 100 + 300 MPa | below 5 % |
 
 The rules hold for steel and aluminum; other metals get no weld life. They describe welds that nearly all last longer, and
 no case was compared with a fatigue test. A crack from the root of a weld on one side only is not checked, and for parts
@@ -2490,7 +2492,7 @@ drawn as one solid neither is a crack through the weld.
 
 The results list what they leave out next to the verdict: bending and side shear in the bolt itself, stripped
 threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
-root, repeated loads (run a fatigue study for those), flaws, and a one-sided weld being bent open.
+root, repeated loads (run a fatigue study for those), flaws, and a one-sided fillet weld being bent open.
 
 The bead of a weld is not in the mesh, and the stress right at its line grows as the mesh gets finer. The peak
 stress and safety factor of the parts leave out the strip that the bead covers, one leg wide. The force on the

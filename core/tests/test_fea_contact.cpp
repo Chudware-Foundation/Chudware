@@ -3957,10 +3957,10 @@ TEST_CASE("welds: a butt weld across a pulled or bent plate has the plate's own 
     // the near one: 63 MPa. It pulls on top and presses below, and both count.
     const auto bent = run(2, 0, -600, true, 10, kE);
     CHECK(bent["stress_range_mpa"].get<double>() == doctest::Approx(63).epsilon(0.06));
-    // A weld half through carries 20 kN on 5 mm: 100 MPa, a class of 36.
+    // A weld half through carries 20 kN on 5 mm, 2.5 mm off its middle: 100 + 300 MPa, a class of 36.
     const auto shallow = run(2, 20000, 0, true, 5, kE);
     CHECK(shallow["crack"] == "through the weld");
-    CHECK(shallow["stress_range_mpa"].get<double>() > 99.0);
+    CHECK(shallow["stress_range_mpa"].get<double>() == doctest::Approx(400).epsilon(0.05));
     CHECK(shallow["fatigue_class_mpa"] == 36.0);
     const auto aluminum = run(2, 20000, 0, true, 10, 69000);
     CHECK(aluminum["fatigue_class_mpa"] == 40.0);
@@ -3968,6 +3968,50 @@ TEST_CASE("welds: a butt weld across a pulled or bent plate has the plate's own 
     const auto other = run(2, 20000, 0, true, 10, 110000);
     CHECK(!other.contains("cycles"));
     CHECK(other.contains("note"));
+}
+
+TEST_CASE("welds: a bent or off-centre butt weld is judged on its bending too") {
+    // The plates of the test above. The load at the free end, 60 mm from the weld, bends it by 60 times the force.
+    const auto run = [](int through, double fx, double fz, double depth, double line_z = 10.0) {
+        Mesh m;
+        add_box(m, 12 * through / 2, 4 * through / 2, through, -60, 0, 0, 60, 40, 10);
+        add_box(m, 12 * through / 2, 4 * through / 2, through, 0, 0, 0, 60, 40, 10);
+        m = quadratic(m, false);
+        const auto at = [&](double x) {
+            nlohmann::json samples = nlohmann::json::array();
+            for (std::size_t i = 0; i < m.points.size() / 3; ++i)
+                if (std::abs(m.points[i * 3] - x) < 1e-6) samples.push_back({x, m.points[i * 3 + 1], m.points[i * 3 + 2]});
+            return nlohmann::json{{"points", samples}, {"tol_mm", 0.001}};
+        };
+        const auto out = chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10}, {"material", kMildSteel},
+             {"fixtures", nlohmann::json::array({at(-60)})},
+             {"loads", nlohmann::json::array({{{"faces", at(60)}, {"type", "force"}, {"vector", {fx, 0, fz}}}})},
+             {"contact", {{"max_gap_mm", 0.05}}},
+             {"welds", nlohmann::json::array({{{"path", {{0, 0, line_z}, {0, 40, line_z}}}, {"type", "butt"},
+                                               {"depth_mm", depth}, {"thickness_mm", 10}}})}});
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        return out["welds"];
+    };
+    const auto stress = [](const nlohmann::json& report) { return report["welds"][0]["weld_stress_mpa"].get<double>(); };
+    for (const int through : {2, 4}) {
+        CAPTURE(through);
+        CHECK(stress(run(through, 20000, 0, 10)) == doctest::Approx(50).epsilon(0.02));
+        // 6 x 2000 x 60 / (40 x 10^2) = 180 MPa, and 5 MPa of shear. Allowed is 0.6 x 250 = 150.
+        for (const double line_z : {10.0, 5.0}) {
+            CAPTURE(line_z);
+            const auto bent = run(through, 0, -2000, 10, line_z);
+            CHECK(stress(bent) == doctest::Approx(std::hypot(180, 5 * std::sqrt(3.0))).epsilon(0.02));
+            CHECK(bent["welds"][0]["used"].get<double>() == doctest::Approx(1.2).epsilon(0.02));
+            CHECK(bent["verdict"] == "fail");
+        }
+        // Half through and bent open: 6 x 1000 x 60 / (40 x 5^2) = 360 MPa. Bent shut, the rest of the faces presses.
+        CHECK(stress(run(through, 0, 1000, 5)) == doctest::Approx(360).epsilon(0.05));
+        CHECK(stress(run(through, 0, -1000, 5)) < 180);
+        // Half through and pulled: 100 MPa, and the pull is 2.5 mm off the middle of the weld: 300 MPa more.
+        CHECK(stress(run(through, 20000, 0, 5)) == doctest::Approx(400).epsilon(0.05));
+    }
 }
 
 TEST_CASE("welds: a rib welded on both sides is not judged on the peak at the other weld") {

@@ -103,6 +103,9 @@ The result adds `welds`: `verdict`, `headline`, `warnings`, `assumptions`, `not_
 (`haz_yield_mpa, base_yield_mpa, haz_reach_mm, haz_is_estimate, haz_basis, beside_stress_mpa,
 beside_safety_factor`, and for welds that join parts `force_n, force_per_length_n_mm,
 weld_stress_mpa, weld_allowed_mpa, base_stress_mpa, base_allowed_mpa, used, leg_needed_mm`).
+`weld_stress_mpa` of a butt weld includes bending through its depth, `6 M / depth²` for each mm of weld,
+from the forces the weld carries; `bending_stress_mpa` is that part alone. A fillet weld on one side only
+being bent open is not checked. Without `thickness_mm`, a metal that welding softens gets a warning.
 
 ## Stress peaks at welds
 
