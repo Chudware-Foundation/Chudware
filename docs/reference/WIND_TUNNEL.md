@@ -22,9 +22,12 @@ wing.
   frontal area is the exact outline of the triangles.
 - At least 10 cells over the width and at least one per root of the Reynolds number, which is five
   through the laminar boundary layer. `cells` can only raise this.
-- The run ends when the drag has been steady for five widths of travel, or when the 95% uncertainty
-  of the mean forces is below 2.5% of the drag. Above 8% after 300 widths it reports "did not
-  converge" and no force.
+- The stream starts with a side gust of 2% around the body. A body that is the same on both sides
+  would otherwise keep an even wake long after it should shed vortices.
+- The run ends when every force has been steady for five widths of travel. Otherwise the average
+  starts once neither the mean forces nor their swing change any more, or after 200 widths, and the
+  run ends when the 95% uncertainty of the mean forces is below 2.5% of the drag. Above 8% after 300
+  widths of averaging it reports "did not converge" and no force.
 - A second run on cells 1.5 times larger gives `grid_change_pct`.
 - CPU and CUDA share one kernel and agree to rounding.
 
