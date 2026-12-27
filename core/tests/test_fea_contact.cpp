@@ -3784,6 +3784,45 @@ TEST_CASE("bolts: a pull is shared between the bolt and the joint") {
     }
 }
 
+TEST_CASE("bolts: a joint that opens at one bolt fails although the rest stays clamped") {
+    // A plate on a block with two bolts, pulled up beside one of them.
+    Mesh m;
+    add_box(m, 24, 6, 3, 0, 0, 0, 120, 30, 20);
+    add_box(m, 24, 6, 3, 0, 0, 20, 120, 30, 20);
+    nlohmann::json held = nlohmann::json::array(), pulled = nlohmann::json::array();
+    for (std::size_t i = 0; i < m.points.size(); i += 3) {
+        const nlohmann::json p = {m.points[i], m.points[i + 1], m.points[i + 2]};
+        if (m.points[i + 2] < 1e-6 && m.points[i] > 40 && m.points[i] < 80) held.push_back(p);
+        if (m.points[i + 2] > 40 - 1e-6 && m.points[i] > 105) pulled.push_back(p);
+    }
+    const auto bolt = [](double x) {
+        return nlohmann::json{{"head", {x, 15, 40}}, {"nut", {x, 15, 0}}, {"size", "M10"}, {"grade", "8.8"}, {"preload_n", 20000}};
+    };
+    const auto run = [&](double pull) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", nlohmann::json::array({{{"points", held}, {"tol_mm", 0.001}}})},
+             {"loads", nlohmann::json::array({{{"faces", {{"points", pulled}, {"tol_mm", 0.001}}}, {"type", "force"},
+                                               {"vector", {0, 0, pull}}}})},
+             {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
+             {"bolts", nlohmann::json::array({bolt(20), bolt(100)})}});
+    };
+    const auto light = run(1000), heavy = run(22000);
+    INFO(light.value("error", std::string()) << heavy.value("error", std::string()));
+    REQUIRE(light["ok"] == true);
+    REQUIRE(heavy["ok"] == true);
+    const auto kept = [](const nlohmann::json& out, int i) { return out["bolts"]["bolts"][i]["clamp_kept"].get<double>(); };
+    MESSAGE("clamp kept: light ", kept(light, 0), " ", kept(light, 1), ", heavy ", kept(heavy, 0), " ", kept(heavy, 1), ", whole joint ",
+            heavy["bolts"]["clamped_faces"][0]["clamp_kept"].get<double>());
+    CHECK(kept(light, 1) > 0.85);
+    CHECK(kept(heavy, 0) > 0.8);
+    CHECK(kept(heavy, 1) < 0.05);
+    CHECK(heavy["bolts"]["clamped_faces"][0]["clamp_kept"].get<double>() > 0.25);  // the whole joint alone would pass
+    CHECK(heavy["bolts"]["verdict"] == "fail");
+    CHECK(heavy["bolts"]["warnings"].dump().find("opens at bolt 2") != std::string::npos);
+}
+
 TEST_CASE("bolts: a side load is held by friction until the clamp runs out") {
     BoltedRings rings;
     auto held = rings.run(1500, 0);

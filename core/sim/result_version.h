@@ -29,6 +29,7 @@
 //    could show a peak 20 degrees above its start, and one just heated could read 12 % too cold.
 //    A material without a yield strength gives no safety factor; before, 250 MPa was put in for it.
 //    The stress in a butt weld counts bending through the plate; before, a bent weld read almost nothing.
+//    A bolted joint that opens at one bolt fails; before, the clamp left at the other bolts could hide it.
 #pragma once
 
 namespace chudware::sim {
