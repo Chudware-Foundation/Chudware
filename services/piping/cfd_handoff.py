@@ -32,6 +32,7 @@ from __future__ import annotations
 import math
 import os
 import uuid
+from collections import Counter
 from typing import Any, NamedTuple, Optional
 
 from services.piping.schema import SCHEMA_PIPING
@@ -479,7 +480,13 @@ def verify_pressure_drop(
             )
         dp_1d_kpa = abs(float(target_links[0].get("dp_kpa", 0.0)))  # negative = reverse flow
     else:
-        # Total network drop: sum all link dp_kpa (conservative: worst-case path)
+        # The links add up to one loss only where they follow each other.
+        meet = Counter(lk[end] for lk in links for end in ("from", "to") if end in lk)
+        if meet and (max(meet.values()) > 2 or list(meet.values()).count(1) != 2):
+            return _err(
+                "the network has branches, so its links do not add up to the loss of one run",
+                hint="pass run_id, the link that the CFD was solved for",
+            )
         dp_1d_kpa = float(sum(abs(lk.get("dp_kpa", 0.0)) for lk in links))
 
     if dp_1d_kpa <= 0.0:

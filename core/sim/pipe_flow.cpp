@@ -703,10 +703,10 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         double vol = 0.0, area = 0.0;
         // Area moments of the wall about the inlet axis: a straight duct (reducers included) is
         // a surface of revolution about it — lateral centroid on the axis, isotropic spread.
-        double m_y = 0.0, m_z = 0.0, m_yy = 0.0, m_zz = 0.0, m_yz = 0.0;
+        double m_y = 0.0, m_z = 0.0, m_yy = 0.0, m_zz = 0.0, m_yz = 0.0, across = 0.0;
         V3 lo, hi;
         auto measure = [&]() -> json {
-            vol = area = m_y = m_z = m_yy = m_zz = m_yz = 0.0;
+            vol = area = m_y = m_z = m_yy = m_zz = m_yz = across = 0.0;
             lo = {1e300, 1e300, 1e300};
             hi = {-1e300, -1e300, -1e300};
             for (size_t b = 0; b < shells.size(); ++b) {
@@ -741,6 +741,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                     sv += dot(P[0], cross(P[1], P[2])) / 6.0;
                     const double ta = 0.5 * norm(cross(P[1] - P[0], P[2] - P[0]));
                     area += ta;
+                    across += 0.5 * std::abs(cross(P[1] - P[0], P[2] - P[0]).x);
                     const double cy = (P[0].y + P[1].y + P[2].y) / 3.0 - inlet.p.y;
                     const double cz = (P[0].z + P[1].z + P[2].z) / 3.0 - inlet.p.z;
                     m_y += ta * cy;
@@ -783,12 +784,16 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                        std::abs(vol / prism - 1.0) < 0.005 &&
                        std::abs(area / (2.0 * a.area_mm2 + a.perimeter_mm * (hi.x - lo.x)) - 1.0) <
                            0.005;
+            // A plate with a hole hardly shows in the volume and the wall area of a long pipe. But in a
+            // straight pipe only the two ends face along it, and the plate adds to that area.
+            const bool narrowed = straight && across > 1.05 * 2.0 * a.area_mm2;
+            straight = straight && !narrowed;
             const auto round = [](const Section& c) {
                 return 4.0 * std::acos(-1.0) * c.area_mm2 > 0.97 * c.perimeter_mm * c.perimeter_mm;
             };
             const Section b = slice_section(shells, idx, {outlet.p + outlet.n * (1e-4 * norm(hi - lo)), outlet.n}, lo, hi);
             // Swept along any path, a section has the same wall area per volume (Pappus).
-            constant = straight || (std::abs(b.area_mm2 / a.area_mm2 - 1.0) < 0.02 &&
+            constant = straight || (!narrowed && std::abs(b.area_mm2 / a.area_mm2 - 1.0) < 0.02 &&
                                     std::abs((area - a.area_mm2 - b.area_mm2) * a.area_mm2 /
                                                  (a.perimeter_mm * vol) - 1.0) < 0.01);
             if (!straight && outlet.n.x < -0.9999 && off.x > 0.0 && round(a)) {
@@ -1194,7 +1199,11 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         const double d_lat = dh_mm / v;
         const double l_lat = path_mm / v;
         const bool turbulent = re_phys >= 2300.0;
-        const double f_smooth = darcy_friction_factor(re_phys, turbulent ? roughness_mm / dh_mm : 0.0);
+        // The solve is laminar up to Re 2300, so its friction is too.
+        const auto friction = [&](double relative_roughness) {
+            return turbulent ? darcy_friction_factor(re_phys, relative_roughness) : 64.0 / re_phys;
+        };
+        const double f_smooth = friction(roughness_mm / dh_mm);
 
         // Open area (cells) along the path, over three slices.
         const auto slice_area = [&](size_t k) {
@@ -1452,7 +1461,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 "dp_domain_pa (" + fmt("%.4g", dp_domain) + " Pa) spans the extended domain.");
 
         // Darcy straight-pipe friction estimate over the same path for comparison.
-        const double f_darcy = darcy_friction_factor(re_phys, roughness_mm / dh_mm);
+        const double f_darcy = friction(roughness_mm / dh_mm);
         const double darcy_pa =
             f_darcy * (run_path_mm / dh_mm) * 0.5 * rho_phys * u_phys * u_phys;
 

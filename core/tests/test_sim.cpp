@@ -1586,6 +1586,19 @@ TEST_CASE("pipe_flow: a contraction costs more pressure than the straight pipe")
     CHECK(rc["section_area_mm2"]["min"].get<double>() < 0.45 * rc["section_area_mm2"]["max"].get<double>());
 }
 
+TEST_CASE("pipe_flow: an orifice in a long pipe is not a straight pipe") {
+    // A 2 mm plate with a 5 mm hole in 1 m of 10 mm bore: 0.15 % of the volume and 0.27 % of the wall.
+    const double y0 = 0.37, z0 = -0.21, re = 1e5;
+    auto p = pipe_params(0.0, 1000.0, y0, z0);
+    p["mean_velocity_ms"] = re * 1.0016e-3 / (998.21 * 0.010);
+    p["cells_across"] = 10;
+    const auto r = chudware::sim::run_pipe_flow(
+        {stepped_duct({{0.0, 500.0, 5.0}, {500.0, 502.0, 2.5}, {502.0, 1000.0, 5.0}}, y0, z0, 48)}, p);
+    INFO(r.dump().substr(0, 1000));
+    CHECK(r["ok"] == false);
+    CHECK(r["reason"] == "openfoam_required");
+}
+
 TEST_CASE("pipe_flow: refusals name the problem") {
     using chudware::sim::run_pipe_flow;
     const double L = 30.0;
