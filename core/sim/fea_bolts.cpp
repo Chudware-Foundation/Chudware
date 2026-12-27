@@ -430,7 +430,7 @@ static TightJoint tight_joint(const std::vector<double>& points, const std::vect
         }
     for (std::size_t b = 0; b < bolts.size(); ++b) {
         const BoltSpec& s = specs[b];
-        out.bolts.push_back({s.name, bolts[b], (s.nut - s.head).normalized(), 0.0, s.area, s.section_modulus(), s.length, s.proof, s.endurance});
+        out.bolts.push_back({s.name, bolts[b], (s.nut - s.head).normalized(), s.head, 0.0, s.area, s.section_modulus(), s.length, s.proof, s.endurance});
         for (std::size_t r = 0; r < bolts[b].rows.size(); ++r) {
             RowSpring spring{{}, bolts[b].stiffness(r)};
             for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)

@@ -5558,3 +5558,13 @@ endurance limit and an ultimate strength, `study.base_motion` holds `duration_s`
 - `enough`: `false` when `life_factor` is below 4 and something is stronger than the material stands for ever. A `cracks_while_shaking:` warning
   then says so when more than one thing takes its share.
 `run_fea_frequency_response` takes `life_used`, and `vibration_spec.min_life_factor` judges `shaking.life` when it is there.
+
+## How long the thread of a bolt lasts while it shakes (2026-12-27, additive)
+
+`shaking.sine.bolts.bolts[]` and `shaking.random.bolts.bolts[]` also have:
+- `life_s`: the seconds until the thread cracks, of a sine at the frequency that is worst for it, `1e9` for never. `at_mm` is the middle of the head.
+- With a sweep rate the sine has `life_sweeps`. With a sweep rate or `duration_s` there is `life_factor`: that life over what the test asks for.
+- `bolt_tires:` comes only when `life_factor` is missing or below 4. Below 1 the verdict of the joint is `fail`.
+`shaking.life` counts bolts, and `of` may be the name of one. It is missing when the part, a weld or a bolt tires under shaking whose end is not
+given. `vibration_spec.min_life_factor` then does not pass. `min_endurance_factor` counts the `endurance_fos` of welds and bolts too, and does
+not pass when that of a weld is not known.

@@ -6832,17 +6832,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         cautious: peaks below the endurance limit count too, also where endurance_fos is above 1. It needs
         ultimate_mpa and endurance_mpa. A quarter more stress makes a life three to five times
         shorter, so ask for a life_factor of 4 (NASA) or more. shaking.life adds up what the sweeps, the random
-        vibration and life_used take of the life of the part and its welds: life_factor of all together,
-        `used` of this run, used_by, of (the part or a weld). min_life_factor judges it. For three axes run
+        vibration and life_used take of the life of the part, its welds and its bolts: life_factor of all together,
+        `used` of this run, used_by, of (the part, a weld or a bolt). min_life_factor judges it. For three axes run
         them one after the other and give each the `used` of those before as life_used: the last one then
-        judges all three. Bolts are not in it. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
+        judges all three. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
         With bolts the stress of their preload is in it like a steady load, except what is pressed
         together between head and nut (run_fea_contact judges that). Without bolts, preload is missing. With bolts each
         kind of shaking has its own bolts {verdict, headline, bolts, clamped_faces} at its worst moment:
-        the pull in each bolt with preload (used_with_bending: pull and bending; proof_used: pull alone), endurance_fos of its thread, clamp_kept and
+        the pull in each bolt with preload (used_with_bending: pull and bending; proof_used: pull alone), endurance_fos and life_s or life_sweeps of its thread, clamp_kept and
         slip_safety_factor. On "fail" the joint slips or opens, and the frequencies and stresses, which
         take it as tight, no longer hold: raise the preload or add bolts. The top-level bolts is before
         any shaking. With welds each kind has welds {verdict, headline, welds}: used is the share of its allowed

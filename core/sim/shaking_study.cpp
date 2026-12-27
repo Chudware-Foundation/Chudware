@@ -237,17 +237,22 @@ void add_up_life(json& out, const Wear& wear, double other, const std::vector<do
         take([&](const Wear::Source& s) { return s.taken[i]; }, static_cast<int>(i));
     const auto face = std::max_element(wear.sources.begin(), wear.sources.end(), [](const auto& a, const auto& b) { return a.at_face < b.at_face; });
     if (face->at_face > 0.0) take([](const Wear::Source& s) { return s.at_face; }, face->face_node);
-    // A weld may crack at another spot of it in each, so its shares are at least what one spot takes.
-    std::map<std::string, std::pair<json, bool>> welds;
-    for (const Wear::Source& s : wear.sources)
-        for (const json& weld : out[s.kind].value("welds", json::object()).value("welds", json::array())) {
-            const json crack = weld.value("crack", json::object());
-            if (!crack.contains("life_factor")) continue;
-            auto& [shares, weak] = welds[weld.value("name", std::string())];
-            shares[s.kind] = {1.0 / crack["life_factor"].get<double>(), crack["at_mm"]};
-            weak = weak || crack.value("endurance_fos", 15.0) < 1.0;
-        }
-    for (const auto& [name, weld] : welds) {
+    // A weld or bolt may crack at another spot of it in each, so its shares are at least what one spot takes.
+    std::map<std::string, std::pair<json, bool>> joints;
+    for (const char* kind : {"sine", "random"})
+        for (const char* of_joint : {"welds", "bolts"})
+            for (const json& each : out.value(kind, json::object()).value(of_joint, json::object()).value(of_joint, json::array())) {
+                const json life = of_joint == std::string("welds") ? each.value("crack", json::object()) : each;
+                const bool tired = life.value("endurance_fos", kMostFos) < 1.0;
+                if (!life.contains("life_factor")) {
+                    if (tired) return;  // nobody said when that ends
+                    continue;
+                }
+                auto& [shares, weak] = joints[each.value("name", std::string())];
+                shares[kind] = {1.0 / std::max(life["life_factor"].get<double>(), 1.0 / kMostLife), life["at_mm"]};
+                weak = weak || tired;
+            }
+    for (const auto& [name, weld] : joints) {
         double all = 0.0, top = 0.0;
         json own = json::object(), spot;
         for (const auto& [kind, share] : weld.first.items()) {
@@ -395,7 +400,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         else sine["levels"] = motion.levels;
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
-        if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, "the sine", warnings);
+        if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, sweeps, "the sine", warnings);
         if (welds) sine["welds"] = shaken_welds(*welds, r, Shaking::Sine, 1.0, sweeps, "the sine", warnings);
         if (held) sine["supports"] = supports_while_shaken(*held, r, Shaking::Sine, 1.0);
         out["sine"] = std::move(sine);
@@ -408,7 +413,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         json random = block(r, part, factor_keys, loose_tets, inner_edges, "the random shaking", motion.duration_s, wear, warnings);
         random["sigmas"] = kSigmas;
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
-        if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, "the random shaking", warnings);
+        if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, motion.duration_s, "the random shaking", warnings);
         if (welds) random["welds"] = shaken_welds(*welds, r, Shaking::Random, kSigmas, motion.duration_s, "the random shaking", warnings);
         if (held) random["supports"] = supports_while_shaken(*held, r, Shaking::Random, kSigmas);
         out["random"] = std::move(random);
@@ -426,7 +431,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         shock["q"] = motion.shock_q;
         shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
         shock["max_accel_g"] = rounded(r.accel_g);
-        if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, "the shock", warnings);
+        if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, 0.0, "the shock", warnings);
         if (welds) shock["welds"] = shaken_welds(*welds, r, Shaking::Shock, 1.0, 0.0, "the shock", warnings);
         if (held) shock["supports"] = supports_while_shaken(*held, r, Shaking::Shock, 1.0);
         out["shock"] = std::move(shock);

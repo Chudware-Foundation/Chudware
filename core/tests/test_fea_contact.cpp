@@ -26,6 +26,7 @@
 #include "quadratic_mesh.h"
 #include "util/resource_governor.h"
 
+#include "mechanical/fasteners.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_contact_faces.h"
 #ifdef CHUDWARE_WITH_POLYMESH
@@ -3463,6 +3464,69 @@ TEST_CASE("bolts: shaking loads the joint with the mass that it carries") {
             CHECK(harder["shaking"]["sine"]["bolts"]["verdict"] == "fail");
             CHECK(harder["warnings"].dump().find("joint_slips: under the sine") != std::string::npos);
         }
+    }
+}
+
+TEST_CASE("bolts: shaking tires a thread by every swing of its stress") {
+    // 200 kg on the upper ring, shaken along the bolt: one mode carries it, so the stress at each frequency follows from that at
+    // the resonance. The level makes the thread swing by twice what it stands for ever.
+    Mesh m;
+    nlohmann::json top;
+    auto study = bolted_rings(m, top);
+    const double damping = 0.02, endures = 0.85 * (150.0 / 10.0 + 45.0);
+    study["masses"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"mass_g", 2e5}}});
+    study["material"]["ultimate_mpa"] = 5000.0;  // so that the rings do not tire
+    study["material"]["endurance_mpa"] = 2500.0;
+    double hz = 0.0;
+    const auto shaken = [&](nlohmann::json motion) {
+        auto s = study;
+        motion["direction"] = {0, 0, 1}, motion["damping"] = damping;
+        s["base_motion"] = std::move(motion);
+        const auto out = chudware::sim::fea_run_modal(s, 8);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        hz = out["freqs_hz"][0];
+        return out;
+    };
+    const auto bolt_of = [](const nlohmann::json& out, const char* kind) { return out["shaking"][kind]["bolts"]["bolts"][0]; };
+    const auto one_g = bolt_of(shaken({{"accel_g", 1.0}, {"sweep_hz", {10.0, 2000.0}}}), "sine");
+    const double g = 2.0 * endures / one_g["swing_stress_mpa"].get<double>(), top_mpa = 2.0 * endures;
+
+    // Left at the resonance, where it cracks after 2 million / 2^3 cycles.
+    const auto stays = shaken({{"accel_g", g}, {"sweep_hz", {10.0, 2000.0}}});
+    CHECK(bolt_of(stays, "sine")["endurance_fos"].get<double>() == doctest::Approx(0.5).epsilon(1e-3));
+    CHECK(bolt_of(stays, "sine")["life_s"].get<double>() == doctest::Approx(2e6 / 8 / hz).epsilon(0.01));
+    CHECK_FALSE(stays["shaking"].contains("life"));
+
+    // Swept once through it, at 2 octaves a minute.
+    double damage = 0.0;
+    for (double r = 10.0 / hz; r < 2000.0 / hz; r += 1e-4) {
+        const double swing = top_mpa * 2.0 * damping / std::hypot(1 - r * r, 2 * damping * r);
+        damage += 1e-4 * hz * 60 / (2 * std::log(2.0)) / chudware::mechanical::thread_life(endures, swing);
+    }
+    const double level = 1e-3, rms_g = std::sqrt(M_PI / 2 * hz / (2 * damping) * level), rms = rms_g / (g / (2 * damping)) * top_mpa;
+    const nlohmann::json psd = {{hz / 30, level}, {5 * hz, level}};
+    const auto both = shaken({{"accel_g", g}, {"sweep_hz", {10.0, 2000.0}}, {"sweep_oct_min", 2.0}, {"sweeps", 3}, {"psd", psd}, {"duration_s", 60.0}});
+    const auto swept = bolt_of(both, "sine"), random = bolt_of(both, "random");
+    MESSAGE(hz, " Hz, ", g, " g. Swept: ", swept.dump(), " for ", 1 / damage, " sweeps. Random: ", random.dump(), ". Together: ", both["shaking"]["life"].dump());
+    CHECK(swept["life_sweeps"].get<double>() == doctest::Approx(1 / damage).epsilon(0.05));
+    CHECK(swept["life_factor"].get<double>() == doctest::Approx(swept["life_sweeps"].get<double>() / 3).epsilon(1e-4));
+    CHECK(random["swing_stress_mpa"].get<double>() == doctest::Approx(3 * rms).epsilon(0.03));
+    CHECK(random["life_s"].get<double>() == doctest::Approx(chudware::sim::random_joint_life_s(2 * endures, 2e6, random["swing_stress_mpa"].get<double>() / 3, hz)).epsilon(0.03));
+
+    const auto& life = both["shaking"]["life"];
+    CHECK(life["of"] == swept["name"]);
+    CHECK(life["used"].get<double>() == doctest::Approx(1 / swept["life_factor"].get<double>() + 1 / random["life_factor"].get<double>()).epsilon(1e-3));
+
+    // Without an end of the sine that tires the thread, nobody knows what all of it takes.
+    const auto open = shaken({{"accel_g", g}, {"sweep_hz", {10.0, 2000.0}}, {"psd", psd}, {"duration_s", 60.0}});
+    CHECK_FALSE(open["shaking"].contains("life"));
+
+    // The curve itself, with peaks that follow Rayleigh.
+    for (const double mpa : {5.0, 30.0, 90.0}) {
+        double each = 0.0;
+        for (double z = 0.0005; z < 14; z += 0.001) each += 0.001 * z * std::exp(-z * z / 2) / chudware::mechanical::thread_life(endures, z * mpa);
+        CHECK(chudware::sim::random_joint_life_s(2 * endures, 2e6, mpa, 100.0) == doctest::Approx(1 / (100.0 * each)).epsilon(1e-4));
     }
 }
 

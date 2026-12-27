@@ -121,7 +121,7 @@ def damping_note(zeta: float, damping_levels: Any = None) -> str:
     if damping_levels:
         points = checked_damping(damping_levels)
         ratios = [ratio for _, ratio in points]
-        return (f"damping by frequency as given in damping_levels, {min(ratios):g} to {max(ratios):g} "
+        return (f"damping by frequency as given, {min(ratios):g} to {max(ratios):g} "
                 f"from {points[0][0]:g} to {points[-1][0]:g} Hz")
     return f"zeta={zeta:g} (Q={1.0 / (2.0 * zeta):g}) — assumed modal damping, not measured"
 
@@ -435,6 +435,13 @@ def _own_factor(block: dict[str, Any], name: str) -> Optional[float]:
     return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
+def _joint_factors(block: dict[str, Any], name: str) -> list[Optional[float]]:
+    """The same of each weld and bolt of a kind of shaking: None where a note says why a weld's life is not known."""
+    welds = [weld.get("crack") or {} for weld in (block.get("welds") or {}).get("welds") or []
+             if weld.get("crack") or weld.get("note")]
+    return [_own_factor(joint, name) for joint in [*welds, *((block.get("bolts") or {}).get("bolts") or [])]]
+
+
 def evaluate_vibration_spec(
     spec: Optional[dict[str, Any]],
     harmonic: Optional[dict[str, Any]],
@@ -511,12 +518,14 @@ def evaluate_vibration_spec(
         kinds = {"endurance_fos": ("sine", "random"), "life_factor": ("sine", "random")}.get(name, ("sine", "random", "shock"))
         blocks = [(shaking or {}).get(kind) for kind in kinds]
         if name == "life_factor" and blocks[0] and "sweeps" not in blocks[0]:
-            stands = _own_factor(blocks[0], "endurance_fos")
-            if stands is None or stands >= 1.0:
+            stands = [_own_factor(blocks[0], "endurance_fos"), *_joint_factors(blocks[0], "endurance_fos")]
+            if all(v is None or v >= 1.0 for v in stands):
                 blocks[0] = None  # it never tires the part
         together = (shaking or {}).get("life") if name == "life_factor" else None
         # The sine, the random vibration and the tests before tire the same part: their shares count together.
         values = [_own_factor(block, name) for block in ([together] if together else blocks) if block is not None]
+        if name == "endurance_fos":  # a weld or bolt that cracks fails the part too
+            values += [v for block in blocks if block for v in _joint_factors(block, name)]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]
         check = {"check": key, "limit": limit, "actual": min(known) if known else None, "passed": ok}

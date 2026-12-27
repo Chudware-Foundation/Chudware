@@ -44,8 +44,14 @@ double longest(const Eigen::MatrixXcd& parts, const Eigen::Vector3d& rest, Shaki
 // How many times as long a part has to last, NASA GSFC-STD-7000, 2.4.2.1.
 inline constexpr double kLives = 4.0;
 
+// Seconds until the damage of random shaking adds up to 1 on a curve that falls with the third power of the range, and below
+// `knee_range`, which it stands `knee_cycles` times, with the fifth. `rms_mpa` is of the stress that swings, `per_s` how often it
+// rises through zero in a second. Infinity without shaking.
+double random_joint_life_s(double knee_range, double knee_cycles, double rms_mpa, double per_s);
+
 // The "bolts" of a shaking block. `r` is what the shaking of that kind gave, `what` its name for the reader.
-nlohmann::json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas,
+// `lasts` is how many seconds random shaking goes on, or how often a sine sweeps; 0 when it is not known.
+nlohmann::json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas, double lasts,
                             const char* what, std::vector<std::string>& warnings);
 
 }  // namespace chudware::sim

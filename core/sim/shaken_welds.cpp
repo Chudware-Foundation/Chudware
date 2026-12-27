@@ -95,16 +95,7 @@ WeldsWhileShaken welds_while_shaken(std::vector<WeldSpots> spots, const ShakenPa
 }
 
 double random_weld_life_s(double fatigue_class, double rms_mpa, double per_s) {
-    if (!(rms_mpa > 0.0) || !(per_s > 0.0)) return kNone;
-    // The peaks a of a narrow band follow Rayleigh, so x = a^2 / (2 rms^2) follows exp(-x), and the range is 2 a. Above the
-    // knee of the curve the life falls with its third power, below with its fifth (mechanical::weld_life).
-    const double knee = mechanical::weld_life(fatigue_class, 1.0).endures_mpa, widest = 2.0 * std::sqrt(2.0) * rms_mpa;
-    const double x = std::pow(knee / widest, 2), root = std::sqrt(x), e = std::exp(-x), half = std::sqrt(kPi) * std::erfc(root);
-    // Integrals of x^(3/2) exp(-x) from there on, and of x^(5/2) exp(-x) up to there.
-    const double above = 0.75 * half + 1.5 * root * e + x * root * e;
-    const double below = std::max(0.0, 15.0 / 8.0 * std::sqrt(kPi) - (2.5 * above + x * x * root * e));
-    const double damage = std::pow(widest / fatigue_class, 3) / 2e6 * above + std::pow(widest / knee, 5) / 1e7 * below;
-    return damage > 0.0 ? kDamage / (damage * per_s) : kNone;
+    return kDamage * random_joint_life_s(mechanical::weld_life(fatigue_class, 1.0).endures_mpa, 1e7, rms_mpa, per_s);
 }
 
 json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking kind, double sigmas, double lasts,

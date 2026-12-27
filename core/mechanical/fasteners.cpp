@@ -253,6 +253,11 @@ double bolt_stiffness(const ThreadSize& s, double E, double grip, double unthrea
 // and preload: 150/d + 45 MPa for half the bolts (VDI 2230), taken at 0.85 of that for their scatter.
 double thread_endurance(double d) { return 0.85 * (150.0 / d + 45.0); }
 
+// The third power is VDI 2230's. Below the endurance limit the fifth, 2 k - 1, after Haibach.
+double thread_life(double endurance, double swing) {
+    return kThreadKnee * std::pow(endurance / swing, swing > endurance ? 3 : 5);
+}
+
 double strip_engagement(double d, double force, double tapped_yield) {
     return force / (0.5 * kPi * d * kVonMisesShear * tapped_yield);
 }

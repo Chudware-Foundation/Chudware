@@ -5,6 +5,8 @@
 #include <complex>
 #include <limits>
 
+#include "mechanical/fasteners.h"
+
 namespace chudware::sim {
 namespace {
 
@@ -12,6 +14,7 @@ using nlohmann::json;
 constexpr double kNone = std::numeric_limits<double>::infinity();
 constexpr double kPi = 3.14159265358979323846;
 constexpr Eigen::Index kBoltRows = 7;
+constexpr double kMostLife = 1e9;  // s or sweeps, as for the metal
 
 // Everything here is linear in the movement, so it is known for each term of it: one column each.
 struct Terms {
@@ -66,6 +69,7 @@ struct FaceWorst {
 };
 struct BoltWorst {
     double pull_n = 0.0, swing_n = 0.0, side_n = 0.0, bend_nmm = 0.0, swing_mpa = 0.0, used = 0.0;
+    double life_s = kNone, life_sweeps = kNone;  // of its thread
 };
 
 }  // namespace
@@ -89,9 +93,23 @@ double longest(const Eigen::MatrixXcd& parts, const Eigen::Vector3d& rest, Shaki
     return most;
 }
 
-json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas,
+double random_joint_life_s(double knee_range, double knee_cycles, double rms_mpa, double per_s) {
+    if (!(rms_mpa > 0.0) || !(per_s > 0.0)) return kNone;
+    if (!(knee_range > 0.0)) return 0.0;
+    // The peaks a of a narrow band follow Rayleigh, so x = a^2 / (2 rms^2) follows exp(-x), and the range is 2 a.
+    const double widest = 2.0 * std::sqrt(2.0) * rms_mpa;
+    const double x = std::pow(knee_range / widest, 2), root = std::sqrt(x), e = std::exp(-x), half = std::sqrt(kPi) * std::erfc(root);
+    // Integrals of x^(3/2) exp(-x) from there on, and of x^(5/2) exp(-x) up to there.
+    const double above = 0.75 * half + 1.5 * root * e + x * root * e;
+    const double below = std::max(0.0, 15.0 / 8.0 * std::sqrt(kPi) - (2.5 * above + x * x * root * e));
+    const double damage = (std::pow(widest / knee_range, 3) * above + std::pow(widest / knee_range, 5) * below) / knee_cycles;
+    return damage > 0.0 ? 1.0 / (damage * per_s) : kNone;
+}
+
+json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas, double lasts,
                   const char* what, std::vector<std::string>& warnings) {
     const Terms terms = read_terms(joint, part);
+    const bool sweeps = kind == Shaking::Sine && !r.waves_cycles.empty();
     const std::size_t faces = joint.faces.size(), bolts = joint.bolts.size();
     std::vector<FaceWorst> face(faces);
     std::vector<BoltWorst> bolt(bolts);
@@ -120,7 +138,27 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
             const double turn = 2.0 * kPi * k / kSpots;
             rim.block<1, 2>(k, k < kSpots ? 3 : 5) << std::cos(turn) / of.section_mm3, std::sin(turn) / of.section_mm3;
         }
-        bolt[b].swing_mpa = largest_swing(rim * terms.bolt.middleRows(static_cast<Eigen::Index>(kBoltRows * b), kBoltRows) * r.waves, kind, sigmas).maxCoeff();
+        const Eigen::MatrixXd on_rim = rim * terms.bolt.middleRows(static_cast<Eigen::Index>(kBoltRows * b), kBoltRows);
+        const Eigen::MatrixXcd swings = on_rim * r.waves;
+        bolt[b].swing_mpa = largest_swing(swings, kind, sigmas).maxCoeff();
+        if (kind == Shaking::Random) {
+            const Eigen::VectorXd rms = swings.rowwise().norm(), rate = (on_rim * r.waves_rate).rowwise().norm();
+            for (Eigen::Index k = 0; k < rms.size(); ++k)
+                if (rms[k] > 0.0)
+                    bolt[b].life_s = std::min(bolt[b].life_s, random_joint_life_s(2.0 * of.endurance_mpa, mechanical::kThreadKnee, rms[k], rate[k] / rms[k]));
+        } else if (kind == Shaking::Sine) {
+            for (Eigen::Index k = 0; k < swings.rows(); ++k) {
+                double damage = 0.0;
+                for (Eigen::Index w = 0; w < swings.cols(); ++w) {
+                    const double swing = std::abs(swings(k, w)), hz = r.waves_hz[static_cast<std::size_t>(w)];
+                    if (!(swing > 0.0)) continue;
+                    const double cycles = mechanical::thread_life(of.endurance_mpa, swing);
+                    if (swing > of.endurance_mpa) bolt[b].life_s = std::min(bolt[b].life_s, cycles / hz);
+                    if (sweeps) damage += r.waves_cycles[static_cast<std::size_t>(w)] / cycles;
+                }
+                if (damage > 0.0) bolt[b].life_sweeps = std::min(bolt[b].life_sweeps, 1.0 / damage);
+            }
+        }
     }
     const auto steady_grip = [&](std::size_t f, std::size_t b) -> const Eigen::Vector4d& { return joint.faces[f].grips[b].steady_n; };
 
@@ -217,11 +255,23 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
         }
         if (kind != Shaking::Shock) {  // one shock tires nothing
             row["endurance_fos"] = swing > 0.0 ? json(six_digits(std::min(of.endurance_mpa / swing, 15.0))) : json(15.0);
-            if (swing > of.endurance_mpa) {
-                lower("marginal");
+            const double life_s = std::min(bolt[b].life_s, kMostLife), life = sweeps ? std::min(bolt[b].life_sweeps, kMostLife) : life_s;
+            row["at_mm"] = {six_digits(of.head.x()), six_digits(of.head.y()), six_digits(of.head.z())};
+            row["life_s"] = six_digits(life_s);
+            if (sweeps) row["life_sweeps"] = six_digits(life);
+            const bool counted = lasts > 0.0 && (sweeps || kind == Shaking::Random);
+            if (counted) row["life_factor"] = six_digits(life / lasts);
+            if (swing > of.endurance_mpa && !(counted && life >= kLives * lasts)) {
+                lower(counted && life < lasts ? "fail" : "marginal");
+                std::string when = sweeps ? after_sweeps(life) : "after about " + two_digits(life) + (kind == Shaking::Random ? " s" : " s at the frequency that is worst for it");
+                if (counted) {
+                    std::snprintf(text, sizeof text, ", %s times as %s, and it should last %.0f times as %s", two_digits(life / lasts).c_str(),
+                                  sweeps ? "many as there are" : "long as it shakes", kLives, sweeps ? "many" : "long");
+                    when += text;
+                }
                 std::snprintf(text, sizeof text, "bolt_tires: under %s the stress in %s swings by %.3g MPa each way, more than the %.3g MPa its "
-                              "thread stands for ever. It cracks after some time. Raise the preload, or use more or longer bolts.",
-                              what, of.name.c_str(), swing, of.endurance_mpa);
+                              "thread stands for ever. It cracks %s. Raise the preload, or use more or longer bolts.",
+                              what, of.name.c_str(), swing, of.endurance_mpa, when.c_str());
                 warnings.push_back(text);
             }
         }

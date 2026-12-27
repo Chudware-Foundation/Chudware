@@ -113,7 +113,7 @@ struct TightJoint {
     struct Bolt {
         std::string name;
         FeaBolt seat;
-        Eigen::Vector3d axis;
+        Eigen::Vector3d axis, head;
         double pull_n = 0.0, area_mm2 = 0.0, section_mm3 = 0.0, length = 0.0, proof_mpa = 0.0, endurance_mpa = 0.0;
         Eigen::Vector2d side_n = Eigen::Vector2d::Zero();
         std::array<Eigen::Vector2d, 2> bend_nmm = {Eigen::Vector2d::Zero(), Eigen::Vector2d::Zero()};  // at head and nut

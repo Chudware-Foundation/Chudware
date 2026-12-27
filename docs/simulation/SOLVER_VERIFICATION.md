@@ -548,9 +548,9 @@ minute, up and down, with `k` = 4, 8 and 14. Its cycles took between 97 % (slow)
 counted here. `life_s` of a sine is the time at the one frequency that tires the part soonest.
 
 **All shaking together.** Miner's rule adds what every test takes of the life at one place, so `1 / life_factor` of a sine and of random
-shaking add up, node by node, and the worst node is reported. For a held face and for a weld the highest shares are added, which
+shaking add up, node by node, and the worst node is reported. For a held face, a weld and a bolt the highest shares are added, which
 may be at two places: that is never too little. The shares of other axes come in as one number, each at its own worst place, so that sum too
-is at least what any place takes. It should stay below 1/4. How bolts tire is not in it: they are judged for endless life.
+is at least what any place takes. It should stay below 1/4. When something tires under a sine and nobody said when that ends, there is no sum.
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them, and so is the tightening of its bolts.
@@ -582,7 +582,10 @@ the cycle; for random shaking it is three times the root mean square, and for a 
 
 `clamp_kept`, `slip_safety_factor` and `proof_used` have the limits of the contact study. `endurance_fos` is what the thread stands for ever
 against the swing of its stress, pull and bending together at the worst spot of its rim: VDI 2230's `0.85 (150/d + 45)` MPa, or Goodman beside
-the preload if that is less. `lifts_off_percent` and `closes_percent` say how much of the pressed area comes apart for a moment, and how much of the open area
+the preload if that is less. Above that limit `s` the thread stands `2·10⁶ (s / a)³` swings of `a` (VDI 2230, threads rolled before
+hardening), and below it the fifth power is taken instead of the third, `2k − 1` after Haibach, so that small swings between large ones
+count. Sweeps and random shaking are added up with that line at 24 spots of the rim at head and nut, as above for the part. VDI 2230 gives its
+line from 10⁴ swings on. Fewer would need a swing of 5.8 `s`, and the bolt is then past its proof load. `lifts_off_percent` and `closes_percent` say how much of the pressed area comes apart for a moment, and how much of the open area
 meets. Then the joint is softer one way and stiffer the other, and its frequency depends on the level. On two thin rings pulled at the rim
 the stiffness changed by 2 % one way and by 60 % the other when 30 % of the pressed area lifted. Above 25 % of either a warning
 says that the frequencies are approximate.
@@ -596,6 +599,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: every mode up to a frequency is found, and the next one`
 [C++] `modal: modes are added until they move the share of the mass asked for`
 [C++] `vibration: random shaking cracks a part when the damage of its peaks adds up to one`
+[C++] `bolts: shaking tires a thread by every swing of its stress`
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`

@@ -129,9 +129,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /96: the stress of a shaken part counts what tightening its bolts puts on it.
 // /97: a sine says how long a part lasts, at its worst frequency and in sweeps.
 // /98: a shaken part says how long it lasts under all shaking together.
+// /99: and so does the thread of each bolt.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/98";
+constexpr const char* kCacheSchema = "chudware-simcache/99";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

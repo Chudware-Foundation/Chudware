@@ -59,6 +59,10 @@ double member_stiffness(const std::vector<JointLayer>& layers, double d, double 
 // Bolt stiffness of unthreaded plus threaded grip (Shigley Eq. 8-17).
 double bolt_stiffness(const ThreadSize& s, double E, double grip, double unthreaded);
 double thread_endurance(double d);  // MPa each way, whatever the grade and preload (VDI 2230)
+// Cycles until a thread cracks whose stress swings by `swing` each way, when it stands `endurance` for ever (VDI 2230). Smaller
+// swings count too, which matters where larger ones come between them.
+inline constexpr double kThreadKnee = 2e6;
+double thread_life(double endurance, double swing);
 
 // Shear engagement needed for a tapped thread to outlast `bolt_force` (Shigley 8-5; von Mises).
 double strip_engagement(double d, double bolt_force, double tapped_yield);

@@ -479,6 +479,15 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     endless = {"sine": {"endurance_fos": 0.7}, "random": {"life_factor": 5.0}}  # nobody said when the sine ends
     judged = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, endless)["checks"][0]
     assert judged["passed"] is False and "sweep_oct_min" in judged["reason"]
+    # Welds and bolts count like the metal around them.
+    bolted = {"sine": {"endurance_fos": 1.4, "bolts": {"bolts": [{"endurance_fos": 0.6}]}}, "random": {"life_factor": 5.0}}
+    judged = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, bolted)["checks"][0]
+    assert judged["passed"] is False and "sweep_oct_min" in judged["reason"]
+    for joints, actual in (({"bolts": {"bolts": [{"endurance_fos": 0.6}, {"endurance_fos": 2.0}]}}, 0.6),
+                           ({"welds": {"welds": [{"crack": {"endurance_fos": 0.7}}, {"name": "unloaded"}]}}, 0.7),
+                           ({"welds": {"welds": [{"note": "no data for this metal"}]}}, 1.4)):
+        weak = evaluate_vibration_spec({"min_endurance_factor": 1.0}, harmonic, None, {"sine": {"endurance_fos": 1.4, **joints}})
+        assert (weak["checks"][0]["actual"], weak["passed"]) == (actual, False)
     del swept["random"], swept["sine"]["life_factor"]  # the material has no endurance limit
     assert evaluate_vibration_spec({"min_life_factor": 1.0}, harmonic, None, swept)["passed"] is False
     # At a sharp inner corner the factor follows the mesh, so the rest of the part is judged.

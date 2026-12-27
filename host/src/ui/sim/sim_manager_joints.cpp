@@ -488,7 +488,9 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
 
   // The bolts and the faces they clamp. `shaken`: at the worst moment of the shaking.
   const auto boltTables = [&](const json &report, bool shaken) {
-    table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Strength used"}, "Bolt",
+    const json bolts = rowsOf(report, "bolts");
+    const bool tires = shaken && !bolts.empty() && bolts.front().contains("life_s"); // one shock does not
+    table("bolts", bolts, "proof_used", {tires ? "Lasts" : "Pull", "Strength used"}, "Bolt",
           [&](const json &b, kit::MetricRow &row, std::string &tip) {
             const double pulled = numberOf(b, "proof_used", 0.0), used = numberOf(b, "used_with_bending", pulled);
             row.metric = textOf(b, "name", "Bolt");
@@ -496,8 +498,18 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                           {percent(used), used > 1.0    ? kit::Tone::Err
                                           : used > 0.95 ? kit::Tone::Warn
                                                         : kit::Tone::Neutral}};
+            if (double life = 0.0, lives = 0.0; tires && finiteNumber(b, "life_s", life)) {
+              const bool sweeps = finiteNumber(b, "life_sweeps", life), timed = finiteNumber(b, "life_factor", lives);
+              const bool endless = life >= vibration::kEndlessLife || numberOf(b, "endurance_fos", 15.0) >= 1.0;
+              row.values[0] = {endless ? std::string("Endless") : sweeps ? vibration::countText(life) + " sweeps" : vibration::timeText(life),
+                               endless || (timed && lives >= vibration::kLives) ? kit::Tone::Neutral
+                               : timed && lives < 1.0                           ? kit::Tone::Err
+                                                                                : kit::Tone::Warn};
+              tip = "The stress in its thread swings by " + stress(numberOf(b, "swing_stress_mpa", 0.0)) + " each way. At the most it is pulled with " +
+                    force(numberOf(b, "bolt_force_n", 0.0)) + ". ";
+            }
             if (shaken)
-              tip = "The shaking pulls " + force(numberOf(b, "added_by_shaking_n", 0.0)) +
+              tip += "The shaking pulls " + force(numberOf(b, "added_by_shaking_n", 0.0)) +
                     " more and less on it. With what stays on the part it carries " +
                     force(numberOf(b, "side_force_n", 0.0)) + " sideways.";
             else
