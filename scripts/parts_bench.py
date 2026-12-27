@@ -9,21 +9,26 @@ safe to run in CI. Two numbers matter:
     answer at #8", and a wrong-but-confident answer scores zero.
   * latency -- cold bootstrap, warm bootstrap, and per-query search time.
 
-Usage:  python3 scripts/parts_bench.py [--json]
+Usage:  python3 scripts/parts_bench.py [--json] [--compare BASE_CHECKOUT]
 
-Run it against a scratch XDG_DATA_HOME to exercise the cold path honestly:
-  rm -rf /tmp/pb && XDG_DATA_HOME=/tmp/pb python3 scripts/parts_bench.py
+--compare runs these probes against both source trees in fresh processes with
+private data directories. Use clean checkouts without a built native engine.
+The default single run uses the current user's library and cache.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import statistics
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
 
 # (query, regex that an acceptable top result must match, regex that must NOT
 # match -- the known-bad answer this query used to return).
@@ -60,7 +65,7 @@ def _text(rec: dict) -> str:
     return " ".join(parts).lower()
 
 
-def run() -> dict:
+def run(*, strict: bool = False) -> dict:
     from services.parts.hub import PartsHub
 
     t0 = time.perf_counter()
@@ -70,8 +75,14 @@ def run() -> dict:
     status = hub.index_status()
 
     t0 = time.perf_counter()
-    PartsHub().bootstrap()
+    warm = PartsHub()
+    warm.bootstrap()
     warm_ms = (time.perf_counter() - t0) * 1000.0
+    if strict:
+        cached = warm.index_status()
+        if (status["source"] != "fresh" or not status["count"]
+                or cached["source"] != "cache" or cached["count"] != status["count"]):
+            raise RuntimeError(f"Expected a fresh index and a matching cache hit: {status}, {cached}")
 
     rows, rr_total, hits, false_confident, lat = [], 0.0, 0, 0, []
     for query, want, forbid in PROBES:
@@ -79,6 +90,8 @@ def run() -> dict:
         try:
             res = hub.search(query, limit=TOP_N, include_live=False)
         except Exception as exc:  # noqa: BLE001 -- a crashing probe scores zero
+            if strict:
+                raise
             res = []
             print(f"  !! {query!r} raised {exc!r}", file=sys.stderr)
         lat.append((time.perf_counter() - t0) * 1000.0)
@@ -118,13 +131,81 @@ def run() -> dict:
     }
 
 
+def _sample(checkout: Path) -> dict:
+    # Use this file's probes on both revisions. -I keeps PYTHONPATH and the
+    # script directory from leaking the candidate's services into the baseline.
+    with tempfile.TemporaryDirectory() as scratch:
+        env = dict(os.environ, APPDATA=scratch, XDG_DATA_HOME=scratch,
+                   CHUDWARE_PARTS_INDEX_CACHE=str(Path(scratch) / "index.sqlite"),
+                   CHUDWARE_ENGINE_DAEMON="0", CHUDWARE_HOSTD_SOCKET=str(Path(scratch) / "hostd.sock"),
+                   CHUDWARE_HOSTD_PIPE=rf"\\.\pipe\{Path(scratch).name}")
+        output = subprocess.check_output(
+            [sys.executable, "-I", str(Path(__file__).resolve()), "--sample"],
+            cwd=checkout, env=env, timeout=60,
+        )
+        return json.loads(output)
+
+
+def _compare(base: Path) -> dict:
+    trees = {"base": base, "head": ROOT}
+    samples = {name: [] for name in trees}
+    # Prime bytecode and filesystem caches, then balance first/second position.
+    for tree in trees.values():
+        _sample(tree)
+    for i in range(4):
+        for name in (reversed(trees) if i % 2 else trees):
+            samples[name].append(_sample(trees[name]))
+    return samples
+
+
+def _summary(samples: dict) -> str:
+    lines = []
+    if len({s["index"]["count"] for runs in samples.values() for s in runs}) != 1:
+        lines.append("**Catalog size changed.** Check the indexed part counts before comparing times.")
+    base, head = ([s["relevance"] for s in samples[side]] for side in ("base", "head"))
+    if (min(r["mrr"] for r in head) < min(r["mrr"] for r in base)
+            or min(r["hits"] for r in head) < min(r["hits"] for r in base)
+            or max(r["false_confident"] for r in head) > max(r["false_confident"] for r in base)):
+        lines.append("**Search relevance fell.** Check the hits, rank and false-confident counts below.")
+    lines.extend(["", "| Median (ms) | Base | Head | Change |", "|---|---:|---:|---:|"])
+    for label, group, key in (("Cold bootstrap", "index", "cold_ms"),
+                              ("Warm bootstrap", "index", "warm_ms"),
+                              ("Mean search", "search_ms", "mean"),
+                              ("Slowest search", "search_ms", "max")):
+        base, head = (statistics.median(s[group][key] for s in samples[side])
+                      for side in ("base", "head"))
+        delta = f"{(head / base - 1):+.1%}" if base else "n/a"
+        flag = " **review**" if head >= base * 1.2 and head - base >= 1 else ""
+        lines.append(f"| {label} | {base:.2f} | {head:.2f} | {delta}{flag} |")
+    lines.extend(["", "Review marks increases of at least 20% and 1 ms. Timings are advisory.",
+                  "", "| Sample | Parts | Hits | MRR | False confident | Cold ms | Warm ms | Mean ms | Max ms |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|"])
+    for side, runs in samples.items():
+        for i, result in enumerate(runs, 1):
+            idx, rel, ms = result["index"], result["relevance"], result["search_ms"]
+            lines.append(f"| {side} {i} | {idx['count']} | {rel['hits']}/{rel['total']} | "
+                         f"{rel['mrr']} | {rel['false_confident']} | {idx['cold_ms']} | "
+                         f"{idx['warm_ms']} | {ms['mean']} | {ms['max']} |")
+    return "\n".join(lines)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--compare", type=Path, metavar="BASE_CHECKOUT",
+                      help="compare this checkout with a second source tree")
+    mode.add_argument("--sample", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
-    out = run()
-    if args.json:
+    if args.compare:
+        samples = _compare(args.compare)
+        print(json.dumps(samples, indent=2) if args.json else _summary(samples))
+        return 0
+
+    sys.path.insert(0, str(Path.cwd() if args.sample else ROOT))
+    out = run(strict=args.sample)
+    if args.json or args.sample:
         print(json.dumps(out, indent=2))
         return 0
 

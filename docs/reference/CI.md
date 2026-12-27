@@ -14,6 +14,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
+| `parts-performance.yml` | Mondays at 05:17 UTC, manual | Compares Parts Library startup, offline search and relevance with the revision from a week earlier on the same hosted runner. See [Parts Library performance](#parts-library-performance). |
 | `linux-gate.yml` | Manual, at a checkpoint and with each release tag | Runs the strict Linux gate in Fedora 44, as three jobs side by side (`core`, `python` and `app`, the parts of `CHUDWARE_GATE_PART` in `scripts/gate.sh`). It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
 | `windows-gate.yml` | Manual, at a checkpoint and with each release tag | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files of every suite, and calls `packaging-check.yml`. |
 | `packaging-check.yml` | Pull requests and pushes to `master` that change `packaging/`, `services/installer/`, `build.bat` or `release.yml`; called by `windows-gate.yml`; manual | A few minutes on hosted runners: the packaging scripts' tests (`pytest packaging`) on Linux, which build real `.deb` and `.rpm` files from a fixture AppDir, and on Windows, and `Setup.exe`, the MSI and the Store package compiled around fixtures. Catches release-packaging breakage on the pull request instead of two hours into a release. |
@@ -34,6 +35,22 @@ set of tests the platform's gate runs. A release tag starts the Linux and Window
 gates on the same commit, and the release's `publish` job waits for their result
 ([RELEASING.md](RELEASING.md#cutting-a-native-release)); on Windows a tag still
 packages with failing tests, so the Windows gate is what stops it from publishing.
+
+### Parts Library performance
+
+The run summary links the two revisions. Both use the current benchmark's
+20 queries, the same Python and PyYAML versions and only the bundled catalogs.
+The job checks out the Python services without building the native engine.
+For a local comparison with another clean source tree, run
+`python scripts/parts_bench.py --compare /path/to/base` with PyYAML installed.
+Add `--json` for all measured samples and per-query ranks.
+
+One untimed pass per tree warms the filesystem and bytecode caches. Four
+measured pairs alternate order. Each process builds a fresh private index,
+then loads it from disk. A missing cache hit, empty index or search exception
+fails the run. The summary marks median increases of at least 20% and 1 ms
+for review. Check catalog size, hits and mean reciprocal rank (MRR) alongside
+timings, and repeat any suspected slowdown before drawing conclusions.
 
 ### Checkpoints
 
