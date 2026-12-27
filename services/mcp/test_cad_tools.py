@@ -6278,6 +6278,43 @@ def test_dogfood_guidance_is_truthful():
     assert "1 unavailable feature(s), 1 failed pair check(s)" in unavailable["reason"]
 
 
+def test_hole_ligaments_of_turned_copies_move_with_them(tmp_path):
+    """Copies of a part are measured once; the points must still lie in each copy."""
+    part, _ = _call("new_part", {"name": "drilled"})
+    asm = cb.call("doc_new", {"kind": "assembly", "name": "copies"})["doc_id"]
+    try:
+        cut = lambda name, x: {"op": "add_feature", "feature": {"type": "cylinder", "name": name, "params": {
+            "radius": 2, "height": 30, "at": [x, 0, 0], "mode": "cut"}}}
+        built, _ = _call("add_features", {"doc_id": part["doc_id"], "ops": [
+            {"op": "add_feature", "feature": {"type": "box", "name": "Plate",
+                "params": {"length": 40, "width": 20, "height": 6}}}, cut("A", -6), cut("B", 5)]})
+        assert built["ok"], built
+        path = str(tmp_path / "drilled.step+")
+        cb.call("doc_save", {"doc_id": part["doc_id"], "path": path})
+        # The second copy is turned 90 degrees about Y and moved.
+        places = [[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  [0, 0, 1, 100, 0, 1, 0, 50, -1, 0, 0, 7, 0, 0, 0, 1]]
+        cb.call("doc_apply_ops", {"doc_id": asm, "ops": [
+            {"op": "asm_insert_component", "source": {"path": path}, "name": f"c{i}", "transform": m}
+            for i, m in enumerate(places)]})
+        rows = cb.call("eval_edge_analysis", {"doc_id": asm, "include_ligaments": True})["ligaments"]["rows"]
+        first, second = ([r for r in rows if r["body"] == body] for body in (1, 2))
+        assert len(first) == len(second) == 3
+        m = places[1]
+        for a, b in zip(first, second):
+            assert (a["kind"], a["face_id"], a["other_face_id"]) == (b["kind"], b["face_id"], b["other_face_id"])
+            assert b["distance_mm"] == pytest.approx(a["distance_mm"], abs=1e-9)
+            for key in ("point", "other_point"):
+                x, y, z = a[key]
+                assert b[key] == pytest.approx([m[i] * x + m[i + 1] * y + m[i + 2] * z + m[i + 3]
+                                                for i in (0, 4, 8)], abs=1e-9)
+        pair = next(r for r in second if r["kind"] == "bore_bore")
+        assert pair["distance_mm"] == pytest.approx(7)
+    finally:
+        cb.call("doc_close", {"doc_id": asm})
+        cb.call("doc_close", {"doc_id": part["doc_id"]})
+
+
 def test_local_thickness_uses_face_field_and_exact_edge_offsets():
     """Each reported value is an actual face vertex of the same native field."""
     import numpy as np

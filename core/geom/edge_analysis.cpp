@@ -1,7 +1,9 @@
 #include "geom/edge_analysis.h"
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -9,10 +11,12 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom2d_Curve.hxx>
@@ -185,15 +189,56 @@ FaceBlend classify_blend_surface(const TopoDS_Face& face) {
     }
     return out;
 }
+
+struct Bore {
+    int face_id;
+    TopoDS_Face face;
+    gp_Cylinder cylinder;
+    double v0, v1;  // the ends of the face along the axis
+    TopTools_IndexedMapOfShape edges;
+};
+
+struct Gap {
+    double distance = 0;
+    gp_Pnt point, other_point;
+};
+
+// Nothing where the kernel finds no distance, or the faces touch.
+std::optional<Gap> face_gap(const TopoDS_Face& face, const TopoDS_Face& other) {
+    try {
+        BRepExtrema_DistShapeShape extrema(face, other);
+        if (!extrema.IsDone() || extrema.NbSolution() < 1 || !std::isfinite(extrema.Value()) ||
+            extrema.Value() <= 1e-7)
+            return std::nullopt;
+        return Gap{extrema.Value(), extrema.PointOnShape1(1), extrema.PointOnShape2(1)};
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+}
+
+// Two parallel bores side by side: the distance of the axes less both radii, at any depth
+// that both reach. The kernel needs milliseconds for the same. Nothing for other pairs.
+std::optional<Gap> parallel_bore_gap(const Bore& a, const Bore& b) {
+    const gp_Pnt origin = a.cylinder.Axis().Location();
+    const gp_Vec axis(a.cylinder.Axis().Direction()), other_axis(b.cylinder.Axis().Direction());
+    if (axis.Crossed(other_axis).Magnitude() > 1e-12) return std::nullopt;
+    const gp_Vec offset(origin, b.cylinder.Axis().Location());
+    const double shift = offset.Dot(axis), sense = axis.Dot(other_axis) > 0 ? 1.0 : -1.0;
+    const double start = std::max(a.v0, shift + std::min(sense * b.v0, sense * b.v1));
+    const double end = std::min(a.v1, shift + std::max(sense * b.v0, sense * b.v1));
+    const gp_Vec across = offset - axis * shift;
+    const double spacing = across.Magnitude();
+    const double distance = spacing - a.cylinder.Radius() - b.cylinder.Radius();
+    if (end - start <= 1e-6 || distance <= 1e-6) return std::nullopt;
+    const gp_Vec unit = across / spacing;
+    const gp_Pnt foot = origin.Translated(axis * start);
+    return Gap{distance, foot.Translated(unit * a.cylinder.Radius()),
+               foot.Translated(unit * (spacing - b.cylinder.Radius()))};
+}
+
 // Deliberately conservative: a bore must be a complete, finite cylindrical face.
 // Partial cylinders (including split bores) are not assumed to be holes.
 json ligament_analysis(const TopoDS_Shape& shape, const TopTools_IndexedMapOfShape& faces) {
-    struct Bore {
-        int face_id;
-        TopoDS_Face face;
-        gp_Cylinder cylinder;
-        TopTools_IndexedMapOfShape edges;
-    };
     constexpr std::size_t kMaxRows = 2000;
     constexpr int kMaxAttempts = 100000;
     json result = {{"evaluated", true}, {"rows", json::array()}, {"bore_count", 0}, {"total_rows", 0},
@@ -249,7 +294,7 @@ json ligament_analysis(const TopoDS_Shape& shape, const TopTools_IndexedMapOfSha
                 }
                 const int face_id = faces.FindIndex(face);
                 if (face_id < 1) { result["incomplete"] = true; continue; }
-                Bore bore{face_id, face, cylinder, {}};
+                Bore bore{face_id, face, cylinder, v0, v1, {}};
                 TopExp::MapShapes(face, TopAbs_EDGE, bore.edges);
                 bores.push_back(std::move(bore));
                 bore_ids.insert(face_id);
@@ -263,66 +308,87 @@ json ligament_analysis(const TopoDS_Shape& shape, const TopTools_IndexedMapOfSha
                 if (bore.edges.Contains(ex.Current())) return true;
             return false;
         };
-        auto measure = [&](const Bore& bore, const TopoDS_Face& other, double& distance,
-                           gp_Pnt& point, gp_Pnt& other_point) {
+        // One more pair to measure; false at the limit.
+        auto attempt = [&]() {
             if (attempts >= kMaxAttempts) {
                 budget_exhausted = true;
                 result["incomplete"] = true;
                 return false;
             }
             ++attempts;
-            try {
-                BRepExtrema_DistShapeShape extrema(bore.face, other);
-                if (!extrema.IsDone() || extrema.NbSolution() < 1 ||
-                    !std::isfinite(extrema.Value()) || extrema.Value() <= 1e-7) {
-                    failed();
-                    return false;
-                }
-                distance = extrema.Value();
-                point = extrema.PointOnShape1(1);
-                other_point = extrema.PointOnShape2(1);
-                return true;
-            } catch (const Standard_Failure&) {
-                failed();
-                return false;
-            }
+            return true;
         };
+        std::vector<Bnd_Box> boxes(static_cast<std::size_t>(solid_faces.Extent()) + 1);
+        for (int i = 1; !bores.empty() && i <= solid_faces.Extent(); ++i)
+            BRepBndLib::Add(solid_faces.FindKey(i), boxes[static_cast<std::size_t>(i)], false);
+
+        struct Boundary {
+            const Bore* bore;
+            std::vector<int> others;  // in solid_faces
+            bool complete = true;
+            int failures = 0;
+            int nearest = 0;
+            Gap gap;
+        };
+        std::vector<Boundary> boundaries;
         for (const Bore& bore : bores) {
-            bool have_best = false, complete = true;
-            int best_id = 0;
-            double best = 0;
-            gp_Pnt best_point, best_other;
+            Boundary boundary{&bore, {}};
             for (int i = 1; i <= solid_faces.Extent(); ++i) {
                 const TopoDS_Face other = TopoDS::Face(solid_faces.FindKey(i));
                 const int other_id = faces.FindIndex(other);
-                if (other_id < 1) { complete = false; result["incomplete"] = true; continue; }
+                if (other_id < 1) { boundary.complete = false; result["incomplete"] = true; continue; }
                 if (other_id == bore.face_id || bore_ids.count(other_id) || incident(bore, other)) continue;
-                double distance;
-                gp_Pnt point, other_point;
-                if (!measure(bore, other, distance, point, other_point)) {
-                    complete = false;
-                    if (budget_exhausted) break;
-                    continue;
-                }
-                if (!have_best || distance < best) {
-                    have_best = true; best = distance; best_id = other_id;
-                    best_point = point; best_other = other_point;
+                if (!attempt()) { boundary.complete = false; break; }
+                boundary.others.push_back(i);
+            }
+            boundaries.push_back(std::move(boundary));
+            if (budget_exhausted) break;
+        }
+        pool::shared().parallel_for(static_cast<int>(boundaries.size()), [&](int n) {
+            Boundary& boundary = boundaries[static_cast<std::size_t>(n)];
+            const Bnd_Box& box = boxes[static_cast<std::size_t>(solid_faces.FindIndex(boundary.bore->face))];
+            std::vector<std::pair<double, int>> order;  // no face is nearer than its box
+            for (const int i : boundary.others) {
+                const Bnd_Box& other = boxes[static_cast<std::size_t>(i)];
+                const bool bounded = !box.IsVoid() && !other.IsVoid() && !box.IsOpen() && !other.IsOpen();
+                order.emplace_back(bounded ? box.Distance(other) : 0.0, i);
+            }
+            std::sort(order.begin(), order.end());
+            for (const auto& [least, i] : order) {
+                if (boundary.nearest && least > boundary.gap.distance) break;
+                const auto gap = face_gap(boundary.bore->face, TopoDS::Face(solid_faces.FindKey(i)));
+                if (!gap) {
+                    ++boundary.failures;
+                    boundary.complete = false;
+                } else if (!boundary.nearest || gap->distance < boundary.gap.distance ||
+                           (gap->distance == boundary.gap.distance && i < boundary.nearest)) {
+                    boundary.nearest = i;
+                    boundary.gap = *gap;
                 }
             }
-            if (!complete || !have_best) {
+        });
+        for (const Boundary& boundary : boundaries) {
+            for (int k = 0; k < boundary.failures; ++k) failed();
+            if (!boundary.complete || !boundary.nearest) {
                 result["unavailable_boundary_count"] =
                     result["unavailable_boundary_count"].get<int>() + 1;
                 result["incomplete"] = true;
+                continue;
             }
-            if (complete && have_best)
-                append({{"kind", "bore_boundary"}, {"face_id", bore.face_id},
-                        {"other_face_id", best_id}, {"radius_mm", bore.cylinder.Radius()},
-                        {"distance_mm", best},
-                        {"point", json::array({best_point.X(), best_point.Y(), best_point.Z()})},
-                        {"other_point", json::array({best_other.X(), best_other.Y(), best_other.Z()})},
-                        {"basis", "minimum_distance_between_finite_faces"}});
-            if (budget_exhausted) break;
+            const Bore& bore = *boundary.bore;
+            const gp_Pnt &point = boundary.gap.point, &other_point = boundary.gap.other_point;
+            append({{"kind", "bore_boundary"}, {"face_id", bore.face_id},
+                    {"other_face_id", faces.FindIndex(solid_faces.FindKey(boundary.nearest))},
+                    {"radius_mm", bore.cylinder.Radius()},
+                    {"distance_mm", boundary.gap.distance},
+                    {"point", json::array({point.X(), point.Y(), point.Z()})},
+                    {"other_point", json::array({other_point.X(), other_point.Y(), other_point.Z()})},
+                    {"basis", "minimum_distance_between_finite_faces"}});
         }
+
+        struct Pair { const Bore* a; const Bore* b; std::optional<Gap> gap; };
+        std::vector<Pair> pairs;
+        std::vector<std::size_t> skew;  // the pairs that need the kernel
         for (std::size_t i = 0; i < bores.size() && !budget_exhausted; ++i) {
             for (std::size_t j = i + 1; j < bores.size(); ++j) {
                 const Bore& a = bores[i];
@@ -335,17 +401,27 @@ json ligament_analysis(const TopoDS_Shape& shape, const TopTools_IndexedMapOfSha
                     result["incomplete"] = true;
                     continue;
                 }
-                double distance;
-                gp_Pnt point, other_point;
-                if (measure(a, b.face, distance, point, other_point))
-                    append({{"kind", "bore_bore"}, {"face_id", a.face_id},
-                            {"other_face_id", b.face_id}, {"radius_mm", a.cylinder.Radius()},
-                            {"other_radius_mm", b.cylinder.Radius()}, {"distance_mm", distance},
-                            {"point", json::array({point.X(), point.Y(), point.Z()})},
-                            {"other_point", json::array({other_point.X(), other_point.Y(), other_point.Z()})},
-                            {"basis", "minimum_distance_between_finite_faces"}});
-                if (budget_exhausted) break;
+                if (!attempt()) break;
+                pairs.push_back({&a, &b, parallel_bore_gap(a, b)});
+                if (!pairs.back().gap) skew.push_back(pairs.size() - 1);
             }
+        }
+        pool::shared().parallel_for(static_cast<int>(skew.size()), [&](int n) {
+            Pair& pair = pairs[skew[static_cast<std::size_t>(n)]];
+            pair.gap = face_gap(pair.a->face, pair.b->face);
+        });
+        for (const Pair& pair : pairs) {
+            if (!pair.gap) {
+                failed();
+                continue;
+            }
+            const gp_Pnt &point = pair.gap->point, &other_point = pair.gap->other_point;
+            append({{"kind", "bore_bore"}, {"face_id", pair.a->face_id},
+                    {"other_face_id", pair.b->face_id}, {"radius_mm", pair.a->cylinder.Radius()},
+                    {"other_radius_mm", pair.b->cylinder.Radius()}, {"distance_mm", pair.gap->distance},
+                    {"point", json::array({point.X(), point.Y(), point.Z()})},
+                    {"other_point", json::array({other_point.X(), other_point.Y(), other_point.Z()})},
+                    {"basis", "minimum_distance_between_finite_faces"}});
         }
     }
     result["distance_attempts"] = attempts;
