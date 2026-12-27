@@ -259,9 +259,14 @@ void add_rules(const std::string& process, json& params) {
         add("hole_to_bend_thickness_factor", 2.5, "MJM Sheet Metal DFM Guide, section 04: hole edge to bend >= 2.5t + r");
         add("hole_to_edge_thickness_factor", 2.0, "MJM Sheet Metal DFM Guide, section 04: hole edge to part edge >= 2t");
         add("relief_width_min_thickness_factor", 1.0, "MJM Sheet Metal DFM Guide, section 03: relief width >= t");
-        // Protolabs, How and When to Add Bend Reliefs, 90-degree bends:
-        // relief depth = material thickness + inside bend radius.
-        add("relief_depth_over_bend_radius_extra", 0.0, "Protolabs How and When to Add Bend Reliefs, 90-degree bend: depth >= t + r + 0 mm");
+        // Same section: relief depth >= inside bend radius + 1t, from the outside of the flange.
+        add("relief_depth_over_bend_radius_extra", 0.0, "MJM Sheet Metal DFM Guide, section 03: relief depth >= bend radius + t (+ 0 mm)");
+        // The widest range a shop publishes; outside it nobody quoted here bends sheet.
+        add("min_thickness_limit_mm", 0.381, "Fictiv Sheet Metal Specifications, thickness range: 0.015 in minimum, mm");
+        add("max_thickness_limit_mm", 9.525, "Fictiv Sheet Metal Specifications, thickness range: 0.375 in maximum, mm");
+        // Hubs K-factor table: 0.33 (soft, tight air bend) to 0.50 (wide radius).
+        add("k_factor_min", 0.33, "Protolabs Network Sheet Metal Fabrication guide, K-factor table: 0.33 to 0.50");
+        add("k_factor_max", 0.50, "Protolabs Network Sheet Metal Fabrication guide, K-factor table: 0.33 to 0.50");
         // Starting points, not a guarantee for grain direction, gauge or the actual brake.
         // 6061-T6: Fathom, Designing for Sheet Metal, Aluminum Alloys table, 3x thickness.
         // https://fathommfg.com/app/uploads/2025/12/Designing-for-Sheet-Metal.pdf
@@ -270,8 +275,18 @@ void add_rules(const std::string& process, json& params) {
         add("min_bend_radius_per_thickness",
             {{"aluminum_6061_t6", 3.0}, {"alu_6061", 3.0},
              {"aluminum_6061_t6_plate_unwelded_min240", 3.0},
-             {"5052-h32", 1.0}, {"aluminum_5052_h32_sheet", 1.0}},
-            "6061-T6 3t: Fathom Designing for Sheet Metal, Aluminum Alloys; 5052 1t: Fictiv Sheet Metal Specifications, Bending Guidelines (0.5t to 1.0t); confirm gauge, grain and tooling");
+             {"5052-h32", 1.0}, {"aluminum_5052_h32_sheet", 1.0},
+             {"steel", 1.0}, {"steel_1018", 1.0}, {"steel_a1008_crs_sheet", 1.0},
+             {"stainless_304", 2.0}},
+            "6061-T6 3t: Fathom Designing for Sheet Metal, Aluminum Alloys; 5052 1t, cold rolled steel 1t, stainless 304 2t: Fictiv Sheet Metal Specifications, Bending Guidelines (upper ends); confirm gauge, grain and tooling");
+        // Below the lower end of the published range the outside of the bend cracks.
+        add("crack_bend_radius_per_thickness",
+            {{"aluminum_6061_t6", 1.5}, {"alu_6061", 1.5},
+             {"aluminum_6061_t6_plate_unwelded_min240", 1.5},
+             {"5052-h32", 0.5}, {"aluminum_5052_h32_sheet", 0.5},
+             {"steel", 0.5}, {"steel_1018", 0.5}, {"steel_a1008_crs_sheet", 0.5},
+             {"stainless_304", 1.0}},
+            "6061-T6 1.5t: MJM Sheet Metal DFM Guide, hard tempers 1.5t to 2t; the others: Fictiv Sheet Metal Specifications, Bending Guidelines (lower ends)");
     } else if (process == "injection") {
         // Protolabs Injection Molding Wall Thickness Guidelines: ABS range
         // 0.045-0.140 in, boss/rib 40-60% of wall, draft 1 degree/inch.

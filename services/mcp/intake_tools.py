@@ -864,6 +864,9 @@ def register_intake_tools(mcp: FastMCP) -> None:
         Machining measures the part itself, imported or modelled: hole depth and drill size,
         holes near an edge, sharp vertical corners, pocket width, depth and reach (pass
         ``tool_diameter_mm``), sealed cavities, and named counterbores, countersinks and taps.
+        Sheet metal finds the bends on the finished part (flanges, jogs, hems, imported sheet):
+        sheet thickness, inside bend radius for the material, flange length, bend reliefs, hole
+        size, holes near a bend or an edge, K-factor. cam_bend_plan checks the press itself.
         Molding: draft for two mold halves opening along ``pull_dir``, undercuts, wall range and
         evenness, ribs, bosses and corners against ``target_wall_mm`` (default: the measured
         wall). Limits that depend on the material use ``material`` or the applied one, never
@@ -971,7 +974,7 @@ def register_intake_tools(mcp: FastMCP) -> None:
                             "error": tree_error,
                         })
                     elif check_name == "min_feature":
-                        rows.append(_dfm_min_feature(features, params.get("min_feature_mm")))
+                        rows.append(_dfm_min_feature(features, None if proc == "sheet_metal" else params.get("min_feature_mm")))
                         _dfm_locate(ctx, rows[-1], [x["feature_id"] for x in rows[-1].get("too_small") or []])
                     else:
                         rows.append(_dfm_thread_strategy(

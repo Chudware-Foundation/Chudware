@@ -44,6 +44,11 @@ in one batch. The top face sits at z=2, so the +X rim edge's midpoint is [40,0,2
 (Append an sm_flat_pattern op {"op":"add_feature","feature":{"type":"sm_flat_pattern","name":"Flat","params":{}}} to unfold the blank.)
 
 RELIEF AND FLAT EXPORT
+  A bend along a whole edge needs no relief. A bend that ends beside sheet it does not bend, or
+  beside another bend, needs a notch there: at least one thickness wide, and from the outside
+  of the flange at least bend radius + thickness deep. dfm_check(process="sheet_metal") finds
+  missing ones and gives the place and size. It also checks bend radius, flange length, holes near
+  bends and edges. Run it on the folded part, before sm_flat_pattern.
   There is no dedicated sm_relief feature. Model a dimensioned relief with an editable
   through-cut in the base or wall: create a closed relief sketch and extrude(mode:"cut",
   end:"through_all"), or use a box with mode:"cut" as an editable rectangular notch.

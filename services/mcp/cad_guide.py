@@ -1651,6 +1651,9 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
   taper towards either half. Set the material (or pass material=) before trusting wall limits.
   For machining pass tool_diameter_mm, the finishing cutter; without it a sharp vertical
   corner still fails, and the row names the largest cutter the rounded corners allow.
+  For sheet metal fold the part first (no active flat pattern) and set the material. A bend
+  that ends beside sheet it does not bend, or beside another bend, fails bend_relief: the row
+  gives the place and size of the notch to cut. cam_bend_plan then checks tooling and force.
   dfm_check rows come sorted by urgency. not_evaluated rows say what to pass or set and keep
   dfm_pass null; not_applicable rows have nothing to check. Holes are measured on the part,
   so imported and cut holes count. Open concave fillet patches are not complete holes; split

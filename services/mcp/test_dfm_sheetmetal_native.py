@@ -105,7 +105,7 @@ def test_hole_near_resolved_bend_is_reported():
                          options={"verify_fixes": False})
         result = rows(ctx, ["hole_to_bend"])[0]
         assert result["status"] == "warn", result
-        assert result["metrics"]["minimum_screened_distance_mm"] == pytest.approx(2)
+        assert result["metrics"]["nearest_mm"] == pytest.approx(2)
         assert result["limits"]["minimum_mm"] == pytest.approx(5.75)
         assert result["regions"][0]["faces"]
     finally:
@@ -300,14 +300,14 @@ def test_every_bend_of_a_cut_tray_is_measured():
             "plane.top", -5, 10)
         row = check("flange_length")
         assert row["status"] == "pass", row
-        assert row["metrics"]["bends_checked"] == 4
-        assert row["metrics"]["flange_length_mm"] == pytest.approx(15)
+        assert row["metrics"]["flanges_checked"] == 4
+        assert row["metrics"]["flange_length_mm"] == pytest.approx(18)  # 15 + radius + thickness
 
-        # Taking the top off every wall leaves no recorded tip: nothing may pass on the old length.
+        # Taking the top off every wall leaves short flanges, whatever length was recorded.
         top = cut("trim", {"type": "rectangle", "center": [0, 0], "width": 200, "height": 200},
                   "plane.top", 8, 30)
         row = check("flange_length")
-        assert row["status"] == "not_evaluated" and "tip" in row["note"], row
+        assert row["metrics"]["flange_length_mm"] == pytest.approx(8) and row["status"] == "pass", row
         cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
             {"op": "set_suppressed", "id": top, "value": True}]})
         assert check("flange_length")["status"] == "pass"
