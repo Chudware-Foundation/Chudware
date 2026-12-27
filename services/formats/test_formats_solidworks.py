@@ -143,6 +143,43 @@ def _reference(target: str, number: int, shifted: bool = False,
             f'swTransform="1 0 0 0 0 1 0 0 0 0 1 0 {"0.02" if shifted else "0"} 0 0 1"/>')
 
 
+@pytest.mark.parametrize("size", [12, 32771])
+def test_repeated_nested_placements_preserve_precision_and_ownership(tmp_path, size):
+    # Exercise both a cached part and a strip spanning multiple placement batches.
+    i = np.arange(size)
+    points = np.column_stack((i * 0.0001234567, (i % 2) * 0.0045, (i % 3) * 0.001))
+    face = _strips(points, [size])
+    block = _u32(0) + b"STRIP-ID" + _u32(1) + _block()[16:56] + face
+    local = "0.6 0.8 0 0 -0.8 0.6 0 0 0 0 1 0 0.00123 -0.00456 0.00789 1"
+    parents = ["1 0 0 0 0 0.8 0.6 0 0 -0.6 0.8 0 -0.01 0.02 0.03 1",
+               "0 0 -1 0 0 1 0 0 1 0 0 0 0.04 0.05 -0.06 1"]
+    refs = ''.join(f'<swReference swName="Sub" swReferenceNumber="{j}" '
+                   f'swModelRef="sub" swTransform="{parent}"/>'
+                   for j, parent in enumerate(parents, 1))
+    xml = ('<swSolidWorks><swFile id="p" swDocType="PART"/>'
+           '<swModel id="part" swFileRef="p"/><swModel id="sub">'
+           f'<swReference swName="Strip" swModelRef="part" swTransform="{local}"/>'
+           f'</swModel><swModel id="root">{refs}</swModel>'
+           '<swConfiguration swModelRef="root"/></swSolidWorks>')
+    path = tmp_path / "nested.sldasm"
+    path.write_bytes(_container(_chunk("FaceTessellations/000", block),
+                                _chunk("swXmlContents/COMPINSTANCETREE", xml.encode())))
+    bodies = _portable_tessellations(path)
+    assert [name for name, _ in bodies] == ["Sub-1/Strip", "Sub-2/Strip"]
+    base = sw._mesh_from_face_stream(face)
+    hom = np.column_stack((base.verts.astype(np.float64) / 1000.0, np.ones(size)))
+    for (_, mesh), parent in zip(bodies, parents):
+        world = (np.fromstring(local, sep=" ").reshape(4, 4) @
+                 np.fromstring(parent, sep=" ").reshape(4, 4))
+        expected = ((hom @ world)[:, :3] * 1000.0).astype(np.float32)
+        np.testing.assert_array_equal(mesh.verts, expected, strict=True)
+        np.testing.assert_array_equal(mesh.tris, base.tris, strict=True)
+        assert mesh.verts.flags.writeable and mesh.tris.flags.writeable
+    first, second = (mesh for _, mesh in bodies)
+    assert not np.shares_memory(first.verts, second.verts)
+    assert not np.shares_memory(first.tris, second.tris)
+
+
 def _directory_text(value: str) -> bytes:
     raw = value.encode("utf-16-le")
     n = len(raw) // 2
@@ -401,17 +438,14 @@ def test_branching_over_budget_rejected_before_instance_arrays(
     _exact_branch_limits(monkeypatch)
     monkeypatch.setattr(sw, setting, value)
     path = _branching(tmp_path, 3)
-    placed = []
-    column_stack = np.column_stack
 
-    def measured_placement(*args, **kwargs):
-        placed.append(True)
-        return column_stack(*args, **kwargs)
+    def unexpected_placement(*args, **kwargs):
+        pytest.fail("allocated instance coordinates before checking the assembly budget")
 
-    monkeypatch.setattr(np, "column_stack", measured_placement)
+    monkeypatch.setattr(np, "empty_like", unexpected_placement)
+    monkeypatch.setattr(sw, "_homogeneous_vertices", unexpected_placement)
     with pytest.raises(ValueError, match=f"{reason} budget"):
         _portable_tessellations(path)
-    assert placed == []
 
 
 def test_compact_excessive_dag_rejected_without_materializing_leaves(tmp_path):

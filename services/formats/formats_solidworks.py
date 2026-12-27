@@ -21,6 +21,7 @@ import tempfile
 import struct
 import xml.etree.ElementTree as ET
 import zlib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -549,6 +550,15 @@ def _directory_bindings(data: bytes, blocks: list[tuple[str, int, int, Any]],
     return by_model, len(paths)
 
 
+def _homogeneous_vertices(verts):
+    import numpy as np
+
+    hom = np.empty((len(verts), 4), dtype=np.float64)
+    np.divide(verts, 1000.0, dtype=np.float64, out=hom[:, :3])
+    hom[:, 3] = 1.0
+    return hom
+
+
 def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
     import numpy as np
     from services.formats.mesh_body import MeshBody
@@ -668,6 +678,28 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
     if directory_count is not None and expected[0] != directory_count:
         raise ValueError("SolidWorks tessellation directory does not cover active instances")
 
+    # Only cache whole, small parts when the assembly has repeated instances.
+    # Eight batches of 32768 homogeneous float64 vertices take at most 8 MiB.
+    batch = 32768
+
+    @lru_cache(maxsize=8)
+    def local_vertices(part_id: str):
+        return _homogeneous_vertices(mesh_by_model[part_id].verts)
+
+    def place(part_id: str, world: np.ndarray) -> np.ndarray:
+        source = mesh_by_model[part_id].verts
+        result = np.empty_like(source)
+        for start in range(0, len(source), batch):
+            rows = slice(start, start + batch)
+            if len(source) <= batch and expected[0] > len(mesh_by_model):
+                hom = local_vertices(part_id)
+            else:
+                hom = _homogeneous_vertices(source[rows])
+            # Keep the row-vector transform and unit conversion in float64
+            # until the final write to this instance's float32 array.
+            np.multiply(hom @ world[:, :3], 1000.0, out=result[rows])
+        return result
+
     out: list[tuple[str, Any]] = []
     used: dict[str, int] = {}
     stack: set[str] = set()
@@ -699,15 +731,11 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
                 base: MeshBody = mesh_by_model[ref_id]
                 instance_count = _charge(instance_count, 1, _MAX_INSTANCES, "instance count")
                 placed_budget.add(len(base.verts), len(base.tris))
-                hom = np.column_stack((base.verts.astype(np.float64) / 1000.0,
-                                       np.ones(len(base.verts))))
-                placed = hom @ world
                 used[full] = used.get(full, 0) + 1
                 name = full if used[full] == 1 else f"{full}-{used[full]}"
                 # No normals to carry: the placed instance derives its own smooth normals
                 # from the transformed triangle soup (MeshBody.vertex_normals).
-                mesh = MeshBody((placed[:, :3] * 1000.0).astype(np.float32),
-                                base.tris.copy(), name=name)
+                mesh = MeshBody(place(ref_id, world), base.tris.copy(), name=name)
                 out.append((name, mesh))
             else:
                 if ref_id not in model_by_id:
@@ -715,7 +743,11 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
                 expand(ref_id, world, full, depth + 1)
         stack.remove(model_id)
 
-    expand(recent.attrib["swModelRef"], np.eye(4), "", 0)
+    try:
+        expand(recent.attrib["swModelRef"], np.eye(4), "", 0)
+    finally:
+        # The recursive expansion closure can survive until cyclic collection.
+        local_vertices.cache_clear()
     if not out:
         raise ValueError("SolidWorks assembly resolved no unsuppressed part instances")
     return out
