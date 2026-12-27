@@ -782,6 +782,14 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
       if (s.spinUp[0] || s.spinUp[1] || s.spinUp[2]) record["rotation"]["alpha_rad_s2"] = s.spinUp;
     }
   }
+  if (heated(s)) {
+    nlohmann::json heat = s.heat == Study::Heat::Given ? s.heatFaces : nlohmann::json::object();
+    if (s.heat == Study::Heat::Uniform) heat["uniform_c"] = s.heatC;
+    if (s.heat == Study::Heat::FromStudy) heat["heat_study"] = s.heatStudy;
+    heat["reference_c"] = s.heatFreeC;
+    if (s.heatGrowth != 0.0) heat["alpha_per_k"] = s.heatGrowth * 1e-6;
+    record["temperature"] = std::move(heat);
+  }
   // The panel shows these beside the warnings while the result is live; the saved headline needs
   // them too.
   auto warnings = s.warnings;
@@ -965,6 +973,20 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
       vector(j["rotation"], "at", s.spinAt);
       if (vector(j["rotation"], "alpha_rad_s2", s.spinUp)) s.spinRpm = 0;  // it can start from rest
       finiteNumber(j["rotation"], "rpm", s.spinRpm);
+    }
+  }
+  if (isStaticFamily(s.type) && j.contains("temperature") && j["temperature"].is_object()) {
+    nlohmann::json heat = j["temperature"];
+    finiteNumber(heat, "reference_c", s.heatFreeC);
+    if (finiteNumber(heat, "alpha_per_k", s.heatGrowth)) s.heatGrowth *= 1e6;
+    if (finiteNumber(heat, "uniform_c", s.heatC)) s.heat = Study::Heat::Uniform;
+    else if (heat.contains("heat_study") && heat["heat_study"].is_string()) {
+      s.heat = Study::Heat::FromStudy;
+      s.heatStudy = heat["heat_study"].get<std::string>();
+    } else {
+      s.heat = Study::Heat::Given;
+      for (const char* own : {"reference_c", "alpha_per_k"}) heat.erase(own);
+      s.heatFaces = std::move(heat);
     }
   }
   if (j.contains("zeta")) s.frZeta = j["zeta"].get<float>();
@@ -1153,7 +1175,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   for (const char* key : {"id", "type", "results", "result", "runs", "last_job",
                           "last_run", "result_summary", "summary", "warnings", "solver_notes", "provenance",
                           "mesh_quality", "reactions", "advisor", "n_nodes", "n_elems",
-                          "n_dof", "freqs_hz", "result_version", "body_load", "steady_load"}) {
+                          "n_dof", "freqs_hz", "result_version", "body_load", "steady_load", "temperature_load"}) {
     if (candidate.contains(key) && (!before.contains(key) || candidate[key] != before[key])) {
       error = std::string(key) + " is managed by the study or solver and cannot be edited."; return false;
     }
@@ -1331,6 +1353,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   ++parameterSourceGeneration_;
   st.markHumanEdit(st.docMirror.docId(), result.value("revision", 0));
   sim::catchUpStudyRevision(st, st.docMirror.docId(), result.value("revision", 0));
+  if (changed && studies_[sel_].type == StudyType::ThermalFea) dropHeatedResults(st, std::string(studies_[sel_].id));
   return true;
 }
 
@@ -1435,6 +1458,7 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
   // misread them as static studies and persist them back as such).
   std::vector<nlohmann::json> pipingRecords;
   std::vector<nlohmann::json> hydraulicRecords;
+  std::vector<std::string> changedHeat;
   try {
     for (const auto &j : *records) {
       if (j.is_object() &&
@@ -1453,6 +1477,7 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           if (setupDefinition(studyToJson(s)) != setupDefinition(studyToJson(p))) {
             s.motionGeneration = p.motionGeneration + 1;
             clearTransientResult(s);
+            if (s.type == StudyType::ThermalFea) changedHeat.push_back(s.id);
             break;
           }
           s.hasResult = p.hasResult;
@@ -1573,6 +1598,7 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
     parameterEditorOpen_ = false;
     runPage_ = RunPageView{};
   }
+  for (const std::string &id : changedHeat) dropHeatedResults(st, id);
 }
 
 void SimManager::persist(AppState &st, Study &s) {
@@ -1588,8 +1614,8 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
   if (s.type == StudyType::Topology)
     mirrorTopologyWells(s); // keep the indicator mirror in step with the edited record
   auto definition = studyToJson(s);
-  if (s.definition.is_object() &&
-      setupDefinition(definition) != setupDefinition(s.definition)) {
+  const bool changed = s.definition.is_object() && setupDefinition(definition) != setupDefinition(s.definition);
+  if (changed) {
     if (s.type == StudyType::Motion) invalidateMotion(s);
     clearTransientResult(s);
     s.meshHasQuality = false;
@@ -1654,6 +1680,21 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
       sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
   }, docId + "|" + studyId,
      type == StudyType::Motion || type == StudyType::Topology ? 120000 : 15000, 150);
+  if (changed && type == StudyType::ThermalFea && simDocOpen(st, docId)) dropHeatedResults(st, studyId);
+}
+
+void SimManager::dropHeatedResults(AppState &st, const std::string &heatStudy) {
+  for (int i = 0; i < (int)studies_.size(); ++i) {
+    Study &s = studies_[i];
+    if (s.heat != Study::Heat::FromStudy || s.heatStudy != heatStudy || !s.hasResult) continue;
+    clearTransientResult(s);
+    savedresult::erase(s.definition);
+    if (i == sel_) {
+      if (resultShown_) restoreModelMesh(st);
+      else clearResultOverlay(st);
+    }
+    persist(st, s);
+  }
 }
 
 bool SimManager::flushPendingEdits(AppState &st, const std::string &docId) {

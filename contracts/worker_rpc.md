@@ -5250,6 +5250,25 @@ multiplies it together with them.
 `run_fea_static`, `run_fea_contact`, `run_fea_adaptive`, `run_fea_convergence`, `run_fea_fatigue` and `run_fea_buckling` take these keys in one
 argument, `body_loads`.
 
+### Stress from heat (2026-12-26, additive)
+
+`sim_run_static` and `sim_run_adaptive` take `temperature` in `study`:
+
+- `uniform_c`: one temperature for the whole part. Or `heat: {material: {k_w_mk, cp_j_kgk?, density_g_cm3?}, fixtures, loads, transient?}`,
+  a study as in `sim_run_thermal`, which is solved first on the same mesh. With `transient` the temperatures at its end count.
+  Without `material` the one of the study is used.
+- `reference_c` (default 20): the temperature at which the part is free of stress.
+- `share` (default 1) multiplies the rise; the solver sets it for the points of a load path.
+
+Every material needs `alpha_per_k`, its expansion per degree, also in `per_body`. `loads` may be empty. The mesh must be of tetrahedra. The
+result has `temperature`, one value per node in degrees Celsius, `temperature_load: {source, reference_c, min_c, max_c, at_s?}` and
+the plot field `temperature`. The warning `heat_at_fixed_face:` says what a fixed face does to a part that grows. Refused, never ignored: a `temperature`
+together with `bolts`, and in `sim_run_modal`, `sim_run_buckling` and `sim_run_fatigue`. A saved study holds instead of `heat` either
+`heat_study`, the id of a heat study in the same document, or `hot_faces`, `cold_faces`, `loads` and `transient` as
+`run_fea_thermal` takes them, with `conductivity_w_mk` and `alpha_per_k`. The app looks the faces up before each run and shows them on the card Heat.
+
+`run_fea_static` and `run_fea_contact` take it as their argument `temperature`.
+
 ### A steady load in `sim_run_modal` (2026-12-26)
 
 `sim_run_modal` takes `loads`, as in `sim_run_static`, and `gravity_g`, which also pulls on `masses`. The part carries them while it

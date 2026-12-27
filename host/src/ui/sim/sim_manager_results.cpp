@@ -1478,6 +1478,15 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         rowWithTip("pulled_force", "Pull on it, in total", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force)),
                    "The sum of the forces of weight and rotation. A balanced rotor has none, and is loaded all the same.");
       }
+      const auto heat = s.advResult.is_object() ? s.advResult.value("temperature_load", nlohmann::json()) : nlohmann::json();
+      double coldest = 0.0, hottest = 0.0;
+      if (finiteNumber(heat, "min_c", coldest) && finiteNumber(heat, "max_c", hottest)) {
+        const char *degrees = kit::unitText(kit::Unit::DegC);
+        rowWithTip("part_heat", "Temperature",
+                   hottest - coldest < 0.05 ? kit::fmtQuantity(hottest, degrees)
+                                            : kit::fmtValue(coldest, 4) + " to " + kit::fmtQuantity(hottest, degrees, 4),
+                   "Of the part, while it is stressed. The plot shows it under Viewport field, Temperature.");
+      }
       if (peakMasked)
         rowWithTip("fixtures", atWelds ? "Peak incl. weld lines" : "Peak incl. fixtures",
                    stress("max_von_mises_raw_mpa"),

@@ -48,6 +48,8 @@ def test_stainless_family_default_and_registry_values(monkeypatch):
     props, assumptions = common.material_thermal_props("rotor stainless")
     assert props == {"conductivity_w_mk": 24.7, "cp_j_kgk": 460.0}
     assert assumptions == []
+    props, assumptions = common.material_thermal_props("rotor stainless", expansion=True)
+    assert props == {"alpha_per_k": 1.7e-5} and [a["family"] for a in assumptions] == ["stainless"]
 
 
 def test_recovery_remap_never_selects_arbitrary_document(monkeypatch):

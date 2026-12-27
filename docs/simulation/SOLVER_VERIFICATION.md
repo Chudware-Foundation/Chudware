@@ -316,6 +316,7 @@ With no fixed temperature and no convection, step 2 fails: temperature is undete
 the solver refuses.
 
 **Checked by.** [C++] `thermal: harmonic fields with film and flux boundaries converge at order k+1`
+[C++] `benchmark: NAFEMS T4 temperature at point E`
 [algebra] `test_heat_fields_and_backward_euler`
 
 ### P12. Time stepping never blows up
@@ -799,6 +800,44 @@ of the fixed joint, in force and moment, or the study is refused.
 [C++] `a bar that is spun up bends backwards as the theory says`
 (spinning ring and bending shelf through the tools: `test_end_to_end_theory_live.py`)
 
+### P20. Heat loads the part exactly for the temperatures on its mesh
+
+**In plain words.** A part that gets warmer wants to grow. Where it cannot, it is stressed. The solver turns the
+temperatures at the nodes into forces without any error of its own, and takes the free growth off again when it reads the stress.
+
+**Claim.** Let `T(x) = Σ N_j T_j` be the temperature on the mesh, `T₀` the temperature at which the part is free of stress and
+`α` its expansion per degree. Free growth is the strain `α (T − T₀) I`, the same in every direction. With
+`p = E α (T − T₀) / (1 − 2ν)`, the forces `F = ∫ Bᵀ p I` and the stress `σ = C ε(u) − p I` give the exact statement of P2 for
+the heated part, with no other change to the solver.
+
+**Proof.**
+1. Only the strain beyond free growth is resisted: `σ = C (ε(u) − α (T − T₀) I)`.
+2. For an isotropic material `C I = E / (1 − 2ν) I`, so `σ = C ε(u) − p I`.
+3. Balance of work (P2) reads `∫ σ : ε(v) = L(v)`, so `∫ C ε(u) : ε(v) = L(v) + ∫ p div v`. The left side is the same as
+   without heat, so P3 to P6 hold unchanged: one answer, and the best that the mesh can represent.
+4. For `v = Σ N_i v_i` the added term is `Σ_i v_i · ∫ p ∇N_i`, which is `F`. ∎
+
+Three things follow. Equal warming of a part that is free to grow gives no stress at all. A part that is held in every
+direction has `σ = −p I`. And `p I` is the same in all directions, so it takes no part in yielding, which depends only on
+the differences between the directions (P15).
+
+`F` uses the four corner temperatures of each element, so inside an element the temperature is linear. The error of that
+falls with the square of the element size, like the temperature itself.
+
+Not included: `E`, `α` and the yield strength do not change with the temperature, and creep is not modelled. Give the
+values of the hot metal. The movement does not change the flow of heat, also not across a gap that opens or closes. In a study with `transient` the stress is that of the
+temperatures at its end, which need not be the worst moment. Heat is refused in frequency, buckling and fatigue studies and
+together with bolts, never ignored.
+
+**Checked by.** [C++] `heat: a free part with a linear temperature has no stress, a held one the exact stress`
+[C++] `heat: a tube that is hot inside converges to the exact stress`
+[C++] `benchmark: NAFEMS LE11 stress from heat at point A`
+[C++] `heat: a strip of two metals bends as Timoshenko calculated`
+[C++] `heat: a held bar that yields keeps its yield strength and no more`
+[C++] `a heated bar between two walls is pressed as the theory says, also from a heat study`
+[C++] `a heated bar closes its gap first and is pressed by the rest`
+(numbers in [section 4](#stress-from-heat); bar and tube through the tools: `test_end_to_end_theory_live.py`)
+
 ## 4. What the tests measured
 
 "Order" is the measured `p` in error ∝ `h^p`. The **manufactured solution** method picks a smooth
@@ -824,12 +863,15 @@ from the solver.
 | Pressurised thick cylinder (Lamé), tet10 | displacement error 0.004 %, order 2.81; stress 0.29 %, order 1.97 |
 | NAFEMS LE1, elliptic membrane, target 92.7 MPa | 93.88 MPa (+1.3 %) |
 | NAFEMS LE10, thick plate, target −5.38 MPa | −5.44 MPa (+1.1 %) |
+| NAFEMS LE11, stress from heat in a cylinder, taper and ball, target −105 MPa | −98.7, −102.5 and −103.6 MPa on finer and finer meshes (−1.3 %) |
+| NAFEMS T4, heat flow in a plate, target 18.3 °C | 17.97, 18.34 and 18.26 °C |
 | Column buckling, against Euler with shear correction | −0.11 % |
 | Constant strain on curved tet10 (P8) | energy error 0.014 % coarse, 0.0005 % fine, order 2.67 |
 
 The NAFEMS geometry, supports, loads, material and targets match the published statements of
-[LE1](https://help.autodesk.com/cloudhelp/ENU/Fusion-Simulate/files/GUID-D258911F-A85E-44C3-A510-74585BA992A2.htm)
-and [LE10](https://www.seamplex.com/fino/cases/012-nafems-le10). Those are other vendors' copies;
+[LE1](https://help.autodesk.com/cloudhelp/ENU/Fusion-Simulate/files/GUID-D258911F-A85E-44C3-A510-74585BA992A2.htm),
+[LE10](https://www.seamplex.com/fino/cases/012-nafems-le10), and LE11 and T4 (Abaqus Benchmarks Guide, sections 4.2.11 and
+4.3.15). Those are other vendors' copies;
 the NAFEMS originals were not available.
 
 **Contact against Hertz.** A shallow sphere pressed on a block, contact radius `a`, peak pressure `p₀`. The
@@ -2276,6 +2318,25 @@ colours of the network solve, as its legend says.
 A static and a buckling study with solver warnings were saved, closed and opened again: both still show the warnings. For a
 scale that colour-blind users can read, turn on **Color blind friendly scale** in the settings; the same checks pass with it.
 
+### Stress from heat
+
+| Case | Theory | Result |
+|---|---|---|
+| Free part, temperature that rises evenly from side to side | no stress | below 10⁻⁹ of `E α ΔT` |
+| Bar held at both ends, 100 °C warmer | 240 MPa of pressure | 240.000 MPa |
+| The same bar, 0 to 200 °C warmer from end to end | 240 MPa in the middle | within 2 %. Its flat walls add 40 % at the ends, where the free bar would bow |
+| Long tube, hot inside: all three stresses along its wall | Timoshenko and Goodier, art. 151 | within 0.7 % of `E α ΔT` with 8 elements through the wall, order 1.8 |
+| Strip of two metals, 100 °C warmer: movement of its end | 0.9838 mm (Timoshenko 1925) | 0.9824 mm |
+| Bar that closes a gap of 0.03 mm and then presses | 6998 N | 6961 N. The contact springs give way by 0.0002 mm (P16) |
+
+The stress of LE11 is that at the inner edge, which the mesh approaches from below.
+
+A fixed face cannot widen when the part gets warm. In the model that gives a high stress at the rim of the face, and the real
+mounting may give way. The result carries the warning `heat_at_fixed_face`: hold the part in the directions in which its mounting
+truly holds it.
+
+To run it again: `ctest -R "fea_verification|body_load"`, and `test_end_to_end_theory_live.py`.
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -2300,8 +2361,9 @@ How far each solver can be relied on today:
 |---|---|---|
 | Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
 | Static and contact, tet4 | Same proofs; converges slowly. On the default mesh stress reads 34 to 75 % too low (section 4) | Trying out a setup. No safety factor is given, and fatigue and buckling refuse it |
-| Steady and transient heat | P11, P12, exact orders, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
+| Steady and transient heat | P11, P12, exact orders, NAFEMS T4, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
+| Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
 | Modal | P13, exact orders, CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat and tightened bolts are not in it |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |

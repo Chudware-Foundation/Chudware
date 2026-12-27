@@ -216,10 +216,44 @@ bool SimManager::conditionsShown(AppState &st) const {
          studies_[sel_].type != StudyType::Motion;
 }
 
+const Study *SimManager::heatSource(const Study &s, Study &made) const {
+  if (s.heat == Study::Heat::FromStudy) {
+    for (const Study &other : studies_)
+      if (other.id == s.heatStudy && other.type == StudyType::ThermalFea) return &other;
+    return nullptr;
+  }
+  if (s.heat != Study::Heat::Given) return nullptr;
+  made.type = StudyType::ThermalFea;
+  const auto each = [&](const char *key, auto &&use) {
+    if (const auto rows = s.heatFaces.find(key); rows != s.heatFaces.end() && rows->is_array())
+      for (const json &row : *rows)
+        if (row.is_object()) use(row, row.value("face", json()));
+  };
+  for (const char *key : {"hot_faces", "cold_faces"})
+    each(key, [&](const json &row, json face) {
+      if (face.is_object() && row.contains("temperature")) face["temp_c"] = row["temperature"];
+      made.fixtures.picks.push_back({std::move(face)});
+    });
+  each("loads", [&](const json &row, json face) {
+    SimLoad load;
+    double value = 0.0;
+    load.faces.picks.push_back({std::move(face)});
+    load.thermalKind = row.contains("h_w_m2k");
+    if (finiteNumber(row, "h_w_m2k", value)) load.hWm2k = float(value);
+    if (finiteNumber(row, "t_amb_c", value)) load.tAmbC = float(value);
+    if (finiteNumber(row, "flux_w_m2", value)) load.fluxWm2 = float(value);
+    made.loads.push_back(std::move(load));
+  });
+  return &made;
+}
+
 std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) const {
+  if (sel_ < 0 || sel_ >= (int)studies_.size()) return {};
+  return conditionsOf(st, studies_[sel_]);
+}
+
+std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const Study &s) const {
   std::vector<Condition> out;
-  if (sel_ < 0 || sel_ >= (int)studies_.size()) return out;
-  const Study &s = studies_[sel_];
   const UnitSys u = unitSys(st);
   const auto mesh = glyphMesh(st);
   const auto addPicks = [&](Condition &c, const std::vector<SimSel> &picks) {
@@ -232,7 +266,9 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
       json clean = pick.selector;
       if (clean.is_object()) clean.erase("_pick");
       const auto asked = pickIds_.find(clean.dump());
-      if (asked != pickIds_.end() && asked->second && !asked->second->first) ++gone;
+      if (asked != pickIds_.end() && asked->second && asked->second->first)
+        c.faces.push_back(uint64_t(asked->second->first) << 32 | asked->second->second);
+      else if (asked != pickIds_.end() && asked->second) ++gone;
       else if (!pick.selector.is_object() ||
                pick.selector.value("kind", std::string()) != "face") ++unseen;
     }
@@ -658,6 +694,31 @@ std::vector<SimManager::Condition> SimManager::collectConditions(AppState &st) c
       if (out[i].node == SimNode::Fixtures)
         c.faces.insert(c.faces.end(), out[i].faces.begin(), out[i].faces.end());
     out.push_back(std::move(c));
+  }
+
+  if (heated(s) && mesh && boundsOf(*mesh, lo, hi)) {
+    Condition c;
+    c.node = SimNode::Load;
+    c.sign.kind = BcKind::Temperature;
+    c.point = onSurface(*mesh);
+    c.title = "Heat";
+    if (const char *issue = heatIssue(s)) c.missing = issue;
+    else if (s.heat == Study::Heat::Uniform) c.value = "whole part at " + kit::fmtQuantity(s.heatC, degC());
+    else {
+      c.value = "temperatures of its heated and cooled faces";
+      for (const Study &other : studies_)
+        if (s.heat == Study::Heat::FromStudy && other.id == s.heatStudy) c.value = "temperatures of \"" + other.name + "\"";
+    }
+    if (c.missing.empty()) c.value += ", free of stress at " + kit::fmtQuantity(s.heatFreeC, degC());
+    out.push_back(std::move(c));
+    Study made;
+    if (const Study *source = heatSource(s, made))
+      for (Condition &face : conditionsOf(st, *source)) {
+        face.node = SimNode::Load;
+        face.load = -1;
+        face.selected = false;
+        out.push_back(std::move(face));
+      }
   }
 
   // ---- what a study can carry beyond the pages: bolts, joints between bodies

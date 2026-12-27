@@ -424,12 +424,15 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
   // ---- loads ----
   if (takesWeight(s.type) || s.type == StudyType::ThermalFea) {
     const bool thermal = s.type == StudyType::ThermalFea;
-    const bool bolted = s.type == StudyType::Contact && !s.bolts.empty(), pulled = pullsItself(s);
+    const bool bolted = s.type == StudyType::Contact && !s.bolts.empty(), pulled = pullsItself(s) || heated(s);
     std::string issue;
     int status = kStepReady;
     if (const char *wrong = pullIssue(s)) {
       status = kStepAttention;
       issue = wrong;
+    } else if (const char *hot = heatIssue(s)) {
+      status = kStepAttention;
+      issue = hot;
     } else if (!forceCount(s) && !pulled) {
       if (vibrates(s.type)) {
         if (s.loads.empty()) {
@@ -531,6 +534,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
         const char *own = !s.pulled ? "rotation" : s.spins && takesRotation(s.type) ? "weight and rotation" : "weight";
         step.value += (step.value.empty() ? "" : ", ") + std::string(own);
       }
+      if (heated(s)) step.value += step.value.empty() ? "heat" : ", heat";
       break;
     case SimNode::Mesh:
       step.value = s.meshTargetMm > 0.0f
@@ -1138,7 +1142,7 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     (void)takeFocus("load");
   kit::sectionHeader(thermal ? "Heat loads" : "Loads", thermal ? "load_heat" : "load_force",
                      nullptr, (int)s.loads.size(), true);
-  if (s.loads.empty() && !pullsItself(s))
+  if (s.loads.empty() && !pullsItself(s) && !heated(s))
     kit::emptyState(thermal ? "load_heat" : "load_force",
                     thermal ? "No heat loads yet" : "No loads yet",
                     thermal ? "Click Heat flux or Convection above, then the faces it acts on."
@@ -1199,6 +1203,61 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     persist(st, s);
   }
   if (takesWeight(s.type)) drawWeightCard(st, s);
+  if (isStaticFamily(s.type)) drawHeatCard(st, s);
+}
+
+void SimManager::drawHeatCard(AppState &st, Study &s) {
+  if (kit::cardBegin("heat_stress", "Heat", "load_heat")) {
+    kit::FieldGroup g("heat_stress", "Free of stress at");
+    static const char *const kFrom[] = {"No heat", "One temperature", "From a heat study", "Faces set by the assistant"};
+    int from = (int)s.heat;
+    bool changed = kit::fieldEnum(
+        "from", "Temperatures", &from, kFrom, s.heatFaces.empty() ? 3 : 4,
+        kit::FieldOpts().withTip("A part that warms up and cannot expand freely is stressed."));
+    if (changed) s.heat = (Study::Heat)from;
+    if (s.heat == Study::Heat::FromStudy) {
+      std::vector<std::string> names, ids;
+      for (const Study &other : studies_)
+        if (other.type == StudyType::ThermalFea) {
+          names.push_back(other.name);
+          ids.push_back(other.id);
+        }
+      int at = (int)(std::find(ids.begin(), ids.end(), s.heatStudy) - ids.begin());
+      if (ids.empty()) {
+        kit::dimText("There is no heat study yet. Add one to this part first.");
+      } else {
+        if (at == (int)ids.size()) at = -1;
+        if (at < 0 && s.heatStudy.empty() && ids.size() == 1) {
+          at = 0;
+          s.heatStudy = ids[0];
+          changed = true;
+        }
+        if (kit::fieldCombo("study", "Heat study", &at, names, kit::FieldOpts().withTip(
+                "Its temperatures are solved again on the mesh of this study. With heating over time, the stress is that at its end."))) {
+          s.heatStudy = ids[at];
+          changed = true;
+        }
+      }
+    }
+    if (s.heat == Study::Heat::Uniform)
+      changed |= kit::fieldNumber("warm", "Part temperature", &s.heatC, kit::FieldOpts().withUnit(kit::Unit::DegC));
+    if (s.heat != Study::Heat::None) {
+      changed |= kit::fieldNumber("cold", "Free of stress at", &s.heatFreeC, kit::FieldOpts().withUnit(kit::Unit::DegC).withTip(
+          "The temperature at which the part was put together, usually room temperature."));
+      double growth = growthOf(s);
+      if (kit::fieldNumber("growth", "Expansion", &growth, kit::FieldOpts().withUnit("\xc2\xb5m/m\xc2\xb7K").withTip(
+              "How much one metre of the material grows per degree. The value shown at first is typical for the material: the "
+              "stress is proportional to it, so take it from the data sheet."))) {
+        s.heatGrowth = growth;
+        changed = true;
+      }
+      if (const char *issue = heatIssue(s)) kit::dimText(issue);
+      else kit::dimText("A fixed face does not expand, so stress builds up there. Hold a part that can slide with supports that "
+                        "block one direction each.");
+    }
+    if (changed) persist(st, s);
+  }
+  kit::cardEnd();
 }
 
 void SimManager::drawWeightCard(AppState &st, Study &s) {

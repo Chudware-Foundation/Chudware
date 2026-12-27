@@ -107,6 +107,46 @@ void copyNativeKeys(nlohmann::json &to, const nlohmann::json &from,
       to[key] = from[key];
 }
 
+// One heat load of a record, for the engine.
+void heatLoad(nlohmann::json &item, const nlohmann::json &row) {
+  const std::string type = row.value("type", std::string());
+  const bool convection = type == "convection" || (type != "flux" && row.value("thermal_kind", 0) == 1);
+  item["type"] = convection ? "convection" : "flux";
+  if (convection) {
+    item["h"] = row.contains("h") ? row["h"] : row.value("h_w_m2k", nlohmann::json(10.0));
+    item["t_amb_c"] = row.contains("t_amb_c") ? row["t_amb_c"] : row.value("ambient_c", nlohmann::json(25.0));
+  } else {
+    item["magnitude"] = type == "flux" && row.contains("magnitude") ? row["magnitude"]
+                                                                    : row.value("flux_w_m2", nlohmann::json(1000.0));
+    copyNativeKeys(item, row, {"schedule"});
+  }
+}
+
+// What a heat study's own page says about the material and the time.
+nlohmann::json heatSettings(const Study &s) {
+  nlohmann::json out = {{"material", {{"k_w_mk", s.thermK}, {"cp_j_kgk", s.thermCp}}}};
+  if (const int mi = SimManager::materialIndexByKey(s.materialKey); mi >= 0)
+    out["material"]["density_g_cm3"] = SimManager::materials()[mi].density_g_cm3;
+  if (s.thermTransient && s.thermTEndS > 0) {
+    out["transient"] = {{"t_end_s", s.thermTEndS}, {"t_init_c", s.thermTInitC}};
+    if (s.thermDtS > 0) out["transient"]["dt_s"] = s.thermDtS;
+  }
+  return out;
+}
+
+// The keys that were written into the record count before those of the page.
+void applyHeatRecord(nlohmann::json &study, const nlohmann::json &record) {
+  const auto authored = record.find("material");
+  const bool own = authored != record.end() && authored->is_object();
+  for (const char *key : {"k_w_mk", "cp_j_kgk"})
+    if (record.contains(key) && !(own && authored->contains(key))) study["material"][key] = record[key];
+  if (own && authored->contains("conductivity_w_mk") && !authored->contains("k_w_mk"))
+    study["material"]["k_w_mk"] = (*authored)["conductivity_w_mk"];
+  if (record.contains("conductivity_w_mk")) study["material"]["k_w_mk"] = record["conductivity_w_mk"];
+  if (record.contains("specific_heat_j_kgk")) study["material"]["cp_j_kgk"] = record["specific_heat_j_kgk"];
+  copyNativeKeys(study, record, {"transient"});
+}
+
 bool nativeSourceCurrent(const AppState &st, const std::string &docId,
                          const std::string &geometryKey, std::uint64_t mutationGen) {
   if (st.docMirror.hasDoc() && st.docMirror.docId() == docId)
@@ -649,6 +689,59 @@ void SimManager::runStaticOrModal(AppState &st, Study &s) {
   beginExportPrep(st, s, prep);
 }
 
+// Adds the faces that a heat study heats and cools to those that the run looks up. Returns what is wrong, or "".
+std::string SimManager::gatherHeat(const Study &s, StaticModalPrep &prep) const {
+  using Heat = StaticModalPrep::Load::Heat;
+  prep.heatAlpha = growthOf(s) * 1e-6;
+  const auto add = [&](const nlohmann::json &row, Heat kind, double temperature) {
+    StaticModalPrep::Load load;
+    load.definition = row.is_object() ? row : nlohmann::json::object();
+    load.heat = kind;
+    if (kind == Heat::Held && !load.definition.contains("temp_c")) load.definition["temp_c"] = temperature;
+    const auto faces = load.definition.find("faces");
+    if (faces != load.definition.end() && faces->is_array())
+      for (const auto &face : *faces) load.selectors.push_back(boundarySelector(face));
+    else if (faces != load.definition.end()) load.selectors.push_back(boundarySelector(*faces));
+    else if (load.definition.contains("face")) load.selectors.push_back(load.definition["face"]);
+    else load.selectors.push_back(boundarySelector(row));
+    load.resolved.resize(load.selectors.size());
+    prep.loads.push_back(std::move(load));
+  };
+  const auto rows = [](const nlohmann::json &from, const char *key) {
+    return from.contains(key) && from[key].is_array() ? from[key] : nlohmann::json::array();
+  };
+  if (s.heat == Study::Heat::FromStudy) {
+    const auto source = std::find_if(studies_.begin(), studies_.end(), [&](const Study &other) {
+      return other.id == s.heatStudy && other.type == StudyType::ThermalFea;
+    });
+    if (source == studies_.end()) return "The heat study that gives the temperatures is gone. Pick another one under Heat.";
+    const nlohmann::json record = studyToJson(*source);
+    prep.heat = heatSettings(*source);
+    applyHeatRecord(prep.heat, record);
+    for (const auto &row : rows(record, "fixtures")) add(row, Heat::Held, source->thermFixTempC);
+    for (const auto &row : rows(record, "loads")) add(row, Heat::Load, 0.0);
+  } else if (s.heat == Study::Heat::Given) {
+    Study page;
+    page.materialKey = s.materialKey;
+    prep.heat = heatSettings(page);
+    if (!s.heatFaces.contains("conductivity_w_mk"))
+      return "This study does not say how well the part conducts heat. Pick a heat study under Heat instead.";
+    applyHeatRecord(prep.heat, s.heatFaces);
+    for (const char *list : {"hot_faces", "cold_faces"})
+      for (const auto &row : rows(s.heatFaces, list)) {
+        double temperature = 0.0;
+        if (!finiteNumber(row, "temperature", temperature)) return "A heated face of this study has no temperature.";
+        add(row, Heat::Held, temperature);
+      }
+    for (auto row : rows(s.heatFaces, "loads")) {
+      if (!row.is_object()) return "A heat load of this study could not be read.";
+      if (!row.contains("type")) row["type"] = row.contains("h_w_m2k") ? "convection" : "flux";
+      add(row, Heat::Load, 0.0);
+    }
+  }
+  return "";
+}
+
 void SimManager::beginExportPrep(
     AppState &st, Study &s, const std::shared_ptr<StaticModalPrep> &prep) {
   const std::string docId = st.docMirror.docId();
@@ -697,6 +790,7 @@ void SimManager::beginExportPrep(
   prep->meshOptions.adaptMaxPasses = s.adaptMaxPasses;
   prep->meshOptions.adaptEtaTarget = s.adaptEtaTarget;
   prep->meshOptions.meshOrder = s.meshOrder;
+  std::string noHeat;
   if (!isFlowFamily(s.type) && s.type != StudyType::Topology) {
     prep->sourceGeometryKey = topologyGeometryKey(st);
     prep->sourceMutationGen = st.docMirror.mutationGen();
@@ -734,6 +828,7 @@ void SimManager::beginExportPrep(
     };
     gather("loads", false);
     if (takesWeight(s.type)) gather("masses", true);
+    if (heated(s)) noHeat = gatherHeat(s, *prep);
   }
   staticModalPrep_ = prep;
   prepInFlight_ = true;
@@ -747,6 +842,10 @@ void SimManager::beginExportPrep(
   runningStudyId_ = s.id;
   st.status = kSimPreparingStatus;
   st.statusKind = 0;
+  if (!noHeat.empty()) {
+    failStaticModalPrep(st, prep, noHeat);
+    return;
+  }
 
   st.rpc.call(
       "doc_export_step",
@@ -1160,21 +1259,8 @@ void SimManager::finishStaticModalPrep(
       study["material"] = std::move(material);
     }
     if (prep->type == StudyType::ThermalFea) {
-      const auto authoredMaterial = record.find("material");
-      for (const char *key : {"k_w_mk", "cp_j_kgk"})
-        if (record.contains(key) &&
-            (authoredMaterial == record.end() || !authoredMaterial->is_object() ||
-             !authoredMaterial->contains(key)))
-          study["material"][key] = record[key];
-      if (authoredMaterial != record.end() && authoredMaterial->is_object() &&
-          authoredMaterial->contains("conductivity_w_mk") &&
-          !authoredMaterial->contains("k_w_mk"))
-        study["material"]["k_w_mk"] = (*authoredMaterial)["conductivity_w_mk"];
-      if (record.contains("conductivity_w_mk"))
-        study["material"]["k_w_mk"] = record["conductivity_w_mk"];
-      if (record.contains("specific_heat_j_kgk"))
-        study["material"]["cp_j_kgk"] = record["specific_heat_j_kgk"];
-      copyNativeKeys(study, record, {"transient", "k_w_mk"});
+      applyHeatRecord(study, record);
+      copyNativeKeys(study, record, {"k_w_mk"});
       if (study.contains("transient") && study["transient"].is_object())
         study["transient"]["plot_frames"] = 48; // states to play over time
     }
@@ -1208,6 +1294,45 @@ void SimManager::finishStaticModalPrep(
         copyNativeKeys(mass, load.definition, {"mass_g", "at"});
         study["masses"].push_back(std::move(mass));
       }
+    if (isStaticFamily(prep->type) && record.contains("temperature")) {
+      const auto &given = record["temperature"];
+      nlohmann::json &out = study["temperature"];
+      copyNativeKeys(out, given, {"uniform_c", "reference_c"});
+      if (!prep->heat.is_null()) {
+        nlohmann::json heat = {{"material", prep->heat["material"]}, {"fixtures", nlohmann::json::array()},
+                               {"loads", nlohmann::json::array()}};
+        copyNativeKeys(heat, prep->heat, {"transient"});
+        for (const auto &load : prep->loads) {
+          if (load.heat == StaticModalPrep::Load::Heat::None) continue;
+          nlohmann::json faces = facesOf(load);
+          if (faces.is_null()) {
+            failStaticModalPrep(st, prep, "A face of the heat study was not found on the part. Pick it again there.");
+            return;
+          }
+          if (load.heat == StaticModalPrep::Load::Heat::Held) {
+            forEachBoundaryFaceset(faces, [&](nlohmann::json face) {
+              if (!face.contains("temp_c")) face["temp_c"] = load.definition["temp_c"];
+              heat["fixtures"].push_back(std::move(face));
+            });
+          } else {
+            nlohmann::json item = {{"faces", std::move(faces)}};
+            heatLoad(item, load.definition);
+            heat["loads"].push_back(std::move(item));
+          }
+        }
+        out["heat"] = std::move(heat);
+      }
+      const double alpha = given.value("alpha_per_k", prep->heatAlpha);
+      auto &material = study["material"];
+      if (material.contains("per_body")) {
+        for (auto &body : material["per_body"])
+          if (body.is_object() && !body.contains("alpha_per_k") && given.contains("alpha_per_k")) body["alpha_per_k"] = alpha;
+        if (material.contains("default") && material["default"].is_object() && !material["default"].contains("alpha_per_k"))
+          material["default"]["alpha_per_k"] = alpha;
+      } else if (!material.contains("alpha_per_k") || given.contains("alpha_per_k")) {
+        material["alpha_per_k"] = alpha;
+      }
+    }
     if (prep->type == StudyType::FreqResponse) {
       const Shake shake = shakeOf(record);
       auto &motion = study["base_motion"];
@@ -1238,7 +1363,7 @@ void SimManager::finishStaticModalPrep(
   if (vibrates(prep->type) ? forces : takesWeight(prep->type) || prep->type == StudyType::ThermalFea) {
     nlohmann::json loads = nlohmann::json::array();
     for (const auto &load : prep->loads) {
-      if (load.mass) continue;
+      if (load.mass || load.heat != StaticModalPrep::Load::Heat::None) continue;
       const auto &row = load.definition;
       nlohmann::json points = facesOf(load);
       if (prep->type == StudyType::ThermalFea && points.is_null()) {
@@ -1249,22 +1374,7 @@ void SimManager::finishStaticModalPrep(
       if (points.is_null()) points = {{"facesets", nlohmann::json::array()}};
       nlohmann::json item = {{"faces", std::move(points)}};
       if (prep->type == StudyType::ThermalFea) {
-        const bool convection =
-            row.value("type", std::string()) == "convection" ||
-            (row.value("type", std::string()) != "flux" &&
-             row.value("thermal_kind", 0) == 1);
-        item["type"] = convection ? "convection" : "flux";
-        if (convection) {
-          item["h"] = row.contains("h") ? row["h"] : row.value("h_w_m2k", nlohmann::json(10.0));
-          item["t_amb_c"] = row.contains("t_amb_c")
-                                  ? row["t_amb_c"]
-                                  : row.value("ambient_c", nlohmann::json(25.0));
-        } else {
-          item["magnitude"] = row.value("type", std::string()) == "flux" &&
-                                      row.contains("magnitude")
-                                  ? row["magnitude"] : row.value("flux_w_m2", nlohmann::json(1000.0));
-          copyNativeKeys(item, row, {"schedule"});
-        }
+        heatLoad(item, row);
       } else {
         const bool pressure = row.value("type", std::string()) == "pressure" ||
                               row.contains("pressure");
@@ -1948,7 +2058,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
-                                       "bolts", "welds", "contact", "plasticity", "body_load", "steady_load"});
+                                       "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -2146,19 +2256,12 @@ void SimManager::runThermalFea(AppState &st, Study &s) {
              "Add a thermal boundary condition before running");
     return;
   }
-  const int mi = materialIndexByKey(s.materialKey);
   auto prep = std::make_shared<StaticModalPrep>();
   prep->type = s.type;
-  prep->thermalMaterial = {{"k_w_mk", s.thermK}, {"cp_j_kgk", s.thermCp}};
-  if (mi >= 0)
-    prep->thermalMaterial["density_g_cm3"] = materials()[mi].density_g_cm3;
+  const nlohmann::json own = heatSettings(s);
+  prep->thermalMaterial = own["material"];
   prep->thermFixTempC = s.thermFixTempC;
-  if (s.thermTransient && s.thermTEndS > 0) {
-    prep->thermalTransient = {{"t_end_s", s.thermTEndS},
-                              {"t_init_c", s.thermTInitC}};
-    if (s.thermDtS > 0)
-      prep->thermalTransient["dt_s"] = s.thermDtS;
-  }
+  if (own.contains("transient")) prep->thermalTransient = own["transient"];
   beginExportPrep(st, s, prep);
 }
 

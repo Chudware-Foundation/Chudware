@@ -70,7 +70,7 @@ struct Shot {
     size_t index = 0;
     double since = 0.0, started = 0.0;
     int studies = 0;
-    bool clicked = false;
+    bool clicked = false, scrolled = false;
     bool pointed = false;       // the pointer rests on the result
     scenario_detail::SceneShotInput pointer;
     std::string dir, capture;
@@ -1544,6 +1544,53 @@ void buildStates() {
         d["adv"]["therm_dt_s"] = 3.0;
         return heat(st, d);
     }, true});
+    // The wall is hot outside and the machine under it is cold, and the bolt holes keep it from growing.
+    const auto hot = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array();
+        d["temperature"] = {{"hot_faces", json::array({{{"face", wallOuter(st)}, {"temperature", 120.0}}})},
+                            {"cold_faces", json::array({{{"face", bore(st, 35, 18)}, {"temperature", 20.0}},
+                                                         {{"face", bore(st, 35, -18)}, {"temperature", 20.0}}})},
+                            {"loads", json::array({{{"face", wallInner(st)}, {"h_w_m2k", 25.0}, {"t_amb_c", 30.0}}})},
+                            {"conductivity_w_mk", 167.0}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"heat_stress", "sim_new_static", hot, true});
+    s.push_back({"heat_stress_settings", "sim_new_static", hot, false, 60, "@Loads"});
+    // The same temperatures from a heat study of the part.
+    static std::string source, linked;
+    s.push_back({"heat_stress_source", "sim_new_thermal_fea", [=](AppState& st, json& d) {
+        source = st.simManager->activeStudyId();
+        json cold = bore(st, 35, 18), other = bore(st, 35, -18), warm = wallOuter(st);
+        cold["temp_c"] = other["temp_c"] = 20.0;
+        warm["temp_c"] = 120.0;
+        d["fixtures"] = json::array({cold, other, warm});
+        d["loads"] = json::array({{{"type", "force"}, {"vec", {0, 0, 0}}, {"faces", json::array({wallInner(st)})},
+                                   {"thermal_kind", 1}, {"h_w_m2k", 25.0}, {"t_amb_c", 30.0}}});
+        return true;
+    }});
+    s.push_back({"heat_stress_linked", "sim_new_static", [=](AppState& st, json& d) {
+        hot(st, d);
+        d["temperature"] = {{"heat_study", source}};
+        linked = st.simManager->activeStudyId();
+        return true;
+    }, true});
+    // A hotter wall in that heat study makes the stress above out of date.
+    s.push_back({"heat_stress_outdated", nullptr, nullptr, false, 60, nullptr, [](AppState& st, int) {
+        auto& sm = *st.simManager;
+        std::string err;
+        const bool had = sm.selectStudyById(st, linked) && sm.activeStudySolved();
+        json d = sm.selectStudyById(st, source) ? sm.activeStudyDefinition() : json();
+        if (!had || !d.is_object()) problem("the solved study or its heat study is gone");
+        else {
+            for (auto& face : d["fixtures"]) if (face.value("temp_c", 0.0) > 100.0) face["temp_c"] = 150.0;
+            if (!sm.configureActiveStudy(st, d, err)) problem("the heat study could not be changed: " + err);
+            else if (!sm.selectStudyById(st, linked) || sm.activeStudySolved())
+                problem("the stress of the old temperatures is still shown as solved");
+        }
+        return State::Step::Done;
+    }});
     // Slow enough for the built-in solver to accept.
     s.push_back({"flow", "sim_new_flow", [](AppState&, json& d) {
         d["flow"]["fluid"] = 1;  // water
@@ -1807,6 +1854,11 @@ void simVisualTick(AppState& st) {
             return;
         }
         if (s.view && s.view[0] == '@' && !g.clicked) problem(std::string("could not click ") + (s.view + 1));
+        if (s.name == "heat_stress_settings" && !g.scrolled) {  // the card stands below the first screen
+            scenario_detail::shotScrollTo("Expansion");
+            if (pipingNow() - g.since < 12.0) return;
+            g.scrolled = true;
+        }
         capture(s.name + "_setup");
         g.report["states"].push_back({{"name", s.name}});
         to(s.run && wanted(s.name) ? 4 : 9);

@@ -443,3 +443,94 @@ TEST_CASE("a mass that stands off the tip of a turning arm swings as the pull on
     CHECK(out["freqs_hz"][0].get<double>() == doctest::Approx(std::sqrt(square - spin * spin) / 6.283185307179586).epsilon(0.01));
     CHECK(out["freqs_hz"][1].get<double>() == doctest::Approx(std::sqrt(square) / 6.283185307179586).epsilon(0.01));
 }
+
+TEST_CASE("a heated bar between two walls is pressed as the theory says, also from a heat study") {
+    const Box bar{0, 0, 0, 60, 10, 10};
+    json s = study({bar}, 5.0, 0.3);
+    s["material"]["alpha_per_k"] = 1.2e-5;
+    const auto roller = [&](int axis, double at) {
+        json f = face(bar, axis, at);
+        f["dofs"] = {axis};
+        return f;
+    };
+    s["fixtures"] = {roller(0, 0.0), roller(1, 0.0), roller(2, 0.0)};
+    s["temperature"] = {{"uniform_c", 120.0}};
+    const json loose = solved(s);
+    CHECK(most(loose, "max_von_mises_raw_mpa") < 1e-3);
+    CHECK(loose["displacement"].size() == loose["temperature"].size() * 3);
+    CHECK(most(loose, "max_disp_mm") == doctest::Approx(1.2e-3 * std::sqrt(60.0 * 60 + 200)).epsilon(1e-5));
+    s["fixtures"].push_back(roller(0, 60.0));
+    const json held = solved(s);
+    CHECK(most(held, "max_von_mises_mpa") == doctest::Approx(240.0).epsilon(1e-6));
+    CHECK(most(held, "min_principal_mpa") == doctest::Approx(-240.0).epsilon(1e-6));
+    CHECK(held["reactions"]["equilibrium_error_pct"].get<double>() < 1e-3);
+    // The same from a heat study: 20 degrees at one end and 220 at the other are 100 more on average.
+    s["temperature"] = {{"reference_c", 20.0},
+                        {"heat", {{"material", {{"k_w_mk", 50.0}}}, {"fixtures", {face(bar, 0, 0.0), face(bar, 0, 60.0)}}}}};
+    s["temperature"]["heat"]["fixtures"][0]["temp_c"] = 20.0;
+    s["temperature"]["heat"]["fixtures"][1]["temp_c"] = 220.0;
+    const json graded = solved(s);
+    // Such a bar would also bow its end faces, which the walls press flat: more stress there, and none of it in the middle.
+    int middle = 0;
+    for (std::size_t i = 0; i < graded["temperature"].size(); ++i)
+        if (std::abs(graded["temperature"][i].get<double>() - 120.0) < 15.0) {
+            ++middle;
+            CHECK(graded["stress_xx"][i].get<double>() == doctest::Approx(-240.0).epsilon(0.02));
+        }
+    CHECK(middle > 5);
+    CHECK(most(graded, "max_von_mises_mpa") > 240.0);
+    CHECK(graded["temperature_load"]["max_c"].get<double>() == doctest::Approx(220.0));
+    // Half way on the way to the load.
+    CHECK(most(solved(at_load(s, 0.5)), "max_von_mises_mpa") ==
+          doctest::Approx(0.5 * most(graded, "max_von_mises_mpa")).epsilon(1e-6));
+}
+
+TEST_CASE("a heated bar closes its gap first and is pressed by the rest") {
+    // 0.03 mm of room, and 0.072 mm of expansion: the wall is as stiff as steel and 60 mm long too, but stays cold.
+    const Box bar{0, 0, 0, 60, 10, 10}, wall{60.03, 0, 0, 60, 10, 10};
+    json s = study({bar, wall}, 5.0, 0.0);
+    const json steel = s["material"];
+    json hot = steel, cold = steel;
+    hot["alpha_per_k"] = 1.2e-5;
+    cold["alpha_per_k"] = 0.0;
+    s["material"] = {{"per_body", {{"1", hot}, {"2", cold}}}};
+    s["fixtures"] = {face(bar, 0, 0.0), face(wall, 0, 120.03)};
+    s["contact"] = {{"max_gap_mm", 0.05}};
+    s["temperature"] = {{"uniform_c", 120.0}};
+    const json out = solved(s);
+    const auto force = [](double pressed_mm) { return 100 * kE * pressed_mm / 120.03; };
+    CHECK(out["reactions"]["equilibrium_error_pct"].get<double>() < 0.1);
+    // The held end cannot widen, which adds stress there but leaves the force as it is. The contact springs give way a
+    // little (P16), so the force lies between those with and without the largest overlap that the result states.
+    const json& pair = out["contact"]["pairs"][0];
+    CHECK(pair["contact_force_n"].get<double>() < 1.0001 * force(0.072 - 0.03));
+    CHECK(pair["contact_force_n"].get<double>() > force(0.072 - 0.03 - pair["max_penetration_mm"].get<double>()));
+    CHECK(pair["max_penetration_mm"].get<double>() < 0.01 * (0.072 - 0.03));
+}
+
+TEST_CASE("heat that a study cannot carry is refused and not left out") {
+    const Box bar{0, 0, 0, 60, 10, 10};
+    json s = study({bar}, 5.0, 0.3);
+    s["fixtures"].push_back(face(bar, 0, 0.0));
+    s["temperature"] = {{"uniform_c", 120.0}};
+    const auto refused = [](const json& out, const char* why) {
+        CHECK(out["ok"] == false);
+        CHECK_MESSAGE(out.value("error", "").find(why) != std::string::npos, out.value("error", ""));
+    };
+    refused(fea_run_static(s), "alpha_per_k");
+    s["material"]["alpha_per_k"] = 1.2e-5;
+    refused(fea_run_modal(s, 3), "temperature");
+    refused(fea_run_buckling(s, 3, 1e6), "temperature");
+    refused(fea_run_fatigue(s), "temperature");
+    json bad = s;
+    bad["temperature"] = {{"uniform", 120.0}};
+    refused(fea_run_static(bad), "unknown key");
+    bad["temperature"] = json::object();
+    refused(fea_run_static(bad), "either uniform_c or heat");
+    bad["temperature"] = {{"uniform_c", -300.0}};
+    refused(fea_run_static(bad), "-273.15");
+    bad = s;
+    bad["bolts"] = json::array({json::object()});
+    CHECK(fea_run_static(bad)["ok"] == false);
+    CHECK(solved(s)["warnings"].dump().find("heat_at_fixed_face") != std::string::npos);
+}

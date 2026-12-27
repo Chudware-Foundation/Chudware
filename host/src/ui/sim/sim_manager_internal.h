@@ -143,6 +143,35 @@ inline const char *pullIssue(const Study &s) {
   }
   return nullptr;
 }
+// Studies that turn heat into stress.
+inline bool heated(const Study &s) { return isStaticFamily(s.type) && s.heat != Study::Heat::None; }
+// Typical expansion by the name of the material, in 1e-6 per K, or 0. The same values as in services/mcp/cad_common.py.
+inline double typicalGrowth(const std::string &key) {
+  const int mi = SimManager::materialIndexByKey(key);
+  if (mi < 0) return 0.0;
+  std::string name;
+  for (const char c : SimManager::materials()[mi].name) name += (char)std::tolower((unsigned char)c);
+  for (const auto &[word, growth] : {std::pair{"stainless", 17.0}, {"aluminum", 23.5}, {"aluminium", 23.5}, {"titanium", 8.6},
+                                     {"steel", 12.0}, {"brass", 20.0}, {"abs", 90.0}, {"pla", 70.0}}) {
+    const std::size_t at = name.find(word), end = at + std::strlen(word);
+    if (at != std::string::npos && (at == 0 || !std::isalnum((unsigned char)name[at - 1])) &&
+        (end == name.size() || !std::isalnum((unsigned char)name[end])))
+      return growth;
+  }
+  return 0.0;
+}
+inline double growthOf(const Study &s) { return s.heatGrowth != 0.0 ? s.heatGrowth : typicalGrowth(s.materialKey); }
+// What is wrong with the heat settings, or null.
+inline const char *heatIssue(const Study &s) {
+  if (!heated(s)) return nullptr;
+  if (!s.bolts.empty()) return "Heat does not work with bolts yet. Switch one of them off.";
+  if (!std::isfinite(s.heatFreeC) || s.heatFreeC < -273.15) return "Enter the temperature at which the part is free of stress.";
+  if (s.heat == Study::Heat::Uniform && (!std::isfinite(s.heatC) || s.heatC < -273.15)) return "Enter the temperature of the part.";
+  if (s.heat == Study::Heat::Uniform && s.heatC == s.heatFreeC) return "At this temperature the part is free of stress. Change one of the two.";
+  if (s.heat == Study::Heat::FromStudy && s.heatStudy.empty()) return "Pick the heat study that gives the temperatures.";
+  if (!std::isfinite(growthOf(s)) || growthOf(s) == 0.0) return "Enter how much the material expands per degree.";
+  return nullptr;
+}
 // Weight or rotation is a load case of its own.
 inline bool pullsItself(const Study &s) {
   return takesWeight(s.type) && (s.pulled || (s.spins && takesRotation(s.type))) && !pullIssue(s);
@@ -515,6 +544,7 @@ inline bool hasYieldField(const Study &s, const std::string &chunk) {
   if (chunk == "plastic_strain") return yieldedShare(s) > 0.0;
   if (chunk == "permanent_disp")
     return yieldedShare(s) > 0.0 && finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays);
+  if (chunk == "temperature") return s.advResult.is_object() && s.advResult.contains("temperature_load");
   return true;
 }
 
@@ -548,6 +578,8 @@ inline const ResultField kStaticFields[] = {
     // Only in the result of a part that may yield.
     {"plastic_strain", "Plastic strain", 2},
     {"permanent_disp", "Movement left after unloading", 1},
+    // Only in the result of a study with heat.
+    {"temperature", "Temperature", 2},
 };
 inline const int kNStaticFields =
     (int)(sizeof(kStaticFields) / sizeof(kStaticFields[0]));
@@ -866,6 +898,7 @@ struct SimManager::StaticModalPrep {
     std::vector<nlohmann::json> selectors;
     std::vector<nlohmann::json> resolved;
     bool mass = false; // a row of study.masses
+    enum class Heat { None, Held, Load } heat = Heat::None; // of the heat study inside a stress study
   };
 
   core::SimClient *sim = nullptr;
@@ -890,6 +923,8 @@ struct SimManager::StaticModalPrep {
   nlohmann::json fatigue;
   nlohmann::json thermalMaterial;
   nlohmann::json thermalTransient;
+  nlohmann::json heat; // material and transient of the heat study inside a stress study
+  double heatAlpha = 0.0; // expansion per K for a material that states none
   float thermFixTempC = 0.0f;
   // Topology: the canonical study snapshot taken at Run, its normalized material, every
   // unique document selector to resolve (doc_face_points) and the resolutions (same order).
@@ -1711,8 +1746,12 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     blocker = issue;
     return false;
   }
-  // Tightening the bolts is a load of its own, and so are weight and rotation.
-  const bool alone = pullsItself(s) || (s.type == StudyType::Contact && !s.bolts.empty());
+  if (const char *issue = heatIssue(s)) {
+    blocker = issue;
+    return false;
+  }
+  // Tightening the bolts is a load of its own, and so are weight, rotation and heat.
+  const bool alone = pullsItself(s) || heated(s) || (s.type == StudyType::Contact && !s.bolts.empty());
   if (!forceCount(s) && !alone) {
     blocker = takesWeight(s.type) ? "Add a force, a pressure or the part's own weight." : "Add a force or pressure load.";
     return false;

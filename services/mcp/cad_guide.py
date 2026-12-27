@@ -156,6 +156,10 @@ WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
     {"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} a wheel;
     "alpha_rad_s2":[0,0,50] in it adds starting or braking. "masses" adds what is bolted on. Leave weight
     out only when body_load.force_n is small against the loads.
+  heat: temperature={"uniform_c":120,"reference_c":20} on run_fea_static and run_fea_contact, or the
+    hot_faces, cold_faces and loads of run_fea_thermal in it. Give alpha_per_k from the data sheet.
+    A part that is free to grow has no stress: fix only what really cannot move, and hold the rest with
+    "dofs". "transient" gives the stress at t_end_s: the worst moment can be earlier, so try a few times.
   pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
     the end caps too, or add that force when the model is an open tube.
 

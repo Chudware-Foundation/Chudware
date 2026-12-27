@@ -106,6 +106,7 @@ std::vector<double> node_yield_mpa(const nlohmann::json& result, const std::vect
 // principal fields; missing data is never represented as a fabricated zero field.
 // yield_mpa holds one value, or one per volume node.
 // plastic_strain (n) and permanent (n*3, mm) come from a study with yielding, else empty.
+// temperature_c (n) comes from a study with heat, else empty.
 // Per-component displacement chunks remain available as disp_x/y/z.
 std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& vol_points,
@@ -118,7 +119,8 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& max_shear,
                            const std::vector<double>& yield_mpa, const nlohmann::json& summary,
                            std::string& why, const std::vector<double>& plastic_strain = {},
-                           const std::vector<double>& permanent = {});
+                           const std::vector<double>& permanent = {},
+                           const std::vector<double>& temperature_c = {});
 
 // Build the fatigue-result overlay AICM (best-effort, never throws; "" on failure).
 // Carries "fatigue_fos", "life_log10" (dimensionless log10 cycles), and

@@ -9489,13 +9489,14 @@ def _persist_study(doc_id: str, record: dict, *, raise_errors: bool = False) -> 
 # --------------------------------------------------- thermal helpers
 
 # Typical thermal properties by material FAMILY — (family word, conductivity W/(m·K), specific
-# heat J/(kg·K)) — the last resort when the materials registry carries no value for a material.
+# heat J/(kg·K), expansion 1/K near room temperature) — the last resort when the materials registry
+# carries no value for a material.
 # Engineering nominals (handbook values). The family word must be a WHOLE word of the material's
 # name and the longest word wins, so "stainless steel" is stainless (16), never steel (50).
 _THERMAL_FAMILY_DEFAULTS = tuple(sorted(
-    (("stainless", 16.0, 500.0), ("aluminum", 205.0, 900.0), ("aluminium", 205.0, 900.0),
-     ("titanium", 22.0, 520.0), ("steel", 50.0, 490.0), ("brass", 109.0, 380.0),
-     ("abs", 0.17, 1400.0), ("pla", 0.13, 1800.0)),
+    (("stainless", 16.0, 500.0, 1.7e-5), ("aluminum", 205.0, 900.0, 2.35e-5), ("aluminium", 205.0, 900.0, 2.35e-5),
+     ("titanium", 22.0, 520.0, 8.6e-6), ("steel", 50.0, 490.0, 1.2e-5), ("brass", 109.0, 380.0, 2.0e-5),
+     ("abs", 0.17, 1400.0, 9.0e-5), ("pla", 0.13, 1800.0, 7.0e-5)),
     key=lambda row: -len(row[0])))
 
 
@@ -9504,10 +9505,11 @@ def _positive_number(value: Any) -> bool:
             and math.isfinite(value) and value > 0)
 
 
-def material_thermal_props(name: Any) -> tuple:
+def material_thermal_props(name: Any, *, expansion: bool = False) -> tuple:
     """(props, assumptions) — thermal conductivity and specific heat for a material NAME.
 
-    `props` holds "conductivity_w_mk" and "cp_j_kgk", each only when it could be resolved. A
+    `props` holds "conductivity_w_mk" and "cp_j_kgk", or with `expansion` "alpha_per_k" alone,
+    each only when it could be resolved. A
     value comes from the materials registry record (material_get) when the record has one,
     otherwise from the family default table; every family default is listed in `assumptions`
     as {property, value, source: "family default", family} so the reply can say it was ASSUMED.
@@ -9517,12 +9519,13 @@ def material_thermal_props(name: Any) -> tuple:
     basis = rec.get("property_basis") if isinstance(rec, dict) else None
     basis = basis if isinstance(basis, dict) else {}
     registry = {"conductivity_w_mk": basis.get("thermal_conductivity_w_m_k"),
-                "cp_j_kgk": basis.get("specific_heat_j_kg_k")}
+                "cp_j_kgk": basis.get("specific_heat_j_kg_k"),
+                "alpha_per_k": basis.get("thermal_expansion_per_k")}
     words = set(re.findall(r"[a-z0-9]+", _material_norm(label)))
     family = next((row for row in _THERMAL_FAMILY_DEFAULTS if row[0] in words), None)
     props: dict = {}
     assumptions: list = []
-    for prop, column in (("conductivity_w_mk", 1), ("cp_j_kgk", 2)):
+    for prop, column in ((("alpha_per_k", 3),) if expansion else (("conductivity_w_mk", 1), ("cp_j_kgk", 2))):
         if _positive_number(registry[prop]):
             props[prop] = float(registry[prop])
         elif family is not None:

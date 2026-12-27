@@ -1437,6 +1437,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/stress_path.cpp
       sim/shaking_study.cpp
       sim/body_load.cpp
+      sim/heat_load.cpp
       sim/fea_run.cpp
       sim/fea_fatigue.cpp
       sim/fea_adaptive.cpp

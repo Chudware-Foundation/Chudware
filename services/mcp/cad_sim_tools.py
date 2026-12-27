@@ -357,6 +357,7 @@ _MATERIAL_INPUT_KEY_NORMS = frozenset(
         "conductivitywmk",
         "kwmk",
         "cpjkgk",
+        "alphaperk",
     }
 )
 
@@ -529,7 +530,7 @@ def _resolve_study_material(
             raise ValueError(
                 f"material has unsupported properties {unknown!r}; refusing to ignore them. "
                 "Use E_mpa, nu, density_g_cm3, yield_mpa, ultimate_mpa, endurance_mpa, "
-                "conductivity_w_mk/k_w_mk, or cp_j_kgk."
+                "conductivity_w_mk/k_w_mk, cp_j_kgk, or alpha_per_k."
             )
 
     thermal = analysis in ("thermal_steady", "thermal_transient")
@@ -1470,6 +1471,252 @@ def _build_mass_specs(d: str, masses) -> list:
     return specs
 
 
+_TEMPERATURE_SHAPE = (
+    '{"uniform_c": 120, "reference_c": 20}, or the faces and loads of run_fea_thermal: '
+    '{"hot_faces": [{"face": <query>, "temperature": 200}], "cold_faces": [...], "loads": [...], "transient": {...}}')
+
+
+def _build_temperature(d: str, temperature: Any, mat: dict, notes: list) -> tuple[dict, dict, dict]:
+    """`temperature` -> (the solver's study key, what the saved study keeps, the material with its expansion)."""
+    if temperature is None:
+        return {}, {}, mat
+    if not isinstance(temperature, dict) or not temperature:
+        raise ValueError(f"temperature must be {_TEMPERATURE_SHAPE}, got {temperature!r}.")
+    heat_keys = {"hot_faces", "cold_faces", "loads", "transient", "conductivity_w_mk", "specific_heat_j_kgk"}
+    _reject_ignored_fields(temperature, {"uniform_c", "reference_c", "alpha_per_k", *heat_keys}, "temperature")
+    given = {k: v for k, v in temperature.items() if v is not None}
+    if ("uniform_c" in given) == bool(heat_keys & set(given)):
+        raise ValueError(f"temperature needs either uniform_c or the faces of a heat study: {_TEMPERATURE_SHAPE}.")
+    study: dict = {"reference_c": _finite_float(given.get("reference_c", 20.0), "temperature.reference_c")}
+
+    def with_expansion(leaf: dict) -> dict:
+        alpha = given.get("alpha_per_k", leaf.get("alpha_per_k"))
+        if alpha is None:
+            props, assumed = material_thermal_props(leaf.get("name"), expansion=True)
+            alpha = props.get("alpha_per_k")
+            if alpha is None:
+                raise ValueError(
+                    f"No thermal expansion is known for {leaf.get('name') or 'this material'}. Pass alpha_per_k in the "
+                    "material or in temperature: about 1.2e-5 for steel and 2.35e-5 for aluminium.")
+            for item in assumed:
+                notes.append(f"thermal expansion of {leaf.get('name')}: {alpha:g} per K assumed, typical for "
+                             f"{item['family']}. The stress is proportional to it: pass alpha_per_k from the data sheet.")
+        alpha = _finite_float(alpha, "alpha_per_k")
+        if not -1e-4 < alpha < 1e-3:
+            raise ValueError(f"alpha_per_k is the expansion per degree, about 1.2e-5 for steel, got {alpha:g}.")
+        return {**leaf, "alpha_per_k": alpha}
+
+    if "per_body" in mat:
+        if "alpha_per_k" in given:
+            raise ValueError("With a material per body, give alpha_per_k in each material and not in temperature.")
+        mat = {**mat, "per_body": {k: with_expansion(v) for k, v in mat["per_body"].items()}}
+        if "default" in mat:
+            mat["default"] = with_expansion(mat["default"])
+    else:
+        mat = with_expansion(mat)
+    if "uniform_c" in given:
+        study["uniform_c"] = _finite_float(given["uniform_c"], "temperature.uniform_c")
+        if study["uniform_c"] == study["reference_c"]:
+            raise ValueError("temperature.uniform_c equals reference_c, so nothing expands.")
+        return {"temperature": study}, {"temperature": given}, mat
+    faces = {}
+    for key in ("hot_faces", "cold_faces", "loads"):
+        faces[key] = _norm_bc_list(
+            require_list(given.get(key) or [], f"temperature.{key}", "a list as in run_fea_thermal"),
+            f"temperature.{key}", notes=notes)
+    heating = _norm_transient(given["transient"]) if "transient" in given else None
+    fixtures, loads, driving = _thermal_boundaries(
+        d, faces["hot_faces"], faces["cold_faces"], faces["loads"], heating["t_init_c"] if heating else None)
+    if not driving:
+        raise ValueError("temperature has no heat in it: give hot_faces, cold_faces or loads as in run_fea_thermal.")
+    leaf = mat.get("default") or next(iter(mat["per_body"].values())) if "per_body" in mat else mat
+    if "per_body" in mat and "conductivity_w_mk" not in given:
+        raise ValueError("The heat study takes one conductivity for all bodies: pass temperature.conductivity_w_mk, or "
+                         "uniform_c when the parts are equally hot.")
+    props, assumed = material_thermal_props(leaf.get("name"))
+    heat_material = {}
+    for key, name in (("conductivity_w_mk", "k_w_mk"), ("specific_heat_j_kgk", "cp_j_kgk")):
+        if key == "specific_heat_j_kgk" and heating is None:
+            continue
+        own = "conductivity_w_mk" if key == "conductivity_w_mk" else "cp_j_kgk"
+        value = given.get(key, leaf.get(own, leaf.get(name, props.get(own))))
+        if value is None:
+            raise ValueError(f"temperature needs {key}: none is known for {leaf.get('name') or 'this material'}.")
+        heat_material[name] = _finite_float(value, f"temperature.{key}")
+        if heat_material[name] <= 0.0:
+            raise ValueError(f"temperature.{key} must be > 0.")
+        for item in assumed:
+            if item["property"] == own and value == item["value"] and key not in given and own not in leaf:
+                notes.append(f"{key} of {leaf.get('name')}: {value:g} assumed, typical for {item['family']}")
+    if heating is not None:
+        heat_material["density_g_cm3"] = _finite_float(leaf.get("density_g_cm3"), "material.density_g_cm3")
+    study["heat"] = {"material": heat_material, "fixtures": fixtures, "loads": loads}
+    given = {**given, "conductivity_w_mk": heat_material["k_w_mk"]}
+    if heating is not None:
+        study["heat"]["transient"] = heating
+        given["specific_heat_j_kgk"] = heat_material["cp_j_kgk"]
+    return {"temperature": study}, {"temperature": given}, mat
+
+
+def _norm_transient(transient) -> dict:
+    """The `transient` of a heat study, checked: {t_end_s, dt_s, t_init_c, frame_times_s, capacitance}."""
+    transient = require_mapping(
+        transient, "transient", 'a dict like {"t_end_s": 60, "dt_s": 0.5}'
+    )
+    unknown = set(transient) - {
+        "t_end_s",
+        "dt_s",
+        "t_init_c",
+        "frame_times_s",
+        "capacitance",
+    }
+    if unknown:
+        raise ValueError(
+            f"transient has unsupported fields {sorted(unknown)!r}; refusing to "
+            "ignore them."
+        )
+    if "t_end_s" not in transient:
+        raise ValueError("transient needs t_end_s in seconds.")
+    t_end = _finite_float(transient["t_end_s"], "transient.t_end_s")
+    if t_end <= 0.0:
+        raise ValueError("transient.t_end_s must be > 0.")
+    dt = (
+        _finite_float(transient["dt_s"], "transient.dt_s")
+        if transient.get("dt_s") is not None
+        else 0.0
+    )
+    if dt < 0.0 or dt > t_end:
+        raise ValueError(
+            "transient.dt_s must be > 0 and <= t_end_s when supplied."
+        )
+    if "dt_s" in transient and dt == 0.0:
+        raise ValueError("transient.dt_s must be > 0 when supplied.")
+    t_init = _finite_float(
+        transient.get("t_init_c", 20.0), "transient.t_init_c"
+    )
+    frame_times_raw = transient.get("frame_times_s", [])
+    if not isinstance(frame_times_raw, (list, tuple)):
+        raise ValueError("transient.frame_times_s must be a list.")
+    frame_times = [
+        _finite_float(t, f"transient.frame_times_s[{i}]")
+        for i, t in enumerate(frame_times_raw)
+    ]
+    if any(t < 0.0 or t > t_end for t in frame_times):
+        raise ValueError("transient.frame_times_s must lie in [0,t_end_s].")
+    if any(b <= a for a, b in zip(frame_times, frame_times[1:])):
+        raise ValueError(
+            "transient.frame_times_s must be strictly ascending."
+        )
+    capacitance = (
+        str(transient.get("capacitance", "consistent")).strip().lower()
+    )
+    if capacitance not in ("lumped", "consistent"):
+        raise ValueError(
+            "transient.capacitance must be 'lumped' or 'consistent'."
+        )
+    return {"t_end_s": t_end, "dt_s": dt, "t_init_c": t_init, "frame_times_s": frame_times,
+            "capacitance": capacitance}
+
+
+def _thermal_boundaries(d: str, hot_faces: list, cold_faces: list, loads: list, t_init: Optional[float]) -> tuple:
+    """The solver's temperature faces and heat loads, and whether they heat anything. `t_init` is None in a steady study."""
+    def _faceset(q):
+        faces = _sim_face_points(d, q)
+        # Tighten each planar oracle separately before forming the union:
+        # differently oriented planes must never share one normal.
+        for face in faces:
+            normal = face.get("face_normal")
+            points = face.get("points")
+            if normal and points:
+                norm = math.sqrt(sum(v * v for v in normal))
+                if norm > 0.0 and all(
+                    abs(sum((p[i] - points[0][i]) * normal[i] for i in range(3)))
+                    <= 1e-6 * norm for p in points
+                ):
+                    face["perp_tol_mm"] = 1e-6
+        return _merge_face_sets(faces)
+
+    fixtures = []
+    thermal_driving = False
+    for i, f in enumerate(list(hot_faces) + list(cold_faces)):
+        where = f"temperature_faces[{i}]"
+        if (
+            not isinstance(f, dict)
+            or "temperature" not in f
+            or "face" not in f
+        ):
+            raise ValueError(
+                "each hot/cold face needs {'face': <query>, "
+                f"'temperature': <°C>}}: {f!r}"
+            )
+        _reject_ignored_fields(f, {"face", "temperature"}, where)
+        temp = _finite_float(f["temperature"], f"{where}.temperature")
+        fs = _faceset(f["face"])
+        if fs is None:
+            raise ValueError(
+                f"face query {f['face']!r} resolved to no faces — "
+                "use query_geometry() to confirm."
+            )
+        fs["temp_c"] = temp
+        fixtures.append(fs)
+        thermal_driving = thermal_driving or t_init is None or abs(temp - t_init) > 0.0
+
+    load_specs = []
+    for i, ld in enumerate(loads):
+        where = f"loads[{i}]"
+        if not isinstance(ld, dict) or "face" not in ld:
+            raise ValueError(
+                f"each thermal load needs a 'face' query: {ld!r}"
+            )
+        has_flux = "flux_w_m2" in ld
+        has_film = "h_w_m2k" in ld
+        if has_flux == has_film:
+            raise ValueError(
+                f"{where} needs exactly one of flux_w_m2 or h_w_m2k."
+            )
+        fs = _faceset(ld["face"])
+        if fs is None:
+            raise ValueError(
+                f"load face query {ld['face']!r} resolved to no faces."
+            )
+        fs["selector"] = _selector_text(ld["face"])
+        if has_flux:
+            _reject_ignored_fields(
+                ld, {"face", "flux_w_m2", "schedule"}, where
+            )
+            flux = _finite_float(ld["flux_w_m2"], f"{where}.flux_w_m2")
+            active = _validate_thermal_schedule(
+                ld.get("schedule"), f"{where}.schedule"
+            )
+            spec = {"faces": fs, "type": "flux", "magnitude": flux}
+            if "schedule" in ld and t_init is None:
+                raise ValueError("steady thermal loads cannot have a time schedule")
+            if "schedule" in ld:
+                spec["schedule"] = ld["schedule"]
+            thermal_driving = thermal_driving or (
+                active and abs(flux) > 0.0
+            )
+        else:
+            _reject_ignored_fields(
+                ld, {"face", "h_w_m2k", "t_amb_c"}, where
+            )
+            htc = _finite_float(ld["h_w_m2k"], f"{where}.h_w_m2k")
+            if htc <= 0.0:
+                raise ValueError(f"{where}.h_w_m2k must be > 0.")
+            ambient = _finite_float(
+                ld.get("t_amb_c", 20.0), f"{where}.t_amb_c"
+            )
+            spec = {
+                "faces": fs,
+                "type": "convection",
+                "h": htc,
+                "t_amb_c": ambient,
+            }
+            thermal_driving = thermal_driving or t_init is None or abs(ambient - t_init) > 0.0
+        load_specs.append(spec)
+    return fixtures, load_specs, thermal_driving
+
+
 _BODY_LOADS_SHAPE = (
     '{"gravity_g": [0, 0, -1], "rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 3000, '
     '"alpha_rad_s2": [0, 0, 50]}, '
@@ -1878,6 +2125,7 @@ def _build_static_study(
     welds: Optional[list] = None,
     joint_gap_mm: float = 0.5,
     body_loads: Optional[dict] = None,
+    temperature: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_static / sim_run(analysis="fea_static")."""
     if interfaces is not None:
@@ -1896,7 +2144,7 @@ def _build_static_study(
         'a list of face queries, e.g. ["bottom"] or '
         '[{"of":"face","side":"bottom","pick":"largest"}]',
     )
-    loads = [] if loads is None and body_loads else require_list(
+    loads = [] if loads is None and (body_loads or temperature) else require_list(
         loads,
         "loads",
         "a list of {face query + force/pressure}, e.g. "
@@ -1917,6 +2165,11 @@ def _build_static_study(
     if plasticity is not None:
         mat = {**mat, "plasticity": plasticity}
     body_study, body_saved = _build_body_loads(d, body_loads, mat)
+    if temperature is not None:
+        if bolts:
+            raise ValueError("temperature cannot be combined with bolts yet: how far the bolts expand is not modelled.")
+        heat_study, heat_saved, mat = _build_temperature(d, coerce_json_or_repr(temperature), mat, notes)
+        body_study, body_saved = {**body_study, **heat_study}, {**body_saved, **heat_saved}
     advisor = _advisor_params(learned_advisor, advisor_max_dof)
     # fixtures=[] and "fixtures that resolved to nothing" are DIFFERENT mistakes, and the
     # single old message diagnosed the wrong one — it told a caller who supplied no queries
@@ -1959,7 +2212,7 @@ def _build_static_study(
             }
         )
 
-    # Tightening the bolts is a load case of its own, and so are weight and rotation.
+    # Tightening the bolts is a load case of its own, and so are weight, rotation and heat.
     load_specs = _build_load_specs(d, loads, "static FEA") if loads or not (bolts or body_study) else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "static FEA")
     check = _setup.setup_check(d, fixture_sets, load_specs)
@@ -2117,6 +2370,7 @@ def _build_contact_study(
     closed_fit_gap_mm: Optional[float] = None,
     bolts: Optional[list] = None,
     bolt_friction: Optional[float] = None,
+    temperature: Optional[dict] = None,
     body_loads: Optional[dict] = None,
     friction: Optional[float] = None,
     friction_pairs: Optional[list] = None,
@@ -2189,7 +2443,7 @@ def _build_contact_study(
             )
     ctx = _build_static_study(
         fixtures,
-        [] if load is None and (bolts or body_loads) else require_list(
+        [] if load is None and (bolts or body_loads or temperature) else require_list(
             load,
             "load",
             "a face query plus a force or pressure, e.g. "
@@ -2209,6 +2463,7 @@ def _build_contact_study(
         welds=welds,
         joint_gap_mm=max_gap_mm,
         body_loads=body_loads,
+        temperature=temperature,
     )
     if bolt_friction is not None:
         ctx["study"]["bolt_friction"] = _finite_float(bolt_friction, "bolt_friction")
@@ -2520,6 +2775,7 @@ _EVIDENCE_KEYS = (
     "mesh_quality",
     "reactions",
     "body_load",
+    "temperature_load",
     "plausibility",
     "warnings",
     "provenance",
@@ -5211,6 +5467,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bond_gap_mm: Optional[float] = None,
         welds: Optional[list] = None,
         body_loads: Optional[dict] = None,
+        temperature: Optional[dict] = None,
     ) -> str:
         """Linear-static stress FEA on the current part. Returns max stress, displacement, and FoS.
 
@@ -5233,6 +5490,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    `at` or `moment` the faces share ONE load (a bolt circle).
                    A face query is query_geometry vocabulary ("top", {"of":"face",...}) or a face
                    SID from describe_part / query_geometry ("F58db6d") — a FEATURE id is not a face.
+        temperature : stress from heat, alone or with loads: a part that warms up and cannot expand
+                   freely. {"uniform_c":120,"reference_c":20} is the whole part at 120 °C, free of stress
+                   at 20 (the default). Or the faces and loads of run_fea_thermal, solved first on the same
+                   mesh: {"hot_faces":[{"face":q,"temperature":200}],"cold_faces":[...],"loads":[...]}, with
+                   "transient" for the temperatures at t_end_s. Needs alpha_per_k in the material; a name
+                   gives a typical value, listed in notes as assumed. A fixed face does not expand, so it is
+                   stressed as if welded to something cold: hold a part that can slide with {"face":q,"dofs":[..]}.
+                   Strength and stiffness do not follow the temperature: give the values of the hot metal.
         body_loads : what pulls on every bit of the part, alone or with loads:
                    {"gravity_g":[0,0,-1]} is its own weight with Z up; [0,0,-5] is 5 g, and a part
                    that is accelerated upwards at 4 g and weighs down too also feels [0,0,-5].
@@ -5479,6 +5744,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 bond_gap_mm=bond_gap_mm,
                 welds=welds,
                 body_loads=body_loads,
+                temperature=temperature,
             )
             _autosave_all_open()
             return _dumps(
@@ -7288,60 +7554,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 if specific_heat_j_kgk <= 0.0:
                     raise ValueError("specific_heat_j_kgk must be > 0.")
             if transient is not None:
-                transient = require_mapping(
-                    transient, "transient", 'a dict like {"t_end_s": 60, "dt_s": 0.5}'
-                )
-                unknown = set(transient) - {
-                    "t_end_s",
-                    "dt_s",
-                    "t_init_c",
-                    "frame_times_s",
-                    "capacitance",
-                }
-                if unknown:
-                    raise ValueError(
-                        f"transient has unsupported fields {sorted(unknown)!r}; refusing to "
-                        "ignore them."
-                    )
-                if "t_end_s" not in transient:
-                    raise ValueError("transient needs t_end_s in seconds.")
-                t_end = _finite_float(transient["t_end_s"], "transient.t_end_s")
-                if t_end <= 0.0:
-                    raise ValueError("transient.t_end_s must be > 0.")
-                dt = (
-                    _finite_float(transient["dt_s"], "transient.dt_s")
-                    if transient.get("dt_s") is not None
-                    else 0.0
-                )
-                if dt < 0.0 or dt > t_end:
-                    raise ValueError(
-                        "transient.dt_s must be > 0 and <= t_end_s when supplied."
-                    )
-                if "dt_s" in transient and dt == 0.0:
-                    raise ValueError("transient.dt_s must be > 0 when supplied.")
-                t_init = _finite_float(
-                    transient.get("t_init_c", 20.0), "transient.t_init_c"
-                )
-                frame_times_raw = transient.get("frame_times_s", [])
-                if not isinstance(frame_times_raw, (list, tuple)):
-                    raise ValueError("transient.frame_times_s must be a list.")
-                frame_times = [
-                    _finite_float(t, f"transient.frame_times_s[{i}]")
-                    for i, t in enumerate(frame_times_raw)
-                ]
-                if any(t < 0.0 or t > t_end for t in frame_times):
-                    raise ValueError("transient.frame_times_s must lie in [0,t_end_s].")
-                if any(b <= a for a, b in zip(frame_times, frame_times[1:])):
-                    raise ValueError(
-                        "transient.frame_times_s must be strictly ascending."
-                    )
-                capacitance = (
-                    str(transient.get("capacitance", "consistent")).strip().lower()
-                )
-                if capacitance not in ("lumped", "consistent"):
-                    raise ValueError(
-                        "transient.capacitance must be 'lumped' or 'consistent'."
-                    )
+                heating = _norm_transient(transient)
+                t_end, dt, t_init, frame_times, capacitance = (
+                    heating[k] for k in ("t_end_s", "dt_s", "t_init_c", "frame_times_s", "capacitance"))
 
             d = _doc(doc_id)
             _require_sim_geometry(d)
@@ -7357,100 +7572,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             k_cond = mat["conductivity_w_mk"]
             cp = mat.get("cp_j_kgk")
 
-            def _faceset(q):
-                faces = _sim_face_points(d, q)
-                # Tighten each planar oracle separately before forming the union:
-                # differently oriented planes must never share one normal.
-                for face in faces:
-                    normal = face.get("face_normal")
-                    points = face.get("points")
-                    if normal and points:
-                        norm = math.sqrt(sum(v * v for v in normal))
-                        if norm > 0.0 and all(
-                            abs(sum((p[i] - points[0][i]) * normal[i] for i in range(3)))
-                            <= 1e-6 * norm for p in points
-                        ):
-                            face["perp_tol_mm"] = 1e-6
-                return _merge_face_sets(faces)
-
-            fixtures = []
-            thermal_driving = False
-            for i, f in enumerate(list(hot_faces) + list(cold_faces)):
-                where = f"temperature_faces[{i}]"
-                if (
-                    not isinstance(f, dict)
-                    or "temperature" not in f
-                    or "face" not in f
-                ):
-                    raise ValueError(
-                        "each hot/cold face needs {'face': <query>, "
-                        f"'temperature': <°C>}}: {f!r}"
-                    )
-                _reject_ignored_fields(f, {"face", "temperature"}, where)
-                temp = _finite_float(f["temperature"], f"{where}.temperature")
-                fs = _faceset(f["face"])
-                if fs is None:
-                    raise ValueError(
-                        f"face query {f['face']!r} resolved to no faces — "
-                        "use query_geometry() to confirm."
-                    )
-                fs["temp_c"] = temp
-                fixtures.append(fs)
-                thermal_driving = thermal_driving or transient is None or abs(temp - t_init) > 0.0
-
-            load_specs = []
-            for i, ld in enumerate(loads):
-                where = f"loads[{i}]"
-                if not isinstance(ld, dict) or "face" not in ld:
-                    raise ValueError(
-                        f"each thermal load needs a 'face' query: {ld!r}"
-                    )
-                has_flux = "flux_w_m2" in ld
-                has_film = "h_w_m2k" in ld
-                if has_flux == has_film:
-                    raise ValueError(
-                        f"{where} needs exactly one of flux_w_m2 or h_w_m2k."
-                    )
-                fs = _faceset(ld["face"])
-                if fs is None:
-                    raise ValueError(
-                        f"load face query {ld['face']!r} resolved to no faces."
-                    )
-                fs["selector"] = _selector_text(ld["face"])
-                if has_flux:
-                    _reject_ignored_fields(
-                        ld, {"face", "flux_w_m2", "schedule"}, where
-                    )
-                    flux = _finite_float(ld["flux_w_m2"], f"{where}.flux_w_m2")
-                    active = _validate_thermal_schedule(
-                        ld.get("schedule"), f"{where}.schedule"
-                    )
-                    spec = {"faces": fs, "type": "flux", "magnitude": flux}
-                    if "schedule" in ld and transient is None:
-                        raise ValueError("steady thermal loads cannot have a time schedule")
-                    if "schedule" in ld:
-                        spec["schedule"] = ld["schedule"]
-                    thermal_driving = thermal_driving or (
-                        active and abs(flux) > 0.0
-                    )
-                else:
-                    _reject_ignored_fields(
-                        ld, {"face", "h_w_m2k", "t_amb_c"}, where
-                    )
-                    htc = _finite_float(ld["h_w_m2k"], f"{where}.h_w_m2k")
-                    if htc <= 0.0:
-                        raise ValueError(f"{where}.h_w_m2k must be > 0.")
-                    ambient = _finite_float(
-                        ld.get("t_amb_c", 20.0), f"{where}.t_amb_c"
-                    )
-                    spec = {
-                        "faces": fs,
-                        "type": "convection",
-                        "h": htc,
-                        "t_amb_c": ambient,
-                    }
-                    thermal_driving = thermal_driving or transient is None or abs(ambient - t_init) > 0.0
-                load_specs.append(spec)
+            fixtures, load_specs, thermal_driving = _thermal_boundaries(
+                d, hot_faces, cold_faces, loads, t_init if transient is not None else None)
 
             if transient is not None and not thermal_driving:
                 raise _StudyRefusal(
@@ -7705,6 +7828,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         friction_pairs: Optional[list] = None,
         welds: Optional[list] = None,
         body_loads: Optional[dict] = None,
+        temperature: Optional[dict] = None,
     ) -> str:
         """Unilateral CONTACT FEA on the real meshed bodies, with friction, preloaded bolts and welds.
 
@@ -7787,6 +7911,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    both faces of a joint is refused. Do not cut through a bolt.
         load     : ONE face query plus a force (N, world XYZ) or pressure (MPa), e.g.
                    {"face":"top","force":[0,0,-500]}; a list is accepted.
+        temperature : heat, as in run_fea_static: parts of different metals loosen or press harder.
+                   Not with bolts yet, and with a material per body give alpha_per_k in each.
         body_loads : own weight, steady acceleration, rotation and attached masses, as in run_fea_static.
         material : a registry name ("steel","aluminum",...) or an explicit property dict.
                    Or {per_body: {"1": name_or_dict, ...}, default: name_or_dict};
@@ -8069,6 +8195,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 friction_pairs=friction_pairs,
                 welds=welds,
                 body_loads=body_loads,
+                temperature=temperature,
             )
             _autosave_all_open()
             return _dumps(

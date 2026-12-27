@@ -1,5 +1,7 @@
 // fea_run.cpp — see fea_run.h. The combined mesh+resolve+solve glue.
 #include "sim/body_load.h"
+#include "sim/fea_element.h"
+#include "sim/heat_load.h"
 #include "sim/fea_run.h"
 
 #include "prof/phases.h"
@@ -3105,8 +3107,8 @@ json validate_mechanical_boundary_conditions(const json& study) {
     if (!body.any() && study.contains("masses") && !study["masses"].empty())
         return json{{"ok", false},
                     {"error", kContext + ": attached masses load the part only with gravity_g or rotation"}};
-    // Tightening the bolts is a load case of its own, and so are weight and rotation.
-    if ((study.contains("bolts") || body.any()) && (loads.is_null() || (loads.is_array() && loads.empty())))
+    // Tightening the bolts is a load case of its own, and so are weight, rotation and heat.
+    if ((study.contains("bolts") || body.any() || has_heat_load(study)) && (loads.is_null() || (loads.is_array() && loads.empty())))
         return nullptr;
     return validate_mechanical_load_list(loads, kContext);
 }
@@ -3867,9 +3869,9 @@ json cad_contact_preflight(const json& study) {
             for (int axis = 0; axis < 3; ++axis)
                 loads[*selected.begin()][axis] += load["vector"][axis].get<double>();
         }
-        // What weight and rotation do to each body is only known with its mesh.
+        // What weight, rotation and heat do to each body is only known with its mesh.
         BodyLoads body;
-        if (!read_body_loads(study, body).empty() || body.any()) std::fill(unknown.begin(), unknown.end(), true);
+        if (!read_body_loads(study, body).empty() || body.any() || has_heat_load(study)) std::fill(unknown.begin(), unknown.end(), true);
         report_progress("contact.normal_cone_preflight", 0);
         for (int body = 0; body < count; ++body) {
             if (std::getenv("CHUDWARE_FEA_PROFILE")) {
@@ -4017,6 +4019,12 @@ std::string missing_yield(const json& material) {
 
 double fea_density(const json& m) { return m.value("density_g_cm3", m.value("density", 0.0)); }
 
+// NaN when not given.
+double fea_expansion(const json& m) {
+    return m.contains("alpha_per_k") && m["alpha_per_k"].is_number() ? m["alpha_per_k"].get<double>()
+                                                                     : std::numeric_limits<double>::quiet_NaN();
+}
+
 // What is wrong with a material {per_body: {"1": {...}}, default?: {...}}, or "".
 std::string per_body_input_error(const json& input) {
     const auto& entries = input["per_body"];
@@ -4060,11 +4068,12 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
     packet["per_body"] = json::object();
     auto register_material = [&](const json& m) -> uint16_t {
         const FeaMaterial value{m["E_mpa"].get<double>(), m["nu"].get<double>(),
-                                yield_for_solve(m), fea_density(m)};
+                                yield_for_solve(m), fea_density(m), fea_expansion(m)};
         for (size_t i = 0; i < table.materials.size(); ++i) {
             const auto& v = table.materials[i];
             if (v.E_mpa == value.E_mpa && v.nu == value.nu && v.yield_mpa == value.yield_mpa &&
-                v.density_g_cm3 == value.density_g_cm3)
+                v.density_g_cm3 == value.density_g_cm3 &&
+                (v.alpha_per_k == value.alpha_per_k || (std::isnan(v.alpha_per_k) && std::isnan(value.alpha_per_k))))
                 return static_cast<uint16_t>(i);
         }
         table.materials.push_back(value);
@@ -4136,6 +4145,7 @@ static void mark_linear_draft(nlohmann::json& out) {
 
 static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const SimCancelToken& inherited_token,
                                           const MeshLocalRefine* finer = nullptr);
+static nlohmann::json fea_run_thermal_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
 
 // Where a part flows as it collapses. A size of a wall over 2.25 comes out as three to four elements through it, and
 // 1 mm3 takes up to 100 nodes at a size of 1 mm.
@@ -4622,6 +4632,27 @@ static nlohmann::json fea_run_static_impl(
             nodal_forces, body_load);
         !bad.empty())
         return json{{"ok", false}, {"error", "fea_static: " + bad}};
+    HeatLoad heat;
+    std::vector<std::string> heat_warnings;
+    if (has_heat_load(study)) {
+        std::string bad = study.contains("bolts") && !study["bolts"].empty()
+            ? "a temperature with bolts is not supported: how far the bolts themselves expand is not modelled" : "";
+        if (bad.empty())
+            bad = read_heat_load(study, points, tets, nodes_per_elem,
+                                 [&](const json& one) { return fea_run_thermal_impl(one, job.token()); }, heat, heat_warnings);
+        const FeaMaterial single{E_mpa, nu, yield_mpa, 0.0, fea_expansion(scalar_material)};
+        if (bad.empty())
+            bad = held_heat(heat, tets, nodes_per_elem,
+                            [&](std::size_t e) {
+                                return element_materials.materials.empty()
+                                    ? single : element_materials.materials[element_materials.elem_material[e]];
+                            },
+                            element_materials.held_heat_mpa);
+        if (bad.empty() && !fea_add_held_heat(points, tets, nodes_per_elem, element_materials.held_heat_mpa, nodal_forces))
+            bad = "an element of the mesh is folded";
+        if (job.cancelled()) return json{{"ok", false}, {"error", "fea_static: cancelled"}};
+        if (!bad.empty()) return json{{"ok", false}, {"error", "fea_static: " + bad}};
+    }
 
     // ── Fixtures -> fixed nodes (union, sorted unique) ───────────────────────
     std::vector<int> fixed_nodes;
@@ -7285,6 +7316,17 @@ static nlohmann::json fea_run_static_impl(
             "refine through the measured minimum wall before release.";
     }
     if (!body_load.is_null()) out["body_load"] = body_load;
+    if (has_heat_load(study)) {
+        out["temperature_load"] = heat.report;
+        out["temperature"] = heat.temperature_c;
+        if (!fixed_nodes.empty())
+            heat_warnings.push_back(
+                "heat_at_fixed_face: a fixed face does not expand, so the part is stressed there as if it were welded to "
+                "something that stays cold and never gives. If the real support warms up or lets the part slide, hold the part "
+                "with supports that block one direction each");
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        for (const std::string& text : heat_warnings) out["warnings"].push_back(text);
+    }
     out["reactions"] = json{{"applied_force_n", r.applied_force_n},
                             {"reaction_force_n", r.reaction_force_n},
                             {"applied_moment_nmm", r.applied_moment_nmm},
@@ -7552,6 +7594,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         SimJobScope job(study);
     if (!study.is_object())
         return json{{"ok", false}, {"error", "fea_modal: study must be an object"}};
+    if (has_heat_load(study))
+        return json{{"ok", false}, {"error", "fea_modal: a temperature is not supported here yet. It would change the "
+                                             "frequencies of a part that is held against expanding"}};
     if (plasticity_requested(study))
         return json{{"ok", false},
                     {"error", "fea_modal: material.plasticity is not applicable to a "
@@ -8032,6 +8077,9 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         SimJobScope job(study);
         if (!study.is_object())
             return fail("fea_buckling: study must be an object");
+        if (has_heat_load(study))
+            return fail("fea_buckling: a temperature is not supported here yet. A heated part that is held at both ends can "
+                        "buckle from the heat alone");
         if (!has_mesh_source(study))
             return fail("fea_buckling: a non-empty STEP path or inline mesh is required");
         if (n_modes <= 0 || n_modes > 100)
@@ -8776,9 +8824,11 @@ bool parse_thermal_schedule(const nlohmann::json& js, chudware::sim::ThermalSche
 
 }  // namespace
 
-nlohmann::json fea_run_thermal(const nlohmann::json& study) {
+nlohmann::json fea_run_thermal(const nlohmann::json& study) { return fea_run_thermal_impl(study, {}); }
+
+static nlohmann::json fea_run_thermal_impl(const nlohmann::json& study, const SimCancelToken& inherited_token) {
     try {
-        SimJobScope job(study);
+        SimJobScope job(study, inherited_token);
     if (!study.is_object())
         return json{{"ok", false}, {"error", "fea_thermal: study must be an object"}};
     if (!has_mesh_source(study))
@@ -8792,8 +8842,8 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         return json{{"ok", false},
                     {"error", "fea_thermal: material.plasticity is not applicable to a "
                               "thermal study — a conduction solve has no stress for a "
-                              "yield surface to bound. Take the temperature field to a "
-                              "static study if you need thermal stress; plasticity "
+                              "yield surface to bound. For the stress from heat, give this "
+                              "study to a static one as temperature.heat; plasticity "
                               "belongs there."}};
     const json material_input = study.value("material", json::object());
     const json* conductivity =

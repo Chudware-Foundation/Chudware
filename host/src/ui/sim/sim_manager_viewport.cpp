@@ -583,6 +583,7 @@ void SimManager::syncPickIdentities(AppState &st) {
     pickMesh_ = mesh;
     ++pickMeshGen_;
     pickIds_.clear();
+    heatPicksAsked_.clear();
   }
   Study &s = studies_[sel_];
   std::vector<nlohmann::json> pending;
@@ -607,6 +608,20 @@ void SimManager::syncPickIdentities(AppState &st) {
     collect(s.fixtures);
     for (auto &load : s.loads)
       collect(load.faces);
+    // The faces of the heat in a stress study. Asked for once per model, also when there is no answer.
+    Study made;
+    if (const Study *source = heatSource(s, made)) {
+      const auto ask = [&](const SimWell &well) {
+        for (const auto &pick : well.picks) {
+          if (!pick.selector.is_object() || pick.selector.value("kind", std::string()) != "face") continue;
+          nlohmann::json clean = pick.selector;
+          clean.erase("_pick");
+          if (!pickIds_.count(clean.dump()) && heatPicksAsked_.insert(clean.dump()).second) pending.push_back(std::move(clean));
+        }
+      };
+      ask(source->fixtures);
+      for (const auto &load : source->loads) ask(load.faces);
+    }
   }
   for (auto &clean : pending) {
     const std::string key = clean.dump();

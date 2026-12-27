@@ -25,6 +25,7 @@
 
 #include "sim/fea_buckling.h"
 #include "sim/fea_contact.h"
+#include "sim/fea_element.h"
 #include "sim/fea_friction.h"
 #include "sim/fea_modal.h"
 #include "sim/fea_static.h"
@@ -1167,6 +1168,194 @@ TEST_CASE("plasticity: simple shear matches the exact J2 hardening solution") {
     }
 }
 
+// ── Stress from heat (P20) ───────────────────────────────────────────────────
+
+struct Heated {
+    FeaMaterials table;
+    std::vector<double> forces;
+};
+// `rise` is the change of temperature at a point.
+Heated heated(const Mesh& m, const Material& c, double alpha, const std::function<double(const Vector3d&)>& rise) {
+    Heated out;
+    for (int e = 0; e < m.count(); ++e)
+        for (int k = 0; k < 4; ++k)
+            out.table.held_heat_mpa.push_back(c.E * alpha * rise(m.p(m.elems[e * m.npe + k])) / (1 - 2 * c.nu));
+    out.forces.assign(m.points.size(), 0.0);
+    REQUIRE(fea_add_held_heat(m.points, m.elems, m.npe, out.table.held_heat_mpa, out.forces));
+    return out;
+}
+FeaStaticResult solve_heated(const Mesh& m, const Material& c, const Heated& h, const std::vector<int>& rollers) {
+    auto r = fea_static_solve(m.points, m.elems, c.E, c.nu, 1e6, {}, h.forces, m.npe, {}, {}, h.table, rollers);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    return r;
+}
+std::vector<int> held_faces(const Mesh& m, const std::vector<std::pair<int, double>>& faces) {
+    std::vector<int> out;
+    for (const auto& [axis, value] : faces)
+        for (int i : m.on(axis, value)) out.push_back(3 * i + axis);
+    return out;
+}
+
+// A temperature that is linear in space bends and stretches a free body without any stress.
+TEST_CASE("heat: a free part with a linear temperature has no stress, a held one the exact stress") {
+    const Material c{200000.0, 0.3};
+    const double alpha = 1.2e-5;
+    for (int npe : {4, 10}) {
+        const Mesh m = make_mesh(npe, 4, 3, 3, [](const Vector3d& r) { return Vector3d(40 * r[0], 20 * r[1], 10 * r[2]); });
+        const auto on_planes = held_faces(m, {{0, 0.0}, {1, 0.0}, {2, 0.0}});
+        // One temperature: it grows by alpha dT in every direction.
+        const auto even = solve_heated(m, c, heated(m, c, alpha, [](const Vector3d&) { return 100.0; }), on_planes);
+        const int far_corner = nearest(m, {40, 20, 10});
+        for (int k = 0; k < 3; ++k)
+            CHECK(even.displacement[3 * far_corner + k] == doctest::Approx(alpha * 100 * m.p(far_corner)[k]).epsilon(1e-9));
+        CHECK(even.max_von_mises_raw_mpa < 1e-6);
+        CHECK(std::abs(even.max_principal_mpa) < 1e-6);
+        CHECK(std::abs(even.min_principal_mpa) < 1e-6);
+        // Both ends held along x: -E alpha dT along the bar and nothing across it.
+        const auto held = solve_heated(m, c, heated(m, c, alpha, [](const Vector3d&) { return 100.0; }),
+                                       held_faces(m, {{0, 0.0}, {0, 1.0}, {1, 0.0}, {2, 0.0}}));
+        for (int i = 0; i < m.nodes(); ++i) {
+            CHECK(held.stress_xx[i] == doctest::Approx(-240.0).epsilon(1e-9));
+            CHECK(std::abs(held.stress_yy[i]) < 1e-6);
+            CHECK(held.von_mises[i] == doctest::Approx(240.0).epsilon(1e-9));
+        }
+    }
+    // Hotter towards one side: straight ten-node elements hold the curved shape exactly. Three nodes hold the body and no more.
+    const Mesh m = make_mesh(10, 4, 3, 3, [](const Vector3d& r) { return Vector3d(r[0] + 0.3 * r[1], r[1] - 0.2 * r[2], r[2] + 0.1 * r[0]); });
+    const int o = nearest(m, m.p(m.on(0, 0.0)[0]));
+    const auto span = [&](int axis) {
+        int best = o;
+        for (int i = 0; i < m.nodes(); ++i)
+            if (m.p(i)[axis] > m.p(best)[axis]) best = i;
+        return best;
+    };
+    const int a = span(0), b = span(1);
+    const auto free = solve_heated(m, c, heated(m, c, alpha, [](const Vector3d& x) { return 50 + 80 * x[0] - 30 * x[1] + 20 * x[2]; }),
+                                   {3 * o, 3 * o + 1, 3 * o + 2, 3 * a + 1, 3 * a + 2, 3 * b + 2});
+    CHECK(free.max_von_mises_raw_mpa < 1e-9 * c.E * alpha * 80);
+}
+
+// A long tube, hot inside: Timoshenko and Goodier, Theory of Elasticity, art. 151, with both ends held along z.
+TEST_CASE("heat: a tube that is hot inside converges to the exact stress") {
+    const Material c{200000.0, 0.3};
+    const double alpha = 1.2e-5, a = 20, b = 40, inside = 100, ln = std::log(b / a);
+    const auto rise = [=](const Vector3d& x) { return inside * std::log(b / std::hypot(x[0], x[1])) / ln; };
+    const double q = c.E * alpha * inside / (2 * (1 - c.nu) * ln), s = a * a / (b * b - a * a) * ln;
+    std::vector<double> off;
+    for (int n : {4, 8}) {
+        const Mesh m = make_mesh(10, n, 2 * n, 1, [=](const Vector3d& r) {
+            const double R = a + (b - a) * r[0], th = r[1] * kPi / 2;
+            return Vector3d(R * std::cos(th), R * std::sin(th), 5 * r[2]);
+        });
+        std::vector<int> rollers = held_faces(m, {{2, 0.0}, {2, 1.0}});
+        for (int i : m.on(1, 0.0)) rollers.push_back(3 * i + 1);
+        for (int i : m.on(1, 1.0)) rollers.push_back(3 * i);
+        const auto r = solve_heated(m, c, heated(m, c, alpha, rise), rollers);
+        double worst = 0.0;
+        for (int i : m.on(1, 0.0)) {  // there x is the radius and y goes around
+            const double R = m.p(i)[0], w = b * b / (R * R), l = std::log(b / R);
+            const double radial = q * (-l - s * (1 - w)), around = q * (1 - l - s * (1 + w));
+            const double along = c.nu * (radial + around) - c.E * alpha * rise(m.p(i));
+            worst = std::max({worst, std::abs(r.stress_xx[i] - radial), std::abs(r.stress_yy[i] - around),
+                              std::abs(r.stress_zz[i] - along)});
+        }
+        off.push_back(worst / (c.E * alpha * inside));
+    }
+    const double p = order(off[0], off[1]);
+    std::printf("[order] heat stress of a tube, worst component %.3e of E alpha dT, p=%.2f\n", off[1], p);
+    CHECK(off[1] < 0.01);
+    CHECK(p > 1.5);
+}
+
+// The geometry, temperatures and target are those of the published statements (docs/simulation/SOLVER_VERIFICATION.md).
+TEST_CASE("benchmark: NAFEMS LE11 stress from heat at point A") {
+    const Material c{210000.0, 0.3};
+    // Half a profile: a ball of 1 m inside and 1.4 m outside up to 45 and 30 degrees, a taper, then a tube.
+    const auto along = [](double t, const std::vector<std::array<double, 3>>& knots, auto&& point) {
+        for (std::size_t i = 1; i < knots.size(); ++i)
+            if (t <= knots[i][0] + 1e-12)
+                return point(i, (t - knots[i - 1][0]) / (knots[i][0] - knots[i - 1][0]));
+        return point(knots.size() - 1, 1.0);
+    };
+    const double root = std::sqrt(0.5);
+    const auto inner = [&](double t) {
+        return along(t, {{0, 0, 0}, {0.5, 0, 0}, {1, 0, 0}}, [&](std::size_t i, double s) {
+            return i == 1 ? Vector3d(std::cos(s * kPi / 4), 0, std::sin(s * kPi / 4)) : Vector3d(root, 0, root + s * (1.79 - root));
+        });
+    };
+    const auto outer = [&](double t) {
+        return along(t, {{0, 0, 0}, {0.5, 0, 0}, {0.75, 0, 0}, {1, 0, 0}}, [&](std::size_t i, double s) {
+            if (i == 1) return Vector3d(1.4 * std::cos(s * kPi / 6), 0, 1.4 * std::sin(s * kPi / 6));
+            const Vector3d d(1.4 * std::cos(kPi / 6), 0, 0.7), g(1, 0, 1.39), top(1, 0, 1.79);
+            return i == 2 ? Vector3d(d + s * (g - d)) : Vector3d(g + s * (top - g));
+        });
+    };
+    std::vector<double> got;
+    for (int n : {1, 2, 3}) {
+        const Mesh m = make_mesh(10, 3 * n, 6 * n, 8 * n, [&](const Vector3d& r) {
+            const Vector3d x = inner(r[2]) + r[0] * (outer(r[2]) - inner(r[2]));
+            const double th = r[1] * kPi / 2;
+            return Vector3d(x[0] * std::cos(th), x[0] * std::sin(th), x[2]);
+        });
+        std::vector<int> rollers = held_faces(m, {{2, 0.0}, {2, 1.0}});
+        for (int i : m.on(1, 0.0)) rollers.push_back(3 * i + 1);
+        for (int i : m.on(1, 1.0)) rollers.push_back(3 * i);
+        const auto r = solve_heated(m, c, heated(m, c, 2.3e-4, [](const Vector3d& x) { return std::hypot(x[0], x[1]) + x[2]; }), rollers);
+        got.push_back(r.stress_zz[nearest(m, {1, 0, 0})]);
+        std::printf("[benchmark] LE11 sigma_zz(A) = %.2f MPa with %d elements (target -105)\n", got.back(), m.count());
+    }
+    CHECK(got.back() == doctest::Approx(-105.0).epsilon(0.02));
+}
+
+// Two metals side by side, bent by heat: Timoshenko, Analysis of bi-metal thermostats, 1925. nu = 0, as in his beam.
+TEST_CASE("heat: a strip of two metals bends as Timoshenko calculated") {
+    const double E[2] = {200000, 70000}, alpha[2] = {1.2e-5, 2.3e-5}, thick[2] = {1.0, 2.0}, L = 60, dT = 100;
+    const double h = thick[0] + thick[1], mm = thick[0] / thick[1], nn = E[0] / E[1];
+    const Mesh m = make_mesh(10, 30, 2, 6, [=](const Vector3d& r) { return Vector3d(L * r[0], 4 * r[1], h * r[2]); });
+    FeaMaterials table;
+    for (int k = 0; k < 2; ++k) table.materials.push_back({E[k], 0.0, 1e6, 0.0, alpha[k]});
+    for (int e = 0; e < m.count(); ++e) {
+        double z = 0;
+        for (int k = 0; k < 4; ++k) z += 0.25 * m.p(m.elems[10 * e + k])[2];
+        const int own = z > thick[0];
+        table.elem_material.push_back(static_cast<uint16_t>(own));
+        for (int k = 0; k < 4; ++k) table.held_heat_mpa.push_back(E[own] * alpha[own] * dT);
+    }
+    std::vector<double> forces(m.points.size(), 0.0);
+    REQUIRE(fea_add_held_heat(m.points, m.elems, 10, table.held_heat_mpa, forces));
+    std::vector<int> rollers = held_faces(m, {{0, 0.0}, {1, 0.0}});
+    for (int i : m.on(0, 0.0))
+        if (m.p(i)[2] < 1e-9) rollers.push_back(3 * i + 2);
+    const auto r = fea_static_solve(m.points, m.elems, E[0], 0.0, 1e6, {}, forces, 10, {}, {}, table, rollers);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const double bend = 6 * (alpha[1] - alpha[0]) * dT * (1 + mm) * (1 + mm) /
+                        (h * (3 * (1 + mm) * (1 + mm) + (1 + mm * nn) * (mm * mm + 1 / (mm * nn))));
+    const double tip = -r.displacement[3 * nearest(m, {L, 0, 0}) + 2];
+    std::printf("[heat] two-metal strip: end moves %.4f mm, Timoshenko %.4f\n", tip, bend * L * L / 2);
+    CHECK(tip == doctest::Approx(bend * L * L / 2).epsilon(0.01));
+}
+
+TEST_CASE("heat: a held bar that yields keeps its yield strength and no more") {
+    const Material c{200000.0, 0.3};
+    const Mesh m = make_mesh(10, 4, 2, 2, [](const Vector3d& r) { return Vector3d(40 * r[0], 10 * r[1], 10 * r[2]); });
+    const auto h = heated(m, c, 1.2e-5, [](const Vector3d&) { return 200.0; });  // 480 MPa if it stayed elastic
+    FeaPlasticity yields;
+    yields.enabled = true;
+    yields.hardening_mpa = 2000.0;
+    FeaContactReport contact;
+    FeaPlasticReport report;
+    const auto r = fea_static_solve_plastic(m.points, m.elems, c.E, c.nu, 250.0, {}, h.forces, 10, {}, {}, {}, yields, contact, report,
+                                            {}, h.table, held_faces(m, {{0, 0.0}, {0, 1.0}, {1, 0.0}, {2, 0.0}}));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    // alpha dT = s / E + (s - yield) / H, all of it pressed back.
+    const double s = (1.2e-5 * 200 + 250.0 / 2000) / (1 / c.E + 1 / 2000.0);
+    for (int i = 0; i < m.nodes(); ++i) {
+        CHECK(r.stress_xx[i] == doctest::Approx(-s).epsilon(2e-3));
+        CHECK(std::abs(r.stress_yy[i]) < 0.5);
+    }
+    CHECK(report.max_equivalent_plastic_strain == doctest::Approx((s - 250.0) / 2000).epsilon(0.01));
+}
+
 // ── Eigenproblems ────────────────────────────────────────────────────────────
 // With nu = 0, u = (sin(pi x / L), 0, 0) is an exact 3-D mode of a bar clamped at both
 // ends: f = sqrt(E/rho) / 2L. Rayleigh-Ritz with consistent mass must approach the
@@ -1303,6 +1492,22 @@ TEST_CASE("thermal: harmonic fields with film and flux boundaries converge at or
                         film ? "film" : "flux", err[1], p, want);
             CHECK(p > want - 0.2);
         }
+}
+
+// A plate of 0.6 x 1.0 m, 100 degrees along the bottom, no heat through the left edge, air at 0 degrees along the right
+// one and the top. In metres, W/(m K) and W/(m2 K).
+TEST_CASE("benchmark: NAFEMS T4 temperature at point E") {
+    std::vector<double> got;
+    for (int n : {1, 2, 4}) {
+        const Mesh m = make_mesh(10, 3 * n, 5 * n, 1, [](const Vector3d& r) { return Vector3d(0.6 * r[0], r[1], 0.1 * r[2]); });
+        const auto bottom = m.on(1, 0.0);
+        const auto r = fea_thermal_solve(m.points, m.elems, 52.0, bottom, std::vector<double>(bottom.size(), 100.0), {},
+                                         {{m.on(0, 1.0), 750.0, 0.0, {}}, {m.on(1, 1.0), 750.0, 0.0, {}}}, 10);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        got.push_back(r.temperature[nearest(m, {0.6, 0.2, 0.0})]);
+        std::printf("[benchmark] T4 temperature at E = %.2f C with %d elements (target 18.3)\n", got.back(), m.count());
+    }
+    CHECK(got.back() == doctest::Approx(18.25).epsilon(0.01));
 }
 
 // T = exp(-t) sin sin sin solves the heat equation when k / (rho cp) = 1 / (3 pi^2).

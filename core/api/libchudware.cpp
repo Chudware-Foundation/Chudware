@@ -2299,7 +2299,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                      flat_values<double>(field_or_empty(
                                                          res, "equivalent_plastic_strain")),
                                                      flat_values<double>(field_or_empty(
-                                                         res, "permanent_displacement")));
+                                                         res, "permanent_displacement")),
+                                                     flat_values<double>(field_or_empty(res, "temperature")));
                     if (!ov.empty()) res["overlay_aicm"] = ov;
                     else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
                 }

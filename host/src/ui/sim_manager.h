@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <optional>
@@ -189,6 +190,13 @@ struct Study {
     double pullG[3] = {0, 0, -1};
     double spinAxis[3] = {0, 0, 1}, spinAt[3] = {0, 0, 0}, spinRpm = 1000;
     double spinUp[3] = {0, 0, 0};    // change of the turning speed, rad/s^2
+    // Stress from heat: the study's "temperature" (contracts/design_calc.md).
+    enum class Heat { None, Uniform, FromStudy, Given };
+    Heat heat = Heat::None;
+    double heatC = 100, heatFreeC = 20;   // the temperature of the part, and the one at which nothing is stressed
+    double heatGrowth = 0;                // expansion in 1e-6 per K; 0 = typical for the material
+    std::string heatStudy;                // FromStudy: id of a heat study of this part
+    nlohmann::json heatFaces;             // Given: hot_faces, cold_faces, loads, transient, as a tool wrote them
     // Frequency response (modal superposition over the core modal solve).
     int   frDir = 2;                // base-excitation axis: 0..2 = X, Y, Z
     float frZeta = 0.02f;           // modal damping ratio (assumption, echoed back)
@@ -495,6 +503,9 @@ public:
         std::vector<render::FaceSample> marks;  // where its signs stand, as drawn
     };
     std::vector<Condition> collectConditions(AppState& st) const;
+    std::vector<Condition> conditionsOf(AppState& st, const Study& s) const;
+    // The heat study behind the temperatures of a stress study: one of this part, or `made` from the faces that a tool set.
+    const Study* heatSource(const Study& s, Study& made) const;
     // The signs of all conditions, merged per colour. Rebuilt by collectConditionBatches; the face
     // washes belong to the setup view alone, since a tint would change the colours of a result.
     struct ConditionBatch {
@@ -735,6 +746,7 @@ private:
     void drawFixturesForm(AppState& st, Study& s);
     void drawLoadsForm(AppState& st, Study& s);
     void drawWeightCard(AppState& st, Study& s);
+    void drawHeatCard(AppState& st, Study& s);
     void drawMaterialCombo(AppState& st, Study& s);
     void drawMeshForm(AppState& st, Study& s);
     void drawFlowForm(AppState& st, Study& s);     // wind-tunnel setup: fluid, AoA, roughness, ref area
@@ -773,6 +785,8 @@ private:
     void ensureStudyList(AppState& st);
     void persist(AppState& st, Study& s);          // sim_study_edit for one study
     void persist(AppState& st, const std::string& docId, Study& s);
+    // A stress result made with the temperatures of this heat study describes the old ones once it changes.
+    void dropHeatedResults(AppState& st, const std::string& heatStudy);
     void refreshNow(AppState& st); // one-shot commands that need the returned list immediately
     void receiveStudyList(AppState& st, const core::RpcResult& result,
                           const std::string& docId, long revision);
@@ -916,6 +930,7 @@ private:
     uint64_t pickMeshGen_ = 0;
     // Answers for this mesh by selector text; {0, 0} is a face that is gone, null still asked.
     std::unordered_map<std::string, std::optional<std::pair<uint32_t, uint32_t>>> pickIds_;
+    std::set<std::string> heatPicksAsked_;
     // Shared Run gate behind run() and runBlocker().
     std::string runBlockerFor(AppState& st, const Study& s) const;
     // AppState the manager last ticked/drew with (runUi()/runBlocker() read it; AppState
@@ -1192,6 +1207,7 @@ private:
     // Export and selector resolution are AsyncRpc continuations pinned to the
     // source document and a SimClient reservation (also covering flow/thermal/fatigue).
     struct StaticModalPrep;
+    std::string gatherHeat(const Study& s, StaticModalPrep& prep) const;
     void beginExportPrep(AppState& st, Study& s, const std::shared_ptr<StaticModalPrep>& prep);
     void failStaticModalPrep(AppState& st, const std::shared_ptr<StaticModalPrep>& prep,
                              const std::string& message);

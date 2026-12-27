@@ -114,9 +114,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /61: a study short of memory gives an answer on fine meshes of linear elements with contact.
 // /62: the stress of the loads that a shaken part carries counts in its safety factors.
 // /63: the highest stress of a part counts where it lies beside a fixed face but not on it.
+// /64: a static study turns a temperature into stress; before, it left a temperature out.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/63";
+constexpr const char* kCacheSchema = "chudware-simcache/64";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

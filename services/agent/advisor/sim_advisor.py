@@ -515,9 +515,9 @@ def _load_is_nonzero(load: object) -> bool:
 
 
 def _has_body_load(study: dict) -> bool:
-    """Own weight, steady acceleration or rotation (contracts/worker_rpc.md)."""
+    """Own weight, steady acceleration, rotation or heat (contracts/worker_rpc.md)."""
     body = study.get("body_loads") or study
-    return bool(body.get("rotation")) or any(body.get("gravity_g") or ())
+    return bool(body.get("rotation") or study.get("temperature")) or any(body.get("gravity_g") or ())
 
 
 def _bc_issues(study: dict) -> list[dict]:

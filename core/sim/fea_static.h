@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -34,11 +35,16 @@ struct FeaMaterial {
     double nu;
     double yield_mpa;
     double density_g_cm3 = 0.0;  // read by the modal solve and by own weight and rotation
+    double alpha_per_k = std::numeric_limits<double>::quiet_NaN();  // expansion per degree, NaN when not given
 };
 
 struct FeaMaterials {
     std::vector<FeaMaterial> materials;
     std::vector<uint16_t> elem_material;
+    // Heat, also with an empty table: the pressure that would keep each tetrahedron from expanding,
+    // E alpha dT / (1 - 2 nu) in MPa at its four corners. The caller adds its forces (fea_add_held_heat) to the
+    // nodal forces; the solver takes it off the stress of the movement. Empty without heat.
+    std::vector<double> held_heat_mpa;
 };
 
 // Explicit opt-in only; direct solver selection/defaults are unchanged.

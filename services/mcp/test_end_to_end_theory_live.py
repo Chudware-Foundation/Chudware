@@ -215,6 +215,74 @@ def test_spinning_ring(tools):
     _states_its_error(out, exact)
 
 
+def test_a_bar_between_two_walls_is_pressed_by_heat(tools, tmp_path):
+    """It cannot get longer, so it is pressed with E alpha dT, and free to grow sideways nothing else happens."""
+    doc = _part(tools, "e2e hot bar", _box("Bar", (100, 20, 10), (0, 0, 0)))
+    walls = [{"face": "-x", "dofs": [0]}, {"face": "+x", "dofs": [0]}, {"face": "-y", "dofs": [1]}, {"face": "-z", "dofs": [2]}]
+    steel = {**STEEL, "alpha_per_k": 1.2e-5}
+    out = _run(tools, "run_fea_static", doc_id=doc, material=steel, fixtures=walls,
+               temperature={"uniform_c": 100, "reference_c": 20})
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(E * 1.2e-5 * 80, rel=1e-3)
+    assert out["temperature_load"]["max_c"] == pytest.approx(100)
+
+    # Both ends heated (Carslaw and Jaeger): the walls press with the mean temperature of the bar. Where the temperature
+    # curves along the bar, the outside also wants to grow by another amount than the core, from the symmetry planes out.
+    heat = {"hot_faces": [{"face": "-x", "temperature": 100}, {"face": "+x", "temperature": 100}],
+            "conductivity_w_mk": 50, "specific_heat_j_kgk": 490}
+    for end in (40, 2000):
+        out = _run(tools, "run_fea_static", doc_id=doc, material=steel, fixtures=walls, vtu_path=str(tmp_path / "heat.vtu"),
+                   temperature={**heat, "transient": {"t_end_s": end, "dt_s": end / 200}})
+        assert out["temperature_load"]["at_s"] == end
+        fade = {n: math.exp(-n * n * math.pi**2 * 50 / (7850 * 490) * end / 0.1**2) for n in (1, 3, 5, 7)}
+        mean = 80 * (1 - 8 / math.pi**2 * sum(f / n**2 for n, f in fade.items()))
+        curve = 80 * 4 * math.pi / 100**2 * sum(f * n * math.sin(n * math.pi / 2) for n, f in fade.items())
+        points, stress = _field(tmp_path / "heat.vtu", "von_mises")
+        points -= points.min(axis=0)
+        middle = abs(points[:, 0] - 50) < 3
+        off_axis = (points[middle, 1]**2 + points[middle, 2]**2) / 2 - (20**2 + 10**2) / 6
+        exact = E * 1.2e-5 * (mean + curve * off_axis)
+        assert middle.any() and stress[middle] == pytest.approx(exact, abs=0.03 * exact.max())
+
+    # A material known by its name brings a typical expansion, and the reply says that it was assumed.
+    named = _run(tools, "run_fea_static", doc_id=doc, material="aluminium 6061-T6", fixtures=walls, temperature={"uniform_c": 30})
+    assert "2.35e-05 per K assumed" in json.dumps(named)
+
+    # Without the second wall it only grows, and has no stress.
+    free = _run(tools, "run_fea_static", doc_id=doc, material=steel, fixtures=[walls[0], *walls[2:]],
+                temperature={"uniform_c": 100})
+    assert free["summary"]["max_von_mises_mpa"] < 0.01
+    assert free["summary"]["max_disp_mm"] == pytest.approx(1.2e-5 * 80 * math.hypot(100, 20, 10), rel=1e-3)
+
+
+def test_a_tube_that_is_hot_inside(tools):
+    """Timoshenko and Goodier, long tube held in length: T falls with the logarithm of the radius."""
+    a, b, rise, alpha = 20.0, 40.0, 60.0, 1.2e-5
+    doc = _quarter_tube(tools, "e2e hot tube", a, b, 10)
+    heat = {"hot_faces": [{"face": {"of": "face", "surf": "cylinder", "pick": "smallest"}, "temperature": 20 + rise}],
+            "cold_faces": [{"face": {"of": "face", "surf": "cylinder", "pick": "largest"}, "temperature": 20}]}
+    out = _run(tools, "run_fea_static", doc_id=doc, material={**STEEL, "alpha_per_k": alpha},
+               fixtures=[*CORNER, {"face": "top", "dofs": [2]}], temperature=heat)
+    load = out["temperature_load"]
+    assert (load["min_c"], load["max_c"]) == pytest.approx((20, 20 + rise), abs=0.01)
+    log = math.log(b / a)
+    around = E * alpha * rise / (2 * (1 - NU) * log) * (1 - 2 * b * b / (b * b - a * a) * log)
+    along = NU * around - E * alpha * rise
+    exact = math.sqrt(around**2 + along**2 - around * along)
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(exact, rel=0.03)
+    _states_its_error(out, exact)
+
+
+def test_heat_that_means_nothing_is_refused(tools):
+    doc = _part(tools, "e2e cold", _box("Bar", (100, 20, 10), (0, 0, 0)))
+    for heat, material, says in (
+            ({"uniform_c": 20}, "steel", "nothing expands"), ({"celsius": 50}, "steel", "celsius"),
+            ({"uniform_c": 50, "loads": [{"face": "+x", "flux_w_m2": 5}]}, "steel", "either"),
+            ({"uniform_c": 50}, {**STEEL, "name": "unobtainium"}, "alpha_per_k"),
+            ({"uniform_c": 50}, {**STEEL, "alpha_per_k": 12}, "per degree")):
+        out = json.loads(tools["run_fea_static"](doc_id=doc, material=material, fixtures=["-x"], temperature=heat))
+        assert not out["ok"] and says in out["error"], out
+
+
 def test_body_loads_that_do_nothing_are_refused(tools):
     doc = _part(tools, "e2e no pull", _box("Bar", (100, 20, 10), (0, 0, 0)))
     for loads, says in (({"gravity_g": [0, 0, 0]}, "not zero"), ({"masses": [{"face": "+x", "mass_g": 5}]}, "not zero"),

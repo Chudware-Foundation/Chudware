@@ -12,6 +12,10 @@ struct FeaMaterials;
 bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* points, int gauss_point,
                          Eigen::Matrix<double, 6, 30>& B, double& weight);
 
+// Adds the nodal forces of FeaMaterials::held_heat_mpa on a tet4 or tet10 mesh. False when an element is folded.
+bool fea_add_held_heat(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem,
+                       const std::vector<double>& held_mpa, std::vector<double>& nodal_forces);
+
 // Consistent mass matrix of a tet10 element, `rho` times its volume in all. Zero when the element is folded.
 Eigen::Matrix<double, 10, 10> tet10_mass(double rho, const std::array<Eigen::Vector3d, 10>& points);
 

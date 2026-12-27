@@ -29,6 +29,7 @@
 
 #include "sim/fea_run.h"
 #include "sim/fea_welds.h"
+#include "sim/heat_load.h"
 #include "sim/loose_elements.h"
 #include "sim/stress_path.h"
 #include "sim/mesher.h"
@@ -114,6 +115,10 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         if (!study.is_object())
             return json{{"ok", false},
                         {"error", "fatigue: study must be an object"}};
+        if (has_heat_load(study))
+            return json{{"ok", false},
+                        {"error", "fatigue: a temperature is not supported here yet. Run a static study for the stress of each "
+                                  "end of the cycle"}};
         if (study.contains("fatigue") && !study["fatigue"].is_object())
             return json{{"ok", false},
                         {"error", "fatigue: fatigue settings must be an object"}};

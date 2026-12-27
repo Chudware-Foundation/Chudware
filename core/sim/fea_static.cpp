@@ -957,6 +957,34 @@ bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* ep, int g,
     return true;
 }
 
+bool fea_add_held_heat(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem,
+                       const std::vector<double>& held_mpa, std::vector<double>& nodal_forces) {
+    static const TetGauss4 gauss;
+    const std::size_t per = static_cast<std::size_t>(nodes_per_elem);
+    const int points_in = nodes_per_elem == 10 ? 4 : 1;
+    std::array<Eigen::Vector3d, 10> at;
+    Eigen::Matrix<double, 6, 30> B;
+    for (std::size_t e = 0; e * per < tets.size(); ++e) {
+        const int* node = &tets[e * per];
+        for (std::size_t j = 0; j < per; ++j) at[j] = Eigen::Vector3d::Map(&points[3 * static_cast<std::size_t>(node[j])]);
+        for (int g = 0; g < points_in; ++g) {
+            double weight = 0.0;
+            if (!fea_element_gauss_b(nodes_per_elem, at.data(), g, B, weight)) return false;
+            double held = 0.0;
+            for (int c = 0; c < 4; ++c) {
+                // The point next to corner c counts it with 0.585, and the other three with 0.138 each.
+                const double share = points_in == 1 ? 0.25 : TET10_GP_AT_CORNER[c] == g ? gauss.pt[0][0] : gauss.pt[0][1];
+                held += share * held_mpa[4 * e + static_cast<std::size_t>(c)];
+            }
+            for (std::size_t j = 0; j < per; ++j)
+                for (std::size_t k = 0; k < 3; ++k)
+                    nodal_forces[3 * static_cast<std::size_t>(node[j]) + k] +=
+                        weight * held * B(static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(3 * j + k));
+        }
+    }
+    return true;
+}
+
 namespace {
 
 // For every node, what a stress there keeps when nothing pushes on the surface: the projection
@@ -2183,6 +2211,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     if (materials.materials.size() >
         static_cast<std::size_t>(std::numeric_limits<uint16_t>::max()) + 1) {
         res.error = "fea_static: material table exceeds the uint16 index capacity";
+        return res;
+    }
+    const std::vector<double>& held_heat = materials.held_heat_mpa;
+    if (!held_heat.empty() && (nodes_per_elem == 8 || held_heat.size() != 4 * elem_count ||
+                               !std::all_of(held_heat.begin(), held_heat.end(), [](double p) { return std::isfinite(p); }))) {
+        res.error = "fea_static: heat needs four finite values for each tetrahedron";
         return res;
     }
     for (uint16_t index : materials.elem_material) {
@@ -5488,10 +5522,21 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         for (int e = c0; e < c1; ++e)
             es[static_cast<std::size_t>(e - c0)] = elem_stress(e, u_full);
         for (int e = c0; e < c1; ++e) {
-            const ElemStress& s = es[static_cast<std::size_t>(e - c0)];
+            ElemStress& s = es[static_cast<std::size_t>(e - c0)];
             if (!s.ok) {
                 res.error = "fea_static: stress recovery failed for an element";
                 return res;
+            }
+            if (!held_heat.empty()) {
+                // Equal in all directions, so it changes neither the von Mises stress nor what yields.
+                const double* held = &held_heat[4 * static_cast<std::size_t>(e)];
+                for (int j = 0; j < stride; ++j) {
+                    const double p = tet10 ? (j < 4 ? held[j] : 0.5 * (held[TET10_MID_EDGE[j - 4][0]] + held[TET10_MID_EDGE[j - 4][1]]))
+                                           : 0.25 * (held[0] + held[1] + held[2] + held[3]);
+                    s.n[j].sx -= p;
+                    s.n[j].sy -= p;
+                    s.n[j].sz -= p;
+                }
             }
             for (int j = 0; j < stride; ++j) {
                 const NodeStress& v = s.n[j];
