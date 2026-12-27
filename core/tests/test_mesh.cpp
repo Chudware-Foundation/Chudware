@@ -178,6 +178,10 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
   CHECK(passes.back().at("n_elems").get<int>() >
         passes.front().at("n_elems").get<int>());
 
+  // The mesh facts are those of the last mesh that was solved.
+  CHECK(result.at("mesh_quality").at("char_len_mm").get<double>() ==
+        doctest::Approx(passes.back().at("element_size_mm").get<double>()));
+
   // A global estimator can meet its target while the peak at a hole is still low.
   // Repeat the first mesh with a target just above its measured indicator.
   study["adapt"]["eta_target"] = passes.front().at("global_eta").get<double>() + 1e-6;

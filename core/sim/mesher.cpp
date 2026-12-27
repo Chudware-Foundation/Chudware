@@ -4925,16 +4925,20 @@ BuriedFaces buried_cad_faces(const LoadedModel &loaded, const MeshOut &mesh) {
   return out;
 }
 
-// The ladder's fill, checked for closed gaps. They are reported, not repaired:
-// refilling with elements half and a quarter the size around them left 268 of
-// 320 mm2 closed on a thin guard and took several times as long.
+// Closed gaps are reported, not repaired: refilling with elements half and a
+// quarter the size around them left 268 of 320 mm2 closed on a thin guard and
+// took several times as long.
+void find_closed_gaps(const LoadedModel &loaded, MeshOut &out) {
+  const BuriedFaces buried = buried_cad_faces(loaded, out);
+  out.buried_cad_area_mm2 = buried.area_mm2;
+  out.buried_cad_point = {buried.point.x(), buried.point.y(), buried.point.z()};
+}
+
 bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
                         double h_start, MeshOut &out) {
   if (!fill_ladder(loaded, options, h_start, out))
     return false;
-  const BuriedFaces buried = buried_cad_faces(loaded, out);
-  out.buried_cad_area_mm2 = buried.area_mm2;
-  out.buried_cad_point = {buried.point.x(), buried.point.y(), buried.point.z()};
+  find_closed_gaps(loaded, out);
   return true;
 }
 
@@ -5204,6 +5208,8 @@ bool fill_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
     // and no full-solid local-contract refill fallback.
     ok = build_mesh(loaded, advised_options ? *advised_options : options,
                     delivered_h, /*feature_refine=*/true, {}, nodal, out);
+    if (ok)
+      find_closed_gaps(loaded, out);
   } catch (const std::exception &e) {
     out.ok = false;
     out.error = in_model_units(e.what());
@@ -5999,6 +6005,7 @@ bool AdaptiveMesher::mesh(MeshOut &out, std::string &error) {
       error = out.error;
       return false;
     }
+    find_closed_gaps(impl_->loaded, out);
     read_part(impl_->loaded, out);
     if (impl_->turn)
       turn_back(*impl_->turn, out);

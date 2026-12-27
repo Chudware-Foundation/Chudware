@@ -380,8 +380,7 @@ json mesh_quality_json(const MeshQualityFacts& quality, std::size_t n_nodes,
 // A gap the mesh closed joins two faces the CAD keeps apart, so the model is
 // stiffer than the part. Said as a warning because nothing else in the result
 // looks wrong.
-void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
-    if (!(quality.buried_cad_area_mm2 > 0.0)) return;
+std::string closed_gap_warning(double area_mm2, const std::array<double, 3>& at, double size_mm) {
     char text[416];
     std::snprintf(text, sizeof(text),
                   "closed_gap: the mesh filled a gap or small hole that the CAD leaves open "
@@ -389,10 +388,14 @@ void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
                   "so its two sides are joined and the result is too stiff there. Solve again with "
                   "mesh_size_mm below the gap (delivered here: %.4g mm), or widen the gap in the "
                   "analysis model.",
-                  quality.buried_cad_area_mm2, quality.buried_cad_point[0],
-                  quality.buried_cad_point[1], quality.buried_cad_point[2], quality.char_len_mm);
+                  area_mm2, at[0], at[1], at[2], size_mm);
+    return text;
+}
+
+void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
+    if (!(quality.buried_cad_area_mm2 > 0.0)) return;
     if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
-    out["warnings"].push_back(text);
+    out["warnings"].push_back(closed_gap_warning(quality.buried_cad_area_mm2, quality.buried_cad_point, quality.char_len_mm));
 }
 
 // Both ways a mesh can be a different part from the CAD model it stands for.
