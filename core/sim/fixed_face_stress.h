@@ -31,6 +31,15 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                                   const std::array<const std::vector<double>*, 6>& stress,
                                   const std::function<double(int)>& yield_of);
 
+// How much of a stress `read` at a fixed face counts when `highest` is the highest of all nodes. On coarse elements the
+// averaged stress misses the peak of a plain clamp, and the reading came out up to 1.16 times as high and within 5 % of
+// theory. Where a hole, a dip or a groove is close, the line runs through its stress and lands up to 1.84 times as
+// high, and then only what the nodes show counts. `at_clamp`: the highest node is beside the clamp and no such feature.
+// Elements larger than the part is thick have that node outside the rows beside the clamp (`too_coarse`).
+inline double believed_at_face(double read, double highest, bool at_clamp, bool too_coarse) {
+    return read > (at_clamp ? 1.2 : too_coarse ? 1.05 : 1.0) * highest ? highest : read;
+}
+
 // Whether the stress at the clamp nearest to `node` was read, no farther than one element `edge_mm` past the nearest
 // fixed node, which goes to `nearest`. Where it was not, nobody can tell how much of the stress in the left-out rows is
 // real.
@@ -50,7 +59,8 @@ inline bool counts_beside_clamp(double highest, double at_face, double elsewhere
 }
 
 // The share of its stress that counts at each node beside a fixed face, where the field grows with every finer mesh:
-// as much as `at_face` allows. Only nodes with a share below 1 are listed. A node keeps its full stress where the
+// as much as `at_face` allows. Where `at_face` is above every node, its own node gets a share above 1 instead. Only
+// nodes with a share other than 1 are listed. A node keeps its full stress where the
 // face near it could not be read, and where it is stressed more than that face, because then it is no error of the
 // clamp but a hole or a corner. `counted` is 0 in the rows beside fixed nodes.
 struct ClampShares {

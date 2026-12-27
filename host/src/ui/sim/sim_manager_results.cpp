@@ -1306,6 +1306,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                              "makes the stress beside it depend on the mesh. The "
                              "color legend and 'Peak incl. fixtures' include those "
                              "nodes, so they read higher."
+                       : vmMpa > vmRawMpa * 1.01 && vmRawMpa > 0.0
+                           ? "Highest von Mises stress, at a fixed face. It is read from the stress just outside. "
+                             "The elements are too large to show it, so the colors end lower. Smaller elements show more of it."
                            : "Highest von Mises stress in the part."});
       if (peakLoose)
         if (const auto rest = loosenote::elsewhere(sm, "max_von_mises_mpa"))

@@ -207,6 +207,9 @@ ClampShares clamp_shares(const std::vector<int>& tets, const std::vector<double>
                          const FixedFaceStress& at_face) {
     ClampShares out;
     if (at_face.node < 0 || !(at_face.von_mises_mpa > 0.0)) return out;
+    const double there = von_mises[static_cast<std::size_t>(at_face.node)];
+    if (there > 0.0 && at_face.von_mises_mpa > *std::max_element(von_mises.begin(), von_mises.end()))
+        return {{at_face.node}, {at_face.von_mises_mpa / there}};
     const std::vector<double> face = face_stress_near(tets, von_mises, fixed_nodes, at_face);
     for (std::size_t i = 0; i < face.size(); ++i) {
         if (counted[i] || face[i] == kFar || face[i] == kUnread) continue;

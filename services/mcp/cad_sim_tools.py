@@ -5716,7 +5716,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                                            or "node_averaged" when nothing was excluded
           summary.fixed_face_at_mm         where, when the fixed face governs
           summary.max_von_mises_masked_mpa / min_fos_masked   away from fixed faces only
-          summary.max_von_mises_raw_mpa    the same reduction over ALL nodes
+          summary.max_von_mises_raw_mpa    the same reduction over ALL nodes; on coarse elements up
+                                           to 17 % BELOW a peak read at a fixed face
           summary.min_fos_raw              yield / that raw peak
           summary.summary_nodes_excluded / summary_nodes_total   how many nodes it dropped
           summary.reduction_masked_keys / reduction_unmasked_keys which scalars in this

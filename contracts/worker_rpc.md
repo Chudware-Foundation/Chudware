@@ -5463,3 +5463,11 @@ that many modes are not enough. It is refused without fixtures and with a rotati
 log-log paper and that of the nearest point beyond them. At least two points, every ratio below 1 and one for each frequency. `shaking` then has
 `damping_levels` in place of `damping`. `sim_freq_response` takes the same `damping_levels` in place of `zeta`, and returns them in place of `zeta`
 and of `Q` in `random`; `harmonic.per_mode[]` has the `zeta` of each mode. `run_fea_frequency_response` takes `damping_levels`.
+
+## The stress at a fixed face can pass that of the nodes (2026-12-27)
+
+This changes one rule of "The peak stress counts fixed faces": `summary.max_von_mises_mpa` can now exceed `summary.max_von_mises_raw_mpa`, and `min_fos`
+can be below `min_fos_raw`. On coarse elements no node comes near the stress of a clamp, and cutting the reading at the face down to the highest
+node made it up to 12 % too low. The reading now counts up to 1.2 times the highest node when that node is beside the clamp and no hole or dip, and up to
+1.05 times where the elements are larger than the part is thick. Above that, and elsewhere, the highest node is the limit as before. The same holds
+for `shaking` of `sim_run_modal` and for the life of `sim_run_fatigue`.

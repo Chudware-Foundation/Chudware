@@ -198,29 +198,31 @@ public:
     void finish(ShakenStress& out, const std::vector<double>& swing, double held_swing, double held_steady,
                 const std::vector<double>& left = {}) const {
         out.counted = counted_;
-        double most = 0.0, anywhere = 0.0;
+        double most = 0.0;
+        const std::size_t top = static_cast<std::size_t>(std::max_element(out.von_mises.begin(), out.von_mises.end()) - out.von_mises.begin());
+        const double anywhere = out.von_mises[top];
         for (std::size_t i = 0; i < nodes_; ++i) {
-            anywhere = std::max(anywhere, out.von_mises[i]);
             if (counted_[i] && (out.peak_node < 0 || out.von_mises[i] > most)) most = out.von_mises[i], out.peak_node = static_cast<int>(i);
         }
-        // A line can overshoot where something else sits beside the face.
-        if (out.held_mpa > anywhere) {
-            held_swing *= anywhere / out.held_mpa;
-            held_steady *= anywhere / out.held_mpa;
-            out.held_mpa = anywhere;
+        // The highest stress of the whole part lies in the rows beside the clamp but not on it: a hole or a notch, which
+        // counts as in a static study.
+        const int beside = stressed_beside_clamp(part_.tets, out.von_mises, part_.fixed_nodes, out.counted, out.at_face());
+        const bool feature = beside >= 0 && !(out.von_mises[static_cast<std::size_t>(beside)] < anywhere);
+        const bool at_clamp = !counted_[top] && !feature;
+        if (out.held_mpa > 0.0) {
+            const double believed = believed_at_face(out.held_mpa, anywhere, at_clamp, out.held_too_coarse);
+            held_swing *= believed / out.held_mpa;
+            held_steady *= believed / out.held_mpa;
+            out.held_mpa = believed;
         }
         const std::vector<std::vector<double>> strengths = left.empty() ? std::vector<std::vector<double>>{} : this->strengths();
         for (std::size_t s = 0; s < out.used.size(); ++s) {
             double highest = 0.0;  // of what swings alone: the nodes at a clamp read the steady pull there too low
             for (std::size_t i = 0; i < nodes_; ++i)
                 highest = std::max(highest, out.used[s][i] * (left.empty() ? 1.0 : strengths[s][i] / part_.strengths[s].limit[i]));
-            out.held_used[s] = std::min(out.held_used[s], highest) / (left.empty() ? 1.0 : left[s]);
+            out.held_used[s] = believed_at_face(out.held_used[s], highest, at_clamp, out.held_too_coarse) / (left.empty() ? 1.0 : left[s]);
         }
-        // The highest stress of the whole part lies in the rows beside the clamp but not on it: a hole or a notch, which
-        // counts as in a static study.
-        const int beside = stressed_beside_clamp(part_.tets, out.von_mises, part_.fixed_nodes, out.counted, out.at_face());
-        if (beside >= 0 && !(out.von_mises[static_cast<std::size_t>(beside)] < anywhere) &&
-            counts_beside_clamp(anywhere, out.held_mpa, most)) {
+        if (feature && counts_beside_clamp(anywhere, out.held_mpa, most)) {
             out.counted[static_cast<std::size_t>(beside)] = 1;
             most = anywhere;
             out.peak_node = beside;

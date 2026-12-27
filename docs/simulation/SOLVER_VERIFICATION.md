@@ -1555,8 +1555,28 @@ fixed face do not count towards the reported peak. But the real peak of a cantil
 at that face. The solver therefore reads the stress on straight lines into the part, at two depths, and
 continues it to the face. Weld design codes read a hot-spot stress the same way, at 0.4 and 1.0 of the
 thickness. The depths here are the same, but at least two and four element sizes. So the value settles as the
-mesh gets finer, where the field right at the clamp keeps growing. The reported peak counts the result, but
-never more than the field shows.
+mesh gets finer, where the field right at the clamp keeps growing. The reported peak counts the result.
+
+Where a hole, a dip or a groove is close to the clamp, such a line runs through its stress and leads far too high. So the
+reading has a limit: 1.2 times the highest stress of any node when that node is beside the clamp and no such feature, 1.05 times where the
+elements are larger than the part is thick, and else that stress itself. Above the limit, the highest node counts. Until December 27, 2026
+the highest node was always the limit. On coarse elements no node comes near the stress of a clamp, so that cut a good reading down:
+
+| Bar, side force | Element size | Highest node | Before | Now |
+|---|---|---|---|---|
+| 30 x 10 x 10 mm | 5 mm | −12 % | −12 % | +1 % |
+| The same | 3.5 mm | −7 % | −7 % | +1 % |
+| 40 x 20 x 5 mm | 5 mm | −7 % | −7 % | 0 % |
+| The same | 3.5 mm | −6 % | −6 % | −2 % |
+| 100 x 10 x 5 mm, shaken at its second frequency | 2.5 mm | −8 % | −8 % | 0 % |
+
+In 31 solves of plain bars, sheets and blocks the reading was at most 1.16 times the highest node and within about 6 % of theory. In 72 solves of
+bars with holes, dips and grooves 0.5 to 10 mm from the clamp it was up to 1.84 times the highest node. Where it was only a little too high there, by up to
+1.13 times, the highest node was at the hole and outside the two rows, so it stayed the limit. In one solve the
+highest node was inside the rows and the reading too high, by 1.34 times: above the limit.
+
+It is not better everywhere. On a mesh made by hand, with two elements over the height of a bar and each twice as long as wide, the reading
+starts too close to the clamp: 9 % above theory now, 3 % below before. All other solves here are on meshes of the mesher.
 
 Peak stress against theory:
 
@@ -1571,7 +1591,7 @@ Peak stress against theory:
 | Sheet 20 × 1, 100 mm long, side force | 1 mm | −4 % | +2 % | +2 % |
 | Round plate 100 × 2, rim clamped, pressure | 2.1 mm | −21 % | 0 % | 0 % |
 | Round plate 100 × 6, rim clamped, pressure | 2 mm | −20 % | −2 % | +4 % |
-| The same | 4.2 mm | −27 % | −6 % | −6 % |
+| The same | 4.2 mm | −23 % | −7 % | −13 % |
 | Bar pulled along its axis | 2.5 mm | +4 % | +6 % | +34 % |
 
 Theory here is beam and thin-plate theory with the stress across the bar left out, so a few percent of

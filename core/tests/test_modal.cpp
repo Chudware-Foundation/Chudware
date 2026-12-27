@@ -951,6 +951,8 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
         MESSAGE("own damping, ", own, " Hz: moment ", moment, " for ", 100 * std::abs(measured.stress(exact, 0)) * section,
                 " N mm, with one for all ", 100 * std::abs(beam.stress(exact, 0)) * section);
         CHECK(moment == doctest::Approx(100 * std::abs(measured.stress(exact, 0)) * section).epsilon(0.03));
+        // The nodes of this mesh show 7 % less in the second mode.
+        CHECK(sine.held_mpa == doctest::Approx(100 * std::abs(measured.stress(exact, 0))).epsilon(0.03));
     }
     const auto uneven_random = chudware::sim::shaken_at_random(part, uneven);
     REQUIRE_MESSAGE(uneven_random.error.empty(), uneven_random.error);

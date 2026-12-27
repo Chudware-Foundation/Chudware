@@ -6821,10 +6821,11 @@ static nlohmann::json fea_run_static_impl(
         r.max_shear_mpa = std::max(r.max_shear_mpa, r.max_shear[node]);
         beside_clamp = -1;
     }
-    // A line can overshoot where something else sits beside the face. The solver's own field is
-    // the limit.
-    at_fixture.von_mises_mpa = std::min(at_fixture.von_mises_mpa, r.max_von_mises_raw_mpa);
-    at_fixture.min_fos = std::max(at_fixture.min_fos, r.min_fos_raw);
+    const bool highest_at_clamp = r.max_von_mises_raw_node >= 0 && !r.summary_node.empty() &&
+                                  !r.summary_node[static_cast<std::size_t>(r.max_von_mises_raw_node)];
+    at_fixture.von_mises_mpa = believed_at_face(at_fixture.von_mises_mpa, r.max_von_mises_raw_mpa, highest_at_clamp, at_fixture.too_coarse);
+    if (r.min_fos_raw > 0.0)
+        at_fixture.min_fos = 1.0 / believed_at_face(1.0 / at_fixture.min_fos, 1.0 / r.min_fos_raw, highest_at_clamp, at_fixture.too_coarse);
     const bool peak_at_fixture = at_fixture.von_mises_mpa > masked_peak;
     r.max_von_mises_mpa = std::max(masked_peak, at_fixture.von_mises_mpa);
     r.min_fos = std::min(masked_fos, at_fixture.min_fos);

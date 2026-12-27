@@ -104,7 +104,7 @@ std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
 // constraint is a discretization singularity, so nodes within two element rings
 // of a fixed node do not feed it (nor min_fos_masked / the principal+shear extrema).
 // max_von_mises_mpa and min_fos also count the stress at the fixed face, read from the
-// field outside those rings (fixed_face_stress.h).
+// field outside those rings (fixed_face_stress.h). On coarse elements that is above every node.
 // The mask is data, not a footnote — `summary_node` is the per-node 1/0 array
 // that reduction used, `summary.max_von_mises_reduction` names the reduction
 // ("node_averaged_excluding_fixture_ring2", with "_plus_fixed_face" when the fixed

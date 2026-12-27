@@ -97,6 +97,30 @@ TEST_CASE("a short cantilever: the stress at the clamp is reported, with its saf
   }
 }
 
+TEST_CASE("on coarse elements the stress at the clamp is not cut down to what the nodes show") {
+  // Three to two elements over the height: no node comes near the stress of the clamp.
+  struct Case { double length, width, height; std::vector<double> sizes; };
+  for (const Case& c : {Case{30, 10, 10, {5.0, 3.5}}, Case{100, 10, 10, {5.0, 3.5}}, Case{40, 20, 5, {5.0, 3.5, 2.5}}})
+    for (const double size : c.sizes) {
+      const double exact = 6.0 * 500.0 * c.length / (c.width * c.height * c.height);
+      const auto end = [&](double x) { return face([&c, x](double u, double v) { return json{x, c.width * u, c.height * v}; }); };
+      const json out = solve(BRepPrimAPI_MakeBox(c.length, c.width, c.height).Shape(), "chudware_fixed_face_coarse.step", size, end(0.0),
+                             json{{"faces", end(c.length)}, {"type", "force"}, {"vector", {0.0, 0.0, -500.0}}});
+      const json& s = out["summary"];
+      const double peak = s["max_von_mises_mpa"].get<double>();
+      MESSAGE(c.length, " x ", c.width, " x ", c.height, " mm, size ", size, ": peak ", peak, ", raw ", s["max_von_mises_raw_mpa"].get<double>(), ", exact ", exact);
+      CHECK(peak == doctest::Approx(exact).epsilon(0.03));
+      CHECK(s["min_fos"].get<double>() == doctest::Approx(std::min(15.0, 250.0 / peak)).epsilon(1e-3));
+    }
+  using chudware::sim::believed_at_face;
+  CHECK(believed_at_face(115.0, 100.0, true, false) == 115.0);
+  CHECK(believed_at_face(126.0, 100.0, true, true) == 100.0);  // a dip or a hole beside it
+  CHECK(believed_at_face(104.0, 100.0, false, false) == 100.0);  // the highest stress is somewhere else
+  CHECK(believed_at_face(104.0, 100.0, false, true) == 104.0);
+  CHECK(believed_at_face(115.0, 100.0, false, true) == 100.0);
+  CHECK(believed_at_face(80.0, 100.0, false, false) == 80.0);
+}
+
 TEST_CASE("a material without a yield strength gives its stress and no safety factor") {
   json unknown = kSteel;
   unknown.erase("yield_mpa");
@@ -137,7 +161,7 @@ TEST_CASE("the life of a bar held at one end settles with finer meshes") {
     picked["tol_mm"] = 0.2;
     return picked;
   };
-  for (const double size : {2.5, 1.2}) {
+  for (const double size : {5.0, 2.5, 1.2}) {
     json study{{"step_path", path.string()}, {"mesh_order", 2}, {"target_size_mm", size},
                {"material", {{"E_mpa", 200000.0}, {"nu", 0.3}, {"yield_mpa", 700.0}, {"ultimate_mpa", 900.0}, {"density_g_cm3", 7.85}}},
                {"fixtures", json::array({end(0.0)})},
@@ -174,6 +198,11 @@ TEST_CASE("a hole beside a fixed face keeps its stress for the life") {
   const auto found = chudware::sim::clamp_shares(tets, stress, fixed, counted, at);
   CHECK(found.nodes == std::vector<int>{0, 1, 2, 3});
   CHECK(found.shares == std::vector<double>{0.5, 0.5, 0.5, 0.8});
+  at.von_mises_mpa = 300.0;  // above every node: coarse elements
+  const auto above = chudware::sim::clamp_shares(tets, stress, fixed, counted, at);
+  CHECK(above.nodes == std::vector<int>{0});
+  CHECK(above.shares == std::vector<double>{1.5});
+  at.von_mises_mpa = 100.0;
   at.read[1] = 0;  // the face could not be read there, so nobody knows how much is real
   CHECK(chudware::sim::clamp_shares(tets, stress, fixed, counted, at).nodes.empty());
 }
@@ -253,6 +282,23 @@ TEST_CASE("a clamped round plate under pressure peaks at its rim") {
                          << ", exact " << exact);
   CHECK(s["max_von_mises_masked_mpa"].get<double>() < 0.85 * exact);
   CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.06));
+}
+
+TEST_CASE("a thicker clamped plate on coarse elements") {
+  const double radius = 50.0, thick = 6.0, pressure = 0.4;
+  const double exact = 0.75 * pressure * radius * radius / (thick * thick) * std::sqrt(1.0 - 0.3 + 0.09);
+  const json out = solve(
+      BRepPrimAPI_MakeCylinder(radius, thick).Shape(), "chudware_fixed_face_plate6.step", 4.2,
+      face([&](double u, double v) { return json{radius * std::cos(2 * kPi * u), radius * std::sin(2 * kPi * u), thick * v}; }),
+      json{{"faces", face([&](double u, double v) {
+              return json{radius * v * std::cos(2 * kPi * u), radius * v * std::sin(2 * kPi * u), thick};
+            })},
+           {"type", "force"}, {"vector", {0.0, 0.0, -pressure * kPi * radius * radius}}});
+  const json& s = out["summary"];
+  MESSAGE("plate: peak " << s["max_von_mises_mpa"] << ", left out " << s["max_von_mises_masked_mpa"] << ", raw " << s["max_von_mises_raw_mpa"] << ", exact " << exact);
+  // Low, because the bending falls off in a curve and the reading goes straight, but nearer than any node.
+  CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.08));
+  CHECK(s["max_von_mises_mpa"].get<double>() > 1.05 * s["max_von_mises_raw_mpa"].get<double>());
 }
 
 TEST_CASE("a pulled bar: the clamp's own error is not reported as stress") {
