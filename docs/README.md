@@ -112,6 +112,9 @@ interface samples with a VTU viewer. Progressive ply failure requires fracture d
 - Simulation output is not itself proof of validation or accreditation; consult
   the [solver proofs and limits](simulation/SOLVER_VERIFICATION.md), the
   [credibility program](simulation/ACCREDITATION_PROGRAM.md), the
+  [NASA-STD-7009B and ASME V&V 10 gap check](simulation/NASA_STD_7009B.md), the
+  [comparisons with measured parts](../benchmarks/measured/README.md), the
+  [corrections that changed results](simulation/CHANGED_RESULTS.md), the
   [orbital hardware review plan](simulation/ORBITAL_ANALYSIS.md), the
   [optimizer program](simulation/OPTIMIZER_PROGRAM.md), and the evidence
   for the specific solver and result.

@@ -38,6 +38,7 @@ struct FeaModalResult {
     // the whole of the part, less what sits at the supports themselves (SOLVER_VERIFICATION.md, P13).
     std::vector<double> effective_mass;
     std::array<double, 6> movable_mass{}, rigid_mass{};
+    std::vector<double> modal_mass;  // n_modes, phi^T M phi with `mode_shapes`, g; empty when the part turns
     double mass_g = 0.0;
     std::array<double, 3> mass_center{};
     // How much too high each frequency reads because of the mesh, as a fraction of it. An estimate

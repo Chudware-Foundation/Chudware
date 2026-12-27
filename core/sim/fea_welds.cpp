@@ -289,12 +289,15 @@ std::vector<int> FeaWelds::under_beads() const {
 // both the force and the moment, and does not depend on how fine the mesh is (a bare node force at a weld end does).
 // The bending is the moment about the weld line: a bent plate pulls on one side of the weld and presses on the other,
 // and those cancel in the force.
-std::vector<FeaWelds::LineLoad> FeaWelds::line_loads(std::size_t i, const FeaStaticResult& result,
-                                                     const ContactCandidateSet& pairs) const {
+std::vector<WeldSpots::Throat> FeaWelds::throats(std::size_t i, const ContactCandidateSet& pairs) const {
+    struct Carried {  // for the movement of one node: evenly along the piece, and the moment of that about its middle
+        Eigen::Matrix3d force = Eigen::Matrix3d::Zero(), force_moment = Eigen::Matrix3d::Zero();
+        Eigen::RowVector3d bending = Eigen::RowVector3d::Zero(), bending_moment = Eigen::RowVector3d::Zero();  // about the weld line
+    };
     struct Piece {
-        Vector3d force = Vector3d::Zero(), moment = Vector3d::Zero(), normal = Vector3d::Zero();
-        double bending = 0.0, bending_moment = 0.0;  // about the weld line
-        double area = 0.0, depth = 0.0;              // of the tied strip; depth times area
+        std::map<int, Carried> nodes;
+        Vector3d normal = Vector3d::Zero();
+        double area = 0.0, depth = 0.0;  // of the tied strip; depth times area
         int count = 0;
     };
     const WeldSpec& s = specs_[i];
@@ -302,8 +305,6 @@ std::vector<FeaWelds::LineLoad> FeaWelds::line_loads(std::size_t i, const FeaSta
     std::map<std::pair<std::size_t, std::pair<int, int>>, Piece> found;  // piece, joined parts
     for (const auto& [t, share] : welds_[i].ties) {
         const GluedPiece& pair = pairs.bonded[t];
-        const std::array<double, 3> back = pair.force_on_a(result.displacement);
-        const Vector3d force = -share * Vector3d::Map(back.data());  // the first part's pull on the second
         const Vector3d where = Vector3d::Map(pair.at.data()), normal = Vector3d::Map(pair.normal.data());
         const double at = nearest(i, where).at;
         std::size_t segment = 1;
@@ -312,35 +313,101 @@ std::vector<FeaWelds::LineLoad> FeaWelds::line_loads(std::size_t i, const FeaSta
         const double depth = (where - s.path[segment - 1]).dot(normal.cross(along));
         std::size_t piece = 0;
         while (piece + 2 < cuts.size() && at > cuts[piece + 1]) ++piece;
-        Piece& p = found[{piece, {component_[static_cast<std::size_t>(pair.a)], component_[static_cast<std::size_t>(pair.b)]}}];
-        p.force += force;
         const double from_middle = at - 0.5 * (cuts[piece] + cuts[piece + 1]);
-        p.moment += force * from_middle;
+        Piece& p = found[{piece, {component_[static_cast<std::size_t>(pair.a)], component_[static_cast<std::size_t>(pair.b)]}}];
+        for (const auto& [node, k] : pair.pull) {
+            const Eigen::Matrix3d force = -share * Eigen::Matrix<double, 3, 3, Eigen::RowMajor>::Map(k.data());  // the first part's pull on the second
+            const Eigen::RowVector3d bending = depth * normal.transpose() * force;
+            Carried& of = p.nodes[node];
+            of.force += force;
+            of.force_moment += from_middle * force;
+            of.bending += bending;
+            of.bending_moment += from_middle * bending;
+        }
         p.normal += normal;
-        p.bending += depth * force.dot(normal);
-        p.bending_moment += depth * force.dot(normal) * from_middle;
         p.area += share * pair.area_mm2;
         p.depth += share * pair.area_mm2 * depth;
         ++p.count;
     }
-    std::vector<LineLoad> out;
+    std::vector<WeldSpots::Throat> out;
     for (const auto& [key, p] : found) {
-        const double L = cuts[key.first + 1] - cuts[key.first];
-        const Vector3d even = p.force / L;
-        const Vector3d growing = p.count > 2 ? Vector3d(6.0 * p.moment / (L * L)) : Vector3d::Zero();
+        const double L = cuts[key.first + 1] - cuts[key.first], grows = p.count > 2 ? 6.0 / (L * L) : 0.0;
         const Vector3d normal = p.normal.normalized();
         const double middle = p.depth / p.area;
-        const double bent = (p.bending - middle * p.force.dot(normal)) / L;
-        const double bent_growing = p.count > 2 ? 6.0 * (p.bending_moment - middle * p.moment.dot(normal)) / (L * L) : 0.0;
         for (const double side : {-1.0, 1.0}) {
             const double at = side < 0.0 ? cuts[key.first] : cuts[key.first + 1];
             std::size_t k = 1;
             while (k + 1 < s.path.size() && at > s.at[k]) ++k;
-            out.push_back({s.path[k - 1] + (s.path[k] - s.path[k - 1]).normalized() * (at - s.at[k - 1]), even + side * growing,
-                           normal, bent + side * bent_growing});
+            out.push_back({s.path[k - 1] + (s.path[k] - s.path[k - 1]).normalized() * (at - s.at[k - 1]), normal, {}});
+            for (const auto& [node, of] : p.nodes)
+                out.back().pull.push_back({node, of.force / L + side * grows * of.force_moment,
+                                           (of.bending - middle * normal.transpose() * of.force) / L +
+                                               side * grows * (of.bending_moment - middle * normal.transpose() * of.force_moment)});
         }
     }
     return out;
+}
+
+Vector3d WeldSpots::Throat::force(const double* movement) const {
+    Vector3d out = Vector3d::Zero();
+    for (const Pull& p : pull) out += p.force * Vector3d::Map(movement + 3 * p.node);
+    return out;
+}
+
+double WeldSpots::Throat::bending(const double* movement) const {
+    double out = 0.0;
+    for (const Pull& p : pull) out += p.bending.dot(Vector3d::Map(movement + 3 * p.node));
+    return out;
+}
+
+// Whether the welds between the same parts leave this one's line, so that they cannot turn about it.
+bool FeaWelds::braced(std::size_t i) const {
+    const Vector3d from = specs_[i].path.front();
+    Vector3d along = Vector3d::Zero();
+    for (const Vector3d& p : specs_[i].path)
+        if ((p - from).norm() > along.norm()) along = p - from;
+    along.normalize();
+    for (std::size_t k = 0; k < welds_.size(); ++k) {
+        const std::vector<int>& a = welds_[k].parts, & b = welds_[i].parts;
+        if (welds_[k].ties.empty() || !std::is_permutation(a.begin(), a.end(), b.begin(), b.end())) continue;
+        for (const Vector3d& p : specs_[k].path)
+            if ((p - from).cross(along).norm() > 0.5 * specs_[i].size) return true;
+    }
+    return false;
+}
+
+std::vector<double> FeaWelds::hinge_energy(const std::vector<double>& movement, const ContactCandidateSet& pairs, double E_mpa) const {
+    // N mm for each mm of weld and radian, over E and the leg squared: a 3 mm bead drawn beside a 6 mm rib on 0.5 mm elements.
+    constexpr double kBeadHinge = 0.043;
+    std::vector<double> out(welds_.size(), 0.0);
+    for (std::size_t i = 0; i < welds_.size(); ++i) {
+        const WeldSpec& s = specs_[i];
+        if (s.butt || welds_[i].ties.empty() || braced(i)) continue;
+        const double length = s.at.back();
+        std::vector<double> moment(static_cast<std::size_t>(std::max(1.0, std::floor(length / std::max(2.0 * s.size, 2.0 * welds_[i].h)))), 0.0);
+        for (const auto& [t, share] : welds_[i].ties) {
+            const Vector3d p = Vector3d::Map(pairs.bonded[t].at.data());
+            const double at = nearest(i, p).at;
+            std::size_t k = 1;
+            while (k + 1 < s.path.size() && at > s.at[k]) ++k;
+            const Vector3d along = (s.path[k] - s.path[k - 1]).normalized(), on = s.path[k - 1] + (at - s.at[k - 1]) * along;
+            const std::array<double, 3> force = pairs.bonded[t].force_on_a(movement);
+            const std::size_t piece = std::min(moment.size() - 1, static_cast<std::size_t>(at / length * static_cast<double>(moment.size())));
+            moment[piece] += share * (p - on).cross(Vector3d::Map(force.data())).dot(along);
+        }
+        const double stiffness = kBeadHinge * E_mpa * s.size * s.size * length / static_cast<double>(moment.size());
+        for (const double m : moment) out[i] += 0.5 * m * m / stiffness;
+    }
+    return out;
+}
+
+double FeaWelds::allowed(std::size_t i) const {
+    const double filler = specs_[i].filler > 0.0 ? specs_[i].filler : welds_[i].haz.filler;
+    return specs_[i].butt ? mechanical::kBasePullAllowed * std::min(filler, welds_[i].base_yield) : mechanical::kWeldAllowed * filler;
+}
+
+double FeaWelds::base_allowed(std::size_t i) const {
+    return (specs_[i].butt ? mechanical::kBasePullAllowed : mechanical::kBaseShearAllowed) * welds_[i].haz.yield;
 }
 
 json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& pairs, const FeaMaterials& table,
@@ -370,7 +437,6 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
     for (std::size_t i = 0; i < welds_.size(); ++i) {
         const Weld& w = welds_[i];
         const WeldSpec& s = specs_[i];
-        const double filler = s.filler > 0.0 ? s.filler : w.haz.filler;
         json row = {{"name", s.name}, {"type", s.butt ? "butt" : "fillet"}, {s.butt ? "depth_mm" : "leg_mm", s.size},
                     {"length_mm", s.at.back()}, {"haz_yield_mpa", w.haz.yield}, {"base_yield_mpa", w.base_yield},
                     {"haz_reach_mm", w.haz_reach}, {"haz_is_estimate", w.haz.estimated}, {"haz_basis", w.haz.basis}};
@@ -388,8 +454,8 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                 total -= share * Vector3d::Map(back.data());
             }
             double line = 0.0, stress = 0.0, bending = 0.0;
-            for (const LineLoad& load : line_loads(i, result, pairs)) {
-                const Vector3d& f = load.force;
+            for (const WeldSpots::Throat& load : throats(i, pairs)) {
+                const Vector3d f = load.force(result.displacement.data());
                 line = std::max(line, f.norm());
                 const double across = f.dot(load.normal), sliding = (f - across * load.normal).norm();
                 if (!s.butt) {
@@ -397,14 +463,11 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                     continue;
                 }
                 // The highest pull is on one face of the weld, as in the butt weld calculator.
-                const double bent = 6.0 * std::abs(load.bending) / (s.size * s.size);
+                const double bent = 6.0 * std::abs(load.bending(result.displacement.data())) / (s.size * s.size);
                 bending = std::max(bending, bent);
                 stress = std::max(stress, std::hypot(std::abs(across) / s.size + bent, std::sqrt(3.0) * sliding / s.size));
             }
-            const double allowed = s.butt ? mechanical::kBasePullAllowed * std::min(filler, w.base_yield)
-                                          : mechanical::kWeldAllowed * filler;
-            const double base = s.butt ? stress : line / s.size;
-            const double base_allowed = (s.butt ? mechanical::kBasePullAllowed : mechanical::kBaseShearAllowed) * w.haz.yield;
+            const double allowed = this->allowed(i), base = s.butt ? stress : line / s.size, base_allowed = this->base_allowed(i);
             const double used = std::max(stress / allowed, base / base_allowed);
             row.update({{"force_n", total.norm()}, {"force_per_length_n_mm", line}, {"weld_stress_mpa", stress},
                         {"weld_allowed_mpa", allowed}, {"base_stress_mpa", base}, {"base_allowed_mpa", base_allowed},

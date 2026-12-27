@@ -235,6 +235,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "fea_linearize",
         "run_fea_static",
         "run_fea_convergence",
+        "run_fea_sensitivity",
         "run_fea_adaptive",
         "run_fea_fatigue",
         "bolt_select",
@@ -292,6 +293,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         # Polyhedral-FEA CLI cross-check lane. Advertised here only — the main-chat core
         # stays as-is, since ordinary part work does not release an FEA case every turn.
         "run_fea_convergence",
+        "run_fea_sensitivity",
         "sim_probe",
         "sim_report",
         "sim_evidence_packet",

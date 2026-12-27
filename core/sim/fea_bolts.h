@@ -66,6 +66,7 @@ struct TightJoint {
         int face = 0, bolt = 0;                       // of `faces`, and the nearest of `bolts`
         double press_n = 0.0, area_mm2 = 0.0;         // below zero: open, and this much is missing until it touches
         bool slides = false;
+        bool apart = false;  // a gap in the drawing, which no bolt has closed
     };
     struct Grip {                                             // around one bolt
         Eigen::Vector4d steady_n = Eigen::Vector4d::Zero();   // what the steady loads ask of it: the force, and the twist over arm_mm
@@ -88,6 +89,10 @@ struct TightJoint {
     std::vector<Face> faces;
     std::vector<Bolt> bolts;
 };
+
+// The same springs with the clamped faces held together wherever they lie on each other, also where the bolts leave them
+// free or let them slide. Real faces are never quite flat, so a joint is stiffer than `springs` and softer than this.
+std::vector<RowSpring> joined_all_over(const TightJoint& joint);
 
 // Tighten, then load. `report` gets the result's "bolts" block; `tightened` the contact state
 // before the working loads. With no working load the tightened state is the answer.

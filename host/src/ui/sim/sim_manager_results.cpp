@@ -1037,6 +1037,10 @@ void SimManager::drawResultAnalysis(AppState &st, Study &s) {
     if (together) ImGui::SameLine();
   }
   const bool exportReport = kit::secondaryButton("Export report...###export_study_report");
+  if (isStaticFamily(s.type) || vibrates(s.type) || s.type == StudyType::Buckling || s.type == StudyType::Fatigue)
+    kit::checkbox("review_record", "With a review record to fill in", &reviewRecord_,
+                  "Adds the fields that a design review or NASA-STD-7009B asks for: intended use, sources of the inputs, "
+                  "reviews and accepted risks.");
   if (armed)
     kit::dimText("Click points on the colored surface. Two samples of a field create a graph. Esc stops probing.");
 
@@ -1070,7 +1074,8 @@ void SimManager::drawResultAnalysis(AppState &st, Study &s) {
         p.xAxis.integer = !curve.continuous;
         p.yAxis.title = curve.yLabel.c_str();
         p.series.push_back({curve.yLabel.c_str(), curve.y});
-        p.series.back().points = curve.x.size() < 100;
+        p.series.back().line = curve.xLabel != "Mode";  // nothing lies between two modes
+        p.series.back().points = curve.x.size() < 100 || !p.series.back().line;
         kit::linePlot("result_curve", p);
       }
       kit::cardEnd();
@@ -1670,9 +1675,20 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
     std::vector<kit::KeyValueItem> rows;
-    for (size_t i = 0; i < std::min(s.freqs.size(), kModeRows); ++i)
-      rows.push_back({"Mode " + std::to_string(i + 1),
-                      kit::fmtQuantity(s.freqs[i], "Hz")});
+    const auto high = s.advResult.is_object() ? s.advResult.value("mesh_error_percent", nlohmann::json()) : nlohmann::json();
+    const auto joint = s.advResult.is_object() ? s.advResult.value("joint", nlohmann::json()) : nlohmann::json();
+    const auto joined = joint.is_object() ? joint.value("joined_hz", nlohmann::json()) : nlohmann::json();
+    bool range = false;
+    for (size_t i = 0; i < std::min(s.freqs.size(), kModeRows); ++i) {
+      std::string hz = kit::fmtQuantity(s.freqs[i], "Hz");
+      if (i < joined.size() && joined[i].is_number() && joined[i].get<double>() > 1.03 * s.freqs[i]) {
+        hz = kit::fmtValue(s.freqs[i]) + " to " + kit::fmtQuantity(joined[i].get<double>(), "Hz");
+        range = true;
+      }
+      if (i < high.size() && high[i].is_number() && high[i].get<double>() >= 0.5)
+        hz += ", about " + kit::fmtValue(high[i].get<double>(), 2) + " % high";
+      rows.push_back({"Mode " + std::to_string(i + 1), hz});
+    }
     if (s.freqs.size() > kModeRows)
       rows.push_back({"Up to mode " + std::to_string(s.freqs.size()), kit::fmtQuantity(s.freqs.back(), "Hz")});
     // The load they hold for: another one gives other frequencies.
@@ -1688,6 +1704,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (const std::string heat = heatRange(s.advResult, "temperature_load"); !heat.empty()) rows.push_back({"At", heat});
     }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
+    if (range)
+      kit::dimText("A range: from the joint pressed together only around its bolts to joined all over. A real one lies between.");
     if (s.freqs.size() > kModeRows)
       kit::dimText("\"Mode shape\" in the Viewport card lists every frequency.");
     drawMovingMass(s);

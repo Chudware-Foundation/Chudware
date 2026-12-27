@@ -27,6 +27,8 @@ inline constexpr int kTetMiddle[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2},
 // Straight elements cut the arc of a curved wall, so a line along that wall runs just outside them.
 inline constexpr double kOutsideElement = -0.15;
 
+using NodeShares = std::vector<std::pair<int, double>>;
+
 inline int tree_root(std::vector<int>& parent, int i) {
     while (parent[static_cast<std::size_t>(i)] != i)
         i = parent[static_cast<std::size_t>(i)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(i)])];
@@ -75,6 +77,16 @@ public:
 
     // The stress at a point of the body that node `of` belongs to. False outside that body.
     bool read(const Eigen::Vector3d& p, int of, StressTensor& out) {
+        NodeShares shares;
+        if (!read(p, of, shares)) return false;
+        out.setZero();
+        for (const auto& [n, share] : shares)
+            for (int k = 0; k < 6; ++k) out[k] += share * (*stress_[static_cast<std::size_t>(k)])[static_cast<std::size_t>(n)];
+        return true;
+    }
+
+    // The nodes whose stress it is made of, for any stress on this mesh.
+    bool read(const Eigen::Vector3d& p, int of, NodeShares& out) {
         const auto found = cells_.find(cell(p));
         if (found == cells_.end()) return false;
         const int body = tree_root(body_, of);
@@ -94,13 +106,9 @@ public:
             l = here;
         }
         if (!(best > kOutsideElement)) return false;
-        out.setZero();
-        const auto add = [&](int c, double weight) {
-            for (int k = 0; k < 6; ++k)
-                out[k] += weight * (*stress_[static_cast<std::size_t>(k)])[static_cast<std::size_t>(node(element, c))];
-        };
-        for (int c = 0; c < 4; ++c) add(c, l[c] * (2.0 * l[c] - 1.0));
-        for (int m = 0; m < 6; ++m) add(4 + m, 4.0 * l[kTetMiddle[m][0]] * l[kTetMiddle[m][1]]);
+        out.clear();
+        for (int c = 0; c < 4; ++c) out.push_back({node(element, c), l[c] * (2.0 * l[c] - 1.0)});
+        for (int m = 0; m < 6; ++m) out.push_back({node(element, 4 + m), 4.0 * l[kTetMiddle[m][0]] * l[kTetMiddle[m][1]]});
         return true;
     }
 

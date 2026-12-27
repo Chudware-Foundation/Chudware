@@ -5,7 +5,8 @@ accreditation or certification has been obtained.
 
 For spaceflight hardware, use the [orbital analysis review plan](ORBITAL_ANALYSIS.md)
 to define the engineering decision, select applicable requirements and prepare a
-project-specific evidence package.
+project-specific evidence package. [NASA_STD_7009B.md](NASA_STD_7009B.md) lists what the
+structural solvers bring to NASA-STD-7009B and ASME V&V 10, and what is missing.
 
 ## 1. Boundary of the program
 

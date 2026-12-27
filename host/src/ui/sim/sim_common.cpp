@@ -34,7 +34,7 @@ void catchUpStudyRevision(AppState& st, const std::string& docId, int revision) 
 }
 
 void exportReport(AppState& st, const json& study, const json& result,
-                  const json& probes, const json& plots) {
+                  const json& probes, const json& plots, const json& review) {
     std::string name = jstr(study, "name", "Simulation");
     for (char& c : name)
         if (std::string_view("\\/:*?\"<>|").find(c) != std::string_view::npos) c = '_';
@@ -45,7 +45,8 @@ void exportReport(AppState& st, const json& study, const json& result,
         saveFileDialog("Printable HTML report (*.html)\0*.html\0", "html", name.c_str());
     if (path.empty()) return;
     st.rpc.call("deliverables_simulation_report",
-                {{"study", study}, {"result", result}, {"probes", probes}, {"plots", plots}},
+                {{"study", study}, {"result", result}, {"probes", probes}, {"plots", plots},
+                 {"review", review}},
                 [&st, path](const core::RpcResult& reply) {
         if (!reply.ok || !jbool(reply.result, "ok", false) ||
             !reply.result.contains("html") || !reply.result.at("html").is_string() ||

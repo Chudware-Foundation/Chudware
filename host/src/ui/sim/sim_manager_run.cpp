@@ -1267,12 +1267,16 @@ void SimManager::finishStaticModalPrep(
                    {"fineness", "mesh_order", "order", "target_size_mm", "min_size_mm",
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
-    // Parts of an assembly that touch swing together. One that touches nothing held is refused by name.
-    if (vibrates(prep->type) && record.contains("bolts") && !record["bolts"].empty()) {
-      copyNativeKeys(study, record, {"bolts", "bolt_friction"});
-      if (!study.contains("contact")) study["contact"] = {{"max_gap_mm", 0.5}};
-    } else if (vibrates(prep->type) && !study.contains("interfaces")) {
-      study["interfaces"] = {{"default", "bonded"}};
+    // Without bolts or welds, parts that touch swing together. One that is joined to nothing held is refused by name.
+    if (vibrates(prep->type)) {
+      const auto has = [&](const char *key) { return record.contains(key) && !record[key].empty(); };
+      if (has("welds")) study["welds"] = record["welds"];
+      if (has("bolts")) {
+        copyNativeKeys(study, record, {"bolts", "bolt_friction"});
+        if (!study.contains("contact")) study["contact"] = {{"max_gap_mm", 0.5}};
+      } else if (!has("welds") && !study.contains("interfaces")) {
+        study["interfaces"] = {{"default", "bonded"}};
+      }
     }
     if (isStaticFamily(prep->type) || prep->type == StudyType::Fatigue) {
       if (!solvesFriction(record)) // it replaces the grip that bolted faces have otherwise
@@ -2079,7 +2083,8 @@ void SimManager::drainSimClientJob(AppState &st) {
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
                                        "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
-                                       "effective_mass", "all_modes_counted", "n_rigid_modes", "joint", "reactions"});
+                                       "effective_mass", "all_modes_counted", "n_rigid_modes", "joint", "reactions",
+                                       "mesh_error_percent"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -2375,7 +2380,8 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   const std::string sid = s.id;
   nlohmann::json modalEvidence = nlohmann::json::object();
   copyNativeKeys(modalEvidence, modalRes,
-                 {"provenance", "mesh_quality", "input_hash", "warnings", "overlay_aicm", "bolts", "joint"});
+                 {"provenance", "mesh_quality", "input_hash", "warnings", "overlay_aicm", "bolts", "joint",
+                  "mesh_error_percent"});
   st.rpc.call(
       "sim_freq_response", params,
       [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence),

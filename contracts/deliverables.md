@@ -400,3 +400,16 @@ optional `probes` (rows with units in column names) and optional `plots` (object
 The response is `{ok:true, html:string}` with standalone UTF-8 HTML or
 `{ok:false, error:string}`. This method reads no files, writes no files and creates no
 artifact records. Callers own output selection and persistence. No solver is invoked.
+
+### Review record (2026-12-27, additive)
+
+Reports of static, contact, modal, vibration, buckling and fatigue studies have a section "What is not known": the
+estimated error of the mesh, and which uncertainties the numbers leave out.
+
+Optional `review` adds the section "Review record". It is an object with any of these text fields: `intended_use`,
+`decision`, `consequence`, `influence`, `acceptance`, `setup_reasons`, `assumptions`, `validation`, `sensitivity`,
+`deviations`, `risk`, `analyst`, `reviews`; with `inputs`, a list of `{input, value?, source?, scatter?}`; and with
+`levels`, an object of `{achieved, needed?, reason?}` (0 to 4) under `data_pedigree`, `verification`, `validation`,
+`development_review`, `development_process`, `use`, `input_pedigree`, `uncertainty`, `robustness`, `use_review` or
+`use_process`. A missing field prints as "Not given"; `{}` prints the whole record empty. An unknown field or a level
+outside 0 to 4 is refused with `{ok:false, error}`. The caller's words are printed as they are. Nothing checks them.

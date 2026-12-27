@@ -346,6 +346,23 @@ static std::array<std::vector<double>, 6> find_squeeze(const std::vector<double>
     return out;
 }
 
+std::vector<RowSpring> joined_all_over(const TightJoint& joint) {
+    std::vector<RowSpring> out = joint.springs;
+    for (const TightJoint::Point& p : joint.points) {
+        const bool open = p.press_n <= 0.0;
+        if (open ? p.apart : !p.slides) continue;
+        const Eigen::Vector3d side = p.normal.unitOrthogonal();
+        const std::array<Eigen::Vector3d, 3> ways = {side, p.normal.cross(side), p.normal};
+        for (std::size_t i = 0; i < (open ? 3u : 2u); ++i) {
+            RowSpring spring{{}, p.k};
+            for (const auto& [node, weight] : p.opening)
+                for (int d = 0; d < 3; ++d) spring.row.emplace_back(3 * node + d, weight * ways[i][d]);
+            out.push_back(std::move(spring));
+        }
+    }
+    return out;
+}
+
 // `tight` and `now`: the contact before and with the steady loads. `clamped`: the pairs that the bolts clamp. The pull and
 // side force of the bolts are left to the caller.
 static TightJoint tight_joint(const std::vector<double>& points, const std::vector<ContactSpring>& contact, const FeaContactReport& state,
@@ -366,7 +383,7 @@ static TightJoint tight_joint(const std::vector<double>& points, const std::vect
         if (!(now.press[p] > 0.0)) {
             if (found != face_of.end() && !s.opening.empty())
                 out.points.push_back({s.opening, s.k, Eigen::Vector3d(s.normal[0], s.normal[1], s.normal[2]), Eigen::Vector3d::Zero(), found->second, 0,
-                                      -s.k * now.gap_mm[p], s.area_mm2, true});
+                                      -s.k * now.gap_mm[p], s.area_mm2, true, s.gap0_mm > 0.02});
             continue;
         }
         out.pressed_mm2 += s.area_mm2;

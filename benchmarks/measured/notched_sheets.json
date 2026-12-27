@@ -1,0 +1,82 @@
+{
+ "title": "Stress at the root of notches and fillets in pulled sheets, elastic and yielding",
+ "source": "H. F. Hardrath, L. Ohman, A Study of Elastic and Plastic Stress Concentration Factors Due to Notches and Fillets in Flat Plates, NACA Technical Note 2566, 1951: table on page 3, figures 1, 2, 3, 6 and 7",
+ "url": "https://ntrs.nasa.gov/citations/19930083288",
+ "rights": "Work of the US Gov. Public Use Permitted.",
+ "specimens": "24S-T3 (now 2024-T3) aluminium sheet, 48 x 142 x 1/8 inch, 32 inches wide at the notches or below the fillets. Strain at the root was turned into stress with the curve of coupons from the same sheet.",
+ "gauges": "N2 and F2: optical, 1/4 inch long, on the face of the sheet beside its edge. Others: electromagnetic, 1/16 inch long, on the edge itself. At the middle of a notch, and 10 degrees round a fillet from the straight side, where the stress was taken to be largest.",
+ "units": "inch, ksi",
+ "notes": {
+  "elastic_factor": "printed in the table: stress at the root / average stress of the narrow section",
+  "curve": "[average stress of the narrow section, factor], read off figures 6 and 7 to about 1 percent",
+  "yield_ksi, hardening_ksi": "two straight lines through the stress-strain curves of figure 3, read to about 0.5 percent; hardening is stress per plastic strain"
+ },
+ "width": 48,
+ "narrow_width": 32,
+ "length": 142,
+ "thickness": 0.125,
+ "modulus_ksi": 10500,
+ "poisson": 0.33,
+ "sheets": [
+  {
+   "name": "N2",
+   "kind": "notch",
+   "radius": 6.75,
+   "gauge_length": 0.25,
+   "yield_ksi": 53.5,
+   "hardening_ksi": 349,
+   "elastic_factor": 2.08,
+   "curve": [[19, 2.07], [23, 1.99], [26, 1.96], [29, 1.83], [33, 1.62], [37, 1.46], [41, 1.35], [44, 1.27]]
+  },
+  {
+   "name": "N4",
+   "kind": "notch",
+   "radius": 1.187,
+   "gauge_length": 0.0625,
+   "yield_ksi": 51.7,
+   "hardening_ksi": 421,
+   "elastic_factor": 4.26,
+   "curve": [[5, 4.27], [8, 4.26], [10, 4.24], [12, 4.14], [14, 3.72], [16, 3.27], [20, 2.69], [25, 2.24], [30, 1.95]]
+  },
+  {
+   "name": "N6",
+   "kind": "notch",
+   "radius": 0.484,
+   "gauge_length": 0.0625,
+   "yield_ksi": 52.0,
+   "hardening_ksi": 385,
+   "elastic_factor": 6.41,
+   "curve": [[2.3, 6.5], [3.5, 6.44], [5, 6.44], [7, 6.44], [8, 6.31], [9, 5.81], [10, 5.25], [12, 4.42], [14, 3.86], [17, 3.3]]
+  },
+  {
+   "name": "F2",
+   "kind": "fillet",
+   "radius": 3.703,
+   "gauge_length": 0.25,
+   "yield_ksi": 52.6,
+   "hardening_ksi": 403,
+   "elastic_factor": 1.88,
+   "curve": [[23, 1.94], [25, 1.91], [27, 1.85], [29, 1.8], [32, 1.66], [35, 1.52], [38, 1.41]]
+  },
+  {
+   "name": "F4",
+   "kind": "fillet",
+   "radius": 0.656,
+   "gauge_length": 0.0625,
+   "yield_ksi": 52.1,
+   "hardening_ksi": 378,
+   "elastic_factor": 3.87,
+   "curve": [[7.5, 3.87], [10, 3.87], [12, 3.84], [14, 3.69], [15, 3.51], [17.7, 3.03], [21, 2.59], [25, 2.2], [28, 2.02]]
+  },
+  {
+   "name": "F6",
+   "kind": "fillet",
+   "radius": 0.266,
+   "gauge_length": 0.0625,
+   "yield_ksi": 51.4,
+   "hardening_ksi": 377,
+   "elastic_factor": 5.44,
+   "curve": [[6, 5.47], [8, 5.44], [9, 5.4], [10, 5.13], [12, 4.33], [13.5, 3.9], [17, 3.2], [20, 2.79]]
+  }
+ ]
+}

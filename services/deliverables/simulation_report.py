@@ -6,6 +6,7 @@ from html import escape
 import json
 import math
 
+from services.deliverables import review_record
 from services.sim import loose_elements, part_movement
 
 _STYLE = """
@@ -76,6 +77,8 @@ _LABELS = {
     "uniform_c": "Temperature of the part (°C)", "reference_c": "Free of stress at (°C)",
     "alpha_per_k": "Expansion per degree (1/K)", "min_c": "Coldest point (°C)", "max_c": "Hottest point (°C)",
     "at_s": "At the time (s)",
+    "nu": "Poisson's ratio", "density_g_cm3": "Density (g/cm³)", "engine_build_id": "Build of the solver",
+    "mesh_error_percent": "Mesh error, about (%)",
     "preload_n": "Tightening force (N)", "torque_nm": "Torque (N·m)",
 }
 _UNITS = {"mpa": "MPa", "mm2": "mm²", "mm": "mm", "hz": "Hz", "n": "N", "nm": "N·m",
@@ -326,7 +329,8 @@ def _chart(plot):
     if (not isinstance(xs, list) or not isinstance(ys, list) or not xs or len(xs) != len(ys)
             or not all(_number(v) for values in (xs, ys) for v in values)):
         raise ValueError("Chart samples must be paired, finite numbers.")
-    a, b, c, d = min(xs), max(xs), min(ys), max(ys)
+    counts = plot["x_label"] == "Mode"  # nothing lies between two modes, so no line joins them
+    a, b, c, d = min(xs), max(xs), 0 if counts else min(ys), max(ys)
     if not math.isfinite(b - a) or not math.isfinite(d - c):
         raise ValueError("Chart range too large.")
     coords = []
@@ -337,16 +341,20 @@ def _chart(plot):
     title, xl, yl = (escape(plot[k]) for k in ("title", "x_label", "y_label"))
     out = [f'<figure><figcaption>{title}</figcaption><svg viewBox="0 0 704 240" '
            f'role="img" aria-label="{title}"><text x="90" y="16">{yl}</text>']
+    if counts:
+        out.extend(f'<text x="{px:.1f}" y="205" text-anchor="middle">{x}</text>'
+                   for i, (x, (px, _)) in enumerate(zip(xs, coords)) if i % (len(xs) // 13 + 1) == 0)
     for i in range(5):
         y = 185 - i * 37.5
         x = 90 + i * 140.5
         out.append(f'<path d="M90 {y}H652" stroke="#d6e0e5"/>')
         if d > c or i == 2:
             out.append(f'<text x="83" y="{y+4}" text-anchor="end">{c+(d-c)*i/4:.4g}</text>')
-        if b > a or i == 2:
+        if not counts and (b > a or i == 2):
             out.append(f'<text x="{x}" y="205" text-anchor="middle">{a+(b-a)*i/4:.4g}</text>')
-    points = " ".join(f"{x:.2f},{y:.2f}" for x, y in coords)
-    out.append(f'<polyline fill="none" stroke="#087770" stroke-width="2" points="{points}"/>')
+    for line in ([[(x, 185), (x, y)] for x, y in coords] if counts else [coords]):
+        points = " ".join(f"{x:.2f},{y:.2f}" for x, y in line)
+        out.append(f'<polyline fill="none" stroke="#087770" stroke-width="2" points="{points}"/>')
     if len(coords) <= 60:
         out.extend(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="3" fill="#087770"/>' for x, y in coords)
     out.append(f'<text x="371" y="231" text-anchor="middle">{xl}</text></svg></figure>')
@@ -421,6 +429,28 @@ def validate_result(result):
         raise ValueError("Supply a completed simulation result.")
 
 
+def _review(study, result, kind, review):
+    """What the result leaves out, and the review record when the caller wants one."""
+    parts = []
+    if kind in review_record.STRUCTURAL:
+        parts.append("<h2>What is not known</h2><ul>")
+        parts.extend(f"<li>{escape(line)}</li>" for line in review_record.not_known(study, result))
+        parts.append("</ul>")
+    if review is None:
+        return "".join(parts)
+    record, inputs, levels = review_record.rows(review_record.check(review))
+    parts.append("<h2>Review record</h2>")
+    parts.append("<p>For the reporting that NASA-STD-7009B asks for. Filled in by the people named here and not checked by "
+                 "Chudware.</p>")
+    build = (result.get("provenance") or {}).get("engine_build_id") if isinstance(result.get("provenance"), dict) else None
+    parts.append(_table([*record, ("Build of the solver", build or "The saved result does not name it")]))
+    if inputs:
+        parts.append("<h3>Where the inputs come from</h3>" + _table(inputs, ("Input", "Value", "Source", "Scatter")))
+    if levels:
+        parts.append("<h3>Credibility, 0 to 4</h3>" + _table(levels, ("Factor", "Reached", "Needed", "Gap", "Reason")))
+    return "".join(parts)
+
+
 def _build(params):
     study, result = params["study"], params["result"]
     if not isinstance(study, dict) or not isinstance(result, dict) or not result:
@@ -482,7 +512,12 @@ def _build(params):
         for key in ("min", "max"):
             if "cp_" + key in data:
                 data[key + "_surface_temp_c"] = data.pop("cp_" + key)
-    parts.append(_table(_rows(data)))
+    listed = {"mesh_error_percent"} if isinstance(data.get("mesh_error_percent"), list) else set()  # beside each mode
+    joint = data.get("joint") if isinstance(data.get("joint"), dict) else {}
+    joined = joint.get("joined_hz")
+    if joined:
+        data = {**data, "joint": {k: v for k, v in joint.items() if k != "joined_hz"}}
+    parts.append(_table(_rows({k: v for k, v in data.items() if k not in listed})))
     parts.append(_records("Nodal peaks", result.get("hot_spots"),
                           ("node", "location_mm", "von_mises_mpa", "factor_of_safety", "included_in_summary")))
     parts.append(_records("Modes", result.get("modes"), ("mode", "load_factor", "fc_ghz", "kc_per_m")))
@@ -495,7 +530,17 @@ def _build(params):
                               ("pass", "n_elems", "max_von_mises_mpa", "max_disp_mm", "global_eta",
                                "note")))
     if result.get("freqs_hz"):
-        parts.append(_table(enumerate(result["freqs_hz"], 1), ("Mode", "Frequency (Hz)")))
+        errors = result.get("mesh_error_percent")
+        errors = errors if isinstance(errors, list) and len(errors) == len(result["freqs_hz"]) else None
+        parts.append("<h3>Frequencies</h3>")
+        joined = joined if isinstance(joined, list) and len(joined) == len(result["freqs_hz"]) else None
+        columns = [c for c in (errors, joined) if c]
+        parts.append(_table(([i, hz, *(c[i - 1] for c in columns)] for i, hz in enumerate(result["freqs_hz"], 1)),
+                            ("Mode", "Frequency (Hz)", *(["Too high by about (%)"] if errors else []),
+                             *(["With the bolted faces joined all over (Hz)"] if joined else []))))
+        if joined:
+            parts.append("<p>The bolts press flat faces together only around them. Real faces also touch elsewhere, so the "
+                         "frequencies of the real joint lie between the two.</p>")
     parts.append(_joints(result))
     probes = params.get("probes") or []
     if probes:
@@ -508,6 +553,7 @@ def _build(params):
         parts.extend(_chart(plot) for plot in plots)
     parts.append("<h2>Study setup</h2>")
     parts.append(_setup(study, kind, contact_proxy=contact_proxy))
+    parts.append(_review(study, result, kind, params.get("review")))
     parts.append("<footer>Review geometry, loads, constraints, model assumptions and convergence "
                  "before using these results for design decisions.</footer></body></html>")
     return "".join(parts)

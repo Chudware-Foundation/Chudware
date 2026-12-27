@@ -4242,6 +4242,7 @@ struct TightenedParts {
     std::optional<MeshAdvisor> mesh_advisor;
     detail::MeshQualityFacts mesh_quality;
     std::vector<BondSpring> bonds;
+    ContactCandidateSet pairs;
     TightJoint joint;
     json bolts;
 };
@@ -6290,6 +6291,7 @@ static nlohmann::json fea_run_static_impl(
         if (!r.ok || !contact_report.converged)
             return json{{"ok", false}, {"error", !r.error.empty() ? r.error : "fea_static: the contact between the bolted parts did not settle"}};
         tightened->bonds = std::move(bond_springs);
+        tightened->pairs = std::move(contact_set);
         tightened->points = std::move(points);
         tightened->tets = std::move(tets);
         tightened->nodes_per_elem = nodes_per_elem;
@@ -7821,6 +7823,30 @@ static bool plasticity_requested(const nlohmann::json& study) {
     return m["plasticity"].value("enabled", true);
 }
 
+// For each mode of `of`, the frequency in `in` of the same motion; 0 where there is none, and for motions as a whole.
+// `weighed` takes mode shapes to columns of length one that count each place by its mass.
+template <typename Weighed>
+static std::vector<double> same_motion_hz(const FeaModalResult& of, const FeaModalResult& in, const Weighed& weighed) {
+    const Eigen::MatrixXd alike = (weighed(of).transpose() * weighed(in)).cwiseAbs2();
+    std::vector<double> out(static_cast<std::size_t>(of.n_modes), 0.0);
+    for (int m = of.n_rigid_modes; m < of.n_modes; ++m) {
+        int best = in.n_rigid_modes;
+        for (int k = best; k < in.n_modes; ++k)
+            if (alike(m, k) > alike(m, best)) best = k;
+        if (best >= in.n_modes) continue;
+        // Of two modes at one frequency any mixture is a mode, so together they count as one.
+        double share = 0.0, square = 0.0;
+        for (int k = in.n_rigid_modes; k < in.n_modes; ++k) {
+            const double hz = in.freqs_hz[static_cast<std::size_t>(k)];
+            if (std::abs(hz / in.freqs_hz[static_cast<std::size_t>(best)] - 1.0) > 0.01) continue;
+            share += alike(m, k);
+            square += alike(m, k) * hz * hz;
+        }
+        if (share > 0.5) out[static_cast<std::size_t>(m)] = std::sqrt(square / share);
+    }
+    return out;
+}
+
 nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     try {
         SimJobScope job(study);
@@ -7875,12 +7901,28 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                               "stay pressed together, or give the bolts that press them."}};
     if (!bolted && study.contains("contact") && !study["contact"].is_null())
         return json{{"ok", false}, {"error", "fea_modal: contact needs the bolts that keep the parts pressed together"}};
+    std::vector<WeldSpec> weld_specs;
+    if (study.contains("welds") && !study["welds"].empty())
+        if (std::string bad; !parse_welds(study["welds"], weld_specs, bad)) return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    const bool welded = !weld_specs.empty();
+    if (welded && !bolted && (!study.contains("interfaces") || study["interfaces"].is_null())) {
+        json apart = study;  // else the mesher joins touching solids over their whole faces
+        apart["interfaces"] = {{"default", "free"}};
+        return fea_run_modal(apart, n_modes);
+    }
     if (study.contains("fixtures") && !study["fixtures"].is_array())
         return json{{"ok", false},
                     {"error", "fea_modal: fixtures must be an array"}};
     std::optional<chudware::sim::BaseMotion> base_motion;
     if (const std::string bad = chudware::sim::read_base_motion(study, base_motion); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    if (welded && base_motion) {
+        const auto has_yield = [](const json& m) { return m.contains("yield_mpa") && m["yield_mpa"].is_number() && m["yield_mpa"].get<double>() > 0.0; };
+        bool known = has_yield(material);
+        if (per_body_material)
+            for (const auto& m : material_input["per_body"]) known = known && has_yield(m);
+        if (!known) return json{{"ok", false}, {"error", "fea_modal: welds are judged by the yield strength of the parts. Give yield_mpa for each material."}};
+    }
     double up_to_hz = 0.0;  // "input": as far as the shaking needs it
     if (study.contains("up_to_hz") && !study["up_to_hz"].is_null()) {
         const json& given = study["up_to_hz"];
@@ -8108,7 +8150,12 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     std::vector<BondSpring> ties = std::move(tight.bonds);
     json bonded = json::array();
-    if (!bolted && study.contains("interfaces") && !study["interfaces"].is_null()) {
+    ContactCandidateSet joints = std::move(tight.pairs);
+    FeaWelds welds(weld_specs, points, tets, nodes_per_elem);
+    if (!welds.error().empty()) return json{{"ok", false}, {"error", "fea_modal: " + welds.error()}};
+    if (welded) tie_opts.welded = [&](const double* p) { return welds.ties(p); };
+    const bool declared = study.contains("interfaces") && !study["interfaces"].is_null();
+    if (!bolted && declared) {
         auto ordinal_of = [&](int node) {
             const size_t body = body_index_of(mesh_quality, node);
             return body < mesh_quality.bodies.size() &&
@@ -8129,6 +8176,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, tie_opts);
         if (!found.error.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + found.error}};
+        if (const std::string bad = welds.joined(found, found.n_components > 1); !bad.empty()) return json{{"ok", false}, {"error", "fea_modal: " + bad}};
         ties = std::move(found.bond_springs);
         std::map<std::array<int, 2>, int> pairs;
         std::vector<int> group(static_cast<size_t>(found.n_components));
@@ -8167,13 +8215,29 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                           " are not joined to anything that is held. Bodies "
                                           "bond where their faces are within " +
                                           std::to_string(tie_opts.max_gap_mm) +
-                                          " mm; close the gap or hold them too."},
+                                          " mm; close the gap or hold them too." +
+                                          (welded ? " In a study with welds, parts that only touch are not joined: weld or bond them too." : "")},
                             {"unjoined_bodies", loose},
                             {"interfaces", {{"bonded", bonded}}}};
         }
         if (found.n_components > 1)
             notes.push_back("bonded joints: " + std::to_string(bonded.size()) + " body pair(s), " +
                             std::to_string(found.bonded.size()) + " tie(s)");
+        joints = std::move(found);
+    }
+    if (welded) {
+        const bool separate = joints.n_components > 1;
+        if (bolted) welds.joined(joints, separate);  // a weld that joins nothing was refused as they were tightened
+        double length = 0.0;
+        for (const WeldSpec& weld : weld_specs) length += weld.at.back();
+        char text[256];
+        if (separate)
+            std::snprintf(text, sizeof text, "the parts are joined along %zu weld(s), %.4g mm in all; beside them they neither hold nor press on each other%s",
+                          weld_specs.size(), length, bolted ? ", except where the bolts press them together"
+                          : study["interfaces"].value("default", std::string("free")) == "bonded" || study["interfaces"].contains("bonded") ? ", except where interfaces bond them" : "");
+        else
+            std::snprintf(text, sizeof text, "the welded parts are one solid, so the welds do not change the frequencies");
+        notes.push_back(text);
     }
 
     if (job.cancelled())
@@ -8233,6 +8297,31 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                           "lowest %d, up to %.5g Hz.", r.modes_below, up_to_hz, r.n_modes, r.freqs_hz.back());
             warn(text);
         }
+    }
+    if (welded && joints.n_components > 1) {
+        std::string modes, named;
+        double most = 0.0, bead = 0.0;
+        for (int m = 0; m < static_cast<int>(r.modal_mass.size()); ++m) {
+            const double hz = r.freqs_hz[static_cast<std::size_t>(m)];
+            const double energy = 0.5 * std::pow(2.0 * std::acos(-1.0) * hz, 2) * 1e-6 * r.modal_mass[static_cast<std::size_t>(m)];  // N mm
+            if (!(energy > 0.0)) continue;
+            const auto from = r.mode_shapes.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(m) * points.size());
+            const std::vector<double> share = welds.hinge_energy({from, from + static_cast<std::ptrdiff_t>(points.size())}, joints, E_mpa);
+            const double hinged = std::accumulate(share.begin(), share.end(), 0.0) / energy;
+            if (!(hinged > 0.3)) continue;
+            modes += (modes.empty() ? "" : ", ") + std::to_string(m + 1);
+            if (!(hinged > most)) continue;
+            const WeldSpec& weld = weld_specs[static_cast<std::size_t>(std::max_element(share.begin(), share.end()) - share.begin())];
+            most = hinged, named = weld.name, bead = weld.size;
+        }
+        // Measured against drawn beads: 18 % low to 29 % high with elements up to the size of the bead.
+        const bool coarse = mesh_quality.edge_median_mm > 1.1 * bead;
+        if (!modes.empty())
+            warn("weld_hinge: in mode(s) " + modes + " the parts turn about a weld as on a hinge, most about " + named + ". How stiff it is "
+                 "depends on the bead itself, which is not in the model, so these frequencies " +
+                 (coarse ? "can read more than twice too high on elements larger than the bead. Weld both sides, draw the bead as part of the solid, "
+                           "or use elements no larger than the bead, which leaves up to 30 %."
+                         : "can be off by up to 30 %. Weld both sides, or draw the bead as part of the solid."));
     }
     if (supports.left_free > 0)
         warn("free_to_move: the supports let the part slide or turn in " + std::to_string(supports.left_free) + " way(s). These come "
@@ -8307,6 +8396,58 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         const TightJoint& joint = tight.joint;
         out["bolts"] = std::move(tight.bolts);
         out["joint"] = {{"pressed_area_mm2", round_nd(joint.pressed_mm2, 3)}, {"touching_area_mm2", round_nd(joint.touching_mm2, 3)}};
+        constexpr int kMostJoined = 40;  // it takes as long again
+        if (!base_motion && !turns && r.n_modes <= kMostJoined) {
+            const FeaModalResult joined = [&] {
+                chudware::prof::phases::PhaseScope _p("solve");
+                return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3, fixed_nodes, r.n_modes + 3, nodes_per_elem, job.token(),
+                                       attached, element_materials, ties, std::nullopt, steady_load, supports.roller_dofs, 0.0,
+                                       joined_all_over(joint));
+            }();
+            if (job.cancelled()) return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
+            if (joined.ok) {
+                std::vector<double> root(points.size() / 3, 0.0);  // of the mass at each node
+                for (std::size_t e = 0; e * static_cast<std::size_t>(nodes_per_elem) < tets.size(); ++e) {
+                    const int* node = &tets[e * static_cast<std::size_t>(nodes_per_elem)];
+                    const Eigen::Vector3d o = RemotePoint::node(points, node[0]);
+                    const double volume = std::abs((RemotePoint::node(points, node[1]) - o).cross(RemotePoint::node(points, node[2]) - o)
+                                                       .dot(RemotePoint::node(points, node[3]) - o)) / 6.0;
+                    const double density = element_materials.materials.empty() ? density_g_cm3
+                        : element_materials.materials[element_materials.elem_material[e]].density_g_cm3;
+                    for (int i = 0; i < nodes_per_elem; ++i) root[static_cast<std::size_t>(node[i])] += volume * density * 1e-3 / nodes_per_elem;
+                }
+                for (double& mass : root) mass = std::sqrt(mass);
+                const auto weighed = [&](const FeaModalResult& modes) {
+                    const Eigen::Index nodes = 3 * static_cast<Eigen::Index>(root.size());
+                    const Eigen::Map<const Eigen::MatrixXd> shapes(modes.mode_shapes.data(), nodes, modes.n_modes);
+                    Eigen::MatrixXd out = Eigen::MatrixXd::Zero(nodes + 3 * static_cast<Eigen::Index>(attached.size()), modes.n_modes);
+                    for (Eigen::Index i = 0; i < nodes; ++i) out.row(i) = root[static_cast<std::size_t>(i / 3)] * shapes.row(i);
+                    for (std::size_t m = 0; m < attached.size(); ++m)
+                        for (std::size_t i = 0; i < attached[m].tie.nodes.size(); ++i)
+                            out.middleRows<3>(nodes + 3 * static_cast<Eigen::Index>(m)) += std::sqrt(attached[m].mass_g) *
+                                attached[m].tie.follow(points, i, attached[m].at) * shapes.middleRows<3>(3 * attached[m].tie.nodes[i]);
+                    out.colwise().normalize();
+                    return out;
+                };
+                const std::vector<double> stiff = same_motion_hz(r, joined, weighed);
+                json row = json::array();
+                std::string between;
+                for (std::size_t m = 0; m < stiff.size(); ++m) {
+                    row.push_back(stiff[m] > 0.0 ? json(stiff[m]) : json());
+                    const bool gone = stiff[m] == 0.0 && static_cast<int>(m) >= r.n_rigid_modes;  // only the loose joint lets it swing so
+                    const double high = gone ? joined.freqs_hz.back() : stiff[m];
+                    if (!(high > 1.03 * r.freqs_hz[m])) continue;
+                    char text[96];
+                    std::snprintf(text, sizeof text, "%smode %zu between %.4g and %s%.4g Hz", between.empty() ? "" : ", ", m + 1, r.freqs_hz[m],
+                                  gone ? "above " : "", high);
+                    between += text;
+                }
+                out["joint"]["joined_hz"] = std::move(row);
+                if (!between.empty())
+                    warn("joint_matters: " + between + ". The first is with flat faces, which the bolts press together only around them, "
+                         "the second with the faces joined all over. Real faces lie between. Measure it, or design for both.");
+            } else out["solver_notes"].push_back("the frequencies with the joint joined all over were not found: " + joined.error);
+        }
         for (const json& text : out["bolts"].value("warnings", json::array())) warn("bolts: " + text.get<std::string>());
     } else if (study.contains("interfaces") && !study["interfaces"].is_null()) {
         out["interfaces"] = {{"bonded", bonded}};
@@ -8339,20 +8480,45 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (base_motion) {
         chudware::prof::phases::PhaseScope _p("post");
         out["steady_shape"] = r.steady_shape;
+        const auto material_at = [&](int node) -> const json& {
+            if (!per_body_material) return material;
+            const std::size_t body = body_index_of(mesh_quality, node);
+            const std::string key = body < mesh_quality.bodies.size() && !mesh_quality.bodies[body].source_ordinals.empty()
+                                        ? std::to_string(mesh_quality.bodies[body].source_ordinals.front()) : "";
+            const json& own = material_input["per_body"];
+            return own.contains(key) ? own[key] : material_input.contains("default") ? material_input["default"] : material;
+        };
+        const auto strength = [&](int node, const char* name) {
+            const json& m = material_at(node);
+            return m.contains(name) && m[name].is_number() ? m[name].get<double>() : 0.0;
+        };
         std::vector<chudware::sim::NodeStrength> strengths(loose_at.no_verdict.empty() ? points.size() / 3 : 0);
         for (std::size_t i = 0; i < strengths.size(); ++i) {
-            const json* m = &material;
-            if (per_body_material) {
-                const std::size_t body = body_index_of(mesh_quality, static_cast<int>(i));
-                const std::string key = body < mesh_quality.bodies.size() && !mesh_quality.bodies[body].source_ordinals.empty()
-                                            ? std::to_string(mesh_quality.bodies[body].source_ordinals.front()) : "";
-                const json& own = material_input["per_body"];
-                m = own.contains(key) ? &own[key] : material_input.contains("default") ? &material_input["default"] : &material;
+            const int node = static_cast<int>(i);
+            strengths[i] = {strength(node, "yield_mpa"), strength(node, "endurance_mpa"), strength(node, "ultimate_mpa")};
+        }
+        chudware::sim::ShakenPart shaken{points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
+                                         r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr,
+                                         heated ? &steady_load->held_heat_mpa : nullptr};
+        std::optional<chudware::sim::WeldsWhileShaken> weld_terms;
+        if (welded) {
+            // Welding leaves the metal beside each line weaker, not softer, so this comes after the solve.
+            FeaMaterials softened = element_materials;
+            welds.soften([&](int node) {
+                             mechanical::CalcMaterial m;
+                             m.name = material_at(node).value("name", std::string());
+                             m.E = material_at(node)["E_mpa"].get<double>(), m.nu = material_at(node)["nu"].get<double>();
+                             m.yield = m.ultimate = strength(node, "yield_mpa");
+                             return m;
+                         },
+                         FeaMaterial{E_mpa, nu, strength(tets[0], "yield_mpa"), density_g_cm3}, softened);
+            for (std::size_t k = 0; k < tets.size() && !softened.materials.empty() && !strengths.empty(); ++k) {
+                double& yield = strengths[static_cast<std::size_t>(tets[k])].yield_mpa;
+                yield = std::min(yield, softened.materials[softened.elem_material[k / static_cast<std::size_t>(nodes_per_elem)]].yield_mpa);
             }
-            const auto strength = [&](const char* name) {
-                return m->contains(name) && (*m)[name].is_number() ? (*m)[name].get<double>() : 0.0;
-            };
-            strengths[i] = {strength("yield_mpa"), strength("endurance_mpa"), strength("ultimate_mpa")};
+            shaken.unjudged.assign(points.size() / 3, 0);
+            for (const int node : welds.under_beads()) shaken.unjudged[static_cast<std::size_t>(node)] = 1;
+            weld_terms = chudware::sim::welds_while_shaken(welds.spots(joints), shaken);
         }
         std::vector<std::string> texts;
         chudware::sim::HeldWhileShaken held;
@@ -8360,11 +8526,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         held.terms = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_force);
         if (loaded) held.steady = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_load);
         out["shaking"] = chudware::sim::shaking_report(
-            {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
-             r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr,
-             heated ? &steady_load->held_heat_mpa : nullptr},
-            *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
-            bolted ? &tight.joint : nullptr, &held);
+            std::move(shaken), *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
+            bolted ? &tight.joint : nullptr, &held, weld_terms ? &*weld_terms : nullptr);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
         for (const std::string& text : texts) {
             if (!out.contains("warnings")) out["warnings"] = json::array();

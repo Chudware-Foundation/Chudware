@@ -758,6 +758,7 @@ private:
     void exportStudyReport(AppState& st, const Study& s, nlohmann::json probes = nullptr,
                            nlohmann::json plots = nullptr);
     void drawResultAnalysis(AppState& st, Study& s);
+    bool reviewRecord_ = false;
     std::string probingStudyId_;
     uint64_t probeMeshGeneration_ = 0;
     bool probePressed_ = false;

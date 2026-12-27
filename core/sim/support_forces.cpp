@@ -12,7 +12,6 @@ namespace chudware::sim {
 namespace {
 
 using nlohmann::json;
-constexpr double kPi = 3.14159265358979323846;
 
 template <typename Vector>
 json three(const Vector& v) {
@@ -135,21 +134,9 @@ json supports_while_shaken(const HeldWhileShaken& held, const ShakenStress& r, S
         row["moment_nmm"] = three(each.segment<3>(at + 3));
         double most[2] = {0.0, 0.0}, hz = 0.0;
         for (int m = 0; m < 2; ++m) {
-            const Eigen::Vector3d rest = steady.segment<3>(at + 3 * m);
-            const Eigen::MatrixXcd own = parts.middleRows(at + 3 * m, 3);
-            if (kind != Shaking::Sine) {
-                most[m] = rest.norm() + (kind == Shaking::Random ? sigmas * own.norm() : own.colwise().norm().sum());
-                continue;
-            }
-            constexpr int kMoments = 72;
-            const double short_of = 1.0 / std::cos(kPi / kMoments);  // the most that a swing is missed by between two of them
-            for (Eigen::Index w = 0; w < own.cols(); ++w)
-                for (int i = 0; i < kMoments; ++i) {
-                    const double now = (rest + (own.col(w) * std::polar(short_of, 2.0 * kPi * i / kMoments)).real()).norm();
-                    if (now <= most[m]) continue;
-                    most[m] = now;
-                    if (m == 0) hz = r.waves_hz[static_cast<std::size_t>(w)];
-                }
+            Eigen::Index wave = -1;
+            most[m] = longest(parts.middleRows(at + 3 * m, 3), steady.segment<3>(at + 3 * m), kind, sigmas, wave);
+            if (m == 0 && wave >= 0) hz = r.waves_hz[static_cast<std::size_t>(wave)];
         }
         row["max_force_n"] = six_digits(most[0]);
         row["max_moment_nmm"] = six_digits(most[1]);

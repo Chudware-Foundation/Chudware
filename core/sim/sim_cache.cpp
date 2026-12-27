@@ -126,7 +126,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /93: a wind tunnel run waits for vortices to grow to full strength before it averages the forces.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/93";
+constexpr const char* kCacheSchema = "chudware-simcache/94";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

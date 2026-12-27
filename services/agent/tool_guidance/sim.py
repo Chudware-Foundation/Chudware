@@ -24,7 +24,7 @@ _CCX_SETUP_MARGIN_S = 120   # fea_advanced.CCX_SETUP_MARGIN_S
 #: ONCE and reused by every leg, so only the solver term multiplies. The runbook
 #: nominal of 3 legs sizes the ceiling; a longer explicit ladder that overruns
 #: degrades to background job_ids by itself rather than being lost.
-FEA_SOLVER_LEGS: dict[str, int] = {"run_fea_convergence": 3}
+FEA_SOLVER_LEGS: dict[str, int] = {"run_fea_convergence": 3, "run_fea_sensitivity": 5}
 
 
 def fea_timeout_s(legs: int = 1) -> int:
@@ -339,6 +339,14 @@ ENTRIES: dict[str, dict[str, Any]] = {
         ),
         "timeout_s": fea_timeout_s(FEA_SOLVER_LEGS["run_fea_convergence"]),
     },
+    "run_fea_sensitivity": {
+        "prompt_note": (
+            "Same static, contact, modal or vibration setup with each uncertain input at its low and high end: how far "
+            "the answer moves, and its range. scatter in percent comes from the user, a data sheet or a test, never from "
+            "a guess that is not named as one. Quote the range with the result."
+        ),
+        "timeout_s": fea_timeout_s(FEA_SOLVER_LEGS["run_fea_sensitivity"]),
+    },
     "sim_probe": {
         "prompt_note": (
             "List solver curves before requesting exact series and sample numbers (both 1-based). "
@@ -348,7 +356,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "sim_report": {
         "prompt_note": (
             "Export a printable HTML review of a finished study by id or setup and full result. "
-            "Include measured probe rows and unit-labeled plots. Preserve the solver warnings."
+            "Include measured probe rows and unit-labeled plots. Preserve the solver warnings. "
+            "review adds the record for a design review; never fill it with guesses."
         ),
     },
     "sim_evidence_packet": {

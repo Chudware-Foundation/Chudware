@@ -94,6 +94,8 @@ int main() {
                  {"random", {{"bolts", {{"verdict", "fail"}, {"headline", "It slips."}}}}},
                  {"shock", {{"bolts", {{"verdict", "marginal"}, {"headline", "Little margin."}}}}}};
   check(joint(bolted).first == "fail" && joint(bolted).second == "In the random vibration: It slips.", "the worst joint", joint(bolted).second);
+  json welded = {{"sine", {{"bolts", {{"verdict", "pass"}, {"headline", "It holds."}}}, {"welds", {{"verdict", "fail"}, {"headline", "The welds are not strong enough."}}}}}};
+  check(joint(welded).first == "fail" && joint(welded).second == "In the steady vibration: The welds are not strong enough.", "a weld is a joint too", joint(welded).second);
 
   if (failures == 0) std::printf("vibration limits: all checks passed\n");
   return failures == 0 ? 0 : 1;

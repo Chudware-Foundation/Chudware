@@ -347,7 +347,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
   }
   case StudyType::Modal:
     add("Modes", "Modes", SimNode::Study, kStepReady, {});
-    if (!s.bolts.empty()) add("Joints", "Bolts", SimNode::Study, kStepReady, {});
+    if (!s.bolts.empty() || !s.welds.empty()) add("Joints", "Bolts and welds", SimNode::Study, kStepReady, {});
     break;
   case StudyType::Buckling:
     add("Modes", "Modes", SimNode::Study,
@@ -374,7 +374,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     add("Input", "Base excitation", SimNode::Study, ok ? kStepReady : kStepAttention,
         ok ? std::string()
            : std::string("Set base input and damping (0 to 1)."));
-    if (!s.bolts.empty()) add("Joints", "Bolts", SimNode::Study, kStepReady, {});
+    if (!s.bolts.empty() || !s.welds.empty()) add("Joints", "Bolts and welds", SimNode::Study, kStepReady, {});
     break;
   }
   case StudyType::Contact: {

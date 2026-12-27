@@ -3,6 +3,7 @@
 // study.bolts / study.welds entry (contracts/design_calc.md), so assistants and people edit the
 // same records. Alike joints are shown and edited as one group.
 #include "sim_manager_internal.h"
+#include "vibration_limits.h"
 
 #include <algorithm>
 #include <array>
@@ -233,8 +234,10 @@ void SimManager::drawJointsForm(AppState &st, Study &s) {
   const bool contact = s.type == StudyType::Contact;
   (void)takeFocus("contact");
   if (vibrates(s.type) && s.bolts.empty())
-    kit::dimText("Parts that touch count as glued together, which makes a bolted joint too stiff. Where bolts hold them, "
-                 "click Bolt above, then the hole.");
+    kit::dimText(s.welds.empty()
+                     ? "Parts that touch count as glued together, which makes a bolted or welded joint too stiff. Click Bolt above, "
+                       "then the hole, or Weld, then the line where the parts meet."
+                     : "The parts are joined only along the welds. Weld every part that has to stay on.");
   if (s.type == StudyType::Fatigue && s.welds.empty())
     kit::dimText("Is the part welded? Click Weld above, then the line where two plates meet. A weld cracks long "
                  "before the metal around it, so the life is too long without it.");
@@ -557,6 +560,53 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       if (kit::cardBegin((std::string("bolts_") + kind).c_str(), title, "study_contact")) {
         kit::inlineStatus(textOf(report, "headline", "").c_str(), verdictTone(textOf(report, "verdict", "")));
         boltTables(report, true);
+      }
+      kit::cardEnd();
+    }
+  if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
+    for (const auto &[kind, title] : {std::pair{"sine", "Welds in the steady vibration"}, {"random", "Welds in the random vibration"}, {"shock", "Welds in the shock"}}) {
+      const json &shaking = s.advResult["shaking"];
+      if (!shaking.contains(kind) || !shaking[kind].contains("welds"))
+        continue;
+      const json &report = shaking[kind]["welds"];
+      const bool shock = std::string_view(kind) == "shock";
+      if (kit::cardBegin((std::string("welds_") + kind).c_str(), title, "study_contact")) {
+        kit::inlineStatus(textOf(report, "headline", "").c_str(), verdictTone(textOf(report, "verdict", "")));
+        const auto stress = [&](double mpa) { return kit::fmtQuantity(mpa * u.stressFromMpa, kit::unitText(u.stress)); };
+        table("shaken_welds", rowsOf(report, "welds"), "used", {"Weld used", shock ? "Metal beside it" : "Lasts"}, "Weld",
+              [&](const json &w, kit::MetricRow &row, std::string &tip) {
+                row.metric = textOf(w, "name", "Weld");
+                double used = 0.0, base = 0.0, allowed = 0.0;
+                const bool haveUsed = finiteNumber(w, "used", used);
+                const bool haveBase = finiteNumber(w, "base_stress_mpa", base) && finiteNumber(w, "base_allowed_mpa", allowed) && allowed > 0.0;
+                const kit::MetricCell first = {haveUsed ? percent(used) : "\xe2\x80\x94",
+                                         used > 1.0 ? kit::Tone::Err : used > 0.9 ? kit::Tone::Warn : kit::Tone::Neutral};
+                if (haveBase) tip = "The metal at the edge of the weld carries " + stress(base) + " of the " + stress(allowed) + " it is allowed. ";
+                if (shock) {
+                  row.values = {first, {haveBase ? percent(base / allowed) : "\xe2\x80\x94", haveBase && base > allowed ? kit::Tone::Err : kit::Tone::Neutral}};
+                  return;
+                }
+                const json crack = w.value("crack", json::object());
+                double endures = 0.0, life = 0.0;
+                if (!finiteNumber(crack, "endurance_fos", endures)) {
+                  row.values = {first, {"Not known", kit::Tone::Warn}};
+                  tip += textOf(w, "note", "");
+                  return;
+                }
+                const bool random = finiteNumber(crack, "life_s", life);
+                double lives = 0.0;
+                const bool timed = finiteNumber(crack, "life_factor", lives);
+                const bool endless = random ? life >= vibration::kEndlessLife : endures >= 1.0;
+                row.values = {first, {endless  ? std::string("Endless")
+                                      : random ? vibration::timeText(life)
+                                               : kit::fmtValue(numberOf(crack, "cycles", 0.0), 2) + " cycles",
+                                      endless || (timed && lives >= vibration::kLives) ? kit::Tone::Neutral
+                                      : timed && lives < 1.0                           ? kit::Tone::Err
+                                                                                       : kit::Tone::Warn}};
+                tip += "It would crack " + textOf(crack, "where", "at the edge of the weld") + ", where the stress changes by " +
+                       stress(numberOf(crack, "stress_range_mpa", 0.0)) + ".";
+              });
+        caveats(report);
       }
       kit::cardEnd();
     }

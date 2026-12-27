@@ -40,6 +40,38 @@ struct WeldSpec {
 //  "process"?, "filler_mpa"?, "haz_yield_mpa"?, "name"?}. False with a reason a user can act on.
 bool parse_welds(const nlohmann::json& welds, std::vector<WeldSpec>& out, std::string& error);
 
+// Where a weld can crack or break, and what is read there. All of it is linear in the movement of the mesh. Stress in
+// MPa, forces on the weld in N/mm.
+struct WeldSpots {
+    struct Edge {  // of the bead, continued from the plate beside it
+        Eigen::Vector3d at, across, along;
+        double thickness;
+        bool coarse;
+        std::vector<std::pair<int, double>> stress;  // nodes, and the share of their stress
+    };
+    struct Throat {  // an end of a nearly straight piece
+        Eigen::Vector3d at, normal;
+        struct Pull {  // for the movement of one node
+            int node;
+            Eigen::Matrix3d force;
+            Eigen::RowVector3d bending;
+        };
+        std::vector<Pull> pull;
+        Eigen::Vector3d force(const double* movement) const;
+        double bending(const double* movement) const;  // N mm per mm of weld, about the middle of its depth
+    };
+    std::string name;
+    bool butt = false, aluminum = false, tied = false;
+    bool through = true;    // a butt weld as deep as the plate; every fillet weld
+    double size = 0.0;      // leg or depth
+    double allowed = 0.0;   // of the stress in the weld, and of that beside it, of a steady load; needs FeaWelds::soften
+    double base_allowed = 0.0;
+    std::vector<Edge> edge;
+    std::vector<Throat> throat;
+    int unread = 0;         // edges where the part ends too close to read its stress
+    std::vector<int> nodes; // under the bead
+};
+
 class FeaWelds {
 public:
     FeaWelds(std::vector<WeldSpec> specs, const std::vector<double>& points, const std::vector<int>& elements,
@@ -68,13 +100,17 @@ public:
     // For a fatigue life: the stress along both edges of each weld, continued from the plate beside it, and the force
     // on the weld for each millimetre. All of it grows with the load. Ten-node tets only.
     nlohmann::json sites(const FeaStaticResult& result, const ContactCandidateSet& pairs) const;
+    std::vector<WeldSpots> spots(const ContactCandidateSet& pairs) const;
+
+    // About how much energy each fillet weld takes up as the parts turn about its line. A weld on one side only is a hinge,
+    // and how stiff that is depends on the bead, which is not in the mesh. Zero where another weld off that line braces it.
+    std::vector<double> hinge_energy(const std::vector<double>& movement, const ContactCandidateSet& pairs, double E_mpa) const;
 
 private:
-    struct LineLoad {
-        Eigen::Vector3d at, force, normal;  // N/mm, at an end of a nearly straight piece
-        double bending;  // N mm per mm of weld, about the middle of its depth
-    };
-    std::vector<LineLoad> line_loads(std::size_t weld, const FeaStaticResult& result, const ContactCandidateSet& pairs) const;
+    std::vector<WeldSpots::Throat> throats(std::size_t weld, const ContactCandidateSet& pairs) const;
+    bool braced(std::size_t weld) const;
+    double allowed(std::size_t weld) const;
+    double base_allowed(std::size_t weld) const;
 
     struct Near {  // distance from one weld's line, and where along it
         double distance, at;
@@ -101,6 +137,9 @@ private:
     std::vector<int> component_;
     std::string error_;
 };
+
+// What is left of a weld's fatigue strength at the edge of a plate this thick, IIW-1823-07.
+double weld_thickness_factor(double thickness_mm, bool butt);
 
 // The welds under one load of a cycle: `factor` times what FeaWelds::sites found.
 struct WeldState {

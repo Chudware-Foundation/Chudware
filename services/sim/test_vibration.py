@@ -486,6 +486,9 @@ def test_a_bolted_joint_that_slips_passes_no_limit():
     late = evaluate_vibration_spec({"max_peak_accel_g": 2.0}, harmonic, None, slips)
     assert late["passed"] is False
     assert late["checks"][0]["passed"] is True and "does not hold in the sine" in late["checks"][1]["reason"]
+    weld = {"sine": {"min_fos": 3.0, "welds": {"verdict": "fail"}}}
+    broken = evaluate_vibration_spec({"max_peak_accel_g": 2.0}, harmonic, None, weld)
+    assert broken["passed"] is False and broken["checks"][1]["check"] == "welds"
 
 
 def test_spec_verdict_none_when_no_spec():

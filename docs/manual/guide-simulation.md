@@ -67,6 +67,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
+  run_fea_sensitivity(analysis="modal", setup={...}, scatter={"stiffness": 3, "density": 2}) solves the same setup
+  with each input at its low and high end. Quote its range beside a frequency or margin that a decision rests on,
+  and say where the scatter comes from. Dimensions, and supports that give way, are not in it.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to an iterative solver that needs less
   (solver_notes and the running job's progress.note say so; slower only for mesh_order=1). Only a refusal that names a coarser
@@ -123,13 +126,15 @@ sim_report(output_path="study.html", study=study_id, doc_id=doc_id) saves a prin
   or unit-labeled rows. For additional graphs pass plots=[{"title": ..., "x_label": ...,
   "y_label": ..., "x": [...], "y": [...]}] using measured samples and labeled units.
   Preserve warnings and convergence evidence. A report alone is not a release check.
+  For a design review or NASA-STD-7009B add review={...}: intended use, sources and scatter of the inputs, reviews,
+  accepted risk, credibility levels. Only what the user or a document said. review={} prints the empty record.
 
 fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
   end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, interfaces, bolts, loads, body_loads) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, interfaces, bolts, welds, loads, body_loads) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
@@ -155,8 +160,13 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
   Bonded faces make a bolted joint too stiff, so its frequencies read too high, sometimes many times.
   Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only
-  where the tightened bolts press them together (joint.pressed_area_mm2). run_fea_frequency_response takes it too,
+  where the tightened bolts press them together (joint.pressed_area_mm2). joint.joined_hz has each mode with the faces joined all over: a real joint lies between
+  the two, so give both for the modes that the warning joint_matters names. run_fea_frequency_response takes bolts too,
   and its shaking.sine/random/shock.bolts say whether the joint holds: verdict, proof_used, clamp_kept, slip_safety_factor.
+  Welded parts: welds=[{"face": <face that ends at the joint>, "leg_mm": 5}] or a path, as in run_fea_contact. The parts are then
+  joined only along the welds. A weld on one side is a hinge: the warning weld_hinge says for which modes that makes the
+  frequency uncertain. While shaking, shaking.sine/random/shock.welds has used (above 1 it breaks) and crack (when it
+  cracks). Welds crack long before the metal around them, so read these before min_fos and life_s.
   Mounting bolts that are not in the model: hold each hole, then shaking.*.supports (reactions.supports of a static study)
   has the force and moment at every one. Size the bolts with them: fastener_check.
 

@@ -43,17 +43,19 @@ Vector3d point_at(const WeldSpec& s, double at, Vector3d& along) {
 
 }  // namespace
 
-json FeaWelds::sites(const FeaStaticResult& result, const ContactCandidateSet& pairs) const {
+double weld_thickness_factor(double thickness_mm, bool butt) {
+    return thickness_mm > kThickest ? std::pow(kThickest / thickness_mm, butt ? 0.2 : 0.3) : 1.0;
+}
+
+std::vector<WeldSpots> FeaWelds::spots(const ContactCandidateSet& pairs) const {
     // The faces of the parts: triangles that belong to one element only.
     struct Triangle {
         std::array<int, 3> corner;
         int opposite, count;
     };
     static constexpr int kFaces[4][4] = {{0, 1, 2, 3}, {0, 1, 3, 2}, {0, 2, 3, 1}, {1, 2, 3, 0}};
-    StressField field(points_, elements_,
-                      {&result.stress_xx, &result.stress_yy, &result.stress_zz, &result.stress_xy, &result.stress_yz,
-                       &result.stress_xz});
-    json out = json::array();
+    StressField field(points_, elements_, {});
+    std::vector<WeldSpots> out;
     for (std::size_t w = 0; w < welds_.size(); ++w) {
         const WeldSpec& s = specs_[w];
         const Weld& weld = welds_[w];
@@ -73,9 +75,9 @@ json FeaWelds::sites(const FeaStaticResult& result, const ContactCandidateSet& p
         const Vector3d room = Vector3d::Constant(s.size + 3.0 * kThickest);
         field.open(weld.low - room, weld.high + room);
 
-        json row = {{"name", s.name}, {"type", s.butt ? "butt" : "fillet"}, {"size_mm", s.size}, {"aluminum", weld.haz.aluminum},
-                    {"tied", !weld.ties.empty()}, {"edge", json::array()}, {"throat", json::array()}, {"nodes", json::array()}};
-        int unread = 0;
+        WeldSpots row;
+        row.name = s.name, row.butt = s.butt, row.size = s.size, row.aluminum = weld.haz.aluminum, row.tied = !weld.ties.empty();
+        row.allowed = allowed(w), row.base_allowed = base_allowed(w);
         double thickest = 0.0;
         const double length = s.at.back(), step = std::max({s.size, weld.h, length / static_cast<double>(kStations)});
         const int steps = std::max(2, static_cast<int>(std::ceil(length / step)));
@@ -138,39 +140,56 @@ json FeaWelds::sites(const FeaStaticResult& result, const ContactCandidateSet& p
                     // A weld through the whole plate has an edge on its back too.
                     const bool back = s.butt && s.size > 0.9 * thick;
                     for (const double depth : back ? std::vector<double>{0.0, thick} : std::vector<double>{0.0}) {
-                        StressTensor near_stress, far_stress;
+                        NodeShares close, far_off;
                         bool read = false;
                         for (const double t : {std::min(thick, kThickest), 0.5 * std::min(thick, kThickest)}) {
                             const auto a = surface(s.size + kNearRead * t), b = surface(s.size + kFarRead * t);
-                            read = a && b && field.read(*a - depth * n, node, near_stress) &&
-                                   field.read(*b - depth * n, node, far_stress);
+                            read = a && b && field.read(*a - depth * n, node, close) && field.read(*b - depth * n, node, far_off);
                             if (read) break;
                         }
                         if (!read) {
-                            ++unread;
+                            ++row.unread;
                             continue;
                         }
-                        const StressTensor here = near_stress + (near_stress - far_stress) * (kNearRead / (kFarRead - kNearRead));
-                        const Vector3d edge = p + s.size * across - depth * n;
-                        row["edge"].push_back({{"at_mm", list(edge)}, {"across", list(across)}, {"along", list(line)},
-                                               {"thickness_mm", thick}, {"stress", std::vector<double>(here.data(), here.data() + 6)},
-                                               {"coarse", kNearRead * thick < 0.5 * weld.h}});
+                        constexpr double kOn = kNearRead / (kFarRead - kNearRead);
+                        for (auto& [of, share] : close) share *= 1.0 + kOn;
+                        for (const auto& [of, share] : far_off) close.push_back({of, -kOn * share});
+                        row.edge.push_back({p + s.size * across - depth * n, across, line, thick, kNearRead * thick < 0.5 * weld.h, std::move(close)});
                     }
                 }
             }
         }
-        if (!weld.ties.empty())
-            for (const LineLoad& load : line_loads(w, result, pairs))
-                row["throat"].push_back({{"at_mm", list(load.at)}, {"force_n_mm", list(load.force)},
-                                         {"bending_n", list(s.butt ? Vector3d(load.bending * load.normal) : Vector3d::Zero())}});
-        row["unread"] = unread;
-        row["through"] = !s.butt || s.size > 0.9 * thickest;
+        if (!weld.ties.empty()) row.throat = throats(w, pairs);
+        row.through = !s.butt || s.size > 0.9 * thickest;
         for (std::size_t k = 0; k < points_.size() / 3; ++k) {
             const Vector3d p = field.at(static_cast<int>(k));
             if ((p - p.cwiseMax(weld.low).cwiseMin(weld.high)).norm() > s.size || nearest(w, p).distance > s.size) continue;
-            row["nodes"].push_back(k);
+            row.nodes.push_back(static_cast<int>(k));
         }
         out.push_back(std::move(row));
+    }
+    return out;
+}
+
+json FeaWelds::sites(const FeaStaticResult& result, const ContactCandidateSet& pairs) const {
+    const std::array<const std::vector<double>*, 6> stress = {&result.stress_xx, &result.stress_yy, &result.stress_zz,
+                                                              &result.stress_xy, &result.stress_yz, &result.stress_xz};
+    json out = json::array();
+    for (const WeldSpots& weld : spots(pairs)) {
+        json edge = json::array(), throat = json::array();
+        for (const WeldSpots::Edge& e : weld.edge) {
+            std::vector<double> here(6, 0.0);
+            for (const auto& [node, share] : e.stress)
+                for (std::size_t k = 0; k < 6; ++k) here[k] += share * (*stress[k])[static_cast<std::size_t>(node)];
+            edge.push_back({{"at_mm", list(e.at)}, {"across", list(e.across)}, {"along", list(e.along)}, {"thickness_mm", e.thickness},
+                            {"stress", std::move(here)}, {"coarse", e.coarse}});
+        }
+        for (const WeldSpots::Throat& t : weld.throat)
+            throat.push_back({{"at_mm", list(t.at)}, {"force_n_mm", list(t.force(result.displacement.data()))},
+                              {"bending_n", list(weld.butt ? Vector3d(t.bending(result.displacement.data()) * t.normal) : Vector3d::Zero())}});
+        out.push_back({{"name", weld.name}, {"type", weld.butt ? "butt" : "fillet"}, {"size_mm", weld.size}, {"aluminum", weld.aluminum},
+                       {"tied", weld.tied}, {"edge", std::move(edge)}, {"throat", std::move(throat)}, {"nodes", weld.nodes},
+                       {"unread", weld.unread}, {"through", weld.through}});
     }
     return out;
 }
@@ -212,7 +231,7 @@ json weld_lives(const std::vector<WeldState>& states, const std::vector<std::pai
             coarse = coarse || site["coarse"].get<bool>();
             const Vector3d across = vec(site["across"]), along = vec(site["along"]);
             const double thick = site["thickness_mm"].get<double>();
-            const double loss = thick > kThickest ? std::pow(kThickest / thick, is_butt ? 0.2 : 0.3) : 1.0;
+            const double loss = weld_thickness_factor(thick, is_butt);
             for (const auto& [from, to] : ranges) {
                 Eigen::Matrix3d change = Eigen::Matrix3d::Zero();
                 for (const auto& [state, sign] : {std::pair{from, -1.0}, std::pair{to, 1.0}}) {

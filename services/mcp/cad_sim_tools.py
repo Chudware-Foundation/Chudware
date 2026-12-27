@@ -5,7 +5,9 @@ from __future__ import annotations
 from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from typing import Optional
 from typing import Union
+import contextvars
 import copy
+import inspect
 import json
 import math
 import os
@@ -13,7 +15,7 @@ import re
 import signal
 import time
 
-from . import sim_setup as _setup
+from . import fea_sensitivity, sim_setup as _setup
 from services.sim import loose_elements, part_movement
 from .cad_common import (
     CoreError,
@@ -2649,6 +2651,7 @@ def _build_modal_study(
     body_loads: Optional[dict] = None,
     temperature: Optional[dict] = None,
     bolts: Optional[list] = None,
+    welds: Optional[list] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
     if bolts is not None:
@@ -2656,6 +2659,8 @@ def _build_modal_study(
             bolts, "bolts", 'e.g. [{"head":[0,0,20],"nut":[0,0,0],"size":"M8","grade":"8.8"}]')
         if bolts and temperature is not None:
             raise ValueError("temperature cannot be combined with bolts yet: how far the bolts expand is not modelled.")
+    if welds is not None:
+        welds = require_list(welds, "welds", 'e.g. [{"path":[[0,0,10],[80,0,10]],"leg_mm":5}]')
     if isinstance(body_loads, dict) and body_loads.get("masses"):
         raise ValueError("Pass attached masses as masses=[...]. They swing with the part, and with "
                          "body_loads={\"gravity_g\": [...]} they pull on it too.")
@@ -2674,7 +2679,7 @@ def _build_modal_study(
     vtu_path = _norm_vtu_path(vtu_path)
     material = _material_for_doc(material, d, notes, bodies)
     mat = _resolve_study_material(material, "modal")
-    if interfaces is None and "per_body" in mat and not bolts:
+    if interfaces is None and "per_body" in mat and not (bolts or welds):
         # Bodies of different materials stay separate meshes, so something must join them.
         interfaces = {"default": "bonded"}
         notes.append("interfaces: bodies that touch were bonded; pass interfaces= to leave a "
@@ -2733,6 +2738,8 @@ def _build_modal_study(
     if bolts:
         study["bolts"] = _joints_from_faces(d, "bolt", bolts, 0.5)
         study["contact"] = {"max_gap_mm": 0.5}
+    if welds:
+        study["welds"] = _joints_from_faces(d, "weld", welds, 0.5)
     if mass_specs:
         study["masses"] = mass_specs
         notes.append("attached masses: " + "; ".join(
@@ -2746,7 +2753,7 @@ def _build_modal_study(
         **({"loads": loads} if loads else {}),
         **({"body_loads": body_saved} if body_saved else {}),
         **({"interfaces": interfaces} if interfaces is not None else {}),
-        **({"bolts": study["bolts"]} if bolts else {}),
+        **{k: study[k] for k in ("bolts", "welds") if k in study},
         **({"target_size_mm": mesh_size_mm} if mesh_size_mm is not None else {}),
         "doc": d,
         "study": study,
@@ -3063,11 +3070,10 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
     return out
 
 
-def _saved_bolts(meta: dict, reply: dict) -> dict:
-    """The bolts of a saved study are its input, so what the engine says about them goes beside them."""
-    if not meta.get("bolts"):
-        return {}
-    return {"bolts": meta["bolts"], "joint_results": {"bolts": reply.get("bolts")}}
+def _saved_joints(meta: dict, reply: dict) -> dict:
+    """The bolts and welds of a saved study are its input, so what the engine says about the bolts goes beside them."""
+    return {**{k: meta[k] for k in ("bolts", "welds") if meta.get(k)},
+            **({"joint_results": {"bolts": reply.get("bolts")}} if meta.get("bolts") else {})}
 
 
 def _collect_modal(
@@ -3183,7 +3189,7 @@ def _collect_modal(
             "advisor_max_dof": ctx.get("advisor_max_dof", 0),
             "results": {"freqs_hz": freqs, "n_modes": len(freqs)},
             **modal_meta,
-            **_saved_bolts(ctx, modal_meta),
+            **_saved_joints(ctx, modal_meta),
         },
     )
     out = {
@@ -3588,7 +3594,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
                 "verdict": verdict,
             },
             **_evidence_fields(raw),
-            **_saved_bolts(meta, raw),
+            **_saved_joints(meta, raw),
         },
     )
     out = {
@@ -3940,10 +3946,17 @@ def _refusal_evidence(job_id: str) -> dict:
         "unfixed_islands", "provenance", "n_elems", "n_nodes") if key in refusal}
 
 
+#: run_fea_sensitivity sets a list here to get the solve that a tool has prepared, instead of having it run.
+_PREPARED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("prepared_solve", default=None)
+
+
 def _run_solve(
     kind: str, stage: str, payload: dict, meta: dict, *, background: bool, doc_id
 ) -> dict:
     """Start one durable solve, and either hand back its id or wait out the sync budget."""
+    if (prepared := _PREPARED.get()) is not None:
+        prepared.append((kind, stage, payload))
+        return {"ok": True, "doc_id": doc_id, "notes": _job_notes({"meta": meta})[-1]}
     if background:
         return _started(simjobs.start(kind, stage, payload, meta), doc_id)
     out = solve_durable_or_handoff(kind, stage, payload, meta)
@@ -3959,7 +3972,7 @@ def _run_solve(
 #: sim_results/sim_status resolve them from the same table get_job reads — an id a sim
 #: tool returned must never come back "unknown" from the sim tools.
 _THREAD_JOB_PREFIX = "job-"
-_THREAD_SIM_KINDS = frozenset({"fea_convergence", "motion_fea_sweep"})
+_THREAD_SIM_KINDS = frozenset({"fea_convergence", "fea_sensitivity", "motion_fea_sweep"})
 _THREAD_STATES = {"running": simjobs.RUNNING, "done": simjobs.DONE, "error": simjobs.FAILED}
 
 
@@ -6189,6 +6202,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         up_to_hz: Optional[float] = None,
         bolts: Optional[list] = None,
         mass_percent: Optional[float] = None,
+        welds: Optional[list] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
         all_modes_counted true: it is proven that none is missing up to the last one, equal ones included.
@@ -6224,7 +6238,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    faces joined only where they stay pressed together, mostly a ring around each bolt.
                    joint.pressed_area_mm2 of joint.touching_area_mm2 says how much that is. It holds for
                    small vibrations, in which nothing slips or opens. bolts.verdict is that before any shaking.
+                   Real faces also touch outside that ring. joint.joined_hz gives each mode with the faces joined all
+                   over: the real joint lies between freqs_hz and that, as in the one measured pair of beams. The warning
+                   joint_matters names the modes with more than 3 % between them. Give both numbers for those.
                    Without fixtures the bolted parts float. Not with temperature.
+        welds    : the welds between the parts, as in run_fea_contact ({"face": <face that ends at the joint>, "leg_mm": 5}).
+                   The parts are then joined only along them and pass through each other elsewhere, so weld or bond every
+                   part that has to stay on. The warning weld_hinge names modes that turn about a weld on one side.
         masses   : what the part carries (a camera, motor or battery), so you do not have to
                    fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z]}].
                    Each is a point mass tied to the mean motion of its face, which stays free
@@ -6284,6 +6304,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 body_loads=body_loads,
                 temperature=temperature,
                 bolts=bolts,
+                welds=welds,
             )
             ctx["n_modes"] = n_modes
             if up_to_hz is not None:
@@ -6738,6 +6759,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bolts: Optional[list] = None,
         interfaces: Optional[dict] = None,
         damping_levels: Optional[Union[list, str]] = None,
+        welds: Optional[list] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6785,7 +6807,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          the safety factors. Leave them out only when they are small. No rotation.
         temperature    : heat, as in run_fea_modal. Its stress counts too.
         masses         : what the part carries, as in run_fea_modal. They swing with it.
-        bolts, interfaces : how the parts are held together, as in run_fea_modal. The parts move as
+        bolts, welds, interfaces : how the parts are held together, as in run_fea_modal. The parts move as
                          they do while the bolts keep them pressed and nothing slips, and
                          shaking.*.bolts says whether that lasts.
 
@@ -6810,7 +6832,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         the pull in each bolt with preload (proof_used), endurance_fos of its thread, clamp_kept and
         slip_safety_factor. On "fail" the joint slips or opens, and the frequencies and stresses, which
         take it as tight, no longer hold: raise the preload or add bolts. The top-level bolts is before
-        any shaking. Each kind also has supports, the loads for mounting bolts and the interface: for
+        any shaking. With welds each kind has welds {verdict, headline, welds}: used is the share of its allowed
+        strength that a weld needs, base_stress_mpa that of the metal at its edge, and crack says where it cracks
+        and after how many cycles or seconds. Welds crack long before plain metal, so min_fos and life_s do not
+        cover them. Each kind also has supports, the loads for mounting bolts and the interface: for
         every held place (each hole of a fixture is its own) force_n and moment_nmm, the largest of each
         component, steady load included, about its middle at_mm, and max_force_n of the whole force.
         Hold every bolt hole by itself to get the load of every bolt. Damping sets the size of
@@ -6918,7 +6943,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     vibration_spec[key] = limit
             ctx = _build_modal_study(fixtures, material, mesh_fineness, False, 0, doc_id, bc_notes,
                                      masses=masses, loads=loads, body_loads=body_loads,
-                                     temperature=temperature, bolts=bolts, interfaces=interfaces)
+                                     temperature=temperature, bolts=bolts, welds=welds, interfaces=interfaces)
             study = ctx["study"]
             if every_mode:
                 study["up_to_hz"] = "input"
@@ -8353,3 +8378,73 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             return _guard_error(e)
         except Exception as e:  # noqa: BLE001
             return _guard_error(e)
+
+    @mcp.tool()
+    def run_fea_sensitivity(
+        analysis: str,
+        setup: Union[dict, str],
+        scatter: Union[dict, str],
+        background: bool = False,
+    ) -> str:
+        """How far an FEA answer moves when the inputs are not exactly what was entered.
+
+        Solves the setup as given, then once with each uncertain input at its low and once at its high end:
+        1 + 2 x inputs solves, one at a time. Use it before a margin or a frequency is relied on, and for
+        the uncertainty and sensitivity that a design review or NASA-STD-7009B asks for.
+
+        analysis : "static", "contact", "modal" or "vibration".
+        setup    : the arguments of run_fea_static, run_fea_contact, run_fea_modal or
+                   run_fea_frequency_response, e.g. {"fixtures": ["bottom"], "material": "6061-T6"}.
+        scatter  : percent above and below, by input, e.g. {"stiffness": 3, "damping": 40}:
+                   stiffness (E), density, strength (yield, ultimate, endurance), expansion, loads (forces,
+                   pressures, moments), masses, shaking (level in g), damping, friction, preload (needs
+                   preload_n or torque_nm on every bolt). Ask the user or take it from a data sheet, a drawing or a test,
+                   and say where it comes from. All of them at the same confidence, e.g. two
+                   standard deviations.
+
+        Returns results[]: {result, value, percent_at_low_and_high: {input: [low, high]}, range, range_percent,
+        mesh_error_percent, most_from}. result is mode_1_hz..., max_von_mises_mpa, min_fos, max_disp_mm,
+        slip_safety_factor or weld_used, for a vibration with "sine.", "random." or "shock." in front, there
+        also endurance_fos and life_s. A factor of 15 or more is left out. range adds the
+        inputs and the mesh error as the root of the sum of squares: right for inputs that vary
+        independently. Modes are compared by number: two that swap places show as a change of both.
+        Dimensions are not varied: change them in the model and solve again. Quote
+        the range with the result, and not_varied with the range. A long run hands back a job: poll
+        get_job. Nothing is saved as a study.
+        """
+        try:
+            solvers = {"static": run_fea_static, "contact": run_fea_contact, "modal": run_fea_modal,
+                       "vibration": run_fea_frequency_response}
+            if analysis not in solvers:
+                raise ValueError(f"analysis must be one of {', '.join(solvers)}, got {analysis!r}.")
+            setup = require_mapping(coerce_json_or_repr(setup), "setup", f"the arguments of {solvers[analysis].__name__}")
+            scatter = fea_sensitivity.checked_scatter(coerce_json_or_repr(scatter))
+            known = inspect.signature(solvers[analysis]).parameters
+            if unknown := sorted(set(setup) - set(known)):
+                raise ValueError(f"{solvers[analysis].__name__} takes no {unknown[0]!r}.")
+            if files := sorted({"vtu_path", "export_system_path"} & set(setup)):
+                raise ValueError(f"A sensitivity study writes no files: leave {files[0]} out of setup.")
+            prepared: list = []
+            token = _PREPARED.set(prepared)
+            try:
+                said = solvers[analysis](**{**setup, "background": False})
+            finally:
+                _PREPARED.reset(token)
+            if not prepared:
+                return said  # the setup was refused, in words
+            reply = json.loads(said)
+            notes = reply.pop("notes", [])
+            reply.pop("ok", None)
+            run = fea_sensitivity.Runner(prepared[0], scatter, {**reply, "analysis": analysis},
+                                         lambda out: _interpreted(out, notes))
+            out = None if background else run.pump(time.time() + _inline_budget_s())
+            if out is None:
+                jid = _start_job("fea_sensitivity", lambda: run.pump(None), run.progress)
+                out = {"ok": True, **reply, "state": "running", "job_id": jid, "solves_total": len(run.plan),
+                       "note": f"{len(run.plan)} solves, one at a time. Poll get_job('{jid}'): progress has solves_done, and "
+                               "result is the table. sim_cancel(progress.current_job_id) stops it. Start no other study "
+                               "meanwhile.",
+                       "next_actions": [f"get_job('{jid}')"]}
+            return _dumps(out)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)

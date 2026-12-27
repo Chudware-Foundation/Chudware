@@ -598,7 +598,7 @@ void SimManager::exportStudyReport(AppState &st, const Study &s,
   }
   if (!s.warnings.empty()) result["warnings"] = s.warnings;
   if (!s.solverNotes.empty()) result["solver_notes"] = s.solverNotes;
-  sim::exportReport(st, study, result, probes, plots);
+  sim::exportReport(st, study, result, probes, plots, reviewRecord_ ? json::object() : json());
 }
 
 nlohmann::json SimManager::typedStudyJson(const Study &s) {
@@ -767,14 +767,14 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
         {"therm_t_init_c", s.thermTInitC}}},
       {"result_summary", s.type == StudyType::Motion ? std::string() : s.summary},
   };
-  if (takesBolts(s.type)) {
+  if (takesJoints(s.type)) {
     if (s.type == StudyType::Contact)
       record["contact"] = {{"max_gap_mm", s.contactGapMm}};
     if (!s.bolts.empty()) {
       record["bolts"] = s.bolts;
       record["bolt_friction"] = s.boltFriction;
     }
-    if (takesJoints(s.type) && !s.welds.empty())
+    if (!s.welds.empty())
       record["welds"] = s.welds;
   }
   if (!masses.empty()) record["masses"] = std::move(masses);

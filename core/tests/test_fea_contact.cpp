@@ -33,6 +33,7 @@
 #include "sim/fea_run.h"
 #include "sim/stress_path.h"
 #include "sim/fea_welds.h"
+#include "sim/shaken_welds.h"
 #endif
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
@@ -3526,21 +3527,33 @@ TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff")
     const auto one = swings(glued, 3);
     MESSAGE("glued: ", one["freqs_hz"].dump());
     CHECK(one["freqs_hz"][axial].get<double>() > 1.1 * f[axial]);
+    // The bolted study says so by itself, mode by mode.
+    MESSAGE("joined all over: ", swing["joint"]["joined_hz"].dump());
+    for (std::size_t mode = 0; mode < 3; ++mode)  // glued, it swings across before it swings along
+        CHECK(swing["joint"]["joined_hz"][mode].get<double>() ==
+              doctest::Approx(one["freqs_hz"][mode == axial ? 2 : 0].get<double>()).epsilon(0.03));
+    CHECK(swing["warnings"].dump().find("joint_matters: ") != std::string::npos);
 
     // Turning slowly about the bolt changes little.
     auto turning = heavy;
     turning["rotation"] = {{"axis", {0, 0, 1}}, {"at", {0, 0, 0}}, {"rpm", 60}};
-    CHECK(swings(turning, 3)["freqs_hz"][axial].get<double>() == doctest::Approx(f[axial]).epsilon(0.01));
+    const auto spun = swings(turning, 3);
+    CHECK(spun["freqs_hz"][axial].get<double>() == doctest::Approx(f[axial]).epsilon(0.01));
+    CHECK(!spun["joint"].contains("joined_hz"));
 
-    // In orbit nothing holds it.
+    // Nothing holds it.
     study["fixtures"] = nlohmann::json::array();
-    const auto orbit = swings(study, 8);
-    CHECK(orbit["n_rigid_modes"] == 6);
+    const auto adrift = swings(study, 8);
+    CHECK(adrift["n_rigid_modes"] == 6);
     glued.erase("masses");
     glued["fixtures"] = nlohmann::json::array();
     const auto whole = swings(glued, 8);
-    MESSAGE("free: ", orbit["freqs_hz"][6].dump(), " Hz, glued ", whole["freqs_hz"][6].dump());
-    CHECK(orbit["freqs_hz"][6].get<double>() < whole["freqs_hz"][6].get<double>());
+    MESSAGE("free: ", adrift["freqs_hz"][6].dump(), " Hz, glued ", whole["freqs_hz"][6].dump(), ", joined ", adrift["joint"]["joined_hz"].dump());
+    CHECK(adrift["freqs_hz"][6].get<double>() < whole["freqs_hz"][6].get<double>());
+    CHECK(adrift["joint"]["joined_hz"][5].is_null());
+    // The rings nod against each other, which joined ones do not.
+    CHECK(adrift["joint"]["joined_hz"][6].is_null());
+    CHECK(adrift["warnings"].dump().find("mode 7 between 3995 and above ") != std::string::npos);
 
     study.erase("bolts");
     CHECK(chudware::sim::fea_run_modal(study, 3)["error"].get<std::string>().find("needs the bolts") != std::string::npos);
@@ -4259,6 +4272,184 @@ TEST_CASE("welds: a weld that joins nothing is refused in words") {
     study = {{"path", {{0, 0, 0}, {10, 0, 0}}}, {"type", "butt"}};
     CHECK_FALSE(chudware::sim::parse_welds(nlohmann::json::array({study}), specs, error));
     CHECK(error.find("depth_mm") != std::string::npos);
+}
+
+// The rib with a heavy block on it, 2 kg, which the welds alone hold: an oscillator of one mass.
+namespace {
+
+nlohmann::json shaken_rib(int across, nlohmann::json direction) {
+    nlohmann::json metal = kMildSteel;
+    metal.update({{"density_g_cm3", 7.85}, {"ultimate_mpa", 400.0}, {"endurance_mpa", 200.0}});
+    nlohmann::json study = rib_study(across, 0, 0, metal, 0, 10, true);
+    study["masses"] = nlohmann::json::array({{{"faces", study["loads"][0]["faces"]}, {"mass_g", 2000.0}}});
+    study["base_motion"] = {{"direction", std::move(direction)}, {"damping", 0.02}};
+    study.erase("loads");
+    study.erase("contact");
+    return study;
+}
+
+nlohmann::json shaken(const nlohmann::json& study, int modes = 6) {
+    auto out = chudware::sim::fea_run_modal(study, modes);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    return out;
+}
+
+double most_used(const nlohmann::json& welds) {
+    double most = 0.0;
+    for (const auto& w : welds["welds"]) most = std::max(most, w["used"].get<double>());
+    return most;
+}
+
+}  // namespace
+
+TEST_CASE("welds: a welded rib swings on its welds, not on glued faces") {
+    for (const int across : {2, 3}) {
+        nlohmann::json study = shaken_rib(across, {0, 0, 1});
+        study["base_motion"]["sweep_hz"] = {10.0};
+        const auto out = shaken(study);
+        // Pulled up by its weight, the block moves by u: then f = sqrt(g / u) / (2 pi).
+        nlohmann::json still = study;
+        still.erase("base_motion");
+        still["contact"] = {{"max_gap_mm", 0.05}};
+        still["gravity_g"] = {0, 0, 1};
+        const auto pulled = chudware::sim::fea_run_static(still);
+        INFO(pulled.value("error", std::string()));
+        REQUIRE(pulled["ok"] == true);
+        const double hz = std::sqrt(9806.65 / pulled["summary"]["max_disp_mm"].get<double>()) / (2 * 3.14159265358979);
+        double upward = 0.0, share = 0.0;  // the mode that lifts the block
+        for (std::size_t m = 0; m < 6; ++m)
+            if (const double part = out["effective_mass"]["percent"][m][2].get<double>(); part > share) share = part, upward = out["freqs_hz"][m].get<double>();
+        nlohmann::json glued = study;
+        glued.erase("welds");
+        nlohmann::json one = study;  // a weld on one side only is a hinge, and the frequency drops
+        one["welds"].erase(1);
+        glued["interfaces"] = {{"default", "bonded"}, {"max_gap_mm", 0.05}};
+        const auto stiff = shaken(glued), hinged = shaken(one);
+        MESSAGE(across, " across: ", upward, " Hz up, from the static pull ", hz, "; first ", out["freqs_hz"][0].get<double>(), " Hz, glued ",
+                stiff["freqs_hz"][0].get<double>(), ", welded on one side ", hinged["freqs_hz"][0].get<double>());
+        CHECK(upward == doctest::Approx(hz).epsilon(0.03));
+        CHECK(out["freqs_hz"][0].get<double>() == doctest::Approx(stiff["freqs_hz"][0].get<double>()).epsilon(0.01));
+        CHECK(hinged["freqs_hz"][0].get<double>() < 0.8 * stiff["freqs_hz"][0].get<double>());
+        CHECK(hinged["warnings"].dump().find("weld_hinge: in mode(s) 1") != std::string::npos);
+        CHECK(out.value("warnings", nlohmann::json::array()).dump().find("weld_hinge") == std::string::npos);
+        // Far below its resonance the shaken part is loaded as by its weight.
+        const double used = most_used(out["shaking"]["sine"]["welds"]);
+        CHECK(used == doctest::Approx(most_used(pulled["welds"])).epsilon(0.03));
+    }
+}
+
+TEST_CASE("welds: shaking loads a weld as an oscillator of one mass does") {
+    for (const nlohmann::json& direction : {nlohmann::json{0, 0, 1}, nlohmann::json{1, 0, 0}}) {
+        nlohmann::json study = shaken_rib(2, direction);
+        study["base_motion"]["sweep_hz"] = {10.0};
+        const auto slow = shaken(study);
+        double hz = 0.0, share = 0.0;
+        const std::size_t axis = direction[2] == 1 ? 2 : 0;
+        for (std::size_t m = 0; m < 6; ++m)
+            if (const double part = slow["effective_mass"]["percent"][m][axis].get<double>(); part > share) share = part, hz = slow["freqs_hz"][m].get<double>();
+        const double still = most_used(slow["shaking"]["sine"]["welds"]);
+
+        // At its resonance 1 / (2 z) times as much, and a little more for the support that moves too.
+        study["base_motion"]["sweep_hz"] = {hz};
+        const auto sine = shaken(study)["shaking"]["sine"]["welds"];
+        MESSAGE("along ", direction.dump(), ": ", hz, " Hz, ", share, " % of the mass, used ", still, " at rest, ", most_used(sine), " at the resonance");
+        CHECK(most_used(sine) / still == doctest::Approx(25.0).epsilon(0.05));
+
+        // Miles: rms = sqrt(pi / 2 f Q W), here for a spectrum that is flat around the resonance. Reported are three of them.
+        const double level = 1e-3, rms = std::sqrt(3.14159265358979 / 2 * hz * 25.0 * level);
+        study["base_motion"].erase("sweep_hz");
+        study["base_motion"]["psd"] = {{hz / 30, level}, {5 * hz, level}};
+        study["base_motion"]["duration_s"] = 60.0;
+        const auto random = shaken(study)["shaking"]["random"]["welds"];
+        MESSAGE("  random: ", random.dump());
+        CHECK(most_used(random) == doctest::Approx(3 * rms * still).epsilon(0.05));
+        for (std::size_t w = 0; w < 2; ++w) {
+            const auto& tired = sine["welds"][w]["crack"];
+            const auto& tires = random["welds"][w]["crack"];
+            REQUIRE(tired["where"] == tires["where"]);
+            // The same place swings by the same share of what one g does, at its resonance.
+            CHECK(tires["stress_range_mpa"].get<double>() / tired["stress_range_mpa"].get<double>() == doctest::Approx(3 * rms / 25.0).epsilon(0.05));
+            CHECK(tires["life_s"].get<double>() ==
+                  doctest::Approx(chudware::sim::random_weld_life_s(tires["fatigue_class_mpa"], tires["stress_range_mpa"].get<double>() / 6, hz)).epsilon(0.1));
+            CHECK(tires["life_factor"].get<double>() == doctest::Approx(tires["life_s"].get<double>() / 60).epsilon(1e-3));
+        }
+    }
+}
+
+TEST_CASE("welds: shaking bends a butt weld as the same steady push does") {
+    // Two 60 x 40 x 10 mm plates end to end, held at one end and shaken square to them, far below their resonance.
+    for (const double depth : {10.0, 5.0}) {
+        CAPTURE(depth);
+        Mesh m;
+        add_box(m, 12, 4, 2, -60, 0, 0, 60, 40, 10);
+        add_box(m, 12, 4, 2, 0, 0, 0, 60, 40, 10);
+        m = quadratic(m, false);
+        nlohmann::json held = nlohmann::json::array();
+        for (std::size_t i = 0; i < m.points.size() / 3; ++i)
+            if (std::abs(m.points[i * 3] + 60) < 1e-6) held.push_back({-60, m.points[i * 3 + 1], m.points[i * 3 + 2]});
+        nlohmann::json metal = kMildSteel;
+        metal["density_g_cm3"] = 7.85;
+        nlohmann::json study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10}, {"material", metal},
+                                {"fixtures", nlohmann::json::array({{{"points", held}, {"tol_mm", 0.001}}})},
+                                {"welds", nlohmann::json::array({{{"path", {{0, 0, 10}, {0, 40, 10}}}, {"type", "butt"},
+                                                                  {"depth_mm", depth}, {"thickness_mm", 10}}})}};
+        nlohmann::json still = study;
+        still["contact"] = {{"max_gap_mm", 0.05}};
+        still["gravity_g"] = {0, 0, 20};
+        const auto pushed = chudware::sim::fea_run_static(still);
+        INFO(pushed.value("error", std::string()));
+        REQUIRE(pushed["ok"] == true);
+        study["base_motion"] = {{"direction", {0, 0, 1}}, {"accel_g", 20.0}, {"damping", 0.02}, {"sweep_hz", {10.0}}};
+        study["interfaces"] = {{"default", "free"}, {"max_gap_mm", 0.05}};
+        const auto sine = shaken(study)["shaking"]["sine"]["welds"]["welds"][0];
+        const auto& steady = pushed["welds"]["welds"][0];
+        MESSAGE("steady ", steady.dump(), "\n shaken ", sine.dump());
+        CHECK(steady["bending_stress_mpa"].get<double>() > 0.9 * steady["weld_stress_mpa"].get<double>());
+        CHECK(sine["weld_stress_mpa"].get<double>() == doctest::Approx(steady["weld_stress_mpa"].get<double>()).epsilon(0.02));
+        CHECK(sine["force_per_length_n_mm"].get<double>() == doctest::Approx(steady["force_per_length_n_mm"].get<double>()).epsilon(0.02));
+        if (depth == 10.0) continue;
+        // Half through, it cracks from its root, and swings both ways.
+        CHECK(sine["crack"]["where"] == "through the weld");
+        CHECK(sine["crack"]["stress_range_mpa"].get<double>() == doctest::Approx(2 * steady["weld_stress_mpa"].get<double>()).epsilon(0.02));
+    }
+}
+
+TEST_CASE("welds: random shaking cracks a weld when the damage of its peaks adds up to one half") {
+    for (const double rms : {2.0, 10.0, 60.0}) {
+        const double per_s = 120.0;
+        double damage = 0.0;
+        for (double z = 0.0005; z < 14; z += 0.001)
+            damage += 0.001 * z * std::exp(-z * z / 2) / chudware::mechanical::weld_life(36.0, 2 * z * rms).cycles;
+        CHECK(chudware::sim::random_weld_life_s(36.0, rms, per_s) == doctest::Approx(0.5 / (per_s * damage)).epsilon(1e-4));
+    }
+    CHECK(chudware::sim::random_weld_life_s(36.0, 0.0, 100.0) == std::numeric_limits<double>::infinity());
+}
+
+TEST_CASE("welds: a shaken weldment says what its welds cannot take") {
+    nlohmann::json study = shaken_rib(2, {1, 0, 0});
+    study["base_motion"].update({{"accel_g", 20.0}, {"sweep_hz", {20.0, 2000.0}}, {"shock_levels", {{100, 50}, {2000, 1000}}}});
+    const auto out = shaken(study);
+    const auto& sine = out["shaking"]["sine"]["welds"];
+    CHECK(sine["verdict"] == "fail");
+    CHECK(out["warnings"].dump().find("weld_overloaded: under the sine weld") != std::string::npos);
+    CHECK_FALSE(out["shaking"]["shock"]["welds"]["welds"][0].contains("crack"));
+    // The metal under the bead is judged by the force on the weld, so its stress is not the peak.
+    CHECK(out["shaking"]["sine"]["max_von_mises_raw_mpa"].get<double>() >= out["shaking"]["sine"]["max_von_mises_mpa"].get<double>());
+
+    nlohmann::json unknown = study;
+    unknown["material"].erase("yield_mpa");
+    CHECK(chudware::sim::fea_run_modal(unknown, 6)["error"].get<std::string>().find("yield_mpa") != std::string::npos);
+    nlohmann::json apart = study;
+    for (auto& w : apart["welds"])
+        for (auto& p : w["path"]) p[2] = 35.0;
+    CHECK(chudware::sim::fea_run_modal(apart, 6)["error"].get<std::string>().find("no two parts meet along its path") != std::string::npos);
+    // Titanium: the force on the weld is judged, its life is not known.
+    nlohmann::json titanium = study;
+    titanium["material"].update({{"name", "ti_6al_4v"}, {"E_mpa", 114000.0}, {"density_g_cm3", 4.43}, {"yield_mpa", 880.0}, {"ultimate_mpa", 950.0}});
+    const auto light = shaken(titanium)["shaking"]["sine"]["welds"];
+    CHECK(light["welds"][0]["note"].get<std::string>().find("no fatigue data") != std::string::npos);
+    CHECK(light["verdict"] != "pass");
 }
 
 // ── Friction in a study. The kernel is held to exact answers in test_fea_verification.cpp ──

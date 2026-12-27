@@ -24,9 +24,11 @@ namespace core { struct RpcResult; }
 namespace ui {
 namespace sim {
 
-// Export the snapshot selected by this panel. The worker returns printable HTML.
+// Export the snapshot selected by this panel. The worker returns printable HTML. `review`: an object adds that record,
+// with its missing fields left to fill in.
 void exportReport(AppState& st, const nlohmann::json& study, const nlohmann::json& result,
-                  const nlohmann::json& probes = nullptr, const nlohmann::json& plots = nullptr);
+                  const nlohmann::json& probes = nullptr, const nlohmann::json& plots = nullptr,
+                  const nlohmann::json& review = nullptr);
 
 // A study write advances the document revision without a new model. The engine tells only the
 // other clients, so call this with the revision a write returned; otherwise the next model edit

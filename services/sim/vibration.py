@@ -522,13 +522,14 @@ def evaluate_vibration_spec(
             check["reason"] = gap
         checks.append(check)
         passed = passed and ok
-    slack = [kind for kind in ("sine", "random", "shock")
-             if (((shaking or {}).get(kind) or {}).get("bolts") or {}).get("verdict") == "fail"]
-    if checks and slack:
-        checks.append({"check": "bolts", "passed": False,
-                       "reason": f"a bolt or its joint does not hold in the {' and the '.join(slack)}: see "
-                                 "shaking.*.bolts. The other values assume that it does"})
-        passed = False
+    for joint, what in (("bolts", "a bolt or its joint"), ("welds", "a weld")):
+        slack = [kind for kind in ("sine", "random", "shock")
+                 if (((shaking or {}).get(kind) or {}).get(joint) or {}).get("verdict") == "fail"]
+        if checks and slack:
+            checks.append({"check": joint, "passed": False,
+                           "reason": f"{what} does not hold in the {' and the '.join(slack)}: see "
+                                     f"shaking.*.{joint}. The other values assume that it does"})
+            passed = False
     if not checks:
         return {"passed": False, "checks": [],
                 "reason": "vibration_spec had no recognized keys (use max_peak_accel_g, max_grms, "

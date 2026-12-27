@@ -161,6 +161,21 @@ def _drive(so_path: str, out_path: str) -> None:
         overlay_ok(cb.call("sim_run_modal", {"study": modal_study | {"fixtures": held}, "n_modes": 8}), "mode_amplitude")
         for held in ([], [{**fix_fp, "dofs": [0]}]))
 
+    # So do two parts that only a weld joins.
+    pair = cb.call("doc_new", {"kind": "part", "name": "t_sim4_live_welded"})["doc_id"]
+    r = cb.call("doc_apply_ops", {"doc_id": pair, "ops": [
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": name, "at": [0, 0, z], "centered": True, "merge": False,
+            "params": {k: {"value": v, "expr": None} for k, v in (("length", 60), ("width", width), ("height", height))}}}
+        for name, z, width, height in (("Plate", 4, 40, 8), ("Rib", 18, 8, 20))]})
+    rebuilt = rebuilt and all(f.get("ok") for f in r["rebuild"]["feature_status"])
+    cb.call("doc_export_step", {"doc_id": pair, "path": step})
+    welded = cb.call("sim_run_modal", {"n_modes": 8, "study": {
+        "step_path": step, "material": STEEL, "fixtures": [], "mesh_order": 2, "fineness": 0.0,
+        "welds": [{"path": [[-30, y, 8], [30, y, 8]], "leg_mm": 5} for y in (-4, 4)]}})
+    welded_overlay = overlay_ok(welded, "mode_amplitude")
+    cb.call("doc_close", {"doc_id": pair})
+
     cb.call("doc_close", {"doc_id": doc})
     try:
         os.unlink(step)
@@ -172,6 +187,7 @@ def _drive(so_path: str, out_path: str) -> None:
         "rebuilt": rebuilt,
         "static_overlay": static_overlay,
         "modal_overlay": modal_overlay,
+        "welded_overlay": welded_overlay or welded.get("error") or welded.get("solver_notes"),
         "static_ok": bool(static.get("ok")),
         "static_error": static.get("error"),
         "summary": static.get("summary") or {},
@@ -277,6 +293,7 @@ def test_unicode_step_has_static_and_modal_surface_displacements():
     res = _live_results()
     assert res["static_overlay"], res
     assert res["modal_overlay"], res
+    assert res["welded_overlay"] is True, res
 
 
 def test_static_deflection_matches_beam_theory():

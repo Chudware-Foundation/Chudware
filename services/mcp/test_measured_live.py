@@ -1,0 +1,55 @@
+"""The solver against published measurements of real parts (benchmarks/measured). The bounds are the differences that
+README.md there reports and explains; a change that moves a result past them changes what we tell people."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from services.mcp import core_bridge
+
+pytestmark = pytest.mark.skipif(not core_bridge.available(), reason="needs the engine")
+
+
+def test_the_frequencies_of_long_aluminium_plates_are_those_two_laboratories_measured():
+    from benchmarks.measured import twisted_plates
+
+    thin, thick = (p for p in twisted_plates.DATA["plates"] if p["length_mm"] > p["width_mm"])
+    for plate, twist in ((thin, 0), (thin, 60), (thick, 30)):
+        rows = twisted_plates.compare(plate, twist)
+        found = {r["mode"]: r for r in rows}
+        for r in rows:
+            assert r["solid_elements"] is None or r["chudware"] == pytest.approx(r["solid_elements"], rel=0.06), r
+        for mode in ("first bending", "first torsion", "second torsion", "third torsion", "fourth bending"):
+            measured = np.mean([v for v in (found[mode]["measured_t"], found[mode]["measured_u"]) if v])
+            assert 0.0 < found[mode]["chudware"] / measured - 1 < 0.08, (mode, found[mode])
+
+
+def test_bolted_beams_swing_as_measured_between_a_joint_pressed_in_rings_and_one_joined_all_over():
+    from benchmarks.measured import bolted_beams as beams
+
+    tools = beams.register()
+    alone = beams.beam(tools, 5.0)["elastic_freqs_hz"]
+    for row, hz in zip(beams.DATA["beam_modes"], alone):
+        assert hz == pytest.approx(beams.measured(row), rel=0.03), row
+    e_mpa = beams.fitted(alone)
+    bolted = beams.bolted(tools, 5.0, e_mpa)
+    joined = [hz for hz in bolted["joint"]["joined_hz"] if hz]
+    # A flat plate under a washer, solved apart in rings, stays pressed out to 14.7 to 15.1 mm.
+    ring = np.sqrt(bolted["joint"]["pressed_area_mm2"] / 2 / np.pi + (beams.BEAM["hole_diameter_mm"] / 2) ** 2)
+    assert 14.2 < ring < 15.5
+    for row, low, high in zip(beams.DATA["pair_modes"], bolted["elastic_freqs_hz"], joined, strict=True):
+        if "against each other" in row["mode"]:
+            assert 0.94 * row["measured"] < low < row["measured"] < high < 1.04 * row["measured"], (row, low, high)
+        else:
+            assert low == pytest.approx(row["measured"], rel=0.012), (row, low)
+
+
+def test_the_stress_at_a_notch_is_what_gauges_measured_before_and_after_it_yields():
+    from benchmarks.measured import notched_sheets
+
+    sheet = next(s for s in notched_sheets.DATA["sheets"] if s["name"] == "N4")
+    gauge, peak = notched_sheets.pull(sheet, 1.0, False)
+    assert gauge == pytest.approx(sheet["elastic_factor"], rel=0.06) and peak >= gauge
+    for average, measured in ((14, 3.72), (30, 1.95)):
+        gauge, _ = notched_sheets.pull(sheet, average, True)
+        assert gauge == pytest.approx(measured, rel=0.02), average

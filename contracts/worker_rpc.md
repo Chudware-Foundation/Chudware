@@ -5486,3 +5486,37 @@ for `shaking` of `sim_run_modal` and for the life of `sim_run_fatigue`.
 - `collapse_mesh_error_percent` is 6, not 3, where about two elements reach through the wall and no second search ran.
 - Warnings that start with `yielding_missed:` (the surface is past yield, but no point where yielding is followed is) and
   `loose_tolerance:` (`plasticity.tol` above 0.01).
+
+## Welded parts in frequency and vibration studies (2026-12-27, additive)
+
+`sim_run_modal` takes `study.welds`, as `sim_run_static` does. The parts are then joined along the welds. Their faces are free otherwise, unless
+`interfaces` bonds them or `study.bolts` press them together, and no `contact` is needed without bolts. A part that is joined to nothing held is
+refused, and so is a weld along which no two parts meet. For parts drawn as one solid the frequencies stay the same. The warning `weld_hinge:` names
+the modes in which parts turn about a weld as on a hinge. With `base_motion` each material needs `yield_mpa`, and each of `shaking.sine`,
+`shaking.random` and `shaking.shock` has `welds {verdict, headline, welds, not_checked}` at its worst moment, steady loads included. `verdict` is
+`pass`, `marginal` or `fail`.
+- `welds[] {name, type, used, weld_stress_mpa, weld_allowed_mpa, base_stress_mpa, base_allowed_mpa, force_per_length_n_mm, at_mm, leg_needed_mm,
+  at_hz, crack, note}`: `used` is the larger of the two shares of what is allowed, `at_hz` comes for the sine only, and `note` says why a value is missing.
+- `welds[].crack {where, at_mm, stress_range_mpa, fatigue_class_mpa, endurance_fos}` is missing for a shock. The sine adds `at_hz` and `cycles`, the
+  random shaking `life_s`, `1e9` for never, and with `duration_s` `life_factor`.
+- Warnings start with `weld_overloaded:`, `weld_cracks:` or `weld_life_coarse:`.
+- The metal under the beads does not count for `max_von_mises_raw_mpa` and the factors ending in `_raw`.
+- `vibration_spec` does not pass when one of the verdicts is `fail`; `verdict.checks` then ends with `{check: "welds", passed: false, reason}`.
+`run_fea_modal` and `run_fea_frequency_response` take `welds`.
+
+## The range of a bolted joint's frequencies (2026-12-27, additive)
+
+With `study.bolts`, without `base_motion` and rotation, and for at most 40 modes, `joint` of `sim_run_modal` also has `joined_hz`: one entry for each of
+`freqs_hz`, the frequency of the same motion with the clamped faces joined wherever they lie on each other, also where the bolts do not press them
+together. It is null for motions of the part as a whole and where no such motion was found. Gaps in the drawing above 0.02 mm stay open. It takes about
+one more solve. The warning `joint_matters:` names the modes for which it is more than 3 % above `freqs_hz`, and those without such a motion
+("between 3995 and above 9000 Hz": none was found up to there).
+
+## How far a result moves with its inputs (2026-12-27, additive)
+
+`run_fea_sensitivity {analysis, setup, scatter, background?}` is a tool, not an engine method. It takes the study that `run_fea_static`,
+`run_fea_contact`, `run_fea_modal` or `run_fea_frequency_response` would solve for `setup`, solves it as given and with each input of `scatter`
+(percent) at its low and high end, one solve at a time, and returns `results[] {result, value, percent_at_low_and_high, range, range_percent,
+mesh_error_percent?, most_from, not_known_for?}`, `scatter_percent`, `how` and `not_varied`. `ok` is false with `failed[]` when a variant did not
+solve. A run past the call budget returns `{state: "running", job_id}`, and `get_job` then gives the same reply. It saves no study and writes no
+files. The warning `meshes_differ:` means that part of a change comes from the mesh.

@@ -692,6 +692,13 @@ TEST_CASE("modal: the modes together carry all of the mass that can move") {
         CHECK(loose.movable_mass[c] == doctest::Approx(loose.rigid_mass[c]).epsilon(1e-6));
         CHECK(rest < 1e-6 * loose.rigid_mass[c]);
     }
+    // Also beside masses that weigh far more than the part.
+    chudware::sim::FeaAttachedMass heavy = load;
+    heavy.mass_g = 2e5;
+    heavy.at = {-10.0, 3.0, 20.0};
+    const auto laden = chudware::sim::fea_modal_solve(m.pts, m.tets, 70000.0, 0.3, 2.7, {}, 9, 10, {}, {load, heavy});
+    REQUIRE_MESSAGE(laden.ok, laden.error);
+    for (int c = 0; c < 6; ++c) CHECK(laden.movable_mass[c] == doctest::Approx(laden.rigid_mass[c]).epsilon(1e-6));
 }
 
 // A long thin panel in orbit bends slower than once in two seconds. That is a vibration, not a rigid motion: a free beam's

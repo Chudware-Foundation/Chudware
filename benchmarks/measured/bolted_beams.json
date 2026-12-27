@@ -1,0 +1,35 @@
+{
+ "title": "Natural frequencies of two steel beams bolted together at their ends, and of each beam alone",
+ "source": "M. Fronk, G. Guerra, M. Southwick, R. J. Kuether, A. Brink, P. Tiso, D. Quinn, Predictive Modeling of Bolted Assemblies with Surface Irregularities, Sandia National Laboratories, SAND2018-11908C, 2018, tables 1, 2 and 4 and figure 11",
+ "url": "https://www.osti.gov/servlets/purl/1573568",
+ "measured_with": "Roving hammer, hung from bungee cords. The lowest blow that gave a clear reading, because harder ones lower some frequencies of the joint.",
+ "repeatability": "Not stated. The two beams, made to one drawing, differ by at most 0.24 percent.",
+ "beam": {
+  "length_mm": 508.0, "height_mm": 12.7, "pad_length_mm": 50.8, "recess_mm": 3.048,
+  "width_mm": 31.75,
+  "width_from": "Not in the drawing. The weight over the density gives 31.7 mm, and the picture of the pad 1.6 to 1. The sideways frequency agrees.",
+  "hole_diameter_mm": 8.74,
+  "hole_from": "Not in the report: the usual clearance hole for the bolt, in the middle of the pad.",
+  "mass_kg": 1.278
+ },
+ "material": {"name": "4340 steel", "E_mpa": 199948.0, "nu": 0.283, "from": "Handbook values of the report. It tuned E to 212.7 and 210.1 GPa so that its model met the beams' frequencies."},
+ "bolt": {"size": "5/16-24", "torque_nm": 12.43, "preload_n": 10676.0, "preload_from": "The report's own estimate, which it takes to be uncertain by 35 percent.", "hardware_g": 26.4},
+ "beam_modes": [
+  {"mode": "first bending", "measured": [187.5, 187.1], "report_model": 189.3},
+  {"mode": "second bending", "measured": [526.3, 525.1], "report_model": 523.3},
+  {"mode": "first sideways bending", "measured": [610.8, 610.3], "report_model": 603.8},
+  {"mode": "third bending", "measured": [1042.7, 1042.8], "report_model": 1037.9},
+  {"mode": "first torsion", "measured": [1545.5, 1541.8], "report_model": 1530.7}
+ ],
+ "beam_modes_note": "The report calls the third row bending and the fourth sideways. By beam theory it is the other way round.",
+ "pair_modes": [
+  {"mode": "beams bend against each other", "measured": 290.4, "report_flat": 283.0, "report_all_joined": 297.0},
+  {"mode": "beams bend together", "measured": 353.8, "report_flat": 354.5, "report_all_joined": 359.2},
+  {"mode": "beams bend together, second", "measured": 508.4, "report_flat": 513.3, "report_all_joined": 513.9},
+  {"mode": "sideways together", "measured": 598.6, "report_flat": 597.0, "report_all_joined": 597.0},
+  {"mode": "beams bend against each other, second", "measured": 797.6, "report_flat": 773.0, "report_all_joined": 814.6},
+  {"mode": "sideways against each other", "measured": 955.6, "report_flat": 925.9, "report_all_joined": 982.9},
+  {"mode": "torsion", "measured": 1185.6, "report_flat": 1176.0, "report_all_joined": 1183.7},
+  {"mode": "beams bend together, third", "measured": 1344.4, "report_flat": 1353.0, "report_all_joined": 1359.4}
+ ]
+}

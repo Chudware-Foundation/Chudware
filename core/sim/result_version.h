@@ -3,8 +3,9 @@
 // one, as "Solved with an earlier version of Chudware".
 //
 // Raise it, together with RESULT_VERSION in services/sim/result_version.py, when a change moves a
-// published number: a stress, a frequency, a temperature, a drag, a safety factor. One step per
-// release is enough, however many changes it has. Leave it alone when numbers stay the same.
+// published number: a stress, a frequency, a temperature, a drag, a safety factor. A fault that is
+// corrected also gets a row in docs/simulation/CHANGED_RESULTS.md. One step per release is enough,
+// however many changes it has. Leave it alone when numbers stay the same.
 // kCacheSchema in sim_cache.cpp is raised more often, for every change to a cached entry; raising
 // this number clears that cache as well.
 //

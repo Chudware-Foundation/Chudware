@@ -104,6 +104,8 @@ public:
         }
         for (std::uint8_t& b : beside) b = !b;
         if (std::none_of(beside.begin(), beside.end(), [](std::uint8_t c) { return c; })) beside.assign(nodes_, 1);
+        for (std::size_t i = 0; i < part.unjudged.size(); ++i)
+            if (part.unjudged[i]) beside[i] = 0;
         counted_ = std::move(beside);
     }
 
@@ -199,14 +201,17 @@ public:
                 const std::vector<double>& left = {}) const {
         out.counted = counted_;
         double most = 0.0;
-        const std::size_t top = static_cast<std::size_t>(std::max_element(out.von_mises.begin(), out.von_mises.end()) - out.von_mises.begin());
-        const double anywhere = out.von_mises[top];
+        std::vector<double> judged = out.von_mises;
+        for (std::size_t i = 0; i < part_.unjudged.size(); ++i)
+            if (part_.unjudged[i]) judged[i] = 0.0;
+        const std::size_t top = static_cast<std::size_t>(std::max_element(judged.begin(), judged.end()) - judged.begin());
+        const double anywhere = judged[top];
         for (std::size_t i = 0; i < nodes_; ++i) {
             if (counted_[i] && (out.peak_node < 0 || out.von_mises[i] > most)) most = out.von_mises[i], out.peak_node = static_cast<int>(i);
         }
         // The highest stress of the whole part lies in the rows beside the clamp but not on it: a hole or a notch, which
         // counts as in a static study.
-        const int beside = stressed_beside_clamp(part_.tets, out.von_mises, part_.fixed_nodes, out.counted, out.at_face());
+        const int beside = stressed_beside_clamp(part_.tets, judged, part_.fixed_nodes, out.counted, out.at_face());
         const bool feature = beside >= 0 && !(out.von_mises[static_cast<std::size_t>(beside)] < anywhere);
         const bool at_clamp = !counted_[top] && !feature;
         if (out.held_mpa > 0.0) {
@@ -443,7 +448,12 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
     }
     // Independent stress states whose squares add up to the mean square.
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> states(product);
-    out.waves = (states.eigenvectors() * states.eigenvalues().cwiseMax(0.0).cwiseSqrt().asDiagonal()).cast<std::complex<double>>();
+    const auto parts_of = [](const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>& of) -> Eigen::MatrixXd {
+        return of.eigenvectors() * of.eigenvalues().cwiseMax(0.0).cwiseSqrt().asDiagonal();
+    };
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> changes(speed);
+    out.waves = parts_of(states).cast<std::complex<double>>();
+    out.waves_rate = parts_of(changes);
     const std::size_t nodes = response.nodes();
     const std::vector<std::vector<double>> strengths = response.strengths();
     std::vector<double> stress(nodes, 0.0), moved(nodes, 0.0);
@@ -517,7 +527,6 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
         if (part.strengths[s].ultimate.empty()) continue;
         const std::vector<double>&limit = part.strengths[s].limit, &ultimate = part.strengths[s].ultimate;
         std::vector<double> rate(nodes, 0.0);  // squared
-        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> changes(speed);
         for (Eigen::Index m = terms - 1; m >= 0 && changes.eigenvalues()(m) > 1e-9 * changes.eigenvalues()(terms - 1); --m) {
             if (stopped(cancel)) return out.error = "cancelled", out;
             const Eigen::VectorXd weights = std::sqrt(changes.eigenvalues()(m)) * changes.eigenvectors().col(m);

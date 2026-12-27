@@ -965,6 +965,7 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         probes: Optional[list] = None,
         plots: Optional[list] = None,
+        review: Optional[Union[dict, str]] = None,
     ) -> str:
         """Save a printable, offline HTML report for one finished simulation.
 
@@ -975,6 +976,15 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
         x_label, y_label (include units) and paired numeric x and y lists. Known
         solver series are graphed automatically. Existing reports are archived.
         This is a review document, not release approval or a convergence check.
+
+        review adds the record that a design review or NASA-STD-7009B asks for; {} prints it empty, to be
+        filled in by hand. Text fields: intended_use, decision, consequence, influence, acceptance,
+        setup_reasons, assumptions, validation, sensitivity, deviations, risk, analyst, reviews. Also
+        inputs: [{input, value, source, scatter}], and levels: {factor: {achieved, needed, reason}}, 0 to 4,
+        for data_pedigree, verification, validation, development_review, development_process, use,
+        input_pedigree, uncertainty, robustness, use_review, use_process. Write only what the user or a
+        document said. Leave the rest out: it prints as "Not given". Never invent a review, a source, a
+        qualification or a level.
         """
         try:
             from services.deliverables.simulation_report import render
@@ -989,8 +999,10 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                 if "fields" in reading and "point_mm" in reading:
                     reading = {"Point (mm)": reading["point_mm"], **reading["fields"]}
                 samples.append(reading)
+            if review is not None:
+                review = require_mapping(coerce_json_or_repr(review), "review", "the review record")
             rendered = render({"study": setup, "result": result, "probes": samples,
-                               "plots": plots or []})
+                               "plots": plots or [], "review": review})
             if not rendered["ok"]:
                 return _dumps(rendered)
             path.parent.mkdir(parents=True, exist_ok=True)

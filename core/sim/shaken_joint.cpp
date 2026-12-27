@@ -72,6 +72,19 @@ Eigen::VectorXd largest_swing(const Eigen::MatrixXcd& parts, Shaking kind, doubl
     return parts.cwiseAbs().rowwise().sum();
 }
 
+double longest(const Eigen::MatrixXcd& parts, const Eigen::Vector3d& rest, Shaking kind, double sigmas, Eigen::Index& wave) {
+    if (kind != Shaking::Sine) return rest.norm() + (kind == Shaking::Random ? sigmas * parts.norm() : parts.colwise().norm().sum());
+    constexpr int kMoments = 72;
+    const double short_of = 1.0 / std::cos(kPi / kMoments);  // the most that a swing is missed by between two of them
+    double most = 0.0;
+    for (Eigen::Index w = 0; w < parts.cols(); ++w)
+        for (int i = 0; i < kMoments; ++i) {
+            const double now = (rest + (parts.col(w) * std::polar(short_of, 2.0 * kPi * i / kMoments)).real()).norm();
+            if (now > most) most = now, wave = w;
+        }
+    return most;
+}
+
 json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenStress& r, Shaking kind, double sigmas,
                   const char* what, std::vector<std::string>& warnings) {
     const Terms terms = read_terms(joint, part);

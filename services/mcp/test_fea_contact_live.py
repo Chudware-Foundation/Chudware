@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import time
 from pathlib import Path
@@ -969,6 +970,12 @@ def test_bolted_plates_swing_slower_than_glued_ones(tools):
     assert 0 < held["joint"]["pressed_area_mm2"] < 0.8 * held["joint"]["touching_area_mm2"], held["joint"]
     assert held["joint"]["touching_area_mm2"] == pytest.approx(60 * 60 - math.pi * 4.5**2, rel=0.01)
     assert held["freqs_hz"][0] < 0.9 * glued["freqs_hz"][0], (held["freqs_hz"], glued["freqs_hz"])
+    # The upper plate rocks on the ring that the bolt presses. With the faces joined all over nothing swings like that.
+    assert held["joint"].pop("joined_hz") == [None] * 3, held["joint"]
+    range_of = next(w for w in held["warnings"] if w.startswith("joint_matters: "))
+    first = re.match(r"joint_matters: mode 1 between (\S+) and above (\S+) Hz", range_of)
+    assert float(first[1]) == pytest.approx(held["freqs_hz"][0], rel=1e-3), range_of
+    assert float(first[2]) > glued["freqs_hz"][-1], range_of
 
     shaken = solve("run_fea_frequency_response", sweep_hz=[20, 2000], bolts=bolts)
     assert shaken["ok"], shaken
@@ -1210,6 +1217,44 @@ def test_a_repeated_push_on_a_welded_rib_gives_the_life_of_its_weld(tools):
     assert out["cycles"] == pytest.approx(out["welds"]["cycles"], abs=1), out
     saved = next(s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_fatigue")
     assert saved["results"]["governed_by"] == out["governed_by"], saved["results"]
+
+
+def test_shaking_a_welded_rib_loads_its_welds_as_the_same_push_does(tools):
+    """From the CAD parts: far below its resonance, a mass of 2 kg shaken with 20 g pushes with 392 N."""
+    doc = _drilled(tools, "shaken_rib_live", [(100, 70, 8, 4), (60, 8, 40, 28)], [])
+    welds = [{"path": [[-30, y, 8], [30, y, 8]], "leg_mm": 5.5, "thickness_mm": 8} for y in (-4, 4)]
+    asked = dict(fixtures=["bottom"], material="6061-T6", doc_id=doc,
+                 masses=[{"face": _face_at(doc, 2, 48), "mass_g": 2000}])
+
+    def solve(tool, **more):
+        return _contact_result(tools, json.loads(tools[tool](**asked, **more)))
+
+    glued = solve("run_fea_modal", n_modes=2, mesh_fineness=0.0, interfaces={"default": "bonded"})
+    one = solve("run_fea_modal", n_modes=2, mesh_fineness=0.0, welds=welds[:1])
+    assert glued["ok"] and one["ok"], one.get("error", glued)
+    # On one side only the rib turns about its weld as on a hinge.
+    assert one["freqs_hz"][0] < 0.95 * glued["freqs_hz"][0], (one["freqs_hz"], glued["freqs_hz"])
+    hinge = [w for w in one["warnings"] if w.startswith("weld_hinge:")]
+    assert hinge and "more than twice too high" in hinge[0], one["warnings"]  # these elements are larger than the bead
+
+    out = solve("run_fea_frequency_response", welds=welds, excitation_dir=[0, 1, 0], base_accel_g=20.0, sweep_hz=[5, 6])
+    assert out["ok"], out
+    report = out["shaking"]["sine"]["welds"]
+    # The fatigue study of that push, to and fro, finds the same crack with the same stress. The rib's own
+    # weight adds less than 1 %.
+    push = _contact_result(tools, json.loads(tools["run_fea_fatigue"](
+        fixtures=["bottom"], loads=[{"face": _face_at(doc, 2, 48), "force": [0, 20 * 9.80665 * 2, 0]}],
+        material={"name": "6061-T6", "E_mpa": 68900, "nu": 0.33, "yield_mpa": 276, "ultimate_mpa": 310, "endurance_mpa": 97},
+        kf=1.0, doc_id=doc, contact={"mesh_size_mm": 4.0}, welds=welds)))
+    assert push["ok"], push
+    for row, pushed in zip(report["welds"], push["welds"]["welds"], strict=True):
+        assert row["crack"]["where"] == "through the weld", row
+        same = next(c for c in pushed["checks"] if c["crack"] == "through the weld")
+        assert row["crack"]["stress_range_mpa"] == pytest.approx(same["stress_range_mpa"], rel=0.06), (row, same)
+        assert row["crack"]["fatigue_class_mpa"] == same["fatigue_class_mpa"], (row, same)
+        assert 0 < row["used"] < 1, row
+    saved = [s for s in cb.call("sim_study_list", {"doc_id": doc})["studies"] if s["type"] == "fea_frequency_response"][-1]
+    assert saved["welds"][0]["path"] and saved["results"]["shaking"]["sine"]["welds"]["welds"], saved
 
 
 if __name__ == "__main__":

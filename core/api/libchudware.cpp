@@ -316,6 +316,8 @@ void attach_study_overlay(const json& study, json& res, bool eigenmodes, Build b
     if (!std::filesystem::exists(std::filesystem::u8path(step_path))) return;
     auto options = chudware::sim::mesh_options_from_study(study);
     if (eigenmodes) options.order = study.value("mesh_order", 2);
+    // fea_run_modal keeps welded parts apart, so that only the welds join them.
+    if (eigenmodes && !field_or_empty(study, "welds").empty()) options.declared_interfaces = true;
     const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
     std::string why = "the mesh could not be read again (" + mesh->error + ")", uri;
     if (mesh->ok) uri = build(*mesh, step_path, why);

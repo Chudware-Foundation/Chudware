@@ -14,7 +14,7 @@ Three kinds of statement appear here. Keep them apart:
 |---|---|---|
 | **Proof** | A mathematical argument. If the assumptions hold, the conclusion holds. | Certain, given the assumptions |
 | **Test** | The compiled solver was run and compared with the proof's prediction. | Strong evidence that the code does what the proof says. Not a proof of the code: a test covers the cases it runs |
-| **Validation** | A real part was measured and compared with the result. | The only evidence that the *assumptions* fit your part. **Chudware has none registered yet** |
+| **Validation** | A real part was measured and compared with the result. | The only evidence that the *assumptions* fit your part. [Three published sets](../../benchmarks/measured/README.md), of simple metal test pieces, are compared; **none of your part** |
 
 So the honest summary is: the method is proven, the code is tested against the proofs, and
 your model of the real part is your responsibility to justify. Nothing here is a
@@ -2455,7 +2455,6 @@ on a plate with a 3 mm fillet weld on each side.
 | Butt weld through a bent 10 mm plate, two meshes, its line on the face or in the middle | `6 M / (w t²)`, 180 MPa | below 2 % |
 | Butt weld half through that plate, bent open | `6 M / (w d²)`, 360 MPa | below 5 % |
 | Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 14 % and 5 % below, 3 % above |
-
 | Frequencies of the joint with a ton on its rim, along the bolt and across | `√(k/m)/2π`, `k` from the contact study under a small force | 0.01 % and 0.05 % |
 | The same with faces glued all over | The same | 12 times too high along the bolt |
 
@@ -2492,12 +2491,59 @@ drawn as one solid neither is a crack through the weld.
 
 The results list what they leave out next to the verdict: bending and side shear in the bolt itself, stripped
 threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
-root, repeated loads (run a fatigue study for those), flaws, and a one-sided fillet weld being bent open.
+root, repeated loads (run a fatigue or a vibration study for those), flaws, and a one-sided fillet weld being bent open.
+
+**Welds while a part shakes.** A modal or vibration study joins the parts along the welds only, and the vibration study
+judges each weld at its worst moment: its strength, and whether it cracks in the end. A frequency found with faces glued
+all over reads too high when the weld is on one side. The cases are the `welds:` tests named above and one in
+`services/mcp/test_fea_contact_live.py`.
+
+| Quantity | Reference | Difference |
+|---|---|---|
+| Frequency of a mass on a welded rib, up and down | `√(g/u)/2π`, `u` the movement under its own weight | below 3 % |
+| Force in the welds, shaken far below the resonance | The same acceleration as a steady load | below 3 % |
+| Stress in a butt weld bent by the shaking, as deep as the plate or half through | The same acceleration as a steady load | below 2 % |
+| Stress through the weld, 2 kg on the 8 mm rib, 20 g sideways, from the CAD parts | A fatigue study of the same push | below 5 % |
+
+The bead is not in the model. How much that matters was measured on a slice of a 6 mm rib that carries 300 g, against the
+same slice with its beads drawn:
+
+| Welds | Beads drawn | Welds as ties, elements of 3, 2, 1 and 0.5 mm |
+|---|---|---|
+| 3 mm, both sides | 341 Hz | 8, 5, 4 and 3 % high |
+| 5 mm, both sides | 381 Hz | 2 to 3 % low |
+| 3 mm, one side | 178 Hz | 29 and 2 % high, 11 and 18 % low |
+| 5 mm, one side | 277 Hz | 8 to 14 % low |
+
+**A weld on one side is a hinge, and its stiffness is uncertain.** The result names the modes that turn about one
+(`weld_hinge`). On elements larger than the bead such a frequency can read more than twice too high: an 8 mm rib with one
+3 mm weld gave 229 Hz on 6 mm elements and 107 Hz on 2.5 mm. With welds on both sides the same meshes agree within 2 %.
 
 The bead of a weld is not in the mesh, and the stress right at its line grows as the mesh gets finer. The peak
 stress and safety factor of the parts leave out the strip that the bead covers, one leg wide. The force on the
 weld judges that strip. If the mesh still shows more than the yield strength there, the weld is not passed and the
 result names the place.
+
+### Measured metal parts
+
+Three published tests, solved again with the engine. The numbers, their sources and what makes them differ are in
+[benchmarks/measured](../../benchmarks/measured/README.md), with a script for each and room for tests of your own.
+
+| Test | Measured | Difference |
+|---|---|---|
+| 20 machined plates held at one end, flat and twisted by up to 60 degrees ([NASA RP-1150](https://ntrs.nasa.gov/citations/19860001112)) | 162 frequencies, two laboratories | Median +6.5 %. Long plates: torsion +3 to +7 % but for one mode, first bending +2 to +6 %. Short thick plates: first bending +14 to +17 % |
+| 6 sheets with notches or fillets, pulled ([NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288)) | Stress at the root, elastic | +5 to +6 % at notches; −5, −8 and +14 % at fillets |
+| The same sheets, yielding at the root to about 2 % strain | Stress at the root, 31 loads | Within 2.5 % for 29, at most 5.2 % |
+| 2 steel beams bolted together at both ends, hung free, built and meshed by Chudware ([SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568)) | 8 frequencies, after fitting the modulus to each beam alone | 5 within 0.7 %. The 3 that work the joint: −4.2 to −4.8 % with `bolts`, +1.5 to +2.9 % with the faces joined all over |
+
+The frequencies come out high because the calculation holds the plates perfectly rigid and the steel fixture gave way.
+The report's own calculations came out high in the same way, and ours are within 1 % of its best one in the median.
+**So expect a part on a real clamp to swing slower than calculated**, most of all a short thick one. Model what it is
+bolted to when that matters. Past yield the alloy's curve is nearly flat: 1 % in stress is about 10 % in strain there.
+
+**A bolted joint was stiffer than calculated with `bolts` and softer than with bonded faces.** The bolts press flat faces
+together in a ring only, and real faces, never quite flat, also touch outside it. A frequency study with bolts gives both
+ends of the range.
 
 ### Result pictures
 
@@ -2596,14 +2642,15 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, NAFEMS T4, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
-| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads set `mass_percent` to 90: it solves the modes that move 90 % of the mass |
+| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX, [measured plates and bolted beams](#measured-metal-parts) | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads set `mass_percent` to 90: it solves the modes that move 90 % of the mass |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, the stress of tightened bolts does not |
+| Modal and vibration, welded parts | P13; [section 4](#bolts-and-welds-in-a-contact-study) | Design work with welds on both sides. With a weld on one side, only with its bead drawn as part of the solid. No comparison with a test yet |
 | Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. No comparison with a measured joint yet |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
-| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
+| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding), [measured notches](#measured-metal-parts) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 8 % of the exact value |
@@ -2658,17 +2705,18 @@ model is *validated* by measurement, and a qualified person or authority accepts
 | Route | What it covers | What it needs |
 |---|---|---|
 | [NAFEMS](https://www.nafems.org/publications/code-verification/) | Benchmarks, which vendors run themselves. Its professional certification is for people | Run more of the benchmark set. Consider certification for the analyst |
-| [ASME VVUQ standards](https://www.asme.org/codes-standards/vvuq-standards) | V&V 10 (solid mechanics), V&V 20 (fluids and heat), V&V 40 (medical devices): a process, no software certificate | Buy V&V 10 and map this document and a validation plan to it |
+| [ASME VVUQ standards](https://www.asme.org/codes-standards/vvuq-standards) | V&V 10 (solid mechanics), V&V 20 (fluids and heat), V&V 40 (medical devices): a process, no software certificate | Buy V&V 10 and check [our first map](NASA_STD_7009B.md#asme-vv-10) and a validation plan against it |
 | ISO 9001, with NAFEMS QSS 001 for simulation | An accredited registrar certifies the *organisation's* quality system | Controlled procedures, records, training, audits |
 | Licensed engineer (PE, CEng or local equivalent) | The person takes legal responsibility for a specific design | Your calculation package. Required by law for many structures |
 | Aviation | Secondary sources say the authority approves data for a specific project and the applicant carries the validation burden. **Confirm with your authority**; the FAA page could not be read for this document | Agree the method before testing; correlate with tests |
-| [NASA-STD-7009B](https://standards.nasa.gov/standard/nasa/nasa-std-7009) | Credibility of models; acceptance is set by each programme | A credibility assessment per use |
+| [NASA-STD-7009B](https://standards.nasa.gov/standard/nasa/nasa-std-7009) | Credibility of models; acceptance is set by each programme | A credibility assessment per use; [where we stand, requirement by requirement](NASA_STD_7009B.md) |
 | [US NRC RG 1.231](https://www.govinfo.gov/content/pkg/FR-2016-12-29/html/2016-31603.htm) | Accepting commercial design and analysis programs for nuclear safety work | A dedication process by the user, under a nuclear quality programme |
 
 Recommended order:
 
 1. **Done here:** code verification for structures, heat, vibration, circuits and board electromagnetics.
-2. **Next, and most valuable:** measure something. One strain-gauged bracket and one heated plate,
+2. **Next, and most valuable:** measure something of your own. [Published tests](#measured-metal-parts) cover simple
+   pieces only. One strain-gauged bracket and one heated plate,
    with predictions written down *before* the test and measurement uncertainty stated. Without
    this no reviewer can accept the solver for your use.
 3. Register the evidence under the

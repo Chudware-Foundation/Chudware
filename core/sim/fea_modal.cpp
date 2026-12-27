@@ -118,6 +118,7 @@ public:
     void upper_triangular_solve(const double* input, double* output) const {
         llt_.upper_solve(input, output);
     }
+    SupernodalLLT& pivots() { return llt_; }  // analyzed for the pattern of K - sigma*M
 
 private:
     const Eigen::SparseMatrix<double>& K_;
@@ -552,10 +553,16 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     out.converged = out.values.size() >= std::min(count, n - 2);
     if (!out.converged || cancelled()) return out;
 
-    SupernodalLLT pivots;
-    Eigen::SparseMatrix<double> shifted = K - sigma * M;
-    shifted.makeCompressed();
-    if (!pivots.analyze(shifted)) return out;
+    Eigen::SparseMatrix<double> shifted;
+    SupernodalLLT own;
+    SupernodalLLT* pivots = &own;
+    if constexpr (std::is_same_v<Op, SupernodalShiftInvert>) {
+        pivots = &op.pivots();
+    } else {
+        shifted = K - sigma * M;
+        shifted.makeCompressed();
+        if (!own.analyze(shifted)) return out;
+    }
     const double clear = 1e-12 * scale;
     // How many modes lie below `place`, -1 when that cannot be told. The count is that of a matrix which differs from
     // this one by rounding, so no mode may be that close.
@@ -563,7 +570,7 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
         shifted = K - place * M;
         shifted.makeCompressed();
         double growth = 0.0;
-        const int below = pivots.negative_eigenvalues(shifted, growth);
+        const int below = pivots->negative_eigenvalues(shifted, growth);
         const double nearest = (out.values.array() - place).abs().minCoeff();
         return 100.0 * std::numeric_limits<double>::epsilon() * growth * scale < nearest ? below : -1;
     };
@@ -943,8 +950,12 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                             if (coriolis(a, b) != 0.0) sideways.emplace_back(row, c + b, it.value() * coriolis(a, b));
                         }
     }
+    Eigen::SparseMatrix<double> own_mass(n_free, n_free);  // of the part, without the attached ones
+    own_mass.setFromTriplets(mtrips.begin(), mtrips.end());
+    Eigen::MatrixXd point_follows = Eigen::MatrixXd::Zero(n_free, 3 * static_cast<Eigen::Index>(attached.size()));  // T^T of each
     // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
     for (const FeaAttachedMass& mass : attached) {
+        auto its_follows = point_follows.middleCols<3>(3 * (&mass - attached.data()));
         std::vector<Eigen::Matrix3d> follow;
         for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i)
             follow.push_back(mass.tie.follow(points, i, mass.at));
@@ -956,7 +967,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             for (int a = 0; a < 3; ++a) {
                 const int dof = mass.tie.nodes[i] * 3 + a, ra = reduced[dof];
                 const Eigen::Matrix<double, 1, 6> feels = mass.mass_g * follow[i].col(a).transpose() * motion;
-                if (ra >= 0) moved_mass.row(ra) += feels;
+                if (ra >= 0) moved_mass.row(ra) += feels, its_follows.row(ra) += follow[i].col(a).transpose();
                 if (held_row[dof] >= 0) held_moved.row(held_row[dof]) += feels.head<3>();
             }
             for (std::size_t j = 0; j < follow.size(); ++j) {
@@ -1237,9 +1248,19 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     }
     if (!turns) {
         // What all modes of this mesh carry together. The rest sits at the supports and moves with them.
-        const Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> spread(Mff);
-        for (int i = 0; i < 6; ++i)
-            res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(spread.solve(moved_mass.col(i)));
+        // M = own + T^T m T. A heavy mass on a light part would take thousands of rounds, so it is added afterwards:
+        // M^-1 b = x - own^-1 T^T (1/m + T own^-1 T^T)^-1 T x, with x = own^-1 b.
+        Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> spread(own_mass);
+        spread.setTolerance(1e-13);
+        Eigen::MatrixXd moves = spread.solve(Eigen::MatrixXd(moved_mass));
+        if (!attached.empty()) {
+            const Eigen::MatrixXd by_points = spread.solve(point_follows);
+            Eigen::MatrixXd between = point_follows.transpose() * by_points;
+            for (std::size_t m = 0; m < attached.size(); ++m)
+                between.diagonal().segment<3>(3 * static_cast<Eigen::Index>(m)).array() += 1.0 / attached[m].mass_g;
+            moves -= by_points * between.ldlt().solve(point_follows.transpose() * moves);
+        }
+        for (int i = 0; i < 6; ++i) res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(moves.col(i));
     }
     if (mass_percent > 0.0) {
         // How many of the lowest modes move enough along every axis, 0 when all that are solved do not.
@@ -1391,6 +1412,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (int c = 0; c < 3; ++c)
             res.participation[static_cast<std::size_t>(m) * 3 + c] = carried(c) / (modal_mass * inv);
         for (int c = 0; c < 6; ++c) res.effective_mass.push_back(carried(c) * carried(c) / modal_mass);
+        res.modal_mass.push_back(modal_mass * inv * inv);
     }
     res.mesh_error.assign(static_cast<std::size_t>(k), std::numeric_limits<double>::quiet_NaN());
     if (nodes_per_elem == 10) {

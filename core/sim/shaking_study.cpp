@@ -15,7 +15,6 @@ using nlohmann::json;
 constexpr double kSigmas = 3.0;    // random shaking stays below three times its root mean square 99.7 % of the time
 constexpr double kMostFos = 15.0;  // as in a static study
 constexpr double kMostLife = 1e9;  // s, thirty years: longer than any shaking
-constexpr double kLives = 4.0;     // how many times as long a part has to last, NASA GSFC-STD-7000, 2.4.2.1
 
 double rounded(double value) { return six_digits(value); }
 
@@ -66,7 +65,8 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
     json field = json::array();
     std::size_t highest = 0;  // with the rows beside held faces
     for (std::size_t i = 0; i < n; ++i) {
-        field.push_back(rounded(stress[i] = r.von_mises[i]));
+        field.push_back(rounded(r.von_mises[i]));
+        stress[i] = part.unjudged.empty() || !part.unjudged[i] ? r.von_mises[i] : 0.0;
         if (stress[i] > stress[highest]) highest = i;
     }
     json out{{"max_von_mises_mpa", rounded(r.peak_mpa)},
@@ -89,7 +89,7 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
         for (std::size_t i = 0; i < n; ++i) {
             factors[s].push_back(factor_of(r.used[s][i]));
             if (r.counted[i]) least = std::min(least, factors[s].back());
-            raw = std::min(raw, factors[s].back());
+            if (part.unjudged.empty() || !part.unjudged[i]) raw = std::min(raw, factors[s].back());
         }
         const double held = factor_of(r.held_used[s]);
         out[factor_keys[s]] = rounded(std::min(least, held));
@@ -260,7 +260,8 @@ double machined_endurance(double endurance_mpa, double ultimate_mpa) {
 
 json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector<NodeStrength>& of_node,
                     const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges,
-                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint, const HeldWhileShaken* held) {
+                    const SimCancelToken& cancel, std::vector<std::string>& warnings, const TightJoint* joint, const HeldWhileShaken* held,
+                    const WeldsWhileShaken* welds) {
     std::vector<const char*> factor_keys;  // beside part.strengths
     const auto all = [&](auto&& known) { return !of_node.empty() && std::all_of(of_node.begin(), of_node.end(), known); };
     const auto add = [&](const char* key, auto&& value) {
@@ -287,6 +288,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
         if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, "the sine", warnings);
+        if (welds) sine["welds"] = shaken_welds(*welds, r, Shaking::Sine, 1.0, 0.0, "the sine", warnings);
         if (held) sine["supports"] = supports_while_shaken(*held, r, Shaking::Sine, 1.0);
         out["sine"] = std::move(sine);
     }
@@ -299,6 +301,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         random["sigmas"] = kSigmas;
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
         if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, "the random shaking", warnings);
+        if (welds) random["welds"] = shaken_welds(*welds, r, Shaking::Random, kSigmas, motion.duration_s, "the random shaking", warnings);
         if (held) random["supports"] = supports_while_shaken(*held, r, Shaking::Random, kSigmas);
         out["random"] = std::move(random);
     }
@@ -315,6 +318,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
         shock["max_accel_g"] = rounded(r.accel_g);
         if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, "the shock", warnings);
+        if (welds) shock["welds"] = shaken_welds(*welds, r, Shaking::Shock, 1.0, 0.0, "the shock", warnings);
         if (held) shock["supports"] = supports_while_shaken(*held, r, Shaking::Shock, 1.0);
         out["shock"] = std::move(shock);
         char text[400];

@@ -82,7 +82,7 @@ struct Shot {
     render::DocMesh solved;     // the solver's own file of the result on screen
     bool blocks = false;        // the two blocks on the plate are there
     bool arm = false;     // the arm and its stop are in the model
-    bool plates = false;
+    bool plates = false, rib = false;
     int partTab = -1;
     std::string board, network;
     std::vector<std::string> only;
@@ -568,11 +568,11 @@ void checkMark(AppState& st) {
     if (!st.simManager->resultMark(at, solved, hidden) || !st.renderer->scalarRange(vmin, vmax) ||
         !scenario_detail::sceneShotViewport(st, vp))
         return;
-    for (int y = -3; y <= 3; ++y)
-        for (int x = -3; x <= 3; ++x) {
+    for (int y = -12; y <= 12; ++y)  // quarters of a pixel: beside a corner the value falls within a few
+        for (int x = -12; x <= 12; ++x) {
             float o[3], d[3], value = 0.0f;
             Vec3 point, offset;
-            simscene::screenRay(vp, {at[0] + x, at[1] + y}, o, d);
+            simscene::screenRay(vp, {at[0] + 0.25f * x, at[1] + 0.25f * y}, o, d);
             if (st.renderer->probeScalar(st.activeScalarField, {o[0], o[1], o[2]}, {d[0], d[1], d[2]}, point, offset, value))
                 off = std::min(off, std::fabs(std::clamp(value, vmin, vmax) - std::clamp(solved, vmin, vmax)) / (vmax - vmin));
         }
@@ -1778,6 +1778,27 @@ void buildStates() {
         d["mesh_fineness"] = 0.5;
         return true;
     }, true, 900, nullptr, weldPictures});
+    // The same rib with a motor on top, on a shaker.
+    for (const bool shaken : {false, true})
+        s.push_back({shaken ? "vibration_welded" : "modal_welded", shaken ? "sim_new_freqresp" : "sim_new_modal", [shaken](AppState& st, json& d) {
+            d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {0, 0, -1}, {0, 300, 50})});
+            d["loads"] = json::array();
+            d["material"] = {{"name", "6061-T6"}, {"E_mpa", 68900.0}, {"nu", 0.33}, {"density_g_cm3", 2.7},
+                             {"yield_mpa", 276.0}, {"ultimate_mpa", 310.0}, {"endurance_mpa", 97.0}};
+            d["masses"] = json::array({{{"faces", json::array({flat(st, {0, 0, 1}, {0, 300, 98})})}, {"mass_g", 800.0}, {"at", {0, 300, 110}}}});
+            d["welds"] = json::array();
+            for (const double y : {296.0, 304.0})
+                d["welds"].push_back({{"path", {{-30, y, 58}, {30, y, 58}}}, {"leg_mm", 5.5}, {"thickness_mm", 8}});
+            if (shaken) {
+                d["adv"]["fr_dir"] = 1;
+                d["sine_levels"] = {{5, 1.0}, {20, 5.0}, {100, 5.0}};
+                d["psd_breakpoints"] = chudware::sim::launch_levels("gevs_qualification");
+            } else {
+                d["n_modes"] = 4;
+            }
+            d["mesh_fineness"] = 0.5;
+            return true;
+        }, true});
     s.push_back({"board", nullptr, nullptr, false, 600, nullptr, boardPictures});
     s.push_back({"pipes", nullptr, nullptr, false, 900, nullptr, pipePictures});
 }
@@ -1881,7 +1902,7 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if (s.name == "welded_rib") {
+        if ((s.name == "welded_rib" || s.name == "modal_welded" || s.name == "vibration_welded") && !std::exchange(g.rib, true)) {
             sm.handleCommand(st, "sim_material");
             if (!applyModel(st, json::array({boxOp("Welded plate", "new", 100, 70, 8, {0, 300, 54})})) ||
                 !applyModel(st, json::array({boxOp("Rib", "new", 60, 8, 40, {0, 300, 78})}))) {
@@ -1978,7 +1999,8 @@ void simVisualTick(AppState& st) {
         if (st.rpc.busy() && pipingNow() - g.since < 60.0) return;
         if (!g.tabled) capture(s.name + "_result");
         // These stand below the first screen.
-        if (const char* below = s.name == "modal_bodies" ? "Mode" : s.name == "modal_bolted" || s.name == "vibration_bolted" ? "Clamped faces"
+        if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
+                                : s.name == "vibration_welded" ? "Welds in the random vibration"
                                 : s.name == "vibration_launch" ? "Random vibration" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
@@ -1995,7 +2017,7 @@ void simVisualTick(AppState& st) {
         if (!st.colormapOn) {
             checkAxes(st);
             // The answer of a vibration study is a curve: it solves no field for the part.
-            if (!sm.activeOverlayPath().empty()) problem("the result is on screen without colours");
+            if (!sm.activeOverlayPath().empty() || s.name.rfind("modal", 0) == 0) problem("the result is on screen without colours");
             to(9);
             return;
         }

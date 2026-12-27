@@ -1,0 +1,40 @@
+# Corrections that changed simulation results
+
+Faults that gave a wrong number, or a pass that was not earned, in the structural, vibration, heat and flow solvers. If a
+decision rests on a study from an affected version, **run it again**. The app, the assistant and the report mark a result
+that comes from an older solver. "After 0.4.2" means that no release has the correction yet.
+
+This list starts with 0.4.0. Later corrections are added in the change that makes them, with what was wrong, by how much
+and on which side.
+
+| Study | What was wrong | Which way | Affected | Corrected in |
+|---|---|---|---|---|
+| Static, contact | The stress at a fixed face did not count for the peak and the safety factor | Unsafe: peak up to 27 % too low | 0.4.0 and older | 0.4.1 |
+| All structural | Linear elements were the default. On the default mesh they read stress 34 to 75 % too low | Unsafe | 0.4.0 and older | 0.4.1, quadratic by default |
+| All structural | A peak on a loose element, or a part that moved farther than its own size, still gave a safety factor | No meaning | 0.4.0 and older | 0.4.1 |
+| All structural | The mesh cut corners and the rims of bores. A bore under pressure could lose 5 % of its load | Unsafe | 0.4.0 and older | 0.4.1 |
+| Contact | Pairs that overlap could be left out when the search ended | Either | 0.4.0 and older | 0.4.1 |
+| Yielding | The stress shown at a surface that yields could pass the yield limit: 318 MPa for a limit of 250 | Safe. The movement was right | 0.4.0 and older | 0.4.1 |
+| Fatigue | A part that yields on the first load could get an endless life | Unsafe | 0.4.0 and older | 0.4.1 |
+| Vibration response | A list of frequencies of your own could step over a resonance, and a limit could pass although the input went past the solved modes | Unsafe | 0.4.0 and older | 0.4.1 |
+| Buckling | The pressure around a tube or tank kept its direction as the wall moved | Unsafe: up to a third too high | 0.4.1 and older | 0.4.2 |
+| Contact | Rollers and symmetry planes were left out beside parts that rest on others | Either | 0.4.1 and older | 0.4.2 |
+| Buckling | A load that stands above its face counted as if it were on it: 3.3 times too high for one column length | Unsafe above the face, safe below it | 0.4.2 and older | after 0.4.2 |
+| Contact | The stress under a round contact, where the two meshes differ | Safe: up to twice too high | 0.4.2 and older | after 0.4.2 |
+| Contact | The highest contact pressure on the default mesh | Unsafe: 48 % too low, now 13 % with a warning | 0.4.2 and older | after 0.4.2 |
+| Glued parts | The stress at a joint of two unlike meshes | Either: up to 50 % | 0.4.2 and older | after 0.4.2 |
+| Fatigue with contact | Only the two ends of the cycle counted, not the loads at which parts begin or stop touching | Unsafe: a life could be too long | 0.4.2 and older | after 0.4.2 |
+| Fatigue | The life at a fixed face fell with every finer mesh: 71,600, then 29,000 cycles, where theory gives 75,400 | Safe | 0.4.2 and older | after 0.4.2 |
+| Yielding | The load at which a thin bent part collapses | Unsafe: up to 8 % too high | 0.4.2 and older | after 0.4.2 |
+| Heat over time | A part that cools could show a peak 20 °C above its start, and the peak of a short pulse could read 12 % too low | Unsafe for the pulse | 0.4.2 and older | after 0.4.2 |
+| Modal | One of several equal modes could be missing without a word: the twentieth of twenty equal arms read 781 Hz, not 393 | Unsafe | 0.4.2 and older | after 0.4.2 |
+| Vibration response | Random vibration used Miles' equation: at the tip of a beam 38 % too little at 10 Hz, five times too much at 3000 Hz | Either | 0.4.2 and older | after 0.4.2 |
+| All with a yield strength | A material without one was given 250 MPa | Either | 0.4.2 and older | after 0.4.2 |
+| All with fixed faces | On coarse elements the stress read at a clamp was cut down to the highest node | Unsafe: up to 12 % too low | 0.4.1, 0.4.2 | after 0.4.2 |
+| Butt welds | Bending through the plate did not count for the stress in the weld: 9 MPa where it carried 180 | Unsafe | 0.4.2 | after 0.4.2 |
+| Bolts | A joint that opened at one bolt could pass, because the clamp left at the others was added to it | Unsafe | 0.4.2 | after 0.4.2 |
+| Glued parts, contact | A joint between two bodies that do not meet was left out, and only a list in the result said so | Unsafe | 0.4.2 and older | after 0.4.2 |
+| Yielding | With a yield strength of its own in the yielding law, stress and safety factor followed the one of the material | Either | 0.4.2 and older | after 0.4.2 |
+| Wind tunnel | The run could stop before vortices had grown behind a body: the drag of a long bar at Re 100 read 9 % too low | Unsafe | 0.4.2 and older | after 0.4.2 |
+
+A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

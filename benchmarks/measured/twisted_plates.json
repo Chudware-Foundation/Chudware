@@ -1,0 +1,312 @@
+{
+ "title": "Natural frequencies of twisted cantilever plates",
+ "source": "R. E. Kielb, A. W. Leissa, J. C. MacBain, K. S. Carney, Joint Research Effort on Vibrations of Twisted Plates, Phase I: Final Results, NASA Reference Publication 1150, 1985, table III",
+ "url": "https://ntrs.nasa.gov/citations/19860001112",
+ "rights": "Work of the US Gov. Public Use Permitted.",
+ "specimens": "Precision machined from 7075-T6 cold-drawn aluminium bar, held at one end in a steel fixture. The modulus was measured for the report, but not printed in it.",
+ "measured_by": {
+  "measured_t": "US Air Force Wright Aeronautical Laboratories, holographic interferometry",
+  "measured_u": "NASA Lewis Research Center, holographic interferometry"
+ },
+ "repeatability": "within 0.5 percent between two runs of the same laboratory",
+ "value": "frequency parameter: angular frequency * length^2 * sqrt(density * thickness / D), D = E thickness^3 / (12 (1 - nu^2))",
+ "solid_elements": "the report's own calculation with 16-node solid elements (method N), fully clamped",
+ "symmetry": "under half a turn about the long axis: even for torsion and extension, odd for bending",
+ "twist_deg": [0, 15, 30, 45, 60],
+ "plates": [
+  {
+   "length_mm": 50.8,
+   "width_mm": 50.8,
+   "thickness_mm": 2.54,
+   "modes": [
+    {
+     "mode": "first bending",
+     "symmetry": "odd",
+     "solid_elements": [3.451, 3.429, 3.351, 3.243, 3.115],
+     "measured_t": [3.325, 3.055, 3.143, 2.965, 2.842],
+     "measured_u": [3.333, 3.062, 3.149, 2.965, 2.853]
+    },
+    {
+     "mode": "first torsion",
+     "symmetry": "even",
+     "solid_elements": [8.327, 10.26, 14.23, 18.25, 21.62],
+     "measured_t": [7.809, 9.403, 13.11, 17.12, 20.18],
+     "measured_u": [7.835, 9.438, 13.09, 17.05, 20.22]
+    },
+    {
+     "mode": "second bending",
+     "symmetry": "odd",
+     "solid_elements": [20.73, 20.08, 18.27, 15.97, 13.74],
+     "measured_t": [19.87, 18.0, 16.92, 14.54, 12.39],
+     "measured_u": [19.95, 18.06, 16.93, 14.53, 12.45]
+    },
+    {
+     "mode": "chordwise bending 2/0",
+     "symmetry": "odd",
+     "solid_elements": [25.95, 25.84, 25.91, 26.29, 26.71],
+     "measured_t": [26.11, 24.33, 25.31, 25.52, 25.52],
+     "measured_u": [26.2, 24.44, 25.31, 25.47, 25.61]
+    },
+    {
+     "mode": "second torsion",
+     "symmetry": "even",
+     "solid_elements": [29.75, 30.79, 33.36, 36.47, 39.2],
+     "measured_t": [28.41, 27.99, 31.33, 34.56, 37.03],
+     "measured_u": [28.51, 28.09, 31.29, 34.51, 37.1]
+    },
+    {
+     "mode": "first edgewise bending",
+     "symmetry": "odd",
+     "solid_elements": [43.76, 44.5, 45.75, 45.92, 43.76],
+     "measured_t": [36.68, 39.01, 39.22, 38.31, 36.99],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "chordwise bending 2/1",
+     "symmetry": "odd",
+     "solid_elements": [50.37, 51.88, 52.51, 52.04, 51.77],
+     "measured_t": [49.78, 47.54, 50.03, 55.01, 57.03],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "chordwise bending 3/0",
+     "symmetry": "even",
+     "solid_elements": [59.02, 58.91, 58.66, 58.26, 57.71],
+     "measured_t": [60.09, 61.6, null, null, null],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "third bending",
+     "symmetry": "odd",
+     "solid_elements": [58.91, 58.45, 58.3, null, null],
+     "measured_t": [56.93, 53.11, 54.23, 48.48, 46.81],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "third torsion",
+     "symmetry": "even",
+     "solid_elements": [66.79, 66.58, 65.45, 64.97, 63.81],
+     "measured_t": [65.58, null, null, null, null],
+     "measured_u": [null, null, null, null, null]
+    }
+   ]
+  },
+  {
+   "length_mm": 50.8,
+   "width_mm": 50.8,
+   "thickness_mm": 10.16,
+   "modes": [
+    {
+     "mode": "first bending",
+     "symmetry": "odd",
+     "solid_elements": [3.302, 3.277, 3.209, 3.105, 2.981],
+     "measured_t": [2.936, 2.859, 2.816, 2.765, 2.595],
+     "measured_u": [2.95, 2.884, 2.839, 2.778, 2.618]
+    },
+    {
+     "mode": "first torsion",
+     "symmetry": "even",
+     "solid_elements": [7.127, 7.191, 7.37, 7.624, 7.92],
+     "measured_t": [6.763, 6.712, 6.903, 7.236, 7.407],
+     "measured_u": [6.783, 6.736, 6.939, 7.257, 7.45]
+    },
+    {
+     "mode": "first edgewise bending",
+     "symmetry": "odd",
+     "solid_elements": [10.94, 10.79, 10.37, 9.753, 9.019],
+     "measured_t": [4.069, 5.487, 6.044, 6.934, 8.823],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "second bending",
+     "symmetry": "odd",
+     "solid_elements": [16.5, 16.47, 16.36, 16.18, 15.93],
+     "measured_t": [13.9, 13.04, 13.15, 13.88, 12.43],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "chordwise bending 2/0",
+     "symmetry": "odd",
+     "solid_elements": [22.2, 22.08, 21.69, 21.12, 20.47],
+     "measured_t": [21.52, null, null, null, null],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "second torsion",
+     "symmetry": "even",
+     "solid_elements": [20.2, 20.18, 20.11, 19.48, 19.77],
+     "measured_t": [22.26, 21.87, 21.2, 20.96, null],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "extension",
+     "symmetry": "even",
+     "solid_elements": [26.18, 26.08, 25.78, 25.3, 24.66],
+     "measured_t": [null, null, null, null, null],
+     "measured_u": [null, null, null, null, null]
+    }
+   ]
+  },
+  {
+   "length_mm": 152.4,
+   "width_mm": 50.8,
+   "thickness_mm": 2.54,
+   "modes": [
+    {
+     "mode": "first bending",
+     "symmetry": "odd",
+     "solid_elements": [3.415, 3.415, 3.415, 3.415, 3.415],
+     "measured_t": [3.32, 3.31, 3.279, 3.318, 3.224],
+     "measured_u": [null, 3.335, 3.303, 3.358, 3.225]
+    },
+    {
+     "mode": "first torsion",
+     "symmetry": "even",
+     "solid_elements": [20.85, 22.01, 25.1, 29.44, 34.43],
+     "measured_t": [19.58, 20.68, 23.53, 28.27, 32.29],
+     "measured_u": [null, 20.79, 23.61, 28.31, 32.28]
+    },
+    {
+     "mode": "second bending",
+     "symmetry": "odd",
+     "solid_elements": [21.3, 20.64, 19.01, 17.04, 15.14],
+     "measured_t": [20.76, 19.68, 18.03, 15.99, 14.09],
+     "measured_u": [null, 19.76, 18.12, 16.14, 14.1]
+    },
+    {
+     "mode": "third bending",
+     "symmetry": "odd",
+     "solid_elements": [60.24, 58.37, 56.11, 53.71, 51.08],
+     "measured_t": [58.65, 51.61, 46.29, 47.31, 47.68],
+     "measured_u": [null, 55.84, 40.16, 49.9, 47.54]
+    },
+    {
+     "mode": "first edgewise bending",
+     "symmetry": "odd",
+     "solid_elements": [62.71, 66.0, 72.09, 79.44, 86.8],
+     "measured_t": [null, 57.82, 57.98, 64.87, 73.47],
+     "measured_u": [null, 60.48, 63.18, 70.81, 76.74]
+    },
+    {
+     "mode": "second torsion",
+     "symmetry": "even",
+     "solid_elements": [65.49, 68.35, 76.27, 87.49, 100.6],
+     "measured_t": [62.43, 64.14, 71.61, 82.7, 94.02],
+     "measured_u": [null, 64.3, 71.7, 82.76, 93.92]
+    },
+    {
+     "mode": "third torsion",
+     "symmetry": "even",
+     "solid_elements": [118.3, 121.5, 130.5, 143.9, 159.8],
+     "measured_t": [113.5, 114.7, 123.4, 136.6, 151.2],
+     "measured_u": [null, 115.0, 123.8, 136.9, 151.0]
+    },
+    {
+     "mode": "fourth bending",
+     "symmetry": "odd",
+     "solid_elements": [120.4, 120.0, 119.0, 117.5, 116.5],
+     "measured_t": [115.2, 112.7, 112.3, 109.1, 108.1],
+     "measured_u": [null, 113.3, 112.8, 110.2, 108.6]
+    },
+    {
+     "mode": "fourth torsion",
+     "symmetry": "even",
+     "solid_elements": [183.9, 186.5, 193.8, 204.5, null],
+     "measured_t": [177.0, 176.2, 184.4, 195.0, 194.3],
+     "measured_u": [null, null, 184.9, 195.5, null]
+    },
+    {
+     "mode": "chordwise bending 2/0",
+     "symmetry": "odd",
+     "solid_elements": [193.3, 193.2, 193.0, 192.5, 191.5],
+     "measured_t": [207.0, 201.0, 203.4, 200.9, 202.2],
+     "measured_u": [null, 184.7, 202.5, 200.0, 202.7]
+    }
+   ]
+  },
+  {
+   "length_mm": 152.4,
+   "width_mm": 50.8,
+   "thickness_mm": 10.16,
+   "modes": [
+    {
+     "mode": "first bending",
+     "symmetry": "odd",
+     "solid_elements": [3.384, 3.382, 3.381, 3.378, 3.375],
+     "measured_t": [3.213, 3.192, 3.206, 3.19, 3.222],
+     "measured_u": [3.213, 3.2, 3.206, 3.198, 3.226]
+    },
+    {
+     "mode": "first torsion",
+     "symmetry": "even",
+     "solid_elements": [18.56, 18.61, 18.75, 19.0, 19.34],
+     "measured_t": [18.43, 18.45, 18.67, 18.89, 19.32],
+     "measured_u": [18.46, 18.5, 18.7, 18.91, 19.46]
+    },
+    {
+     "mode": "second bending",
+     "symmetry": "odd",
+     "solid_elements": [20.59, 21.21, 22.67, 24.44, 26.34],
+     "measured_t": [19.91, 19.67, 21.19, 21.58, 22.8],
+     "measured_u": [20.0, 20.18, 21.37, 22.57, 24.17]
+    },
+    {
+     "mode": "second torsion",
+     "symmetry": "even",
+     "solid_elements": [57.08, 57.2, 57.54, 58.09, 58.85],
+     "measured_t": [57.08, 57.1, 57.66, 58.21, 59.04],
+     "measured_u": [57.29, 57.34, 57.89, 58.52, 59.22]
+    },
+    {
+     "mode": "third bending",
+     "symmetry": "odd",
+     "solid_elements": [55.78, 54.97, 53.62, 50.58, 48.04],
+     "measured_t": [53.98, 52.35, 50.57, 47.46, 45.6],
+     "measured_u": [54.02, 52.35, 50.53, 47.9, 45.53]
+    },
+    {
+     "mode": "second edgewise bending",
+     "symmetry": "odd",
+     "solid_elements": [71.3, 72.23, 74.54, 77.49, 80.5],
+     "measured_t": [62.47, 60.67, 61.26, 62.99, 66.61],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "third torsion",
+     "symmetry": "even",
+     "solid_elements": [99.13, 99.22, 99.48, 99.92, 100.5],
+     "measured_t": [100.6, 100.1, 101.1, 101.5, 102.2],
+     "measured_u": [100.8, 100.5, 101.3, 101.8, 102.4]
+    },
+    {
+     "mode": "fourth bending",
+     "symmetry": "odd",
+     "solid_elements": [104.8, 104.4, 103.3, 101.8, 100.0],
+     "measured_t": [102.0, 106.0, 99.4, 97.71, 93.71],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "fourth torsion",
+     "symmetry": "even",
+     "solid_elements": [null, null, null, null, null],
+     "measured_t": [148.3, 152.3, 150.7, 150.4, 150.8],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "first edgewise bending",
+     "symmetry": "odd",
+     "solid_elements": [15.68, 15.18, 14.14, 12.99, 11.9],
+     "measured_t": [null, null, null, null, null],
+     "measured_u": [null, null, null, null, null]
+    },
+    {
+     "mode": "extension",
+     "symmetry": "even",
+     "solid_elements": [78.49, 78.44, 78.32, 78.13, 77.86],
+     "measured_t": [null, null, null, null, null],
+     "measured_u": [null, null, null, null, null]
+    }
+   ]
+  }
+ ]
+}

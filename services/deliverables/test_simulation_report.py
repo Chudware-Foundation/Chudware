@@ -139,3 +139,46 @@ def test_invalid_sample_arrays(values):
     assert not report("modal", {"n_nodes": 100}, plots=[
         dict(title="Probe", x_label="x", y_label="y", x=[1], y=values)])["ok"]
 
+
+def test_a_structural_report_says_what_is_not_known():
+    html = report("fea_static", {"summary": {"max_von_mises_mpa": 32, "peak_stress_mesh_error_percent": 6.4}})["html"]
+    assert "What is not known" in html and "peak stress wrong by about 6.4 %" in html
+    assert "No other uncertainty is in these numbers" in html and "Review record" not in html
+    html = report("fea_modal", {"freqs_hz": [120, 300], "mesh_error_percent": [0.4, 1.7]})["html"]
+    assert "frequencies wrong by an estimated 1.7 % at most" in html and "Too high by about (%)" in html
+    html = report("fea_buckling", {"critical_load_factor": 3.1, "mesh_error_percent": 2.5})["html"]
+    assert "buckling load too high by about 2.5 %" in html
+    html = report("fea_frequency_response", {"shaking": {"sine": {"peak_stress_mesh_error_percent": 7.5}}})["html"]
+    assert "peak stress wrong by about 7.5 %" in html
+    assert "peak stress wrong by about 4 %" in report("fea_fatigue", {"mesh_error": {"stress_percent": 4.0}})["html"]
+    assert "error of the mesh was not estimated" in report("fea_static", {"summary": {"max_von_mises_mpa": 32}})["html"]
+    assert "the damping" in report("fea_frequency_response", {"summary": {"max_accel_g": 3}})["html"]
+    assert "What is not known" not in report("cfd_flow", {"drag_n": 3})["html"]
+
+
+def test_the_review_record_shows_its_gaps():
+    result = {"summary": {"max_von_mises_mpa": 32}, "provenance": {"engine_build_id": "v9-abc"}}
+    empty = report("fea_static", result, review={})["html"]
+    assert empty.count("<td>Not given</td>") == 13 and "v9-abc" in empty
+    html = report("fea_static", result, review={
+        "intended_use": "Size the <rib>", "inputs": [{"input": "Load", "value": "900 N", "scatter": "10 %"}],
+        "levels": {"validation": {"achieved": 1, "needed": 3, "reason": "No test yet"},
+                   "verification": {"achieved": 2, "needed": 2}, "robustness": {"achieved": 0}}})["html"]
+    for expected in ("Size the &lt;rib&gt;", "900 N", "10 %", "2 short", "<td>Met</td>", "Not set", "No test yet"):
+        assert expected in html, expected
+    assert html.count("Not given") == 12 + 1 + 2
+
+
+@pytest.mark.parametrize("review", [
+    [], {"purpose": "x"}, {"decision": 3}, {"inputs": [{"source": "handbook"}]}, {"levels": {"trust": {"achieved": 1}}},
+    {"levels": {"validation": {"achieved": 5}}}, {"levels": {"validation": {"achieved": True}}},
+    {"levels": {"validation": {"achieved": 1, "needed": -1}}}])
+def test_a_wrong_review_record_is_refused(review):
+    out = report("fea_static", {"summary": {"max_von_mises_mpa": 32}}, review=review)
+    assert not out["ok"] and "review" in out["error"]
+
+
+def test_a_bolted_joint_gives_a_range_of_frequencies():
+    html = report("modal", {"freqs_hz": [278.1, 351.3], "joint": {"pressed_area_mm2": 1268.0, "joined_hz": [294.8, None]}})["html"]
+    assert "With the bolted faces joined all over (Hz)" in html and "294.8" in html
+    assert "between the two" in html and "Joined hz" not in html and "1268" in html

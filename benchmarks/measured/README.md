@@ -1,0 +1,74 @@
+# Comparisons with measured parts
+
+Published tests of real parts, with their numbers and source, and a script for each that solves the same part with
+Chudware and prints both side by side. Use them to see how close the solver comes to a measurement, and as a pattern
+for tests of your own.
+
+```bash
+python -m benchmarks.measured.twisted_plates      # about a minute
+python -m benchmarks.measured.notched_sheets      # about five minutes
+python -m benchmarks.measured.bolted_beams        # about two minutes
+```
+
+The first two take `--quick`. Run them from the root of the checkout, in the environment of
+[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first two lay out their elements
+themselves, so they judge the solver and not the mesher. The third builds its parts with the CAD tools and lets Chudware mesh them.
+
+## What is here
+
+| Test | Measured | Difference of Chudware |
+|---|---|---|
+| [Twisted plates](twisted_plates.json), [NASA RP-1150](https://ntrs.nasa.gov/citations/19860001112): 20 machined aluminium plates held at one end, in two laboratories | 162 natural frequencies | Half of them within 6.5 %, nearly all too high. The report's best calculation differs from the measurements in the same way, and from ours by about 1 % |
+| [Notched sheets](notched_sheets.json), [NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288): 6 aluminium sheets with notches or fillets, pulled until they yielded at the root | Stress at the root from strain gauges, 6 elastic and 31 yielding | Elastic: +5 to +6 % at the notches, −5 and −8 % at two fillets, +14 % at the widest fillet. Yielding: within 2.5 % for 29 of 31 loads, at most 5.2 % |
+| [Bolted beams](bolted_beams.json), [SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568): two steel beams bolted together at both ends, hung free, and each beam alone | 5 frequencies of each beam, 8 of the pair | Each beam: −1.8 to −2.2 %. The pair, with the modulus that fits the single beams: within 0.7 % for the five modes that hardly work the joint, −4.2 to −4.8 % for the three that do. With the pads joined all over those three read +1.5 to +2.9 % |
+
+What to know before quoting these:
+
+- **The plates' fixture gives way.** The calculation holds the end perfectly rigid. A real clamp does not, so measured
+  frequencies are lower, most for short thick plates (first bending 14–17 %) and for bending in the plane of the plate
+  (11–24 %, and far more on the short thick plate, where the fixture seems to move with it). In the long plates, torsion
+  depends little on the clamp, and there the difference is 3–7 %, apart from one mode. The report does not print the measured modulus, which
+  shifts every frequency alike.
+- **The gauges were not where the stress is largest.** The fillet gauges sat 10 degrees round the curve. There the
+  stress changes quickly along the edge: 13 % between the gauge and the peak on the sharpest fillet. The scripts read
+  the stress where the gauge was. Two sheets had the gauge on the face beside the edge, where the stress is lower than on
+  the edge itself; the report does not say how far, so that is left in the difference.
+- **A yielding stress says little about strain.** Past yield this alloy's curve is almost flat, so 1 % in stress is
+  roughly 10 % in strain.
+- **A bolted joint lies between two calculations.** With `bolts` the faces are joined only where the bolts press them
+  together, in a ring of 14.7 mm radius here. A separate calculation of a flat plate under a washer gives 14.7 to
+  15.1 mm. The real faces were not flat: the report measured them and found that they also touch farther out, which makes
+  the joint stiffer. Joining the faces all over makes it too stiff. All three modes that work the joint were
+  measured between the two. `run_fea_modal` gives both, the second as `joint.joined_hz`.
+- **The beams' width and holes are not in the report.** The width follows from the weight and from two other values that
+  agree; `bolted_beams.json` says how. The modulus of the pair was fitted to the single beams, as the report did, so
+  only the pair tests the joint. The weight of each bolt sits half at either end, where head and nut are. Placed in the
+  middle at first, it made the twisting mode read 1.7 % higher.
+- **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
+  nothing about your loads, joints, material or supports.
+
+## Adding a test of your own
+
+1. Test something simple first: one part, one material, one kind of load. Hang it from soft cords to measure
+   frequencies, because a part that nothing holds has no clamp to guess. Weigh it and measure its size.
+2. Predict the result before you test, and write down what difference you would accept.
+3. Write a `.json` like the ones here: the source, who measured, with what instrument and how repeatable; the size and
+   the material, and where its values come from (a certificate and a coupon from the same bar are worth far more than a
+   handbook); how the part was held and loaded; and the values as they were read, also those that disagree.
+4. Write a script that solves it. For a part of your own use its CAD file and the tools `run_fea_static` and
+   `run_fea_modal`, so that the mesh is judged too, and repeat with smaller elements.
+5. Report every point. Do not tune the modulus or the supports until the numbers match and then call the match a test:
+   a tuned model needs a second test that it has not seen.
+
+Only add data that may be passed on. Copy measured values and name the source; do not copy text, drawings or pages.
+
+## Other published tests worth adding
+
+None of these has been compared yet.
+
+| Test | Why | What is missing |
+|---|---|---|
+| [Tribomechadynamics benchmark](https://arxiv.org/abs/2403.07438), a thin panel bolted to a frame; drawings and CAD at [doi 10.18419/darus-3147](https://doi.org/10.18419/darus-3147) | Frequencies of a bolted assembly: 101 and 191 Hz | The licence of the CAD files; the contact faces are inclined, so tightening the bolts bends the panel |
+| [Jim Beam](https://ntrs.nasa.gov/citations/20180001306), three aluminium plates and six screws, hung free | Ten frequencies in two laboratories, no clamp | Its dimensions; they are not in the report |
+| [NASA TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461), a bolted cap | Bolt force against outside load at several preloads | Reading the tables |
+| [NACA TN 740](https://ntrs.nasa.gov/citations/19930081505), a plate with a hole, bent | Stress at a hole in bending: 1.59 times that of the net section | Reading the dimensions |

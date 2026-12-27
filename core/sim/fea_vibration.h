@@ -78,6 +78,7 @@ struct ShakenStress {
                                         // for each of `waves_hz`. Random: independent parts, one root mean square each. Shock:
                                         // the most of each part
     std::vector<double> waves_hz;
+    Eigen::MatrixXd waves_rate;         // random: the same of what changes per second, over 2 pi, in parts of its own
     std::string error;                  // non-empty: nothing else is set
 
     FixedFaceStress at_face() const {
@@ -111,6 +112,7 @@ struct ShakenPart {
     double edge_mm = 0.0;                          // median length of an element edge
     const std::vector<double>* load_shape = nullptr;  // n*3, mm: how a steady load moves the part, if it carries one
     const std::vector<double>* load_heat = nullptr;   // FeaMaterials::held_heat_mpa of that load, if it is heated
+    std::vector<std::uint8_t> unjudged = {};  // n, or empty: 1 where the mesh shows no real stress, as under a weld bead
 };
 
 // Seconds until random shaking cracks a place. `used` is the root mean square of what swings as a share of the endurance
