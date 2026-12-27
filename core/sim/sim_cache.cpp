@@ -118,9 +118,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /75: the steady pull at a clamp takes its full share of the endurance limit there while the part shakes.
 // /76: the acceleration of a shaken part counts the modes that were not solved.
 // /87: the stress in a butt weld counts bending through the plate.
+// /88: a declared bond between bodies that do not meet is refused, and such a contact pair gets a warning.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/87";
+constexpr const char* kCacheSchema = "chudware-simcache/88";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

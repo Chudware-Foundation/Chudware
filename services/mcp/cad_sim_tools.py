@@ -8261,7 +8261,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         summary.max_von_mises_away_from_contact_edges_mpa. The pressures, touching areas and
         safety factors are null. A finer interface_size_mm gives them.
         contact.interfaces reports bonded/contact lists of {a,b,pairs,area_mm2} and
-        unmatched declared pairs; inspect these to verify the intended mixed load path.
+        unmatched declared pairs; inspect these to verify the intended mixed load path. A bonded
+        pair that does not meet is refused; a contact pair gets a contact_pair_apart warning.
         contact_area_mm2 is the summed TRIBUTARY area of the pairs that carried load
         (one side of the interface, each node counted once), so
         contact_force_n / contact_area_mm2 is a mean patch pressure — reported as

@@ -555,6 +555,43 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
 #endif
 }
 
+TEST_CASE("a declared joint between bodies that do not meet is not passed over") {
+    // Two held plates 3 mm apart, and a load on the upper one. Without the joint it solves all the same.
+    Mesh m;
+    add_box(m, 6, 4, 2, 0, 0, 0, 60, 40, 10);
+    add_box(m, 6, 4, 2, 0, 0, 13, 60, 40, 10);
+    nlohmann::json held = nlohmann::json::array(), loaded = nlohmann::json::array();
+    for (std::size_t i = 0; i < m.points.size(); i += 3) {
+        const nlohmann::json p = {m.points[i], m.points[i + 1], m.points[i + 2]};
+        if (m.points[i] < 1e-6) held.push_back(p);
+        if (m.points[i] > 60 - 1e-6 && m.points[i + 2] > 12) loaded.push_back(p);
+    }
+    const auto run = [&](const char* kind, double max_gap) {
+        return chudware::sim::fea_run_static(
+            {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+             {"fixtures", nlohmann::json::array({{{"points", held}, {"tol_mm", 0.001}}})},
+             {"loads", nlohmann::json::array({{{"faces", {{"points", loaded}, {"tol_mm", 0.001}}}, {"type", "force"},
+                                               {"vector", {0, 0, -500}}}})},
+             {"contact", {{"max_gap_mm", max_gap}}},
+             {"interfaces", {{kind, {{2, 1}}}, {"default", "free"}}}});
+    };
+    const auto bonded = run("bonded", 0.05);
+    CHECK(bonded["ok"] == false);
+    CHECK(bonded["error"].get<std::string>().find("bodies 1 and 2") != std::string::npos);
+    CHECK(bonded["contact"]["interfaces"]["unmatched"][0]["type"] == "bonded");
+    const auto apart = run("contact", 0.05);
+    INFO(apart.value("error", std::string()));
+    REQUIRE(apart["ok"] == true);
+    CHECK(apart["warnings"].dump().find("contact_pair_apart") != std::string::npos);
+    // Within reach of the bond the plates share the load.
+    const auto joined = run("bonded", 3.5);
+    INFO(joined.value("error", std::string()));
+    REQUIRE(joined["ok"] == true);
+    CHECK(joined["contact"]["interfaces"]["unmatched"].empty());
+    CHECK(joined["summary"]["max_disp_mm"].get<double>() < 0.6 * apart["summary"]["max_disp_mm"].get<double>());
+}
+
 TEST_CASE("bonded faces with different meshes pass on moments as well as forces") {
     // An off-centre pull on a bonded stack, against the same bar in one piece.
     const auto pull = [](const Mesh& m, double& tilt,
