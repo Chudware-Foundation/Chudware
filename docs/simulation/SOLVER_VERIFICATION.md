@@ -393,6 +393,10 @@ carries the effective mass `mᵢ = (φᵢᵀM r)² / φᵢᵀMφᵢ`.
 3. Shaken with the acceleration `a` at the frequency of mode `i`, the supports feel the force `mᵢ a / 2ζ` from that mode, by step 3 of
    "Shaking the supports". So modes with little effective mass hardly load them. ∎
 
+**As many modes as move a share of the part.** With `mass_percent` the solver adds up `mᵢ` along x, y and z after each solve and doubles the
+number of modes until each sum reaches that share of `tᵀM⁻¹t`. It gives no more modes than that takes. Along a clamped rod the first mode
+moves 8/π² = 81.06 % and the second 9.01 %, so 90 % must end with the second one, and it does: 20 modes with those of bending and twist.
+
 `effective_mass.percent` is `mᵢ` in percent of that sum, for `r` along x, y, z and turning about them through the centre of mass.
 
 **Supports that slide.** Holding only some directions of a face is one more condition on the shapes, for the part and for its
@@ -566,6 +570,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `benchmark: NAFEMS FV12, FV32 and FV52 natural frequencies`
 [C++] `half of a free panel on its plane of symmetry swings as the whole does`
 [C++] `modal: every mode up to a frequency is found, and the next one`
+[C++] `modal: modes are added until they move the share of the mass asked for`
 [C++] `vibration: random shaking cracks a part when the damage of its peaks adds up to one`
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
@@ -2563,7 +2568,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, NAFEMS T4, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
-| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads take enough modes to move 90 % of the mass |
+| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads set `mass_percent` to 90: it solves the modes that move 90 % of the mass |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, the stress of tightened bolts does not |
 | Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. No comparison with a measured joint yet |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |

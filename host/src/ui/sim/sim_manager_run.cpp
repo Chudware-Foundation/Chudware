@@ -1447,6 +1447,8 @@ void SimManager::finishStaticModalPrep(
       study["up_to_hz"] = "input";
     else if (const double hz = prep->canonical.value("up_to_hz", 0.0); prep->type == StudyType::Modal && hz > 0.0)
       study["up_to_hz"] = hz;
+    if (const double share = prep->canonical.value("mass_percent", 0.0); prep->type == StudyType::Modal && share > 0.0)
+      study["mass_percent"] = share;
     nlohmann::json modes = prep->canonical.value("n_modes", nlohmann::json(prep->nModes));
     // Of a part that floats the first six are motions of the whole, which nobody asks for.
     if (prep->type == StudyType::Modal && modes.is_number_integer() && study.value("fixtures", nlohmann::json()).empty())

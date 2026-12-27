@@ -5450,3 +5450,9 @@ of one fixture that hang together, so four holes in one fixture are four. Each i
 max_moment_nmm}`, `fixture` counted from 0. The force is that on the part, its moment is about `at_mm`, the middle of the held area.
 At rest the values have signs, and the `max_` ones are the lengths. While it shakes each is the largest over time, without a sign, the steady load
 included; `steady_force_n` and `steady_moment_nmm` come when there is one, and `max_force_hz` for the sine.
+
+## Modes until they move a share of the part (2026-12-27, additive)
+
+`study.mass_percent` of `sim_run_modal`, above 0 and below 100, adds modes until together they move that much of what can move along each of x, y
+and z, but at least `n_modes` and at most as many as with `up_to_hz`. The reply has `mass_percent`, and the warning `mass_not_reached:` comes when
+that many modes are not enough. It is refused without fixtures and with a rotation. `run_fea_modal` takes `mass_percent`.

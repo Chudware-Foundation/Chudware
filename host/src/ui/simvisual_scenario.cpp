@@ -1684,7 +1684,8 @@ void buildStates() {
         };
         d["material"] = {{"default", metal(68900, 0.33, 2.7)},
                          {"per_body", {{"1", metal(68900, 0.33, 2.7)}, {"2", metal(200000, 0.29, 7.85)}, {"3", metal(113800, 0.34, 4.43)}}}};
-        d["n_modes"] = 16;
+        d["n_modes"] = 6;
+        d["mass_percent"] = 90;
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});
@@ -1976,7 +1977,7 @@ void simVisualTick(AppState& st) {
         if (st.rpc.busy() && pipingNow() - g.since < 60.0) return;
         if (!g.tabled) capture(s.name + "_result");
         // These stand below the first screen.
-        if (const char* below = s.name == "modal_bodies" ? "Mode shape" : s.name == "modal_bolted" || s.name == "vibration_bolted" ? "Clamped faces"
+        if (const char* below = s.name == "modal_bodies" ? "Mode" : s.name == "modal_bolted" || s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_launch" ? "Random vibration" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {

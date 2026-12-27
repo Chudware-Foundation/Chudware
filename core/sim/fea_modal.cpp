@@ -639,7 +639,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<Eigen::Vector3d>& steady_direction,
                                const std::optional<SteadyLoad>& load,
                                const std::vector<int>& roller_dofs, double up_to_hz,
-                               const std::vector<RowSpring>& joints) {
+                               const std::vector<RowSpring>& joints, double mass_percent) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -679,6 +679,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     const bool turns = load && !load->spin.isZero(0.0);
     if (turns && (steady_direction || !load->spin.allFinite())) {
         res.error = "fea_modal: a part that turns needs a finite speed, and its supports cannot shake";
+        return res;
+    }
+    if (!(mass_percent >= 0.0 && mass_percent < 100.0) || (mass_percent > 0.0 && (turns || (fixed_nodes.empty() && roller_dofs.empty())))) {
+        res.error = "fea_modal: a share of the mass is above 0 and below 100 %, and needs supports and a part that does not turn";
         return res;
     }
     const bool mixed = !materials.materials.empty();
@@ -1183,6 +1187,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
 
     Eigen::SparseMatrix<double> C(turns ? n_free : 0, turns ? n_free : 0);
     if (turns) C.setFromTriplets(sideways.begin(), sideways.end());
+    const int most = static_cast<int>(std::clamp(1.2e7 / n_dof, 20.0, 1.0 * kMostModes));
     if (up_to_hz > 0.0) {
         // The signs of the pivots of K - w^2 M say how many modes lie below w. A mode at w itself may fall on either side.
         const double w = 1e-3 * 2.0 * kPi * up_to_hz;
@@ -1196,11 +1201,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             if (pivots.analyze(shifted)) res.modes_below = pivots.negative_eigenvalues(shifted, growth);
         }
         if (cancelled()) return cancel_result();
-        const int most = static_cast<int>(std::clamp(1.2e7 / n_dof, 20.0, 1.0 * kMostModes));
         k_req = std::min(std::max(k_req, std::min(res.modes_below + 1, most)), n_free - 2);
     }
     // The rigid motions of the whole are always all given. A part that turns needs more shapes than it has modes to give.
-    const int k_solve = std::max(k_req, std::min(turns ? 2 * k_req + 4 : std::max(k_req, static_cast<int>(rigid.cols())), n_free - 2));
+    int k_solve = std::max(k_req, std::min(turns ? 2 * k_req + 4 : std::max(k_req, static_cast<int>(rigid.cols())), n_free - 2));
 
     Eigen::VectorXd evals;
     Eigen::MatrixXd evecs;
@@ -1230,6 +1234,43 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         if (cancelled()) return cancel_result();
         res.error = "fea_modal: eigensolve did not converge";
         return res;
+    }
+    if (!turns) {
+        // What all modes of this mesh carry together. The rest sits at the supports and moves with them.
+        const Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> spread(Mff);
+        for (int i = 0; i < 6; ++i)
+            res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(spread.solve(moved_mass.col(i)));
+    }
+    if (mass_percent > 0.0) {
+        // How many of the lowest modes move enough along every axis, 0 when all that are solved do not.
+        const auto enough = [&] {
+            std::vector<int> rank(static_cast<std::size_t>(evals.size()));
+            std::iota(rank.begin(), rank.end(), 0);
+            std::sort(rank.begin(), rank.end(), [&](int a, int b) { return evals(a) < evals(b); });
+            Eigen::Vector3d left;
+            for (int c = 0; c < 3; ++c) {
+                const double all = res.movable_mass[static_cast<std::size_t>(c)];
+                left(c) = all > 1e-9 * res.rigid_mass[static_cast<std::size_t>(c)] ? 0.01 * mass_percent * all : 0.0;
+            }
+            for (std::size_t m = 0; m < rank.size(); ++m) {
+                const auto shape = evecs.col(rank[m]);
+                left -= (moved_mass.leftCols<3>().transpose() * shape).cwiseAbs2() / shape.dot(Mff * shape);
+                if (left.maxCoeff() <= 0.0) return static_cast<int>(m) + 1;
+            }
+            return 0;
+        };
+        int needed = enough();
+        while (needed == 0 && k_solve < std::min(most, n_free - 2)) {
+            k_solve = std::min({2 * k_solve, most, n_free - 2});
+            if (!eigensolve()) {
+                if (cancelled()) return cancel_result();
+                res.error = "fea_modal: eigensolve did not converge";
+                return res;
+            }
+            needed = enough();
+        }
+        res.mass_reached = needed > 0;
+        k_req = std::max(k_req, needed > 0 ? needed : k_solve);
     }
     if (cancelled()) return cancel_result();
     if (found.missing > 0) {
@@ -1309,13 +1350,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     res.n_rigid_modes = std::min(static_cast<int>(rigid.cols()), k);
     res.freqs_hz.resize(k);
     res.mode_shapes.assign(static_cast<std::size_t>(k) * n_nodes * 3, 0.0);
-    if (!turns) {
-        res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
-        // What all modes of this mesh carry together. The rest sits at the supports and moves with them.
-        const Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> spread(Mff);
-        for (int i = 0; i < 6; ++i)
-            res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(spread.solve(moved_mass.col(i)));
-    }
+    if (!turns) res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
     Eigen::SparseMatrix<double> Khf(n_held, n_free), Mhf(n_held, n_free);
     Khf.setFromTriplets(held_k.begin(), held_k.end());
     Mhf.setFromTriplets(held_m.begin(), held_m.end());

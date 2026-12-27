@@ -181,15 +181,15 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, up_to_hz, masses, interfaces, bolts, loads, body_loads) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, interfaces, bolts, loads, body_loads) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
   all_modes_counted true means that no mode is missing up to the last one, equal ones of symmetric or repeated
   parts included. effective_mass.percent has one row per mode: the share of the mass that it moves when the supports
   shake along x, y, z or turn about them. up_to_hz=2000 finds every mode below 2000 Hz and the next one; modes_below is
-  their number. For launch or seismic loads raise it (or n_modes) until sum_percent is 90 or more
-  along each axis that shakes. The mode with the largest share along an axis is the one to keep away from the
+  their number. For launch or seismic loads mass_percent=90 solves as many modes as it takes until sum_percent is 90 or
+  more along x, y and z. The mode with the largest share along an axis is the one to keep away from the
   launcher's own frequencies.
   A bearing that lets a shaft along x slide is {"face": q, "dofs": [1, 2]}: fixing it reads too high.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,

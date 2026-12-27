@@ -175,6 +175,7 @@ struct Study {
   std::string meshNote;
     int nModes = 6;                 // modal / buckling
     float modesToHz = 0.0f;         // modal: every mode below this one too; 0 = off
+    float modesToMass = 0.0f;       // modal: modes until they move this much of the part, %; 0 = off
     bool everyMode = false;         // vibration: as many modes as its input can excite, instead of nModes
 
     // Static: which failure theory drives the headline FoS + the FoS plot field.

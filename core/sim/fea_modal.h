@@ -59,6 +59,7 @@ struct FeaModalResult {
     // known to be missing is an error.
     bool all_counted = false;
     int modes_below = -1;  // with `up_to_hz`: how many modes lie below it; -1 when that could not be counted
+    bool mass_reached = false;  // with `mass_percent`: whether the modes given move that much
     int n_rigid_modes = 0;  // how many of them, at 0 Hz, are motions of the part as a whole that its supports let it make
     int n_modes = 0;
     int n_nodes = 0;
@@ -84,7 +85,9 @@ struct FeaAttachedMass {
 // are held in that one direction. What the supports leave of the rigid motions comes first, at 0 Hz.
 // `joints` are more springs between the bodies (TightJoint in fea_bolts.h).
 // With `up_to_hz` the modes below it are counted first, and all of them and the next one are given, but at least `n_modes`
-// and at most kMostModes, or fewer of a large model (20 of one with a million unknowns). Never throws.
+// and at most kMostModes, or fewer of a large model (20 of one with a million unknowns).
+// With `mass_percent` modes are added, up to the same limit, until together they move that much of `movable_mass` along each of
+// x, y and z. That needs supports and a part that does not turn. Never throws.
 inline constexpr int kMostModes = 200;
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
@@ -97,6 +100,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<Eigen::Vector3d>& steady_direction = {},
                                const std::optional<SteadyLoad>& load = {},
                                const std::vector<int>& roller_dofs = {}, double up_to_hz = 0.0,
-                               const std::vector<RowSpring>& joints = {});
+                               const std::vector<RowSpring>& joints = {}, double mass_percent = 0.0);
 
 }  // namespace chudware::sim

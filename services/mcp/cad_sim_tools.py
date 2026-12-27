@@ -3140,7 +3140,7 @@ def _collect_modal(
         if isinstance(diagnostics.get("advisor"), dict):
             modal_meta["advisor"] = diagnostics["advisor"]
         for key in ("interfaces", "steady_load", "body_load", "all_modes_counted", "effective_mass",
-                    "n_rigid_modes", "up_to_hz", "modes_below"):
+                    "n_rigid_modes", "up_to_hz", "modes_below", "mass_percent"):
             if diagnostics.get(key) is not None:
                 modal_meta[key] = diagnostics[key]
         # The solve of a part that its supports let move goes beyond the modes listed.
@@ -3280,7 +3280,7 @@ def _collect_job_modal(st: dict, raw: dict) -> dict:
     n = int(meta.get("n_modes") or 6)
     freqs = list(raw.get("freqs_hz", []))
     all_freqs = None
-    if meta.get("up_to_hz"):
+    if meta.get("up_to_hz") or meta.get("mass_percent"):
         n = max(n, len(freqs))
     if meta.get("free_free"):
         all_freqs, freqs = freqs, freqs[:n]
@@ -6181,13 +6181,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         temperature: Optional[dict] = None,
         up_to_hz: Optional[float] = None,
         bolts: Optional[list] = None,
+        mass_percent: Optional[float] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
         all_modes_counted true: it is proven that none is missing up to the last one, equal ones included.
         effective_mass says how much of the part each mode moves when the supports shake: percent has one
         row per mode, for x, y, z and for turning about them through the center of mass, sum_percent adds
-        them up. Launch and seismic loads usually need 90 % along each axis: raise n_modes or up_to_hz until
-        sum_percent is there. The rows are percent of what can move; at_supports_percent moves with the supports.
+        them up. Launch and seismic loads usually need 90 % along each axis: mass_percent=90 solves as many modes
+        as that takes. The rows are percent of what can move; at_supports_percent moves with the supports.
         A coarse mesh reads too high. mesh_error_percent estimates by how much for each mode (null for a
         rigid motion). Above 3 % the warning mesh_too_coarse comes: then use a smaller mesh_size_mm.
 
@@ -6238,6 +6239,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         up_to_hz : every mode below this frequency and the next one, as many as there are (at most 200, fewer of
                    a large model; the warning modes_not_reached says so), and at least n_modes. modes_below is
                    their number, counted without solving for them. For "what lies below 2000 Hz?" use this.
+        mass_percent : as many modes as it takes until they together move this much of the part along each of x, y
+                   and z, and at least n_modes. It needs fixtures and has the same limit on the number of modes; the
+                   warning mass_not_reached then says how far they got. Not with a rotation.
         mesh_fineness : 0..1, or a preset word ("coarse"/"medium"/"fine"/"finest").
         mesh_size_mm : the exact element size in mm instead of mesh_fineness (not both).
         learned_advisor : opt-in Polyhedral-FEA mesh advice. It does not promote the
@@ -6254,6 +6258,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             n_modes = _positive_int(n_modes, "n_modes")
             if up_to_hz is not None and not _finite_float(up_to_hz, "up_to_hz") > 0.0:
                 raise ValueError("up_to_hz must be a frequency above 0 Hz.")
+            if mass_percent is not None and not 0.0 < _finite_float(mass_percent, "mass_percent") < 100.0:
+                raise ValueError("mass_percent must be above 0 and below 100.")
             bc_notes: list = []
             ctx = _build_modal_study(
                 fixtures,
@@ -6275,6 +6281,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             ctx["n_modes"] = n_modes
             if up_to_hz is not None:
                 ctx["study"]["up_to_hz"] = ctx["up_to_hz"] = float(up_to_hz)
+            if mass_percent is not None:
+                ctx["study"]["mass_percent"] = ctx["mass_percent"] = float(mass_percent)
             _autosave_all_open()
             return _dumps(
                 _run_solve(

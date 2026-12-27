@@ -709,6 +709,7 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
       {"adapt_eta_target", s.adaptEtaTarget},
       {"n_modes", s.nModes},
       {"up_to_hz", s.modesToHz},
+      {"mass_percent", s.modesToMass},
       {"every_mode", s.everyMode},
       {"criterion", (int)s.criterion},
       {"flow",
@@ -866,6 +867,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
   }
   s.nModes = j.value("n_modes", 6);
   if (j.contains("up_to_hz") && j["up_to_hz"].is_number()) s.modesToHz = j["up_to_hz"].get<float>();
+  if (j.contains("mass_percent") && j["mass_percent"].is_number()) s.modesToMass = j["mass_percent"].get<float>();
   s.everyMode = j.value("every_mode", false);
   s.criterion = (FailureCriterion)j.value("criterion", 0);
   if (j.contains("flow") && j["flow"].is_object()) {

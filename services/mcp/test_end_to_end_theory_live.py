@@ -546,6 +546,24 @@ def test_every_mode_up_to_a_frequency_and_every_mode_a_vibration_needs(tools):
     assert [f < 3000 for f in shaken["freqs_hz"]] == [True] * 4 + [False] * 2 and "band_warning" not in shaken
 
 
+def test_as_many_modes_as_move_90_percent_of_a_part(tools):
+    """Bending modes of a clamped beam move 61.3, 18.8, 6.5, 3.3 and 2.1 % of it, so 90 % across takes the fifth pair. The
+    lengthwise ones move 8 / ((2 i - 1) pi)^2: 81.06 % and 9.01 %, the second at 3 c / (4 L)."""
+    length = 200.0
+    doc = _part(tools, "e2e share", _box("Beam", (length, 12, 10), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL, n_modes=2, mesh_size_mm=6)
+    out = _run(tools, "run_fea_modal", **study, fixtures=["-x"], mass_percent=90)
+    mass = out["effective_mass"]
+    assert out["mass_percent"] == 90 and out["all_modes_counted"] and len(out["freqs_hz"]) == len(mass["percent"])
+    assert min(mass["sum_percent"][:3]) >= 90
+    before = np.array(mass["percent"])[:-1].sum(axis=0)[:3]
+    assert before.min() < 90  # none too many
+    assert out["freqs_hz"][-1] == pytest.approx(3 * math.sqrt(E / (RHO * 1e-9)) / (4 * length), rel=0.02)
+    for refused in (dict(fixtures=[], mass_percent=90), dict(fixtures=["-x"], mass_percent=100),
+                    dict(fixtures=["-x"], mass_percent=90, body_loads={"rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 60}})):
+        assert "mass_percent" in json.loads(tools["run_fea_modal"](**study, **refused))["error"]
+
+
 def test_a_heated_beam_between_two_walls_slows_down_and_buckles(tools):
     """Clamped at both ends it buckles when E A alpha dT = 4 pi^2 E I / L^2, which is 305 degrees here, less 1 % for shear."""
     length, side = 300.0, 10.0

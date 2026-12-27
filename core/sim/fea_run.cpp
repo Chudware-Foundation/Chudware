@@ -7807,6 +7807,14 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         if (!(up_to_hz > 0.0) || !std::isfinite(up_to_hz))
             return json{{"ok", false}, {"error", "fea_modal: up_to_hz must be a frequency above 0 Hz, or \"input\" with base_motion"}};
     }
+    double mass_percent = 0.0;
+    if (study.contains("mass_percent") && !study["mass_percent"].is_null()) {
+        mass_percent = study["mass_percent"].is_number() ? study["mass_percent"].get<double>() : 0.0;
+        if (!(mass_percent > 0.0 && mass_percent < 100.0))
+            return json{{"ok", false}, {"error", "fea_modal: mass_percent must be above 0 and below 100"}};
+        if (!study.contains("fixtures") || study["fixtures"].empty())
+            return json{{"ok", false}, {"error", "fea_modal: mass_percent is the share of the part that moves when its supports shake, so it needs fixtures"}};
+    }
     // The steady load that the part vibrates under. It changes how stiff the part is (P13).
     BodyLoads body_loads;
     if (const std::string bad = read_body_loads(study, body_loads); !bad.empty())
@@ -7819,6 +7827,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         : turns && body_loads.gravity_g.cross(body_loads.axis).norm() > 1e-6 * body_loads.gravity_g.norm()
             ? "weight across the axis of rotation comes from another side all the time as the part turns, so it is not a "
               "steady load. Leave gravity_g out, or point it along the axis."
+        : turns && mass_percent > 0.0 ? "the modes of a part that turns carry no fixed share of its mass. Leave mass_percent out, or the rotation."
         : turns && base_motion ? "the supports of a part that turns cannot be shaken in this study." : nullptr;
     if (unsteady) return json{{"ok", false}, {"error", std::string("fea_modal: ") + unsteady}};
     const bool has_loads = study.contains("loads") && !study["loads"].is_null() &&
@@ -8093,7 +8102,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
                                element_materials, ties,
                                base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load,
-                               supports.roller_dofs, up_to_hz, tight.joint.springs);
+                               supports.roller_dofs, up_to_hz, tight.joint.springs, mass_percent);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
     PartMovement movement;
@@ -8172,6 +8181,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             }
             mass["percent"] = std::move(rows);
             mass["sum_percent"] = sum;
+            if (mass_percent > 0.0) out["mass_percent"] = mass_percent;
+            if (mass_percent > 0.0 && !r.mass_reached) {
+                char text[300];
+                std::snprintf(text, sizeof text, "mass_not_reached: %d modes are the most that can be given at once. They move %.3g, %.3g and "
+                              "%.3g %% of the part along X, Y and Z, not %.4g %%.", r.n_modes, sum[0], sum[1], sum[2], mass_percent);
+                warn(text);
+            }
             mass["at_supports_percent"] = held;
         }
     }

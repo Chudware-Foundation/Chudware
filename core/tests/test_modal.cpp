@@ -583,6 +583,40 @@ TEST_CASE("modal: every mode up to a frequency is found, and the next one") {
     }
 }
 
+// Along a clamped rod the first mode moves 81.06 % and the first two 90.06 %, so 90 % takes the second, at 3 c / (4 L) = 19.1 kHz. Below
+// it lie eight pairs of bending modes and two that twist.
+TEST_CASE("modal: modes are added until they move the share of the mass asked for") {
+    const Mesh10 m = to_tet10(beam_mesh(200.0, 5.0, 60, 1, 1));
+    const auto solve = [&](int modes, double percent, const std::vector<int>& held) {
+        return chudware::sim::fea_modal_solve(m.pts, m.tets, 70000.0, 0.0, 2.7, held, modes, 10, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, percent);
+    };
+    const auto share = [](const chudware::sim::FeaModalResult& r, int modes, int axis) {
+        double sum = 0.0;
+        for (int i = 0; i < modes; ++i) sum += r.effective_mass[static_cast<std::size_t>(i) * 6 + axis];
+        return 100.0 * sum / r.movable_mass[static_cast<std::size_t>(axis)];
+    };
+    const auto r = solve(1, 90.0, m.fixed);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.mass_reached);
+    CHECK(r.all_counted);
+    CHECK(r.n_modes == 20);
+    CHECK(r.freqs_hz.back() == doctest::Approx(3.0 * std::sqrt(70000.0 / 2.7e-9) / (4.0 * 200.0)).epsilon(1e-3));
+    for (int axis = 0; axis < 3; ++axis) CHECK(share(r, 20, axis) >= 90.0);
+    CHECK(share(r, 19, 0) == doctest::Approx(800.0 / (9.8696044)).epsilon(2e-3));
+    const auto same = solve(20, 0.0, m.fixed);
+    REQUIRE(same.ok);
+    for (int i = 0; i < 20; ++i) CHECK(r.freqs_hz[i] == doctest::Approx(same.freqs_hz[i]).epsilon(1e-6));
+    const auto more = solve(25, 90.0, m.fixed);  // never fewer than asked for
+    CHECK(more.n_modes == 25);
+    CHECK(more.mass_reached);
+    const auto most = solve(1, 99.9, m.fixed);
+    REQUIRE_MESSAGE(most.ok, most.error);
+    CHECK_FALSE(most.mass_reached);
+    CHECK(most.n_modes == chudware::sim::kMostModes);
+    CHECK_FALSE(solve(1, 90.0, {}).ok);
+    CHECK_FALSE(solve(1, 100.0, m.fixed).ok);
+}
+
 // Clamped at one end, mode i of a rod carries 8 / ((2 i - 1) pi)^2 of the mass along it. The bending modes of a slender
 // beam carry 61.3, 18.8 and 6.5 % across it (Blevins, Formulas for Natural Frequency and Mode Shape, 1979).
 TEST_CASE("modal: the mass that each mode carries is that of beam theory") {

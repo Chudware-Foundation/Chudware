@@ -512,7 +512,9 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
       if (s.type == StudyType::Modal || s.type == StudyType::Buckling)
         step.value = count((std::size_t)std::max(0, s.nModes), "mode", "modes") +
                      (s.type == StudyType::Modal && s.modesToHz > 0.0f
-                          ? ", all up to " + kit::fmtQuantity(s.modesToHz, "Hz") : std::string());
+                          ? ", all up to " + kit::fmtQuantity(s.modesToHz, "Hz") : std::string()) +
+                     (s.type == StudyType::Modal && s.modesToMass > 0.0f
+                          ? ", until " + kit::fmtQuantity(s.modesToMass, "%") + " moves" : std::string());
       else if (s.type == StudyType::ThermalFea)
         step.value = s.thermTransient ? "Transient" : "Steady state";
       else if (s.type == StudyType::FreqResponse)
@@ -2045,6 +2047,11 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
       if (kit::fieldNumber("up_to", "And all up to", &s.modesToHz,
                            kit::FieldOpts().withUnit(kit::Unit::Hz).withMin(0.0).withTip(
                                "Also finds every mode below this frequency, and the next one above it. 0 leaves it out.")))
+        persist(st, s);
+      if (kit::fieldNumber("mass", "And until they move", &s.modesToMass,
+                           kit::FieldOpts().withUnit(kit::Unit::Percent).withRange(0.0, 99.0).withTip(
+                               "Also finds as many modes as it takes until together they move this much of the part along X, Y and Z. "
+                               "Launch and earthquake loads usually need 90 %. It needs a fixture. 0 leaves it out.")))
         persist(st, s);
     }
     kit::dimText("Loads and heat change the frequencies.");

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <map>
+#include <numeric>
 #include <tuple>
 
 #include "../../renderer.h"
@@ -640,6 +641,9 @@ void drawAdvisorDisclosure(const Study &s) {
   kit::cardEnd();
 }
 
+// A longer list of modes is cut to this many rows.
+constexpr size_t kModeRows = 12;
+
 // How much of the part each mode moves when its supports shake: the ones to design a launch or an earthquake for.
 void drawMovingMass(const Study &s) {
   const auto mass = s.advResult.is_object() ? s.advResult.value("effective_mass", nlohmann::json()) : nlohmann::json();
@@ -654,9 +658,23 @@ void drawMovingMass(const Study &s) {
     }
     return out;
   };
+  const auto &percent = mass["percent"];
+  std::vector<size_t> shown(percent.size());
+  std::iota(shown.begin(), shown.end(), size_t{0});
+  if (shown.size() > kModeRows) {
+    const auto most = [&](size_t i) {
+      double part = 0.0;
+      for (size_t c = 0; c < 3 && c < percent[i].size(); ++c)
+        if (percent[i][c].is_number()) part = std::max(part, percent[i][c].get<double>());
+      return part;
+    };
+    std::stable_sort(shown.begin(), shown.end(), [&](size_t a, size_t b) { return most(a) > most(b); });
+    shown.resize(kModeRows);
+    std::sort(shown.begin(), shown.end());
+  }
   std::vector<kit::MetricRow> rows;
-  for (size_t i = 0; i < mass["percent"].size(); ++i)
-    rows.push_back({"Mode " + std::to_string(i + 1), "", cells(mass["percent"][i], false)});
+  for (const size_t i : shown)
+    rows.push_back({"Mode " + std::to_string(i + 1), "", cells(percent[i], false)});
   const auto &sum = mass["sum_percent"];
   rows.push_back({"Together", "", cells(sum, true)});
   if (kit::cardBegin("moving_mass", "Mass that moves, in %", "study_modal")) {
@@ -665,8 +683,11 @@ void drawMovingMass(const Study &s) {
     for (size_t c = 0; c < 3 && c < sum.size(); ++c)
       if (sum[c].is_number() && sum[c].get<double>() < 90.0) low += (low.empty() ? "" : ", ") + std::string(1, "XYZ"[c]);
     kit::dimText("When the supports shake along an axis, each mode moves this share of the part.");
+    if (shown.size() < percent.size())
+      kit::dimText(("These " + std::to_string(shown.size()) + " of " + std::to_string(percent.size()) +
+                    " modes move the most. Together counts all of them.").c_str());
     if (!low.empty())
-      kit::dimText(("Below 90 % along " + low + ". For launch or earthquake loads, solve more modes.").c_str());
+      kit::dimText(("Below 90 % along " + low + ". For launch or earthquake loads, set \"And until they move\" to 90 % in the setup.").c_str());
   }
   kit::cardEnd();
 }
@@ -1646,9 +1667,11 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
     std::vector<kit::KeyValueItem> rows;
-    for (size_t i = 0; i < s.freqs.size(); ++i)
+    for (size_t i = 0; i < std::min(s.freqs.size(), kModeRows); ++i)
       rows.push_back({"Mode " + std::to_string(i + 1),
                       kit::fmtQuantity(s.freqs[i], "Hz")});
+    if (s.freqs.size() > kModeRows)
+      rows.push_back({"Up to mode " + std::to_string(s.freqs.size()), kit::fmtQuantity(s.freqs.back(), "Hz")});
     // The load they hold for: another one gives other frequencies.
     const auto load = s.advResult.is_object() ? s.advResult.value("steady_load", nlohmann::json()) : nlohmann::json();
     double moved = 0.0;
@@ -1662,6 +1685,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       if (const std::string heat = heatRange(s.advResult, "temperature_load"); !heat.empty()) rows.push_back({"At", heat});
     }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
+    if (s.freqs.size() > kModeRows)
+      kit::dimText("\"Mode shape\" in the Viewport card lists every frequency.");
     drawMovingMass(s);
     drawJointResults(st, s);
   } else if (thermalFlow) {
