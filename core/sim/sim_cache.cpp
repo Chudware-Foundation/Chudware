@@ -122,9 +122,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /89: a joint that opens at one bolt fails, and overlapping parts and coarse contact beside welds get a warning.
 // /90: gaps that the mesh filled are also found with a local element size and in adaptive studies.
 // /91: heat over few time steps says how far its temperatures can be off.
+// /92: safety factors follow the yield strength of the yielding law, and yielding that the mesh misses is said.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/91";
+constexpr const char* kCacheSchema = "chudware-simcache/92";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

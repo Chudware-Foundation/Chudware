@@ -343,6 +343,60 @@ TEST_CASE("plastic: the stress shown at the surface of a bent bar stays on the y
     }
 }
 
+TEST_CASE("plastic: the safety factor follows the limit at which the metal yields") {
+    const double L = 24.0, side = 2.0;
+    for (const double limit : {0.8 * kYield, 1.4 * kYield}) {
+        const Bar b = make_bar(0.7 * kYield * side * side, L, side);
+        FeaPlasticity pl;
+        pl.enabled = true;
+        pl.yield_mpa = limit;
+        pl.hardening_mpa = 1000.0;
+        FeaContactReport contact;
+        FeaPlasticReport report;
+        const FeaStaticResult r = fea_static_solve_plastic(b.mesh.points, b.mesh.tets, kE, kNu, kYield, b.fixed,
+                                                           b.forces, 4, {}, {}, FeaContactOptions{}, pl, contact, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        const double most = *std::max_element(r.von_mises.begin(), r.von_mises.end());
+        CHECK(r.min_fos == doctest::Approx(limit / most).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("plastic: a surface past yield is shown when the mesh misses the yielding") {
+    const double L = 24.0, side = 2.0;
+    const Bar b = make_bar(0.0, L, side);
+    const nlohmann::json fine = quadratic({{"points", b.mesh.points}, {"tets", b.mesh.tets}});
+    const auto points = fine.at("points").get<std::vector<double>>();
+    const auto tets = fine.at("tets").get<std::vector<int>>();
+    std::vector<int> fixed, tip;
+    for (int i = 0; i < static_cast<int>(points.size() / 3); ++i) {
+        const double x = points[static_cast<std::size_t>(i) * 3];
+        if (x < 1e-9) fixed.push_back(i);
+        if (x > L - 1e-9) tip.push_back(i);
+    }
+    int missed = 0;
+    for (const double share : {0.8, 1.0, 1.1, 1.14, 1.18}) {
+        std::vector<double> forces(points.size(), 0.0);
+        for (int i : tip)
+            forces[static_cast<std::size_t>(i) * 3 + 2] = share * kYield * side * side * side / 6.0 / L / tip.size();
+        FeaPlasticity pl;
+        pl.enabled = true;
+        pl.yield_mpa = kYield;
+        pl.hardening_mpa = 2000.0;
+        FeaContactReport contact;
+        FeaPlasticReport report;
+        const FeaStaticResult r = fea_static_solve_plastic(points, tets, kE, kNu, kYield, fixed, forces, 10, {}, {},
+                                                           FeaContactOptions{}, pl, contact, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        if (report.max_equivalent_plastic_strain > 0.0) continue;
+        const FeaStaticResult elastic =
+            chudware::sim::fea_static_solve(points, tets, kE, kNu, kYield, fixed, forces, 10);
+        REQUIRE_MESSAGE(elastic.ok, elastic.error);
+        CHECK(r.max_von_mises_mpa == doctest::Approx(elastic.max_von_mises_mpa).epsilon(1e-6));
+        missed += r.min_fos < 1.0;
+    }
+    CHECK(missed > 0);
+}
+
 // ── (b) Perfectly plastic past the limit load is a MECHANISM, not a result ──────
 TEST_CASE("plastic: a perfectly plastic bar at 1.2x its limit load is refused") {
     const double L = 24.0, side = 2.0, area = side * side;

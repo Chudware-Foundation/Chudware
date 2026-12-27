@@ -2009,11 +2009,14 @@ def _norm_plasticity(plasticity, mat: dict) -> Optional[dict]:
     canon = {canon_by_norm[_norm_key(k)]: v for k, v in raw.items()}
     out: dict = {"enabled": True}
     if "per_body" in mat:
-        mat = mat.get("default") or next(iter(mat["per_body"].values()))
-    yield_mpa = canon.get("yield_mpa", mat.get("yield_mpa"))
-    out["yield_mpa"] = _finite_float(yield_mpa, "plasticity.yield_mpa")
-    if out["yield_mpa"] <= 0.0:
-        raise ValueError("plasticity.yield_mpa must be > 0")
+        if canon.get("yield_mpa") is not None:
+            raise ValueError("plasticity.yield_mpa cannot be combined with a material per body: each body "
+                             "yields at its own yield_mpa. Leave it out.")
+    else:
+        yield_mpa = canon.get("yield_mpa", mat.get("yield_mpa"))
+        out["yield_mpa"] = _finite_float(yield_mpa, "plasticity.yield_mpa")
+        if out["yield_mpa"] <= 0.0:
+            raise ValueError("plasticity.yield_mpa must be > 0")
     hardening = _finite_float(
         canon.get("hardening_mpa", 0.0), "plasticity.hardening_mpa"
     )
@@ -5606,7 +5609,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         plasticity : opt-in SMALL-STRAIN J2 (von Mises) ELASTIC-PLASTIC material, as
                    {yield_mpa, hardening_mpa, max_increments, tol}. Omitted = the
                    linear-elastic solve this tool has always done.
-                     yield_mpa      initial yield (MPa); omitted uses material.yield_mpa
+                     yield_mpa      initial yield (MPa); omitted uses material.yield_mpa.
+                                    Safety factors are judged by it too. Not with a
+                                    material per body: each yields at its own
                      hardening_mpa  rise of stress per PLASTIC strain, in MPa — NOT a ratio of
                                     E. 0 = perfectly plastic (a flat plateau, so the
                                     part has no reserve past its plastic hinge);

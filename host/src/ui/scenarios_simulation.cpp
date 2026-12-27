@@ -609,6 +609,12 @@ static void saBuildSteps(SimAuditShot& A) {
                          {"friction_pairs", nlohmann::json::array({nlohmann::json::array({1, 2, 0.3})})}}},
             {"metadata", {{"owner", "agent"}, {"probe_depth_mm", 4.5}, {"checked", true}}}});
     filled("static_filled_material", kSaTabStatic, "sim_material", {{"material", ownMaterial}});
+    edited("static_material_per_body", kSaTabStatic, "sim_material", [ownMaterial](nlohmann::json& definition) {
+        nlohmann::json metal = ownMaterial;
+        metal.erase("plasticity");
+        definition["material"] = {{"default", metal}, {"per_body", {{"1", metal}}},
+                                  {"plasticity", {{"enabled", true}, {"hardening_mpa", 2000.0}}}};
+    });
 
     // The rows that name bodies: one pair glued, one pair touching.
     filled("static_body_pairs", kSaTabStatic, "sim_parameters",

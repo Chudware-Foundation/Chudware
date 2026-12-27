@@ -2396,6 +2396,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     if (plastic_mode) {
         if (!heterogeneous && plasticity->yield_mpa > 0.0)
             plastic_yield = plasticity->yield_mpa;
+        elastic[0].yield_mpa = plastic_yield;  // the shown stress and the safety factors follow the same limit
         plastic_hardening = plasticity->hardening_mpa;
         plastic_increments = plasticity->max_increments;
         plastic_tol = plasticity->tol;
@@ -3995,6 +3996,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 contact_report->contact_iterations = last_newton_iters;
                 contact_report->converged = contact_settled && full_load;
             }
+            if (!full_load && plastic_hardening > 0.0) {
+                // Metal that gains strength has no collapse load, so this says nothing about the part.
+                res.error =
+                    "fea_static: the yielding steps stopped at " + std::to_string(lambda) +
+                    " times the load without settling. That is the solver and no proof that the part gives way. Use more "
+                    "load steps (plasticity max_increments) or smaller elements, or set hardening_mpa to 0 to get the load "
+                    "at which it collapses.";
+                return res;
+            }
             if (!full_load) {
                 res.error =
                     "fea_static: elastic-plastic collapse: the part cannot carry this load. It gives way at about " +
@@ -5409,7 +5419,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     };
     // Yield limit at a Gauss point, and the stress an extrapolated state may have under it. The solve
     // keeps the yield law at the Gauss points only: carried outward from there, a bent bar with a
-    // 250 MPa limit read 318 at its surface. Mean stress is not limited by yielding and is kept.
+    // 250 MPa limit read 318 at its surface. Mean stress is not limited by yielding and is kept. Where no
+    // Gauss point yields, the stress is the elastic one and stays, so a surface past yield is seen.
+    const bool any_yields = std::any_of(eq_plastic.begin(), eq_plastic.end(), [](double strain) { return strain > 0.0; });
     auto flow_limit = [&](int e, int g) {
         return eq_plastic.empty()
                    ? 0.0
@@ -5418,7 +5430,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                              eq_plastic[static_cast<std::size_t>(e) * plastic_ngp + g];
     };
     auto within_yield = [&](int e, Eigen::Matrix<double, 6, 1> s, double limit) {
-        if (eq_plastic.empty()) return s;
+        if (!any_yields) return s;
         limit = std::max(limit, element_material(e).yield_mpa);
         const double vm = node_state(s).vm;
         if (vm <= limit) return s;
@@ -5610,7 +5622,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     if (cancelled()) return cancel_result();
     if (!heterogeneous)
         for (int i = 0; i < n_nodes; ++i)
-            res.factor_of_safety[i] = safety_factor(yield_mpa, res.von_mises[i]);
+            res.factor_of_safety[i] = safety_factor(elastic[0].yield_mpa, res.von_mises[i]);
 
     // ── Additive principal/shear/normal-component recovery ───────────────────
     // Average each tensor component (same divisor), build the 3x3 symmetric stress

@@ -4121,6 +4121,12 @@ std::string per_body_input_error(const json& input) {
             return "invalid material for body ordinal '" + it.key() + "'";
         else if (const auto why = materials::isotropic_refusal(it.value()); !why.empty())
             return why;
+    const auto yields = [](const json& m) {
+        const json law = m.is_object() ? m.value("plasticity", json()) : json();
+        return law.is_object() && law.value("enabled", json(true)) != json(false);
+    };
+    if (yields(input.value("default", json())) || std::any_of(entries.begin(), entries.end(), yields))
+        return "yielding is switched on for the whole study: put plasticity in material, not in the material of a body";
     return "";
 }
 
@@ -4303,9 +4309,9 @@ static constexpr const char* kHeldHeatWarning =
 // Where a part flows as it collapses. A size of a wall over 2.25 comes out as three to four elements through it, and
 // 1 mm3 takes up to 100 nodes at a size of 1 mm.
 static constexpr double kFlowParts = 2.25, kFlowNodes = 100.0, kFlowBudget = 40000.0;
-// How much too high a mesh puts the collapse load, in percent, on the parts measured: with one or two elements
-// through the wall, with enough of them, and at best, because the search stops a little early.
-static constexpr double kCoarseCollapse = 8.0, kFineCollapse = 3.0, kLeastCollapse = 2.0;
+// How much too high a mesh puts the collapse load, in percent, on the parts measured: with one element through the
+// wall, with about two, after a second search that ran out of elements, and at best, because the search stops a little early.
+static constexpr double kCoarseCollapse = 8.0, kFineCollapse = 6.0, kSecondCollapse = 3.0, kLeastCollapse = 2.0;
 
 static constexpr int kInnerCorner = 2, kBoltSqueeze = 8;  // their bits in SummaryExtreme::marked
 
@@ -4539,6 +4545,11 @@ static nlohmann::json fea_run_static_impl(
                                           "enabled, yield_mpa, hardening_mpa, "
                                           "max_increments, tol"}};
         }
+        const bool pl_on = pl.value("enabled", json(true)) != json(false);
+        if (per_body_material && pl_on && !pl.value("yield_mpa", json()).is_null())
+            return json{{"ok", false},
+                        {"error", "fea_static: material.plasticity.yield_mpa cannot be combined with material.per_body, where "
+                                  "each body yields at its own yield_mpa. Leave it out"}};
         const double pl_yield = pl.contains("yield_mpa") && pl["yield_mpa"].is_number()
                                     ? pl["yield_mpa"].get<double>()
                                     : yield_input;
@@ -4557,6 +4568,8 @@ static nlohmann::json fea_run_static_impl(
                         {"error", "fea_static: material.plasticity.yield_mpa must be "
                                   "finite and > 0 (omit it to use material.yield_mpa)"},
                         {"notes", no_yield.empty() ? json::array() : json::array({no_yield})}};
+        // Safety factors and stress are judged by the limit at which the metal really yields here.
+        if (pl_on && !per_body_material) scalar_material["yield_mpa"] = pl_yield;
         if (!std::isfinite(pl_hard) || pl_hard < 0.0)
             return json{{"ok", false},
                         {"error", "fea_static: material.plasticity.hardening_mpa is the "
@@ -6315,7 +6328,7 @@ static nlohmann::json fea_run_static_impl(
                 // What is left was less than this on every part measured (docs/simulation/SOLVER_VERIFICATION.md).
                 const double lower = std::min(plastic_report.collapse_factor, factor.get<double>());
                 collapse_error = std::max(100.0 * (plastic_report.collapse_factor / lower - 1.0),
-                                          more.size_mm <= 1.25 * wanted ? kLeastCollapse : kFineCollapse);
+                                          more.size_mm <= 1.25 * wanted ? kLeastCollapse : kSecondCollapse);
                 plastic_report.collapse_factor = lower;
                 if (factor.get<double>() <= 1.0) {
                     json refusal = found;
@@ -6675,7 +6688,7 @@ static nlohmann::json fea_run_static_impl(
     auto plasticity_json = [&]() {
         return json{
             {"enabled", true},
-            {"yield_mpa", round_nd(plasticity.yield_mpa, 4)},
+            {"yield_mpa", per_body_material ? json() : json(round_nd(plasticity.yield_mpa, 4))},
             {"hardening_mpa", round_nd(plasticity.hardening_mpa, 4)},
             {"tol", plasticity.tol},
             {"requested_increments", plasticity.max_increments},
@@ -7690,6 +7703,22 @@ static nlohmann::json fea_run_static_impl(
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
         out["warnings"].push_back(text);
+    }
+    std::vector<std::string> plastic_doubts;
+    if (plastic_enabled && plastic_report.max_equivalent_plastic_strain == 0.0 && r.min_fos < 1.0)
+        plastic_doubts.push_back("yielding_missed: the stress at the surface passes the yield strength, but not at the points "
+                                 "inside the elements where yielding is followed, so the part is shown as elastic. Use "
+                                 "smaller elements there");
+    if (plastic_enabled && plasticity.tol > 0.01) {
+        char text[240];
+        std::snprintf(text, sizeof text, "loose_tolerance: the stress may leave up to %.3g %% of the load unbalanced, because "
+                      "plasticity tol is %.3g. Leave it out (0.001) before you rely on the numbers",
+                      100.0 * plasticity.tol, plasticity.tol);
+        plastic_doubts.push_back(text);
+    }
+    for (const std::string& doubt : plastic_doubts) {
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back(doubt);
     }
     if (plastic_report.collapse_factor > 1.0 && plastic_report.collapse_factor < 1.0 + collapse_error / 100.0) {
         char text[256];
