@@ -33,18 +33,17 @@ def thin_wall_risk(ctx: CheckContext) -> dict:
     if not wall.any():
         return row("thin_wall_risk", "not_evaluated", "No opposing wall was measured.")
     regions, worst = [], 0.0
-    for group in ctx.groups(np.unique(tids[wall])):
-        mine = wall & np.isin(tids, group)
+    for mine in ctx.samples(tids, wall):
         t = float(thickness[mine].min())
         # Height of the thin part of an upright wall, not of the whole face it belongs to.
-        upright = mine & (np.abs(z) < 0.5) & (thickness <= 1.5 * t)
-        height = float(np.ptp(g.triangles[np.unique(tids[upright]), :, 2])) if upright.any() else 0.0
+        upright = mine[(np.abs(z[mine]) < 0.5) & (thickness[mine] <= 1.5 * t)]
+        height = float(np.ptp(g.triangles[np.unique(tids[upright]), :, 2])) if len(upright) else 0.0
         ratio = height / t
         worst = max(worst, ratio)
         thin = p.wall_risk_mm is not None and t < p.wall_risk_mm - 1e-6
         tall = p.max_wall_aspect is not None and ratio > p.max_wall_aspect
         if thin or tall:
-            regions.append(ctx.region(group, center=np.average(points[mine], axis=0, weights=weights[mine]),
+            regions.append(ctx.region(tids[mine], center=np.average(points[mine], axis=0, weights=weights[mine]),
                                       thickness_mm=t, height_mm=height, height_to_thickness=ratio,
                                       classification="tall_wall" if tall else "thin_wall", status="warn"))
     shown, omitted = _ranked(regions, ctx.limit, lambda r: r["thickness_mm"])
@@ -77,9 +76,8 @@ def min_gap(ctx: CheckContext) -> dict:
     facing = np.isfinite(gap) & (opposing <= -0.9) & ~np.isin(tids, bores)
     narrow = facing & (gap < p.min_gap_mm - 1e-6)
     regions = []
-    for group in ctx.groups(np.unique(tids[narrow])):
-        mine = narrow & np.isin(tids, group)
-        regions.append(ctx.region(group, center=np.average(points[mine], axis=0, weights=weights[mine]),
+    for mine in ctx.samples(tids, narrow):
+        regions.append(ctx.region(tids[mine], center=np.average(points[mine], axis=0, weights=weights[mine]),
                                   gap_mm=float(gap[mine].min()), area_mm2=float(weights[mine].sum()),
                                   status="fail"))
     shown, omitted = _ranked(regions, ctx.limit, lambda r: r["gap_mm"])
