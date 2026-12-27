@@ -121,9 +121,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /88: a declared bond between bodies that do not meet is refused, and such a contact pair gets a warning.
 // /89: a joint that opens at one bolt fails, and overlapping parts and coarse contact beside welds get a warning.
 // /90: gaps that the mesh filled are also found with a local element size and in adaptive studies.
+// /91: heat over few time steps says how far its temperatures can be off.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
-constexpr const char* kCacheSchema = "chudware-simcache/90";
+constexpr const char* kCacheSchema = "chudware-simcache/91";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

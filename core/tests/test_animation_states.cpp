@@ -94,6 +94,29 @@ TEST_CASE("a transient run keeps evenly spaced states, and the file holds them")
   CHECK(has(fea_run_thermal(heat).value("error", ""), "plot_frames"));
 }
 
+TEST_CASE("heat over few time steps says how far its temperatures can be off") {
+  json heat = study();
+  heat["fixtures"][0]["temp_c"] = 80.0;
+  const auto run = [&](double dt) {
+    heat["transient"] = {{"t_end_s", 5.0}, {"dt_s", dt}, {"t_init_c", 20.0}};
+    return fea_run_thermal(heat);
+  };
+  const json fine = run(0.01);
+  REQUIRE_MESSAGE(fine.value("ok", false), fine.value("error", ""));
+  CHECK_FALSE(has(fine.value("warnings", json::array()).dump(), "few_time_steps"));
+  for (const double dt : {5.0, 1.0}) {
+    const json rough = run(dt);
+    REQUIRE_MESSAGE(rough.value("ok", false), rough.value("error", ""));
+    CHECK(has(rough.value("warnings", json::array()).dump(), "few_time_steps"));
+    double apart = 0.0;
+    for (std::size_t n = 0; n < fine["temperature"].size(); ++n)
+      apart = std::max(apart, std::fabs(rough["temperature"][n].get<double>() - fine["temperature"][n].get<double>()));
+    MESSAGE("steps of ", dt, " s: ", apart, " C off at most, said ", 60.0 * 0.27 * dt / 5.0);
+    CHECK(apart > 0.02 * 60.0 * 0.27 * dt / 5.0);
+    CHECK(apart < 1.3 * 60.0 * 0.27 * dt / 5.0);
+  }
+}
+
 TEST_CASE("a static result says whether it grows in proportion to the load") {
   json push = study();
   push["loads"] = push_at_end();

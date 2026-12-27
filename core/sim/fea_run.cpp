@@ -9683,6 +9683,23 @@ static nlohmann::json fea_run_thermal_impl(const nlohmann::json& study, const Si
                 convections, opts, nodes_per_elem, job.token());
         }();
         if (!r.ok) return json{{"ok", false}, {"error", r.error}, {"solver_notes", notes}};
+        if (!fixed_nodes.empty() || !convections.empty()) {
+            // Heat that dies away as exp(-t / T) is off by at most 0.27 / n of its start after n steps of backward
+            // Euler, whatever T is: the largest difference between (1 + x / n)^-n and exp(-x).
+            double first = opts.t_end;
+            if (plot_frames == 0)
+                for (double t : opts.frame_times)
+                    if (t > 0.0) first = std::min(first, t);
+            const double steps = std::max(1.0, first / opts.dt), off = 0.27 / steps;
+            if (off > 0.02) {
+                char text[300];
+                std::snprintf(text, sizeof text,
+                              "few_time_steps: the temperatures at %.3g s come after only about %.0f time step(s) and can be off by "
+                              "up to about %.0f %% of the temperature change. Use a time step of %.2g s or less.",
+                              first, steps, 100.0 * off, first / 14.0);
+                load_warnings.push_back(text);
+            }
+        }
         {
             // A face heated for t seconds warms by 2 q sqrt(t / (pi k rho c)) while the heat stays near it. Backward
             // Euler with n steps gives 1 - 1/(8n) of that, and a step longer than the spell spreads the heat out.

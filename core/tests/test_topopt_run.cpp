@@ -326,6 +326,7 @@ TEST_CASE("structural inline run: honest result, consistent evidence, owned "
   REQUIRE(r["ok"].get<bool>());
   CHECK(r["physics"] == "structural");
   CHECK(r["method"] == "simp");
+  CHECK(r["warnings"].dump().find("linear_elements") != std::string::npos);
   const json &s = r["summary"];
   const double baseline = s["objective_baseline"].get<double>();
   const double final_obj = s["objective_final"].get<double>();
@@ -521,6 +522,7 @@ TEST_CASE("thermal inline run through the same adapter") {
   const json r = fea_run_topology(s);
   INFO(r.value("error", std::string()));
   REQUIRE(r["ok"].get<bool>());
+  CHECK(r["warnings"].dump().find("linear_elements") == std::string::npos);
   CHECK(r["summary"]["objective"] == "thermal_compliance");
   CHECK(r["summary"]["objective_units"] == "W*K");
   CHECK(r["summary"]["objective_final"].get<double>() <
