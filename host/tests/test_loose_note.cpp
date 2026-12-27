@@ -80,6 +80,8 @@ int main() {
     CHECK(ln::sentence("closed_gap: solve again with mesh_size_mm below the gap (delivered here: 3 mm), or raise "
                        "contact.max_gap_mm") ==
           "Solve again with Element size below the gap (delivered here: 3 mm), or raise Largest gap.");
+    CHECK(ln::sentence("held in. head_pressure_limit_mpa limits that pressure; the bolted_joint calculator checks the bolt.") ==
+          "Held in. Its own limit applies to that pressure; the bolted joint calculator of the copilot checks the bolt.");
     CHECK(ln::sentence("Use a pin (dowel) at x: 3.") == "Use a pin (dowel) at x: 3." && ln::sentence("").empty());
     // A part that moves more than its own size has a reason instead of a safety factor.
     CHECK(ln::noSafetyFactor({{"min_fos", nullptr}, {"fos_note", "Not valid: x"}}) == "Not valid: x");

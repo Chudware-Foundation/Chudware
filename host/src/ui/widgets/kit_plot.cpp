@@ -306,7 +306,7 @@ Scale buildLinear(const Range& r, const PlotAxis& ax, float lengthPx, float tick
         }
     } else {
         step = niceStep((vhi - vlo) / n);
-        if (ax.integer) step = std::max(step, 1.0);
+        if (ax.integer) step = vhi - vlo <= 2.0 * n ? 1.0 : std::max(step, 1.0);
         // Prefer the coarsest step (up to ~2x the wanted tick count) whose ticks land exactly on the
         // data end, so the axis is labelled where the series stops (0..3 s -> 0 1 2 3, not 0 2).
         for (int k = n; k <= 2 * n; ++k) {
@@ -329,20 +329,22 @@ Scale buildLinear(const Range& r, const PlotAxis& ax, float lengthPx, float tick
     if (!pad && !s.ticks.empty()) {
         // A data axis whose ends fall between ticks still labels both ends (one extra decimal so
         // the label does not misstate where the samples start or stop).
+        const double finer = ax.integer ? step : step * 0.1;
         if (s.ticks.front() - s.lo > 1e-6 * step) {
             s.ticks.insert(s.ticks.begin(), s.lo);
-            s.labels.insert(s.labels.begin(), linearLabels({s.lo}, step * 0.1).front());
+            s.labels.insert(s.labels.begin(), linearLabels({s.lo}, finer).front());
         }
         if (s.hi - s.ticks.back() > 1e-6 * step) {
             s.ticks.push_back(s.hi);
-            s.labels.push_back(linearLabels({s.hi}, step * 0.1).front());
+            s.labels.push_back(linearLabels({s.hi}, finer).front());
         }
     }
     return s;
 }
 
-// Log axis: whole decades covering the data, thinned to every k-th decade when crowded.
-Scale buildLog(const Range& r, const PlotAxis& ax, float lengthPx, float tickGapPx) {
+// Log axis: whole decades covering the data, thinned to every k-th decade when crowded. A data axis with
+// fixed ends is labelled there too, and at 2 and 5 of each decade when that leaves few ticks.
+Scale buildLog(const Range& r, const PlotAxis& ax, float lengthPx, float tickGapPx, bool pad) {
     Scale s;
     s.log = true;
     double lo = r.ok() ? std::floor(std::log10(r.lo)) : 0.0;
@@ -358,11 +360,22 @@ Scale buildLog(const Range& r, const PlotAxis& ax, float lengthPx, float tickGap
         s.ticks.push_back(std::pow(10.0, e));
         s.labels.push_back(decadeLabel(e));
     }
+    if (!pad && finite(ax.min) && ax.min > 0.0 && finite(ax.max) && ax.max > ax.min) {
+        std::vector<double> at{ax.min};
+        for (int e = (int)std::floor(lo); e <= (int)std::floor(hi); ++e)
+            for (const int m : {1, 2, 5})
+                if (const double v = m * std::pow(10.0, e); (m == 1 || hi - lo < 1.5) && v > 1.001 * ax.min && v < 0.999 * ax.max)
+                    at.push_back(v);
+        at.push_back(ax.max);
+        s.ticks = at;
+        s.labels.clear();
+        for (const double v : at) s.labels.push_back(fmtValue(v, 3));
+    }
     return s;
 }
 
 Scale buildScale(const Range& r, const PlotAxis& ax, float lengthPx, float tickGapPx, bool pad) {
-    return ax.log ? buildLog(r, ax, lengthPx, tickGapPx) : buildLinear(r, ax, lengthPx, tickGapPx, pad);
+    return ax.log ? buildLog(r, ax, lengthPx, tickGapPx, pad) : buildLinear(r, ax, lengthPx, tickGapPx, pad);
 }
 
 float maxLabelW(const Scale& s) {
@@ -765,7 +778,11 @@ PlotHover linePlot(const char* id, const PlotSpec& spec) {
                 continue;
             }
             pts.emplace_back(x, y);
-            if (s.points) dl->AddCircleFilled(ImVec2(x, y), m::U(0.6f), col);
+            if (!s.points || x < a.x - 0.5f || x > b.x + 0.5f || y < a.y - 0.5f || y > b.y + 0.5f) continue;
+            const float dot = m::U(0.6f);  // whole also at the edge of the plot
+            dl->PushClipRect(ImVec2(a.x - 2.0f * dot, a.y - 2.0f * dot), ImVec2(b.x + 2.0f * dot, b.y + 2.0f * dot));
+            dl->AddCircleFilled(ImVec2(x, y), dot, col);
+            dl->PopClipRect();
         }
         flush();
         if (s.label && s.label[0])

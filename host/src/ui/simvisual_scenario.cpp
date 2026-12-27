@@ -2010,7 +2010,7 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_load" ? "Life over all of it" : s.name == "weight_mass" ? "At rest" : nullptr) {
+                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
                 scenario_detail::shotScrollTo(below, nullptr, true);

@@ -222,6 +222,8 @@ inline std::string sentence(std::string text) {
       {"contact.closed_fit", "Ignore small gaps"},
       {"closed_fit", "Ignore small gaps"},
       {"bond_gap_mm", "Join bodies across gaps up to"},
+      {"head_pressure_limit_mpa limits that pressure", "Its own limit applies to that pressure"},
+      {"the bolted_joint calculator checks", "the bolted joint calculator of the copilot checks"},
       {"mesh_size_mm", "Element size"},
       {"mesh_order 2 (tet10)", "quadratic elements"},
       {"summary.max_von_mises_raw_mpa", "Peak incl. fixtures"},

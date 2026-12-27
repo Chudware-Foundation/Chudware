@@ -1074,6 +1074,12 @@ void SimManager::drawResultAnalysis(AppState &st, Study &s) {
         p.xAxis.integer = !curve.continuous;
         p.yAxis.title = curve.yLabel.c_str();
         p.series.push_back({curve.yLabel.c_str(), curve.y});
+        if (s.type == StudyType::FreqResponse && curve.continuous && curve.x.front() > 0.0 && curve.x.back() > curve.x.front()) {
+          // Resonances stand apart on log paper, where a vibration response is read.
+          p.xAxis.log = p.yAxis.log = true;
+          p.xAxis.min = curve.x.front();
+          p.xAxis.max = curve.x.back();
+        }
         p.series.back().line = curve.xLabel != "Mode";  // nothing lies between two modes
         p.series.back().points = curve.x.size() < 100 || !p.series.back().line;
         kit::linePlot("result_curve", p);

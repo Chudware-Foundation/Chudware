@@ -3,6 +3,7 @@
 // study.bolts / study.welds entry (contracts/design_calc.md), so assistants and people edit the
 // same records. Alike joints are shown and edited as one group.
 #include "sim_manager_internal.h"
+#include "loose_note.h"
 #include "vibration_limits.h"
 
 #include <algorithm>
@@ -471,7 +472,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
   const auto caveats = [&](const json &report) {
     for (const auto &w : rowsOf(report, "warnings"))
       if (w.is_string())
-        kit::inlineStatus(w.get_ref<const std::string &>().c_str(), kit::Tone::Warn);
+        kit::inlineStatus(loosenote::sentence(w.get<std::string>()).c_str(), kit::Tone::Warn);
     std::string line;
     for (const auto &what : rowsOf(report, "not_checked"))
       if (what.is_string())
@@ -482,7 +483,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
   const auto assumptions = [&](const json &report) {
     for (const auto &a : rowsOf(report, "assumptions"))
       if (a.is_string())
-        kit::dimText(a.get_ref<const std::string &>().c_str());
+        kit::dimText(loosenote::sentence(a.get<std::string>()).c_str());
   };
 
   // The bolts and the faces they clamp. `shaken`: at the worst moment of the shaking.
