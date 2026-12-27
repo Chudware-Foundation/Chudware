@@ -4424,6 +4424,36 @@ TEST_CASE("friction: a setting that cannot be used is refused in words") {
     CHECK_MESSAGE(says(error_of(life), "applied once"), error_of(life));
 }
 
+TEST_CASE("yielding: one limit for the metal, its safety factor and every body") {
+    const double down = 0.5 * kYield * 144.0;
+    BlockStack stack(2);
+    stack.study = quadratic(stack.study);  // linear elements give no safety factor
+    stack.m.points = stack.study["points"].get<std::vector<double>>();
+    stack.study["fixtures"] = nlohmann::json::array({stack.level(0.0)});
+    stack.study["material"]["plasticity"] = {{"yield_mpa", 1.4 * kYield}, {"hardening_mpa", 1000.0}, {"tol", 0.05}};
+    auto out = stack.run(0, down);
+    INFO(error_of(out));
+    REQUIRE(out["ok"] == true);
+    CHECK(out["material_yield_mpa"][0].get<double>() == doctest::Approx(1.4 * kYield));
+    CHECK(out["summary"]["min_fos"].get<double>() * out["summary"]["max_von_mises_mpa"].get<double>() ==
+          doctest::Approx(1.4 * kYield).epsilon(0.01));
+    CHECK(says(out["warnings"].dump(), "loose_tolerance"));
+
+    // With a material per body each yields at its own strength, so another limit would be ignored.
+    const nlohmann::json steel = {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}};
+    BlockStack two(2);
+    two.study["material"] = {{"per_body", {{"1", steel}, {"2", steel}}}, {"plasticity", {{"yield_mpa", kYield}}}};
+    out = two.run(0, down);
+    CHECK(out["ok"] == false);
+    CHECK_MESSAGE(says(error_of(out), "its own yield_mpa"), error_of(out));
+    two.study["material"].erase("plasticity");
+    two.study["material"]["default"] = steel;
+    two.study["material"]["default"]["plasticity"] = {{"enabled", true}};
+    out = two.run(0, down);
+    CHECK(out["ok"] == false);
+    CHECK_MESSAGE(says(error_of(out), "whole study"), error_of(out));
+}
+
 TEST_CASE("friction: the iterative solver finds the same sticking and sliding points") {
     BlockStack a(2), b(2);
     const auto direct = a.run(700, 4000, 0.2);

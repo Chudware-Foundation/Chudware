@@ -1835,8 +1835,8 @@ fraction of the time. Each load is over the one from the plastic moment of the s
 | Plate with a hole, pulled, from the table before | 1.021 | 1.015 | 1 (theory) | 1.5 % | 2 % |
 
 What was left in the bent parts was less than the step from the first search to the second. So that step is reported as how
-much too high the load can still be, but never less than 2 %, because the search itself stops a little early. Without a second search it is 3 % where the mesh was fine enough at
-first, and 8 % where it was not. A part that carries its load by less than this gets a warning. Halving the elements everywhere
+much too high the load can still be, but never less than 2 %, because the search itself stops a little early. Without a second search it is 6 % where the mesh had
+about two elements through the wall at first (2.5 mm in the table of the beam is 4.9 % high), and 8 % where it had fewer. A part that carries its load by less than this gets a warning. Halving the elements everywhere
 is a poor test: the wide plate gave 1.111 and then 1.112.
 
 An L-bracket with two holes gives 1.781 times its load on the default mesh and 1.783 on a

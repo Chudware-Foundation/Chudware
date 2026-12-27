@@ -5475,3 +5475,14 @@ can be below `min_fos_raw`. On coarse elements no node comes near the stress of 
 node made it up to 12 % too low. The reading now counts up to 1.2 times the highest node when that node is beside the clamp and no hole or dip, and up to
 1.05 times where the elements are larger than the part is thick. Above that, and elsewhere, the highest node is the limit as before. The same holds
 for `shaking` of `sim_run_modal` and for the life of `sim_run_fatigue`.
+
+## Yield strength of the yielding law in `sim_run_static` (2026-12-26)
+
+- With `material.plasticity.yield_mpa`, the safety factors, `material_yield_mpa` and the shown stress follow that value. Before,
+  they followed `material.yield_mpa` while the metal yielded at the other one.
+- With `material.per_body`, `plasticity.yield_mpa` is refused, and so is a `plasticity` that is switched on inside the material of
+  a body: both were ignored. `plasticity.yield_mpa` of the result is null there.
+- With `hardening_mpa` above 0, load steps that do not settle are refused as such, no longer as `elastic-plastic collapse`.
+- `collapse_mesh_error_percent` is 6, not 3, where about two elements reach through the wall and no second search ran.
+- Warnings that start with `yielding_missed:` (the surface is past yield, but no point where yielding is followed is) and
+  `loose_tolerance:` (`plasticity.tol` above 0.01).

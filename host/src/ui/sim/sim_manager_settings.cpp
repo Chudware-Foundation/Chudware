@@ -352,17 +352,20 @@ void addMaterial(const Study &s, const json &record, const std::string &root,
     add("k_w_mk", "Thermal conductivity", "W/(m K)", false, "");
     add("cp_j_kgk", "Specific heat", "J/(kg K)", false, "");
   }
-  if (s.type != StudyType::Static)
-    return;
-  const std::string block = root + "/plasticity";
+}
+
+// The solver takes one yielding law for the whole study, also with a material per body.
+void addYielding(const json &record, bool perBody, std::vector<Setting> &out) {
+  const std::string block = "/material/plasticity", group = perBody ? "Every body" : "";
   out.push_back(form::toggle(block + "/enabled", "Yields permanently", onByDefault(record, block))
                     .in(group)
                     .tip("Past the yield strength the material deforms permanently instead of "
                          "staying elastic."));
   if (!isOn(record, block))
     return;
-  out.push_back(form::number(block + "/yield_mpa", "Yields at", "MPa")
-                    .in(group).above(0.0).empty("Yield strength"));
+  if (!perBody || !form::valueAt(record, block + "/yield_mpa").is_null())
+    out.push_back(form::number(block + "/yield_mpa", "Yields at", "MPa")
+                      .in(group).above(0.0).empty("Yield strength"));
   out.push_back(form::number(block + "/hardening_mpa", "Hardening modulus", "MPa")
                     .in(group).atLeast(0.0).usually(0.0)
                     .tip("How much stiffness is left after yielding. 0 is perfectly plastic."));
@@ -380,6 +383,8 @@ std::vector<Setting> materialSettings(const Study &s, const json &record,
   if (bodies.is_object())
     for (auto it = bodies.begin(); it != bodies.end(); ++it)
       addMaterial(s, record, "/material/per_body/" + it.key(), bodyName(names, it.key()), out);
+  if (s.type == StudyType::Static)
+    addYielding(record, bodies.is_object(), out);
   return out;
 }
 
