@@ -5520,3 +5520,11 @@ one more solve. The warning `joint_matters:` names the modes for which it is mor
 mesh_error_percent?, most_from, not_known_for?}`, `scatter_percent`, `how` and `not_varied`. `ok` is false with `failed[]` when a variant did not
 solve. A run past the call budget returns `{state: "running", job_id}`, and `get_job` then gives the same reply. It saves no study and writes no
 files. The warning `meshes_differ:` means that part of a change comes from the mesh.
+
+## Bolts that bend (2026-12-27, additive)
+
+A bolt of `study.bolts` also bends and twists between its head and nut. `bolts.bolts[]` of `sim_run_static` and `sim_run_modal` has
+`bending_moment_nmm`, the larger one at head or nut, `bending_stress_mpa` and `used_with_bending`: the share of its strength that pull and
+bending take together, 1 when the whole section yields. `verdict` and `headline` follow it. `proof_used` stays the pull alone. In
+`shaking.*.bolts.bolts[]` there are `bending_stress_mpa` and `used_with_bending`, and `swing_stress_mpa` is that of pull and bending together
+at one spot of the thread. A joint that opens until its parts touch at a few points only is refused with an error that names the bolt.

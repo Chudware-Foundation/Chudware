@@ -6816,8 +6816,17 @@ static nlohmann::json fea_run_static_impl(
     // Inside a load cycle every contact begins at a few points (fea_fatigue.cpp).
     const bool begins = contact_resolution.few_points && study.value("inside_cycle", false);
     if (contact_enabled && !contact_resolution.resolved && few_points_error < 0.0 && !begins) {
+        std::string why = contact_resolution.reason;
+        // An open joint often still touches at an edge. Then smaller elements are no remedy, tighter bolts are.
+        if (contact_resolution.few_points && !bolt_report.is_null())
+            for (const json& bolt : bolt_report["bolts"])
+                if (bolt["clamp_kept"].is_number() && bolt["clamp_kept"].get<double>() < 0.05) {
+                    why = "the joint opens at " + bolt["name"].get<std::string>() + " under this load, and the parts still touch at a few "
+                          "points only. Raise the preload, or use larger or more bolts. (" + why + ")";
+                    break;
+                }
         json fail{{"ok", false},
-                  {"error", "fea_static: " + contact_resolution.reason},
+                  {"error", "fea_static: " + why},
                   {"contact", contact_json()},
                   {"notes", notes}};
         if (!bolt_report.is_null()) fail["bolts"] = bolt_report;

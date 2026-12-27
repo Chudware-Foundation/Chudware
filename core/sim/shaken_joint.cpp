@@ -11,13 +11,14 @@ namespace {
 using nlohmann::json;
 constexpr double kNone = std::numeric_limits<double>::infinity();
 constexpr double kPi = 3.14159265358979323846;
+constexpr Eigen::Index kBoltRows = 7;
 
 // Everything here is linear in the movement, so it is known for each term of it: one column each.
 struct Terms {
     Eigen::MatrixXd press;  // per point, N: how much harder it is pressed
     Eigen::MatrixXd clamp;  // per face, the sum of that
     Eigen::MatrixXd grip;   // four per face and bolt: the sideways force there, and its twist as a force
-    Eigen::MatrixXd bolt;   // three per bolt, N: pull and both sides
+    Eigen::MatrixXd bolt;   // seven per bolt: pull and both sides in N, and in N mm the bending at the head and at the nut
 };
 
 Terms read_terms(const TightJoint& joint, const ShakenPart& part) {
@@ -25,7 +26,7 @@ Terms read_terms(const TightJoint& joint, const ShakenPart& part) {
     const Eigen::Index points = static_cast<Eigen::Index>(joint.points.size()), faces = static_cast<Eigen::Index>(joint.faces.size()),
                        bolts = static_cast<Eigen::Index>(joint.bolts.size());
     Terms out{Eigen::MatrixXd::Zero(points, terms), Eigen::MatrixXd::Zero(faces, terms), Eigen::MatrixXd::Zero(4 * faces * bolts, terms),
-              Eigen::MatrixXd::Zero(3 * bolts, terms)};
+              Eigen::MatrixXd::Zero(kBoltRows * bolts, terms)};
     const std::size_t dofs = part.points.size();
     for (Eigen::Index t = 0; t < terms; ++t) {
         const double* u = t == 0 ? part.steady_shape.data() : part.mode_shapes.data() + static_cast<std::size_t>(t - 1) * dofs;
@@ -46,12 +47,15 @@ Terms read_terms(const TightJoint& joint, const ShakenPart& part) {
         }
         for (Eigen::Index b = 0; b < bolts; ++b) {
             const TightJoint::Bolt& bolt = joint.bolts[static_cast<std::size_t>(b)];
-            for (std::size_t r = 0; r < 3; ++r) {
+            Eigen::Matrix<double, 5, 1> carries;
+            for (std::size_t r = 0; r < 5; ++r) {
                 double e = 0.0;
                 for (std::size_t i = 0; i < bolt.seat.nodes.size(); ++i)
                     for (int c = 0; c < 3; ++c) e += bolt.seat.rows[r][i][static_cast<std::size_t>(c)] * u[3 * bolt.seat.nodes[i] + c];
-                out.bolt(3 * b + static_cast<Eigen::Index>(r), t) = (r == 0 ? bolt.k_axial : bolt.k_side) * e;
+                carries(static_cast<Eigen::Index>(r)) = bolt.seat.stiffness(r) * e;
             }
+            const auto bend = end_moments(bolt.length, carries.segment<2>(1), carries.segment<2>(3));
+            out.bolt.block<kBoltRows, 1>(kBoltRows * b, t) << carries.head<3>(), bend[0], bend[1];
         }
     }
     return out;
@@ -61,7 +65,7 @@ struct FaceWorst {
     double clamp_n = kNone, need_n = 0.0, have_n = 0.0, slip = kNone, slip_hz = 0.0;
 };
 struct BoltWorst {
-    double pull_n = 0.0, swing_n = 0.0, side_n = 0.0;
+    double pull_n = 0.0, swing_n = 0.0, side_n = 0.0, bend_nmm = 0.0, swing_mpa = 0.0, used = 0.0;
 };
 
 }  // namespace
@@ -98,10 +102,26 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
         const double slip = need > 1e-3 * joint.faces[f].friction * joint.faces[f].tightened_n ? have / need : kNone;
         if (slip < w.slip || (w.slip == kNone && need >= w.need_n)) w.slip = slip, w.need_n = need, w.have_n = have, w.slip_hz = hz;
     };
-    const auto see_bolt = [&](std::size_t b, double pull, double side) {
-        bolt[b].pull_n = std::max(bolt[b].pull_n, joint.bolts[b].pull_n + pull);
+    const auto see_bolt = [&](std::size_t b, double pull, double side, double bend) {
+        const TightJoint::Bolt& of = joint.bolts[b];
+        pull += of.pull_n;
+        bolt[b].pull_n = std::max(bolt[b].pull_n, pull);
         bolt[b].side_n = std::max(bolt[b].side_n, side);
+        bolt[b].bend_nmm = std::max(bolt[b].bend_nmm, bend);
+        bolt[b].used = std::max(bolt[b].used, pull_and_bending(pull / of.area_mm2 / of.proof_mpa, bend / of.section_mm3 / of.proof_mpa));
     };
+    // The stress in the thread swings with the pull and the bending together, most at one spot of its rim.
+    for (std::size_t b = 0; b < bolts; ++b) {
+        constexpr int kSpots = 24;
+        const TightJoint::Bolt& of = joint.bolts[b];
+        Eigen::Matrix<double, Eigen::Dynamic, kBoltRows> rim = Eigen::Matrix<double, Eigen::Dynamic, kBoltRows>::Zero(2 * kSpots, kBoltRows);
+        rim.col(0).setConstant(1.0 / of.area_mm2);
+        for (int k = 0; k < 2 * kSpots; ++k) {
+            const double turn = 2.0 * kPi * k / kSpots;
+            rim.block<1, 2>(k, k < kSpots ? 3 : 5) << std::cos(turn) / of.section_mm3, std::sin(turn) / of.section_mm3;
+        }
+        bolt[b].swing_mpa = largest_swing(rim * terms.bolt.middleRows(static_cast<Eigen::Index>(kBoltRows * b), kBoltRows) * r.waves, kind, sigmas).maxCoeff();
+    }
     const auto steady_grip = [&](std::size_t f, std::size_t b) -> const Eigen::Vector4d& { return joint.faces[f].grips[b].steady_n; };
 
     // The most that the shaking takes off each point or adds to it.
@@ -123,10 +143,16 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
                     }
                     see_face(f, joint.faces[f].clamp_n + now(clamp, f), need, hz);
                 }
-                for (std::size_t b = 0; b < bolts; ++b)
-                    see_bolt(b, now(pull, 3 * b), (joint.bolts[b].side_n + Eigen::Vector2d(now(pull, 3 * b + 1), now(pull, 3 * b + 2))).norm());
+                for (std::size_t b = 0; b < bolts; ++b) {
+                    const TightJoint::Bolt& of = joint.bolts[b];
+                    const std::size_t row = kBoltRows * b;
+                    const auto with = [&](const Eigen::Vector2d& steady, std::size_t at) {
+                        return (steady + Eigen::Vector2d(now(pull, row + at), now(pull, row + at + 1))).norm();
+                    };
+                    see_bolt(b, now(pull, row), with(of.side_n, 1), std::max(with(of.bend_nmm[0], 3), with(of.bend_nmm[1], 5)));
+                }
             }
-            for (std::size_t b = 0; b < bolts; ++b) bolt[b].swing_n = std::max(bolt[b].swing_n, std::abs(pull(static_cast<Eigen::Index>(3 * b), w)));
+            for (std::size_t b = 0; b < bolts; ++b) bolt[b].swing_n = std::max(bolt[b].swing_n, std::abs(pull(static_cast<Eigen::Index>(kBoltRows * b), w)));
         }
     } else {
         // Random: the parts are independent, so their squares add up. Shock: all may peak at once. The length of a force
@@ -142,9 +168,11 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
             see_face(f, joint.faces[f].clamp_n - most(terms.clamp, static_cast<Eigen::Index>(f), 1), need, 0.0);
         }
         for (std::size_t b = 0; b < bolts; ++b) {
-            const Eigen::Index row = static_cast<Eigen::Index>(3 * b);
+            const TightJoint::Bolt& of = joint.bolts[b];
+            const Eigen::Index row = static_cast<Eigen::Index>(kBoltRows * b);
+            const auto with = [&](const Eigen::Vector2d& steady, Eigen::Index at) { return steady.norm() + most(terms.bolt, row + at, 2); };
             bolt[b].swing_n = most(terms.bolt, row, 1);
-            see_bolt(b, bolt[b].swing_n, joint.bolts[b].side_n.norm() + most(terms.bolt, row + 1, 2));
+            see_bolt(b, bolt[b].swing_n, with(of.side_n, 1), std::max(with(of.bend_nmm[0], 3), with(of.bend_nmm[1], 5)));
         }
     }
     struct Area {
@@ -165,17 +193,24 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
     };
     char text[500];
     json rows = json::array(), clamped = json::array();
+    bool worst_bent = false;
     double worst_proof = 0.0, least_kept = kNone, least_slip = kNone, lifts = 0.0, closes = 0.0;
     for (std::size_t b = 0; b < bolts; ++b) {
         const TightJoint::Bolt& of = joint.bolts[b];
-        const double used = bolt[b].pull_n / of.proof_n, swing = bolt[b].swing_n / of.area_mm2;
+        const double used = bolt[b].used, pulled = bolt[b].pull_n / of.area_mm2 / of.proof_mpa, swing = bolt[b].swing_mpa,
+                     bending = bolt[b].bend_nmm / of.section_mm3;
         json row = {{"name", of.name}, {"bolt_force_n", six_digits(bolt[b].pull_n)}, {"added_by_shaking_n", six_digits(bolt[b].swing_n)},
-                    {"side_force_n", six_digits(bolt[b].side_n)}, {"proof_used", six_digits(used)}, {"swing_stress_mpa", six_digits(swing)}};
-        worst_proof = std::max(worst_proof, used);
+                    {"side_force_n", six_digits(bolt[b].side_n)}, {"bending_stress_mpa", six_digits(bending)}, {"proof_used", six_digits(pulled)},
+                    {"used_with_bending", six_digits(used)}, {"swing_stress_mpa", six_digits(swing)}};
+        if (used > worst_proof) worst_proof = used, worst_bent = used > 1.01 * pulled;
         if (used > 1.0) {
             lower("fail");
-            std::snprintf(text, sizeof text, "bolt_overloaded: under %s %s is pulled past its proof load and would stretch for good. Use a "
-                          "larger or stronger bolt, or more bolts.", what, of.name.c_str());
+            if (pulled > 1.0)
+                std::snprintf(text, sizeof text, "bolt_overloaded: under %s %s is pulled past its proof load and would stretch for good. Use a "
+                              "larger or stronger bolt, or more bolts.", what, of.name.c_str());
+            else
+                std::snprintf(text, sizeof text, "bolt_overloaded: under %s %s is pulled to %.3g %% of its proof load and bent with %.3g MPa besides. "
+                              "Together that stretches it for good. Use stiffer parts, or larger or more bolts.", what, of.name.c_str(), 100.0 * pulled, bending);
             warnings.push_back(text);
         } else if (used > 0.95) {
             lower("marginal");
@@ -184,7 +219,7 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
             row["endurance_fos"] = swing > 0.0 ? json(six_digits(std::min(of.endurance_mpa / swing, 15.0))) : json(15.0);
             if (swing > of.endurance_mpa) {
                 lower("marginal");
-                std::snprintf(text, sizeof text, "bolt_tires: under %s the pull in %s swings by %.3g MPa each way, more than the %.3g MPa its "
+                std::snprintf(text, sizeof text, "bolt_tires: under %s the stress in %s swings by %.3g MPa each way, more than the %.3g MPa its "
                               "thread stands for ever. It cracks after some time. Raise the preload, or use more or longer bolts.",
                               what, of.name.c_str(), swing, of.endurance_mpa);
                 warnings.push_back(text);
@@ -226,7 +261,7 @@ json shaken_joint(const TightJoint& joint, const ShakenPart& part, const ShakenS
     }
     std::string line = verdict == "pass" ? "The bolted joint holds." : verdict == "marginal" ? "The bolted joint holds with little margin."
                                                                                               : "The bolted joint is not strong enough.";
-    std::snprintf(text, sizeof text, " The hardest-worked bolt uses %.4g %% of its proof load", 100.0 * worst_proof);
+    std::snprintf(text, sizeof text, " The hardest-worked bolt uses %.4g %% of its proof load%s", 100.0 * worst_proof, worst_bent ? ", bending included" : "");
     line += text;
     if (faces > 0) std::snprintf(text, sizeof text, ", %.4g %% of the clamp is left", 100.0 * std::max(0.0, least_kept)), line += text;
     if (std::isfinite(least_slip)) std::snprintf(text, sizeof text, ", and the slip safety factor is %.4g", least_slip), line += text;

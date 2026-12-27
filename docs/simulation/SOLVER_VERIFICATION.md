@@ -563,8 +563,8 @@ the cycle; for random shaking it is three times the root mean square, and for a 
    never too high. The friction that is needed counts the force around each bolt and its twist, as in a contact study. ∎
 
 `clamp_kept`, `slip_safety_factor` and `proof_used` have the limits of the contact study. `endurance_fos` is what the thread stands for ever
-against the swing of its stress: VDI 2230's `0.85 (150/d + 45)` MPa, or Goodman beside the preload if that is less. Bending of the bolt is not
-in it. `lifts_off_percent` and `closes_percent` say how much of the pressed area comes apart for a moment, and how much of the open area
+against the swing of its stress, pull and bending together at the worst spot of its rim: VDI 2230's `0.85 (150/d + 45)` MPa, or Goodman beside
+the preload if that is less. `lifts_off_percent` and `closes_percent` say how much of the pressed area comes apart for a moment, and how much of the open area
 meets. Then the joint is softer one way and stiffer the other, and its frequency depends on the level. On two thin rings pulled at the rim
 the stiffness changed by 2 % one way and by 60 % the other when 30 % of the pressed area lifted. Above 25 % of either a warning
 says that the frequencies are approximate.
@@ -2436,8 +2436,10 @@ To run it again: `ctest -R fea_contact`, the cases that start with "glued".
 
 ### Bolts and welds in a contact study
 
-Here the bolts and welds hold real meshed parts together. A bolt is a spring between its head and nut,
-tightened first and loaded second. A weld ties the parts along its line. The cases are the `bolts:` and
+Here the bolts and welds hold real meshed parts together. A bolt is a short beam between its head and nut: it
+stretches, bends, shears and twists. It is tightened first and loaded second. Whether pull and bending together
+stretch it for good follows from a round section that has yielded all through, which is exact for a metal that
+does not harden. A weld ties the parts along its line. The cases are the `bolts:` and
 `welds:` tests in `core/tests/test_fea_contact.cpp`: two steel rings with one M10 bolt at 20 kN, and a 6 mm rib
 on a plate with a 3 mm fillet weld on each side.
 
@@ -2455,6 +2457,8 @@ on a plate with a 3 mm fillet weld on each side.
 | Butt weld through a bent 10 mm plate, two meshes, its line on the face or in the middle | `6 M / (w t²)`, 180 MPa | below 2 % |
 | Butt weld half through that plate, bent open | `6 M / (w d²)`, 360 MPa | below 5 % |
 | Bending stress beside the welds of an 8 mm rib, same three meshes | Force times height over section modulus, 48.5 MPa | 14 % and 5 % below, 3 % above |
+| Bending in a bolt that alone holds a ring, pulled 0.1 mm beside its axis | Pull times distance, 3200 N mm and 51.4 MPa | below 0.05 % |
+| Bending in the bolt under a slow sideways shaking | The contact study with the same steady push, 0.750 MPa | 0.1 % |
 | Frequencies of the joint with a ton on its rim, along the bolt and across | `√(k/m)/2π`, `k` from the contact study under a small force | 0.01 % and 0.05 % |
 | The same with faces glued all over | The same | 12 times too high along the bolt |
 
@@ -2468,7 +2472,11 @@ for tipping: check that by hand. The results say both.
 **Not checked against anything independent:** several bolts sharing an off-centre load, prying, welds loaded
 along their length, the peak stress at the ends of a weld, and the width of the zone that the heat of
 welding softens. Its strength comes from EN 1999-1-1 for common aluminum alloys and is an estimate, marked as one,
-for cold-worked and high-strength steels. No case was compared with another program or a physical test.
+for cold-worked and high-strength steels.
+
+**Measured.** NASA pulled on a cap held by one bolt and measured the force in the bolt with strain gauges, at three
+preloads. The solver comes within 1.6 % while the joint stays closed and reads up to 7 % low as it opens
+([bolted cap](../../benchmarks/measured/README.md)). For welds no case was compared with another program or a physical test.
 
 **Welds under a repeated load.** A fatigue study gives each weld a life of its own by the rules of the International
 Institute of Welding (IIW-1823-07). Before, it gave a welded part the life of plain metal, which can be endless where the
@@ -2489,7 +2497,7 @@ The rules hold for steel and aluminum; other metals get no weld life. They descr
 no case was compared with a fatigue test. A crack from the root of a weld on one side only is not checked, and for parts
 drawn as one solid neither is a crack through the weld.
 
-The results list what they leave out next to the verdict: bending and side shear in the bolt itself, stripped
+The results list what they leave out next to the verdict: side shear in the bolt itself, stripped
 threads, repeated loads, loosening, and tearing at the edge of a hole; for welds the peak stress at the ends and
 root, repeated loads (run a fatigue or a vibration study for those), flaws, and a one-sided fillet weld being bent open.
 

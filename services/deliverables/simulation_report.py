@@ -67,7 +67,7 @@ _LABELS = {
     "solid_kappa": "Solid conductivity (W/m·K)", "h_w_m2k": "Convection (W/m²·K)",
     "cd": "Drag coefficient", "cl": "Lift coefficient", "cp_max": "Maximum Cp",
     "cp_min": "Minimum Cp", "vmax_mps": "Maximum speed (m/s)",
-    "proof_used": "Used of proof load", "clamp_kept": "Clamp kept",
+    "proof_used": "Pull of proof load", "used_with_bending": "Used with bending", "clamp_kept": "Clamp kept",
     "slip_safety_factor": "Safety against sliding", "force_per_length_n_mm": "Force per length (N/mm)",
     "haz_yield_mpa": "Yield beside the weld (MPa)", "beside_stress_mpa": "Stress beside the weld (MPa)",
     "beside_safety_factor": "Safety beside the weld", "haz_basis": "Where the yield beside the weld comes from",
@@ -193,7 +193,7 @@ def _joints(result):
         if key == "bolts":
             out += _records("Each bolt", joint.get("bolts"),
                             ("name", "size", "grade", "preload_n", "bolt_force_n", "bolt_stress_mpa", "proof_used",
-                             "head_pressure_mpa"))
+                             "bending_stress_mpa", "used_with_bending", "head_pressure_mpa"))
             out += _records("Clamped faces", joint.get("clamped_faces"),
                             ("group", "clamp_tightened_n", "clamp_in_service_n", "clamp_kept",
                              "friction_needed_n", "friction_available_n", "slip_safety_factor"))

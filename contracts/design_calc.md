@@ -69,14 +69,14 @@ Calculators: `bolt_select`, `bolted_joint`, `bolt_torque`, `tapped_hole`, `pin_j
 - `grade` defaults to 8.8 (SAE5 for inch sizes), `washers` to true.
 
 The study is solved twice: tightened with no other load, then with the working loads while each
-bolt is a spring of its own stiffness (Shigley Eq. 8-17). `loads` may be empty, which reports
+bolt is a short beam of its own stiffness (along it Shigley Eq. 8-17). `loads` may be empty, which reports
 the tightened joint. Bolts cannot be combined with `material.plasticity`. Contact between the
 clamped parts resists sliding in this study; the friction that takes is reported against
 `bolt_friction` times the clamp, and a joint that needs more than it has fails.
 
 The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumptions`, `not_checked`,
-`bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, proof_load_n,
-proof_used, head_pressure_mpa, head_pressure_limit_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share, clamp_kept`: what is left of the clamp around this bolt) and
+`bolts[]` (`bolt_force_n, added_by_load_n, side_force_n, bolt_stress_mpa, bending_moment_nmm, bending_stress_mpa, proof_load_n,
+proof_used`: of the pull alone, `used_with_bending`: of both together, which the verdict takes, `head_pressure_mpa, head_pressure_limit_mpa, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share, clamp_kept`: what is left of the clamp around this bolt) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
 

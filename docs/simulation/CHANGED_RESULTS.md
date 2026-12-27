@@ -32,6 +32,7 @@ and on which side.
 | All with a yield strength | A material without one was given 250 MPa | Either | 0.4.2 and older | after 0.4.2 |
 | All with fixed faces | On coarse elements the stress read at a clamp was cut down to the highest node | Unsafe: up to 12 % too low | 0.4.1, 0.4.2 | after 0.4.2 |
 | Butt welds | Bending through the plate did not count for the stress in the weld: 9 MPa where it carried 180 | Unsafe | 0.4.2 | after 0.4.2 |
+| Bolts | Bending in a bolt was left out, and a joint that opened all round was refused | Unsafe where parts tilt or slide over each other | 0.4.2 | after 0.4.2 |
 | Bolts | A joint that opened at one bolt could pass, because the clamp left at the others was added to it | Unsafe | 0.4.2 | after 0.4.2 |
 | Glued parts, contact | A joint between two bodies that do not meet was left out, and only a list in the result said so | Unsafe | 0.4.2 and older | after 0.4.2 |
 | Yielding | With a yield strength of its own in the yielding law, stress and safety factor followed the one of the material | Either | 0.4.2 and older | after 0.4.2 |

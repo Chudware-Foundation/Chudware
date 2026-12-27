@@ -224,11 +224,17 @@ bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& err
             const double grip = between + (s.tapped ? washer + 0.5 * t.d : 2.0 * washer);
             const double length = mechanical::standard_bolt_length(
                 grip + (s.tapped ? t.d : t.nut_height + 2.0 * t.pitch), t.inch);
-            s.k_axial = mechanical::bolt_stiffness(t, g.E, grip, length - t.thread_length(length));
+            const double unthreaded = length - t.thread_length(length);
+            s.k_axial = mechanical::bolt_stiffness(t, g.E, grip, unthreaded);
             // Sideways the shank is a short beam held square at both ends, bending plus shear.
             const double EI = g.E * kPi * std::pow(t.d, 4) / 64.0;
             const double shear = 12.0 * EI / (0.9 * (g.E / 2.6) * t.shank_area() * grip * grip);
             s.k_side = 12.0 * EI / (std::pow(grip, 3) * (1.0 + shear));
+            // Turned against each other, its ends bend the shank and the thinner thread one after the other.
+            const double shank = std::clamp(unthreaded, 0.0, grip), thin = std::pow(kPi * t.d * t.d / 4.0 / s.area, 2);
+            s.k_bend = EI / (shank + (grip - shank) * thin);
+            s.k_twist = s.k_bend / 1.3;
+            s.length = grip;
             if (b.contains("preload_n") && b.contains("torque_nm")) return fail("give preload_n or torque_nm, not both");
             const double K = b.value("nut_factor", 0.20);
             if (!(K > 0.03) || K > 0.6) return fail("nut_factor must be between 0.03 and 0.6");
@@ -299,6 +305,8 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
     const Eigen::Vector3d side1 = axis.unitOrthogonal(), side2 = axis.cross(side1);
     out.preload_n = spec.preload;
     out.k_side = spec.k_side;
+    out.k_bend = spec.k_bend;
+    out.k_twist = spec.k_twist;
     const auto add = [&](const Seat& seat, double sign, const Eigen::Vector3d& end) {
         for (std::size_t i = 0; i < seat.all.nodes.size(); ++i) {
             const Eigen::Vector3d pull = sign * (seat.all.follow(points, i, end).transpose() * axis);
@@ -308,10 +316,13 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
         const RemotePoint& rp = seat.few;
         for (std::size_t i = 0; i < rp.nodes.size(); ++i) {
             out.nodes.push_back(rp.nodes[i]);
-            const Eigen::Vector3d rows[3] = {sign * (rp.follow(points, i, end).transpose() * axis),
-                                             sign * (rp.follow(points, i, middle).transpose() * side1),
-                                             sign * (rp.follow(points, i, middle).transpose() * side2)};
-            for (std::size_t r = 0; r < 3; ++r) out.rows[r].push_back({rows[r].x(), rows[r].y(), rows[r].z()});
+            const Eigen::Vector3d rows[] = {sign * (rp.follow(points, i, end).transpose() * axis),
+                                            sign * (rp.follow(points, i, middle).transpose() * side1),
+                                            sign * (rp.follow(points, i, middle).transpose() * side2),
+                                            sign * rp.turn(points, i, side1),
+                                            sign * rp.turn(points, i, side2),
+                                            sign * rp.turn(points, i, axis)};
+            for (std::size_t r = 0; r < out.rows.size(); ++r) out.rows[r].push_back({rows[r].x(), rows[r].y(), rows[r].z()});
         }
     };
     add(*H, -1.0, spec.head);
@@ -419,9 +430,9 @@ static TightJoint tight_joint(const std::vector<double>& points, const std::vect
         }
     for (std::size_t b = 0; b < bolts.size(); ++b) {
         const BoltSpec& s = specs[b];
-        out.bolts.push_back({s.name, bolts[b], (s.nut - s.head).normalized(), s.k_axial, s.k_side, 0.0, s.area, s.area * s.proof, s.endurance});
-        for (std::size_t r = 0; r < 3; ++r) {
-            RowSpring spring{{}, r == 0 ? specs[b].k_axial : specs[b].k_side};
+        out.bolts.push_back({s.name, bolts[b], (s.nut - s.head).normalized(), 0.0, s.area, s.section_modulus(), s.length, s.proof, s.endurance});
+        for (std::size_t r = 0; r < bolts[b].rows.size(); ++r) {
+            RowSpring spring{{}, bolts[b].stiffness(r)};
             for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)
                 for (int d = 0; d < 3; ++d) spring.row.emplace_back(3 * bolts[b].nodes[i] + d, bolts[b].rows[r][i][static_cast<std::size_t>(d)]);
             out.springs.push_back(std::move(spring));
@@ -498,6 +509,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         if (verdict != "fail") verdict = to;
     };
     double worst_proof = 0.0;
+    bool worst_bent = false;
     std::vector<double> squeeze_limits(bolts.size(), 0.0);
     for (std::size_t i = 0; i < bolts.size(); ++i) {
         const BoltSpec& s = specs[i];
@@ -505,12 +517,17 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         const Eigen::Vector2d sideways(bolts[i].stretch(last.displacement, 1) - bolts[i].stretch(first.displacement, 1),
                                        bolts[i].stretch(last.displacement, 2) - bolts[i].stretch(first.displacement, 2));
         const double side = s.k_side * sideways.norm();
-        if (joint) joint->bolts[i].pull_n = tension, joint->bolts[i].side_n = s.k_side * sideways;
-        const double proof_load = s.area * s.proof, used = tension / proof_load;
+        const auto now = [&](int row) { return bolts[i].stiffness(static_cast<std::size_t>(row)) * bolts[i].stretch(last.displacement, row); };
+        const auto bend = end_moments(s.length, {now(1), now(2)}, {now(3), now(4)});
+        const double moment = std::max(bend[0].norm(), bend[1].norm());
+        if (joint) joint->bolts[i].pull_n = tension, joint->bolts[i].side_n = s.k_side * sideways, joint->bolts[i].bend_nmm = bend;
+        const double proof_load = s.area * s.proof, bending = moment / s.section_modulus();
+        const double used = pull_and_bending(tension / proof_load, bending / s.proof);
         const double parts = squash[i] > 0.0 ? s.preload / squash[i] : 0.0;
         json row = {{"name", s.name}, {"size", s.size}, {"grade", s.grade}, {"preload_n", s.preload},
                     {"bolt_force_n", tension}, {"added_by_load_n", tension - s.preload}, {"side_force_n", side},
-                    {"bolt_stress_mpa", tension / s.area}, {"proof_load_n", proof_load}, {"proof_used", used},
+                    {"bolt_stress_mpa", tension / s.area}, {"bending_moment_nmm", moment}, {"bending_stress_mpa", bending},
+                    {"proof_load_n", proof_load}, {"proof_used", tension / proof_load}, {"used_with_bending", used},
                     {"bolt_stiffness_n_per_mm", s.k_axial}, {"parts_stiffness_n_per_mm", parts},
                     {"load_share", parts > 0.0 ? json(s.k_axial / (s.k_axial + parts)) : json(nullptr)}};
         {
@@ -527,10 +544,13 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             }
         }
         rows.push_back(std::move(row));
-        worst_proof = std::max(worst_proof, used);
+        if (used > worst_proof) worst_proof = used, worst_bent = used > 1.01 * tension / proof_load;
         if (used > 1.0) {
             lower("fail");
-            warnings.push_back(s.name + " is pulled past its proof load and would stretch for good. Use a larger or stronger bolt, or more bolts.");
+            warnings.push_back(tension > proof_load
+                                   ? s.name + " is pulled past its proof load and would stretch for good. Use a larger or stronger bolt, or more bolts."
+                                   : s.name + " is pulled to " + num(100.0 * tension / proof_load) + " % of its proof load and bent with " + num(bending) +
+                                         " MPa besides. Together that stretches it for good. Use stiffer parts, or larger or more bolts.");
         } else if (used > 0.95) {
             lower("marginal");
         }
@@ -593,15 +613,15 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     }
     std::string line = verdict == "pass" ? "The bolted joint holds." : verdict == "marginal" ? "The bolted joint holds with little margin."
                                                                                               : "The bolted joint is not strong enough.";
-    line += " The hardest-worked bolt uses " + num(100.0 * worst_proof) + " % of its proof load, " +
+    line += " The hardest-worked bolt uses " + num(100.0 * worst_proof) + " % of its proof load" + (worst_bent ? ", bending included, " : ", ") +
             num(100.0 * std::max(0.0, least_kept)) + " % of the clamp is left" + least_at;
     if (std::isfinite(least_slip)) line += ", and the slip safety factor is " + num(least_slip);
     report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", solved_friction ? json(nullptr) : json(friction)}, {"bolts", rows},
               {"clamped_faces", faces}, {"warnings", warnings},
-              {"not_checked", {"bending and side shear in the bolt itself", "stripping of the threads",
+              {"not_checked", {"side shear in the bolt itself", "stripping of the threads",
                                "repeated loads", "bolts working loose", "tearing at the edge of a hole"}},
               {"assumptions",
-               {"Each bolt is a spring between its head and nut seats, tightened first and loaded second.",
+               {"Each bolt is a short beam between its head and nut seats, tightened first and loaded second.",
                 "Results are for the preload given. Real preload varies by about 30 % with a torque wrench; the "
                 "bolted_joint calculator checks the loosest and tightest bolt.",
                 "The pressure under a head or nut is even over the ring it covers.",

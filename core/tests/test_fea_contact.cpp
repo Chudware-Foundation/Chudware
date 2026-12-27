@@ -3408,10 +3408,10 @@ TEST_CASE("bolts: shaking loads the joint with the mass that it carries") {
         REQUIRE(out["ok"] == true);
         return out;
     };
-    const auto still = [&](double fz) {
+    const auto still = [&](double fz, double fx = 0.0) {
         auto s = study;
         s.erase("masses");
-        s["loads"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"type", "force"}, {"vector", {0, 0, fz}}}});
+        s["loads"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"type", "force"}, {"vector", {fx, 0, fz}}}});
         const auto out = chudware::sim::fea_run_static(s);
         REQUIRE(out["ok"] == true);
         return out["bolts"];
@@ -3452,6 +3452,12 @@ TEST_CASE("bolts: shaking loads the joint with the mass that it carries") {
         } else {
             CHECK(bolts["clamped_faces"][0]["slip_safety_factor"].get<double>() ==
                   doctest::Approx(0.15 * 20000.0 / bolts["clamped_faces"][0]["friction_needed_n"].get<double>()).epsilon(0.02));
+            // The bending of the bolt, against the same steady push in a study with contact.
+            const auto gentle = shaken({1, 0, 0}, 0.1)["shaking"]["sine"]["bolts"]["bolts"][0];
+            const double pushed = still(0.0, 0.1 * sine)["bolts"][0]["bending_stress_mpa"].get<double>();
+            MESSAGE("the bolt bends with ", gentle["bending_stress_mpa"].dump(), " MPa, pushed ", pushed);
+            CHECK(gentle["bending_stress_mpa"].get<double>() == doctest::Approx(pushed).epsilon(0.01));
+            CHECK(gentle["swing_stress_mpa"].get<double>() == doctest::Approx(pushed).epsilon(0.01));
             const auto harder = shaken({1, 0, 0}, 3.0);
             CHECK(harder["shaking"]["sine"]["bolts"]["verdict"] == "fail");
             CHECK(harder["warnings"].dump().find("joint_slips: under the sine") != std::string::npos);
@@ -3553,7 +3559,7 @@ TEST_CASE("bolts: a bolted part swings as fast as its tightened joint is stiff")
     CHECK(adrift["joint"]["joined_hz"][5].is_null());
     // The rings nod against each other, which joined ones do not.
     CHECK(adrift["joint"]["joined_hz"][6].is_null());
-    CHECK(adrift["warnings"].dump().find("mode 7 between 3995 and above ") != std::string::npos);
+    CHECK(adrift["warnings"].dump().find("mode 7 between 3996 and above ") != std::string::npos);
 
     study.erase("bolts");
     CHECK(chudware::sim::fea_run_modal(study, 3)["error"].get<std::string>().find("needs the bolts") != std::string::npos);
@@ -3790,12 +3796,67 @@ TEST_CASE("bolts: a pull is shared between the bolt and the joint") {
     // Past the preload the joint is open and the bolt takes the lot, whatever was assumed.
     out = rings.run(0, 30000);
     INFO(out.dump().substr(0, 400));
-    if (out["ok"] == true) {
-        CHECK(out["bolts"]["verdict"] == "fail");
-        CHECK(out["bolts"]["bolts"][0]["bolt_force_n"].get<double>() > 29000);
-    } else {
-        CHECK(out["error"].get<std::string>().find("open") != std::string::npos);
+    REQUIRE(out["ok"] == true);
+    CHECK(out["bolts"]["verdict"] == "fail");
+    CHECK(out["bolts"]["bolts"][0]["bolt_force_n"].get<double>() == doctest::Approx(30000).epsilon(1e-3));
+}
+
+TEST_CASE("bolts: a pull and a bending moment together use up a round section") {
+    using chudware::sim::pull_and_bending;
+    CHECK(pull_and_bending(0.75, 0.0) == 0.75);
+    CHECK(pull_and_bending(0.0, 16.0 / (3.0 * M_PI)) == doctest::Approx(1.0));
+    // Yielding all through about a line at half its radius, by adding up strips of the circle.
+    double area = 0.0, pull = 0.0, moment = 0.0, inertia = 0.0;
+    constexpr int kStrips = 200000;
+    for (int i = 0; i < kStrips; ++i) {
+        const double y = -1.0 + (i + 0.5) * 2.0 / kStrips, strip = 2.0 * std::sqrt(1.0 - y * y) * 2.0 / kStrips;
+        const double stress = y > -0.5 ? 1.0 : -1.0;
+        area += strip, pull += stress * strip, moment += stress * y * strip, inertia += y * y * strip;
     }
+    CHECK(pull_and_bending(pull / area, moment / inertia) == doctest::Approx(1.0).epsilon(1e-5));
+    CHECK(pull_and_bending(0.5 * pull / area, 0.5 * moment / inertia) == doctest::Approx(0.5).epsilon(1e-5));
+}
+
+TEST_CASE("bolts: a part that one bolt alone still holds bends that bolt") {
+    // Two rings that no longer touch hang on the bolt. A pull beside its axis turns the upper one until the bolt
+    // carries pull times distance: known from the balance of the ring alone.
+    Mesh m;
+    add_tube(m, 6, 32, 4, 5.5, 14.0, 0.0, 20.0, 0.0, 0.0);
+    add_tube(m, 6, 32, 4, 5.5, 14.0, 20.0, 20.0, 0.0, 0.0);
+    nlohmann::json held = nlohmann::json::array(), pulled = nlohmann::json::array();
+    for (std::size_t i = 0; i < m.points.size(); i += 3) {
+        const nlohmann::json p = {m.points[i], m.points[i + 1], m.points[i + 2]};
+        const double r = std::hypot(m.points[i], m.points[i + 1]);
+        if (r > 13.9 && m.points[i + 2] < 1e-6) held.push_back(p);
+        if (r > 11.0 && m.points[i + 2] > 40 - 1e-6) pulled.push_back(p);
+    }
+    const double pull = 32000.0;
+    const auto hang = [&](double beside) { return chudware::sim::fea_run_static(
+        {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 4},
+         {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}},
+         {"fixtures", nlohmann::json::array({{{"points", held}, {"tol_mm", 0.001}}})},
+         {"loads", nlohmann::json::array({{{"faces", {{"points", pulled}, {"tol_mm", 0.001}}}, {"type", "force"},
+                                           {"vector", {0, 0, pull}}, {"moment", {0, -pull * beside, 0}}}})},
+         {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
+         {"bolts", nlohmann::json::array({nlohmann::json{{"head", {0, 0, 40}}, {"nut", {0, 0, 0}}, {"size", "M10"},
+                                                         {"grade", "12.9"}, {"preload_n", 20000}}})}}); };
+    const double beside = 0.1;
+    const auto out = hang(beside);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const auto& bolt = out["bolts"]["bolts"][0];
+    CHECK(out["bolts"]["clamped_faces"][0]["clamp_in_service_n"].get<double>() < 1.0);
+    CHECK(bolt["bolt_force_n"].get<double>() == doctest::Approx(pull).epsilon(1e-3));
+    CHECK(bolt["bending_moment_nmm"].get<double>() == doctest::Approx(pull * beside).epsilon(0.01));
+    const double d = 2.0 * std::sqrt(58.0 / M_PI);  // of the 58 mm2 that pull on an M10 thread
+    CHECK(bolt["bending_stress_mpa"].get<double>() == doctest::Approx(32.0 * pull * beside / (M_PI * d * d * d)).epsilon(0.015));
+    CHECK(bolt["used_with_bending"].get<double>() > bolt["proof_used"].get<double>());
+    CHECK(out["bolts"]["verdict"] == "fail");
+
+    // Farther beside the axis the ring turns until its edge touches again: said as an open joint, not as a coarse mesh.
+    const auto leans = hang(0.5);
+    CHECK(leans["ok"] == false);
+    CHECK(leans["error"].get<std::string>().find("the joint opens at bolt 1") != std::string::npos);
 }
 
 TEST_CASE("bolts: a joint that opens at one bolt fails although the rest stays clamped") {

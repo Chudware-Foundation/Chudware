@@ -440,6 +440,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
   const char *forceU = kit::unitText(u.force);
   const auto percent = [](double v) { return kit::fmtValue(100.0 * v, 3) + " %"; };
   const auto force = [&](double n) { return kit::fmtQuantity(n * u.forceFromN, forceU); };
+  const auto stress = [&](double mpa) { return kit::fmtQuantity(mpa * u.stressFromMpa, kit::unitText(u.stress)); };
   const auto rowsOf = [](const json &report, const char *key) {
     return report.contains(key) && report[key].is_array() ? report[key] : json::array();
   };
@@ -486,9 +487,9 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
 
   // The bolts and the faces they clamp. `shaken`: at the worst moment of the shaking.
   const auto boltTables = [&](const json &report, bool shaken) {
-    table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Of proof load"}, "Bolt",
+    table("bolts", rowsOf(report, "bolts"), "proof_used", {"Pull", "Strength used"}, "Bolt",
           [&](const json &b, kit::MetricRow &row, std::string &tip) {
-            const double used = numberOf(b, "proof_used", 0.0);
+            const double pulled = numberOf(b, "proof_used", 0.0), used = numberOf(b, "used_with_bending", pulled);
             row.metric = textOf(b, "name", "Bolt");
             row.values = {{force(numberOf(b, "bolt_force_n", 0.0))},
                           {percent(used), used > 1.0    ? kit::Tone::Err
@@ -503,6 +504,9 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                     force(numberOf(b, "preload_n", 0.0)) + ". The load adds " +
                     force(numberOf(b, "added_by_load_n", 0.0)) + " along the bolt and " +
                     force(numberOf(b, "side_force_n", 0.0)) + " sideways.";
+            tip += " Its pull is " + percent(pulled) + " of the proof load";
+            double bending = 0.0;
+            tip += finiteNumber(b, "bending_stress_mpa", bending) ? ", and it bends with " + stress(bending) + "." : ".";
           });
     table("clamp", rowsOf(report, "clamped_faces"), "friction_needed_n",
           {"Clamp left", "Slip safety"}, "Clamped faces",
@@ -572,7 +576,6 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       const bool shock = std::string_view(kind) == "shock";
       if (kit::cardBegin((std::string("welds_") + kind).c_str(), title, "study_contact")) {
         kit::inlineStatus(textOf(report, "headline", "").c_str(), verdictTone(textOf(report, "verdict", "")));
-        const auto stress = [&](double mpa) { return kit::fmtQuantity(mpa * u.stressFromMpa, kit::unitText(u.stress)); };
         table("shaken_welds", rowsOf(report, "welds"), "used", {"Weld used", shock ? "Metal beside it" : "Lasts"}, "Weld",
               [&](const json &w, kit::MetricRow &row, std::string &tip) {
                 row.metric = textOf(w, "name", "Weld");

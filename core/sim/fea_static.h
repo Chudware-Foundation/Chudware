@@ -341,9 +341,13 @@ struct BondSpring {
 };
 
 // A bolt (or stud) as the solver sees it: a force between two seats, each the mean motion of
-// its patch of nodes (RemotePoint). With e = sum(row_i . u_i) for each of its three rows:
+// its patch of nodes (RemotePoint). With e = sum(row_i . u_i) for each of its six rows:
 //
 //   tension = preload_n + force_n + k_axial * e_axial,   side force = k_side * e_side
+//   moment in the middle = k_bend * e_bend,              torque = k_twist * e_twist
+//
+// The side rows compare the seats at the middle of the bolt, where bending alone moves neither, so together these are
+// a beam clamped at both seats.
 //
 // Tightening is preload_n alone, with k_axial = 0 (the wrench holds the force while the parts
 // squash); in service k_axial is the real stiffness and force_n the offset that reproduces the
@@ -352,13 +356,16 @@ struct BondSpring {
 // there couples to every other. The preload has no such cost and goes to all of them.
 struct FeaBolt {
     std::vector<int> nodes;
-    std::array<std::vector<std::array<double, 3>>, 3> rows;  // axial, side, side; per node
+    std::array<std::vector<std::array<double, 3>>, 6> rows;  // axial, side, side, bend, bend, twist; per node
     std::vector<int> seat_nodes;
     std::vector<std::array<double, 3>> seat_pull;  // axial, per seat node
     double preload_n = 0.0, force_n = 0.0;
-    double k_axial = 0.0, k_side = 0.0;  // N/mm
+    double k_axial = 0.0, k_side = 0.0;   // N/mm
+    double k_bend = 0.0, k_twist = 0.0;   // N mm per radian
     double seat_area = 0.0;              // mm^2 of part under the head or nut, the smaller one
     double ultimate_over_yield = 1.0;    // of the part under it; 1 when the ultimate is not known
+
+    double stiffness(std::size_t row) const { return row == 0 ? k_axial : row < 3 ? k_side : row < 5 ? k_bend : k_twist; }
 
     double stretch(const std::vector<double>& u, int row) const {
         double e = 0.0;

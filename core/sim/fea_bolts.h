@@ -11,6 +11,9 @@
 // what the clamp can supply, which is the test of whether the grip was real.
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <string>
 #include <unordered_set>
@@ -23,6 +26,8 @@
 
 namespace chudware::sim {
 
+constexpr double kBoltPi = 3.14159265358979323846;
+
 struct BoltSpec {
     std::string name, size, grade;
     Eigen::Vector3d head = Eigen::Vector3d::Zero();  // on the bolt axis, on the face under the head
@@ -31,12 +36,39 @@ struct BoltSpec {
     double d = 0.0, seat_radius = 0.0, engagement = 0.0;  // mm
     double preload = 0.0, area = 0.0, proof = 0.0;        // N, mm^2, MPa
     double k_axial = 0.0, k_side = 0.0;                   // N/mm
-    double endurance = 0.0;                               // MPa: how far the pull may swing each way, for ever
+    double k_bend = 0.0, k_twist = 0.0;                   // N mm per radian
+    double length = 0.0;                                  // mm between the seats that hold it
+    double endurance = 0.0;                               // MPa: how far its stress may swing each way, for ever
+
+    double section_modulus() const { return area * std::sqrt(area / kBoltPi) / 4.0; }  // of the thread, mm^3
 };
 
 // {"head", "nut", "size", "grade"?, "preload_n"? | "torque_nm"? + "nut_factor"?, "tapped"?,
 //  "engagement_mm"?, "washers"?, "name"?}. False with a reason a user can act on.
 bool parse_bolts(const nlohmann::json& bolts, std::vector<BoltSpec>& out, std::string& error);
+
+// The bending moment at both ends of a bolt, N mm about its two side directions, from the side force and the moment in
+// the middle.
+inline std::array<Eigen::Vector2d, 2> end_moments(double length, const Eigen::Vector2d& side_n, const Eigen::Vector2d& middle_nmm) {
+    const Eigen::Vector2d lever = 0.5 * length * Eigen::Vector2d(-side_n.y(), side_n.x());
+    return {middle_nmm + lever, middle_nmm - lever};
+}
+
+// How much of a round bar is used by a pull and a bending moment together, as a share of what makes it yield all through:
+// `pull` in shares of area * strength, `bending` in shares of section modulus * strength. Without bending it is `pull`.
+inline double pull_and_bending(double pull, double bending) {
+    const double m = bending * 3.0 * kBoltPi / 16.0;  // all through, a round bar carries 16 / (3 pi) of its elastic moment
+    if (!(m > 1e-9 * std::abs(pull))) return pull;
+    if (!(pull > 0.0)) return m;
+    // Yielding all through, the bar carries (2 t + sin 2 t) / pi of its pull beside cos^3 t of its moment.
+    const auto carries = [](double t) { return (2.0 * t + std::sin(2.0 * t)) / kBoltPi; };
+    double low = 0.0, high = 0.5 * kBoltPi;
+    for (int i = 0; i < 60; ++i) {
+        const double t = 0.5 * (low + high);
+        (pull * std::pow(std::cos(t), 3) > m * carries(t) ? low : high) = t;
+    }
+    return std::hypot(pull, m) / std::hypot(carries(low), std::pow(std::cos(low), 3));
+}
 
 // The disc a bolt head, nut or washer presses on; the hole in the part is not in it.
 struct BoltSeat {
@@ -82,8 +114,9 @@ struct TightJoint {
         std::string name;
         FeaBolt seat;
         Eigen::Vector3d axis;
-        double k_axial = 0.0, k_side = 0.0, pull_n = 0.0, area_mm2 = 0.0, proof_n = 0.0, endurance_mpa = 0.0;
+        double pull_n = 0.0, area_mm2 = 0.0, section_mm3 = 0.0, length = 0.0, proof_mpa = 0.0, endurance_mpa = 0.0;
         Eigen::Vector2d side_n = Eigen::Vector2d::Zero();
+        std::array<Eigen::Vector2d, 2> bend_nmm = {Eigen::Vector2d::Zero(), Eigen::Vector2d::Zero()};  // at head and nut
     };
     std::vector<Point> points;
     std::vector<Face> faces;

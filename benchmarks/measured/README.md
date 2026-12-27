@@ -8,11 +8,12 @@ for tests of your own.
 python -m benchmarks.measured.twisted_plates      # about a minute
 python -m benchmarks.measured.notched_sheets      # about five minutes
 python -m benchmarks.measured.bolted_beams        # about two minutes
+python -m benchmarks.measured.bolted_cap          # about six minutes
 ```
 
 The first two take `--quick`. Run them from the root of the checkout, in the environment of
 [Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first two lay out their elements
-themselves, so they judge the solver and not the mesher. The third builds its parts with the CAD tools and lets Chudware mesh them.
+themselves, so they judge the solver and not the mesher. The others build their parts with the CAD tools and let Chudware mesh them.
 
 ## What is here
 
@@ -21,6 +22,7 @@ themselves, so they judge the solver and not the mesher. The third builds its pa
 | [Twisted plates](twisted_plates.json), [NASA RP-1150](https://ntrs.nasa.gov/citations/19860001112): 20 machined aluminium plates held at one end, in two laboratories | 162 natural frequencies | Half of them within 6.5 %, nearly all too high. The report's best calculation differs from the measurements in the same way, and from ours by about 1 % |
 | [Notched sheets](notched_sheets.json), [NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288): 6 aluminium sheets with notches or fillets, pulled until they yielded at the root | Stress at the root from strain gauges, 6 elastic and 31 yielding | Elastic: +5 to +6 % at the notches, −5 and −8 % at two fillets, +14 % at the widest fillet. Yielding: within 2.5 % for 29 of 31 loads, at most 5.2 % |
 | [Bolted beams](bolted_beams.json), [SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568): two steel beams bolted together at both ends, hung free, and each beam alone | 5 frequencies of each beam, 8 of the pair | Each beam: −1.8 to −2.2 %. The pair, with the modulus that fits the single beams: within 0.7 % for the five modes that hardly work the joint, −4.2 to −4.8 % for the three that do. With the pads joined all over those three read +1.5 to +2.9 % |
+| [Bolted cap](bolted_cap.json), [NASA/TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461): a steel cap on a spacer, held by one bolt and pulled at its rim | Force in the bolt at 7 pairs of preload and load, from strain gauges in the bolt | At the two higher preloads −1.5 to +0.6 %. At the low preload −1.4, −4.6 and −6.9 % as a growing load opens the joint |
 
 What to know before quoting these:
 
@@ -44,6 +46,13 @@ What to know before quoting these:
   agree; `bolted_beams.json` says how. The modulus of the pair was fitted to the single beams, as the report did, so
   only the pair tests the joint. The weight of each bolt sits half at either end, where head and nut are. Placed in the
   middle at first, it made the twisting mode read 1.7 % higher.
+- **What the load adds to a bolt is known less well than its force.** In the bolted cap the load added 48 to 684 pounds
+  to a preload of 1900 to 5300. Of that small part the calculation gives 59 to 77 % at the low preload and in the middle, and 120 to 136 % at
+  the high one. Elements of 2.5 mm instead of 4 mm change it by 4 %. Real faces touch at their high spots first and give way more
+  when they are pressed lightly. That would send more to the bolt at a low preload, and `bolts` does not know it. For a bolt that has to last many load cycles, that part is what
+  counts, so keep a margin of two on it or measure it.
+- **The cap's sizes come from a drawing.** The report prints the shapes to scale without all their dimensions. They were read from
+  the drawing, with the known height of the spacer as the measure; `bolted_cap.json` says which.
 - **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
   nothing about your loads, joints, material or supports.
 
@@ -70,5 +79,4 @@ None of these has been compared yet.
 |---|---|---|
 | [Tribomechadynamics benchmark](https://arxiv.org/abs/2403.07438), a thin panel bolted to a frame; drawings and CAD at [doi 10.18419/darus-3147](https://doi.org/10.18419/darus-3147) | Frequencies of a bolted assembly: 101 and 191 Hz | The licence of the CAD files; the contact faces are inclined, so tightening the bolts bends the panel |
 | [Jim Beam](https://ntrs.nasa.gov/citations/20180001306), three aluminium plates and six screws, hung free | Ten frequencies in two laboratories, no clamp | Its dimensions; they are not in the report |
-| [NASA TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461), a bolted cap | Bolt force against outside load at several preloads | Reading the tables |
 | [NACA TN 740](https://ntrs.nasa.gov/citations/19930081505), a plate with a hole, bent | Stress at a hole in bending: 1.59 times that of the net section | Reading the dimensions |

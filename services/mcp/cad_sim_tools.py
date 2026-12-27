@@ -6829,7 +6829,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
         Bolt preload is not in it, also with bolts: add that stress from a static study. With bolts each
         kind of shaking has its own bolts {verdict, headline, bolts, clamped_faces} at its worst moment:
-        the pull in each bolt with preload (proof_used), endurance_fos of its thread, clamp_kept and
+        the pull in each bolt with preload (used_with_bending: pull and bending; proof_used: pull alone), endurance_fos of its thread, clamp_kept and
         slip_safety_factor. On "fail" the joint slips or opens, and the frequencies and stresses, which
         take it as tight, no longer hold: raise the preload or add bolts. The top-level bolts is before
         any shaking. With welds each kind has welds {verdict, headline, welds}: used is the share of its allowed
@@ -8043,12 +8043,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         its tap-drill size ("engagement_mm" is the thread depth used). Preload is 75 % of
         proof load unless you give "preload_n", or "torque_nm" with an optional
         "nut_factor" (0.20). Choose size and torque with bolt_select first.
-        The run tightens the bolts, then applies the load with each bolt acting as a spring
-        of its real stiffness, so it finds how the load is shared, how much clamp is left
+        The run tightens the bolts, then applies the load with each bolt acting as a short
+        beam of its real stiffness, so it finds how the load is shared, how much clamp is left
         and whether the joint opens or slides. Clamped faces grip; the friction that needs
         is compared with bolt_friction (default 0.15) times the clamp. Pass friction instead of
         bolt_friction to let them really slide and see what the bolts carry then. Read bolts.verdict,
-        bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
+        bolts.headline, bolts.bolts[] (bolt_force_n, added_by_load_n is what the load adds, used_with_bending is the share
+        of its strength that pull and bending take, proof_used the pull alone; load_share is the most a pull right
+        under head and nut would add) and
         bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
         tightening alone. bolts cannot be combined with plasticity. With linear elements a
         joint that would pass reads "draft": solve with mesh_order=2 for a verdict.

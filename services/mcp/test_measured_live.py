@@ -44,6 +44,16 @@ def test_bolted_beams_swing_as_measured_between_a_joint_pressed_in_rings_and_one
             assert low == pytest.approx(row["measured"], rel=0.012), (row, low)
 
 
+def test_a_bolt_carries_what_strain_gauges_measured_in_a_closed_joint_and_little_less_in_an_open_one():
+    from benchmarks.measured import bolted_cap as cap
+
+    tools = cap.register()
+    doc = cap.build(tools)
+    for number, low, high in ((2, -0.08, -0.05), (4, 0.0, 0.01)):
+        test = cap.DATA["tests"][number]
+        assert low < cap.bolt_lb(cap.pull(tools, doc, test, 4.0)) / test["after_lb"] - 1 < high, test
+
+
 def test_the_stress_at_a_notch_is_what_gauges_measured_before_and_after_it_yields():
     from benchmarks.measured import notched_sheets
 

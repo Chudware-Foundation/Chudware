@@ -1,0 +1,32 @@
+{
+ "title": "Force in the bolt of a tightened joint while a load pulls the joint apart",
+ "source": "W. R. Gamwell, N. C. Murphy, Solid Rocket Booster Hydraulic Pump Port Cap Joint Load Testing, NASA/TM-2004-213282, 2004, tables 2 to 4 and figures 30 and 31 (the long bolt)",
+ "url": "https://ntrs.nasa.gov/citations/20040171461",
+ "measured_with": "A bolt with strain gauges inside, calibrated in the load frame before the test.",
+ "repeatability": "Not stated. The force before loading was within 1 percent of the preload aimed at.",
+ "bolt": {"size": "3/8-24", "washer": "The head has a flange of 16.6 mm. The bolt is taken with a washer, which spreads its force over 16.9 mm."},
+ "profile_mm": {
+  "from": "The report prints no dimensions. These are read from its drawing of the calculation model, to about 0.3 mm. The scale comes from the 12.7 mm spacer and agrees with the 9.5 mm bolt.",
+  "cap": {"bore_radius": 5.1, "seat_thickness": 9.9, "counterbore_radius": 11.2, "body_radius": 18.8, "height": 24.6, "flange_radius": 31.6, "flange_thickness": 9.8},
+  "spacer": {"inner_radius": 6.4, "outer_radius": 14.3, "height": 12.7},
+  "housing": {"outer_radius": 22.3, "height": 57.4, "threaded_length": 25.4, "lower_bore_radius": 12.7, "held_length": 12.7, "thread_starts": 2.8, "thread_length": 11.4}
+ },
+ "threaded_hole": "The real hole holds a steel insert of 12.7 mm outside diameter. Here the thread is cut in the aluminium itself.",
+ "material": {
+  "from": "The report's model",
+  "cap": {"name": "17-4 PH", "E_mpa": 196500.0, "nu": 0.28, "yield_mpa": 1000.0},
+  "spacer": {"name": "4340 steel", "E_mpa": 199950.0, "nu": 0.33, "yield_mpa": 1000.0},
+  "housing": {"name": "6061-T6", "E_mpa": 71020.0, "nu": 0.33, "yield_mpa": 270.0}
+ },
+ "newton_per_pound": 4.4482216,
+ "tests": [
+  {"preload_lb": 1900, "load_lb": 800, "before_lb": 1888, "after_lb": 1978},
+  {"preload_lb": 1900, "load_lb": 1600, "before_lb": 1898, "after_lb": 2142},
+  {"preload_lb": 1900, "load_lb": 2400, "before_lb": 1893, "after_lb": 2577},
+  {"preload_lb": 3600, "load_lb": 2400, "before_lb": 3635, "after_lb": 3885},
+  {"preload_lb": 5300, "load_lb": 800, "before_lb": 5282, "after_lb": 5330},
+  {"preload_lb": 5300, "load_lb": 1600, "before_lb": 5302, "after_lb": 5393},
+  {"preload_lb": 5300, "load_lb": 2400, "before_lb": 5332, "after_lb": 5487}
+ ],
+ "report_model_share": {"1900": "6.2 percent of the load up to 1250 lb, 12.7 percent up to 2000 lb", "3600": "6.2 percent", "5300": "5.5 percent"}
+}

@@ -162,7 +162,7 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only
   where the tightened bolts press them together (joint.pressed_area_mm2). joint.joined_hz has each mode with the faces joined all over: a real joint lies between
   the two, so give both for the modes that the warning joint_matters names. run_fea_frequency_response takes bolts too,
-  and its shaking.sine/random/shock.bolts say whether the joint holds: verdict, proof_used, clamp_kept, slip_safety_factor.
+  and its shaking.sine/random/shock.bolts say whether the joint holds: verdict, used_with_bending, clamp_kept, slip_safety_factor.
   Welded parts: welds=[{"face": <face that ends at the joint>, "leg_mm": 5}] or a path, as in run_fea_contact. The parts are then
   joined only along the welds. A weld on one side is a hinge: the warning weld_hinge says for which modes that makes the
   frequency uncertain. While shaking, shaking.sine/random/shock.welds has used (above 1 it breaks) and crack (when it
@@ -284,7 +284,7 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   it is refused as tipping over. Press the part onto the faces it rests on, or fix the
   direction it can slide in. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
   "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
-  bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
+  bolts.bolts[].used_with_bending (pull and bending) and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
   Model the holes, not the bolts, and size them first with bolt_select. {"face": the hole's
   wall} in place of head/nut finds the points, the size and the matching holes. WELDS:
   welds=[{"path":[[x,y,z],[x,y,z]],"leg_mm":5}] ties the parts along that line only and

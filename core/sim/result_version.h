@@ -31,6 +31,7 @@
 //    A material without a yield strength gives no safety factor; before, 250 MPa was put in for it.
 //    The stress in a butt weld counts bending through the plate; before, a bent weld read almost nothing.
 //    A bolted joint that opens at one bolt fails; before, the clamp left at the other bolts could hide it.
+//    The bending of a bolt counts in what it carries; before, only its pull did.
 //    With a yield strength of the yielding law, stress and safety factors follow that one; before, they followed the
 //    material's own while the metal yielded at the other.
 //    A wind tunnel run waits for the vortices behind a body; before, the drag of a long bar could read 9 % too low.

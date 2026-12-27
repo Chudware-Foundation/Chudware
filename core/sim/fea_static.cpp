@@ -2309,7 +2309,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     for (const FeaBolt& b : bolts) {
         bool valid = !b.nodes.empty() && std::isfinite(b.force_n) && std::isfinite(b.preload_n) &&
                      b.seat_pull.size() == b.seat_nodes.size() && std::isfinite(b.k_axial) &&
-                     b.k_axial >= 0.0 && std::isfinite(b.k_side) && b.k_side >= 0.0;
+                     b.k_axial >= 0.0 && std::isfinite(b.k_side) && b.k_side >= 0.0 && std::isfinite(b.k_bend) &&
+                     b.k_bend >= 0.0 && std::isfinite(b.k_twist) && b.k_twist >= 0.0;
         for (const auto& row : b.rows) valid = valid && row.size() == b.nodes.size();
         for (int nid : b.nodes) valid = valid && nid >= 0 && nid < n_nodes;
         for (int nid : b.seat_nodes) valid = valid && nid >= 0 && nid < n_nodes;
@@ -2782,8 +2783,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                       bond_springs.size());
         }
         for (const FeaBolt& b : bolts)
-            for (std::size_t row = 0; row < 3; ++row) {
-                const double k = row == 0 ? b.k_axial : b.k_side;
+            for (std::size_t row = 0; row < b.rows.size(); ++row) {
+                const double k = b.stiffness(row);
                 if (k == 0.0) continue;
                 const auto& c = b.rows[row];
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
@@ -5152,12 +5153,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             });
         }
         for (const FeaBolt& b : bolts)
-            for (int row = 0; row < 3; ++row) {
-                const double pull = (row == 0 ? b.k_axial : b.k_side) * b.stretch(u_full, row);
+            for (std::size_t row = 0; row < b.rows.size(); ++row) {
+                const double pull = b.stiffness(row) * b.stretch(u_full, static_cast<int>(row));
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
                     for (std::size_t c = 0; c < 3; ++c) {
                         const std::size_t d = static_cast<std::size_t>(b.nodes[i]) * 3 + c;
-                        if (fixed_dof[d]) f_int[d] += pull * b.rows[static_cast<std::size_t>(row)][i][c];
+                        if (fixed_dof[d]) f_int[d] += pull * b.rows[row][i][c];
                     }
             }
         // Active contact pairs are load-carrying members: their internal force at a
