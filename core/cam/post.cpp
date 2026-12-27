@@ -554,9 +554,11 @@ struct NcGen {
 
     // emit one linear/rapid move word-set with modal suppression
     void motion(const std::string& g, const Vec3& to, double feed, bool with_feed) {
-        std::ostringstream b;
-        bool first = true;
-        auto word = [&](const std::string& w) { if (!first) b << " "; b << w; first = false; };
+        std::string line;
+        auto word = [&](const std::string& w) {
+            if (!line.empty()) line += ' ';
+            line += w;
+        };
         if (lathe) {
             double xval = diameter ? to.x * 2.0 : to.x;
             if (std::fabs(xval - (diameter ? pos.x * 2.0 : pos.x)) > 5e-7 || pos.x > 1e8) word(axis("X", xval, c.xyz));
@@ -566,7 +568,7 @@ struct NcGen {
             if (std::fabs(to.y - pos.y) > 5e-7 || pos.y > 1e8) word(axis("Y", to.y, c.xyz));
             if (c.head_z && (std::fabs(to.z - pos.z) > 5e-7 || pos.z > 1e8)) word(axis("Z", to.z, c.xyz));
         }
-        const bool moved = !first;
+        const bool moved = !line.empty();
         double output_feed = with_feed && feed > 0 ? nc_feed(feed) : 0;
         if (moved && output_feed > 0 && (!c.modal_feed || std::fabs(output_feed - last_feed) > 1e-6)) {
             word(feed_word(feed));
@@ -575,7 +577,6 @@ struct NcGen {
         }
         pos = to;
         if (!moved) return;  // nothing to say (e.g. a Z-only move on a no-Z dialect)
-        std::string line = b.str();
         if (!(c.modal_motion && g == last_motion)) line = g + " " + line;
         last_motion = g;
         blk(line);
