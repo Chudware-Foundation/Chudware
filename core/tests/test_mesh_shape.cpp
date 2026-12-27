@@ -597,6 +597,27 @@ TEST_CASE("a round bar that lies against a wall keeps its shape") {
     }
 }
 
+TEST_CASE("a channel that runs out at a shallow angle keeps its thin ends") {
+    // The side walls of the channel end in tips of 7 degrees.
+    gp_Trsf tilt;
+    tilt.SetRotation(gp_Ax1(gp_Pnt(0, 0, 5), gp_Dir(0, 1, 0)), 7.0 * 3.14159265358979323846 / 180.0);
+    const TopoDS_Shape channel = BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeBox(gp_Pnt(-30, -5, 3.5), gp_Pnt(30, 5, 6.5)).Shape(), tilt, true).Shape();
+    const TopoDS_Shape shape = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(gp_Pnt(-20, -15, -5), gp_Pnt(20, 15, 5)).Shape(), channel).Shape();
+    const Part part(shape, "shallow_ramp");
+    for (const double size : {0.0, 5.0, 8.0}) {
+        MeshOptions options;
+        options.target_size_mm = size;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(size << " " << mesh.error << mesh.note << cad_departure_warning(mesh.departure));
+        REQUIRE(mesh.ok);
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
+        CHECK(volume_of(mesh) == doctest::Approx(11395.494).epsilon(1e-4));
+    }
+}
+
 TEST_CASE("a step far lower than an element does not stop the mesher") {
     // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
     const TopoDS_Shape block = BRepAlgoAPI_Fuse(

@@ -125,7 +125,7 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /92: safety factors follow the yield strength of the yielding law, and yielding that the mesh misses is said.
 // /93: a wind tunnel run waits for vortices to grow to full strength before it averages the forces.
 // /100: elements where faces run close together are repaired in a fixed order, and keep the part's corners.
-// /101: a round bar that lies against a wall is meshed along its own shape.
+// /101: a round bar that lies against a wall, and the thin ends of a shallow ramp, are meshed along their own shape.
 // Does the change move a published number? Then see kResultVersion in result_version.h too: it marks
 // results saved in documents, which this cache never sees.
 constexpr const char* kCacheSchema = "chudware-simcache/101";
