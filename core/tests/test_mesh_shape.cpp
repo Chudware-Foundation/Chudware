@@ -618,6 +618,35 @@ TEST_CASE("a channel that runs out at a shallow angle keeps its thin ends") {
     }
 }
 
+TEST_CASE("a post that breaks a little through a rounded wall keeps its rim") {
+    // The post comes 0.1 mm out of the round and leaves a ledge 1.5 mm long there. Inside, its
+    // rim runs just in front of the wall.
+    const auto rod = [](double r, double x0, double length) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x0, 0, 0), gp_Dir(1, 0, 0)), r, length).Shape();
+    };
+    const auto box = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x0, y0, z0), gp_Pnt(x1, y1, z1)).Shape();
+    };
+    TopoDS_Shape shape = BRepAlgoAPI_Fuse(rod(5, 0, 30), box(0, 0, -5, 30, 15, 5)).Shape();
+    shape = BRepAlgoAPI_Fuse(shape, box(0, -5, -15, 30, 0, 0)).Shape();
+    shape = BRepAlgoAPI_Cut(shape, rod(3.2, -1, 32)).Shape();
+    shape = BRepAlgoAPI_Cut(shape, box(-1, 0, -20, 31, 20, 3.2)).Shape();
+    shape = BRepAlgoAPI_Cut(shape, box(-1, -3.2, -20, 31, 0, 0)).Shape();
+    const double y = -std::sqrt(25.0 - 3.8 * 3.8) - 0.1 + 2.75;
+    shape = BRepAlgoAPI_Fuse(shape, BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(15, y, -0.2), gp_Dir(0, 0, 1)), 2.75, 4.0).Shape()).Shape();
+    const Part part(shape, "post_through_wall");
+    for (const double size : {1.9, 2.7}) {
+        MeshOptions options;
+        options.target_size_mm = size;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(size << " " << mesh.error << mesh.note << cad_departure_warning(mesh.departure));
+        REQUIRE(mesh.ok);
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
+    }
+}
+
 TEST_CASE("a step far lower than an element does not stop the mesher") {
     // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
     const TopoDS_Shape block = BRepAlgoAPI_Fuse(
