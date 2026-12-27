@@ -40,6 +40,7 @@ _ARC_END_MM = 0.05
 _MAX_WIDTH_MM = 10.0
 _MAX_KERNEL_SAMPLES = 4_096
 _MAX_PATH_SAMPLES = 4_000_000
+_BOUNDS_BATCH_SEGMENTS = 16_384
 
 
 class _AnalysisRefused(ValueError):
@@ -411,6 +412,29 @@ def _inside(points, polygon):
         if b[1] != a[1]:
             inside ^= ((a[1] > y) != (b[1] > y)) & (x < (b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])
     return inside | boundary
+
+
+def _outside_endpoints(layers, polygon):
+    """Bound the ray test's temporary arrays even when a single layer is large."""
+    capacity = min(_BOUNDS_BATCH_SEGMENTS, sum(len(layer.segments) for layer in layers))
+    if not capacity:
+        return 0
+    # Pack both ends of each float32 segment. Share a batch across short layers.
+    batch = np.empty((capacity, 4), dtype=np.float32)
+    used = violations = 0
+    for layer in layers:
+        segments = layer.segments
+        while len(segments):
+            count = min(capacity - used, len(segments))
+            batch[used:used + count] = segments[:count, :4]
+            used += count
+            segments = segments[count:]
+            if used == capacity:
+                violations += int(np.count_nonzero(~_inside(batch.reshape(-1, 2), polygon)))
+                used = 0
+    if used:
+        violations += int(np.count_nonzero(~_inside(batch[:used].reshape(-1, 2), polygon)))
+    return violations
 
 
 def _geometry(model):
@@ -817,7 +841,6 @@ def verify_gcode(path, *, bed_polygon=None, max_height_mm=None, material=None, n
     checks = []
     if planned_objects:
         checks.append(_plate_coverage(model, planned_objects))
-    all_segments = [layer.segments for layer in model.layers]
     height = max((layer.z for layer in model.layers), default=0.0)
     if bed_polygon is None:
         raw = model.config.get('bed_shape')
@@ -831,8 +854,7 @@ def verify_gcode(path, *, bed_polygon=None, max_height_mm=None, material=None, n
         try: max_height_mm = float(model.config.get('max_print_height',''))
         except ValueError: pass
     material = (material or model.config.get('filament_type', '').strip('"')).upper()
-    points = np.concatenate([s[:, :4].reshape(-1,2) for s in all_segments]) if all_segments else np.empty((0,2))
-    violations = int((~_inside(points, bed_polygon)).sum()) if bed_polygon is not None and len(points) else 0
+    violations = _outside_endpoints(model.layers, bed_polygon) if bed_polygon is not None else 0
     checks.append(_row('bounds', 'fail' if violations else 'pass' if bed_polygon is not None else 'not_evaluated',
                        f'{violations} extrusion endpoints outside bed polygon', {'outside_endpoints':violations},
                        {'bed_polygon':bed_polygon}, fix=['Reposition or split the part within the vendor bed polygon.'] if violations else []))
