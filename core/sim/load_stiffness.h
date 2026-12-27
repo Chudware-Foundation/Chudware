@@ -26,12 +26,14 @@ struct SteadyLoad {
     std::vector<LeverArm> arms;
     // rad/s. Only for frequencies: the part turns at this steady speed, and `nodal_forces` hold the pull of that.
     Eigen::Vector3d spin = Eigen::Vector3d::Zero();
+    std::vector<double> held_heat_mpa;  // FeaMaterials::held_heat_mpa; `nodal_forces` hold its forces too
 };
 
 // integral(grad Ni . sigma . grad Nj) of an element, the same for each axis, for the stress of its
-// movement `u`. False when the element is folded or the stress is not finite.
+// movement `u`, less `held_heat` (four corners of FeaMaterials::held_heat_mpa) if not null. False when the element is
+// folded or the stress is not finite.
 bool stress_stiffness(int nodes_per_elem, const Eigen::Vector3d* points, const Eigen::Matrix<double, 6, 6>& C,
-                      const Eigen::Matrix<double, 30, 1>& u, Eigen::Matrix<double, 10, 10>& G);
+                      const Eigen::Matrix<double, 30, 1>& u, const double* held_heat, Eigen::Matrix<double, 10, 10>& G);
 
 // Minus the change of a face's pressure forces with the movement of its nodes, symmetric part.
 Eigen::Matrix<double, 18, 18> pressure_stiffness(const FeaPressureFacet& facet, const std::vector<double>& points);

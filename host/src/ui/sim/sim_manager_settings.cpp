@@ -429,7 +429,7 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
     out.insert(out.end(), {"/bolts", "/bolt_friction", "/welds"});
   if (takesWeight(s.type)) // the Weight and rotation card
     out.insert(out.end(), {"/gravity_g", "/rotation/axis", "/rotation/at", "/rotation/rpm", "/rotation/alpha_rad_s2"});
-  if (isStaticFamily(s.type)) // the Heat card
+  if (takesHeat(s.type)) // the Heat card
     out.push_back("/temperature");
   if (s.type == StudyType::Topology)
     return {"/id", "/type", "/runs", "/last_job", "/results", "/result"};

@@ -383,7 +383,7 @@ surface, and takes the energy of the difference from the elements' own stress (Z
    factor `s_c`. So `ω² ≥ ω₀² (1 − s/s_c)` in between, with equality if both shapes are the same. ∎
 
 Limits: movements must be small, and above 10 % of the size of the part a warning comes. A thin plate that bends by more
-than its thickness gets stiffer than this says. The stress of heat, tightened bolts and welding is not in `G`. `G` comes from a computed stress, so with a
+than its thickness gets stiffer than this says. The stress of heat is in `G` (P20), that of tightened bolts and welding is not. `G` comes from a computed stress, so with a
 load the bound at the top of this proof holds only as closely as that stress is right. `mesh_error_percent` counts the lost
 stiffness: near buckling the same error of the mesh weighs more. Until December 2026 loads were left out, with a note.
 
@@ -486,6 +486,10 @@ the symmetric 3 × 3 matrix `(r·F) I − ½ (F rᵀ + r Fᵀ)`, with that corre
 load that stands above a column tips it over sooner, and one that hangs below its top holds it up longer. Before December
 2026 the term was missing: a load one column length above the top of a column read 3.3 times too high. A `moment` that is
 given on its own has no such term, because its answer to a tilt depends on what makes it.
+
+**Heat.** A heated part that cannot grow is pressed, and buckles from that alone. Its stress is `C ε(u) − p I` (P20), and both parts
+grow in proportion to the rise above the temperature without stress, so `G` does as well and the steps above hold. With heat
+alone the factor multiplies that rise, and the result gives the temperature at which the part buckles.
 
 **Limit.** This is the perfect part. Real ones have dents and eccentricity and buckle earlier,
 thin shells sometimes at a fraction of this load. Use a design-code knockdown factor.
@@ -834,8 +838,8 @@ falls with the square of the element size, like the temperature itself.
 
 Not included: `E`, `α` and the yield strength do not change with the temperature, and creep is not modelled. Give the
 values of the hot metal. The movement does not change the flow of heat, also not across a gap that opens or closes. In a study with `transient` the stress is that of the
-temperatures at its end, which need not be the worst moment. Heat is refused in frequency, buckling and fatigue studies and
-together with bolts, never ignored.
+temperatures at its end, which need not be the worst moment. Heat is refused in fatigue studies and
+together with bolts, never ignored. In frequency, vibration and buckling studies its stress is in `G` (P13, P14).
 
 **Checked by.** [C++] `heat: a free part with a linear temperature has no stress, a held one the exact stress`
 [C++] `heat: a tube that is hot inside converges to the exact stress`
@@ -844,6 +848,7 @@ together with bolts, never ignored.
 [C++] `heat: a held bar that yields keeps its yield strength and no more`
 [C++] `a heated bar between two walls is pressed as the theory says, also from a heat study`
 [C++] `a heated bar closes its gap first and is pressed by the rest`
+[C++] `heat buckles a bar between two walls, and slows its vibration before that`
 (numbers in [section 4](#stress-from-heat); bar and tube through the tools: `test_end_to_end_theory_live.py`)
 
 ## 4. What the tests measured
@@ -1486,6 +1491,24 @@ has no thin-plate assumption, which would give 12,181 Hz for the first. On finer
 theory says 4. Until December 2026 these studies refused such supports, and a clamp instead reads the first beam 45 % too high.
 
 To run it again: `test_fea_verification`, `test_body_load`, `test_end_to_end_theory_live.py`.
+
+### Heat that presses on a held part
+
+A steel beam 10 × 10 × 600 mm between two walls, through `run_fea_buckling` and `run_fea_modal` on the default mesh. The exact
+values are Euler's load less shear, and the beam equation with that push in it. The square of the first frequency is given as a share of
+that at 20 °C.
+
+| Case | Theory | Chudware |
+|---|---|---|
+| Rise at which it buckles, equally hot all over | 75.9 °C | 75.7 (−0.4 %) |
+| The same, 20 °C at one end and hotter to the other: temperature of the hot end | 171.9 °C | 171.3 °C |
+| Frequency², 0.5 of the rise at which it buckles | 0.5083 | 0.5066 |
+| 0.9 of it | 0.1033 | 0.1001 |
+| Cooled by as much as the rise at which it buckles | 1.951 | 1.953 |
+
+A real bar is never quite straight, so it starts to bend before that. Walls that give a little let it get hotter first.
+
+To run it again: `ctest -R body_load`, `test_end_to_end_theory_live.py`.
 
 ### Vibration under a load
 
@@ -2390,11 +2413,11 @@ How far each solver can be relied on today:
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
 | Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much |
-| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat and tightened bolts are not in it |
+| Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, tightened bolts do not |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight and the other steady loads. Add the stress of bolts from a static study |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
-| Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling) | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
+| Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |

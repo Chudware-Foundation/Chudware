@@ -1567,6 +1567,14 @@ void buildStates() {
     };
     s.push_back({"heat_stress", "sim_new_static", hot, true});
     s.push_back({"heat_stress_settings", "sim_new_static", hot, false, 60, "@Loads"});
+    // The same heat in the studies where it presses on the part.
+    s.push_back({"modal_heat", "sim_new_modal", hot, true});
+    s.push_back({"modal_heat_settings", "sim_new_modal", hot, false, 60, "@Loads"});
+    s.push_back({"buckling_heat", "sim_new_buckling", [hot](AppState& st, json& d) {
+        hot(st, d);
+        d["fixtures"].push_back(wallTop(st));
+        return true;
+    }, true});
     // The same temperatures from a heat study of the part.
     static std::string source, linked;
     s.push_back({"heat_stress_source", "sim_new_thermal_fea", [=](AppState& st, json& d) {
@@ -1863,7 +1871,7 @@ void simVisualTick(AppState& st) {
             return;
         }
         if (s.view && s.view[0] == '@' && !g.clicked) problem(std::string("could not click ") + (s.view + 1));
-        if (s.name == "heat_stress_settings" && !g.scrolled) {  // the card stands below the first screen
+        if ((s.name == "heat_stress_settings" || s.name == "modal_heat_settings") && !g.scrolled) {  // the card stands below the first screen
             scenario_detail::shotScrollTo("Expansion");
             if (pipingNow() - g.since < 12.0) return;
             g.scrolled = true;

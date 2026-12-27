@@ -1203,7 +1203,7 @@ void SimManager::drawLoadsForm(AppState &st, Study &s) {
     persist(st, s);
   }
   if (takesWeight(s.type)) drawWeightCard(st, s);
-  if (isStaticFamily(s.type)) drawHeatCard(st, s);
+  if (takesHeat(s.type)) drawHeatCard(st, s);
 }
 
 void SimManager::drawHeatCard(AppState &st, Study &s) {

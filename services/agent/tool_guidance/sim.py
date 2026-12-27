@@ -538,7 +538,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "A factor below 1 predicts buckling below the reference load. max_load_factor "
             "(default10000) is the search ceiling; no mode below it is refused, not a PASS "
             "or infinite strength. mesh_error_percent says how much too high the load reads; "
-            "with the warning mesh_too_coarse use a smaller size_mm. vtu_path exports mode "
+            "with the warning mesh_too_coarse use a smaller size_mm. A part held at both ends that warms up "
+            "buckles from that alone: temperature={\"uniform_c\":120}, read critical_temperature. vtu_path exports mode "
             "shapes. Linear elastic instability is not nonlinear collapse strength."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
@@ -603,7 +604,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no "
             "vibration_spec means verdict=null. shaking.sine / shaking.random answer whether it "
             "survives: min_fos against yield, endurance_fos against cracking in time, max_disp_mm. "
-            "Give what stays on the part as loads / body_loads, or its stress is missing. "
+            "Give what stays on the part as loads / body_loads / temperature, or its stress is missing. "
             "State the damping you assumed: every resonance scales with 1/zeta."
         ),
         "timeout_s": _FEA_TIMEOUT_S,

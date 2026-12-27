@@ -5300,6 +5300,21 @@ Every entry of `dynamics.frames` has `bodies`: one `{component, accel_m_s2, omeg
 fixed. `accel_m_s2` is that of its centre of mass. All are world vectors, and the reactions of the frame are solved from them.
 `motion_fea_handoff` turns them into `gravity_g` and `rotation` of the static study.
 
+## Heat in frequency, vibration and buckling studies (2026-12-26, additive)
+
+This supersedes the refusal of `temperature` by `sim_run_modal` and `sim_run_buckling` in "Stress from heat". `sim_run_fatigue` and
+studies with `bolts` still refuse it.
+
+- `sim_run_modal` (with `base_motion` and `rotation` too) and `sim_run_buckling` take `temperature` in `study`, as `sim_run_static` does. It
+  needs `fixtures`, and in a frequency study `mesh_order` 2. `loads` may be empty. The result has `temperature_load`, and the warning
+  `heat_at_fixed_face:` comes as in a static study.
+- In a frequency study heat is part of the steady load: `steady_load.max_disp_mm` includes it, `steady_load.force_n` does not, because
+  it has no resultant. In `shaking` its stress is part of `steady`.
+- In a buckling study the load factor multiplies the rise above `reference_c` together with the loads. With heat alone `critical_load_n` is
+  null and `critical_temperature: {min_c, max_c}` has the lowest and highest temperature of the part when it buckles.
+
+`run_fea_modal`, `run_fea_frequency_response`, `run_fea_buckling` and `sim_run` take it as their argument `temperature`.
+
 ## Drawing replies without the lines (2026-12-26, additive)
 
 `drawing_get` and every `drawing_*` command that answers with `view` or `drawing` take `lines` (default `true`). With

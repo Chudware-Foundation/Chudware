@@ -798,7 +798,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 moved.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(&res.load_displacement[3 * static_cast<std::size_t>(nodes[j])]);
             }
             Eigen::Matrix<double, 10, 10> G;
-            if (!stress_stiffness(10, at.data(), constants_of(e).C, moved, G)) {
+            const double* heat = load->held_heat_mpa.empty() ? nullptr : &load->held_heat_mpa[4 * static_cast<std::size_t>(e)];
+            if (!stress_stiffness(10, at.data(), constants_of(e).C, moved, heat, G)) {
                 res.error = "fea_modal: the stress under the load is not finite in element " + std::to_string(e);
                 return res;
             }

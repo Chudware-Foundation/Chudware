@@ -12,6 +12,9 @@ struct FeaMaterials;
 bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* points, int gauss_point,
                          Eigen::Matrix<double, 6, 30>& B, double& weight);
 
+// FeaMaterials::held_heat_mpa of one element at a point of fea_element_gauss_b, from its four corners.
+double fea_held_heat_at(const double* corners, int nodes_per_elem, int gauss_point);
+
 // Adds the nodal forces of FeaMaterials::held_heat_mpa on a tet4 or tet10 mesh. False when an element is folded.
 bool fea_add_held_heat(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem,
                        const std::vector<double>& held_mpa, std::vector<double>& nodal_forces);
@@ -22,6 +25,7 @@ Eigen::Matrix<double, 10, 10> tet10_mass(double rho, const std::array<Eigen::Vec
 // Stress of the movement `u` (three values per node) of a tet10 mesh, averaged at the nodes: xx, yy, zz, xy,
 // yz, xz in MPa. Empty when an element is folded. `materials`, when not empty, replaces E and nu.
 // `scatter` gets for every node how much the elements around it differ (FeaResult::stress_scatter).
+// The stress of materials.held_heat_mpa, when given, is taken off.
 std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<double>& points, const std::vector<int>& tets,
                                                           double E_mpa, double nu, const FeaMaterials& materials,
                                                           const double* u, std::vector<double>* scatter = nullptr);

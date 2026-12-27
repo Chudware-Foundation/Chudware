@@ -83,7 +83,7 @@ public:
         }
         still_.assign(nodes_, Six::Zero());
         if (part.load_shape) {
-            still_ = fea_nodal_stress(part.points, part.tets, part.E_mpa, part.nu, part.materials, part.load_shape->data());
+            still_ = fea_nodal_stress(part.points, part.tets, part.E_mpa, part.nu, under(1.0), part.load_shape->data());
             if (part.load_shape->size() != 3 * nodes_ || still_.empty()) {
                 error = "stress under shaking: the stress of the steady load could not be read";
                 return;
@@ -141,6 +141,15 @@ public:
         std::vector<Six> stress;
         std::vector<double> scatter;
     };
+    // The materials, with the heat of `load` times the steady load.
+    FeaMaterials under(double load) const {
+        FeaMaterials heated = part_.materials;
+        if (part_.load_heat && load != 0.0) {
+            heated.held_heat_mpa = *part_.load_heat;
+            for (double& held : heated.held_heat_mpa) held *= load;
+        }
+        return heated;
+    }
     // A sum of the terms, and the steady load `load` times.
     Moment moment(const Eigen::VectorXd& weights, double load) const {
         Moment m;
@@ -149,7 +158,7 @@ public:
             for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += weights(static_cast<Eigen::Index>(t)) * shape(t)[i];
         if (loaded() && load != 0.0)
             for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += load * (*part_.load_shape)[i];
-        m.stress = fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, part_.materials, m.u.data(), &m.scatter);
+        m.stress = fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, under(load), m.u.data(), &m.scatter);
         return m;
     }
     // The steady load alone.

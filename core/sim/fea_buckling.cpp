@@ -47,8 +47,10 @@ FeaBucklingResult fea_buckling_solve(
         if (cancelled()) return refuse("cancelled");
         // This also validates coordinates, connectivity, material, supports and forces,
         // and uses the same CHOLMOD/LDLT solver ladder as a static study.
+        FeaMaterials heated;
+        heated.held_heat_mpa = load.held_heat_mpa;
         const auto reference = fea_static_solve(points, tets, E_mpa, nu, E_mpa,
-            fixed_nodes, load.nodal_forces, nodes_per_elem, {}, cancel_token, {}, roller_dofs);
+            fixed_nodes, load.nodal_forces, nodes_per_elem, {}, cancel_token, heated, roller_dofs);
         if (!reference.ok) return refuse("reference static solve failed: " + reference.error);
         if (!reference.conditioning_warning.empty())
             return refuse("reference stiffness is not positive definite: " + reference.conditioning_warning);
@@ -88,7 +90,8 @@ FeaBucklingResult fea_buckling_solve(
             }
             Eigen::Matrix<double, 30, 30> Ke = Eigen::Matrix<double, 30, 30>::Zero();
             Eigen::Matrix<double, 10, 10> Ge;
-            if (!stress_stiffness(npe, ep.data(), C, ue, Ge)) return refuse("invalid element or reference stress");
+            const double* heat = load.held_heat_mpa.empty() ? nullptr : &load.held_heat_mpa[4 * static_cast<std::size_t>(e)];
+            if (!stress_stiffness(npe, ep.data(), C, ue, heat, Ge)) return refuse("invalid element or reference stress");
             const int ng = npe == 10 ? 4 : 1;
             for (int g = 0; g < ng; ++g) {
                 Eigen::Matrix<double, 6, 30> B;

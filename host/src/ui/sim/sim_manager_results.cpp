@@ -1478,15 +1478,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         rowWithTip("pulled_force", "Pull on it, in total", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force)),
                    "The sum of the forces of weight and rotation. A balanced rotor has none, and is loaded all the same.");
       }
-      const auto heat = s.advResult.is_object() ? s.advResult.value("temperature_load", nlohmann::json()) : nlohmann::json();
-      double coldest = 0.0, hottest = 0.0;
-      if (finiteNumber(heat, "min_c", coldest) && finiteNumber(heat, "max_c", hottest)) {
-        const char *degrees = kit::unitText(kit::Unit::DegC);
-        rowWithTip("part_heat", "Temperature",
-                   hottest - coldest < 0.05 ? kit::fmtQuantity(hottest, degrees)
-                                            : kit::fmtValue(coldest, 4) + " to " + kit::fmtQuantity(hottest, degrees, 4),
+      if (const std::string heat = heatRange(s.advResult, "temperature_load"); !heat.empty())
+        rowWithTip("part_heat", "Temperature", heat,
                    "Of the part, while it is stressed. The plot shows it under Viewport field, Temperature.");
-      }
       if (peakMasked)
         rowWithTip("fixtures", atWelds ? "Peak incl. weld lines" : "Peak incl. fixtures",
                    stress("max_von_mises_raw_mpa"),
@@ -1566,9 +1560,10 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       double force = 0.0;
       for (const auto &v : load.value("force_n", nlohmann::json::array()))
         if (v.is_number()) force += v.get<double>() * v.get<double>();
-      rows.push_back({"Under a load of", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force))});
-      rows.push_back({"Which moves it", kit::fmtQuantity(moved * u.lenFromMm, kit::unitText(u.len))});
+      if (force > 0.0) rows.push_back({"Under a load of", kit::fmtQuantity(std::sqrt(force) * u.forceFromN, kit::unitText(u.force))});
+      rows.push_back({force > 0.0 ? "Which moves it" : "Moved by its load", kit::fmtQuantity(moved * u.lenFromMm, kit::unitText(u.len))});
       if (double rpm = 0.0; finiteNumber(load, "rpm", rpm)) rows.push_back({"Turning at", kit::fmtQuantity(rpm, "rpm")});
+      if (const std::string heat = heatRange(s.advResult, "temperature_load"); !heat.empty()) rows.push_back({"At", heat});
     }
     kit::keyValueCard("metrics", "Natural frequencies", "study_modal", rows);
   } else if (thermalFlow) {
@@ -2047,6 +2042,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                            ? "The part buckles first under pressure that keeps its direction."
                            : "The part buckles first under pressure that stays square to the wall as it "
                              "moves, like that of a fluid.");
+        if (const std::string hot = bucklingHeat(res); !hot.empty())
+          kit::dimText(("It buckles from the heat alone when the part is at " + hot + ".").c_str());
+        else if (const std::string heat = heatRange(res, "temperature_load"); !heat.empty() && !res.contains("critical_temperature"))
+          kit::dimText(("The load factor multiplies the loads and the heat of " + heat + " together.").c_str());
         kit::dimText("Hover a mode for its directional shape shares (not "
                      "effective modal mass).");
       }

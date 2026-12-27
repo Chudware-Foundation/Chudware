@@ -975,7 +975,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
       finiteNumber(j["rotation"], "rpm", s.spinRpm);
     }
   }
-  if (isStaticFamily(s.type) && j.contains("temperature") && j["temperature"].is_object()) {
+  if (takesHeat(s.type) && j.contains("temperature") && j["temperature"].is_object()) {
     nlohmann::json heat = j["temperature"];
     finiteNumber(heat, "reference_c", s.heatFreeC);
     if (finiteNumber(heat, "alpha_per_k", s.heatGrowth)) s.heatGrowth *= 1e6;

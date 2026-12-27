@@ -1294,7 +1294,7 @@ void SimManager::finishStaticModalPrep(
         copyNativeKeys(mass, load.definition, {"mass_g", "at"});
         study["masses"].push_back(std::move(mass));
       }
-    if (isStaticFamily(prep->type) && record.contains("temperature")) {
+    if (takesHeat(prep->type) && record.contains("temperature")) {
       const auto &given = record["temperature"];
       nlohmann::json &out = study["temperature"];
       copyNativeKeys(out, given, {"uniform_c", "reference_c"});
@@ -1933,7 +1933,8 @@ void SimManager::drainSimClientJob(AppState &st) {
       for (const char *key : {"modes", "critical_load_factor", "critical_load_n",
                               "reference_load_n", "mesh_quality", "provenance",
                               "fos_note", "vtu_path", "yield_load_factor", "reference_pressure_mpa",
-                              "critical_pressure_mpa", "pressure_direction", "mesh_error_percent"})
+                              "critical_pressure_mpa", "pressure_direction", "mesh_error_percent",
+                              "temperature_load", "critical_temperature"})
         if (res.contains(key))
           s.advResult[key] = res[key];
       s.summary = "Lowest load factor " + kit::fmtValue(factor, 3);
@@ -1942,6 +1943,8 @@ void SimManager::drainSimClientJob(AppState &st) {
         s.summary += " \xc2\xb7 critical pressure " + kit::fmtQuantity(critical, "MPa");
       else if (finiteNumber(res, "critical_load_n", critical))
         s.summary += " \xc2\xb7 critical load " + kit::fmtQuantityScaled(critical, "N", 4);
+      else if (const std::string hot = bucklingHeat(s.advResult); !hot.empty())
+        s.summary += " \xc2\xb7 buckles at " + hot;
       if (double yieldsAt = 0.0; finiteNumber(res, "yield_load_factor", yieldsAt) && yieldsAt < factor)
         s.summary += " \xc2\xb7 yields first, at factor " + kit::fmtValue(yieldsAt, 3);
       s.hasResult = true;

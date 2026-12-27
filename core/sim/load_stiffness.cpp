@@ -7,13 +7,14 @@
 namespace chudware::sim {
 
 bool stress_stiffness(int npe, const Eigen::Vector3d* points, const Eigen::Matrix<double, 6, 6>& C,
-                      const Eigen::Matrix<double, 30, 1>& u, Eigen::Matrix<double, 10, 10>& G) {
+                      const Eigen::Matrix<double, 30, 1>& u, const double* held_heat, Eigen::Matrix<double, 10, 10>& G) {
     G.setZero();
     for (int g = 0; g < (npe == 10 ? 4 : 1); ++g) {
         Eigen::Matrix<double, 6, 30> B;
         double weight = 0.0;
         if (!fea_element_gauss_b(npe, points, g, B, weight) || !std::isfinite(weight) || !(weight > 0.0)) return false;
-        const Eigen::Matrix<double, 6, 1> stress = C * (B * u);
+        Eigen::Matrix<double, 6, 1> stress = C * (B * u);
+        if (held_heat) stress.head<3>().array() -= fea_held_heat_at(held_heat, npe, g);
         if (!stress.allFinite()) return false;
         Eigen::Matrix3d S;
         S << stress(0), stress(3), stress(5),

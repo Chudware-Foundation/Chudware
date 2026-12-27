@@ -82,6 +82,7 @@ struct ShakenPart {
     std::vector<Strength> strengths = {};
     double edge_mm = 0.0;                          // median length of an element edge
     const std::vector<double>* load_shape = nullptr;  // n*3, mm: how a steady load moves the part, if it carries one
+    const std::vector<double>* load_heat = nullptr;   // FeaMaterials::held_heat_mpa of that load, if it is heated
 };
 
 ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});

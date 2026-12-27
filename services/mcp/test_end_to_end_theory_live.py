@@ -480,6 +480,26 @@ def test_a_beam_whose_far_end_slides_in_its_support(tools):
     assert not loose["ok"] and "rigid-body modes free" in json.dumps(loose)
 
 
+def test_a_heated_beam_between_two_walls_slows_down_and_buckles(tools):
+    """Clamped at both ends it buckles when E A alpha dT = 4 pi^2 E I / L^2, which is 305 degrees here, less 1 % for shear."""
+    length, side = 300.0, 10.0
+    doc = _part(tools, "e2e heated beam", _box("Beam", (length, side, side), (0, 0, 0)))
+    study = dict(doc_id=doc, material=STEEL | {"alpha_per_k": 1.2e-5}, fixtures=["-x", "+x"], n_modes=1)
+    rise = 4 * math.pi**2 * side**2 / 12 / length**2 / 1.2e-5
+    column = _run(tools, "run_fea_buckling", **study, temperature={"uniform_c": 120})
+    assert column["critical_temperature"]["max_c"] - 20 == pytest.approx(rise, rel=0.025)
+    assert column["critical_load_n"] is None
+    cold = _frequencies(_run(tools, "run_fea_modal", **study))[0]
+    warm = _run(tools, "run_fea_modal", **study, temperature={"uniform_c": 20 + rise / 2})
+    assert _frequencies(warm)[0] / cold == pytest.approx(math.sqrt(0.5), rel=0.02)
+    assert warm["temperature_load"]["max_c"] == pytest.approx(20 + rise / 2)
+    shaken = _run(tools, "run_fea_frequency_response", doc_id=doc, material=study["material"], fixtures=study["fixtures"],
+                  sweep_hz=[100, 1500], base_accel_g=0.001, temperature={"uniform_c": 40})
+    assert shaken["shaking"]["sine"]["peak_parts_mpa"]["steady"] > 0.9 * E * 1.2e-5 * 20
+    hot = json.loads(tools["run_fea_modal"](**study, temperature={"uniform_c": 20 + 1.2 * rise}))
+    assert not hot["ok"] and "buckles under this load" in json.dumps(hot)
+
+
 def test_a_turning_blade_vibrates_faster(tools):
     """Clamped blade that turns about its root: omega L^2 sqrt(rho A / E I) of the first swing out of the plane of rotation is
     3.5160 at rest and 5.5850 at the speed 4 in the same unit (Wright, Smith, Thresher and Wang, 1982)."""

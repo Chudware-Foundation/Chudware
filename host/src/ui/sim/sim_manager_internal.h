@@ -144,7 +144,8 @@ inline const char *pullIssue(const Study &s) {
   return nullptr;
 }
 // Studies that turn heat into stress.
-inline bool heated(const Study &s) { return isStaticFamily(s.type) && s.heat != Study::Heat::None; }
+inline bool takesHeat(StudyType t) { return isStaticFamily(t) || t == StudyType::Buckling || vibrates(t); }
+inline bool heated(const Study &s) { return takesHeat(s.type) && s.heat != Study::Heat::None; }
 // Typical expansion by the name of the material, in 1e-6 per K, or 0. The same values as in services/mcp/cad_common.py.
 inline double typicalGrowth(const std::string &key) {
   const int mi = SimManager::materialIndexByKey(key);
@@ -181,7 +182,7 @@ inline bool pullsItself(const Study &s) {
 // on the unsafe side: the solver refuses the first two, and frequencies can read more than twice too high.
 inline bool needsQuadratic(const Study &s) {
   return s.type == StudyType::Fatigue || s.type == StudyType::Buckling || s.type == StudyType::FreqResponse ||
-         (s.type == StudyType::Modal && (forceCount(s) || pullsItself(s)));
+         (s.type == StudyType::Modal && (forceCount(s) || pullsItself(s) || heated(s)));
 }
 inline constexpr const char *kNeedsQuadratic =
     "This study is set to linear elements, which are too inaccurate for it. Switch to quadratic "
@@ -536,6 +537,24 @@ inline double yieldedShare(const Study &s) {
   double strain = 0.0, share = 0.0;
   if (!finiteNumber(p, "max_equivalent_plastic_strain", strain) || !(strain > 0.0)) return 0.0;
   return finiteNumber(p, "plastic_fraction", share) ? share : 0.0;
+}
+
+// "120 °C" or "20 to 200 °C" for the min_c and max_c that a result has under `key`, or "".
+inline std::string heatRange(const nlohmann::json &result, const char *key) {
+  double coldest = 0.0, hottest = 0.0;
+  const auto heat = result.is_object() ? result.value(key, nlohmann::json()) : nlohmann::json();
+  if (!finiteNumber(heat, "min_c", coldest) || !finiteNumber(heat, "max_c", hottest)) return {};
+  const char *degrees = kit::unitText(kit::Unit::DegC);
+  return hottest - coldest < 0.05 ? kit::fmtQuantity(hottest, degrees)
+                                  : kit::fmtValue(coldest, 4) + " to " + kit::fmtQuantity(hottest, degrees, 4);
+}
+
+// How hot a part is when heat alone buckles it, or "" when it yields before that: the number would mean nothing.
+inline std::string bucklingHeat(const nlohmann::json &result) {
+  double yields = 0.0, buckles = 0.0;
+  const bool first = finiteNumber(result, "yield_load_factor", yields) && finiteNumber(result, "critical_load_factor", buckles) &&
+                     yields < buckles;
+  return first ? std::string() : heatRange(result, "critical_temperature");
 }
 
 // Whether a static result has this field. All have the others.
@@ -1730,7 +1749,7 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     return false;
   }
   // Without a load, fixtures are optional too: the modes of a free part are intentional.
-  if (vibrates(s.type) && !forceCount(s) && !pullIssue(s) && !pullsItself(s)) {
+  if (vibrates(s.type) && !forceCount(s) && !pullIssue(s) && !pullsItself(s) && !heated(s)) {
     for (int i = 0; i < (int)s.loads.size(); ++i)
       if (blocker = massIssue(s, s.loads[i], std::to_string(i + 1)); !blocker.empty()) return false;
     return true;

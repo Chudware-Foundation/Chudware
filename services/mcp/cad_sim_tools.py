@@ -2644,6 +2644,7 @@ def _build_modal_study(
     interfaces: Optional[dict] = None,
     loads: Optional[Union[list, str]] = None,
     body_loads: Optional[dict] = None,
+    temperature: Optional[dict] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
     if isinstance(body_loads, dict) and body_loads.get("masses"):
@@ -2691,8 +2692,11 @@ def _build_modal_study(
         loads, "loads", 'a list of {face query + force/pressure}, e.g. [{"face":"top","force":[0,0,-500]}]'),
         "loads", notes=notes) if loads else []
     body_study, body_saved = _build_body_loads(d, body_loads, mat)
+    if temperature is not None:
+        heat_study, heat_saved, mat = _build_temperature(d, coerce_json_or_repr(temperature), mat, notes)
+        body_study, body_saved = {**body_study, **heat_study}, {**body_saved, **heat_saved}
     if (loads or body_study) and not fixture_sets:
-        raise ValueError("A part that carries a load needs fixtures that hold it.")
+        raise ValueError("A part that carries a load or is heated needs fixtures that hold it.")
     load_specs = _build_load_specs(d, loads, "modal FEA") if loads else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "modal FEA")
     # Export only after all supplied fixtures have resolved.
@@ -6143,6 +6147,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
         loads: Optional[Union[list, str]] = None,
         body_loads: Optional[dict] = None,
+        temperature: Optional[dict] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
         A coarse mesh reads too high. mesh_error_percent estimates by how much for each mode (null for a
@@ -6175,8 +6180,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    not modeled.
         loads    : the steady load the part vibrates under, as in run_fea_static. Tension raises
                    the frequencies and compression lowers them, to zero where the part buckles, so
-                   give every load that presses on a slender or thin part. Stress from tightening,
-                   welding or heat is not counted.
+                   give every load that presses on a slender or thin part. Stress from tightening
+                   or welding is not counted.
+        temperature : heat, as in run_fea_static. A part that cannot expand is pressed and vibrates slower,
+                   down to zero where it buckles. The material keeps the stiffness you give.
         body_loads : {"gravity_g":[0,0,-1]}, its own weight or a steady acceleration, likewise.
                    Attached masses then pull too. {"rotation":{"axis":[0,0,1],"at":[0,0,0],"rpm":3000}} gives
                    the frequencies of the part while it turns at a steady speed, below its first critical
@@ -6212,6 +6219,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 interfaces=interfaces,
                 loads=loads,
                 body_loads=body_loads,
+                temperature=temperature,
             )
             ctx["n_modes"] = n_modes
             # Free-free (no fixtures): the 0 Hz rigid-body cluster is 6-fold degenerate.
@@ -6262,6 +6270,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         label: Optional[str] = None,
         body_loads: Optional[dict] = None,
         masses: Optional[list] = None,
+        temperature: Optional[dict] = None,
     ) -> str:
         """Start an FEA solve in a SEPARATE PROCESS and return a job_id immediately.
 
@@ -6278,6 +6287,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         body_loads : own weight, acceleration, rotation and attached masses, for "fea_static". For
                    "fea_modal" gravity_g and rotation, as in run_fea_modal.
         masses : attached masses, for "fea_modal".
+        temperature : heat, as in run_fea_static, for both.
         learned_advisor : default-off Polyhedral-FEA sizing/order advice.
         advisor_max_dof : optional non-negative advisor budget; 0 leaves it unset.
 
@@ -6324,6 +6334,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     doc_id,
                     notes,
                     body_loads=body_loads,
+                    temperature=temperature,
                 )
                 stage = "core_rpc"
                 payload = {
@@ -6343,6 +6354,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     masses=masses,
                     loads=loads,
                     body_loads=body_loads,
+                    temperature=temperature,
                 )
                 ctx["n_modes"] = n_modes
                 stage = "modal_rpc"
@@ -6660,6 +6672,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         loads: Optional[Union[list, str]] = None,
         body_loads: Optional[dict] = None,
         masses: Optional[list] = None,
+        temperature: Optional[dict] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6687,6 +6700,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         loads, body_loads : what stays on the part while it shakes, as in run_fea_modal: forces and
                          pressures, {"gravity_g":[0,0,-1]} for its own weight. Their stress counts in
                          the safety factors. Leave them out only when they are small. No rotation.
+        temperature    : heat, as in run_fea_modal. Its stress counts too.
         masses         : what the part carries, as in run_fea_modal. They swing with it.
 
         Returns {ok, freqs_hz, shaking, harmonic:{sweep_hz, accel_g, peak_accel_g, peak_freq_hz,
@@ -6792,7 +6806,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         raise ValueError(f"vibration_spec.{key} must be >= 0.")
                     vibration_spec[key] = limit
             ctx = _build_modal_study(fixtures, material, mesh_fineness, False, 0, doc_id, bc_notes,
-                                     masses=masses, loads=loads, body_loads=body_loads)
+                                     masses=masses, loads=loads, body_loads=body_loads,
+                                     temperature=temperature)
             study = ctx["study"]
             study["base_motion"] = {
                 "direction": ex_dir,
@@ -7722,6 +7737,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         vtu_path: Optional[str] = None,
         max_load_factor: float = 1e4,
         body_loads: Optional[dict] = None,
+        temperature: Optional[dict] = None,
     ) -> str:
         """Linear eigenvalue buckling on the real CAD mesh using the engine solver.
 
@@ -7734,6 +7750,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                load that stands above or hangs below its face: its height changes the factor a lot.
         body_loads : own weight as in run_fea_static, without rotation. The load factor multiplies
                it together with the loads.
+        temperature : heat, as in run_fea_static, alone or with loads. A rail, pipe or plate that is held at both ends
+               and warms up buckles from that alone. critical_temperature then says how hot the part is
+               when it does. Together with loads the factor multiplies both, the heat as its difference to reference_c.
         material : named material or explicit elastic material dict.
         n_modes : number of positive buckling modes, lowest load factor first.
         size_mm : target quadratic-tetrahedron size in mm. Leave it out and the engine picks one
@@ -7775,6 +7794,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 target_size_mm=size_mm, vtu_path=vtu_path,
                 material_analysis="buckling",
                 body_loads=body_loads,
+                temperature=temperature,
             )
             _autosave_all_open()
             out = cb.call(

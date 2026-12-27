@@ -4223,6 +4223,30 @@ static nlohmann::json fea_run_static_impl(const nlohmann::json& study, const Sim
                                           const MeshLocalRefine* finer = nullptr);
 static nlohmann::json fea_run_thermal_impl(const nlohmann::json& study, const SimCancelToken& inherited_token);
 
+// Adds what `temperature` of a study does to a held part: its nodal forces, and the stress to take off again.
+static std::string deposit_heat(const json& study, const std::vector<double>& points, const std::vector<int>& tets,
+                                int nodes_per_elem, const SimCancelToken& token, const FeaMaterials& materials,
+                                const FeaMaterial& single, HeatLoad& heat, std::vector<double>& held_mpa,
+                                std::vector<double>& nodal_forces, std::vector<std::string>& warnings) {
+    if (const std::string bad = read_heat_load(study, points, tets, nodes_per_elem,
+                                               [&](const json& one) { return fea_run_thermal_impl(one, token); }, heat, warnings);
+        !bad.empty())
+        return bad;
+    if (const std::string bad = held_heat(heat, tets, nodes_per_elem,
+                                          [&](std::size_t e) {
+                                              return materials.materials.empty() ? single
+                                                                                 : materials.materials[materials.elem_material[e]];
+                                          },
+                                          held_mpa);
+        !bad.empty())
+        return bad;
+    return fea_add_held_heat(points, tets, nodes_per_elem, held_mpa, nodal_forces) ? "" : "an element of the mesh is folded";
+}
+static constexpr const char* kHeldHeatWarning =
+    "heat_at_fixed_face: a fixed face does not expand, so the part is stressed there as if it were welded to "
+    "something that stays cold and never gives. If the real support warms up or lets the part slide, hold the part "
+    "with supports that block one direction each";
+
 // Where a part flows as it collapses. A size of a wall over 2.25 comes out as three to four elements through it, and
 // 1 mm3 takes up to 100 nodes at a size of 1 mm.
 static constexpr double kFlowParts = 2.25, kFlowNodes = 100.0, kFlowBudget = 40000.0;
@@ -4714,18 +4738,9 @@ static nlohmann::json fea_run_static_impl(
         std::string bad = study.contains("bolts") && !study["bolts"].empty()
             ? "a temperature with bolts is not supported: how far the bolts themselves expand is not modelled" : "";
         if (bad.empty())
-            bad = read_heat_load(study, points, tets, nodes_per_elem,
-                                 [&](const json& one) { return fea_run_thermal_impl(one, job.token()); }, heat, heat_warnings);
-        const FeaMaterial single{E_mpa, nu, yield_mpa, 0.0, fea_expansion(scalar_material)};
-        if (bad.empty())
-            bad = held_heat(heat, tets, nodes_per_elem,
-                            [&](std::size_t e) {
-                                return element_materials.materials.empty()
-                                    ? single : element_materials.materials[element_materials.elem_material[e]];
-                            },
-                            element_materials.held_heat_mpa);
-        if (bad.empty() && !fea_add_held_heat(points, tets, nodes_per_elem, element_materials.held_heat_mpa, nodal_forces))
-            bad = "an element of the mesh is folded";
+            bad = deposit_heat(study, points, tets, nodes_per_elem, job.token(), element_materials,
+                               {E_mpa, nu, yield_mpa, 0.0, fea_expansion(scalar_material)}, heat, element_materials.held_heat_mpa,
+                               nodal_forces, heat_warnings);
         if (job.cancelled()) return json{{"ok", false}, {"error", "fea_static: cancelled"}};
         if (!bad.empty()) return json{{"ok", false}, {"error", "fea_static: " + bad}};
     }
@@ -7381,10 +7396,7 @@ static nlohmann::json fea_run_static_impl(
         out["temperature_load"] = heat.report;
         out["temperature"] = heat.temperature_c;
         if (!fixed_nodes.empty())
-            heat_warnings.push_back(
-                "heat_at_fixed_face: a fixed face does not expand, so the part is stressed there as if it were welded to "
-                "something that stays cold and never gives. If the real support warms up or lets the part slide, hold the part "
-                "with supports that block one direction each");
+            heat_warnings.push_back(kHeldHeatWarning);
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         for (const std::string& text : heat_warnings) out["warnings"].push_back(text);
     }
@@ -7655,9 +7667,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         SimJobScope job(study);
     if (!study.is_object())
         return json{{"ok", false}, {"error", "fea_modal: study must be an object"}};
-    if (has_heat_load(study))
-        return json{{"ok", false}, {"error", "fea_modal: a temperature is not supported here yet. It would change the "
-                                             "frequencies of a part that is held against expanding"}};
     if (plasticity_requested(study))
         return json{{"ok", false},
                     {"error", "fea_modal: material.plasticity is not applicable to a "
@@ -7726,7 +7735,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (unsteady) return json{{"ok", false}, {"error", std::string("fea_modal: ") + unsteady}};
     const bool has_loads = study.contains("loads") && !study["loads"].is_null() &&
                            !(study["loads"].is_array() && study["loads"].empty());
-    const bool loaded = has_loads || body_loads.any();
+    const bool heated = has_heat_load(study), loaded = has_loads || body_loads.any() || heated;
     if (has_loads)
         if (json failure = validate_mechanical_load_list(study["loads"], "fea_modal"); !failure.is_null())
             return failure;
@@ -7857,6 +7866,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     std::optional<SteadyLoad> steady_load;
     PressureReport pressure;
     json body_load;
+    HeatLoad heat;
+    std::vector<std::string> heat_warnings;
+    std::array<double, 3> steady_force{};
     if (loaded) {
         std::vector<double> forces;
         if (json failure = deposit_mechanical_load_list(has_loads ? study["loads"] : json(), points, tets, nodes_per_elem,
@@ -7872,7 +7884,17 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 forces, body_load, &pressure.arms);
             !bad.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + bad}};
-        steady_load = SteadyLoad{std::move(forces), std::move(pressure.facets), std::move(pressure.arms), spin};
+        for (std::size_t i = 0; i < forces.size(); ++i) steady_force[i % 3] += forces[i];
+        std::vector<double> held_mpa;
+        if (heated) {
+            const std::string bad = deposit_heat(study, points, tets, nodes_per_elem, job.token(), element_materials,
+                                                 {E_mpa, nu, 0.0, density_g_cm3, fea_expansion(material)}, heat, held_mpa, forces,
+                                                 heat_warnings);
+            if (job.cancelled()) return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
+            if (!bad.empty()) return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+            if (!fixed_nodes.empty()) heat_warnings.push_back(kHeldHeatWarning);
+        }
+        steady_load = SteadyLoad{std::move(forces), std::move(pressure.facets), std::move(pressure.arms), spin, std::move(held_mpa)};
         if (turns) {
             char text[256];
             std::snprintf(text, sizeof text,
@@ -7995,12 +8017,12 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (turns) out["quarter_shapes"] = r.quarter_shapes;
     else out["participation"] = r.participation;
     if (loaded) {
-        std::array<double, 3> force{};
-        for (std::size_t i = 0; i < steady_load->nodal_forces.size(); ++i) force[i % 3] += steady_load->nodal_forces[i];
-        out["steady_load"] = {{"force_n", force}, {"max_disp_mm", movement.largest_mm}};
+        out["steady_load"] = {{"force_n", steady_force}, {"max_disp_mm", movement.largest_mm}};
         if (turns) out["steady_load"]["rpm"] = body_loads.rpm;
         out["plausibility"] = movement.evidence();
         if (!body_load.is_null()) out["body_load"] = body_load;
+        if (heated) out["temperature_load"] = heat.report;
+        for (std::string& text : heat_warnings) warn(std::move(text));
         for (std::string& text : pressure.warnings) warn(std::move(text));
         if (movement.large()) {
             char text[256];
@@ -8069,7 +8091,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         std::vector<std::string> texts;
         out["shaking"] = chudware::sim::shaking_report(
             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
-             r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr},
+             r.steady_shape, {}, mesh_quality.edge_median_mm, loaded ? &r.load_displacement : nullptr,
+             heated ? &steady_load->held_heat_mpa : nullptr},
             *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
         for (const std::string& text : texts) {
@@ -8122,9 +8145,6 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         SimJobScope job(study);
         if (!study.is_object())
             return fail("fea_buckling: study must be an object");
-        if (has_heat_load(study))
-            return fail("fea_buckling: a temperature is not supported here yet. A heated part that is held at both ends can "
-                        "buckle from the heat alone");
         if (!has_mesh_source(study))
             return fail("fea_buckling: a non-empty STEP path or inline mesh is required");
         if (n_modes <= 0 || n_modes > 100)
@@ -8262,17 +8282,36 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
              static_cast<double>(resultant[2])});
         // Loads that balance each other, like the pressure round a tube, have no force that
         // describes them: what is left of their sum is the unevenness of the mesh.
-        const bool balanced = reference_load_n < 0.01 * static_cast<double>(force_scale);
-        if (balanced)
+        const bool heated = has_heat_load(study), only_heat = heated && !(force_scale > 0.0L);
+        const bool balanced = only_heat || reference_load_n < 0.01 * static_cast<double>(force_scale);
+        HeatLoad heat;
+        std::vector<double> held_mpa;
+        if (heated) {
+            std::vector<std::string> heat_warnings;
+            const std::string bad = deposit_heat(study, points, tets, nodes_per_elem, job.token(), {},
+                                                 {E_mpa, nu, 0.0, 0.0, fea_expansion(material)}, heat, held_mpa, nodal_forces,
+                                                 heat_warnings);
+            if (job.cancelled()) return fail("fea_buckling: cancelled");
+            if (!bad.empty()) return fail("fea_buckling: " + bad);
+            if (!supports.fixed_nodes.empty()) heat_warnings.push_back(kHeldHeatWarning);
+            for (std::string& text : heat_warnings) warn(std::move(text));
+            out["temperature_load"] = heat.report;
+            notes.push_back(only_heat ? "Only heat loads the part. The load factor multiplies how far its temperature is from "
+                                        "reference_c."
+                                      : "The load factor multiplies the loads and the heat together: how far the temperature is "
+                                        "from reference_c grows with the loads.");
+        }
+        if (balanced && !only_heat)
             notes.push_back("The loads balance each other, so no single force describes them. Multiply each "
                             "load by the load factor.");
         out["solver_notes"] = notes;
-        if (!(force_scale > 0.0L)) return fail("fea_buckling: the reference load is zero");
+        if (!heated && !(force_scale > 0.0L)) return fail("fea_buckling: the reference load is zero");
         if (job.cancelled()) return fail("fea_buckling: cancelled");
         FeaBucklingResult result = [&] {
             chudware::prof::phases::PhaseScope phase("solve");
             return fea_buckling_solve(points, tets, E_mpa, nu, supports.fixed_nodes,
-                                      {nodal_forces, pressure.facets, pressure.arms}, n_modes, nodes_per_elem,
+                                      {nodal_forces, pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa},
+                                      n_modes, nodes_per_elem,
                                       max_load_factor, job.token(), supports.roller_dofs);
         }();
         if (!result.ok) return fail(result.error);
@@ -8360,6 +8399,11 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         }
         if (!loose_at.no_verdict.empty()) out["fos_note"] = loose_at.no_verdict;
         if (!balanced) out["critical_load_n"] = critical_load_n;
+        if (only_heat) {
+            const double cold = heat.report["reference_c"], factor = result.load_factors.front();
+            for (const char* end : {"min_c", "max_c"})
+                out["critical_temperature"][end] = cold + factor * (heat.report[end].get<double>() - cold);
+        }
         if (!pressure.facets.empty()) {
             out["pressure_direction"] = result.pressure_turns ? "turns_with_surface" : "fixed";
             const double mpa = pressure.facets.front().mpa;

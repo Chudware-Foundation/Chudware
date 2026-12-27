@@ -957,9 +957,18 @@ bool fea_element_gauss_b(int nodes_per_elem, const Eigen::Vector3d* ep, int g,
     return true;
 }
 
+double fea_held_heat_at(const double* corners, int nodes_per_elem, int gauss_point) {
+    static const TetGauss4 gauss;
+    double held = 0.0;
+    for (int c = 0; c < 4; ++c)
+        // The point next to corner c counts it with 0.585, and the other three with 0.138 each.
+        held += corners[c] * (nodes_per_elem != 10 ? 0.25
+                              : TET10_GP_AT_CORNER[c] == gauss_point ? gauss.pt[0][0] : gauss.pt[0][1]);
+    return held;
+}
+
 bool fea_add_held_heat(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem,
                        const std::vector<double>& held_mpa, std::vector<double>& nodal_forces) {
-    static const TetGauss4 gauss;
     const std::size_t per = static_cast<std::size_t>(nodes_per_elem);
     const int points_in = nodes_per_elem == 10 ? 4 : 1;
     std::array<Eigen::Vector3d, 10> at;
@@ -970,12 +979,7 @@ bool fea_add_held_heat(const std::vector<double>& points, const std::vector<int>
         for (int g = 0; g < points_in; ++g) {
             double weight = 0.0;
             if (!fea_element_gauss_b(nodes_per_elem, at.data(), g, B, weight)) return false;
-            double held = 0.0;
-            for (int c = 0; c < 4; ++c) {
-                // The point next to corner c counts it with 0.585, and the other three with 0.138 each.
-                const double share = points_in == 1 ? 0.25 : TET10_GP_AT_CORNER[c] == g ? gauss.pt[0][0] : gauss.pt[0][1];
-                held += share * held_mpa[4 * e + static_cast<std::size_t>(c)];
-            }
+            const double held = fea_held_heat_at(&held_mpa[4 * e], nodes_per_elem, g);
             for (std::size_t j = 0; j < per; ++j)
                 for (std::size_t k = 0; k < 3; ++k)
                     nodal_forces[3 * static_cast<std::size_t>(node[j]) + k] +=
@@ -1088,6 +1092,12 @@ std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<doub
         const int* el = &tets[e * 10];
         const int own = materials.elem_material.empty() ? 0 : materials.elem_material[e];
         if (!tet10_stress(points, el, C[static_cast<std::size_t>(own)], u, element)) return {};
+        if (!materials.held_heat_mpa.empty()) {
+            const double* held = &materials.held_heat_mpa[4 * e];
+            for (int k = 0; k < 10; ++k)
+                element.at[k].head<3>().array() -=
+                    k < 4 ? held[k] : 0.5 * (held[TET10_MID_EDGE[k - 4][0]] + held[TET10_MID_EDGE[k - 4][1]]);
+        }
         for (int k = 0; k < 10; ++k) {
             const auto node = static_cast<std::size_t>(el[k]);
             mean[node] += element.volume * element.at[k];

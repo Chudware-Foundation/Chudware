@@ -418,6 +418,82 @@ TEST_CASE("frequencies and buckling with a far end that slides, and half a beam 
     CHECK(fea_run_modal(h, 1).value("error", "").find("dofs must list") != std::string::npos);
 }
 
+TEST_CASE("heat buckles a bar between two walls, and slows its vibration before that") {
+    const double L = 300, stiff = kE * 1e4 / 12, alpha = 1.2e-5, pi = 3.14159265358979324;
+    const Box bar{0, 0, 0, L, 10, 10};
+    json s = study({bar}, 5.0, 0.3);
+    s["material"]["alpha_per_k"] = alpha;
+    s["fixtures"] = {face(bar, 0, 0.0), face(bar, 0, L)};
+    // Euler with both ends clamped, less what shear gives way: E A alpha rise = P / (1 + P / (5/6 G A)).
+    const double euler = 4 * pi * pi * stiff / (L * L), shear = kE / 2.6 * 100 * 5 / 6;
+    const double rise = euler / (1 + euler / shear) / (kE * 100 * alpha);
+    const auto buckles = [&](const json& temperature) {
+        s["temperature"] = temperature;
+        const json out = fea_run_buckling(s, 1, 1e6);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        MESSAGE("buckles at " << out["critical_load_factor"].get<double>() << " times the rise, theory " << rise / 100);
+        CHECK(out["critical_load_n"].is_null());
+        CHECK(out["warnings"].dump().find("heat_at_fixed_face") != std::string::npos);
+        return out;
+    };
+    const json even = buckles({{"uniform_c", 120.0}});
+    CHECK(even["critical_load_factor"].get<double>() * 100 == doctest::Approx(rise).epsilon(0.01));
+    CHECK(even["critical_temperature"]["max_c"].get<double>() == doctest::Approx(20 + rise).epsilon(0.01));
+    // From 20 to 220 degrees along the bar: the push is that of the middle, 120.
+    const auto at = [&](double x, double c) {
+        json f = face(bar, 0, x);
+        f["temp_c"] = c;
+        return f;
+    };
+    s["material"]["k_w_mk"] = 45.0;
+    const json slope = buckles({{"heat", {{"fixtures", {at(0.0, 20.0), at(L, 220.0)}}}}});
+    CHECK(slope["critical_load_factor"].get<double>() == doctest::Approx(even["critical_load_factor"].get<double>()).epsilon(0.01));
+    CHECK(slope["critical_temperature"]["max_c"].get<double>() == doctest::Approx(20 + 2 * rise).epsilon(0.015));
+    s["temperature"] = {{"uniform_c", -80.0}};  // a cold bar is pulled
+    CHECK_FALSE(fea_run_buckling(s, 1, 1e6).value("ok", true));
+
+    // The clamped beam equation with a push p = P L^2 / (E I), here half of what buckles it.
+    const auto beam = [&](double p) {
+        const auto left = [&](double w) {
+            const double root = std::sqrt(p * p / 4 + w * w), a = std::sqrt(root - p / 2), b = std::sqrt(root + p / 2);
+            return 2 * a * b * (1 - std::cosh(a) * std::cos(b)) + (a * a - b * b) * std::sinh(a) * std::sin(b);
+        };
+        double low = 1.0, high = 30.0;
+        for (int i = 0; i < 100; ++i) {
+            const double w = 0.5 * (low + high);
+            ((left(w) > 0) == (left(1.0) > 0) ? low : high) = w;
+        }
+        return low;
+    };
+    CHECK(beam(0.0) == doctest::Approx(4.730041 * 4.730041).epsilon(1e-5));
+    s.erase("temperature");
+    const double cold = frequencies(s, 1)["freqs_hz"][0].get<double>();
+    s["temperature"] = {{"uniform_c", 20 + rise / 2}};
+    const json hot = frequencies(s, 1);
+    CHECK(hot["freqs_hz"][0].get<double>() / cold == doctest::Approx(beam(2 * pi * pi) / beam(0.0)).epsilon(0.005));
+    CHECK(hot["temperature_load"]["max_c"].get<double>() == doctest::Approx(20 + rise / 2));
+    s["temperature"] = {{"uniform_c", 20 + 1.1 * rise}};
+    CHECK(fea_run_modal(s, 1).value("error", "").find("buckles under this load") != std::string::npos);
+
+    // Held against expanding along x only, and hardly shaken: the stress is that of the heat, E alpha rise.
+    const auto guided = [&](int axis, double x) {
+        json f = face(bar, axis, x);
+        f["dofs"] = json::array({axis});
+        return f;
+    };
+    s["fixtures"] = json::array({guided(0, 0.0), guided(0, L), guided(1, 0.0), guided(2, 0.0)});
+    s["temperature"] = {{"uniform_c", 70.0}};
+    s["base_motion"] = {{"direction", {0, 0, 1}}, {"damping", 0.02}, {"sweep_hz", {50, 1000}}, {"accel_g", 1e-6}};
+    CHECK(frequencies(s, 2)["shaking"]["sine"]["max_von_mises_mpa"].get<double>() == doctest::Approx(kE * alpha * 50).epsilon(1e-3));
+    // Between two walls the peak is beside them, where the stress is read another way: as in the static study.
+    s["fixtures"] = {face(bar, 0, 0.0), face(bar, 0, L)};
+    const double shaken = frequencies(s, 2)["shaking"]["sine"]["max_von_mises_mpa"].get<double>();
+    s.erase("base_motion");
+    const json still = fea_run_static(s);
+    REQUIRE_MESSAGE(still.value("ok", false), still.value("error", ""));
+    CHECK(shaken == doctest::Approx(still["summary"]["max_von_mises_mpa"].get<double>()).epsilon(0.05));
+}
+
 TEST_CASE("a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles") {
     const Box shaft{0, 0, 0, 10, 10, 200};
     json s = study({shaft}, 5.0, 0.3);
@@ -568,9 +644,12 @@ TEST_CASE("heat that a study cannot carry is refused and not left out") {
         CHECK_MESSAGE(out.value("error", "").find(why) != std::string::npos, out.value("error", ""));
     };
     refused(fea_run_static(s), "alpha_per_k");
+    refused(fea_run_modal(s, 3), "alpha_per_k");
+    refused(fea_run_buckling(s, 3, 1e6), "alpha_per_k");
     s["material"]["alpha_per_k"] = 1.2e-5;
-    refused(fea_run_modal(s, 3), "temperature");
-    refused(fea_run_buckling(s, 3, 1e6), "temperature");
+    json loose = s;
+    loose["fixtures"] = json::array();
+    refused(fea_run_modal(loose, 3), "fixture");
     refused(fea_run_fatigue(s), "temperature");
     json bad = s;
     bad["temperature"] = {{"uniform", 120.0}};

@@ -109,6 +109,8 @@ WHICH CONDITION STANDS FOR WHICH MOUNT (every one is an idealization):
     hot_faces, cold_faces and loads of run_fea_thermal in it. Give alpha_per_k from the data sheet.
     A part that is free to grow has no stress: fix only what really cannot move, and hold the rest with
     "dofs". "transient" gives the stress at t_end_s: the worst moment can be earlier, so try a few times.
+    A slender or thin part held at both ends can buckle from heat alone, and its frequencies fall before that:
+    give run_fea_buckling, run_fea_modal and run_fea_frequency_response the same temperature.
   pressure vessel with closed ends: the end force p*pi*r^2 acts along the axis. Pressurize
     the end caps too, or add that force when the model is an open tube.
 
