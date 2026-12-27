@@ -2251,6 +2251,20 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         rows.push_back({"Mesh error of the peak", "about " + kit::fmtValue(v, 2) + " %"});
       kit::keyValueCard(kind, title, "study_vibration", rows);
     }
+    if (shaking.is_object() && shaking.contains("life")) {
+      const auto &life = shaking["life"];
+      std::vector<kit::KeyValueItem> rows;
+      double v = 0.0;
+      if (finiteNumber(life, "life_factor", v)) rows.push_back({"Life over all of it", factorText(v)});
+      if (finiteNumber(life, "used", v)) rows.push_back({"Share of the life it takes", vibration::shareText(v)});
+      const auto by = life.value("used_by", nlohmann::json::object());
+      if (by.size() > 1)
+        for (const auto &[key, name] : {std::pair{"sine", "  by the steady vibration"}, {"random", "  by the random vibration"}})
+          if (finiteNumber(by, key, v)) rows.push_back({name, vibration::shareText(v)});
+      if (finiteNumber(life, "used_before", v)) rows.push_back({"Share of other tests", vibration::shareText(v)});
+      if (const std::string of = life.value("of", std::string()); of != "the part") rows.push_back({"Weakest", of});
+      kit::keyValueCard("life", "All shaking together", "study_vibration", rows);
+    }
     if (shaking.contains("random"))
       kit::dimText("Random values are three times the root mean square. The part stays below them 99.7 % of the time.");
     if (shaking.contains("shock"))

@@ -81,6 +81,14 @@ int main() {
   swept["sine"]["life_factor"] = 5.0;
   part = strength(swept);
   check(!part.fails && part.text == "The part does not yield, and it lasts 5 times as many sweeps as there are.", "enough sweeps", part.text);
+  swept["life"] = {{"life_factor", 4.5}, {"enough", true}, {"of", "the part"}, {"used_before", 0.02}};
+  part = strength(swept);
+  check(!part.fails && part.text == "The part does not yield, and it lasts 4.5 times as long as all its vibration tests.", "all tests", part.text);
+  swept["life"] = {{"life_factor", 2.7}, {"enough", false}, {"of", "the part"}};
+  part = strength(swept);
+  check(part.fails && part.text == "The part does not yield, but all its vibration together tires the part too much: it lasts 2.7 times as long, "
+                                   "and should last 4 times.", "both together", part.text);
+  swept.erase("life");
   swept["random"]["life_factor"] = 2.0;
   check(strength(swept).fails, "the random part still tires it", strength(swept).text);
   tiring["random"]["endurance_fos"] = 1.2;

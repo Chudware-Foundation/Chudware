@@ -37,6 +37,7 @@ struct BaseMotion {
     double sweep_oct_min = 0.0;                            // octaves a minute: how fast the sine runs through its frequencies; 0 when
                                                            // it is not known
     double sweeps = 1.0;                                   // how often it does, up or down
+    double life_used = 0.0;                                // share of the life that other tests have used, 1 for all of it
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
 
     double damping_at(double hz) const;

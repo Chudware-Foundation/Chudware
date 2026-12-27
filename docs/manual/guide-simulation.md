@@ -320,8 +320,9 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               against yield, endurance_fos against endless life of a machined surface. Below 1
               it yields, or cracks in time: shaking.random.life_s says after how long. With
               duration_s (120 for a NASA qualification) life_factor should be 4 or more. A sine that sweeps
-              gets one too with sweep_oct_min (octaves a minute) and sweeps: life_sweeps over sweeps. Add up
-              1/life_factor of all tests and axes. Pass what stays on the part meanwhile as loads and
+              gets one too with sweep_oct_min (octaves a minute) and sweeps: life_sweeps over sweeps.
+              shaking.life adds up what all of it takes of the life. Run the three axes one after the other
+              and pass the sum of shaking.life.used so far as life_used. Pass what stays on the part meanwhile as loads and
               body_loads={"gravity_g": [...]}, and what it carries as masses: their stress is then
               counted (peak_parts_mpa) and steady tension lowers the endurance limit. With bolts
               the stress of their preload counts too, except what is pressed together under head and nut.

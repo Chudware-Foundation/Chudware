@@ -1354,7 +1354,7 @@ void SimManager::finishStaticModalPrep(
       if (const auto psd = record.find("psd_breakpoints");
           psd != record.end() && psd->is_array() && psd->size() > 1)
         motion["psd"] = *psd;
-      copyNativeKeys(motion, record, {"shock_levels", "shock_q", "duration_s", "damping_levels", "sweep_oct_min", "sweeps"});
+      copyNativeKeys(motion, record, {"shock_levels", "shock_q", "duration_s", "damping_levels", "sweep_oct_min", "sweeps", "life_used"});
       if (record.contains("sine_levels")) {
         motion["sine_levels"] = record["sine_levels"];
         if (!record.contains("sweep_hz")) motion.erase("sweep_hz"); // all of them

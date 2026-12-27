@@ -216,6 +216,27 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   CHECK(enough["shaking"]["sine"]["life_factor"].get<double>() == doctest::Approx(5.0).epsilon(1e-3));
   CHECK_FALSE(has(enough["warnings"].dump(), "cracks_while_shaking"));
 
+  // Alone the sine leaves enough. With random shaking and with other tests its share counts, at one place.
+  CHECK(enough["shaking"]["life"]["life_factor"].get<double>() == doctest::Approx(5.0).epsilon(1e-3));
+  CHECK(enough["shaking"]["life"]["enough"].get<bool>());
+  tired["base_motion"]["psd"] = {{20.0, 0.01}, {2000.0, 0.01}};
+  CHECK_FALSE(fea_run_modal(tired, 3)["shaking"].contains("life"));  // nobody said how long it shakes
+  tired["base_motion"]["duration_s"] = 1.0;
+  const double second = fea_run_modal(tired, 3)["shaking"]["random"]["life_s"];
+  tired["base_motion"]["duration_s"] = second / 5;
+  const json summed = fea_run_modal(tired, 3);
+  // One mode does nearly all, so both tire the same place.
+  const json& life = summed["shaking"]["life"];
+  CHECK(life["life_factor"].get<double>() == doctest::Approx(2.5).epsilon(0.02));
+  CHECK(life["used"].get<double>() == doctest::Approx(life["used_by"]["sine"].get<double>() + life["used_by"]["random"].get<double>()).epsilon(1e-4));
+  CHECK_FALSE(life["enough"].get<bool>());
+  CHECK(has(summed["warnings"].dump(), "all the shaking together takes 0.4 times the life of the part"));
+  tired["base_motion"].erase("psd");
+  tired["base_motion"]["life_used"] = 0.1;
+  const json before = fea_run_modal(tired, 3);
+  CHECK(before["shaking"]["life"]["life_factor"].get<double>() == doctest::Approx(1.0 / 0.3).epsilon(1e-3));
+  CHECK(has(before["warnings"].dump(), "with the tests before, takes 0.3 times"));
+
   for (const auto& [text, says] : {std::pair{R"({"direction": [0, 0, 0], "sweep_hz": [20]})", "direction"},
                                    {R"({"damping": 0, "sweep_hz": [20]})", "damping"},
                                    {R"({"damping_levels": [[20, 0.01], [90, 1]], "sweep_hz": [20]})", "damping_levels"},

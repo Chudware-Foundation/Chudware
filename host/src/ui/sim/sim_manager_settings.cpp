@@ -223,6 +223,10 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Vibration input").above(0.0).empty("Not known").prune()
                     .tip("How long it lasts along this axis, all tests and the launch together: 120 s for a usual "
                          "qualification test. The part should last four times as long."));
+  out.push_back(form::number("/life_used", "Life used by other tests", "")
+                    .in("Vibration input").atLeast(0.0).empty("0").prune()
+                    .tip("The share of its life that the part loses in its other tests, 0.1 for a tenth. Every vibration study "
+                         "shows its own share under All shaking together: add those of the other directions."));
   out.push_back(form::table("/damping_levels", "Damping by frequency", {"Frequency (Hz)", "Damping ratio"})
                     .in("Vibration input").atLeast(0.0)
                     .tip("For damping that was measured at several frequencies. Every mode takes the ratio at its own "
@@ -247,7 +251,7 @@ void addVibration(std::vector<Setting> &out) {
                          "while it shakes. Below 1 the part cracks after some time."));
   out.push_back(form::number("/vibration_spec/min_life_factor", "Life factor", "")
                     .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
-                    .tip("How many times as long as the random vibration, or as many sweeps, the part must last before it cracks. "
+                    .tip("How many times as long as all its vibration tests the part must last before it cracks. "
                          "NASA asks for 4."));
 }
 

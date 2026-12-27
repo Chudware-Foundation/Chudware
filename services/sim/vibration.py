@@ -514,7 +514,9 @@ def evaluate_vibration_spec(
             stands = _own_factor(blocks[0], "endurance_fos")
             if stands is None or stands >= 1.0:
                 blocks[0] = None  # it never tires the part
-        values = [_own_factor(block, name) for block in blocks if block is not None]
+        together = (shaking or {}).get("life") if name == "life_factor" else None
+        # The sine, the random vibration and the tests before tire the same part: their shares count together.
+        values = [_own_factor(block, name) for block in ([together] if together else blocks) if block is not None]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]
         check = {"check": key, "limit": limit, "actual": min(known) if known else None, "passed": ok}

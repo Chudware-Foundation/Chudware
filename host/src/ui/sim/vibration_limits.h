@@ -127,6 +127,13 @@ inline std::string countText(double value) {
   return text;
 }
 
+// A share of the life, 1 for all of it.
+inline std::string shareText(double share) {
+  char text[32];
+  std::snprintf(text, sizeof text, share < 0.001 ? "under 0.001" : "%.2g", share);
+  return text;
+}
+
 inline Strength strength(const nlohmann::json &shaking) {
   Strength out;
   out.fos = lowest(shaking, "min_fos");
@@ -145,6 +152,8 @@ inline Strength strength(const nlohmann::json &shaking) {
   const bool randomTires = tiredBy("random", "life_s", out.life, out.lives);
   const bool sineTires = tiredBy("sine", "life_sweeps", out.sweeps, out.sweepLives);
   if (!out.fos) return out;
+  const nlohmann::json all = shaking.value("life", nlohmann::json::object());
+  const bool several = all.contains("used_before") || all.value("used_by", nlohmann::json::object()).size() > 1;
   const bool tires = randomTires || sineTires;
   if (*out.fos < 1.0)
     out.text = "The part yields while it shakes.";
@@ -158,14 +167,23 @@ inline Strength strength(const nlohmann::json &shaking) {
     const auto times = [](double lives) { return lives < 99.5 ? countText(lives) : std::string("over 99"); };
     const bool sweeps = out.sweepLives && (!out.lives || *out.sweepLives < *out.lives);
     out.text = "The part does not yield, and it lasts " +
-               (sweeps ? times(*out.sweepLives) + " times as many sweeps as there are."
+               (several  ? times(all.value("life_factor", 0.0)) + " times as long as all its vibration tests."
+                : sweeps ? times(*out.sweepLives) + " times as many sweeps as there are."
                        : times(*out.lives) + " times as long as the random vibration.");
   }
   else
     out.text = out.endures ? shaking.contains("shock") ? "The part carries the shock, and the vibration for as long as it lasts."
                                                        : "The part carries this vibration for as long as it lasts."
                            : "The part does not yield while it shakes.";
-  out.fails = *out.fos < 1.0 || tires;
+  // Each may leave enough alone and all of them together not.
+  const bool wornOut = !all.value("enough", true);
+  if (*out.fos >= 1.0 && !tires && wornOut) {
+    const std::string of = all.value("of", std::string("the part"));
+    const double times = all.value("life_factor", 0.0);
+    out.text = "The part does not yield, but all its vibration together tires " + of + " too much: it lasts " +
+               (times < 1.0 ? std::string("less than one time") : countText(times) + " times") + " as long, and should last 4 times.";
+  }
+  out.fails = *out.fos < 1.0 || tires || wornOut;
   return out;
 }
 

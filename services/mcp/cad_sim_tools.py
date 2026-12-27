@@ -6762,6 +6762,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         interfaces: Optional[dict] = None,
         damping_levels: Optional[Union[list, str]] = None,
         welds: Optional[list] = None,
+        life_used: float = 0.0,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6804,6 +6805,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         duration_s     : how long the random vibration lasts along this axis, all tests and the
                          launch together, 120 for the two minutes of a NASA qualification. Then
                          shaking.random has life_factor, life_s over that time.
+        life_used      : share of the part's life that its other tests use, 0.1 for a tenth: the sum of
+                         shaking.life.used of the runs along the other axes.
         vibration_spec : any of {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
                          "min_endurance_factor": x, "min_life_factor": x} → pass/fail `verdict`
                          (the DAG verify-node end condition). Omitted → verdict is null.
@@ -6828,8 +6831,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         shaking.sine.life_s the same for a sine that stays at its worst frequency. It is
         cautious: peaks below the endurance limit count too, also where endurance_fos is above 1. It needs
         ultimate_mpa and endurance_mpa. A quarter more stress makes a life three to five times
-        shorter, so ask for a life_factor of 4 (NASA) or more, and add the damage of all three axes:
-        the shares duration_s / life_s at one place must stay below 1/4 together. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
+        shorter, so ask for a life_factor of 4 (NASA) or more. shaking.life adds up what the sweeps, the random
+        vibration and life_used take of the life of the part and its welds: life_factor of all together,
+        `used` of this run, used_by, of (the part or a weld). min_life_factor judges it. For three axes run
+        them one after the other and give each the `used` of those before as life_used: the last one then
+        judges all three. Bolts are not in it. max_von_mises_raw_mpa and the factors ending in _raw also count the elements beside
         a held face: use them where a "peak excluded near fixtures" warning says so. With a steady
         load the stress is of both together, peak_parts_mpa says how much each does at the peak, and
         steady tension lowers the endurance limit (Goodman). max_disp_mm is of the shaking alone.
@@ -6928,6 +6934,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 duration_s = _finite_float(duration_s, "duration_s")
                 if duration_s <= 0.0 or psd is None:
                     raise ValueError("duration_s is how many seconds the random vibration of psd_breakpoints lasts.")
+            life_used = _finite_float(life_used, "life_used")
+            if life_used < 0.0:
+                raise ValueError("life_used is the share of its life that other tests use, 0 or more.")
             if sweeps is not None and sweep_oct_min is None:
                 raise ValueError("sweeps needs sweep_oct_min, how many octaves a minute the sine runs through.")
             if sweep_oct_min is not None:
@@ -6973,6 +6982,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 **({"duration_s": duration_s} if duration_s else {}),
                 **({"sweep_oct_min": sweep_oct_min, "sweeps": sweeps} if sweep_oct_min else {}),
                 **({"shock_levels": shock_levels, "shock_q": shock_q} if shock_levels else {}),
+                **({"life_used": life_used} if life_used else {}),
             }
             ctx.update({
                 "analysis": "fea_frequency_response",

@@ -545,8 +545,12 @@ half width apart. For a weld the line is that of its class, and the damage may r
 A part that is swept through its resonance does not have the time to swing up fully, so this never makes the life too long in what was
 tried: an oscillator of 20, 80 and 300 Hz with 0.5, 1 and 3 % damping was followed step by step through sweeps of 1 and 4 octaves a
 minute, up and down, with `k` = 4, 8 and 14. Its cycles took between 97 % (slow) and next to nothing (fast, little damping) of what is
-counted here. `life_s` of a sine is the time at the one frequency that tires the part soonest. The shares of all tests and axes add up:
-the sum of `1 / life_factor` should stay below 1/4 where one place takes them all.
+counted here. `life_s` of a sine is the time at the one frequency that tires the part soonest.
+
+**All shaking together.** Miner's rule adds what every test takes of the life at one place, so `1 / life_factor` of a sine and of random
+shaking add up, node by node, and the worst node is reported. For a held face and for a weld the highest shares are added, which
+may be at two places: that is never too little. The shares of other axes come in as one number, each at its own worst place, so that sum too
+is at least what any place takes. It should stay below 1/4. How bolts tire is not in it: they are judged for endless life.
 
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them, and so is the tightening of its bolts.

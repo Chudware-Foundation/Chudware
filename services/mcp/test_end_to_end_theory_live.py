@@ -403,6 +403,13 @@ def test_how_long_a_bar_lasts_under_random_vibration(tools):
     assert 0.7 / taken < sine["life_sweeps"] < 1.4 / taken
     assert sine["life_factor"] == pytest.approx(sine["life_sweeps"] / 3, rel=1e-3)
     assert out["verdict"]["passed"] is (sine["life_factor"] >= 4)
+
+    # And both in one study: they tire the clamp together, with what another test took of it.
+    out = _run(tools, "run_fea_frequency_response", **study | {"psd_breakpoints": [[20, density], [2000, density]]}, sweep_hz=[20, 2000],
+               base_accel_g=level, sweep_oct_min=2, sweeps=3, duration_s=60, life_used=0.05, vibration_spec={"min_life_factor": 4})
+    all_of_it = 3 / sine["life_sweeps"] + 60 / random["life_s"]
+    assert out["shaking"]["life"]["used"] == pytest.approx(all_of_it, rel=0.02)
+    assert out["verdict"]["checks"][0]["actual"] == pytest.approx(1 / (all_of_it + 0.05), rel=0.02)
     for wrong, says in (({"sweeps": 2}, "sweep_oct_min"), ({"sweep_oct_min": 2, "sweep_hz": [40]}, "band")):
         refused = json.loads(tools["run_fea_frequency_response"](**study, **wrong))
         assert not refused["ok"] and says in refused["error"], refused

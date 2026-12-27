@@ -4496,6 +4496,21 @@ TEST_CASE("welds: shaking loads a weld as an oscillator of one mass does") {
                   doctest::Approx(chudware::sim::random_weld_life_s(tires["fatigue_class_mpa"], tires["stress_range_mpa"].get<double>() / 6, hz)).epsilon(0.1));
             CHECK(tires["life_factor"].get<double>() == doctest::Approx(tires["life_s"].get<double>() / 60).epsilon(1e-3));
         }
+
+        // Both in one study: the welds crack long before the metal, and the shares of the one that is worse add up.
+        through["base_motion"]["psd"] = study["base_motion"]["psd"];
+        through["base_motion"]["duration_s"] = 60.0;
+        through["base_motion"]["life_used"] = 0.01;
+        through["material"]["ultimate_mpa"] = 1000.0;
+        through["material"]["endurance_mpa"] = 500.0;
+        const auto life = shaken(through)["shaking"]["life"];
+        double most = 0.0;
+        for (std::size_t w = 0; w < 2; ++w)
+            most = std::max(most, 1 / swept["welds"][w]["crack"]["life_factor"].get<double>() + 1 / random["welds"][w]["crack"]["life_factor"].get<double>());
+        MESSAGE("  together: ", life.dump());
+        CHECK(life["of"].get<std::string>().rfind("weld ", 0) == 0);
+        CHECK(life["used"].get<double>() == doctest::Approx(most).epsilon(1e-3));
+        CHECK(life["life_factor"].get<double>() == doctest::Approx(1 / (most + 0.01)).epsilon(1e-3));
     }
 }
 

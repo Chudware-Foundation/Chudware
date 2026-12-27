@@ -5546,3 +5546,15 @@ errors. When the material has an endurance limit and an ultimate strength:
 - With a sweep rate `shaking.sine.welds.welds[].crack` has `life_sweeps` and `life_factor`, and the weld with the fewest sweeps to go is judged by them.
 `run_fea_frequency_response` takes `sweep_oct_min` and `sweeps`. `vibration_spec.min_life_factor` counts the sine too: it does not pass when the
 sine cracks the part and has no sweep rate.
+
+## The life a part has left after all shaking (2026-12-27, additive)
+
+`shaking.life` adds up what the sine and the random shaking take of the life of the part and of its welds. It is there when the material has an
+endurance limit and an ultimate strength, `study.base_motion` holds `duration_s` or a sweep rate, and each kind that tires the part has its end:
+- `used`: the share they take at the worst place, 1 for all of it, and `used_by`, the same for each kind. `of` is `the part` or the name of a weld,
+  `at_mm` the place.
+- `life_factor`: how many times as long as all of it the part lasts. `study.base_motion.life_used`, 0 or more, is the share that other tests take;
+  it counts too and comes back as `used_before`.
+- `enough`: `false` when `life_factor` is below 4 and something is stronger than the material stands for ever. A `cracks_while_shaking:` warning
+  then says so when more than one thing takes its share.
+`run_fea_frequency_response` takes `life_used`, and `vibration_spec.min_life_factor` judges `shaking.life` when it is there.

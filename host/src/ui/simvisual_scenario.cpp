@@ -1535,6 +1535,7 @@ void buildStates() {
         d["base_accel_g"] = 3.5;
         d["sweep_oct_min"] = 2.0;
         d["sweeps"] = 4;
+        d["life_used"] = 0.1;
         return true;
     }, true});
     // A launch: a sine as in a launcher's user guide, and NASA's general random levels for two minutes. What the bracket
@@ -2009,7 +2010,7 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_load" ? "Life over the number of sweeps" : s.name == "weight_mass" ? "At rest" : nullptr) {
+                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_load" ? "Life over all of it" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
                 scenario_detail::shotScrollTo(below, nullptr, true);

@@ -472,6 +472,10 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     swept = {"sine": {"endurance_fos": 0.7, "sweeps": 2, "life_factor": 3.0}, "random": {"life_factor": 5.0}}
     life = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, swept)["checks"][0]
     assert (life["actual"], life["passed"]) == (3.0, False)
+    # Each lasts long enough alone, but not after the other.
+    both = {"sine": {"sweeps": 2, "life_factor": 5.0}, "random": {"life_factor": 5.0}, "life": {"life_factor": 2.5}}
+    life = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, both)["checks"][0]
+    assert (life["actual"], life["passed"]) == (2.5, False)
     endless = {"sine": {"endurance_fos": 0.7}, "random": {"life_factor": 5.0}}  # nobody said when the sine ends
     judged = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, endless)["checks"][0]
     assert judged["passed"] is False and "sweep_oct_min" in judged["reason"]

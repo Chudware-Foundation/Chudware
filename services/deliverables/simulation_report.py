@@ -491,6 +491,13 @@ def _build(params):
             if key == "sine" and "life_s" in block:
                 block["Cracks after, at the worst frequency (s)"] = block.pop("life_s")
             parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
+    if shaking.get("life"):
+        life = shaking["life"]
+        rows = {"Life over all of it": life.get("life_factor"), "Share of the life it takes": life.get("used"),
+                **{f"Share of the {name}": share for name, share in life.get("used_by", {}).items()},
+                **({"Share of other tests": life["used_before"]} if "used_before" in life else {}),
+                "Weakest": life.get("of"), "Near [X, Y, Z] (mm)": life.get("at_mm")}
+        parts.append("<h3>All shaking together</h3>" + _table(_rows(rows)))
     if any(shaking.get(k) for k in ("sine", "random", "shock")):
         loaded = any("peak_parts_mpa" in (shaking.get(k) or {}) for k in ("sine", "random", "shock"))
         counted = ("alone, without the part's own weight and the pull of bolts" if not loaded

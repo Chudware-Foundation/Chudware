@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <tuple>
 
 #include "sim/fixed_face_stress.h"
@@ -52,10 +53,23 @@ std::string time_text(double s) {
 // 0 where the steady tension alone breaks the part, which leaves no strength to swing against.
 double factor_of(double used) { return used > 1000.0 ? 0.0 : 1.0 / std::max(used, 1.0 / kMostFos); }
 
+// What the sine and the random shaking take of the life of the part, 1 for all of it.
+struct Wear {
+    struct Source {
+        const char* kind;
+        std::vector<double> taken;  // n: 0 where the stress is not counted or not the part's own
+        double at_face;             // and at a held face
+        int face_node;
+    };
+    std::vector<Source> sources;
+    bool complete = true;  // false when one of them has no end or no known life
+    bool tires = false;    // one of them is stronger than the material stands for ever
+};
+
 // `lasts`: how many seconds random shaking goes on, or how often a sine sweeps. 0 when it is not known.
 json block(const ShakenStress& r, const ShakenPart& part, const std::vector<const char*>& factor_keys,
            const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges, const char* what, double lasts,
-           std::vector<std::string>& warnings) {
+           Wear& wear, std::vector<std::string>& warnings) {
     const std::size_t n = r.von_mises.size();
     const auto place = [&](int node) {
         json at = json::array();
@@ -183,11 +197,78 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
         if (!sweeps) out["duration_s"] = lasts;
         out["life_factor"] = rounded(life.get<double>() / lasts);
     }
+    if (const std::vector<double>& life = sweeps ? r.life_sweeps : r.life_s; !life.empty() && lasts > 0.0) {
+        Wear::Source source{sine ? "sine" : "random", std::vector<double>(n, 0.0),
+                            r.held_mpa > 0.0 ? lasts / (sweeps ? r.held_life_sweeps : r.held_life_s) : 0.0, r.held_node};
+        for (std::size_t i = 0; i < n; ++i)
+            if (r.counted[i] && !marked[i]) source.taken[i] = lasts / life[i];
+        wear.sources.push_back(std::move(source));
+        wear.tires = wear.tires || factor("endurance_fos") < 1.0;
+    } else if (!sine || life.empty() || factor("endurance_fos") < 1.0) {
+        wear.complete = false;
+    }
     out["von_mises"] = std::move(field);
     json movement = json::array();
     for (const double u : r.movement) movement.push_back(rounded(u));
     out["movement"] = std::move(movement);
     return out;
+}
+
+// The shares that everything takes at one place, added up (Miner). `other` tests are taken to have worn the same place.
+void add_up_life(json& out, const Wear& wear, double other, const std::vector<double>& points, std::vector<std::string>& warnings) {
+    if (!wear.complete || wear.sources.empty()) return;
+    double most = -1.0;
+    bool tires = wear.tires;
+    std::string of = "the part";
+    json by, at;
+    const auto place = [&](int node) {
+        json xyz = json::array();
+        for (std::size_t k = 0; k < 3; ++k) xyz.push_back(rounded(points[3 * static_cast<std::size_t>(node) + k]));
+        return xyz;
+    };
+    const auto take = [&](auto&& share, int node) {
+        double all = 0.0;
+        for (const Wear::Source& s : wear.sources) all += share(s);
+        if (!(all > most)) return;
+        most = all, at = node < 0 ? json() : place(node), by = json::object();
+        for (const Wear::Source& s : wear.sources) by[s.kind] = rounded(share(s));
+    };
+    for (std::size_t i = 0; i < wear.sources.front().taken.size(); ++i)
+        take([&](const Wear::Source& s) { return s.taken[i]; }, static_cast<int>(i));
+    const auto face = std::max_element(wear.sources.begin(), wear.sources.end(), [](const auto& a, const auto& b) { return a.at_face < b.at_face; });
+    if (face->at_face > 0.0) take([](const Wear::Source& s) { return s.at_face; }, face->face_node);
+    // A weld may crack at another spot of it in each, so its shares are at least what one spot takes.
+    std::map<std::string, std::pair<json, bool>> welds;
+    for (const Wear::Source& s : wear.sources)
+        for (const json& weld : out[s.kind].value("welds", json::object()).value("welds", json::array())) {
+            const json crack = weld.value("crack", json::object());
+            if (!crack.contains("life_factor")) continue;
+            auto& [shares, weak] = welds[weld.value("name", std::string())];
+            shares[s.kind] = {1.0 / crack["life_factor"].get<double>(), crack["at_mm"]};
+            weak = weak || crack.value("endurance_fos", 15.0) < 1.0;
+        }
+    for (const auto& [name, weld] : welds) {
+        double all = 0.0, top = 0.0;
+        json own = json::object(), spot;
+        for (const auto& [kind, share] : weld.first.items()) {
+            const double x = share[0].get<double>();
+            all += x, own[kind] = rounded(x);
+            if (x >= top) top = x, spot = share[1];
+        }
+        tires = tires || weld.second;
+        if (all > most) most = all, of = name, at = spot, by = own;
+    }
+    const double lives = 1.0 / std::max(most + other, 1.0 / kMostLife);
+    const bool enough = lives >= kLives || !(tires || other > 0.0);
+    out["life"] = {{"life_factor", rounded(lives)}, {"used", rounded(most)}, {"used_by", by}, {"of", of}, {"at_mm", at}, {"enough", enough}};
+    if (other > 0.0) out["life"]["used_before"] = other;
+    if (enough || wear.sources.size() + (other > 0.0 ? 1 : 0) < 2) return;
+    char text[400];
+    std::snprintf(text, sizeof text,
+                  "cracks_while_shaking: all the shaking together%s takes %.2g times the life of %s, so it lasts %s times as long as all of it. "
+                  "It should last %.0f times as long.", other > 0.0 ? ", with the tests before," : "", most + other, of.c_str(),
+                  two_digits(lives).c_str(), kLives);
+    warnings.push_back(text);
 }
 
 }  // namespace
@@ -200,7 +281,7 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
     for (const auto& [key, value] : found->items())
         if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
             key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s" &&
-            key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps")
+            key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps" && key != "life_used")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
     if (const auto d = found->find("direction"); d != found->end()) {
@@ -260,6 +341,11 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
             if (!positive(*given)) return std::string("base_motion.") + name + " must be positive";
             *value = given->get<double>();
         }
+    if (const auto used = found->find("life_used"); used != found->end() && !used->is_null()) {
+        if (!used->is_number() || !std::isfinite(used->get<double>()) || used->get<double>() < 0.0)
+            return "base_motion.life_used is the share of its life that other tests have used, 0 or more";
+        read.life_used = used->get<double>();
+    }
     if (read.sweep_oct_min > 0.0) {
         const auto [low, high] = std::minmax_element(read.sweep_hz.begin(), read.sweep_hz.end());
         if (low == read.sweep_hz.end() || !(*high > *low)) return "the sweep rate (base_motion.sweep_oct_min) needs a sine that runs through a band of frequencies";
@@ -298,11 +384,12 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
     json out{{"direction", {motion.direction.x(), motion.direction.y(), motion.direction.z()}}};
     if (motion.damping_levels.empty()) out["damping"] = motion.damping;
     else out["damping_levels"] = motion.damping_levels;
+    Wear wear;
     if (!motion.sweep_hz.empty()) {
         const ShakenStress r = shaken_by_sine(part, motion, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
         const double sweeps = motion.sweep_oct_min > 0.0 ? motion.sweeps : 0.0;
-        json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", sweeps, warnings);
+        json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", sweeps, wear, warnings);
         if (sweeps > 0.0) sine["sweep_oct_min"] = motion.sweep_oct_min, sine["sweeps"] = sweeps;
         if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
         else sine["levels"] = motion.levels;
@@ -318,7 +405,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         highest.sigmas = kSigmas;
         const ShakenStress r = shaken_at_random(part, highest, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
-        json random = block(r, part, factor_keys, loose_tets, inner_edges, "the random shaking", motion.duration_s, warnings);
+        json random = block(r, part, factor_keys, loose_tets, inner_edges, "the random shaking", motion.duration_s, wear, warnings);
         random["sigmas"] = kSigmas;
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
         if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, "the random shaking", warnings);
@@ -326,6 +413,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         if (held) random["supports"] = supports_while_shaken(*held, r, Shaking::Random, kSigmas);
         out["random"] = std::move(random);
     }
+    add_up_life(out, wear, motion.life_used, part.points, warnings);
     if (!motion.shock.empty()) {
         ShakenPart once = part;  // one shock tires nothing: only yielding counts
         std::vector<const char*> keys;
@@ -333,7 +421,7 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
         once.strengths.resize(keys.size());
         const ShakenStress r = shaken_by_shock(once, motion, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
-        json shock = block(r, once, keys, loose_tets, inner_edges, "the shock", 0.0, warnings);
+        json shock = block(r, once, keys, loose_tets, inner_edges, "the shock", 0.0, wear, warnings);
         shock["levels"] = motion.shock;
         shock["q"] = motion.shock_q;
         shock["likely_von_mises_mpa"] = rounded(r.likely_mpa);
