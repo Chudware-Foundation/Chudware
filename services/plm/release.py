@@ -107,10 +107,16 @@ def component_pins(m: dict[str, Any], assembly_doc: dict[str, Any],
         if target is None:
             continue
         counts[target["item_id"]] = counts.get(target["item_id"], 0) + 1
-    # For multiple pins, index once with the same first-match rule as find_item.
+    # Keep the first match for each requested ID and stop once all are found.
     by_id = None
     if len(counts) > 1:
-        by_id = {it["item_id"]: it for it in reversed(m["items"])}
+        by_id = {}
+        for it in m["items"]:
+            tid = it["item_id"]
+            if tid in counts:
+                by_id.setdefault(tid, it)
+                if len(by_id) == len(counts):
+                    break
     pins = []
     for tid, qty in counts.items():
         it = by_id[tid] if by_id is not None else manifest_mod.find_item(m, tid)

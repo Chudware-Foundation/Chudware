@@ -76,6 +76,18 @@ def test_uuid_precedes_absolute_tail_and_longest_tail_wins():
     assert whereused.build_index(m, {"asm": doc})["bolt"]
 
 
+def test_deep_absolute_tail_uses_lowercase_lengths_and_manifest_order():
+    m = _manifest()
+    # Lowercasing the dotted capital I adds a combining character.
+    m["items"].extend([
+        {"item_id": "first", "kind": "part", "path": "İ/parts/bolt.step+"},
+        {"item_id": "second", "kind": "part", "path": "İ/PARTS/BOLT.step+"},
+    ])
+    doc = _uses("/a" * 10_000 + "/İ/PARTS/BOLT.step+")
+    index = whereused.build_index(m, {"asm": doc})
+    assert {tid for tid, rows in index.items() if rows} == {"first"}
+
+
 def test_bare_name_and_stripped_stem_compete_in_manifest_order():
     m = _manifest()
     m["items"][2]["path"] = "spares/bolt.rev.ecad+"
@@ -93,6 +105,21 @@ def test_release_pins_follow_the_assembly_folder():
     m["items"][2]["revs"] = []
     pins = release.component_pins(m, _uses("..\\spares\\bolt.step+"), "asm/top.step+")
     assert [p["item_id"] for p in pins] == ["other-bolt"]
+
+
+def test_release_pins_stop_after_the_last_requested_id():
+    from services.plm import release
+
+    class UnusedItem(dict):
+        def __getitem__(self, key):
+            raise AssertionError("read past the requested manifest prefix")
+
+    m = _manifest()
+    m["items"][-1] = UnusedItem(m["items"][-1])
+    m["items"].insert(1, dict(m["items"][1], path="old/bolt.step+", rev="A"))
+    doc = {"components": [{"source": "spares/bolt.step+"}, {"source": "parts/bolt.step+"}]}
+    pins = release.component_pins(m, doc)
+    assert [(p["item_id"], p["rev"]) for p in pins] == [("other-bolt", None), ("bolt", "A")]
 
 
 def test_repeated_references_keep_counts_and_pin_order():

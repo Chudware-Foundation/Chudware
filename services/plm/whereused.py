@@ -180,6 +180,10 @@ class _RefIndex:
         return paths
 
     @cached_property
+    def folded_lengths(self) -> set[int]:
+        return {len(path) for path in self.folded}
+
+    @cached_property
     def stems(self) -> dict[str, int]:
         first: dict[str, int] = {}
         for i, it in enumerate(self.items):
@@ -217,10 +221,12 @@ def _resolve_ref(refs: _RefIndex, ref: str, consumer_path: str | None = None,
     if ref and ref in refs.uuids:
         return refs.uuids[ref]
     if norm and _is_absolute(norm):
-        # Try only slash-delimited tails. Break length ties in manifest order.
+        # Skip impossible lengths before copying suffixes of deep paths.
         path = norm.lower()
-        tails = (i for j, ch in enumerate(path) if ch == "/"
-                 for i in refs.folded.get(path[j + 1:], ()))
+        starts = (len(path) - n for n in refs.folded_lengths)
+        tails = (i for start in starts if start > 0 and path[start - 1] == "/"
+                 for i in refs.folded.get(path[start:], ()))
+        # Compare original lengths and break ties in manifest order.
         match = max(tails, key=lambda i: (len(items[i]["path"]), -i), default=None)
         if match is not None:
             return items[match]
