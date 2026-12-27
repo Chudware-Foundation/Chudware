@@ -79,20 +79,20 @@ def test_undercut_closed_cavity_and_convex_part():
     assert get(context(joined(outside, cavity)), "undercuts")["status"] == "fail"
 
 
-def test_signed_draft_reverses_with_pull_and_does_not_use_absolute_angle():
-    tapered = mesh_box(top_inset=1)
-    forward = get(context(tapered), "draft")
-    reverse = get(context(tapered, (0, 0, -1)), "draft")
-    assert forward["status"] == "pass"
-    assert forward["metrics"]["min_signed_draft_deg"] > 1
-    assert reverse["status"] == "fail"
-    assert reverse["metrics"]["min_signed_draft_deg"] < -1
-    assert reverse["regions"][0]["faces"]
-    assert get(context(mesh_box()), "draft")["status"] == "fail"
-    depth_dependent = context(tapered, rules={"draft_min_deg_per_mm_depth": 0.1})
-    assert get(depth_dependent, "draft")["status"] == "not_evaluated"
-    depth_dependent.direction = [0, 0, -1]
-    assert get(depth_dependent, "draft")["status"] == "fail"
+def test_draft_counts_for_either_mold_half_and_grows_with_depth():
+    tapered = mesh_box(top_inset=1)  # 5.7 degrees
+    for pull in ((0, 0, 1), (0, 0, -1)):
+        row = get(context(tapered, pull), "draft")
+        assert row["status"] == "pass"
+        assert row["metrics"]["min_draft_deg"] == pytest.approx(5.71, abs=0.01)
+    straight = get(context(mesh_box()), "draft")
+    assert straight["status"] == "fail"
+    assert straight["regions"][0]["faces"] and straight["regions"][0]["draft_deg"] == 0
+    assert straight["regions"][0]["depth_mm"] == 10
+    assert get(context(tapered, rules={"draft_min_deg_per_mm_depth": 0.1}), "draft")["status"] == "pass"
+    deep = get(context(tapered, rules={"draft_min_deg_per_mm_depth": 1.0}), "draft")
+    assert deep["status"] == "warn"
+    assert deep["regions"][0]["required_deg"] == pytest.approx(10)
 
 
 def test_missing_draft_citation_does_not_discard_undercut_result():
@@ -114,6 +114,8 @@ def test_rib_ratio_uses_authored_thickness_and_caller_nominal_wall():
     assert result["fix_ops"] == []
     ctx.options.clear()
     assert get(ctx, "rib_thickness_ratio")["status"] == "not_evaluated"
+    ctx._cache["wall_samples"] = (8.0,)  # the measured nominal wall stands in
+    assert get(ctx, "rib_thickness_ratio")["status"] == "pass"
     ctx.options["target_wall_mm"] = 8
     assert get(ctx, "rib_thickness_ratio")["status"] == "pass"
 
@@ -121,9 +123,13 @@ def test_rib_ratio_uses_authored_thickness_and_caller_nominal_wall():
 def test_rib_missing_rule_or_unclassified_geometry_is_not_a_pass():
     ctx = context(options={"target_wall_mm": 4})
     ctx._cache["features"] = [{"id": "r", "type": "rib", "params": {"thickness": 2}}]
+    row = get(ctx, "rib_thickness_ratio")
+    assert row["status"] == "not_applicable" and "is published for injection" in row["note"]
+    ctx._cache["features"], ctx._cache["faces"] = [], []
     assert get(ctx, "rib_thickness_ratio")["status"] == "not_evaluated"
-    ctx._cache["features"] = []
-    assert get(ctx, "rib_thickness_ratio")["status"] == "not_evaluated"
+    ctx._cache["faces"] = [{"sid": "s1"}]
+    row = get(ctx, "rib_thickness_ratio")
+    assert row["status"] == "not_applicable" and "not recognised" in row["note"]
 
 
 def test_boss_wall_uses_coaxial_bore_and_shared_end_face(monkeypatch):
@@ -142,8 +148,12 @@ def test_boss_wall_uses_coaxial_bore_and_shared_end_face(monkeypatch):
     assert result["status"] == "warn"
     assert result["regions"][0]["boss_wall_mm"] == pytest.approx(3)
     assert result["regions"][0]["wall_ratio"] == pytest.approx(0.75)
-    ctx._cache["faces"][1]["axis_point"] = [1, 0, 1]
-    assert get(ctx, "boss_wall_ratio")["status"] == "not_evaluated"
+    # A round housing is the same pair of faces, but most of the part.
+    for face in ctx._cache["faces"]:
+        face["area_or_len"] = 100
+    assert get(ctx, "boss_wall_ratio")["status"] == "not_applicable"
+    ctx._cache["faces"][1].update(axis_point=[1, 0, 1], area_or_len=1)
+    assert get(ctx, "boss_wall_ratio")["status"] == "not_applicable"
 
 
 def test_wall_limits_and_unknown_nominal_uniformity(monkeypatch):
@@ -159,17 +169,20 @@ def test_wall_limits_and_unknown_nominal_uniformity(monkeypatch):
     assert wall["status"] == "fail"
     assert wall["regions"][0]["faces"] == ["s5"]
     assert wall["regions"][0]["built_by"] == ["f1"]
-    assert get(ctx, "wall_uniformity")["status"] == "not_evaluated"
+    assert get(ctx, "wall_uniformity")["status"] == "not_applicable"  # no rule for this process
     monkeypatch.setattr(molding, "_thickness", lambda ctx, threshold: ({}, 2.0, 3.0))
     assert get(ctx, "molding_wall")["status"] == "pass"
     monkeypatch.setattr(molding, "_thickness", lambda ctx, threshold: ({}, 2.0, 5.0))
-    assert get(ctx, "molding_wall")["status"] == "not_evaluated"
+    thick = get(ctx, "molding_wall")
+    assert thick["status"] == "warn" and "5.00 mm" in thick["note"]
     monkeypatch.setattr(molding.cb, "call", lambda method, params: {
         "material": {"source": "document_material", "key": "pla"}})
     assert get(ctx, "molding_wall")["status"] == "not_evaluated"
     monkeypatch.setattr(molding.cb, "call", lambda method, params: {
         "material": {"source": "default", "key": "abs"}})
     assert get(ctx, "molding_wall")["status"] == "not_evaluated"
+    ctx.options["material"] = "ABS"
+    assert get(ctx, "molding_wall")["status"] == "warn"
 
 
 def test_mold_corner_sharp_and_blend_findings(monkeypatch):
@@ -181,7 +194,7 @@ def test_mold_corner_sharp_and_blend_findings(monkeypatch):
                    "owner_feature": "f1"}],
         "concave_blends": [{"face_sid": "blend", "radius_mm": 1, "owner_feature": "f2"}]})
     result = get(ctx, "corner_radius_molded")
-    assert result["status"] == "fail"
+    assert result["status"] == "warn"
     assert len(result["regions"]) == 2
     assert result["limits"]["min_radius_mm"] == 2
     assert result["fix_ops"] == []

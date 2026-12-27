@@ -86,25 +86,45 @@ def _pitch_shape(extent, cell, max_cells, padding=0):
     return upper, shape_at(upper)
 
 
-def _box_pairs(lower, upper, shape):
-    """Yield bounded (item, flattened cell) batches for inclusive integer boxes."""
-    widths = np.maximum(upper - lower + 1, 0)
-    counts = np.prod(widths, axis=1, dtype=np.int64)
+def _expand(counts):
+    """Yield bounded ``(item, local)`` batches: item i repeated counts[i] times, local from 0."""
     ends = np.cumsum(counts)
     starts = ends - counts
-    total = int(ends[-1]) if len(ends) else 0
-    for start in range(0, total, _PAIR_LIMIT):
-        offsets = np.arange(start, min(total, start + _PAIR_LIMIT), dtype=np.int64)
-        item = np.searchsorted(ends, offsets, side="right")
-        local = offsets - starts[item]
-        flat = np.zeros(len(item), dtype=np.int64)
-        stride = 1
-        for axis in range(len(shape) - 1, -1, -1):
-            coordinate = local % widths[item, axis] + lower[item, axis]
-            local //= widths[item, axis]
-            flat += coordinate * stride
-            stride *= int(shape[axis])
-        yield item, flat
+    first, last = 0, len(counts)
+    while first < last:
+        stop = max(first + 1, int(np.searchsorted(ends, starts[first] + _PAIR_LIMIT, side="right")))
+        item = np.repeat(np.arange(first, stop), counts[first:stop])
+        yield item, np.arange(starts[first], ends[stop - 1]) - starts[item]
+        first = stop
+
+
+def _covered_cells(projected, lower, upper, cell, origin):
+    """Yield ``(triangle, x index, y index)`` batches holding every cell centre a projected
+    triangle covers. Each x column of a triangle contributes only the y span the triangle has
+    there, so a long thin diagonal triangle does not visit its whole bounding box."""
+    slack = 1e-6 * cell  # far beyond the edge test's tolerance; the caller decides exactly
+    for item, local in _expand(np.maximum(upper[:, 0] - lower[:, 0] + 1, 0)):
+        ix = lower[item, 0] + local
+        x = origin[0] + (ix + .5) * cell
+        low, high = np.full(len(item), np.inf), np.full(len(item), -np.inf)
+        for a, b in ((1, 2), (2, 0), (0, 1)):
+            ax, ay, bx, by = (projected[item, i, j] for i, j in ((a, 0), (a, 1), (b, 0), (b, 1)))
+            run = bx - ax
+            meets = (np.maximum(ax, bx) >= x - slack) & (np.minimum(ax, bx) <= x + slack)
+            for side in (x - slack, x + slack):
+                t = np.clip(np.divide(side - ax, run, out=np.zeros_like(run), where=run != 0), 0., 1.)
+                y = ay + t * (by - ay)
+                low = np.where(meets, np.minimum(low, y), low)
+                high = np.where(meets, np.maximum(high, y), high)
+            level = meets & (run == 0)
+            low = np.where(level, np.minimum(low, np.minimum(ay, by)), low)
+            high = np.where(level, np.maximum(high, np.maximum(ay, by)), high)
+        some = low <= high
+        item, ix, low, high = item[some], ix[some], low[some], high[some]
+        first = np.maximum(np.ceil((low - slack - origin[1]) / cell - .5).astype(np.int64), lower[item, 1])
+        end = np.minimum(np.floor((high + slack - origin[1]) / cell - .5).astype(np.int64), upper[item, 1])
+        for column, step in _expand(np.maximum(end - first + 1, 0)):
+            yield item[column], ix[column], first[column] + step
 
 
 @dataclass
@@ -140,27 +160,29 @@ def _peel(geom, cell, shape, origin):
     upper = np.floor((projected[:, :, :2].max(axis=1) - origin) / cell - .5).astype(np.int64)
     lower = np.maximum(lower, 0)
     upper = np.minimum(upper, np.asarray(shape) - 1)
+    edges = []
+    for a, b in ((1, 2), (2, 0), (0, 1)):
+        edge = projected[:, b, :2] - projected[:, a, :2]
+        edges.append((edge[:, 0], edge[:, 1], projected[:, a, 0], projected[:, a, 1],
+                      1e-12 * np.maximum(1., np.linalg.norm(edge, axis=1) * cell),
+                      (edge[:, 1] > 0) | ((edge[:, 1] == 0) & (edge[:, 0] < 0))))
     all_cells, all_z, all_tri = [], [], []
-    for item, cells in _box_pairs(lower, upper, shape):
-        xy = origin + (np.stack((cells // shape[1], cells % shape[1]), axis=1) + .5) * cell
-        t = projected[item]
+    for item, ix, iy in _covered_cells(projected, lower, upper, cell, origin):
+        x, y = origin[0] + (ix + .5) * cell, origin[1] + (iy + .5) * cell
         inside = np.ones(len(item), dtype=bool)
         edge_values = []
-        for a, b in ((1, 2), (2, 0), (0, 1)):
-            edge = t[:, b, :2] - t[:, a, :2]
-            delta = xy - t[:, a, :2]
-            value = edge[:, 0] * delta[:, 1] - edge[:, 1] * delta[:, 0]
-            tolerance = 1e-12 * np.maximum(1., np.linalg.norm(edge, axis=1) * cell)
-            top_left = (edge[:, 1] > 0) | ((edge[:, 1] == 0) & (edge[:, 0] < 0))
-            inside &= (value > tolerance) | ((np.abs(value) <= tolerance) & top_left)
+        for ex, ey, px, py, tolerance, top_left in edges:
+            value = ex[item] * (y - py[item]) - ey[item] * (x - px[item])
+            limit = tolerance[item]
+            inside &= (value > limit) | ((np.abs(value) <= limit) & top_left[item])
             edge_values.append(value)
         if not inside.any():
             continue
-        area = sum(edge_values)
-        z = sum(edge_values[a][inside] * t[inside, a, 2] for a in range(3)) / area[inside]
-        all_cells.append(cells[inside])
-        all_z.append(z)
-        all_tri.append(active[item[inside]])
+        item = item[inside]
+        weights = [value[inside] for value in edge_values]
+        all_cells.append(ix[inside] * int(shape[1]) + iy[inside])
+        all_z.append(sum(weights[a] * projected[item, a, 2] for a in range(3)) / sum(weights))
+        all_tri.append(active[item])
     if not all_cells:
         empty = np.empty(0, dtype=np.int64)
         return DepthPeel(cell, tuple(map(int, shape)), np.asarray(origin), empty,

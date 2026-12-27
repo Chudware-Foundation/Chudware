@@ -261,7 +261,7 @@ def test_rounded_pocket_corners_are_not_holes():
     pocket = cb.feat("box", "pocket", {"length": 40, "width": 30, "height": 8,
                                        "at": [0, 0, 6], "mode": "cut"}, {})
     row = _hole_edge_row(pocket, fillet=True)
-    assert row["status"] == "not_evaluated" and "pocket corners" in str(row), row
+    assert row["status"] == "not_applicable" and "pocket corners" in str(row), row
 
     drilled = cb.feat("cylinder", "drilled", {"radius": 2, "height": 20, "at": [36, 0, 0],
                                               "mode": "cut"}, {})

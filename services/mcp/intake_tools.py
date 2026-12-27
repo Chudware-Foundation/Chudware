@@ -410,13 +410,16 @@ def _dfm_min_feature(features: list[dict], limit) -> dict:
     threshold = _dfm_number(limit)
     if threshold is None:
         return {
-            "check": "min_feature", "status": "not_evaluated", "ok": None,
-            "error": "ProcessProfile has no numeric min_feature_mm threshold.",
+            "check": "min_feature", "status": "not_applicable", "ok": None,
+            "note": "No general minimum feature size is published for this process; "
+                    "walls, pins and holes have their own checks.",
         }
     candidates = []
     for feature in features:
         params = feature.get("params") or {}
         kind = str(feature.get("type") or "").strip().casefold()
+        if kind in ("fillet", "chamfer"):  # a small edge break comes out soft; it does not fail
+            continue
         feature_id = feature.get("id") or feature.get("name")
         sizes = [(key, params.get(key)) for key in _DFM_FEATURE_SIZE_KEYS]
         if kind == "extrude" and str(params.get("end") or "blind").casefold() == "blind":
@@ -452,10 +455,12 @@ def _dfm_min_feature(features: list[dict], limit) -> dict:
         return {
             "check": "min_feature", "status": "not_evaluated", "ok": None,
             "limit_mm": threshold,
-            "error": "doc_tree exposed no numeric feature-size parameters to evaluate.",
+            "error": "No feature states a size (an imported part states none); walls and holes are "
+                     "measured by their own checks.",
         }
     smallest = min(candidates, key=lambda row: row["value_mm"])
     passed = smallest["value_mm"] >= threshold
+    small = sorted((row for row in candidates if row["value_mm"] < threshold), key=lambda row: row["value_mm"])
     return {
         "check": "min_feature", "status": "pass" if passed else "fail",
         "ok": passed, "value_mm": smallest["value_mm"],
@@ -464,6 +469,10 @@ def _dfm_min_feature(features: list[dict], limit) -> dict:
         "note": f"smallest evaluated authored size is {smallest['value_mm']:.9g}mm "
                 f"({smallest['feature_id']} {smallest['parameter']}) "
                 f"vs process minimum {threshold!r}mm; this is not a complete geometry check",
+        **({} if passed else {
+            "too_small": small[:20], "too_small_total": len(small),
+            "fix": [f"Make {smallest['feature_id']} {smallest['parameter']} at least {threshold:g} mm, "
+                    "or choose a finer process."]}),
     }
 
 
@@ -567,8 +576,54 @@ def _dfm_thread_strategy(features: list[dict], process: str, profile_thread: dic
         "allowed_strategies": sorted(allowed), "threads": threads,
         "incompatible": incompatible,
         "note": "thread strategies match the selected process" if passed else
-                "thread strategy conflicts with the selected process profile",
+                f"{len(incompatible)} threads cannot be made this way by the selected process: " + ", ".join(
+                    f"{row['designation'] or 'thread'} in {row['feature_id']} is {row['observed_strategy']}"
+                    for row in incompatible[:5]),
+        **({} if passed else {"fix": [
+            "Change these threads to " + " or ".join(sorted(allowed)).replace("_", " ") + "." if allowed else
+            "This process makes no threads; use through bolts and nuts, or add a second operation."]}),
     }
+
+
+def _dfm_locate(ctx, row: dict, feature_ids: list) -> None:
+    """Give a failed parameter check the faces of its features, so the finding can be found."""
+    if row.get("status") != "fail":
+        return
+    from services.mcp.dfm_common import region  # noqa: PLC0415
+    try:
+        part_faces = ctx.faces()
+    except Exception:  # noqa: BLE001 - the finding stands without its place
+        part_faces = []
+    regions = []
+    for feature_id in dict.fromkeys(feature_ids):
+        faces = [f for f in part_faces if f.get("owner_feature") == feature_id]
+        regions.append(region(faces=[f.get("sid") for f in faces[:12]], built_by=[feature_id],
+                              centroid=next((f["centroid"] for f in faces if f.get("centroid")), None)))
+    row["regions"] = regions[:ctx.limit]
+
+
+def _dfm_wall(ctx, process: str, limit: Optional[float]) -> dict:
+    """Thinnest wall of a part that is not printed, with the place of every thin region."""
+    row: dict = {"check": "min_wall", "status": "not_evaluated", "ok": None, "limit_mm": limit}
+    if limit is None:
+        return {**row, "error": "ProcessProfile has no numeric min_wall_mm threshold"}
+    try:
+        from services.mcp.cad_eval_tools import _eval_thickness_all_bodies  # noqa: PLC0415
+        study, _ = _eval_thickness_all_bodies(ctx.doc_id, limit)
+        measured = _dfm_number((study or {}).get("min_thickness_mm"))
+        if measured is None:
+            return {**row, "error": "eval_thickness returned no numeric min_thickness_mm"}
+        passed = measured >= limit
+        row.update(status="pass" if passed else "fail", ok=passed, value_mm=round(measured, 3),
+                   note=f"thinnest wall {measured:.2f}mm vs {process} minimum {limit:g}mm")
+        if not passed:
+            from services.mcp.dfm_rows_molding import _wall_regions  # noqa: PLC0415
+            regions = _wall_regions(ctx, study)
+            row.update(regions=regions[:ctx.limit], regions_omitted=max(0, len(regions) - ctx.limit),
+                       fix=[f"Thicken these walls to at least {limit:g} mm, or move the neighbouring cut away."])
+        return row
+    except Exception as exc:  # noqa: BLE001
+        return {**row, "error": str(exc)}
 
 
 def _dfm_build_direction(value: Optional[list[float]]) -> list[float]:
@@ -803,8 +858,16 @@ def register_intake_tools(mcp: FastMCP) -> None:
                   critical_dims: Optional[list] = None) -> str:
         """Evaluate DfM as pass, fail, or not_evaluated against the ProcessProfile.
 
-        Every process: wall thickness, declared minimum feature size, machining blind-hole
-        depth/diameter, thread strategy, molding draft. FDM adds the deterministic
+        Rows come sorted: fail, warn, not_evaluated, pass, not_applicable. Fix the fails, weigh
+        the warnings, and give what each ``not_evaluated`` row asks for (also listed by name).
+        Every process: wall thickness, declared minimum feature size, thread strategy.
+        Machining measures the part itself, imported or modelled: hole depth and drill size,
+        holes near an edge, sharp vertical corners, pocket width, depth and reach (pass
+        ``tool_diameter_mm``), sealed cavities, and named counterbores, countersinks and taps.
+        Molding: draft for two mold halves opening along ``pull_dir``, undercuts, wall range and
+        evenness, ribs, bosses and corners against ``target_wall_mm`` (default: the measured
+        wall). Limits that depend on the material use ``material`` or the applied one, never
+        the placeholder a new part starts with. FDM adds the deterministic
         printability battery, measured on the part at the build direction:
           min_wall      inscribed-sphere thickness at area-stratified face samples (fail
                         below the process minimum or nozzle; warn for knife edges,
@@ -843,8 +906,8 @@ def register_intake_tools(mcp: FastMCP) -> None:
 
         ``build_dir`` is the print-up vector (default [0,0,1]); ``suggest_orientation`` adds
         the top-3 measured orientations (optimize_print_orientation has the full ranking).
-        ``checks`` limits the rows (names above plus min_feature, hole_depth_diameter,
-        thread_strategy, draft); ``detail`` lists up to 50 regions per row instead of 5.
+        ``checks`` limits the rows (names above, or a row name from an earlier answer such as
+        min_feature, hole_depth_diameter, thread_strategy, draft); ``detail`` lists up to 50 regions per row instead of 5.
         ``dfm_pass`` is true only when every applicable check ran and passed (warn rows pass);
         evaluation gaps/errors are ``not_evaluated`` with ``dfm_pass:null`` and the error.
         For molding, pass pull_dir=[x,y,z]; otherwise build_dir or +Z is assumed.
@@ -879,36 +942,19 @@ def register_intake_tools(mcp: FastMCP) -> None:
             rows = []
             extras: dict = {}
 
+            from services.mcp.dfm_common import DfmContext
+            from services.mcp.dfm_rows import collect
+            ctx = DfmContext(d, proc, prof, direction, direction_source, detail, wanted,
+                             {"printer": printer, "tool_diameter_mm": tool_diameter_mm,
+                              "target_wall_mm": target_wall_mm, "verify_fixes": verify_fixes,
+                              "material": material, "critical_dims": critical_dims})
             minwall = _dfm_number(params.get("min_wall_mm"))
             if proc in ("fdm", "sla", "sls", "mjf", "dmls"):
                 rows, extras = _dfm_additive(
                     d, params, direction, process=proc, suggest_orientation=suggest_orientation,
                     printer=printer, detail=detail, wanted=wanted)
             elif proc != "sheet_metal" and (wanted is None or "min_wall" in wanted):
-                try:
-                    thickness = cb.call("eval_thickness", {"doc_id": d})
-                    measured = _dfm_number((thickness or {}).get("min_thickness_mm"))
-                    if measured is None or minwall is None:
-                        rows.append({
-                            "check": "min_wall", "status": "not_evaluated", "ok": None,
-                            "limit_mm": minwall,
-                            "error": "eval_thickness returned no numeric min_thickness_mm"
-                                     if measured is None else
-                                     "ProcessProfile has no numeric min_wall_mm threshold",
-                        })
-                    else:
-                        passed = measured >= minwall
-                        rows.append({
-                            "check": "min_wall", "status": "pass" if passed else "fail",
-                            "value_mm": round(measured, 3), "limit_mm": minwall, "ok": passed,
-                            "note": f"thinnest wall {measured:.2f}mm vs "
-                                    f"{proc} minimum {minwall:g}mm",
-                        })
-                except Exception as exc:  # noqa: BLE001
-                    rows.append({
-                        "check": "min_wall", "status": "not_evaluated", "ok": None,
-                        "limit_mm": minwall, "error": str(exc),
-                    })
+                rows.append(_dfm_wall(ctx, proc, minwall))
             tree_rows = [name for name in ("min_feature", "thread_strategy")
                          if wanted is None or name in wanted]
             if tree_rows:
@@ -925,22 +971,16 @@ def register_intake_tools(mcp: FastMCP) -> None:
                             "error": tree_error,
                         })
                     elif check_name == "min_feature":
-                        if proc == "dmls":  # a small edge break prints soft; it does not fail
-                            features = [f for f in features if f.get("type") not in ("fillet", "chamfer")]
                         rows.append(_dfm_min_feature(features, params.get("min_feature_mm")))
+                        _dfm_locate(ctx, rows[-1], [x["feature_id"] for x in rows[-1].get("too_small") or []])
                     else:
                         rows.append(_dfm_thread_strategy(
                             features, proc,
                             params.get("thread") if isinstance(params.get("thread"), dict)
                             else {},
                         ))
+                        _dfm_locate(ctx, rows[-1], [x["feature_id"] for x in rows[-1].get("incompatible") or []])
 
-            from services.mcp.dfm_common import DfmContext
-            from services.mcp.dfm_rows import collect
-            ctx = DfmContext(d, proc, prof, direction, direction_source, detail, wanted,
-                             {"printer": printer, "tool_diameter_mm": tool_diameter_mm,
-                              "target_wall_mm": target_wall_mm, "verify_fixes": verify_fixes,
-                              "material": material, "critical_dims": critical_dims})
             rows.extend(collect(ctx))
             if proc == "fdm" and verify_fixes:
                 wall = next((row for row in rows if row.get("check") == "min_wall"), None)
@@ -964,13 +1004,17 @@ def register_intake_tools(mcp: FastMCP) -> None:
                 row.setdefault("regions", [])
                 row.setdefault("fix_ops", [])
 
+            order = ("fail", "warn", "not_evaluated", "pass", "not_applicable")
+            rows.sort(key=lambda row: order.index(row["status"]))  # what needs action first
             status, dfm_pass = _dfm_verdict(rows)
             warnings = [row["check"] for row in rows if row.get("status") == "warn"]
+            unknown = [row["check"] for row in rows if row.get("status") == "not_evaluated"]
             return _dumps({
                 "ok": True, "process": proc, "status": status,
                 **({"supplier": params.get("supplier"), "alloy": params.get("alloy")} if proc == "dmls" else {}),
                 "dfm_pass": dfm_pass, "build_dir": direction, "checks": rows,
                 **({"warnings": warnings} if warnings else {}),
+                **({"not_evaluated": unknown} if unknown else {}),
                 **{key: value for key, value in extras.items() if value is not None},
             })
         except Exception as e:  # noqa: BLE001

@@ -646,6 +646,8 @@ struct QCand {
     // edges and degenerate faces.
     std::optional<Eigen::Vector3d> rep_dir;
     std::optional<double> radius;  // cylinder face / circle edge radius (for inner/outer)
+    // Cone face: reported and part of the sid, as in describe_faces, but no size to select by.
+    std::optional<double> cone_radius;
     // Cylinder/cone face: the face centroid projected onto the surface axis — a point ON the
     // axis near the face (the centroid itself sits off-axis on a partial cylinder/fillet).
     std::optional<Eigen::Vector3d> axis_point;
@@ -1059,6 +1061,7 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
                     c.torus = face_torus(f);
                 } else if (st == GeomAbs_Cone) {
                     gp_Ax1 ax = ad.Cone().Axis();
+                    c.cone_radius = ad.Cone().RefRadius();
                     c.axis = Eigen::Vector3d(ax.Direction().X(), ax.Direction().Y(),
                                              ax.Direction().Z());
                     axis_loc = Eigen::Vector3d(ax.Location().X(), ax.Location().Y(),
@@ -1099,7 +1102,7 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
             sid_info.kind = of;
             sid_info.surf = c.surf;
             sid_info.centroid = c.centroid;
-            sid_info.radius = c.radius;
+            sid_info.radius = c.radius ? c.radius : c.cone_radius;
             sid_info.concave = c.concave;
             c.sid = selector_sid(sid_info);
         }
@@ -1497,7 +1500,7 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
         // signed direction / bore-vs-boss / radius all thrown away one struct-copy short.
         ti.rep_dir = c->rep_dir;
         ti.concave = c->concave;
-        ti.radius = c->radius;
+        ti.radius = c->radius ? c->radius : c->cone_radius;
         ti.axis_point = c->axis_point;
         ti.torus = c->torus;
         out.selectors.push_back(make_selector(ti));

@@ -559,6 +559,16 @@ The samples are now sorted by face once, and the angles and hole faces are kept.
 | `design_review` | Before | After |
 | ---: | ---: | ---: |
 | 60 components | 23 s | 13 s |
+
+The support and cavity checks lay a grid over the part and find which triangle covers which grid
+point. They tested every point in each triangle's bounding box, which for the long thin triangles of a
+plate with holes is mostly empty. Each grid column now contributes only the span the triangle has
+there. The results are identical.
+
+| `dfm_check` on a plate with 77 faces | Before | After |
+| ---: | ---: | ---: |
+| FDM | 10.8 s | 2.2 s |
+| DMLS | 11.0 s | 2.4 s |
 | 240 components | 135 s | 20 s |
 
 The rows are the same, also on random parts with walls, bridges and gaps that fail. What is left is mostly

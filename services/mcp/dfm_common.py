@@ -35,6 +35,8 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
 
+import numpy as np
+
 from services.mcp import core_bridge as cb
 
 STATUSES = ("pass", "fail", "warn", "not_evaluated", "not_applicable")
@@ -50,9 +52,7 @@ class MissingRule(DfmEvidenceError):
 
     def __init__(self, key: str, process: str):
         super().__init__(
-            f"ProcessProfile '{process}' has no rule '{key}' (params.rules). The profile "
-            f"table in core/dfm/process_profiles.cpp must carry it, with a source, before "
-            f"this row can be evaluated.")
+            f"No {key} limit is published for {process}, so there is nothing to compare with.")
         self.key = key
         self.process = process
 
@@ -252,7 +252,7 @@ class DfmContext:
         return r if isinstance(r, dict) else {}
 
     def rule(self, key: str) -> Any:
-        """``params.rules[key]``; MissingRule (-> not_evaluated row) when the profile lacks it."""
+        """``params.rules[key]``; MissingRule when the profile lacks it."""
         value = self.rules.get(key)
         if value is None:
             raise MissingRule(key, self.process)
@@ -307,6 +307,73 @@ class DfmContext:
     def face(self, sid: str) -> Optional[dict]:
         by_sid = self._memo("faces_by_sid", lambda: {str(f.get("sid")): f for f in self.faces()})
         return by_sid.get(str(sid))
+
+    def material_key(self) -> str:
+        """The part's material: the caller's ``material``, else the one applied to the part.
+        The placeholder a new part starts with is nobody's choice."""
+        if self.options.get("material"):
+            return str(self.options["material"]).strip().lower()
+        material = (cb.call("eval_mass", {"doc_id": self.doc_id}) or {}).get("material") or {}
+        if (not isinstance(material, dict) or material.get("source") in (None, "default", "per_body")
+                or material.get("template_default") or not material.get("key")):
+            raise DfmEvidenceError("The limit depends on the material, and the part has none or several: "
+                                   "apply one material or pass material=.")
+        return str(material["key"]).lower()
+
+    def bores(self) -> list[dict]:
+        """Every round hole of the part, however it was made: ``{faces, built_by, body, diameter_mm,
+        depth_mm, centroid}``. The bore faces one feature made along one axis are one hole, so a
+        hole that crosses a slot keeps its whole depth. Rounded pocket corners and slot ends,
+        which do not go around, are not holes. Depth is the extent of the bore along its axis."""
+        return self._memo("bores", lambda: self._round_features("bore"))
+
+    def pins(self) -> list[dict]:
+        """Every round pin, post or shaft section, in the form ``bores`` uses. Rounded outer
+        edges are convex cylinders too, but do not go around."""
+        return self._memo("pins", lambda: self._round_features("boss"))
+
+    def _round_features(self, concavity: str) -> list[dict]:
+        found = [f for f in self.faces() if f.get("surf") == "cylinder" and f.get("concavity") == concavity]
+        if not found:
+            return []
+        mesh = self.mesh()
+        order = np.argsort(mesh.tri_face, kind="stable")
+        starts = np.searchsorted(mesh.tri_face[order], np.arange(len(mesh.faces) + 1))
+        index = {(info.body, info.sid): i for i, info in enumerate(mesh.faces)}
+        groups: list[dict] = []
+        for face in found:
+            radius, point = num(face.get("radius")), face.get("axis_point")
+            i = index.get((face.get("body") or 1, face.get("sid")))
+            if not radius or radius <= 0 or i is None or point is None or starts[i] == starts[i + 1]:
+                raise DfmEvidenceError(f"round face {face.get('sid')} has no measurable extent")
+            axis, point = np.asarray(unit(face.get("axis"))), np.asarray(point, dtype=float)
+            along = mesh.vertices[mesh.triangles[order[starts[i]:starts[i + 1]]].reshape(-1)] @ axis
+            area = num(face.get("area_or_len")) or 0.0
+            owner = face.get("owner_feature")
+            group = next((g for g in groups if owner and g["owner"] == owner and g["body"] == face.get("body")
+                          and abs(g["radius"] - radius) < 1e-6 and abs(abs(float(g["axis"] @ axis)) - 1) < 1e-9
+                          and np.linalg.norm(np.cross(point - g["point"], g["axis"])) < 1e-5), None)
+            if group is None:
+                group = {"owner": owner, "body": face.get("body"), "radius": radius, "axis": axis,
+                         "point": point, "faces": [], "spans": [], "area": 0.0}
+                groups.append(group)
+            elif float(group["axis"] @ axis) < 0:
+                along = -along
+            group["faces"].append(face)
+            group["spans"].append((float(along.min()), float(along.max())))
+            group["area"] += area
+        out = []
+        for g in groups:
+            around = g["area"] / (g["radius"] * sum(hi - lo for lo, hi in dict.fromkeys(
+                (round(lo, 6), round(hi, 6)) for lo, hi in g["spans"])) or 1.0)
+            if around < np.radians(200):
+                continue
+            lo, hi = min(a for a, _ in g["spans"]), max(b for _, b in g["spans"])
+            middle = g["point"] + ((lo + hi) / 2 - float(g["point"] @ g["axis"])) * g["axis"]
+            out.append({"faces": [f.get("sid") for f in g["faces"]], "built_by": g["owner"],
+                        "body": g["body"], "diameter_mm": 2 * g["radius"], "depth_mm": hi - lo,
+                        "centroid": middle.tolist()})
+        return out
 
     def bbox(self) -> dict:
         """``doc_bbox`` of the active document (min/max model-frame mm)."""

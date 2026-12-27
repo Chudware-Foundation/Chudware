@@ -48,8 +48,24 @@ the row, evidence is sampled geometry, process-table limits or a labelled heuris
 read the row basis instead of interpreting every row as an exact measurement. For
 printed walls, the DFM inscribed-sphere mesh measurement is distinct from the
 `wall_thickness`/`eval_thickness` visualization; inspect sample spacing and unmeasured
-regions. Missing rule, measurement or producer emits `not_evaluated`, not a pass;
-`dfm_pass: null` means incomplete.
+regions. A missing measurement or producer emits `not_evaluated`, not a pass;
+`dfm_pass: null` means incomplete, and the row says what to pass or set.
+`not_applicable` means the part has nothing of the kind (no round holes, no pocket, a flat
+sheet), or nobody publishes such a limit for the process. It never hides something that
+could not be measured: when the faces cannot be read the row stays `not_evaluated`.
+
+- `ctx.bores()` and `ctx.pins()` in `dfm_common.py` measure round holes and pins on the part,
+  so imported holes and holes made by cuts are checked like hole features. Rounded pocket
+  corners and rounded outer edges do not go around and are left out.
+- A limit the source calls a recommendation (corner radii, pocket depth to width) warns. Only
+  what the process cannot make fails.
+- Molding draft is judged for two halves opening along the pull. A face may taper towards
+  either half; a face neither half can leave is an undercut.
+- Material-dependent limits come from `ctx.material_key()`, which ignores the placeholder
+  material of a new part.
+- `services/mcp/test_dfm_known_faults.py` runs `dfm_check` on real parts: good ones must pass
+  without warnings and each planted fault must be found by its row, with a place and a fix.
+  Add a case there with every new check.
 For native part queries, face and edge `owner_feature` values come from the compiled
 owner map using the body ordinal and body-local topology index. Sheet-metal bend
 screening uses those attributions alongside the recorded bend frame; missing or

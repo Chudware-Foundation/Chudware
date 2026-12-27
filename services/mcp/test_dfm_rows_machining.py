@@ -1,5 +1,8 @@
 """Behavioral tests for the machining-specific DfM screens."""
+import numpy as np
 import pytest
+
+from services.dfam.mesh import FaceInfo, PrintMesh
 
 from services.mcp.dfm_common import DfmContext
 from services.mcp import dfm_rows_machining as machining
@@ -57,7 +60,7 @@ def test_cutter_diameter_drives_radius_and_missing_rule_is_not_pass():
     assert result["status"] == "fail"
     assert result["limits"]["minimum_radius_mm"] == 3
     assert result["fix_ops"] == []
-    assert one(context(rules={}), "sharp_internal_corners")["status"] == "not_evaluated"
+    assert one(context(rules={}, options={"tool_diameter_mm": 6}), "sharp_internal_corners")["status"] == "not_evaluated"
     assert one(context(blends=[blend]), "internal_corner_radius")["status"] == "fail"
 
 
@@ -138,6 +141,10 @@ def test_tapped_thread_shorter_than_material_guideline_is_located(monkeypatch):
     assert result["regions"][0]["guideline_engagement_mm"] == 12
     assert result["regions"][0]["built_by"] == ["t1"]
     thread["params"]["length"] = 14
+    assert one(ctx, "tap_engagement")["status"] == "pass"
+    # The placeholder material of a new part decides nothing.
+    monkeypatch.setattr(cb, "call", lambda method, params: {"material": {
+        "source": "document_material", "key": "alu_6061", "template_default": True}})
     assert one(ctx, "tap_engagement")["status"] == "not_evaluated"
 
 
@@ -152,18 +159,27 @@ def test_pocket_width_uses_concave_floor_and_opposed_wall_distance(monkeypatch):
     edges = [{"kind": "concave", "faces": ["floor", sid]} for sid in ("left", "right")]
     monkeypatch.setattr(cb, "call", lambda method, params: {"distance": 3}
                         if method == "eval_measure" else {})
-    result = one(context(faces=[floor, left, right], edges=edges,
-                         options={"tool_diameter_mm": 4}), "pocket_depth_width")
+    ctx = context(faces=[floor, left, right], edges=edges, options={"tool_diameter_mm": 4})
+    ctx._cache["mesh"] = PrintMesh(
+        np.array([[0, 0, 0], [0, 1, 0], [0, 0, 6], [3, 0, 0], [3, 1, 0], [3, 0, 8]], dtype=float),
+        np.array([[0, 1, 2], [3, 4, 5]]), np.array([0, 1]),
+        [FaceInfo("left", 1, 0, "p"), FaceInfo("right", 1, 0, "p")])
+    result = one(ctx, "pocket_depth_width")
     assert result["status"] == "fail"
     assert result["regions"][0]["pocket_width_mm"] == 3
+    assert result["regions"][0]["pocket_depth_mm"] == 6
     assert result["regions"][0]["faces"] == ["floor", "left", "right"]
 
 
 @pytest.mark.parametrize("check", [
-    "tolerance_feasibility", "pocket_depth_width", "hole_edge_distance", "countersink_fastener",
+    "pocket_depth_width", "hole_edge_distance", "countersink_fastener",
 ])
 def test_unavailable_measurements_are_not_invented(check):
     assert one(context(), check)["status"] == "not_evaluated"
+
+
+def test_drawing_tolerances_are_outside_the_verdict():
+    assert one(context(), "tolerance_feasibility")["status"] == "not_applicable"
 
 
 def test_native_pocket_corner_returns_only_verified_fix():

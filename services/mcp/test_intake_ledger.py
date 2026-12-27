@@ -399,7 +399,8 @@ def test_dfm_evaluation_exceptions_are_reported_not_swallowed(monkeypatch):
     assert result["status"] == "not_evaluated" and result["dfm_pass"] is None, result
     errors = [check.get("error", "") for check in result["checks"]
               if check["status"] == "not_evaluated"]
-    assert any("eval_thickness exploded" in error for error in errors), result
+    assert any("exploded" in check.get("error", "") for check in result["checks"]
+               if check["check"] == "min_wall"), result
     assert any("doc_tree exploded" in error for error in errors), result
 
 
@@ -475,11 +476,11 @@ def test_dfm_fdm_box_on_plate_passes_and_recommends_zero_support(minted_document
     best = result["orientation"][0]
     assert best["metrics"]["support_volume_mm3"] == 0, result["orientation"]
     assert best["metrics"]["contact_area_mm2"] > 0, result["orientation"]
-    # A support-free orientation does not establish pin or layer-strength evidence.
+    # A plain block has no pins and nothing slender standing up: it passes.
     checks = {row["check"]: row for row in result["checks"]}
-    assert checks["min_pin"]["status"] == "not_evaluated", result
-    assert checks["layer_anisotropy"]["status"] == "not_evaluated", result
-    assert result["status"] == "not_evaluated" and result["dfm_pass"] is None, result
+    assert checks["min_pin"]["status"] == "not_applicable", result
+    assert checks["layer_anisotropy"]["status"] == "pass", result
+    assert result["status"] == "pass" and result["dfm_pass"] is True, result
 
 
 def test_dfm_fdm_cantilever_support_area_and_flipped_plate(minted_documents):

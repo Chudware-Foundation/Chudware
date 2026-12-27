@@ -11,7 +11,7 @@ import math
 
 from services.mcp import core_bridge as cb
 from services.mcp.dfm_common import (
-    DfmEvidenceError, fix_proposal, make_row, not_evaluated, num, op_edit_param, region,
+    DfmEvidenceError, MissingRule, fix_proposal, make_row, not_applicable, not_evaluated, num, op_edit_param, region,
 )
 
 PROCESSES = frozenset({"sheet_metal"})
@@ -35,8 +35,15 @@ def _records(ctx):
         raise DfmEvidenceError("eval_sheet_metal_bends failed")
     records = answer.get("records")
     if not isinstance(records, list) or not records:
-        raise DfmEvidenceError("no compiled bend records are available")
+        raise DfmEvidenceError("The bends of this part are not recorded; only flanges made with sm_edge_flange can be checked")
     return records
+
+
+def _flat_sheet(ctx):
+    """The base flange of a sheet nobody bent, or None."""
+    sheet = [f for f in ctx.features() if str(f.get("type")).startswith("sm_") and not f.get("suppressed")]
+    base = [f for f in sheet if f.get("type") == "sm_base_flange"]
+    return base[0] if len(base) == 1 and all(f.get("type") in ("sm_base_flange", "sm_flat_pattern") for f in sheet) else None
 
 
 def _bend(ctx, index, *, later="none"):
@@ -165,13 +172,9 @@ def _radius(ctx):
     ratios = ctx.rule("min_bend_radius_per_thickness")
     if not isinstance(ratios, dict):
         raise DfmEvidenceError("min_bend_radius_per_thickness is not a material-class table")
-    mass = cb.call("eval_mass", {"doc_id": ctx.doc_id}) or {}
-    material = mass.get("material") or {}
-    if not isinstance(material, dict) or material.get("source") in (None, "default", "per_body"):
-        raise DfmEvidenceError("applied material is unavailable or mixed")
-    key = material.get("key")
-    if not key or key not in ratios:
-        raise DfmEvidenceError(f"no bend-radius rule for applied material {key!r}")
+    key = ctx.material_key()
+    if key not in ratios:
+        raise DfmEvidenceError(f"No bend radius is published here for {key!r}; known: {', '.join(sorted(ratios))}")
     ratio = _positive(ratios[key], f"min_bend_radius_per_thickness[{key}]")
     return _every_bend(ctx, lambda c, index: _radius_one(c, index, ratio))
 
@@ -337,7 +340,11 @@ def _hole_to_bend(ctx):
     answer = cb.call("eval_sheet_metal_bends", {"doc_id": ctx.doc_id}) or {}
     records = answer.get("records")
     if not isinstance(records, list) or not records:
-        raise DfmEvidenceError("no compiled bend records are available")
+        raise DfmEvidenceError("The bends of this part are not recorded; only flanges made with sm_edge_flange can be checked")
+    if ctx.faces() and not any(f.get("surf") == "cylinder" and f.get("concavity") == "bore"
+                               and f.get("owner_feature") not in {r.get("feature_id") for r in records}
+                               for f in ctx.faces()):
+        return not_applicable("hole_to_bend", "The part has no round holes.")
     if len(records) == 1:
         return _hole_to_bend_one(ctx, 0)
     evaluated, incomplete = [], []
@@ -386,6 +393,35 @@ def _is_corner_blend(entities, center, radius):
     return False
 
 
+def _centred(entity, point):
+    return entity.get("type") in ("arc", "circle") and math.dist(entity["center"], point) < 1e-4
+
+
+def _edge_distance(entity, point):
+    """Distance from a point to one line, arc or circle of a face outline."""
+    kind = entity.get("type")
+    if kind == "line":
+        a, b = entity["p1"], entity["p2"]
+        dx, dy = b[0]-a[0], b[1]-a[1]
+        length2 = dx*dx + dy*dy
+        if length2 <= 0:
+            raise ValueError("zero-length boundary edge")
+        t = max(0, min(1, ((point[0]-a[0])*dx + (point[1]-a[1])*dy) / length2))
+        return math.hypot(point[0]-a[0]-t*dx, point[1]-a[1]-t*dy)
+    if kind not in ("arc", "circle"):
+        raise ValueError(f"unsupported outline edge {kind}")
+    center, radius = entity["center"], entity["radius"]
+    if kind == "arc":
+        start, end = entity["start"], entity["end"]
+        if not entity.get("ccw", True):
+            start, end = end, start
+        angle = math.degrees(math.atan2(point[1]-center[1], point[0]-center[0]))
+        if (angle - start) % 360 > (end - start) % 360:
+            return min(math.dist(point, [center[0] + radius * math.cos(math.radians(a)),
+                                         center[1] + radius * math.sin(math.radians(a))]) for a in (start, end))
+    return abs(math.dist(point, center) - radius)
+
+
 def _hole_to_edge(ctx):
     machining = ctx.process in ("cnc_mill", "lathe")
     key = "hole_to_edge_diameter_factor" if machining else "hole_to_edge_thickness_factor"
@@ -397,6 +433,9 @@ def _hole_to_edge(ctx):
     if not machining:
         records = (cb.call("eval_sheet_metal_bends", {"doc_id": ctx.doc_id}) or {}).get("records") or []
         thicknesses = {_positive(r.get("thickness_mm"), "thickness") for r in records}
+        flat = None if records else _flat_sheet(ctx)
+        if flat:
+            thicknesses = {_positive((flat.get("params") or {}).get("thickness"), "thickness")}
         if len(thicknesses) != 1:
             raise DfmEvidenceError("a single sheet thickness is required")
         thickness = next(iter(thicknesses))
@@ -413,8 +452,11 @@ def _hole_to_edge(ctx):
             adjacent.setdefault(pair[1], set()).add(pair[0])
     bores = [f for f in faces if f.get("surf") == "cylinder" and f.get("concavity") == "bore"]
     if not bores:
-        raise DfmEvidenceError("no cylindrical bore faces were identified")
+        if not faces:
+            raise DfmEvidenceError("no cylindrical bore faces were identified")
+        return not_applicable("hole_edge_distance" if machining else "hole_to_edge", "The part has no round holes.")
     measurements, incomplete, corners = [], 0, 0
+    wires_of = {}
     for bore in bores:
         found, corner = [], False
         try:
@@ -428,7 +470,9 @@ def _hole_to_edge(ctx):
                 try:
                     if abs(abs(_dot(axis, _unit(face.get("normal")))) - 1) > 1e-6:
                         continue
-                    wires = cb.call("doc_face_wires", {"doc_id": ctx.doc_id, "face": {"sid": sid}}) or {}
+                    if sid not in wires_of:  # a plate's holes share its two faces
+                        wires_of[sid] = cb.call("doc_face_wires", {"doc_id": ctx.doc_id, "face": {"sid": sid}}) or {}
+                    wires = wires_of[sid]
                     if wires.get("approx"):
                         continue
                     matrix = wires.get("plane_frame")
@@ -444,17 +488,12 @@ def _hole_to_edge(ctx):
                         corner = True
                         break
                     boundary = [entities.get(i) for i in (outer or {}).get("entity_ids", [])]
-                    if not boundary or any(not e or e.get("type") != "line" for e in boundary):
+                    if not boundary or any(not e for e in boundary):
                         continue
-                    distances = []
-                    for entity in boundary:
-                        a, b = entity["p1"], entity["p2"]
-                        dx, dy = b[0]-a[0], b[1]-a[1]
-                        length2 = dx*dx + dy*dy
-                        if length2 <= 0:
-                            raise ValueError("zero-length boundary edge")
-                        t = max(0, min(1, ((point[0]-a[0])*dx + (point[1]-a[1])*dy) / length2))
-                        distances.append(math.hypot(point[0]-a[0]-t*dx, point[1]-a[1]-t*dy))
+                    if any(_centred(e, point) for e in boundary):
+                        corner = True  # the bore of a round part: min_wall measures that ring
+                        break
+                    distances = [_edge_distance(e, point) for e in boundary]
                     found.append((min(distances) - radius, face))
                 except (ValueError, KeyError, TypeError):
                     continue
@@ -468,23 +507,26 @@ def _hole_to_edge(ctx):
             incomplete += 1
             continue
         distance, face = min(found, key=lambda item: item[0])
-        threshold = factor * (2 * radius if machining else thickness)
+        # The machining rule counts from the hole's centre, the sheet rule from its edge.
+        threshold = (2 * factor - 1) * radius if machining else factor * thickness
         measurements.append((distance, threshold, region(faces=[bore.get("sid"), face.get("sid")],
             built_by=[bore.get("owner_feature"), face.get("owner_feature")],
             centroid=bore.get("centroid"), hole_edge_distance_mm=distance, minimum_mm=threshold)))
     if corners == len(bores):
-        raise DfmEvidenceError("no holes were identified; the concave cylinders are rounded pocket corners")
+        return not_applicable("hole_edge_distance" if machining else "hole_to_edge",
+                              "No holes near an edge: the concave cylinders are rounded pocket corners or the bore of a round part.")
     findings = sorted((item for item in measurements if item[0] < item[1]), key=lambda x: x[0])
     if not findings and incomplete:
-        raise DfmEvidenceError(f"{incomplete} bore faces lack a measurable planar line-segment outer boundary")
+        raise DfmEvidenceError(f"{incomplete} bore faces do not open on a flat face with a line and arc outline")
     if not measurements:
         raise DfmEvidenceError("no hole-to-edge distance could be measured")
     return make_row("hole_edge_distance" if machining else "hole_to_edge", "warn" if findings else "pass",
-                    "Some hole edges are too close to the part boundary" if findings
+                    f"{len(findings)} of {len(measurements)} holes are close to the part edge; the least material between "
+                    f"hole and edge is {findings[0][0]:.2f} mm, recommended {findings[0][1]:.2f} mm" if findings
                     else "Identified bores meet the screened edge distance",
-                    basis="cylindrical bore adjacency and exact planar outer-wire line segments",
+                    basis="cylindrical bore adjacency and exact planar outlines of lines and arcs",
                     confidence="measured",
-                    assumptions=["Only single-body holes on planar faces with line-only outer wires are assessed."]
+                    assumptions=["Only single-body holes on planar faces outlined by lines and arcs are assessed."]
                                 + ([f"{incomplete} bore faces could not be assessed."] if incomplete else []),
                     metrics={"holes_checked": len(measurements), "holes_unassessed": incomplete},
                     limits={("diameter_factor" if machining else "minimum_mm"):
@@ -498,10 +540,14 @@ def rows(ctx, names):
     producers = {"bend_radius": _radius, "flange_length": _flange, "k_factor": _k_factor,
                  "hole_to_bend": _hole_to_bend, "hole_to_edge": _hole_to_edge}
     unavailable = {
-        "bend_relief": "bend-end relief width and depth on the current sheet are unavailable",
+        "bend_relief": "Not measured. Where a bend ends beside unbent sheet, cut a relief there; "
+                       "a bend along a whole edge needs none.",
     }
     out = []
     for name in names:
+        if name != "hole_to_edge" and _flat_sheet(ctx):
+            out.append(not_applicable(name, "Flat sheet: the part has no bends."))
+            continue
         if name in unavailable:
             out.append(not_evaluated(name, unavailable[name]))
             continue
@@ -514,6 +560,8 @@ def rows(ctx, names):
                 else:
                     row["fix_ops"] = []
             out.append(row)
+        except MissingRule as exc:  # the process table leaves out limits nobody published
+            out.append(not_applicable(name, str(exc)))
         except Exception as exc:  # noqa: BLE001 - each missing source affects only its own row
             out.append(not_evaluated(name, str(exc) or exc.__class__.__name__))
     return out

@@ -1801,6 +1801,23 @@ TEST_CASE("face samples: a cylinder carries its exact span unless the wall has a
     CHECK_FALSE(cut.contains("cylinder_trim"));
 }
 
+TEST_CASE("doc_query and doc_adjacency give a cone face the same sid") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "ConeSid").at("doc_id");
+    const json params{{"r1", 10.0}, {"r2", 6.0}, {"height", 12.0}};
+    doc_apply_ops(id, -1, json::array({{{"op", "add_feature"},
+        {"feature", {{"type", "cone"}, {"params", params}}}}}), false);
+    std::set<std::string> queried, joined;
+    const json found = doc_query(id, {{"of", "face"}}), graph = doc_adjacency(id);
+    for (const json& face : found.at("matches"))
+        queried.insert(face.at("sid").get<std::string>());
+    for (const json& face : graph.at("faces"))
+        joined.insert(face.at("sid").get<std::string>());
+    CHECK(queried.size() == 3);
+    CHECK(queried == joined);
+    doc_close(id);
+}
+
 TEST_CASE("doc_query: a sid or a centroid names one face") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "NamedFace").at("doc_id");
