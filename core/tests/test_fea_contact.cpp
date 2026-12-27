@@ -2779,9 +2779,11 @@ TEST_CASE("ICCG: iteration exhaustion and cancellation never return a direct ans
         m.points, m.tets, kE, kNu, kYield, fixed, loads);
     CHECK_FALSE(failed.ok);
     CHECK(failed.displacement.empty());
-    REQUIRE(failed.iterative.solves.size() == 1);
-    CHECK(failed.iterative.solves[0].iterations == 1);
-    CHECK(failed.iterative.solves[0].relative_residual > 1e-10);
+    REQUIRE(failed.iterative.solves.size() == 2);  // the coarser model, then the incomplete factor
+    for (const auto& solve : failed.iterative.solves) {
+        CHECK(solve.iterations == 1);
+        CHECK(solve.relative_residual > 1e-10);
+    }
     const auto token = std::make_shared<std::atomic<bool>>(true);
     const auto cancelled = chudware::sim::fea_static_solve(
         m.points, m.tets, kE, kNu, kYield, fixed, loads, 4, {}, token);
@@ -2790,10 +2792,10 @@ TEST_CASE("ICCG: iteration exhaustion and cancellation never return a direct ans
     CHECK(cancelled.displacement.empty());
 }
 
-// A thin blade in bending: CG's residual climbs well above the load before it falls,
-// and the true residual bottoms out at the rounding floor of K*u. ICCG must ride out
-// the climb and accept that floor instead of reporting stagnation.
-TEST_CASE("ICCG: a thin bending blade converges through its residual climb") {
+// A thin blade in bending: the true residual bottoms out at the rounding floor of K*u, which must
+// be accepted instead of reported as stagnation. The groups of nodes must be small here: 104 steps
+// with 20 nodes in a group, 1880 with 80.
+TEST_CASE("ICCG: four-node tets converge in few steps on a thin bending blade") {
     Mesh m;
     add_box(m, 10, 1, 60, 0, 0, 0, 20, 0.5, 60);
     const auto fixed = nodes_at_z(m, 0), tip = nodes_at_z(m, 60);
@@ -2811,7 +2813,53 @@ TEST_CASE("ICCG: a thin bending blade converges through its residual climb") {
     MESSAGE("iterations " << iterative.iterative.solves[0].iterations << " residual "
             << iterative.iterative.solves[0].relative_residual << " floor "
             << iterative.iterative.solves[0].attained_floor);
+    CHECK(iterative.solver == "CG(two-level)");
+    CHECK(iterative.iterative.solves[0].iterations < 200);
     CHECK(iterative.max_disp_mm == doctest::Approx(direct.max_disp_mm).epsilon(1e-6));
+}
+
+// A plate that hangs on a pin with play is held by weak springs alone until the search for the
+// touching points has found the seat. The incomplete factor gave up there on fine meshes.
+TEST_CASE("ICCG: a plate that hangs loose on its pin takes few steps on every mesh") {
+    for (const int fine : {1, 2}) {
+        Mesh m;
+        add_tube(m, 3 * fine, 24 * fine, 4 * fine, 2, 5, -4, 14, 0, -0.2);
+        add_tube(m, 3 * fine, 24 * fine, 4 * fine, 5.2, 11, 0, 6, 0, 0);
+        ContactCandidateOptions options;
+        options.max_gap_mm = 0.5;
+        const auto candidates = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+        REQUIRE(candidates.error.empty());
+        std::vector<int> fixed, rim;
+        for (int i = 0; i < static_cast<int>(m.points.size() / 3); ++i) {
+            const double z = m.points[i * 3 + 2];
+            if (z < -3.99 || z > 9.99) fixed.push_back(i);
+            if (std::hypot(m.points[i * 3], m.points[i * 3 + 1]) > 10.99) rim.push_back(i);
+        }
+        std::vector<double> loads(m.points.size(), 0.0);
+        for (int n : rim) loads[n * 3 + 1] = 300.0 / static_cast<double>(rim.size());
+        SolverEnvironment backend("CHUDWARE_FEA_SOLVER", nullptr);
+        FeaContactReport direct_report, iterative_report;
+        const auto direct = fea_static_solve_contact(
+            m.points, m.tets, kE, kNu, kYield, fixed, loads, 4, {},
+            candidates.springs, FeaContactOptions{}, direct_report);
+        chudware::test::setEnvironment("CHUDWARE_FEA_SOLVER", "iccg");
+        const auto iterative = fea_static_solve_contact(
+            m.points, m.tets, kE, kNu, kYield, fixed, loads, 4, {},
+            candidates.springs, FeaContactOptions{}, iterative_report);
+        REQUIRE_MESSAGE(direct.ok, direct.error);
+        REQUIRE_MESSAGE(iterative.ok, iterative.error);
+        CHECK(iterative.solver == "CG(two-level)");
+        CHECK(iterative_report.contact_iterations > 3);
+        CHECK(iterative_report.active_pairs == direct_report.active_pairs);
+        CHECK(iterative.max_disp_mm == doctest::Approx(direct.max_disp_mm).epsilon(1e-5));
+        CHECK(iterative.max_von_mises_mpa == doctest::Approx(direct.max_von_mises_mpa).epsilon(1e-5));
+        int most = 0;
+        for (const auto& step : iterative.iterative.solves) most = std::max(most, step.iterations);
+        const auto elements = m.tets.size() / 4;
+        MESSAGE(elements << " elements: at most " << most << " steps in "
+                << iterative_report.contact_iterations << " contact steps");
+        CHECK(most < 150);
+    }
 }
 
 // Ten-node tets are preconditioned by a direct solve on their corner nodes. The number of
@@ -2888,18 +2936,57 @@ TEST_CASE("ICCG: ten-node contact keeps its preconditioner while the active set 
     for (const auto& step : iterative.iterative.solves) CHECK(step.iterations < 100);
 }
 
+// The corners of a large block can be too many to factor. Groups of nodes then take their place.
+TEST_CASE("ICCG: ten-node tets with too many corners for the memory are solved with groups") {
+    Mesh m;
+    add_box(m, 24, 24, 24, 0, 0, 0, 60, 60, 60);
+    to_ten_nodes(m);
+    const auto fixed = nodes_at_z(m, 0), top = nodes_at_z(m, 60);
+    std::vector<double> loads(m.points.size(), 0.0);
+    for (int n : top) loads[n * 3] = 1000.0 / static_cast<double>(top.size());
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", "iccg");
+    const auto roomy = chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, fixed, loads, 10);
+    REQUIRE_MESSAGE(roomy.ok, roomy.error);
+    REQUIRE(roomy.iterative.solves.size() == 1);
+    const uint64_t nodes = m.points.size() / 3;
+    const uint64_t corners = chudware::sim::fea_two_level_storage_bytes(
+        m.tets, nodes, chudware::sim::fea_node_pairs(m.tets, 10, nodes));
+    static uint64_t budget;
+    budget = chudware::governor::process_rss_bytes() + corners * 6 / 10;
+    SolverEnvironment governor("CHUDWARE_GOVERNOR", "1");
+    SolverEnvironment fraction("CHUDWARE_MEM_FRAC", "1");
+    SolverEnvironment headroom("CHUDWARE_HEADROOM_GB", "0");
+    const auto previous = chudware::governor::set_host_memory_probe(
+        +[] { return chudware::governor::HostMem{budget, budget}; });
+    const auto tight = chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield, fixed, loads, 10);
+    chudware::governor::set_host_memory_probe(previous);
+    REQUIRE_MESSAGE(tight.ok, tight.error);
+    CHECK(tight.solver == "CG(two-level)");
+    REQUIRE(tight.iterative.solves.size() == 2);
+    CHECK_FALSE(tight.iterative.solves[0].converged);
+    const uint64_t corners_mib = corners / 1048576;
+    MESSAGE(corners_mib << " MiB for the corners: " << roomy.iterative.solves[0].iterations << " steps with the corners, "
+            << tight.iterative.solves[1].iterations << " with groups");
+    CHECK(tight.iterative.solves[1].iterations < 100);
+    CHECK(tight.max_disp_mm == doctest::Approx(roomy.max_disp_mm).epsilon(1e-7));
+    CHECK(tight.max_von_mises_mpa == doctest::Approx(roomy.max_von_mises_mpa).epsilon(1e-6));
+}
+
 // The coarse factorization is a strict test: a part nothing holds must not come back as solved.
-TEST_CASE("ICCG: ten-node tets without supports are not reported as solved by the corner model") {
+TEST_CASE("ICCG: a part without supports is not reported as solved by the coarser model") {
+    int nodes_per_elem = 4;
+    SUBCASE("four-node tets") {}
+    SUBCASE("ten-node tets") { nodes_per_elem = 10; }
     Mesh m;
     add_box(m, 2, 2, 4, 0, 0, 0, 4, 4, 8);
-    to_ten_nodes(m);
+    if (nodes_per_elem == 10) to_ten_nodes(m);
     std::vector<double> loads(m.points.size(), 0.0);
     for (int n : nodes_at_z(m, 8)) loads[n * 3] = 1.0;
     SolverEnvironment backend("CHUDWARE_FEA_SOLVER", "iccg");
     SolverEnvironment limit("CHUDWARE_FEA_ICCG_MAX_ITERATIONS", "200");
     // One node held: free to turn about it.
     const auto r = chudware::sim::fea_static_solve(
-        m.points, m.tets, kE, 0.3, 500, {0}, loads, 10);
+        m.points, m.tets, kE, 0.3, 500, {0}, loads, nodes_per_elem);
     CHECK(r.solver != "CG(two-level)");
     CHECK((!r.ok || !r.conditioning_warning.empty()));
 }
@@ -2970,13 +3057,13 @@ TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment
         const auto iterative = chudware::sim::fea_static_solve(
             m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0), loads);
         REQUIRE(iterative.ok);
-        CHECK(iterative.solver.rfind("ICCG", 0) == 0);
+        CHECK(iterative.solver == "CG(two-level)");
     }
     CHECK_FALSE(chudware::sim::fea_static_uses_iccg());
     const auto direct = chudware::sim::fea_static_solve(
         m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0), loads);
     REQUIRE(direct.ok);
-    CHECK(direct.solver.rfind("ICCG", 0) != 0);
+    CHECK(direct.solver != "CG(two-level)");
 }
 
 // The fallback is only worth taking where the iterative bound grows slower than the

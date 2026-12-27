@@ -28,6 +28,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <new>
 #include <set>
@@ -1813,21 +1814,36 @@ bool admit_iccg(long double additional, const char* stage, FeaStaticResult& res)
 // rounding floor in 885 iterations instead of about 1800. Neither successful IC nor
 // CG certifies absence of rigid modes.
 //
-// Ten-node tets have a better preconditioner, a direct solve on their corner nodes
-// (two_level.h). On a 400 mm box tube with 2 mm walls and 297,600 tet10 the incomplete
-// factor had not converged after 40 minutes. It stays as the fallback, and for tet4.
+// A coarser model of the part (two_level.h) is a better preconditioner. On a 400 mm box tube with
+// 2 mm walls and 297,600 tet10 the incomplete factor had not converged after 40 minutes. On a pin
+// in a bore with 359,705 tet4 it gave up after 3936 steps while the plate still hung on weak
+// springs; the coarser model takes about 30. The incomplete factor stays as the fallback.
 class IccgSolver {
     Eigen::IncompleteCholesky<double, Eigen::Lower, Eigen::AMDOrdering<int>> ic_;
     bool analyzed_ = false;
     std::unique_ptr<TwoLevel> levels_;
+    const std::vector<double>& points_;
+    const std::vector<int>& elements_;
+    const std::vector<int>& reduced_;
+    int nodes_per_elem_;
+    bool corners_ = false;           // levels_ has the corners as its coarser model
+    bool corners_too_many_ = false;  // and their factor does not fit in memory
+
+    void coarsen(TwoLevel::Coarse coarse, const Eigen::SparseMatrix<double>& K) {
+        corners_ = coarse == TwoLevel::Coarse::Corners;
+        levels_ = std::make_unique<TwoLevel>(coarse, points_, elements_, nodes_per_elem_, reduced_, K);
+    }
 public:
-    IccgSolver(const std::vector<int>& tets, int nodes_per_elem, const std::vector<int>& reduced, int rows) {
-        if (nodes_per_elem == 10) levels_ = std::make_unique<TwoLevel>(tets, reduced, rows);
+    // Keeps references to the mesh.
+    IccgSolver(const std::vector<double>& points, const std::vector<int>& elements, int nodes_per_elem,
+               const std::vector<int>& reduced, const Eigen::SparseMatrix<double>& K)
+        : points_(points), elements_(elements), reduced_(reduced), nodes_per_elem_(nodes_per_elem) {
+        coarsen(nodes_per_elem == 10 ? TwoLevel::Coarse::Corners : TwoLevel::Coarse::Groups, K);
     }
 
     bool solve(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs,
                Eigen::VectorXd& u, const SimCancelToken& token, FeaStaticResult& res) {
-        if (levels_) {
+        while (levels_) {
             if (iterate(K, rhs, u, token, res, true)) {
                 res.solver = "CG(two-level)";
                 res.conditioning_warning.clear();  // the coarse factorization is a strict test
@@ -1836,6 +1852,7 @@ public:
             if (token && token->load(std::memory_order_relaxed)) return false;
             levels_.reset();
             res.error.clear();
+            if (std::exchange(corners_too_many_, false)) coarsen(TwoLevel::Coarse::Groups, K);
         }
         res.solver = "ICCG(IncompleteCholesky,AMD)";
         return iterate(K, rhs, u, token, res, false);
@@ -1887,9 +1904,11 @@ private:
         // synchronous; cancellation is checked immediately around them.
         if (two_level) {
             const auto fits = [&](uint64_t bytes) {
-                return admit_iccg(kIccgMargin * (static_cast<long double>(bytes) +
-                                                 static_cast<long double>(K.rows()) * 24 * sizeof(double)),
-                                  "two-level coarse factorization", res);
+                const bool fit = admit_iccg(kIccgMargin * (static_cast<long double>(bytes) +
+                                                           static_cast<long double>(K.rows()) * 24 * sizeof(double)),
+                                            "two-level coarse factorization", res);
+                corners_too_many_ = !fit && corners_;
+                return fit;
             };
             if (!levels_->update(K, threads, fits)) return fail("coarse factorization failed");
         } else {
@@ -3982,7 +4001,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             const SolverKind kind = requested_solver_kind();
             auto solver = iterative ? std::unique_ptr<FactorSolver>{}
                                     : make_solver(kind);
-            IccgSolver iccg(iterative ? tets : std::vector<int>{}, nodes_per_elem, reduced, n_free);
+            std::optional<IccgSolver> iccg;
+            if (iterative) iccg.emplace(points, tets, nodes_per_elem, reduced, Kff);
             bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024;
             bool symbolic_ok = false;
             // From one step to the next only the stiffness between the contact nodes changes. The
@@ -4020,7 +4040,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const int nthreads = fea_solver_threads(n_free);
                 apply_solver_thread_cap(nthreads);
                 if (iterative) {
-                    const bool solved_it = iccg.solve(Kff, rhs, out, cancel_token, res);
+                    const bool solved_it = iccg->solve(Kff, rhs, out, cancel_token, res);
                     solver_label = res.solver;
                     return solved_it;
                 }
@@ -4850,7 +4870,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             bool spd_rejected = false;
             std::unique_ptr<FactorSolver> built;
             if (iterative) {
-                IccgSolver iccg(tets, nodes_per_elem, reduced, n_free);
+                IccgSolver iccg(points, tets, nodes_per_elem, reduced, Kff);
                 if (!iccg.solve(Kff, ff, uf, cancel_token, res)) return res;
                 label = res.solver;
             } else {

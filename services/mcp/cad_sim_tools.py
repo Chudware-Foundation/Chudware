@@ -5286,12 +5286,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    solver_notes "memory: admitted on this mesh's symbolic factorization"
                    line says so). When neither fits this machine's (or container's)
                    memory budget at that size, the solve falls back to an iterative
-                   solver and says so in provenance.solver and solver_notes. On the
-                   default ten-node elements it is as fast and as accurate ("CG(two-level)");
-                   on mesh_order=1 it is several times slower ("ICCG"). When
-                   even that would not fit, the refusal names a mesh size that does. A
-                   job the out-of-memory killer ends says so and names the memory limit,
-                   never a bare missing result.
+                   solver and says so in provenance.solver and solver_notes. It is as
+                   accurate ("CG(two-level)") and takes up to about twice as long. "ICCG"
+                   there means that it had to take a much slower way. When even that
+                   would not fit, the refusal names a mesh size that does. A job the
+                   out-of-memory killer ends says so and names the memory limit, never
+                   a bare missing result.
         min_size_mm : the element-size band FLOOR in mm — the smallest element the
                    mesher may descend to. Raise the resolution of a SMALL FEATURE
                    without restating the global size: when a run is refused with

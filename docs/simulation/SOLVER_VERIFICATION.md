@@ -1595,7 +1595,7 @@ To run it again: `test_element_order_live.py`, `test_stress_concentration.py` an
 ### Large parts and little memory
 
 When a mesh is too large for the usual solver on your computer, the study uses one that needs less memory. It
-first solves a coarser model of the part, made of the corner nodes only, and then improves the answer on the
+first solves a coarser model of the part, and then improves the answer on the
 full mesh until the forces balance to one part in ten billion, or to the rounding limit of the computer's
 numbers. A result that does not get there is refused. Measured on a busy 11-core computer, meshing included:
 
@@ -1606,7 +1606,20 @@ numbers. A result that does not get there is refused. Measured on a busy 11-core
 | Box tube 40 × 40 × 2, 400 mm long | 297,600 | does not fit 16 GB | 116 s, 3.2 GB | |
 
 The memory is the estimate that Chudware checks before it starts. Until December 2026 the third part did not
-finish within 40 minutes. Meshes of four-node elements still use that slower method.
+finish within 40 minutes.
+
+These parts have ten-node elements. Their coarser model is made of the corner nodes only. For four-node
+elements, and where the corner nodes are too many for the memory, neighbouring nodes form groups that move as
+rigid pieces. On a computer with 22 threads, meshing included, for a plate that hangs with 0.35 mm play on a steel pin
+and is pulled with 1500 N:
+
+| Four-node elements | Usual solver | The other solver | Before the groups | Difference in stress and movement |
+|---|---|---|---|---|
+| 128,951 | 33 s | 49 s | 172 s | none in the digits shown |
+| 359,705 | 48 s | 72 s | no answer after 159 s | none in the digits shown |
+
+On 30 studies of this plate, with elements from 1.1 to 2.7 mm, loads from 5 to 6000 N and different play, both
+solvers gave the same answer 22 times and the same refusal 8 times.
 
 To run it again: `test_fea_contact -tc="ICCG*"`.
 

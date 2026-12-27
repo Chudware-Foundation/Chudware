@@ -5761,7 +5761,7 @@ static nlohmann::json fea_run_static_impl(
     // measured free-DOF/nnz storage, not against a direct fill extrapolation.
     std::optional<chudware::sim::FeaIterativeSolverScope> iterative_fallback;
     std::string fallback_failure_advice;  // appended when the ICCG fallback fails
-    std::string slow_note;  // published with the solve's progress and in solver_notes
+    std::string memory_note;  // published with the solve's progress and in solver_notes
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
@@ -5839,17 +5839,17 @@ static nlohmann::json fea_run_static_impl(
                 node_pairs = n_nodes_est * (nodes_per_elem == 10 ? 16 : 13);
             uint64_t storage = fea_iccg_storage_bytes(n_nodes_est, n_elems_est, node_pairs);
             const uint64_t resident = chudware::governor::process_rss_bytes();
-            // The kernel takes the two-level solver where its factor of the corner nodes fits.
-            bool two_level = false;
+            // The kernel factors the corner nodes of ten-node elements where that fits. Otherwise,
+            // and for other elements, it takes groups of nodes, which the bound above covers.
             if (nodes_per_elem == 10)
                 if (const uint64_t with_corners =
                         fea_two_level_storage_bytes(tets, n_nodes_est, node_pairs, coupled);
                     with_corners > 0) {
                     std::string ignored;
-                    two_level = with_corners <= UINT64_MAX - resident &&
-                                chudware::governor::admit(with_corners + resident,
-                                                          "static FEA solve (two-level)", ignored);
-                    storage = two_level ? with_corners : std::min(storage, with_corners);
+                    const bool corners = with_corners <= UINT64_MAX - resident &&
+                                         chudware::governor::admit(with_corners + resident,
+                                                                   "static FEA solve (two-level)", ignored);
+                    storage = corners ? with_corners : std::min(storage, with_corners);
                 }
             const uint64_t iterative_peak =
                 storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
@@ -5897,12 +5897,9 @@ static nlohmann::json fea_run_static_impl(
                 fallback_failure_advice =
                     " An iterative solver was used because the direct factorization needs more "
                     "memory than the budget allows.";
-                slow_note = two_level
-                    ? "This computer is short of memory for the usual solver on this mesh, so the study "
-                      "uses one that needs less. The result is just as accurate."
-                    : "This computer is short of memory for this mesh, so the study uses a slower "
-                      "solver and can take about ten times longer. Closing other programs or using "
-                      "a coarser mesh helps.";
+                memory_note =
+                    "This computer is short of memory for the usual solver on this mesh, so the study "
+                    "uses one that needs less. The result is just as accurate.";
                 double size_mm = study.value("target_size_mm", 0.0);
                 if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
                 const uint64_t direct_limit = chudware::governor::fea_element_limit(
@@ -5916,10 +5913,9 @@ static nlohmann::json fea_run_static_impl(
                                   " A mesh size of about %.2g mm (now %.2g mm) fits the "
                                   "direct solver.", coarser, size_mm);
                     fallback_failure_advice += buf;
-                    if (!two_level) slow_note += buf;
                 }
             }
-            notes.push_back(slow_note);
+            notes.push_back(memory_note);
             notes.push_back("solver: iterative instead of the direct factorization, which "
                             "needs an estimated " +
                             std::to_string(static_cast<long long>(std::llround(
@@ -5935,9 +5931,9 @@ static nlohmann::json fea_run_static_impl(
     }
 
     const auto t_solve0 = std::chrono::steady_clock::now();
-    if (!slow_note.empty() && progress_enabled()) {
+    if (!memory_note.empty() && progress_enabled()) {
         json slow = progress_detail::event("solve", tets.size() / static_cast<std::size_t>(nodes_per_elem));
-        slow["note"] = slow_note;
+        slow["note"] = memory_note;
         progress_detail::emit(slow);
     } else {
         report_progress("solve", tets.size() / static_cast<std::size_t>(nodes_per_elem));
