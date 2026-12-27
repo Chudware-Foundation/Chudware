@@ -569,6 +569,34 @@ TEST_CASE("a fillet that fades out and a rounded pipe joint keep the edges of th
     }
 }
 
+TEST_CASE("a round bar that lies against a wall keeps its shape") {
+    // The bar is partly sunk in a block and touches the wall along one line. The gap beside that line
+    // narrows to nothing, and below it runs a closed channel.
+    constexpr double kPi = 3.14159265358979323846;
+    const std::pair<double, double> runs[] = {{4.0, 3.0}, {4.0, 1.5}, {2.0, 1.3}}; // radius, element size
+    for (const auto& [r, size] : runs) {
+        const double wall = 6.0 + 2.0 * r;
+        const TopoDS_Shape base = BRepAlgoAPI_Fuse(
+            BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 10, 6)).Shape(),
+            BRepPrimAPI_MakeBox(gp_Pnt(0, -3, 0), gp_Pnt(20, 0, wall)).Shape()).Shape();
+        const gp_Ax2 axis(gp_Pnt(0, r, 6.0 + 0.6 * r), gp_Dir(1, 0, 0));
+        const TopoDS_Shape shape =
+            BRepAlgoAPI_Fuse(base, BRepPrimAPI_MakeCylinder(axis, r, 20).Shape()).Shape();
+        const Part part(shape, "bar_on_wall");
+        MeshOptions options;
+        options.target_size_mm = size;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(r << " " << size << " " << mesh.error << mesh.note << cad_departure_warning(mesh.departure));
+        REQUIRE(mesh.ok);
+        CHECK(mesh.note.find("conforming tet fill") != std::string::npos);
+        REQUIRE(mesh.departure.measured);
+        CHECK_FALSE(mesh.departure.reportable());
+        const double sunk = r * r * (std::acos(0.6) - 0.6 * 0.8);
+        CHECK(volume_of(mesh) ==
+              doctest::Approx(20.0 * (3.0 * wall + 60.0 + kPi * r * r - sunk)).epsilon(0.005));
+    }
+}
+
 TEST_CASE("a step far lower than an element does not stop the mesher") {
     // Two joined blocks whose sides are 0.03 mm out of line, as in a part made from two sketches.
     const TopoDS_Shape block = BRepAlgoAPI_Fuse(
