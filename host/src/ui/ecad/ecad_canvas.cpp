@@ -957,7 +957,7 @@ void EcadCanvas::drawPcb(const EcadMirror& doc, bool hovered) {
     };
 
     pcbLabels_.clip = {dl_->GetClipRectMin(), dl_->GetClipRectMax()};
-    pcbLabels_.occupied.clear();
+    pcbLabels_.clearText();
     pcbLabels_.beginStrokes(ui::metrics::px(4.0f));
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const EcadFootprint* hot = nullptr;
@@ -1110,7 +1110,7 @@ void EcadCanvas::drawPcb(const EcadMirror& doc, bool hovered) {
     for (const auto& fp : doc.footprints()) {
         const LabelBox body = bounds(fp);
         if (!body.outset(ui::metrics::px(2)).intersects(pcbLabels_.clip)) continue;
-        pcbLabels_.occupied.push_back(body);
+        pcbLabels_.reserveText(body);
         if (fp.hasCourtyard && std::min(body.max.x - body.min.x, body.max.y - body.min.y) >
                                    ui::metrics::px(6.0f))
             drawCourtyard(fp, courtCol);
@@ -1301,7 +1301,7 @@ void EcadCanvas::drawPcb(const EcadMirror& doc, bool hovered) {
         dl_->AddLine(anchor, c, refCol, ui::metrics::stroke(1.0f));
         dl_->AddRectFilled(label.min, label.max, col(p.viewportBottom), pad);
         dl_->AddText({label.min.x + pad, label.min.y + pad}, refCol, text);
-        pcbLabels_.occupied.push_back(label.outset(pad * 0.5f));
+        pcbLabels_.reserveText(label.outset(pad * 0.5f));
     }
     if (deferred && !hot) {
         const std::string caption = "Selected   " + deferred->ref + "   " + deferred->value;
@@ -1312,7 +1312,7 @@ void EcadCanvas::drawPcb(const EcadMirror& doc, bool hovered) {
         if (pcbLabels_.fits(label)) {
             dl_->AddRectFilled(label.min, label.max, col(p.viewportBottom), pad);
             dl_->AddText({label.min.x + pad, label.min.y + pad}, refCol, caption.c_str());
-            pcbLabels_.occupied.push_back(label);
+            pcbLabels_.reserveText(label);
         }
     }
     if (hot && !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
@@ -1391,7 +1391,7 @@ void EcadCanvas::drawOverlays(const EcadMirror& doc, const std::vector<EcadViola
                         dl_->AddCircleFilled(q, ui::metrics::px(2.5f), c, 10);
                         continue;
                     }
-                    pcbLabels_.occupied.push_back(box);
+                    pcbLabels_.reserveText(box);
                     const ImVec2 badge = box.center();
                     if (badge.x != q.x || badge.y != q.y) {
                         dl_->AddLine(q, badge, col(role, 0.55f), ui::metrics::stroke(1.0f));

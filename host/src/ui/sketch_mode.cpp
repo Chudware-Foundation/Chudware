@@ -5575,7 +5575,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
             const LabelBox box = dimDragging_ && dimDragCid_ == c.id
                 ? natural : layout->dimension(natural, pad);
             shift = {box.min.x - natural.min.x, box.min.y - natural.min.y};
-            layout->occupied.push_back(box);
+            layout->reserveText(box);
         }
         if (shift.x || shift.y) {
             const ImVec2 a = natural.center();
@@ -8460,11 +8460,11 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         struct DimDrawn { const SketchConstraint* c; float pu, pv; bool conflict; DimHit hit; };
         std::vector<DimDrawn> drawn;
         drawn.reserve(cons_.size());
-        LabelLayout labels{{skClipMin, skClipMax}, {}};
+        LabelLayout labels{{skClipMin, skClipMax}};
         LabelBox outline{{FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX}};
         if (std::any_of(cons_.begin(), cons_.end(), [](const auto& c) { return c.isDimensional(); })) {
             labels.beginStrokes(ui::metrics::px(4));
-            for (const auto& rel : relHits_) labels.occupied.push_back({rel.lo, rel.hi});
+            for (const auto& rel : relHits_) labels.reserveText({rel.lo, rel.hi});
             for (const auto& e : ents_) {
                 bool closed = false;
                 entityBoundaryUV(e, boundaryScratch_, closed);
