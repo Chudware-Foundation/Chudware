@@ -639,8 +639,53 @@ void check_mask_sliver(const json& board, const json& rules, json& out) {
             }
         }
     }
+    if (entries.size() < 2 || sliver_min <= kEps) return;
+
+    // A sliver must be close on both axes. Bound the same circles and rotated
+    // boxes as pad_pair_gap, leaving the exact distance and tolerance to it.
+    struct Bounds {
+        double x0, x1, y0, y1;
+        size_t index;
+        double max_x1 = 0.0;
+    };
+    auto bounds = [&](size_t i) -> Bounds {
+        const PadCopper& pc = entries[i].pc;
+        const auto [x, y] = pc.center;
+        const auto [hx, hy] = pc.kind == "circle" ? Point{pc.radius, pc.radius} : pc.half;
+        // Leave room for rounding when the board is far from the origin.
+        const double scale = std::max({std::abs(x), std::abs(y), hx, hy, sliver_min});
+        const double margin = sliver_min / 2 + 8 * std::numeric_limits<double>::epsilon() * scale;
+        if (hx < 0 || hy < 0 || !std::isfinite(x) || !std::isfinite(y) ||
+            !std::isfinite(hx) || !std::isfinite(hy) || !std::isfinite(margin)) {
+            // An unbounded entry still goes through every exact comparison.
+            const double inf = std::numeric_limits<double>::infinity();
+            return {-inf, inf, -inf, inf, i};
+        }
+        return {x - hx - margin, x + hx + margin, y - hy - margin, y + hy + margin, i};
+    };
+    std::vector<Bounds> by_x;
+    by_x.reserve(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i) by_x.push_back(bounds(i));
+    std::sort(by_x.begin(), by_x.end(), [](const Bounds& a, const Bounds& b) {
+        return a.x0 < b.x0;
+    });
+    // Prefix maxima let us skip whole runs to the left without losing wide pads.
+    double right = -std::numeric_limits<double>::infinity();
+    for (Bounds& b : by_x) b.max_x1 = right = std::max(right, b.x1);
+
+    std::vector<size_t> nearby;
     for (size_t i = 0; i < entries.size(); ++i) {
-        for (size_t j = i + 1; j < entries.size(); ++j) {
+        const Bounds box = bounds(i);
+        auto it = std::lower_bound(by_x.begin(), by_x.end(), box.x0,
+                                   [](const Bounds& b, double x) { return b.max_x1 < x; });
+        nearby.clear();
+        for (; it != by_x.end() && it->x0 <= box.x1; ++it) {
+            if (it->index > i && it->x1 >= box.x0 && it->y1 >= box.y0 && it->y0 <= box.y1)
+                nearby.push_back(it->index);
+        }
+        // Keep location and message order, including ties in the final stable sort.
+        std::sort(nearby.begin(), nearby.end());
+        for (size_t j : nearby) {
             const MaskEntry& a = entries[i];
             const MaskEntry& b = entries[j];
             if (a.cu_layer != b.cu_layer) continue;
