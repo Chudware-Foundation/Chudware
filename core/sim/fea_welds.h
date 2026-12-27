@@ -72,6 +72,7 @@ public:
 private:
     struct LineLoad {
         Eigen::Vector3d at, force, normal;  // N/mm, at an end of a nearly straight piece
+        double bending;  // N mm per mm of weld, about the middle of its depth
     };
     std::vector<LineLoad> line_loads(std::size_t weld, const FeaStaticResult& result, const ContactCandidateSet& pairs) const;
 

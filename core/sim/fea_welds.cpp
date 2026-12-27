@@ -287,10 +287,14 @@ std::vector<int> FeaWelds::under_beads() const {
 
 // What the ties of a weld carry, as an even part plus a part that grows towards one end, per piece. That keeps
 // both the force and the moment, and does not depend on how fine the mesh is (a bare node force at a weld end does).
+// The bending is the moment about the weld line: a bent plate pulls on one side of the weld and presses on the other,
+// and those cancel in the force.
 std::vector<FeaWelds::LineLoad> FeaWelds::line_loads(std::size_t i, const FeaStaticResult& result,
                                                      const ContactCandidateSet& pairs) const {
     struct Piece {
         Vector3d force = Vector3d::Zero(), moment = Vector3d::Zero(), normal = Vector3d::Zero();
+        double bending = 0.0, bending_moment = 0.0;  // about the weld line
+        double area = 0.0, depth = 0.0;              // of the tied strip; depth times area
         int count = 0;
     };
     const WeldSpec& s = specs_[i];
@@ -300,13 +304,23 @@ std::vector<FeaWelds::LineLoad> FeaWelds::line_loads(std::size_t i, const FeaSta
         const GluedPiece& pair = pairs.bonded[t];
         const std::array<double, 3> back = pair.force_on_a(result.displacement);
         const Vector3d force = -share * Vector3d::Map(back.data());  // the first part's pull on the second
-        const double at = nearest(i, Vector3d::Map(pair.at.data())).at;
+        const Vector3d where = Vector3d::Map(pair.at.data()), normal = Vector3d::Map(pair.normal.data());
+        const double at = nearest(i, where).at;
+        std::size_t segment = 1;
+        while (segment + 1 < s.path.size() && at > s.at[segment]) ++segment;
+        const Vector3d along = (s.path[segment] - s.path[segment - 1]).normalized();
+        const double depth = (where - s.path[segment - 1]).dot(normal.cross(along));
         std::size_t piece = 0;
         while (piece + 2 < cuts.size() && at > cuts[piece + 1]) ++piece;
         Piece& p = found[{piece, {component_[static_cast<std::size_t>(pair.a)], component_[static_cast<std::size_t>(pair.b)]}}];
         p.force += force;
-        p.moment += force * (at - 0.5 * (cuts[piece] + cuts[piece + 1]));
-        p.normal += Vector3d(pair.normal[0], pair.normal[1], pair.normal[2]);
+        const double from_middle = at - 0.5 * (cuts[piece] + cuts[piece + 1]);
+        p.moment += force * from_middle;
+        p.normal += normal;
+        p.bending += depth * force.dot(normal);
+        p.bending_moment += depth * force.dot(normal) * from_middle;
+        p.area += share * pair.area_mm2;
+        p.depth += share * pair.area_mm2 * depth;
         ++p.count;
     }
     std::vector<LineLoad> out;
@@ -314,12 +328,16 @@ std::vector<FeaWelds::LineLoad> FeaWelds::line_loads(std::size_t i, const FeaSta
         const double L = cuts[key.first + 1] - cuts[key.first];
         const Vector3d even = p.force / L;
         const Vector3d growing = p.count > 2 ? Vector3d(6.0 * p.moment / (L * L)) : Vector3d::Zero();
+        const Vector3d normal = p.normal.normalized();
+        const double middle = p.depth / p.area;
+        const double bent = (p.bending - middle * p.force.dot(normal)) / L;
+        const double bent_growing = p.count > 2 ? 6.0 * (p.bending_moment - middle * p.moment.dot(normal)) / (L * L) : 0.0;
         for (const double side : {-1.0, 1.0}) {
             const double at = side < 0.0 ? cuts[key.first] : cuts[key.first + 1];
             std::size_t k = 1;
             while (k + 1 < s.path.size() && at > s.at[k]) ++k;
             out.push_back({s.path[k - 1] + (s.path[k] - s.path[k - 1]).normalized() * (at - s.at[k - 1]), even + side * growing,
-                           p.normal.normalized()});
+                           normal, bent + side * bent_growing});
         }
     }
     return out;
@@ -348,7 +366,7 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
         if (std::find(warnings.begin(), warnings.end(), json(text)) == warnings.end()) warnings.push_back(text);
     };
     double worst_used = 0.0, worst_beside = std::numeric_limits<double>::infinity();
-    bool estimated = false, any_ties = false, thin = false;
+    bool estimated = false, any_ties = false, thin = false, fillet = false;
     for (std::size_t i = 0; i < welds_.size(); ++i) {
         const Weld& w = welds_[i];
         const WeldSpec& s = specs_[i];
@@ -358,6 +376,9 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                     {"haz_reach_mm", w.haz_reach}, {"haz_is_estimate", w.haz.estimated}, {"haz_basis", w.haz.basis}};
         estimated = estimated || w.haz.estimated;
         if (!w.haz.caution.empty()) warn(s.name + ": " + w.haz.caution);
+        if (!s.thickness_given && w.haz.yield < w.base_yield)
+            warn("The thickness of the metal at " + s.name + " is not given, so " + fmt(s.size) + " mm is assumed, the size of the "
+                 "weld. Thicker metal can be weaker beside it. Set thickness_mm.");
 
         if (!w.ties.empty()) {
             any_ties = true;
@@ -366,13 +387,19 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
                 const std::array<double, 3> back = pairs.bonded[t].force_on_a(result.displacement);
                 total -= share * Vector3d::Map(back.data());
             }
-            double line = 0.0, stress = 0.0;
+            double line = 0.0, stress = 0.0, bending = 0.0;
             for (const LineLoad& load : line_loads(i, result, pairs)) {
                 const Vector3d& f = load.force;
                 line = std::max(line, f.norm());
                 const double across = f.dot(load.normal), sliding = (f - across * load.normal).norm();
-                stress = std::max(stress, s.butt ? std::hypot(across, std::sqrt(3.0) * sliding) / s.size
-                                                 : f.norm() / (mechanical::kThroat * s.size));
+                if (!s.butt) {
+                    stress = std::max(stress, f.norm() / (mechanical::kThroat * s.size));
+                    continue;
+                }
+                // The highest pull is on one face of the weld, as in the butt weld calculator.
+                const double bent = 6.0 * std::abs(load.bending) / (s.size * s.size);
+                bending = std::max(bending, bent);
+                stress = std::max(stress, std::hypot(std::abs(across) / s.size + bent, std::sqrt(3.0) * sliding / s.size));
             }
             const double allowed = s.butt ? mechanical::kBasePullAllowed * std::min(filler, w.base_yield)
                                           : mechanical::kWeldAllowed * filler;
@@ -382,11 +409,13 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
             row.update({{"force_n", total.norm()}, {"force_per_length_n_mm", line}, {"weld_stress_mpa", stress},
                         {"weld_allowed_mpa", allowed}, {"base_stress_mpa", base}, {"base_allowed_mpa", base_allowed},
                         {"used", used}});
-            if (!s.butt) row["leg_needed_mm"] = s.size * used;
+            if (s.butt) row["bending_stress_mpa"] = bending;
+            else row["leg_needed_mm"] = s.size * used;
+            fillet = fillet || !s.butt;
             worst_used = std::max(worst_used, used);
             if (used > 1.0) {
                 lower("fail");
-                warn(s.name + " is overloaded" + (s.butt ? ". Use thicker parts or a longer weld." : ". It needs a leg of about " + fmt(std::ceil(2.0 * s.size * used) / 2.0) + " mm, or more length."));
+                warn(s.name + " is overloaded" + (s.butt ? ". Use a deeper or longer weld, or thicker parts." : ". It needs a leg of about " + fmt(std::ceil(2.0 * s.size * used) / 2.0) + " mm, or more length."));
             } else if (used > kMarginal) {
                 lower("marginal");
                 thin = true;
@@ -475,8 +504,8 @@ json FeaWelds::report(const FeaStaticResult& result, const ContactCandidateSet& 
     if (any_ties) assumptions.push_back("Use at least 4 elements across a part that bends.");
     if (estimated) assumptions.push_back("The strength beside the welds is an estimate for this metal, not a tested value.");
     json not_checked = json::array();
-    if (any_ties) not_checked.push_back("a weld on one side only being bent open");
-    else not_checked.push_back("the weld itself, because the parts are modelled as one piece");
+    if (fillet) not_checked.push_back("a fillet weld on one side only being bent open");
+    if (!any_ties) not_checked.push_back("the weld itself, because the parts are modelled as one piece");
     for (const char* what : {"peak stress at the ends and root of a weld", "repeated loads", "cracks and other flaws"})
         not_checked.push_back(what);
     return {{"verdict", verdict}, {"headline", line}, {"welds", rows}, {"warnings", warnings},
