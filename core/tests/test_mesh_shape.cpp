@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -682,13 +683,66 @@ TEST_CASE("a step far lower than an element does not stop the mesher") {
         const MeshOut mesh = mesh_step(part.step, options);
         INFO(size << " " << mesh.error << cad_departure_warning(mesh.departure));
         REQUIRE(mesh.ok);
-        // The warning still says how far off the mesh is there.
+        // The warning says what is left out and which element size keeps it.
         CHECK(mesh.departure.reportable());
+        CHECK(mesh.departure.step_mm == doctest::Approx(0.03).epsilon(0.01));
+        const std::string said = cad_departure_warning(mesh.departure);
+        CHECK(said.find("a step of the part 0.03 mm high") != std::string::npos);
+        CHECK(said.find("An element size below 0.6 mm keeps this step.") != std::string::npos);
         CHECK(mesh.departure.max_mm < 0.05);
         CHECK(volume_of(mesh) == doctest::Approx(4000.0 + 20.06 * 20.06 * 10.0).epsilon(0.005));
         CHECK(nearest_node(mesh, 0, 0, 0) < 1e-5);
         CHECK(nearest_node(mesh, 20.03, 20.03, 20) < 1e-5);
     }
+}
+
+TEST_CASE("the element size in the warning keeps the step it is about") {
+    const TopoDS_Shape block = BRepAlgoAPI_Fuse(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 10)).Shape(),
+        BRepPrimAPI_MakeBox(gp_Pnt(-0.1, 0, 10), gp_Pnt(20, 20, 20)).Shape()).Shape();
+    const Part part(block, "named_step");
+    MeshOptions options;
+    options.target_size_mm = 4.0;
+    const MeshOut coarse = mesh_step(part.step, options);
+    INFO(coarse.error << cad_departure_warning(coarse.departure));
+    REQUIRE(coarse.ok);
+    REQUIRE(coarse.departure.step_mm == doctest::Approx(0.1).epsilon(0.01));
+    options.target_size_mm = 0.98 * coarse.departure.step_kept_below_mm;
+    const MeshOut fine = mesh_step(part.step, options);
+    INFO(options.target_size_mm << fine.error << fine.note << cad_departure_warning(fine.departure));
+    REQUIRE(fine.ok);
+    REQUIRE(fine.departure.measured);
+    CHECK_FALSE(fine.departure.reportable());
+    CHECK(cad_departure_json(fine.departure).contains("step_mm") == false);
+}
+
+TEST_CASE("the note names a place where it is on the part, also when the part is turned") {
+    // A fillet that fades out: the mesher names the place where its faces run together.
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 16, 10)).Shape();
+    BRepFilletAPI_MakeFillet fillet(box);
+    fillet.Add(3.0, 0.01, TopoDS::Edge(TopExp_Explorer(box, TopAbs_EDGE).Current()));
+    gp_Trsf turn;
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 25.0 * std::acos(-1.0) / 180.0);
+    const auto place_of = [](const TopoDS_Shape& shape, const char* name) {
+        const Part part(shape, name);
+        MeshOptions options;
+        options.target_size_mm = 3.0;
+        const MeshOut mesh = mesh_step(part.step, options);
+        INFO(mesh.error << mesh.note);
+        REQUIRE(mesh.ok);
+        const std::size_t at = mesh.note.find("the first near (");
+        REQUIRE(at != std::string::npos);
+        double x = 0.0, y = 0.0, z = 0.0;
+        char unit[4] = "";
+        REQUIRE(std::sscanf(mesh.note.c_str() + at, "the first near (%lf, %lf, %lf) %2s", &x, &y, &z,
+                            unit) == 4);
+        CHECK(std::string(unit) == "mm");
+        return gp_Pnt(x, y, z);
+    };
+    const gp_Pnt straight = place_of(fillet.Shape(), "fading_fillet");
+    const gp_Pnt turned =
+        place_of(BRepBuilderAPI_Transform(fillet.Shape(), turn).Shape(), "fading_fillet_turned");
+    CHECK(turned.Distance(straight.Transformed(turn)) < 0.05);
 }
 
 TEST_CASE("the rim of a bore is held, so a pressure on the bore pushes with all its force") {
