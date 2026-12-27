@@ -487,6 +487,14 @@ struct RenderFrame {
     std::map<uint32_t, int> section_hatches;  // viewport body ID -> pattern for this cut
 };
 
+// What each pixel of a render shows, for overlays drawn onto it (`view.pixels`).
+struct RenderPixels {
+    std::vector<double> depth;  // the renderer's depth, larger is nearer; -1e30 is background
+    std::vector<int32_t> face;  // over all bodies, as in the display mesh; -1 none, -2 cut face
+    std::vector<uint32_t> cap;  // the body of a cut face, else 0; empty without a section
+    int32_t faces = 0;
+};
+
 // Half-space section: keeps dot(p - point, normal) <= 0 (normal is unit). `ghost` draws the
 // removed half as a faint fill + dashed B-rep edges, `hatch` hatches the cap. Shared by
 // doc_render_view (`view.section`) and doc_view_metrics (`section` / `sections`).
@@ -998,7 +1006,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                         const unsigned char* background = nullptr,
                         const SectionSpec* section = nullptr,
                         const std::vector<std::vector<float>>* vertex_rgb = nullptr,
-                        int relief_samples = 0) {
+                        int relief_samples = 0,
+                        RenderPixels* pixels = nullptr) {
     const bool perspective = perspective_camera != nullptr;
     // Camera framing reference: the drawn set unless the caller supplied a stable frame set.
     const std::vector<aicm::AicmBody>& frame_bodies =
@@ -1113,6 +1122,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     // so a centroid in a bore or behind a boss never labels the wrong surface.
     std::vector<int> winner(labels.empty() ? 0 : zbuf.size());
     int face = 0;
+    int32_t mesh_face = -1;
+    if (pixels) pixels->face.assign(zbuf.size(), -1);
     long painted = 0;
     // Section cap and the nearest removed-half depth (for solid/dashed ghost edges).
     CameraSection cut;
@@ -1140,6 +1151,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                 if (depth > zbuf[pi]) {
                     zbuf[pi] = depth;
                     if (!winner.empty()) winner[pi] = face;
+                    if (pixels) pixels->face[pi] = triangle_cap ? -2 : mesh_face;
                     // Gouraud: the diffuse term is interpolated, the base colour is flat
                     // unless the body carries per-vertex colours.
                     const double lam = a0 * p0.lam + a1 * p1.lam + a2 * p2.lam;
@@ -1273,6 +1285,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             unsigned char tint[3];
             bool use_tint = false;
             face = (bi + 1 == bodies.size() && fidx >= 0) ? (int)b.faces[fidx].face_id : 0;
+            if (pixels) mesh_face = fidx >= 0 ? pixels->faces + fidx : -1;
             if (fidx >= 0) {
                 const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
                 if (appearance_index < b.appearance_regions.size() &&
@@ -1334,10 +1347,17 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                 raster_triangle(polygon[0], polygon[k], polygon[k + 1], cr, cg, cb, balpha,
                                 vcol != nullptr);
         }
+        // A body without triangles has no faces in the display mesh either.
+        if (pixels && !b.pos.empty() && !b.idx.empty())
+            pixels->faces += static_cast<int32_t>(b.faces.size());
     }
     const long paint_floor = (min_painted >= 0) ? (long)min_painted : (long)(W * H) / 400;
     if (painted < paint_floor) return false;  // ~nothing drawn — treat as failed render
 
+    if (pixels) {
+        pixels->depth = zbuf;
+        pixels->cap = cap_body;
+    }
     if (relief_samples) shade_relief_edges(img, zbuf, W, H, scale, relief_samples);
 
     // ---- section overlay: cap fill + hatch, ghost, then the cut outline ------
@@ -2351,6 +2371,9 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
             view.at("supersample") == true && small_dimension("width") && small_dimension("height");
         const bool relief = clean_ortho && view.contains("relief_edges") && view.at("relief_edges") == true;
         const int factor = supersample ? 2 : 1;
+        RenderPixels pixels;
+        const bool want_pixels = !supersample && view.is_object() && view.contains("pixels") &&
+                                 view.at("pixels") == true;
         bool ok = render_view_to_rgb(bodies, labels, W * factor, H * factor, rv.dir, header, img,
                                      annotate, /*body_alpha=*/nullptr,
                                      /*frame_from=*/nullptr, min_painted,
@@ -2358,7 +2381,7 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
                                      has_bg ? bg : nullptr,
                                      has_section ? &section : nullptr,
                                      thickness ? &thickness_colors : nullptr,
-                                     relief ? factor : 0);
+                                     relief ? factor : 0, want_pixels ? &pixels : nullptr);
         if (supersample && frame.W > 0) {
             frame.W = W;
             frame.H = H;
@@ -2386,6 +2409,21 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
         json out{{"ok", ok}, {"path", ok ? out_path : std::string()},
                  {"view", rv.name}, {"dims", dims},
                  {"dir", json::array({rv.dir.x, rv.dir.y, rv.dir.z})}};
+        if (ok && want_pixels) {
+            const std::string path = out_path + ".pixels";
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            const auto put = [&](const auto& values) {
+                f.write(reinterpret_cast<const char*>(values.data()),
+                        static_cast<std::streamsize>(values.size() * sizeof(values[0])));
+            };
+            if (f) {
+                put(pixels.depth);
+                put(pixels.face);
+                put(pixels.cap);
+            }
+            f.close();
+            if (f) out["pixels"] = json{{"path", path}, {"faces", pixels.faces}};
+        }
         if (has_section) out["section"] = section_spec_json(section);
         if (thickness) out["thickness"] = thickness_echo;
         if (view.contains("body_ids")) out["body_ids"] = view.at("body_ids");
@@ -2685,8 +2723,11 @@ constexpr double kMetricsBackgroundShade = 0.96;  // the renderer's 245/255 grey
 
 double metrics_round(double v, double q) { return std::round(v * q) / q; }
 
+// With `packed` the face rows and then the edge rows go there, five numbers each, and the
+// answer has only their counts.
 json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& camera,
-                          const SectionSpec* section, int W, int H, MetricsBuffers& buf) {
+                          const SectionSpec* section, int W, int H, MetricsBuffers& buf,
+                          std::vector<double>* packed = nullptr) {
     const ViewProjection vp = perspective_view_projection(camera, W, H);
     const size_t N = (size_t)W * H;
     const size_t nf = scene.faces.size();
@@ -2848,14 +2889,20 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                 normal_entropy -= pr * std::log2(pr);
             }
 
+    size_t face_rows = 0, edge_rows = 0;
     json face_vis = json::array();
     for (size_t f = 0; f < nf; ++f) {
         if (!(buf.proj_px[f] > 0.0) && buf.vis_px[f] == 0) continue;
         const double mean_cos = buf.vis_px[f] > 0 ? buf.cos_sum[f] / buf.vis_px[f] : 0.0;
-        face_vis.push_back(json::array({(long)f, buf.vis_px[f],
-                                        metrics_round(buf.vis_area[f], 1e4),
-                                        metrics_round(mean_cos, 1e4),
-                                        metrics_round(buf.proj_px[f], 1e3)}));
+        const double area = metrics_round(buf.vis_area[f], 1e4);
+        const double cosine = metrics_round(mean_cos, 1e4);
+        const double projected = metrics_round(buf.proj_px[f], 1e3);
+        ++face_rows;
+        if (packed)
+            packed->insert(packed->end(),
+                           {(double)f, (double)buf.vis_px[f], area, cosine, projected});
+        else
+            face_vis.push_back(json::array({(long)f, buf.vis_px[f], area, cosine, projected}));
     }
 
     // ---- B-rep edge sampling: ~1 sample per screen px along each clipped polyline ---------
@@ -2935,23 +2982,31 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
             }
         }
         if (in_frame == 0) continue;
-        edge_vis.push_back(json::array(
-            {(long)ei, metrics_round((double)visible / in_frame, 1e4), metrics_round(len_px, 1e3),
-             metrics_round(visible > 0 ? contrast_sum / visible : 0.0, 1e4),
-             metrics_round(visible > 0 ? (double)silhouette / visible : 0.0, 1e4)}));
+        const double share = metrics_round((double)visible / in_frame, 1e4);
+        const double length = metrics_round(len_px, 1e3);
+        const double contrast = metrics_round(visible > 0 ? contrast_sum / visible : 0.0, 1e4);
+        const double outline =
+            metrics_round(visible > 0 ? (double)silhouette / visible : 0.0, 1e4);
+        ++edge_rows;
+        if (packed)
+            packed->insert(packed->end(), {(double)ei, share, length, contrast, outline});
+        else
+            edge_vis.push_back(json::array({(long)ei, share, length, contrast, outline}));
     }
 
     const double principal_align =
         std::max({std::abs(fwd.x), std::abs(fwd.y), std::abs(fwd.z)});
-    return json{{"face_vis", std::move(face_vis)},
-                {"edge_vis", std::move(edge_vis)},
+    json rows = packed ? json{{"rows", json::array({face_rows, edge_rows})}}
+                       : json{{"face_vis", std::move(face_vis)}, {"edge_vis", std::move(edge_vis)}};
+    rows.update(json{
                 {"bg_px", bg_px},
                 {"cap_px", cap_px},
                 {"depth_edge_px", depth_edge_px},
                 {"normal_entropy", metrics_round(normal_entropy, 1e4)},
                 {"principal_align", metrics_round(principal_align, 1e6)},
                 {"fg_px", fg_px},
-                {"section", section ? section_spec_json(*section) : json(nullptr)}};
+                {"section", section ? section_spec_json(*section) : json(nullptr)}});
+    return rows;
 }
 
 }  // namespace
@@ -3047,6 +3102,8 @@ json doc_view_metrics(const nlohmann::json& params) {
         if (scene.tris.empty())
             return refuse("no_geometry", "document has no tessellated geometry to measure");
 
+        const std::string out_path = params.value("out_path", std::string());
+        std::vector<std::vector<double>> packed(out_path.empty() ? 0 : cameras.size());
         std::vector<json> views(cameras.size());
         std::atomic<size_t> next{0};
         std::mutex error_mtx;
@@ -3060,7 +3117,7 @@ json doc_view_metrics(const nlohmann::json& params) {
                 try {
                     views[i] = measure_view_metrics(scene, cameras[i],
                                                     sectioned[i] ? &sections[i] : nullptr, W, H,
-                                                    buf);
+                                                    buf, packed.empty() ? nullptr : &packed[i]);
                 } catch (...) {
                     std::lock_guard<std::mutex> g(error_mtx);
                     if (!error) {
@@ -3092,6 +3149,15 @@ json doc_view_metrics(const nlohmann::json& params) {
                 return refuse("metrics_failed",
                               "cameras[" + std::to_string(error_camera) + "]: view metrics exception");
             }
+        }
+
+        if (!out_path.empty()) {
+            std::ofstream f(out_path, std::ios::binary | std::ios::trunc);
+            for (const std::vector<double>& rows : packed)
+                f.write(reinterpret_cast<const char*>(rows.data()),
+                        static_cast<std::streamsize>(rows.size() * sizeof(double)));
+            f.close();
+            if (!f) return refuse("write_failed", "cannot write " + out_path);
         }
 
         json faces = json::array();

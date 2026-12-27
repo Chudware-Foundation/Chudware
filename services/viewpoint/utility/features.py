@@ -76,7 +76,7 @@ def _dense(metrics: dict) -> dict:
         if m is metrics and d["V"] == n_views:
             return d
     d = _build_dense(metrics)
-    _CACHE[:] = [(m, dd) for m, dd in _CACHE if m is not metrics][-3:] + [(metrics, d)]
+    _CACHE[:] = [(m, dd) for m, dd in _CACHE if m is not metrics][-1:] + [(metrics, d)]
     return d
 
 
@@ -115,8 +115,8 @@ def _build_dense(metrics: dict) -> dict:
     entropy = np.zeros(V); palign = np.zeros(V); bg = np.zeros(V); cap = np.zeros(V)
     depth_edge = np.zeros(V); fg = np.zeros(V)
     for v, view in enumerate(views):
-        rows = view.get("face_vis") or []
-        if len(rows):
+        rows = view.get("face_vis")
+        if rows is not None and len(rows):
             a = np.asarray(rows, dtype=np.float64).reshape(-1, 5)
             ii = a[:, 0].astype(np.int64)
             ok = (ii >= 0) & (ii < F)
@@ -125,8 +125,8 @@ def _build_dense(metrics: dict) -> dict:
             vis_area[v, ii] = a[:, 2]
             cos[v, ii] = a[:, 3]
             proj_px[v, ii] = a[:, 4]
-        rows = view.get("edge_vis") or []
-        if len(rows):
+        rows = view.get("edge_vis")
+        if rows is not None and len(rows):
             a = np.asarray(rows, dtype=np.float64).reshape(-1, 5)
             ii = a[:, 0].astype(np.int64)
             ok = (ii >= 0) & (ii < E)

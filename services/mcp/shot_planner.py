@@ -15,6 +15,7 @@ tiles carry four different pieces of information. Nothing here guesses visibilit
 from __future__ import annotations
 
 import math
+import os
 from typing import Callable, Optional
 
 from . import cad_common as cc
@@ -379,6 +380,30 @@ def _section_payload(section) -> Optional[dict]:
             "normal": [float(x) for x in section["normal"][:3]]}
 
 
+def _rows(view: dict, key: str = "face_vis", only=None):
+    """A view's `face_vis` or `edge_vis` rows as one (N, 5) array, those of `only` if given."""
+    import numpy as np  # noqa: PLC0415
+    rows = view.get(key)
+    rows = np.asarray([] if rows is None else rows, dtype=np.float64).reshape(-1, 5)
+    return rows if only is None else rows[np.isin(rows[:, 0], list(only))]
+
+
+def _take_rows(views: list, path: str) -> None:
+    """Give each view its `face_vis` and `edge_vis` arrays from the file the engine wrote, or
+    from the lists in the answer of an older engine."""
+    import numpy as np  # noqa: PLC0415
+    packed = np.fromfile(path, dtype="<f8").reshape(-1, 5)
+    at = 0
+    for view in views:
+        counts = view.pop("rows", None)
+        for i, key in enumerate(("face_vis", "edge_vis")):
+            if counts is None:
+                view[key] = _rows(view, key)
+            else:
+                view[key] = packed[at:at + counts[i]]
+                at += counts[i]
+
+
 def _measure(doc_id: str, candidates: list, width: int, height: int) -> dict:
     cams, secs = [], []
     for c in candidates:
@@ -393,11 +418,18 @@ def _measure(doc_id: str, candidates: list, width: int, height: int) -> dict:
                   "cameras": cams[lo:lo + _BATCH]}
         if use_secs:
             params["sections"] = secs[lo:lo + _BATCH]
-        r = cc._render_rpc("doc_view_metrics", params)
-        if not r.get("ok"):
-            raise ValueError("doc_view_metrics refused: "
-                             + str(r.get("reason") or r.get("error") or "no reason given"))
-        views = list(r.get("views") or [])
+        # Millions of rows for a large assembly: as JSON they take seconds to pass and ten
+        # times the memory.
+        params["out_path"] = cc._tmp(".rows")
+        try:
+            r = cc._render_rpc("doc_view_metrics", params)
+            if not r.get("ok"):
+                raise ValueError("doc_view_metrics refused: "
+                                 + str(r.get("reason") or r.get("error") or "no reason given"))
+            views = list(r.get("views") or [])
+            _take_rows(views, params["out_path"])
+        finally:
+            os.remove(params["out_path"])
         if len(views) != len(params["cameras"]):
             raise ValueError(f"doc_view_metrics answered {len(views)} views for "
                              f"{len(params['cameras'])} cameras")
@@ -510,8 +542,14 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
 
     # Filter on edge positions before expanding face IDs. A finely
     # tessellated surface can have millions of irrelevant interior vertices.
-    visited = np.zeros(int(point.max()) + 1, dtype=bool)
+    n_points = int(point.max()) + 1
+    visited = np.zeros(n_points, dtype=bool)
     visited[edge_point] = True
+
+    def distinct(keys):                 # np.unique, whose hash table is slower than a sort
+        keys.sort()
+        return keys[np.r_[True, keys[1:] != keys[:-1]]]
+
     blocks = []
     chunk = 1 << 16
     for lo in range(0, len(tri_face), chunk):
@@ -525,17 +563,18 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
         chosen = visited[at_point] & (mapped[:, None] >= 0)
         if chosen.any():
             faces_here = np.broadcast_to(mapped[:, None], chosen.shape)
-            blocks.append(np.unique(at_point[chosen] * n_faces + faces_here[chosen]))
+            blocks.append(distinct(at_point[chosen] * n_faces + faces_here[chosen]))
     if not blocks:
         return out
-    incidence = blocks[0] if len(blocks) == 1 else np.unique(np.concatenate(blocks))
+    incidence = blocks[0] if len(blocks) == 1 else distinct(np.concatenate(blocks))
     del blocks, visited
     inc_point, inc_face = incidence // n_faces, incidence % n_faces
 
     # Every polyline point expands to the faces owning its position; an edge touches a face
     # iff all of the edge's points do, i.e. the face is counted once per point.
-    first = np.searchsorted(inc_point, edge_point, side="left")
-    count = np.searchsorted(inc_point, edge_point, side="right") - first
+    per_point = np.bincount(inc_point, minlength=n_points)
+    count = per_point[edge_point]
+    first = (np.cumsum(per_point) - per_point)[edge_point]
     # Coincident bodies can make the expanded incidence table much larger
     # than the mesh. Batch whole polylines so each point is still counted once.
     starts = np.r_[0, np.cumsum(sizes)]
@@ -927,7 +966,7 @@ def _view_summary(metrics: dict, v: int, roles: dict) -> dict:
     view = metrics["views"][v]
     faces = metrics.get("faces") or []
     scored = []
-    for row in view.get("face_vis") or []:
+    for row in _rows(view).tolist():
         fi = int(row[0])
         if not 0 <= fi < len(faces):
             continue
@@ -1016,7 +1055,7 @@ def _xray_candidates(doc_id: str, metrics: dict, candidates: list, roles: dict,
     for i, v in enumerate(metrics["views"]):
         if candidates[i].get("section"):
             continue
-        rows = [row for row in v.get("face_vis") or [] if int(row[0]) in indices]
+        rows = _rows(v, only=indices).tolist()
         proj = sum(float(row[4]) for row in rows)
         occluded = sum(max(0.0, float(row[4]) - float(row[1])) for row in rows)
         align = abs(_dot(axis, candidates[i]["dir"])) if axis else 0.0
@@ -1044,7 +1083,8 @@ def _xray_candidates(doc_id: str, metrics: dict, candidates: list, roles: dict,
     measured = _measure(doc_id, result, int(metrics.get("width") or METRICS_W),
                         int(metrics.get("height") or METRICS_H))["views"]
     for v in measured:
-        for row in v.get("face_vis") or []:
+        v["face_vis"] = _rows(v)
+        for row in v["face_vis"]:
             if int(row[0]) in indices and row[4] > 0:
                 # This camera rasterizes the target alone in its full-size tile;
                 # projected pixels bound its depth-visible footprint.
@@ -1379,8 +1419,7 @@ def sections_for_views(doc_id: str, matches: list, target_bbox: dict, dirs: list
               if f.get("ordinal") in roles["target"]}
 
     def pixels(v: int, column: int) -> float:
-        return sum(float(row[column]) for row in metrics["views"][v].get("face_vis") or []
-                   if int(row[0]) in target)
+        return sum(_rows(metrics["views"][v], only=target)[:, column].tolist())
 
     def shown(v: int) -> float:
         return pixels(v, 1)

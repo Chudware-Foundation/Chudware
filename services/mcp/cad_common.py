@@ -6832,6 +6832,7 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         view["supersample"] = True
     if relief_edges:
         view["relief_edges"] = True
+    view["pixels"] = True
     # Principal-side selectors can all pick one curved face in a multibody
     # document. Use the axis triad for orientation and reserve leaders for IDs.
     params = {"doc_id": doc_id, "out_path": out_png, "view": view,
@@ -6843,7 +6844,9 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     if not r.get("ok") or not os.path.exists(out_png):
         raise ValueError(f"Render failed: {render_failure_reason(doc_id, r)}")
     frame = _frame_from_rpc(r)
+    pixels = _read_pixels(r)
     if frame is not None:
+        frame["pixels"] = pixels
         for key in ("annotation_rects", "annotation_leaders"):
             frame[key] = r["frame"].get(key, [])
         frame["background"] = bg or [245, 245, 245]
@@ -6854,6 +6857,43 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         if r["frame"].get("section_hatches"):
             frame["section_hatches"] = r["frame"]["section_hatches"]
     return out_png, frame, r
+
+
+def _read_pixels(resp: dict) -> Optional[dict]:
+    """The depth and face of every pixel as the engine drew them, or None from an older engine."""
+    record, size = resp.get("pixels"), resp.get("frame") or {}
+    if not isinstance(record, dict) or not size:
+        return None
+    import numpy as np  # noqa: PLC0415
+    try:
+        with open(record["path"], "rb") as f:
+            raw = f.read()
+        os.remove(record["path"])
+    except OSError:
+        return None
+    H, W = int(size["height"]), int(size["width"])
+    n = H * W
+    if len(raw) not in (12 * n, 16 * n):
+        return None
+    cap = np.frombuffer(raw, "<u4", n, 12 * n).reshape(H, W) if len(raw) == 16 * n else None
+    return {"depth": np.frombuffer(raw, "<f8", n).reshape(H, W),
+            "face": np.frombuffer(raw, "<i4", n, 8 * n).reshape(H, W),
+            "cap": cap, "faces": int(record["faces"])}
+
+
+def _drawn_buffers(mesh: dict, frame: dict, *, cap_owner=None) -> Optional[tuple]:
+    """(depth, face index) of every pixel of the engine's render `frame` came with.
+
+    The engine's own pixels when it sent them for this mesh, else `_mesh_depth_buffer`."""
+    pixels = frame.get("pixels")
+    if (pixels is None or pixels["faces"] != len(mesh["faces"])
+            or pixels["face"].shape != (frame["H"], frame["W"])
+            or mesh["idx"].shape[0] > _HLR_TRI_BUDGET):
+        buf = _mesh_depth_buffer(mesh, frame, cap_owner=cap_owner)
+        return buf and buf[:2]
+    if cap_owner is not None and pixels["cap"] is not None:
+        cap_owner[...] = pixels["cap"]
+    return pixels["depth"], pixels["face"]
 
 
 def _matched_topo(topo: dict, kind: str, match: dict) -> Optional[int]:
@@ -8461,15 +8501,15 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         if ((depth or info["assembly"]) and frame.get("section")
                 and len({face["body"] for face in mesh["faces"]}) > 1):
             cap_owner = np.zeros((H, W), dtype=np.uint32)
-            buf = _mesh_depth_buffer(mesh, frame, cap_owner=cap_owner)
+            buf = _drawn_buffers(mesh, frame, cap_owner=cap_owner)
         else:
-            buf = _mesh_depth_buffer(mesh, frame)
+            buf = _drawn_buffers(mesh, frame)
         if buf is None:
             info["note"] = (f"edge outline skipped — mesh over the depth budget "
                             f"({mesh['idx'].shape[0]} triangles > {_HLR_TRI_BUDGET})")
             Z = FI = None
         else:
-            Z, FI, _S = buf
+            Z, FI = buf
             info["hlr"] = True
 
         def finish(image):

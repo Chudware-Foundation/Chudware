@@ -588,6 +588,18 @@ components. Each axis is now tried once, and the edges of a tile are traced in o
 one. The sheet of 240 components takes about 20 s instead of 26 s, and the image is the same byte for byte.
 The rest is spread over measuring 166 candidate views, reading the mesh and drawing.
 
+To draw edges, tags and highlights onto a tile, Python needs the depth and the face of every pixel. The engine
+has both when it draws the tile and now hands them over (`view.pixels` of `doc_render_view`), so the mesh is no
+longer rasterised a second time in Python. The visibility of every face and edge from every candidate view is
+kept as packed arrays: as lists they were 1.7 million objects per sheet of 240 components, and a worker held
+four such sets, 3 GB after four sheets. It now stays at 1.5 GB. Together `contact_sheet` and `render_views`
+take a fifth to a third less time, again with the same images.
+
+Those rows also no longer travel as JSON. A sheet of 240 components measures 166 views, 1.7 million rows, and
+writing, passing and parsing them took longer than measuring them. `doc_view_metrics` now writes them as packed
+numbers to the file named by `out_path`. That takes another quarter off `contact_sheet` and `render_views`, with the
+same rows and the same images.
+
 ### Fastener and BOM checks of an assembly
 
 `fastener_check`, `tool_access_check` and `bom_consistency_check` read the round and flat faces of every

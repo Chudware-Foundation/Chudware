@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -285,6 +286,38 @@ TEST_CASE("view metrics: 3/4 view visible area matches the analytic area of the 
     CHECK(hidden == 1);
     CHECK(silhouettes == 2);
     CHECK(creases == 1);
+}
+
+TEST_CASE("view metrics: the rows written to a file are those of the answer") {
+    const std::string id = make_holed_box("MetricsRows");
+    const json cameras = json::array({three_quarter(), straight_down()});
+    const json listed = metrics(id, cameras, 320, 240);
+    const std::string path = tmp_png("rows");
+    const json packed = metrics(id, cameras, 320, 240, json{{"out_path", path}});
+    CHECK(packed.at("faces") == listed.at("faces"));
+    CHECK(packed.at("edges") == listed.at("edges"));
+
+    std::vector<double> rows;
+    for (size_t v = 0; v < 2; ++v) {
+        const json& view = listed.at("views")[v];
+        const json& counts = packed.at("views")[v].at("rows");
+        CHECK_FALSE(packed.at("views")[v].contains("face_vis"));
+        int i = 0;
+        for (const char* key : {"face_vis", "edge_vis"}) {
+            CHECK(counts[i++] == view.at(key).size());
+            for (const json& row : view.at(key))
+                for (const json& value : row) rows.push_back(value.get<double>());
+        }
+    }
+    std::vector<unsigned char> expected(rows.size() * sizeof(double));
+    std::memcpy(expected.data(), rows.data(), expected.size());
+    CHECK(read_bytes(path) == expected);
+    fs::remove(path);
+
+    const json refused = rpc("doc_view_metrics",
+                             json{{"doc_id", id}, {"cameras", cameras}, {"out_path", path + "/no/rows"}});
+    CHECK_FALSE(refused.value("ok", true));
+    CHECK(refused.value("code", "") == "write_failed");
 }
 
 TEST_CASE("view metrics: straight-down view is principal and low-entropy vs a 3/4 view") {

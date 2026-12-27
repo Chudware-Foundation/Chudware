@@ -5334,3 +5334,22 @@ solves" and in "Yielding: symmetry planes, what stays, a material per body".
   is joined to nothing held is in `unjoined_bodies`.
 - The warning `symmetry_plane:` comes when a fixture holds a flat face only across itself, as a cut through a symmetric part does.
   The shapes in which the two halves move unevenly are then missing, and the lowest one can be among them.
+
+## The pixels of `doc_render_view` (2026-12-26, additive)
+
+With `view.pixels: true` the render also writes what each pixel shows to `<out_path>.pixels`, and the reply has
+`pixels: {path, faces}`. The file has no header. It holds these arrays of `height` rows by `width`, little-endian, one after
+the other:
+
+- `f64` depth, larger is nearer: along `dir` for a fitted view, one over the distance for an exact camera. `-1e30` is background.
+- `i32` face: its position among the `faces` faces of all displayed bodies in order. `-1` is none, `-2` is a cut face.
+- `u32` body of the cut face, else `0`. Only with `view.section`.
+
+The caller deletes the file. There is none with `view.supersample`, and an older engine ignores the key.
+
+## The rows of `doc_view_metrics` in a file (2026-12-26, additive)
+
+With `out_path` the visibility rows go to that file, and each view has `rows: [faces, edges]`, their number, in place of
+`face_vis` and `edge_vis`. The file has no header: view by view, the face rows and then the edge rows, each five
+little-endian `f64` with the same values and order as in the lists. The caller deletes the file. A file that cannot be
+written is refused with code `write_failed`. An older engine ignores `out_path` and sends the lists.
