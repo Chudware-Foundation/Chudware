@@ -7211,12 +7211,26 @@ def _visible_runs(pts, frame: dict, Zref, eps: float, *, hidden: bool = False) -
 
     Each run is a list of (x, y) floats ready for ImageDraw.line. Points are resampled to
     ~2 px so a long edge disappearing behind a boss is cut at the right place."""
+    return _visible_runs_of([pts], frame, Zref, eps, hidden=hidden)
+
+
+def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
+                     hidden: bool = False) -> list:
+    """The `_visible_runs` of every polyline, one after the other, in one pass."""
     import numpy as np  # noqa: PLC0415
+    polylines = [np.asarray(pts, dtype=np.float64).reshape(len(pts), -1)[:, :3]
+                 for pts in polylines if len(pts)]
+    if not polylines:
+        return []
+    P = np.concatenate(polylines)
+    line = np.repeat(np.arange(len(polylines)), [len(pts) for pts in polylines])
+    inside = line[:-1] == line[1:]  # not from the end of one polyline to the start of the next
+    line = line[:-1][inside]
     if frame.get("section"):
         # An edge of the removed half is nearer than everything kept, so depth alone passes it.
-        P, plane = np.asarray(pts, dtype=np.float64)[:, :3], frame["section"]
+        plane = frame["section"]
         s = (P - plane["point"]) @ np.asarray(plane["normal"], dtype=np.float64)
-        a, b, sa, sb = P[:-1], P[1:], s[:-1], s[1:]
+        a, b, sa, sb = P[:-1][inside], P[1:][inside], s[:-1][inside], s[1:][inside]
         t = np.where((sa > 0) != (sb > 0), sa / np.where(sa != sb, sa - sb, 1.0), 0.0)[:, None]
         cut = a + (b - a) * t
         a, b = np.where((sa > 0)[:, None], cut, a), np.where((sb > 0)[:, None], cut, b)
@@ -7224,12 +7238,12 @@ def _visible_runs(pts, frame: dict, Zref, eps: float, *, hidden: bool = False) -
         if not keep.any():
             return []
         ends = _screen_xyz(np.concatenate((a[keep], b[keep])), frame)
-        a, b = ends[:keep.sum()], ends[keep.sum():]
+        a, b, line = ends[:keep.sum()], ends[keep.sum():], line[keep]
     else:
-        S = _screen_xyz(pts, frame)
-        if S.shape[0] < 2:
-            return []
-        a, b = S[:-1], S[1:]
+        S = _screen_xyz(P, frame)
+        a, b = S[:-1][inside], S[1:][inside]
+    if not len(a):
+        return []
     H, W = Zref.shape
     seg_len = np.hypot(b[:, 0] - a[:, 0], b[:, 1] - a[:, 1])
     fin = np.isfinite(seg_len)
@@ -7248,8 +7262,9 @@ def _visible_runs(pts, frame: dict, Zref, eps: float, *, hidden: bool = False) -
     vis = (ok & (sx >= -2) & (sx < W + 2) & (sy >= -2) & (sy < H + 2)
            & ((smp[:, 2] < Zref[yi, xi] - eps) if hidden
               else (smp[:, 2] >= Zref[yi, xi] - eps)))
-    edge = np.diff(np.concatenate(([0], vis.astype(np.int8), [0])))
-    starts, ends = np.flatnonzero(edge == 1), np.flatnonzero(edge == -1)
+    turn = np.concatenate(([True], (vis[1:] != vis[:-1]) | (line[seg[1:]] != line[seg[:-1]]), [True]))
+    starts = np.flatnonzero(turn[:-1] & vis)
+    ends = np.flatnonzero(turn[1:] & vis) + 1
     xy = np.stack((sx, sy), axis=1)
     return [list(map(tuple, xy[s:e].tolist())) for s, e in zip(starts.tolist(), ends.tolist())
             if e - s > 1]
@@ -8660,15 +8675,12 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 _edge_depth_ref(Z))
             hl_edge_ids = {i for h in hl_draw for i in h["edge_idx"]}
             hl_edge_ids |= {i for t in emp_draw for i in t["edge_idx"]}
-            n_runs = 0
-            for ei, e in enumerate(mesh["edges"]):
-                if ei in hl_edge_ids:
-                    continue
-                for run in _visible_runs(e["pts"], frame, Zref, eps):
-                    draw.line(run, fill=(112, 125, 139) if (emphasis and emphasis.get("xray"))
-                              else _EDGE_RGB, width=1)
-                    n_runs += 1
-            info["edges"] = n_runs > 0
+            runs = _visible_runs_of([e["pts"] for ei, e in enumerate(mesh["edges"])
+                                     if ei not in hl_edge_ids], frame, Zref, eps)
+            for run in runs:
+                draw.line(run, fill=(112, 125, 139) if (emphasis and emphasis.get("xray"))
+                          else _EDGE_RGB, width=1)
+            info["edges"] = bool(runs)
             if xray_depth is not None and xray_face_idx:
                 # Target boundaries compare to its OWN depth, not opaque occluder depth.
                 target_tris = mesh["idx"][np.isin(mesh["tri_face"], list(xray_face_idx))]

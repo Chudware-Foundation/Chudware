@@ -64,6 +64,24 @@ def test_cut_edges_stop_at_the_plane_in_perspective():
     assert cc._visible_runs(line + [0, 0, 60], frame, np.full((200, 200), -1e30), 1e-6) == []
 
 
+def test_edges_traced_together_are_those_traced_one_by_one():
+    frame = {"center": [0, 0, 0], "r": [1, 0, 0], "u": [0, 1, 0], "d": [0, 0, 1], "cu": 0, "cv": 0,
+             "scale": 4.0, "W": 120, "H": 80}
+    depth = np.full((80, 120), -1e30)
+    depth[:, 50:70] = 5.0  # a wall in front of the middle
+    # The second edge starts where the first ends; the third is a single point.
+    edges = [[[-10, 0, 0], [0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 8, 0]], [[1, 1, 9]],
+             [[-10, 5, 9], [10, 5, 9]]]
+    for section in (None, {"point": [8, 0, 0], "normal": [1, 0, 0]}):
+        view = {**frame, "section": section}
+        for hidden in (False, True):
+            together = cc._visible_runs_of(edges, view, depth, 1e-6, hidden=hidden)
+            assert together == [run for pts in edges
+                                for run in cc._visible_runs(pts, view, depth, 1e-6, hidden=hidden)]
+    assert len(cc._visible_runs_of(edges, frame, depth, 1e-6)) == 4
+    assert cc._visible_runs_of([], frame, depth, 1e-6) == []
+
+
 def test_view_and_cut_are_named_in_words():
     assert cc._view_words((0, -1, 0)) == "from the front (looking +Y)"
     assert cc._view_words((1, -1, 1)) == "from the front-right, above"
