@@ -39,35 +39,26 @@ def _laplacian(mask: np.ndarray, hx: float, hy: float, neumann: bool) -> sp.csr_
     Ez = 0 at the face, half a cell away): ghost reflection contributes 2*w to
     the diagonal.
     """
-    nx, ny = mask.shape
-    idx = -np.ones(mask.shape, dtype=np.int64)
-    idx[mask] = np.arange(int(mask.sum()))
-    n = int(mask.sum())
-    rows: List[int] = []
-    cols: List[int] = []
-    vals: List[float] = []
+    n = np.count_nonzero(mask)
+    cells = np.arange(n, dtype=np.int32)
+    idx = np.full(mask.shape, -1, dtype=np.int32)
+    idx[mask] = cells
+    # A one-cell halo makes grid edges and holes in the guide the same wall.
+    idx = np.pad(idx, 1, constant_values=-1)
+    diag = np.zeros(n)
+    rows, cols, vals = [cells], [cells], [diag]
     wx, wy = 1.0 / hx**2, 1.0 / hy**2
-    for i in range(nx):
-        for j in range(ny):
-            if not mask[i, j]:
-                continue
-            me = idx[i, j]
-            diag = 0.0
-            for di, dj, w in ((-1, 0, wx), (1, 0, wx), (0, -1, wy), (0, 1, wy)):
-                ii, jj = i + di, j + dj
-                inside = 0 <= ii < nx and 0 <= jj < ny and mask[ii, jj]
-                if inside:
-                    rows.append(me)
-                    cols.append(idx[ii, jj])
-                    vals.append(-w)
-                    diag += w
-                elif not neumann:      # Dirichlet wall on the cell face: ghost = -psi
-                    diag += 2.0 * w
-                # Neumann wall: dropped entirely (zero-flux)
-            rows.append(me)
-            cols.append(me)
-            vals.append(diag)
-    return sp.csr_matrix((vals, (rows, cols)), shape=(n, n))
+    # Process one direction at a time, retaining the scalar summation order.
+    for adjacent, w in ((idx[:-2, 1:-1], wx), (idx[2:, 1:-1], wx),
+                        (idx[1:-1, :-2], wy), (idx[1:-1, 2:], wy)):
+        neighbor = adjacent[mask]
+        inside = neighbor >= 0
+        rows.append(cells[inside])
+        cols.append(neighbor[inside])
+        vals.append(np.full(cols[-1].size, -w))
+        diag += np.where(inside, w, 0.0 if neumann else 2.0 * w)
+    return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                         shape=(n, n))
 
 
 def _domain_mask(shape: str, a_m: float, b_m: float, nx: int, ny: int):

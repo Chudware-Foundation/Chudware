@@ -109,6 +109,22 @@ class TestAnalytic(unittest.TestCase):
 
 
 class TestFdfd(unittest.TestCase):
+    def test_masked_laplacian_walls(self):
+        # The first three cells form an elbow. The fourth touches only a corner.
+        mask = np.array([[True, True, False],
+                         [False, True, False],
+                         [False, False, True]])
+        # hx=1/2, hy=1/4 give x and y face weights of 4 and 16.
+        expected = np.array([[16, -16,  0, 0],
+                             [-16, 20, -4, 0],
+                             [0,   -4,  4, 0],
+                             [0,    0,  0, 0]])
+        te = fdfd._laplacian(mask, 0.5, 0.25, neumann=True)
+        np.testing.assert_array_equal(te.toarray(), expected)
+        np.fill_diagonal(expected, [64, 60, 76, 80])
+        tm = fdfd._laplacian(mask, 0.5, 0.25, neumann=False)
+        np.testing.assert_array_equal(tm.toarray(), expected)
+
     def test_wr90_validation(self):
         """The headline validation: WR-90 TE10 cutoff within 1% of 6.557 GHz."""
         res = fdfd.solve_eigenmodes("rectangular", 0.02286, 0.01016, n_modes=5)
