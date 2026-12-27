@@ -196,10 +196,15 @@ def unmatched_words(records: list[dict], query: str) -> list[str]:
     return min(missing, key=len, default=words)
 
 
-def _word_matches(word: str, text: str) -> bool:
+@lru_cache(maxsize=512)
+def _word_pattern(word: str) -> re.Pattern:
     # Most catalog titles use the plural form of the user's component name.
     word = singular(word)
-    return bool(re.search(rf"(?<![a-z0-9]){re.escape(word)}(?:s|es)?(?![a-z0-9])", text))
+    return re.compile(rf"(?<![a-z0-9]){re.escape(word)}(?:s|es)?(?![a-z0-9])")
+
+
+def _word_matches(word: str, text: str) -> bool:
+    return bool(_word_pattern(word).search(text))
 
 
 def descriptive_relevant(rec: dict, query: str) -> bool:

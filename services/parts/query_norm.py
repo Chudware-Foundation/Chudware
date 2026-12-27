@@ -24,6 +24,7 @@ shapes exactly as documented above; callers depend on them.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 # ---------------------------------------------------------------------------
 # Bounds — a pathological query must never blow up downstream FTS building.
@@ -160,6 +161,7 @@ def strip_bearing_suffix(q: str) -> str:
     return _BEARING_SUFFIX_RE.sub(r"\1", q)
 
 
+@lru_cache(maxsize=512)
 def canonical_names(q: str) -> str:
     """Lowercase ``q`` with everyday part names replaced by the catalogue's wording."""
     q = strip_bearing_suffix(q.casefold())
