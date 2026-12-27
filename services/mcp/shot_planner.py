@@ -621,10 +621,12 @@ def _symmetry(metrics: dict, target_faces=None, *, check_mirrors: bool = True) -
     ids = list(target_faces) if target_faces else list(range(d["F"]))
     curved = [j for j in ids if d["revolved"][j]]
     axes = []
+    tried = set()  # most faces of an assembly share a few axes
     for fi in ids:
         a = _unit(d["axis"][fi])
-        if a is None or any(abs(_dot(a, old)) > 0.99 for old in axes):
+        if a is None or a in tried or any(abs(_dot(a, old)) > 0.99 for old in axes):
             continue
+        tried.add(a)
         if not curved or any(abs(_dot(a, d["axis"][j])) < 0.99 for j in curved):
             continue
         center = d["centroid"][curved[0]]
@@ -657,6 +659,8 @@ def _symmetry(metrics: dict, target_faces=None, *, check_mirrors: bool = True) -
                 # Filter one row at a time, then stop at the first exact match.
                 candidates = np.flatnonzero((surf == surf[q]) &
                                              (np.abs(area - area[q]) <= max(area[q] * 0.02, 1e-6)))
+                # Copies of a part share type and area: drop those that are plainly elsewhere.
+                candidates = candidates[np.abs(P[candidates] - reflected[q]).max(axis=1) <= tol * 1.01]
                 if not any(np.linalg.norm(P[r] - reflected[q]) <= tol and
                            (d["revolved"][j] or np.linalg.norm(N[r] - normals[q]) < 0.05)
                            for r in candidates):

@@ -580,6 +580,14 @@ nearest first until the rest are farther, on all threads, and copies of a part r
 Times are for `eval_edge_analysis` with `include_ligaments`. The distances agree to 1e-13 mm on 69 random
 drilled parts and turned copies. Where several points or walls are equally near, another one may be named.
 
+### Contact sheets of a large assembly
+
+To pick its views, `contact_sheet` looks for axes of symmetry. Nearly all faces of an assembly share a few
+axes, and each axis that failed was tried again for every face: 8 million steps in Python for 240
+components. Each axis is now tried once, and the edges of a tile are traced in one pass instead of one by
+one. The sheet of 240 components takes about 20 s instead of 26 s, and the image is the same byte for byte.
+The rest is spread over measuring 166 candidate views, reading the mesh and drawing.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
