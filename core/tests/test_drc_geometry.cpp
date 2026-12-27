@@ -1421,6 +1421,60 @@ TEST_CASE("DFM names thin silk once per library footprint and pads as REF.PAD") 
           std::string::npos);
 }
 
+TEST_CASE("mask slivers keep pad order across wide rotated pads and ignore the other side") {
+    json b = board();
+    auto opening = [](const std::string& id, double x, double y) {
+        json p = pad(id, "A", x, y);
+        p["layers"] = {"*.Cu", "*.Mask"};
+        return p;
+    };
+    // The right pad comes first in the document. Several unrelated openings
+    // lie between the two left edges when ordered by x.
+    json wide = opening("a", -3.0, -1.0);
+    wide["shape"] = "rect";
+    wide["size"] = {0.2, 8.0};
+    wide["angle"] = 90.0;
+    json pads = json::array({opening("z", 1.25, -1.0), wide});
+    for (int i = 0; i < 6; ++i)
+        pads.push_back(opening("p" + std::to_string(i), -6.0 + i, 4.0));
+    b["footprints"].push_back({{"ref", "J1"}, {"pos", {0, 0}}, {"pads", pads}});
+    b["footprints"].push_back({{"ref", "J2"}, {"pos", {0, 0}}, {"side", "bottom"},
+                               {"pads", {opening("z", 1.25, 1.0)}}});
+    const json found = run_dfm(b);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0]["items"] == json::array({"a", "z"}));
+    CHECK(found[0]["locs"] == json::array({{1.25, -1.0, "F.Cu"}, {-3.0, -1.0, "F.Cu"}}));
+    CHECK(found[0]["message"] ==
+          "soldermask sliver 0.05mm between pads J1.z and J1.a (< 0.1mm minimum)");
+    CHECK(run_dfm(b, {{"mask_sliver_min", 0.05}}).empty());
+}
+
+TEST_CASE("mask slivers use exact circle gaps even at large coordinates") {
+    json b = board();
+    const double x = std::ldexp(1.0, 52);  // Adjacent representable x values are 1 mm apart.
+    json a = pad("a", "A", x, 0.0, 0.96);
+    json c = pad("c", "A", x + 1.0, 0.0, 0.96);
+    json diagonal = pad("d", "A", x + 2.0, 1.0, 0.96);
+    for (auto* p : {&a, &c, &diagonal}) (*p)["layers"] = {"F.Cu", "F.Mask"};
+    b["footprints"].push_back({{"pos", {0, 0}}, {"pads", {a, c, diagonal}}});
+    const json found = run_dfm(b);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0]["items"] == json::array({"a", "c"}));
+    CHECK(run_dfm(b, {{"mask_sliver_min", 0.04}}).empty());
+}
+
+TEST_CASE("mask slivers still compare pads with unusable bounds") {
+    json b = board();
+    json a = pad("a", "A", 0, 0, -0.6);
+    json c = pad("c", "A", 0, 0, 0.7);
+    a["layers"] = c["layers"] = {"F.Cu", "F.Mask"};
+    b["footprints"].push_back({{"pos", {0, 0}}, {"pads", {a, c}}});
+    // A negative radius gives inverted bounds, but the original circle gap is zero.
+    const json found = run_dfm(b);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0]["items"] == json::array({"a", "c"}));
+}
+
 TEST_CASE("clearance identifies each footprint even when local pad ids repeat") {
     json b = board();
     for (int i = 0; i < 4; ++i) {
