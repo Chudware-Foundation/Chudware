@@ -240,6 +240,10 @@ class DfmContext:
     wanted: Optional[set] = None
     options: dict = field(default_factory=dict)   # tool-call options (target_wall_mm, printer, ...)
     _cache: dict = field(default_factory=dict, repr=False)
+    part_id: str = ""               # the part being checked; doc_id names its copy while a fix is tried
+
+    def __post_init__(self):
+        self.part_id = self.part_id or self.doc_id
 
     # -- profile ----------------------------------------------------------------------
     @property

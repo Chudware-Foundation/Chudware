@@ -1649,8 +1649,10 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
     suppliers' published guidance, not a quote; the supplier's own review still decides.
   For molding specify pull_dir=[x,y,z], the line the two mold halves open along: a face may
   taper towards either half. Set the material (or pass material=) before trusting wall limits.
-  For machining pass tool_diameter_mm, the finishing cutter; without it a sharp vertical
-  corner still fails, and the row names the largest cutter the rounded corners allow.
+  For machining pass tool_diameter_mm, the finishing cutter, or keep this part's CAM job
+  current: its smallest flat end mill is used, never one from another part's job. With no
+  cutter a sharp vertical corner still fails, and the row names the largest cutter the
+  rounded corners allow.
   For sheet metal fold the part first (no active flat pattern) and set the material. A bend
   that ends beside sheet it does not bend, or beside another bend, fails bend_relief: the row
   gives the place and size of the notch to cut. cam_bend_plan then checks tooling and force.
