@@ -1528,7 +1528,15 @@ void buildStates() {
     };
     s.push_back({"modal_turning", "sim_new_modal", turns, true});
     s.push_back({"modal_turning_settings", "sim_new_modal", turns, false, 60, "@Loads"});
-    s.push_back({"vibration_load", "sim_new_freqresp", carries, true});
+    // Swept through its resonances so hard that it lasts only so many sweeps.
+    s.push_back({"vibration_load", "sim_new_freqresp", [carries](AppState& st, json& d) {
+        if (!carries(st, d)) return false;
+        d["loads"][0]["force"] = {0, 0, -1000};
+        d["base_accel_g"] = 3.5;
+        d["sweep_oct_min"] = 2.0;
+        d["sweeps"] = 4;
+        return true;
+    }, true});
     // A launch: a sine as in a launcher's user guide, and NASA's general random levels for two minutes. What the bracket
     // carries makes it tire.
     s.push_back({"vibration_launch", "sim_new_freqresp", [](AppState& st, json& d) {
@@ -2001,7 +2009,7 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "weight_mass" ? "At rest" : nullptr) {
+                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_load" ? "Life over the number of sweeps" : s.name == "weight_mass" ? "At rest" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
                 scenario_detail::shotScrollTo(below, nullptr, true);

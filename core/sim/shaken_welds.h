@@ -30,7 +30,8 @@ WeldsWhileShaken welds_while_shaken(std::vector<WeldSpots> spots, const ShakenPa
 double random_weld_life_s(double fatigue_class, double rms_mpa, double per_s);
 
 // The "welds" of a shaking block. `r` is what the shaking of that kind gave, `what` its name for the reader.
-nlohmann::json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking kind, double sigmas, double duration_s,
+// `lasts` is how many seconds random shaking goes on, or how often a sine sweeps; 0 when it is not known.
+nlohmann::json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking kind, double sigmas, double lasts,
                             const char* what, std::vector<std::string>& warnings);
 
 }  // namespace chudware::sim

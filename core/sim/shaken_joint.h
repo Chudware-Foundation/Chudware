@@ -2,6 +2,7 @@
 // worst moment. The joint moves as TightJoint has it, so this says too whether that still holds.
 #pragma once
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -19,6 +20,17 @@ inline double six_digits(double value) {
     std::snprintf(text, sizeof text, "%.6g", value);
     return std::strtod(text, nullptr);
 }
+
+// For a text: under 0.01, 0.35, 12, 4300, 1200000.
+inline std::string two_digits(double value) {
+    if (value < 0.01) return "under 0.01";
+    char text[32];
+    std::snprintf(text, sizeof text, "%.2g", value);
+    if (std::abs(value) >= 99.5) std::snprintf(text, sizeof text, "%.0f", std::strtod(text, nullptr));
+    return text;
+}
+// When a sine that sweeps cracks something.
+inline std::string after_sweeps(double sweeps) { return sweeps < 1.0 ? "in the first sweep" : "after about " + two_digits(sweeps) + " sweeps"; }
 
 enum class Shaking { Sine, Random, Shock };
 

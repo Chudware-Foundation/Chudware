@@ -34,6 +34,9 @@ struct BaseMotion {
     std::vector<std::array<double, 2>> shock;              // Hz, g, rising: the shock response spectrum, absolute acceleration
     double shock_q = 10.0;                                 // of the oscillators it was made with
     double duration_s = 0.0;                               // of the random shaking; 0 when it is not known
+    double sweep_oct_min = 0.0;                            // octaves a minute: how fast the sine runs through its frequencies; 0 when
+                                                           // it is not known
+    double sweeps = 1.0;                                   // how often it does, up or down
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
 
     double damping_at(double hz) const;
@@ -70,14 +73,18 @@ struct ShakenStress {
                                         // strongest share of random shaking
     double disp_mm = 0.0;               // highest movement relative to the supports, without that of the steady load
     double disp_at_hz = 0.0;
-    std::vector<double> life_s;         // random, with an endurance limit, n: how long until it cracks, never too long
+    std::vector<double> life_s;         // with an endurance limit, n: how long until random shaking cracks it, or a sine that
+                                        // stays at the frequency that is worst for the node; never too long
     double held_life_s = 0.0;           // and at a held face
+    std::vector<double> life_sweeps;    // sine with a sweep rate: how often it can run through its frequencies until then
+    double held_life_sweeps = 0.0;
     double likely_mpa = 0.0;            // shock: the peak as the usual estimate has it, where peak_mpa is never exceeded
     double accel_g = 0.0;               // shock: no point is accelerated more
     Eigen::MatrixXcd waves;             // how much of ShakenPart::steady_shape and of every mode is in the movement. Sine: a column
                                         // for each of `waves_hz`. Random: independent parts, one root mean square each. Shock:
                                         // the most of each part
     std::vector<double> waves_hz;
+    std::vector<double> waves_cycles;   // sine with a sweep rate: how many cycles one sweep makes about each of `waves_hz`
     Eigen::MatrixXd waves_rate;         // random: the same of what changes per second, over 2 pi, in parts of its own
     std::string error;                  // non-empty: nothing else is set
 
@@ -121,6 +128,9 @@ struct ShakenPart {
 // limit, `per_s` how often it rises through zero in a second. The strength falls from 0.9 of the ultimate one at 1000 cycles to
 // the endurance limit at a million, straight on log-log paper, and goes on falling beyond. Infinity without shaking.
 double random_life_s(double used, double per_s, double endurance_mpa, double ultimate_mpa);
+// How steep that line falls: a cycle that uses `used` of the endurance limit takes used^k / 1e6 of the life. 0 where the
+// endurance limit is not below 0.9 of the ultimate strength.
+double strength_slope(double endurance_mpa, double ultimate_mpa);
 
 ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});
 ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, const SimCancelToken& cancel = {});

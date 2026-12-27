@@ -4,6 +4,8 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <numeric>
+#include <set>
 
 #include <Eigen/Eigenvalues>
 
@@ -61,6 +63,12 @@ double cycle_peak(const Six& still, const Six& re, const Six& im, double& phase)
 }
 
 double root(double square) { return std::sqrt(std::max(square, 0.0)); }
+
+// What one cycle takes of the life, 1 for all of it. `slope` as strength_slope gives it.
+double worn_by(double used, double slope) {
+    if (!(used > 0.0)) return 0.0;
+    return slope > 0.0 ? 1e-6 * std::pow(used, slope) : 1.0;
+}
 
 // What steady tension leaves of an endurance limit. Next to nothing where the tension alone breaks the part.
 double left_by(double steady_share) { return std::max(1.0 - steady_share, 1e-6); }
@@ -310,6 +318,27 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     }
     const auto level = [&](double hz) { return motion.levels.empty() ? motion.accel_g : level_at(motion.levels, hz); };
 
+    if (motion.sweep_oct_min > 0.0) {
+        // Fine enough to add up its cycles. A resonance is about twice the damping wide.
+        const auto [from, to] = std::minmax_element(sweep.begin(), sweep.end());
+        const double first = *from, last = *to;
+        if (!(last > first)) return out.error = "a sine that sweeps needs a band of frequencies", out;
+        for (int i = 1; i < 200; ++i) sweep.push_back(first * std::pow(last / first, i / 200.0));
+        for (const double f : part.freqs_hz)
+            for (int i = -40; i <= 40; ++i)
+                if (const double hz = f * (1.0 + motion.damping_at(f) * std::sinh(0.1 * i)); hz > first && hz < last) sweep.push_back(hz);
+        std::vector<std::size_t> rising(sweep.size());
+        std::iota(rising.begin(), rising.end(), std::size_t{0});
+        std::sort(rising.begin(), rising.end(), [&](std::size_t a, std::size_t b) { return sweep[a] < sweep[b]; });
+        // At r octaves a minute the frequency grows by r ln 2 / 60 of itself in a second, so df takes 60 / (r ln 2) df cycles.
+        const double per_hz = 60.0 / (motion.sweep_oct_min * std::log(2.0));
+        out.waves_cycles.assign(sweep.size(), 0.0);
+        for (std::size_t i = 1; i < rising.size(); ++i) {
+            const double half = 0.5 * per_hz * (sweep[rising[i]] - sweep[rising[i - 1]]);
+            out.waves_cycles[rising[i]] += half, out.waves_cycles[rising[i - 1]] += half;
+        }
+    }
+
     // Six components of stress and three of movement, real and imaginary part.
     const auto look = [&](double hz, auto&& each) {
         const Coefficients c = response.at(hz) * level(hz);
@@ -339,7 +368,17 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     out.waves.resize(static_cast<Eigen::Index>(response.terms()), static_cast<Eigen::Index>(sweep.size()));
     for (std::size_t w = 0; w < sweep.size(); ++w) out.waves.col(static_cast<Eigen::Index>(w)) = response.at(sweep[w]) * level(sweep[w]);
     out.waves_hz = sweep;
-    for (const double hz : sweep) {
+    // What one second at a frequency, and one sweep, take of the life of each node.
+    std::vector<double> slope, second, worn;
+    const auto tires = std::find_if(part.strengths.begin(), part.strengths.end(), [](const Strength& s) { return !s.ultimate.empty(); });
+    const std::size_t tiring = static_cast<std::size_t>(tires - part.strengths.begin());
+    if (tires != part.strengths.end()) {
+        for (std::size_t i = 0; i < nodes; ++i) slope.push_back(strength_slope(tires->limit[i], tires->ultimate[i]));
+        second.assign(nodes, 0.0);
+        if (!out.waves_cycles.empty()) worn.assign(nodes, 0.0);
+    }
+    for (std::size_t w = 0; w < sweep.size(); ++w) {
+        const double hz = sweep[w];
         if (stopped(cancel)) return out.error = "cancelled", out;
         look(hz, [&](std::size_t i, const Six& re, const Six& im, double moved) {
             if (moved > farthest) farthest = moved, out.disp_at_hz = hz;
@@ -349,6 +388,10 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
                 const double used = swing / strengths[s][i];
                 out.used[s][i] = std::max(out.used[s][i], used);
                 if (response.counted()[i] && used > most_tiring) most_tiring = used, tiring_hz = hz;
+                if (s != tiring) continue;
+                const double takes = worn_by(used, slope[i]);
+                second[i] = std::max(second[i], hz * takes);
+                if (!worn.empty()) worn[i] += out.waves_cycles[w] * takes;
             }
             double whole = rest[i] + swing, phase = 0.0;  // never less than the highest in the cycle
             if (response.loaded() && whole > highest[i]) whole = root(cycle_peak(response.still(i), re, im, phase));
@@ -412,6 +455,36 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
             }
     }
     response.finish(out, swing, held_swing, held_steady, left);
+    if (!out.error.empty() || slope.empty()) return out;
+    for (const double taken : second) out.life_s.push_back(1.0 / taken);  // infinity where nothing swings
+    for (const double taken : worn) out.life_sweeps.push_back(1.0 / taken);
+    out.held_life_s = out.held_life_sweeps = std::numeric_limits<double>::infinity();
+    if (out.held_node < 0) return out;
+    // The held face swings as the node with its highest stress does, at every frequency.
+    std::vector<double> course;
+    const auto swing_there = [&](const Coefficients& c) {
+        Six re = Six::Zero(), im = Six::Zero();
+        for (std::size_t t = 0; t < response.terms(); ++t) {
+            const Six& own = response.stress(t, static_cast<std::size_t>(out.held_node));
+            re += c(static_cast<Eigen::Index>(t)).real() * own, im += c(static_cast<Eigen::Index>(t)).imag() * own;
+        }
+        return root(cycle_peak(mises(re, re), mises(im, im), mises(re, im)));
+    };
+    const double then = swing_there(response.at(tiring_hz) * level(tiring_hz));
+    for (std::size_t w = 0; w < sweep.size(); ++w)
+        course.push_back(out.held_used[tiring] * (then > 0.0 ? swing_there(out.waves.col(static_cast<Eigen::Index>(w))) / then : 1.0));
+    std::set<double> slopes;  // the face can be of several materials
+    for (const int node : part.fixed_nodes) slopes.insert(slope[static_cast<std::size_t>(node)]);
+    for (const double k : slopes) {
+        double fastest = 0.0, all = 0.0;
+        for (std::size_t w = 0; w < sweep.size(); ++w) {
+            const double takes = worn_by(course[w], k);
+            fastest = std::max(fastest, sweep[w] * takes);
+            if (!worn.empty()) all += out.waves_cycles[w] * takes;
+        }
+        out.held_life_s = std::min(out.held_life_s, 1.0 / fastest);
+        out.held_life_sweeps = std::min(out.held_life_sweeps, 1.0 / all);
+    }
     return out;
 }
 
@@ -420,12 +493,16 @@ double BaseMotion::damping_at(double hz) const {
     return level_at(damping_levels, std::clamp(hz, damping_levels.front()[0], damping_levels.back()[0]));
 }
 
-double random_life_s(double used, double per_s, double endurance_mpa, double ultimate_mpa) {
+double strength_slope(double endurance_mpa, double ultimate_mpa) {
     const double decades = std::log10(0.9 * ultimate_mpa / endurance_mpa);
+    return decades > 0.0 ? 3.0 / decades : 0.0;
+}
+
+double random_life_s(double used, double per_s, double endurance_mpa, double ultimate_mpa) {
+    const double k = strength_slope(endurance_mpa, ultimate_mpa);
     if (!(used > 0.0) || !(per_s > 0.0)) return std::numeric_limits<double>::infinity();
-    if (!(decades > 0.0)) return 0.0;
+    if (!(k > 0.0)) return 0.0;
     // The peaks of a narrow band follow Rayleigh, and the mean of peak^k is (sqrt 2 rms)^k Gamma(1 + k/2).
-    const double k = 3.0 / decades;
     return std::exp(std::log(1e6 / per_s) - k * std::log(std::sqrt(2.0) * used) - std::lgamma(1.0 + 0.5 * k));
 }
 

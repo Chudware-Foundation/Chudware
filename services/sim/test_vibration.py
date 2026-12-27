@@ -468,6 +468,15 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     assert (life["actual"], life["passed"]) == (5.0, True)
     unknown = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, {"random": {"life_s": 900.0}})["checks"][0]
     assert unknown["passed"] is False and "duration_s" in unknown["reason"]
+    # A sine that sweeps has an end too.
+    swept = {"sine": {"endurance_fos": 0.7, "sweeps": 2, "life_factor": 3.0}, "random": {"life_factor": 5.0}}
+    life = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, swept)["checks"][0]
+    assert (life["actual"], life["passed"]) == (3.0, False)
+    endless = {"sine": {"endurance_fos": 0.7}, "random": {"life_factor": 5.0}}  # nobody said when the sine ends
+    judged = evaluate_vibration_spec({"min_life_factor": 4.0}, harmonic, None, endless)["checks"][0]
+    assert judged["passed"] is False and "sweep_oct_min" in judged["reason"]
+    del swept["random"], swept["sine"]["life_factor"]  # the material has no endurance limit
+    assert evaluate_vibration_spec({"min_life_factor": 1.0}, harmonic, None, swept)["passed"] is False
     # At a sharp inner corner the factor follows the mesh, so the rest of the part is judged.
     shaking = {"sine": {"min_fos": 0.5, "inner_corner": {"affected": ["min_fos"], "elsewhere": {"min_fos": 2.5}}}}
     assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, shaking)["passed"] is True

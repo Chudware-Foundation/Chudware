@@ -596,12 +596,13 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                   tip += textOf(w, "note", "");
                   return;
                 }
-                const bool random = finiteNumber(crack, "life_s", life);
+                const bool random = finiteNumber(crack, "life_s", life), sweeps = !random && finiteNumber(crack, "life_sweeps", life);
                 double lives = 0.0;
                 const bool timed = finiteNumber(crack, "life_factor", lives);
-                const bool endless = random ? life >= vibration::kEndlessLife : endures >= 1.0;
+                const bool endless = random ? life >= vibration::kEndlessLife : endures >= 1.0 || (sweeps && life >= vibration::kEndlessLife);
                 row.values = {first, {endless  ? std::string("Endless")
                                       : random ? vibration::timeText(life)
+                                      : sweeps ? vibration::countText(life) + " sweeps"
                                                : kit::fmtValue(numberOf(crack, "cycles", 0.0), 2) + " cycles",
                                       endless || (timed && lives >= vibration::kLives) ? kit::Tone::Neutral
                                       : timed && lives < 1.0                           ? kit::Tone::Err

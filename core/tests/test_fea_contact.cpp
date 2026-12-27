@@ -4459,6 +4459,25 @@ TEST_CASE("welds: shaking loads a weld as an oscillator of one mass does") {
         MESSAGE("along ", direction.dump(), ": ", hz, " Hz, ", share, " % of the mass, used ", still, " at rest, ", most_used(sine), " at the resonance");
         CHECK(most_used(sine) / still == doctest::Approx(25.0).epsilon(0.05));
 
+        // A sweep through it: every cycle takes its share, as large as the oscillator swings at its frequency.
+        auto through = study;
+        through["base_motion"]["sweep_hz"] = {hz / 3, 3 * hz};
+        through["base_motion"]["sweep_oct_min"] = 2.0;
+        through["base_motion"]["sweeps"] = 5;
+        const auto swept = shaken(through)["shaking"]["sine"]["welds"];
+        for (std::size_t w = 0; w < 2; ++w) {
+            const auto& tired = swept["welds"][w]["crack"];
+            double damage = 0.0;
+            for (double r = 1.0 / 3; r < 3; r += 1e-4)
+                damage += 1e-4 * hz * 60 / (2 * std::log(2.0)) /
+                    chudware::mechanical::weld_life(tired["fatigue_class_mpa"], sine["welds"][w]["crack"]["stress_range_mpa"].get<double>() / 25 /
+                                                    std::hypot(1 - r * r, 0.04 * r)).cycles;
+            MESSAGE("  swept: ", tired.dump(), " against ", 0.5 / damage, " sweeps");
+            REQUIRE(tired["where"] == sine["welds"][w]["crack"]["where"]);
+            CHECK(tired["life_sweeps"].get<double>() == doctest::Approx(0.5 / damage).epsilon(0.1));
+            CHECK(tired["life_factor"].get<double>() == doctest::Approx(tired["life_sweeps"].get<double>() / 5).epsilon(1e-4));
+        }
+
         // Miles: rms = sqrt(pi / 2 f Q W), here for a spectrum that is flat around the resonance. Reported are three of them.
         const double level = 1e-3, rms = std::sqrt(3.14159265358979 / 2 * hz * 25.0 * level);
         study["base_motion"].erase("sweep_hz");

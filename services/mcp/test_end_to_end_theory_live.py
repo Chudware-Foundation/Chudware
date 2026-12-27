@@ -392,6 +392,21 @@ def test_how_long_a_bar_lasts_under_random_vibration(tools):
     refused = json.loads(tools["run_fea_frequency_response"](**{**study, "psd_breakpoints": None}, duration_s=60))
     assert not refused["ok"] and "duration_s" in refused["error"]
 
+    # The same bar in three sweeps of a sine: at every frequency the cycles made there take their share.
+    study["psd_breakpoints"] = None
+    level = 6.0
+    out = _run(tools, "run_fea_frequency_response", **study, sweep_hz=[20, 2000], base_accel_g=level, sweep_oct_min=2, sweeps=3,
+               vibration_spec={"min_life_factor": 4})
+    sine = out["shaking"]["sine"]
+    band = (hz >= 20) & (hz <= 2000)
+    taken = np.sum((level * unit * np.abs(answer[band]) / machined) ** k / 1e6) * hz[1] * 60 / (2 * math.log(2))
+    assert 0.7 / taken < sine["life_sweeps"] < 1.4 / taken
+    assert sine["life_factor"] == pytest.approx(sine["life_sweeps"] / 3, rel=1e-3)
+    assert out["verdict"]["passed"] is (sine["life_factor"] >= 4)
+    for wrong, says in (({"sweeps": 2}, "sweep_oct_min"), ({"sweep_oct_min": 2, "sweep_hz": [40]}, "band")):
+        refused = json.loads(tools["run_fea_frequency_response"](**study, **wrong))
+        assert not refused["ok"] and says in refused["error"], refused
+
 
 def test_a_bar_that_shakes_under_a_steady_load(tools):
     """The clamp carries both: 6 F L / (b h^2) of the load, and what the shaking adds. Goodman takes the first,

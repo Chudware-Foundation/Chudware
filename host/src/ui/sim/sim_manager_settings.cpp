@@ -206,6 +206,14 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Vibration input").atLeast(0.0)
                     .tip("For a sine whose level changes with the frequency, as in a launcher's user guide. It "
                          "takes the place of the base input. Enter a frequency twice for a step."));
+  out.push_back(form::number("/sweep_oct_min", "Sweep rate", "octaves/min")
+                    .in("Vibration input").above(0.0).empty("Not known").prune()
+                    .tip("How fast the sine runs through its frequencies, usually 2 or 4 octaves a minute. Then the study "
+                         "says after how many sweeps the part cracks."));
+  out.push_back(form::number("/sweeps", "Number of sweeps", "")
+                    .in("Vibration input").above(0.0).empty("1").prune()
+                    .tip("How often the sine runs through its frequencies, up and down counted separately. The part "
+                         "should last four times as many. Needs the sweep rate."));
   out.push_back(form::table("/psd_breakpoints", "Random vibration",
                             {"Frequency (Hz)", "Level (g\xc2\xb2/Hz)"})
                     .in("Vibration input").atLeast(0.0)
@@ -239,7 +247,7 @@ void addVibration(std::vector<Setting> &out) {
                          "while it shakes. Below 1 the part cracks after some time."));
   out.push_back(form::number("/vibration_spec/min_life_factor", "Life factor", "")
                     .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune()
-                    .tip("How many times as long as the random vibration the part must last before it cracks. "
+                    .tip("How many times as long as the random vibration, or as many sweeps, the part must last before it cracks. "
                          "NASA asks for 4."));
 }
 

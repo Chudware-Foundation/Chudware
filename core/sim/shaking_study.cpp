@@ -14,7 +14,7 @@ using nlohmann::json;
 
 constexpr double kSigmas = 3.0;    // random shaking stays below three times its root mean square 99.7 % of the time
 constexpr double kMostFos = 15.0;  // as in a static study
-constexpr double kMostLife = 1e9;  // s, thirty years: longer than any shaking
+constexpr double kMostLife = 1e9;  // s, thirty years, or sweeps: longer than any shaking
 
 double rounded(double value) { return six_digits(value); }
 
@@ -52,8 +52,9 @@ std::string time_text(double s) {
 // 0 where the steady tension alone breaks the part, which leaves no strength to swing against.
 double factor_of(double used) { return used > 1000.0 ? 0.0 : 1.0 / std::max(used, 1.0 / kMostFos); }
 
+// `lasts`: how many seconds random shaking goes on, or how often a sine sweeps. 0 when it is not known.
 json block(const ShakenStress& r, const ShakenPart& part, const std::vector<const char*>& factor_keys,
-           const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges, const char* what, double duration_s,
+           const LooseTets& loose_tets, const std::vector<InnerEdge>& inner_edges, const char* what, double lasts,
            std::vector<std::string>& warnings) {
     const std::size_t n = r.von_mises.size();
     const auto place = [&](int node) {
@@ -97,16 +98,20 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
         extremes.push_back({factor_keys[s], &factors[s], false, &r.counted});
         if (r.held_mpa > 0.0) extremes.back().beside = held;
     }
-    std::vector<double> life;
-    if (!r.life_s.empty()) {
+    const bool sweeps = !r.life_sweeps.empty(), sine = !r.waves_hz.empty();
+    const char* life_key = sweeps ? "life_sweeps" : "life_s";
+    std::array<std::vector<double>, 2> lives;
+    for (const auto& [key, of, at_face, life] : {std::tuple{"life_s", &r.life_s, r.held_life_s, &lives[0]},
+                                                 std::tuple{"life_sweeps", &r.life_sweeps, r.held_life_sweeps, &lives[1]}}) {
+        if (of->empty()) continue;
         double least = kMostLife;
         for (std::size_t i = 0; i < n; ++i) {
-            life.push_back(std::min(r.life_s[i], kMostLife));
-            if (r.counted[i]) least = std::min(least, life.back());
+            life->push_back(std::min((*of)[i], kMostLife));
+            if (r.counted[i]) least = std::min(least, life->back());
         }
-        const double held = std::min(r.held_life_s, kMostLife);
-        out["life_s"] = rounded(std::min(least, held));
-        extremes.push_back({"life_s", &life, false, &r.counted});
+        const double held = std::min(at_face, kMostLife);
+        out[key] = rounded(std::min(least, held));
+        extremes.push_back({key, life, false, &r.counted});
         if (r.held_mpa > 0.0) extremes.back().beside = held;
     }
     if (r.held_mpa > 0.0) extremes.front().beside = r.held_mpa;
@@ -157,12 +162,15 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
     } else if (const double cracks = factor("endurance_fos"); cracks < 1e-3) {
         warnings.push_back(std::string("cracks_while_shaking: what stays on the part alone pulls harder than the material's ultimate "
                                        "strength, so under ") + what + " the part cracks. Lower the steady load or the preload of the bolts.");
-    } else if (const json life = own_value(out, "life_s"); cracks < 1.0 && !(duration_s > 0.0 && life.is_number() && life.get<double>() >= kLives * duration_s)) {
+    } else if (const json life = own_value(out, life_key); cracks < 1.0 && !(lasts > 0.0 && life.is_number() && life.get<double>() >= kLives * lasts)) {
         std::string when = "after some time";
-        if (life.is_number()) when = "after about " + time_text(life.get<double>());
-        if (life.is_number() && duration_s > 0.0) {
+        if (life.is_number())
+            when = sweeps ? after_sweeps(life.get<double>())
+                          : "after about " + time_text(life.get<double>()) + (sine ? " at the frequency that is worst for it" : "");
+        if (life.is_number() && lasts > 0.0) {
             char times[120];
-            std::snprintf(times, sizeof times, ", %.2g times as long as it shakes, and it should last %.0f times as long", life.get<double>() / duration_s, kLives);
+            std::snprintf(times, sizeof times, ", %s times as %s, and it should last %.0f times as %s", two_digits(life.get<double>() / lasts).c_str(),
+                          sweeps ? "many as there are" : "long as it shakes", kLives, sweeps ? "many" : "long");
             when += times;
         }
         std::snprintf(text, sizeof text,
@@ -171,9 +179,9 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
                       "shakes.", what, 1.0 / cracks, part.load_shape ? " beside the stress that stays" : "", when.c_str());
         warnings.push_back(text);
     }
-    if (const json life = own_value(out, "life_s"); life.is_number() && duration_s > 0.0) {
-        out["duration_s"] = duration_s;
-        out["life_factor"] = rounded(life.get<double>() / duration_s);
+    if (const json life = own_value(out, life_key); life.is_number() && lasts > 0.0) {
+        if (!sweeps) out["duration_s"] = lasts;
+        out["life_factor"] = rounded(life.get<double>() / lasts);
     }
     out["von_mises"] = std::move(field);
     json movement = json::array();
@@ -192,7 +200,7 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
     for (const auto& [key, value] : found->items())
         if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
             key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s" &&
-            key != "damping_levels")
+            key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
     if (const auto d = found->find("direction"); d != found->end()) {
@@ -247,6 +255,17 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
         if (!positive(*t)) return "base_motion.duration_s must be positive";
         read.duration_s = t->get<double>();
     }
+    for (const auto& [name, value] : {std::pair{"sweep_oct_min", &read.sweep_oct_min}, {"sweeps", &read.sweeps}})
+        if (const auto given = found->find(name); given != found->end() && !given->is_null()) {
+            if (!positive(*given)) return std::string("base_motion.") + name + " must be positive";
+            *value = given->get<double>();
+        }
+    if (read.sweep_oct_min > 0.0) {
+        const auto [low, high] = std::minmax_element(read.sweep_hz.begin(), read.sweep_hz.end());
+        if (low == read.sweep_hz.end() || !(*high > *low)) return "the sweep rate (base_motion.sweep_oct_min) needs a sine that runs through a band of frequencies";
+    } else if (found->contains("sweeps") && !(*found)["sweeps"].is_null()) {
+        return "the number of sweeps (base_motion.sweeps) needs the sweep rate (base_motion.sweep_oct_min)";
+    }
     if (read.sweep_hz.empty() && read.psd.empty() && read.shock.empty())
         return "base_motion needs sweep_hz, sine_levels, psd or shock_levels";
     motion = std::move(read);
@@ -282,13 +301,15 @@ json shaking_report(ShakenPart part, const BaseMotion& motion, const std::vector
     if (!motion.sweep_hz.empty()) {
         const ShakenStress r = shaken_by_sine(part, motion, cancel);
         if (!r.error.empty()) return json{{"error", r.error}};
-        json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", 0.0, warnings);
+        const double sweeps = motion.sweep_oct_min > 0.0 ? motion.sweeps : 0.0;
+        json sine = block(r, part, factor_keys, loose_tets, inner_edges, "the sine", sweeps, warnings);
+        if (sweeps > 0.0) sine["sweep_oct_min"] = motion.sweep_oct_min, sine["sweeps"] = sweeps;
         if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
         else sine["levels"] = motion.levels;
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
         if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, "the sine", warnings);
-        if (welds) sine["welds"] = shaken_welds(*welds, r, Shaking::Sine, 1.0, 0.0, "the sine", warnings);
+        if (welds) sine["welds"] = shaken_welds(*welds, r, Shaking::Sine, 1.0, sweeps, "the sine", warnings);
         if (held) sine["supports"] = supports_while_shaken(*held, r, Shaking::Sine, 1.0);
         out["sine"] = std::move(sine);
     }

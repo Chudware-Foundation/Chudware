@@ -893,6 +893,40 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     levels.sweep_hz = {300, 5000};
     CHECK(chudware::sim::shaken_by_sine(part, levels).error.find("no level") != std::string::npos);
 
+    // How many sweeps it stands: every cycle on the way takes its share, by the stress of beam theory at its frequency. A stress
+    // that is 3 % off changes the life by 30 %, so the stresses that would give the two lives are compared.
+    chudware::sim::ShakenPart tires = part;
+    const std::vector<double> lasting(m.pts.size() / 3, 60.0), breaking(m.pts.size() / 3, 200.0);
+    tires.strengths = {{lasting, breaking}};
+    chudware::sim::BaseMotion swept = motion;
+    swept.sweep_hz = {100, 1000};
+    CHECK(chudware::sim::shaken_by_sine(tires, swept).life_sweeps.empty());  // it is not known how fast it sweeps
+    swept.sweep_oct_min = 2;
+    const double slope = 3 / std::log10(0.9 * 200 / 60);
+    CHECK(chudware::sim::strength_slope(60, 200) == doctest::Approx(slope));
+    const auto run_through = chudware::sim::shaken_by_sine(tires, swept);
+    REQUIRE_MESSAGE(run_through.error.empty(), run_through.error);
+    double cycles = 0;
+    for (const double c : run_through.waves_cycles) cycles += c;
+    CHECK(cycles == doctest::Approx(60 / (2 * std::log(2.0)) * 900).epsilon(1e-9));
+    for (const auto& [x, sweeps, seconds] : {std::tuple{25.0, run_through.life_sweeps[quarter], run_through.life_s[quarter]},
+                                             {0.0, run_through.held_life_sweeps, run_through.held_life_s}}) {
+        double damage = 0, worst = 0;
+        for (double hz = 100.005; hz < 1000; hz += 0.01) {
+            const double takes = 1e-6 * std::pow(3 * std::abs(beam.stress(hz, x)) / 60, slope);
+            damage += 0.01 * 60 / (2 * std::log(2.0)) * takes;
+            worst = std::max(worst, hz * takes);
+        }
+        MESSAGE("at ", x, " mm: ", sweeps, " sweeps against ", 1 / damage, ", ", seconds, " s at its worst frequency against ", 1 / worst);
+        CHECK(std::pow(sweeps * damage, 1 / slope) == doctest::Approx(1).epsilon(0.03));
+        CHECK(std::pow(seconds * worst, 1 / slope) == doctest::Approx(1).epsilon(0.03));
+    }
+    const double once = run_through.life_sweeps[quarter];
+    swept.sweep_oct_min = 4;  // half as many cycles
+    CHECK(chudware::sim::shaken_by_sine(tires, swept).life_sweeps[quarter] == doctest::Approx(2 * once).epsilon(1e-9));
+    swept.sweep_hz = {300};
+    CHECK(chudware::sim::shaken_by_sine(tires, swept).error.find("band") != std::string::npos);
+
     motion.psd = {{20, 0.01}, {80, 0.04}, {350, 0.04}, {2000, 0.007}};
     const auto random = chudware::sim::shaken_at_random(part, motion);
     REQUIRE_MESSAGE(random.error.empty(), random.error);

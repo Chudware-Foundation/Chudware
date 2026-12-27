@@ -193,6 +193,29 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   CHECK(torn["shaking"]["sine"]["endurance_fos"].get<double>() == 0.0);
   CHECK(torn["warnings"].dump().find("what stays on the part alone pulls harder") != std::string::npos);
 
+  // A sine too strong to be stood for ever: how long at its worst frequency, and with a sweep rate how many sweeps.
+  json tired = shaken;
+  tired["material"]["endurance_mpa"] = 0.1 * shaking;
+  tired["material"]["ultimate_mpa"] = shaking;
+  tired["material"]["yield_mpa"] = 1e5;
+  const json stays = fea_run_modal(tired, 3);
+  REQUIRE_MESSAGE(stays.value("ok", false), stays.value("error", ""));
+  CHECK(stays["shaking"]["sine"]["life_s"].get<double>() > 0.0);
+  CHECK_FALSE(stays["shaking"]["sine"].contains("life_factor"));
+  CHECK(has(stays["warnings"].dump(), "at the frequency that is worst for it"));
+  tired["base_motion"]["sweep_oct_min"] = 2.0;
+  const json once = fea_run_modal(tired, 3);
+  REQUIRE_MESSAGE(once.value("ok", false), once.value("error", ""));
+  const double sweeps = once["shaking"]["sine"]["life_sweeps"];
+  CHECK(sweeps > 0.0);
+  CHECK(once["shaking"]["sine"]["life_factor"].get<double>() == doctest::Approx(sweeps).epsilon(1e-4));
+  tired["base_motion"]["sweeps"] = sweeps / 2;
+  CHECK(has(fea_run_modal(tired, 3)["warnings"].dump(), "in the first sweep, 2 times as many as there are, and it should last 4 times as many"));
+  tired["base_motion"]["sweeps"] = sweeps / 5;
+  const json enough = fea_run_modal(tired, 3);
+  CHECK(enough["shaking"]["sine"]["life_factor"].get<double>() == doctest::Approx(5.0).epsilon(1e-3));
+  CHECK_FALSE(has(enough["warnings"].dump(), "cracks_while_shaking"));
+
   for (const auto& [text, says] : {std::pair{R"({"direction": [0, 0, 0], "sweep_hz": [20]})", "direction"},
                                    {R"({"damping": 0, "sweep_hz": [20]})", "damping"},
                                    {R"({"damping_levels": [[20, 0.01], [90, 1]], "sweep_hz": [20]})", "damping_levels"},
@@ -203,6 +226,10 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
                                    {R"({"psd": [[20, 0.01], [20, 0.02]]})", "psd"},
                                    {R"({"level": 2, "sweep_hz": [20]})", "unknown key: level"},
                                    {R"({"duration_s": 0, "psd": [[20, 0.01], [90, 0.02]]})", "duration_s"},
+                                   {R"({"sweep_oct_min": 0, "sweep_hz": [20, 90]})", "sweep_oct_min must be positive"},
+                                   {R"({"sweep_oct_min": 2, "sweep_hz": [20]})", "runs through a band"},
+                                   {R"({"sweep_oct_min": 2, "psd": [[20, 0.01], [90, 0.02]]})", "runs through a band"},
+                                   {R"({"sweeps": 2, "sweep_hz": [20, 90]})", "needs the sweep rate"},
                                    {R"({"accel_g": 1})", "sweep_hz, sine_levels, psd or shock_levels"}}) {
     CAPTURE(text);
     shaken["base_motion"] = json::parse(text);

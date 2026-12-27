@@ -6756,6 +6756,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         shock_levels: Optional[Union[list, str]] = None,
         shock_q: float = 10.0,
         duration_s: Optional[float] = None,
+        sweep_oct_min: Optional[float] = None,
+        sweeps: Optional[float] = None,
         bolts: Optional[list] = None,
         interfaces: Optional[dict] = None,
         damping_levels: Optional[Union[list, str]] = None,
@@ -6785,6 +6787,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         sine_levels    : [[f_hz, g], ...] instead, when the level of the sine changes with the
                          frequency, as in launcher user guides. Straight on log-log paper, no input
                          outside; give a frequency twice for a step.
+        sweep_oct_min, sweeps : how fast the sine sweeps, in octaves a minute (2 and 4 are usual), and how
+                         often, each way counted (default 1). Then shaking.sine has life_sweeps, how many
+                         sweeps it takes to crack the part, and life_factor, that over sweeps.
         psd_breakpoints: [[f_hz, psd_g2_per_hz], ...] random-vibration input (log-log
                          interpolated, nothing outside). For a part going to space whose launcher's
                          levels are not known: "gevs_qualification" (NASA GSFC-STD-7000, 14.1 g RMS
@@ -6819,7 +6824,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         (likely_von_mises_mpa is the usual estimate, max_accel_g bounds the acceleration), each
         with max_von_mises_mpa, max_disp_mm (relative to the supports), min_fos (against yield)
         and endurance_fos (against endless life of a machined surface; below 1 it cracks in
-        time). shaking.random.life_s says after how many seconds it cracks, 1e9 for never. It is
+        time). shaking.random.life_s says after how many seconds it cracks, 1e9 for never, and
+        shaking.sine.life_s the same for a sine that stays at its worst frequency. It is
         cautious: peaks below the endurance limit count too, also where endurance_fos is above 1. It needs
         ultimate_mpa and endurance_mpa. A quarter more stress makes a life three to five times
         shorter, so ask for a life_factor of 4 (NASA) or more, and add the damage of all three axes:
@@ -6922,6 +6928,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 duration_s = _finite_float(duration_s, "duration_s")
                 if duration_s <= 0.0 or psd is None:
                     raise ValueError("duration_s is how many seconds the random vibration of psd_breakpoints lasts.")
+            if sweeps is not None and sweep_oct_min is None:
+                raise ValueError("sweeps needs sweep_oct_min, how many octaves a minute the sine runs through.")
+            if sweep_oct_min is not None:
+                sweep_oct_min = _finite_float(sweep_oct_min, "sweep_oct_min")
+                sweeps = _finite_float(1.0 if sweeps is None else sweeps, "sweeps")
+                if sweep_oct_min <= 0.0 or sweeps <= 0.0 or len(set(sweep)) < 2:
+                    raise ValueError("sweep_oct_min and sweeps must be above 0, with a sine that runs through a band "
+                                     "of frequencies (sweep_hz or sine_levels).")
             if vibration_spec is not None:
                 vibration_spec = require_mapping(
                     vibration_spec,
@@ -6957,6 +6971,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 **({"sine_levels": sine_levels} if sine_levels else {}),
                 **({"psd": psd} if psd else {}),
                 **({"duration_s": duration_s} if duration_s else {}),
+                **({"sweep_oct_min": sweep_oct_min, "sweeps": sweeps} if sweep_oct_min else {}),
                 **({"shock_levels": shock_levels, "shock_q": shock_q} if shock_levels else {}),
             }
             ctx.update({

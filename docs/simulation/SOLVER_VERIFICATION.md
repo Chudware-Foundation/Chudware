@@ -537,6 +537,17 @@ direction turns, this is an engineering estimate, no bound. On a beam it was 10 
 cycle counted. The line and Miner's rule are far less sure than that, so the life should be at least four times the time it shakes (NASA
 GSFC-STD-7000, 2.4.2.1), over all axes together.
 
+**How many sweeps of a sine a part lasts.** At `R` octaves a minute the frequency grows by the share `R ln 2 / 60` in a second, so it
+makes `60 / (R ln 2) · df` cycles between `f` and `f + df`. Each takes `1 / N` of the life at the amplitude `s(f)` that the part has when
+the sine stays there, by the same line. The integral is taken over 200 frequencies and 81 more around each resonance, a tenth of its
+half width apart. For a weld the line is that of its class, and the damage may reach 0.5, as for random shaking.
+
+A part that is swept through its resonance does not have the time to swing up fully, so this never makes the life too long in what was
+tried: an oscillator of 20, 80 and 300 Hz with 0.5, 1 and 3 % damping was followed step by step through sweeps of 1 and 4 octaves a
+minute, up and down, with `k` = 4, 8 and 14. Its cycles took between 97 % (slow) and next to nothing (fast, little damping) of what is
+counted here. `life_s` of a sine is the time at the one frequency that tires the part soonest. The shares of all tests and axes add up:
+the sum of `1 / life_factor` should stay below 1/4 where one place takes them all.
+
 Resonances inside the band that were not solved are missing from the stress. Then `band_warning` comes and no limit passes.
 Loads and the part's own weight (P19) are in the stress when the study holds them, and so is the tightening of its bolts.
 With bolts the part at rest is the solved contact study (P16), and its movement `u₀` gives the stress `C ε(u₀)` that the shaking
@@ -595,6 +606,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `frequencies and buckling with a far end that slides, and half a beam for the whole one`
 [C++] `vibration: stress of a shaken beam, sine and random (tet10)`
 [C++] `the launch levels are those of the NASA standard`
+[C++] `welds: shaking loads a weld as an oscillator of one mass does`
 [C++] `bolts: shaking loads the joint with the mass that it carries`
 [C++] `bolts: a part that hardly shakes is stressed by what tightened and loaded it`
 [C++] `each held place of a beam takes its share, at rest and while it shakes`

@@ -34,7 +34,8 @@ struct Crack {
     Eigen::Vector3d at = Eigen::Vector3d::Zero();
     double range = 0.0, fat = 0.0;  // MPa; under random shaking the range is that of `sigmas`
     double endures = kNone;         // the range for 10 million cycles over this one
-    double cycles = kNone, hz = 0.0, life_s = kNone;
+    double cycles = kNone, hz = 0.0;
+    double life = kNone;            // s of random shaking, or sweeps of a sine
 };
 
 Eigen::Index faces_of(const WeldSpots& weld) { return static_cast<Eigen::Index>(weld.throat.size()) * (weld.butt ? 2 : 1); }
@@ -106,9 +107,10 @@ double random_weld_life_s(double fatigue_class, double rms_mpa, double per_s) {
     return damage > 0.0 ? kDamage / (damage * per_s) : kNone;
 }
 
-json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking kind, double sigmas, double duration_s,
+json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking kind, double sigmas, double lasts,
                   const char* what, std::vector<std::string>& warnings) {
     const auto moment_of = [&](Eigen::Index wave) { return kind == Shaking::Sine && wave >= 0 ? r.waves_hz[static_cast<std::size_t>(wave)] : 0.0; };
+    const bool sweeps = kind == Shaking::Sine && !r.waves_cycles.empty(), counted = kind == Shaking::Random || sweeps;
     std::string verdict = "pass";
     const auto lower = [&](const char* to) {
         if (verdict != "fail") verdict = to;
@@ -167,13 +169,14 @@ json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking 
         } else if (kind != Shaking::Shock) {
             Crack worst;
             // `mpa` is how far the stress swings to one side: in each wave of a sine, or the root mean square of a random one.
-            const auto see = [&](double mpa, double per_s, double fat, const char* where, const Eigen::Vector3d& at) {
+            // `life_sweeps`: how many sweeps the spot stands, if the sine sweeps.
+            const auto see = [&](double mpa, double per_s, double fat, const char* where, const Eigen::Vector3d& at, double life_sweeps = kNone) {
                 const double range = 2.0 * mpa * (kind == Shaking::Random ? sigmas : 1.0);
                 if (!(range > 0.0)) return;
                 const mechanical::WeldLife life = mechanical::weld_life(fat, range);
-                const double seconds = kind == Shaking::Random ? random_weld_life_s(fat, mpa, per_s) : life.cycles / per_s;
-                const bool sooner = kind == Shaking::Random ? seconds < worst.life_s : life.endures_mpa / range < worst.endures;
-                if (sooner) worst = {where, at, range, fat, life.endures_mpa / range, life.cycles, per_s, seconds};
+                const double own = kind == Shaking::Random ? random_weld_life_s(fat, mpa, per_s) : life_sweeps;
+                const bool sooner = counted ? own < worst.life : life.endures_mpa / range < worst.endures;
+                if (sooner) worst = {where, at, range, fat, life.endures_mpa / range, life.cycles, per_s, own};
             };
             // `parts` has a row for each direction that adds to the swing, `rates` the same of what changes per second.
             const auto each = [&](const Eigen::MatrixXcd& parts, const Eigen::MatrixXd& rates, double fat, const char* where, const Eigen::Vector3d& at) {
@@ -181,10 +184,16 @@ json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking 
                     const double rms = parts.norm();
                     return see(rms, rms > 0.0 ? rates.norm() / rms : 0.0, fat, where, at);
                 }
+                Eigen::VectorXd swing(parts.cols());
+                double damage = 0.0;
                 for (Eigen::Index w = 0; w < parts.cols(); ++w) {
                     Eigen::Index only = -1;
-                    see(parts.rows() == 1 ? std::abs(parts(0, w)) : longest(parts.col(w), Eigen::Vector3d::Zero(), kind, sigmas, only), moment_of(w), fat, where, at);
+                    swing[w] = parts.rows() == 1 ? std::abs(parts(0, w)) : longest(parts.col(w), Eigen::Vector3d::Zero(), kind, sigmas, only);
+                    if (!sweeps) see(swing[w], moment_of(w), fat, where, at);
+                    else if (swing[w] > 0.0) damage += r.waves_cycles[static_cast<std::size_t>(w)] / mechanical::weld_life(fat, 2.0 * swing[w]).cycles;
                 }
+                Eigen::Index most = 0;
+                if (sweeps && swing.maxCoeff(&most) > 0.0) see(swing[most], moment_of(most), fat, where, at, kDamage / damage);
             };
             const mechanical::WeldClasses classes = mechanical::weld_structural_classes(weld.aluminum, weld.butt);
             const Eigen::MatrixXcd stress = welds.edges.middleRows(edge_row, 6 * edges) * r.waves;
@@ -222,23 +231,24 @@ json shaken_welds(const WeldsWhileShaken& welds, const ShakenStress& r, Shaking 
                 std::string when;
                 if (kind == Shaking::Sine) {
                     crack["at_hz"] = six_digits(worst.hz), crack["cycles"] = six_digits(std::min(worst.cycles, 1e12));
-                    std::snprintf(text, sizeof text, "after about %.2g cycles, %.2g s at %.4g Hz", worst.cycles, worst.life_s, worst.hz);
+                    std::snprintf(text, sizeof text, "after about %.2g cycles, %.2g s at %.4g Hz", worst.cycles, worst.cycles / worst.hz, worst.hz);
                     when = text;
-                } else {
-                    const double life = std::min(worst.life_s, kMostLife);
-                    crack["life_s"] = six_digits(life);
-                    std::snprintf(text, sizeof text, "after about %.2g s", life);
-                    when = text;
-                    if (duration_s > 0.0) {
-                        crack["life_factor"] = six_digits(life / duration_s);
-                        std::snprintf(text, sizeof text, ", %.2g times as long as it shakes, and it should last %.0f times as long", life / duration_s, kLives);
+                }
+                if (counted) {
+                    const double life = std::min(worst.life, kMostLife);
+                    crack[sweeps ? "life_sweeps" : "life_s"] = six_digits(life);
+                    when = sweeps ? after_sweeps(life) : "after about " + two_digits(life) + " s";
+                    if (lasts > 0.0) {
+                        crack["life_factor"] = six_digits(life / lasts);
+                        std::snprintf(text, sizeof text, ", %s times as %s, and it should last %.0f times as %s", two_digits(life / lasts).c_str(),
+                                      sweeps ? "many as there are" : "long as it shakes", kLives, sweeps ? "many" : "long");
                         when += text;
                     }
                 }
                 row["crack"] = std::move(crack);
-                const bool lasts = kind == Shaking::Random && duration_s > 0.0 && worst.life_s >= kLives * duration_s;
-                if (worst.endures < 1.0 && !lasts) {
-                    lower(kind == Shaking::Random && duration_s > 0.0 && worst.life_s < duration_s ? "fail" : "marginal");
+                const bool enough = counted && lasts > 0.0 && worst.life >= kLives * lasts;
+                if (worst.endures < 1.0 && !enough) {
+                    lower(counted && lasts > 0.0 && worst.life < lasts ? "fail" : "marginal");
                     warnings.push_back(std::string("weld_cracks: under ") + what + " " + weld.name + " cracks " + worst.where + " " + when +
                                        ". Make the weld or the parts thicker, or move the weld to where the stress is lower.");
                 }

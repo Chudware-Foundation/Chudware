@@ -60,7 +60,8 @@ _LABELS = {
     "shock_levels": "Shock spectrum [Hz, g]", "shock_q": "Q of the shock spectrum",
     "likely_von_mises_mpa": "Likely peak stress [MPa]", "max_accel_g": "Largest acceleration [g]",
     "psd_breakpoints": "Random vibration [Hz, g²/Hz]", "duration_s": "Time of the random vibration (s)",
-    "life_s": "Cracks after (s)", "life_factor": "Life over the time of the random vibration",
+    "life_s": "Cracks after (s)", "life_factor": "Life over the time it shakes",
+    "sweep_oct_min": "Sweep rate (octaves a minute)", "sweeps": "Number of sweeps", "life_sweeps": "Cracks after (sweeps)",
     "therm_k": "Conductivity (W/m·K)", "therm_cp": "Specific heat (J/kg·K)",
     "speed": "Speed (m/s)", "aoa": "Angle of attack (°)", "sideslip": "Sideslip (°)",
     "viscosity": "Kinematic viscosity (m²/s)", "density": "Density (kg/m³)",
@@ -487,6 +488,8 @@ def _build(params):
         if shaking.get(key):
             names = {"accel_g": "fr_base_g", **({"levels": "shock_levels", "q": "shock_q"} if key == "shock" else {})}
             block = {names.get(k, k): v for k, v in shaking[key].items()}
+            if key == "sine" and "life_s" in block:
+                block["Cracks after, at the worst frequency (s)"] = block.pop("life_s")
             parts.append(f"<h3>{title}</h3>" + _table(_rows(block)))
     if any(shaking.get(k) for k in ("sine", "random", "shock")):
         loaded = any("peak_parts_mpa" in (shaking.get(k) or {}) for k in ("sine", "random", "shock"))

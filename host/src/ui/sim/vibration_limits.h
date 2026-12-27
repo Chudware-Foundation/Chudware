@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -113,40 +114,52 @@ struct Strength {
   std::optional<double> fos, endures;
   std::optional<double> life;  // s, until random vibration cracks the part, when it does
   std::optional<double> lives; // and how many times as long as the vibration that is
+  std::optional<double> sweeps, sweepLives; // the same for a sine that sweeps, in sweeps
   bool fails = false;
   std::string text;
 };
+// A number of sweeps, or how many times as many: under 1, 12, 4300.
+inline std::string countText(double value) {
+  if (value < 1.0) return "under 1";
+  char text[32];
+  std::snprintf(text, sizeof text, "%.2g", value);
+  if (value >= 99.5) std::snprintf(text, sizeof text, "%.0f", std::strtod(text, nullptr));
+  return text;
+}
+
 inline Strength strength(const nlohmann::json &shaking) {
   Strength out;
   out.fos = lowest(shaking, "min_fos");
   out.endures = lowest(shaking, "endurance_fos");
-  if (shaking.is_object() && shaking.contains("random")) {
-    const nlohmann::json random{{"random", shaking["random"]}};
-    out.life = lowest(random, "life_s");
+  // Whether the vibration of one kind cracks the part before it has gone on for long enough.
+  const auto tiredBy = [&](const char *kind, const char *key, std::optional<double> &life, std::optional<double> &lives) {
+    if (!shaking.is_object() || !shaking.contains(kind)) return false;
+    const nlohmann::json own{{kind, shaking[kind]}};
+    life = lowest(own, key);
     // The engine counts small peaks too, so it has a life for a part that stands this for ever.
-    const auto endures = lowest(random, "endurance_fos");
-    if (out.life && (*out.life >= kEndlessLife || (endures && *endures >= 1.0))) out.life.reset();
-    if (out.life) out.lives = lowest(random, "life_factor");
-  }
+    const auto endures = lowest(own, "endurance_fos");
+    if (life && (*life >= kEndlessLife || (endures && *endures >= 1.0))) life.reset();
+    if (life) lives = lowest(own, "life_factor");
+    return endures && *endures < 1.0 && !(lives && *lives >= kLives);
+  };
+  const bool randomTires = tiredBy("random", "life_s", out.life, out.lives);
+  const bool sineTires = tiredBy("sine", "life_sweeps", out.sweeps, out.sweepLives);
   if (!out.fos) return out;
-  bool tires = out.endures && *out.endures < 1.0;
-  // Only the random vibration tires it, and that ends long before.
-  if (tires && out.lives && *out.lives >= kLives) {
-    nlohmann::json rest = shaking;
-    rest.erase("random");
-    const auto others = lowest(rest, "endurance_fos");
-    tires = others ? *others < 1.0 : rest.contains("sine");
-  }
+  const bool tires = randomTires || sineTires;
   if (*out.fos < 1.0)
     out.text = "The part yields while it shakes.";
   else if (tires)
-    out.text = out.life ? "The part does not yield, but it cracks after about " + timeText(*out.life) + " of random vibration."
-                        : "The part does not yield, but it cracks after some time at this level.";
+    out.text = "The part does not yield, but it cracks after " +
+               (randomTires && out.life   ? "about " + timeText(*out.life) + " of random vibration."
+                : sineTires && out.sweeps ? (*out.sweeps < 1.0 ? "less than one sweep of the sine."
+                                                               : "about " + countText(*out.sweeps) + " sweeps of the sine.")
+                                          : std::string("some time at this level."));
   else if (out.endures && *out.endures < 1.0) {
-    char times[24];
-    std::snprintf(times, sizeof times, "%.2g", *out.lives);
-    out.text = "The part does not yield, and it lasts " + std::string(*out.lives < 99.5 ? times : "over 99") +
-               " times as long as the random vibration.";
+    const auto times = [](double lives) { return lives < 99.5 ? countText(lives) : std::string("over 99"); };
+    const bool sweeps = out.sweepLives && (!out.lives || *out.sweepLives < *out.lives);
+    out.text = "The part does not yield, and it lasts " +
+               (sweeps ? times(*out.sweepLives) + " times as many sweeps as there are."
+                       : times(*out.lives) + " times as long as the random vibration.");
   }
   else
     out.text = out.endures ? shaking.contains("shock") ? "The part carries the shock, and the vibration for as long as it lasts."

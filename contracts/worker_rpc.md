@@ -5534,3 +5534,15 @@ at one spot of the thread. A joint that opens until its parts touch at a few poi
 With `study.bolts`, each of `shaking.sine`, `shaking.random` and `shaking.shock` counts the stress that tightening the bolts and the steady loads
 leave in the parts, as a steady load does without bolts: in `max_von_mises_mpa`, the factors and `life_s`. `peak_parts_mpa` is then always there,
 and its `steady` is that stress. The part of it that a bolt presses together between head and nut is left out where that lowers the stress.
+
+## How many sweeps of a sine a part lasts (2026-12-27, additive)
+
+`study.base_motion` takes `sweep_oct_min`, above 0: how many octaves a minute the sine runs through its frequencies, and `sweeps`, above 0,
+default 1: how often it does, up and down counted apart. `sweeps` without `sweep_oct_min`, and a sweep rate without a band of frequencies, are
+errors. When the material has an endurance limit and an ultimate strength:
+- `shaking.sine.life_s` is there always: the seconds until the part cracks if the sine stays at the frequency that is worst for it, `1e9` for never.
+- With a sweep rate `shaking.sine` also has `sweep_oct_min`, `sweeps`, `life_sweeps`, how many sweeps crack the part, and `life_factor`,
+  `life_sweeps` over `sweeps`. No `cracks_while_shaking:` comes from the sine when that is 4 or more.
+- With a sweep rate `shaking.sine.welds.welds[].crack` has `life_sweeps` and `life_factor`, and the weld with the fewest sweeps to go is judged by them.
+`run_fea_frequency_response` takes `sweep_oct_min` and `sweeps`. `vibration_spec.min_life_factor` counts the sine too: it does not pass when the
+sine cracks the part and has no sweep rate.

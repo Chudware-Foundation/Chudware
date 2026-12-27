@@ -506,16 +506,22 @@ def evaluate_vibration_spec(
     for key, name in SAFETY_LIMITS.items():
         if key not in spec or (limit := limit_value(key)) is None:
             continue
-        # A shock comes once, so it has no factor for endless life. Only the random input has a duration.
-        kinds = {"endurance_fos": ("sine", "random"), "life_factor": ("random",)}.get(name, ("sine", "random", "shock"))
+        # A shock comes once, so it has no factor for endless life. The random input has a duration, and a sine has an
+        # end when it is known how often and how fast it sweeps.
+        kinds = {"endurance_fos": ("sine", "random"), "life_factor": ("sine", "random")}.get(name, ("sine", "random", "shock"))
         blocks = [(shaking or {}).get(kind) for kind in kinds]
+        if name == "life_factor" and blocks[0] and "sweeps" not in blocks[0]:
+            stands = _own_factor(blocks[0], "endurance_fos")
+            if stands is None or stands >= 1.0:
+                blocks[0] = None  # it never tires the part
         values = [_own_factor(block, name) for block in blocks if block is not None]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]
         check = {"check": key, "limit": limit, "actual": min(known) if known else None, "passed": ok}
         if not values or len(known) < len(values):
             check["reason"] = (shaking or {}).get("no_safety_factor") or (
-                "a life factor needs random vibration, its duration_s and the material's ultimate_mpa and endurance_mpa"
+                "a life factor needs random vibration with its duration_s or a sine with its sweep_oct_min, and the "
+                "material's ultimate_mpa and endurance_mpa"
                 if name == "life_factor" else "no such safety factor was computed")
         elif ok and (gap := _harmonic_gap(harmonic) or _random_gap(random)):
             ok = check["passed"] = False

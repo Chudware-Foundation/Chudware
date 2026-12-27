@@ -70,6 +70,19 @@ int main() {
   check(!part.fails && part.text == "The part does not yield, and it lasts 6 times as long as the random vibration.", "long enough", part.text);
   tiring["sine"]["endurance_fos"] = 0.9;
   check(strength(tiring).fails, "the sine has no end", strength(tiring).text);
+  // A sine that sweeps has one: how many sweeps there are.
+  json swept = tiring;
+  swept["sine"]["life_sweeps"] = 4300.0;
+  part = strength(swept);
+  check(part.fails && part.text == "The part does not yield, but it cracks after about 4300 sweeps of the sine.", "says how many", part.text);
+  swept["sine"]["life_sweeps"] = 0.2;
+  check(strength(swept).text == "The part does not yield, but it cracks after less than one sweep of the sine.", "not even one", strength(swept).text);
+  swept["sine"]["life_sweeps"] = 4300.0;
+  swept["sine"]["life_factor"] = 5.0;
+  part = strength(swept);
+  check(!part.fails && part.text == "The part does not yield, and it lasts 5 times as many sweeps as there are.", "enough sweeps", part.text);
+  swept["random"]["life_factor"] = 2.0;
+  check(strength(swept).fails, "the random part still tires it", strength(swept).text);
   tiring["random"]["endurance_fos"] = 1.2;
   check(!strength(tiring).life, "a part that stands it for ever has no time for it", strength(tiring).text);
   tiring["random"]["endurance_fos"] = 0.6;

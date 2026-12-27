@@ -2108,6 +2108,11 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                          !strength.lives ? kit::Tone::Neutral : *strength.lives < vibration::kLives ? kit::Tone::Err : kit::Tone::Ok,
                          "How long the part lasts under the random vibration. It is an estimate: a stress a quarter "
                          "higher makes it three to five times shorter. It should be at least four times as long as the vibration."});
+      if (strength.sweeps)
+        chips.push_back({"Cracks after", vibration::countText(*strength.sweeps) + " sweeps",
+                         !strength.sweepLives ? kit::Tone::Neutral : *strength.sweepLives < vibration::kLives ? kit::Tone::Err : kit::Tone::Ok,
+                         "How many sweeps of the sine the part lasts. It is an estimate: a stress a quarter higher makes it "
+                         "three to five times fewer. It should be at least four times as many as there are."});
       chips.push_back({"Peak response",
                        kit::fmtQuantity(*peakIt, kit::unitText(kit::Unit::gAccel)), tone(limits.peakOver)});
       const size_t at = (size_t)(peakIt - s.frAccel.begin());
@@ -2238,6 +2243,9 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       if (const auto own = vibration::strength(nlohmann::json{{kind, block}}); own.life) {
         rows.push_back({"Cracks after", "about " + vibration::timeText(*own.life)});
         if (own.lives) rows.push_back({"Life over the time it shakes", factorText(*own.lives)});
+      } else if (own.sweeps) {
+        rows.push_back({"Cracks after", (*own.sweeps < 1.0 ? "" : "about ") + vibration::countText(*own.sweeps) + " sweeps"});
+        if (own.sweepLives) rows.push_back({"Life over the number of sweeps", factorText(*own.sweepLives)});
       }
       if (finiteNumber(block, "peak_stress_mesh_error_percent", v))
         rows.push_back({"Mesh error of the peak", "about " + kit::fmtValue(v, 2) + " %"});

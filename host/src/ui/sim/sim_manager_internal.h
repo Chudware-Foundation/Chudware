@@ -640,7 +640,7 @@ inline const int kNFatigueFields =
 
 // A safety factor in words: the engine reports every factor above 15 as 15 (clamp_fos in core/sim/fea_run.cpp).
 inline std::string factorText(double factor) {
-  return factor >= 15.0 - 1e-6 ? std::string("15 or more") : kit::fmtValue(factor, 3);
+  return factor >= 15.0 - 1e-6 ? std::string("15 or more") : factor < 0.01 ? std::string("under 0.01") : kit::fmtValue(factor, 3);
 }
 
 // Fields a VIBRATION study's overlay carries: the highest von Mises stress of the cycle, and three times
