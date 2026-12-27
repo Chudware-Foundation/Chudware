@@ -142,5 +142,5 @@ TEST_CASE("tet10 survives mid-edge projection on a 4 mm tube wall") {
   const double expected = force * kLength / (area * 68900.0);
   const double displacement = result["summary"]["max_disp_mm"].get<double>();
   CHECK(displacement > 0.0);
-  CHECK(std::abs(displacement - expected) / expected < 0.30);
+  CHECK(displacement == doctest::Approx(expected).epsilon(0.03));
 }

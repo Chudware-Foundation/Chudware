@@ -928,7 +928,9 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
                 3 * std::abs(beam.stress(hz, 0)) * section, " N mm");
         CHECK(at["max_force_n"].get<double>() == doctest::Approx(3 * 9806.65e-6 * std::abs(answers)).epsilon(1e-3));
         CHECK(at["force_n"][2].get<double>() == doctest::Approx(3 * 9806.65e-6 * std::abs(answers)).epsilon(1e-5));
-        CHECK(at["max_moment_nmm"].get<double>() == doctest::Approx(3 * std::abs(beam.stress(hz, 0)) * section).epsilon(0.03));
+        // At 1200 Hz the moments of the modes nearly cancel, so the miss is held against the moment of a rigid beam too.
+        const double moment = 3 * std::abs(beam.stress(hz, 0)) * section;
+        CHECK(std::abs(at["max_moment_nmm"].get<double>() - moment) < 0.01 * (moment + 3 * weight * L / 2));
         CHECK(at["max_force_hz"].get<double>() == hz);
     }
     const auto shaken = chudware::sim::supports_while_shaken(held, random, Shaking::Random, 1.0)[0];

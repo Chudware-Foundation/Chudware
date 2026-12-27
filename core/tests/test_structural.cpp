@@ -893,7 +893,7 @@ TEST_CASE("a strut braces a column only in its own direction") {
         json doc = run_of("W8X31", 2, length, true, load);
         if (along_x) attach(doc, "x", {0, 0, length / 2}, {1, 0, 0}, 3000, true);
         if (along_y) attach(doc, "y", {0, 0, length / 2}, {0, 1, 0}, 3000, true);
-        return check_one(doc)["results"][0];
+        return check_one(doc)["results"][1];  // the upper half; below it, the strut carries 0.2 to 0.4 % of the load
     };
     // The web lies along Y, so a strut along Y leaves the weak axis free over 5 m.
     json row = with(5000, 950e3, false, true);

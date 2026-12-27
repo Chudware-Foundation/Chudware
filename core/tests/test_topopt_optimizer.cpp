@@ -336,7 +336,7 @@ TEST_CASE("projection and regularized heaviside derivatives match "
       for (double r : {0.05, 0.31, 0.5, 0.77, 0.95}) {
         TanhProjection P{beta, eta};
         const double fd = (P.value(r + h) - P.value(r - h)) / (2 * h);
-        CHECK(P.derivative(r) == doctest::Approx(fd).epsilon(1e-6));
+        CHECK(std::abs(P.derivative(r) - fd) < 1e-6 * std::abs(fd) + 1e-9);  // rounding of the difference itself
       }
   TanhProjection P{8.0, 0.4};
   CHECK(P.value(0.0) == doctest::Approx(0.0));

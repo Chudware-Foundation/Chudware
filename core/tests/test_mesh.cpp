@@ -49,9 +49,9 @@ std::string write_beam_step() {
 
 json face_samples(double x) {
   json points = json::array();
-  for (int y = 0; y <= 4; ++y)
-    for (int z = 0; z <= 4; ++z)
-      points.push_back({x, kWidth * y / 4.0, kHeight * z / 4.0});
+  for (int y = 0; y <= 40; ++y)
+    for (int z = 0; z <= 40; ++z)
+      points.push_back({x, kWidth * y / 40.0, kHeight * z / 40.0});
   return points;
 }
 
@@ -67,10 +67,10 @@ json beam_study(const std::string &step, double fineness, int order,
         {"yield_mpa", 250.0},
         {"density_g_cm3", 7.85}}},
       {"fixtures",
-       json::array({json{{"points", face_samples(0.0)}, {"tol_mm", 2.0}}})},
+       json::array({json{{"points", face_samples(0.0)}, {"tol_mm", 0.2}}})},
       {"loads",
        json::array({json{
-           {"faces", {{"points", face_samples(kLength)}, {"tol_mm", 2.0}}},
+           {"faces", {{"points", face_samples(kLength)}, {"tol_mm", 0.2}}},
            {"type", "force"},
            {"vector", {0.0, 0.0, -force}}}})}};
 }
@@ -113,15 +113,16 @@ TEST_CASE("Polyhedral-FEA tet10 solves a cantilever in the analytic band") {
   const std::string step = write_beam_step();
   constexpr double force = 100.0;
   const double inertia = kWidth * kHeight * kHeight * kHeight / 12.0;
-  const double expected =
-      force * kLength * kLength * kLength / (3.0 * 200000.0 * inertia);
+  // Bending, and 0.8 % of shear.
+  const double expected = force * kLength * kLength * kLength / (3.0 * 200000.0 * inertia) +
+                          force * kLength / (5.0 / 6.0 * kWidth * kHeight * 200000.0 / 2.58);
 
   const json result = fea_run_static(beam_study(step, 0.6, 2, force));
   REQUIRE_MESSAGE(result.value("ok", false), result.dump());
   CHECK(result.at("solver_notes").dump().find("Linear tetrahedra") == std::string::npos);
   const double displacement = result["summary"]["max_disp_mm"].get<double>();
   CHECK(displacement > 0.0);
-  CHECK(std::abs(displacement - expected) / expected < 0.30);
+  CHECK(displacement == doctest::Approx(expected).epsilon(0.02));
 }
 
 TEST_CASE("adaptive refinement spends elements and lowers estimated error") {

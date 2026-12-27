@@ -470,7 +470,6 @@ TEST_CASE("a real peak in a sharp inner corner or at a hole is not called a mesh
     MESSAGE("hole peak at " << hole.X() << ", " << hole.Y() << ": " << peak << " MPa, loose "
                             << pulled["mesh_quality"].value("loose_elements", json()).dump());
     CHECK(std::hypot(hole.X() - 50.0, hole.Y() - 20.0) < 4.0);
-    CHECK(peak > 25.0);
-    CHECK(peak < 36.0);
+    CHECK(peak == doctest::Approx(31.0).epsilon(0.1));
   }
 }

@@ -160,7 +160,7 @@ TEST_CASE("zero-gap press-fit preserves delivered bore and shaft boundary patche
         wall_area[body] += area;
   }
   for (double area : wall_area)
-    CHECK(area > 0.5 * 2.0 * std::acos(-1.0) * radius * height);
+    CHECK(area == doctest::Approx(2.0 * std::acos(-1.0) * radius * height).epsilon(0.03));
   std::filesystem::remove(step);
 }
 

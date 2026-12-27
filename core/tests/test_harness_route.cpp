@@ -685,7 +685,8 @@ TEST_CASE("a tube keepout is a capsule around another bundle's centreline") {
     r = harness_path_check(check, {});
     REQUIRE(r["ok"] == true);
     CHECK(r["clearance_violations"].empty());
-    CHECK(r["min_clearance_mm"].get<double>() == doctest::Approx(1.0).epsilon(1e-3));
+    // The centreline is a ribbon 0.001 mm to either side, so the gap reads that much smaller.
+    CHECK(r["min_clearance_mm"].get<double>() == doctest::Approx(0.999).epsilon(1e-6));
     check["clearance_mm"] = 1.5;
     r = harness_path_check(check, {});
     CHECK(r["clearance_violations"].size() == 1);

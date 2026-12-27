@@ -174,7 +174,7 @@ TEST_CASE("size_cylinder: rod buckling and cap-side return flow") {
     // against 200 bar on a 50 mm bore = 39.27 kN.
     const ojson r = size_cylinder(50, 28, 200, 1000);
     CHECK(r["buckling"]["critical_load_kn"].get<double>() == doctest::Approx(15.336).epsilon(1e-3));
-    CHECK(r["buckling"]["safety_factor"].get<double>() == doctest::Approx(0.3905).epsilon(1e-3));
+    CHECK(std::abs(r["buckling"]["safety_factor"].get<double>() - 15.336 / 39.27) < 0.0006);  // given to 0.001
     REQUIRE(r["warnings"].size() == 1);
     CHECK(r["warnings"][0].get<std::string>().find("buckling") != std::string::npos);
     // a short strut fails near yield (218.6 kN), not at the far higher Euler load

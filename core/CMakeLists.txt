@@ -190,6 +190,15 @@ chudware_populate_pinned_git(spectra https://github.com/yixuan/spectra.git
 # Primary commit: https://api.github.com/repos/doctest/doctest/commits/v2.4.11
 chudware_populate_pinned_git(doctest https://github.com/doctest/doctest.git
   ae7a13539fb71f270b87eb2e874fbac80bc8dda2)
+# doctest adds 1 to the numbers it compares before it takes epsilon of them, so Approx(0.02).epsilon(0.1) also
+# accepts 0.12. The tests use a copy where epsilon is a share of the numbers themselves, and absolute only at 0.
+file(READ "${doctest_SOURCE_DIR}/doctest/doctest.h" _doctest)
+string(REPLACE "m_scale(1.0)" "m_scale(value == 0.0 ? 1.0 : 0.0)" _strict "${_doctest}")
+if(_strict STREQUAL _doctest)
+  message(FATAL_ERROR "doctest.h no longer sets m_scale(1.0): check how Approx compares small numbers")
+endif()
+set(doctest_SOURCE_DIR "${CMAKE_BINARY_DIR}/strict-doctest")
+file(GENERATE OUTPUT "${doctest_SOURCE_DIR}/doctest/doctest.h" CONTENT "${_strict}")
 
 # Compile the doctest implementation once. Each test still links its own
 # executable, and tests with custom entry points keep their own main.

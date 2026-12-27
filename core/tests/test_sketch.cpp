@@ -878,8 +878,8 @@ TEST_CASE("virtual axes support direction angle collinearity and point relations
         CHECK(sol.skipped.empty());
         auto e = sol.entities["e1"];
         if (std::string(type) == "perpendicular")
-            CHECK(double(e["p1"][0]) == doctest::Approx(double(e["p2"][0])));
-        else CHECK(double(e["p1"][1]) == doctest::Approx(double(e["p2"][1])));
+            CHECK(std::abs(double(e["p1"][0]) - double(e["p2"][0])) < 1e-7);
+        else CHECK(std::abs(double(e["p1"][1]) - double(e["p2"][1])) < 1e-7);
         if (std::string(type) == "collinear") CHECK(std::abs(double(e["p1"][1])) < 1e-7);
     }
     SUBCASE("point on axis") {

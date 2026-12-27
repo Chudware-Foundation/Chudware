@@ -420,9 +420,7 @@ TEST_CASE("plastic: a perfectly plastic bar at 1.2x its limit load is refused") 
     CHECK_FALSE(preport.converged);
     // And the refusal is quantitative: the load fraction it did carry is the limit
     // load of the section, 1/1.2 = 0.833 of what was applied.
-    CHECK(preport.load_fraction > 0.6);
-    CHECK(preport.load_fraction < 0.98);
-    CHECK(preport.load_fraction == doctest::Approx(1.0 / 1.2).epsilon(0.2));
+    CHECK(preport.load_fraction == doctest::Approx(1.0 / 1.2).epsilon(0.05));
     CHECK(preport.increments >= 1);
     std::printf("(b) refused at load_fraction=%.4f (limit/applied = %.4f) after %d "
                 "increment(s), %d Newton iteration(s)\n  %s\n",
