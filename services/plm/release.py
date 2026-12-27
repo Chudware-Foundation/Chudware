@@ -100,19 +100,27 @@ def component_pins(m: dict[str, Any], assembly_doc: dict[str, Any],
     warns; the release commit still captures its exact content).
     """
     counts: dict[str, int] = {}
-    order: list[str] = []
+    refs = whereused._RefIndex(m)
     for comp in assembly_doc.get("components", []) or []:
-        target = whereused._resolve_ref(m, whereused._component_ref(comp), assembly_path,
+        target = whereused._resolve_ref(refs, whereused._component_ref(comp), assembly_path,
                                         whereused._component_project_path(comp))
         if target is None:
             continue
-        if target["item_id"] not in counts:
-            order.append(target["item_id"])
         counts[target["item_id"]] = counts.get(target["item_id"], 0) + 1
+    # Keep the first match for each requested ID and stop once all are found.
+    by_id = None
+    if len(counts) > 1:
+        by_id = {}
+        for it in m["items"]:
+            tid = it["item_id"]
+            if tid in counts:
+                by_id.setdefault(tid, it)
+                if len(by_id) == len(counts):
+                    break
     pins = []
-    for tid in order:
-        it = manifest_mod.find_item(m, tid)
-        pins.append({"item_id": tid, "rev": it.get("rev"), "qty": counts[tid],
+    for tid, qty in counts.items():
+        it = by_id[tid] if by_id is not None else manifest_mod.find_item(m, tid)
+        pins.append({"item_id": tid, "rev": it.get("rev"), "qty": qty,
                      "part_number": it.get("part_number"), "path": it["path"]})
     return pins
 

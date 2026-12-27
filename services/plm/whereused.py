@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+from functools import cached_property
 from typing import Any
 
 from services.plm import manifest as manifest_mod
@@ -40,6 +41,7 @@ def build_index(m: dict[str, Any],
     assemblies; 1 for source-style references).
     """
     index: dict[str, list[dict[str, Any]]] = {it["item_id"]: [] for it in m["items"]}
+    refs = _RefIndex(m)
 
     for consumer in m["items"]:
         doc = docs_by_item.get(consumer["item_id"])
@@ -48,7 +50,7 @@ def build_index(m: dict[str, Any],
         # component edges (assemblies)
         counts: dict[str, int] = {}
         for comp in doc.get("components", []) or []:
-            target = _resolve_ref(m, _component_ref(comp), consumer["path"],
+            target = _resolve_ref(refs, _component_ref(comp), consumer["path"],
                                   _component_project_path(comp))
             if target is not None and target["item_id"] != consumer["item_id"]:
                 counts[target["item_id"]] = counts.get(target["item_id"], 0) + 1
@@ -60,7 +62,7 @@ def build_index(m: dict[str, Any],
             if isinstance(ref, dict):
                 ref = ref.get("path") or ref.get("doc_id")
             if isinstance(ref, str) and ref:
-                target = _resolve_ref(m, ref, consumer["path"])
+                target = _resolve_ref(refs, ref, consumer["path"])
                 if target is not None and target["item_id"] != consumer["item_id"]:
                     index.setdefault(target["item_id"], []).append(
                         _record(consumer, "source", 1))
@@ -146,7 +148,50 @@ def _is_absolute(path: str) -> bool:
     return path.startswith("/") or (len(path) > 1 and path[1] == ":" and path[0].isalpha())
 
 
-def _resolve_ref(m: dict[str, Any], ref: str, consumer_path: str | None = None,
+class _RefIndex:
+    """Per-build lookups. Exact paths need none of the fallback indexes."""
+
+    def __init__(self, m: dict[str, Any]):
+        self.items = m["items"]
+        self._remaining = iter(self.items)
+        self._paths: dict[str, dict[str, Any]] = {}
+
+    def exact(self, path: str) -> dict[str, Any] | None:
+        # Stop at the first hit for sparse projects. Later requests resume the
+        # same scan, keeping the first occurrence of each path along the way.
+        if path in self._paths:
+            return self._paths[path]
+        for it in self._remaining:
+            self._paths.setdefault(it["path"], it)
+            if it["path"] == path:
+                return it
+        return None
+
+    @cached_property
+    def uuids(self) -> dict[str, dict[str, Any]]:
+        return {it["doc_uuid"]: it for it in reversed(self.items)
+                if isinstance(it.get("doc_uuid"), str)}
+
+    @cached_property
+    def folded(self) -> dict[str, list[int]]:
+        paths: dict[str, list[int]] = {}
+        for i, it in enumerate(self.items):
+            paths.setdefault(it["path"].lower(), []).append(i)
+        return paths
+
+    @cached_property
+    def folded_lengths(self) -> set[int]:
+        return {len(path) for path in self.folded}
+
+    @cached_property
+    def stems(self) -> dict[str, int]:
+        first: dict[str, int] = {}
+        for i, it in enumerate(self.items):
+            first.setdefault(_stem(it["path"]), i)
+        return first
+
+
+def _resolve_ref(refs: _RefIndex, ref: str, consumer_path: str | None = None,
                  project_path: str = "") -> dict[str, Any] | None:
     """Resolve a path / doc-uuid / bare-name reference to a manifest item.
 
@@ -156,7 +201,7 @@ def _resolve_ref(m: dict[str, Any], ref: str, consumer_path: str | None = None,
     matches the item whose path is its longest tail."""
     if not ref and not project_path:
         return None
-    items = m["items"]
+    items = refs.items
     candidates: list[str] = []
     if project_path:
         candidates.append(posixpath.normpath(_portable(project_path)))
@@ -167,24 +212,28 @@ def _resolve_ref(m: dict[str, Any], ref: str, consumer_path: str | None = None,
     if norm:
         candidates.append(norm)
     for wanted in candidates:
-        for it in items:
-            if wanted == it["path"]:
-                return it
-        folded = [it for it in items if wanted.lower() == it["path"].lower()]
+        exact = refs.exact(wanted)
+        if exact is not None:
+            return exact
+        folded = refs.folded.get(wanted.lower(), ())
         if len(folded) == 1:
-            return folded[0]
-    for it in items:
-        if ref and ref == it.get("doc_uuid"):
-            return it
+            return items[folded[0]]
+    if ref and ref in refs.uuids:
+        return refs.uuids[ref]
     if norm and _is_absolute(norm):
-        tails = [it for it in items if norm.lower().endswith("/" + it["path"].lower())]
-        if tails:
-            return max(tails, key=lambda it: len(it["path"]))
-    for it in items:
-        stem = _stem(it["path"])
-        if ref == stem or (norm and _stem(norm) == stem):
-            return it
-    return None
+        # Skip impossible lengths before copying suffixes of deep paths.
+        path = norm.lower()
+        starts = (len(path) - n for n in refs.folded_lengths)
+        tails = (i for start in starts if start > 0 and path[start - 1] == "/"
+                 for i in refs.folded.get(path[start:], ()))
+        # Compare original lengths and break ties in manifest order.
+        match = max(tails, key=lambda i: (len(items[i]["path"]), -i), default=None)
+        if match is not None:
+            return items[match]
+    # A dotted bare name may itself be a stem. Both spellings compete in manifest order.
+    names = (ref, _stem(norm)) if norm else (ref,)
+    match = min((refs.stems[name] for name in names if name in refs.stems), default=None)
+    return items[match] if match is not None else None
 
 
 def _stem(path: str) -> str:
