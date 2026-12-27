@@ -3,6 +3,7 @@
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 namespace ui {
@@ -23,7 +24,51 @@ struct LabelBox {
 
 struct LabelLayout {
     LabelBox clip;
+
+    LabelLayout() = default;
+    explicit LabelLayout(LabelBox bounds) : clip(bounds) {}
+
+private:
+    // Small sketches can scan a single vector. Once it fills, group boxes by
+    // screen y and keep adding each new reservation to every band it touches.
+    static constexpr size_t textBandCount = 32;
     std::vector<LabelBox> occupied;
+    std::vector<std::vector<size_t>> textRows;
+    float textTop = 0, textScale = 0;
+
+    std::pair<int, int> textBands(const LabelBox& b) const {
+        auto bandFor = [&](float y) {
+            // Keep even non-finite projections in range before converting to int.
+            const float row = std::max(0.0f, (y - textTop) * textScale);
+            return int(std::min(row, float(textBandCount - 1)));
+        };
+        return std::minmax({bandFor(b.min.y), bandFor(b.max.y)});
+    }
+
+    void indexText(size_t index) {
+        const auto [first, last] = textBands(occupied[index]);
+        for (int i = first; i <= last; ++i)
+            textRows[i].push_back(index);
+    }
+
+public:
+    void clearText() {
+        occupied.clear();
+        for (auto& row : textRows) row.clear();
+    }
+
+    void reserveText(const LabelBox& b) {
+        occupied.push_back(b);
+        if (occupied.size() == textBandCount) {
+            // Freeze the mapping until clearText(), even if the clip changes.
+            textTop = clip.min.y;
+            textScale = textBandCount / std::max(1.0f, clip.max.y - textTop);
+            textRows.resize(textBandCount);
+            for (size_t i = 0; i < occupied.size(); ++i) indexText(i);
+        } else if (occupied.size() > textBandCount) {
+            indexText(occupied.size() - 1);
+        }
+    }
 
     // Keep the horizontal extent of each visible stroke in short scan bands.
     // A diagonal only blocks its own path. Label checks visit local bands, not
@@ -62,8 +107,14 @@ struct LabelLayout {
     bool freeOfText(const LabelBox& b) const {
         if (b.min.x < clip.min.x || b.min.y < clip.min.y ||
             b.max.x > clip.max.x || b.max.y > clip.max.y) return false;
-        return std::none_of(occupied.begin(), occupied.end(),
-                            [&](const LabelBox& other) { return b.intersects(other); });
+        if (occupied.size() < textBandCount)
+            return std::none_of(occupied.begin(), occupied.end(),
+                                [&](const LabelBox& other) { return b.intersects(other); });
+        const auto [first, last] = textBands(b);
+        for (int i = first; i <= last; ++i)
+            for (size_t index : textRows[i])
+                if (b.intersects(occupied[index])) return false;
+        return true;
     }
 
     bool fits(const LabelBox& b) const {
