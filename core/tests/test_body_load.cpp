@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 
 #include "sim/body_load.h"
 #include "sim/fea_fatigue.h"
+#include "sim/fea_modal.h"
 #include "sim/fea_run.h"
 #include "sim/stress_path.h"
 
@@ -158,6 +160,57 @@ TEST_CASE("an attached mass pulls like the same force at its centre of gravity")
     CHECK(most(a, "max_disp_mm") == doctest::Approx(most(b, "max_disp_mm")).epsilon(1e-6));
     CHECK(most(a, "max_von_mises_mpa") == doctest::Approx(most(b, "max_von_mises_mpa")).epsilon(1e-4));
     CHECK(a["body_load"]["attached_g"] == 500.0);
+}
+
+TEST_CASE("a mass on a wide face swings as if every node of the face carried it") {
+    // A frequency study couples 250 nodes of a face with each other, spread over it. The answer with all of them is exact.
+    const Box plate{0, 0, 0, 120, 120, 8};
+    json s = study({plate}, 6.0, 0.3);
+    json end = face(plate, 0, 0.0), wide = face(plate, 2, 8.0);
+    end["tol_mm"] = wide["tol_mm"] = 5.0;  // its points stand 6 mm apart
+    s["fixtures"].push_back(end);
+    s["masses"] = json::array({{{"faces", wide}, {"mass_g", 3000.0}, {"at", {60, 60, 40}}}});
+    s["gravity_g"] = {0, 0, -1};
+    s["return_mesh"] = true;
+    const json mesh = solved(s)["mesh"];
+    for (const char* key : {"gravity_g", "return_mesh", "step_path", "target_size_mm", "mesh_order"}) s.erase(key);
+    s.update(mesh);
+    const json out = fea_run_modal(s, 4);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    const auto points = mesh["points"].get<std::vector<double>>();
+    const auto tets = mesh["tets"].get<std::vector<int>>();
+    REQUIRE(mesh["nodes_per_elem"] == 10);
+
+    // Each quadratic triangle of a flat face gives a third of its area to the middle of each edge.
+    constexpr int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+    std::vector<double> area(points.size() / 3, 0.0);
+    std::vector<int> fixed, nodes;
+    for (std::size_t e = 0; e < tets.size(); e += 10) {
+        std::vector<int> top;
+        for (std::size_t v = 0; v < 4; ++v)
+            if (std::abs(points[3 * tets[e + v] + 2] - 8.0) < 1e-6) top.push_back(static_cast<int>(v));
+        if (top.size() != 3) continue;
+        const auto p = [&](int v) { return RemotePoint::node(points, tets[e + v]); };
+        const double third = (p(top[1]) - p(top[0])).cross(p(top[2]) - p(top[0])).norm() / 6;
+        for (std::size_t k = 0; k < 6; ++k)
+            if (std::count(top.begin(), top.end(), edges[k][0]) && std::count(top.begin(), top.end(), edges[k][1]))
+                area[tets[e + 4 + k]] += third;
+    }
+    std::vector<double> weights;
+    for (int i = 0; i < static_cast<int>(area.size()); ++i) {
+        if (std::abs(points[3 * i]) < 1e-6) fixed.push_back(i);
+        if (area[i] > 0) nodes.push_back(i), weights.push_back(area[i]);
+    }
+    REQUIRE(nodes.size() > 500);
+    CHECK(std::accumulate(weights.begin(), weights.end(), 0.0) == doctest::Approx(120 * 120).epsilon(1e-6));
+    const FeaAttachedMass unit{3000.0, {60, 60, 40}, *RemotePoint::build(points, nodes, weights)};
+    const FeaModalResult all = fea_modal_solve(points, tets, kE, 0.3, kRho, fixed, 4, 10, {}, {unit});
+    REQUIRE_MESSAGE(all.ok, all.error);
+    for (std::size_t m = 0; m < 4; ++m) {
+        CAPTURE(m);
+        MESSAGE(out["freqs_hz"][m].get<double>(), " ", all.freqs_hz[m], " ", 100 * (out["freqs_hz"][m].get<double>() / all.freqs_hz[m] - 1), " %");
+        CHECK(out["freqs_hz"][m].get<double>() == doctest::Approx(all.freqs_hz[m]).epsilon(0.001));
+    }
 }
 
 TEST_CASE("a column buckles under its own weight where Greenhill says") {

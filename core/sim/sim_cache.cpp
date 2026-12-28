@@ -134,7 +134,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // results saved in documents, which this cache never sees.
 // /100: a study shakes a part along several axes, and says once what the mesh does to the peak.
 // /101: a shaken joint no longer says that repeated loads are not checked.
-constexpr const char* kCacheSchema = "chudware-simcache/101";
+// /102: an attached mass, or a load off its face, is tied to nodes that are spread evenly over the face.
+constexpr const char* kCacheSchema = "chudware-simcache/102";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

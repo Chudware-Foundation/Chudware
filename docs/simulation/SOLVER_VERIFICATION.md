@@ -605,6 +605,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
+[C++] `a mass on a wide face swings as if every node of the face carried it`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
 [C++] `modal: a thick plate on sliding edges converges to the exact 3-D frequencies`

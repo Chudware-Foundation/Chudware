@@ -34,6 +34,7 @@
 //    The bending of a bolt counts in what it carries; before, only its pull did.
 //    With a yield strength of the yielding law, stress and safety factors follow that one; before, they followed the
 //    material's own while the metal yielded at the other.
+//    A mass on a wide face moves with all of it; before, a frequency could read 1.3 % too high or too low.
 //    A wind tunnel run waits for the vortices behind a body; before, the drag of a long bar could read 9 % too low.
 #pragma once
 

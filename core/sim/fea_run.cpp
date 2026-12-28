@@ -3445,14 +3445,9 @@ std::string read_attached_masses(const json& study, const std::vector<double>& p
         std::sort(nodes.begin(), nodes.end());
         nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
                                    [&](int id) { return !(node_w[id] > 0.0); }), nodes.end());
-        if (nodes.size() > most_nodes) {
-            std::vector<int> sample;
-            for (std::size_t i = 0; i < most_nodes; ++i)
-                sample.push_back(nodes[i * nodes.size() / most_nodes]);
-            nodes = std::move(sample);
-        }
         std::vector<double> weights;
         for (int id : nodes) weights.push_back(node_w[id]);
+        even_sample(points, nodes, weights, most_nodes);
         auto tie = RemotePoint::build(points, nodes, weights);
         if (!tie)
             return where + " resolved to no face area on the mesh";

@@ -36,33 +36,6 @@ bool read_point(const json& bolt, const char* key, Eigen::Vector3d& out) {
     return out.allFinite();
 }
 
-// Spreads kSeatNodes over the seat (farthest point first) and gives each dropped node's area
-// to the kept node nearest to it.
-void thin(const std::vector<double>& points, std::vector<int>& nodes, std::vector<double>& area) {
-    if (nodes.size() <= kSeatNodes) return;
-    std::vector<double> dist(nodes.size(), std::numeric_limits<double>::infinity());
-    std::vector<std::size_t> nearest(nodes.size(), 0), kept;
-    std::size_t next = 0;
-    while (kept.size() < kSeatNodes) {
-        const Eigen::Vector3d p = RemotePoint::node(points, nodes[next]);
-        for (std::size_t i = 0; i < nodes.size(); ++i) {
-            const double r = (RemotePoint::node(points, nodes[i]) - p).squaredNorm();
-            if (r < dist[i]) {
-                dist[i] = r;
-                nearest[i] = kept.size();
-            }
-        }
-        kept.push_back(next);
-        next = static_cast<std::size_t>(std::max_element(dist.begin(), dist.end()) - dist.begin());
-    }
-    std::vector<int> n;
-    std::vector<double> a(kept.size(), 0.0);
-    for (std::size_t k : kept) n.push_back(nodes[k]);
-    for (std::size_t i = 0; i < nodes.size(); ++i) a[nearest[i]] += area[i];
-    nodes = std::move(n);
-    area = std::move(a);
-}
-
 struct Seat {
     RemotePoint all, few;
 };
@@ -81,7 +54,7 @@ std::optional<Seat> find_seat(const std::vector<double>& points, const std::unor
     std::sort(nodes.begin(), nodes.end());  // the set's own order is not reproducible
     for (int nid : nodes) area.push_back(w[static_cast<std::size_t>(nid)]);
     const auto all = RemotePoint::build(points, nodes, area, true);
-    thin(points, nodes, area);
+    even_sample(points, nodes, area, kSeatNodes);
     const auto few = RemotePoint::build(points, nodes, area, true);
     if (!all || !few) return std::nullopt;
     return Seat{*all, *few};

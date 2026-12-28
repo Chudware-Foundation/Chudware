@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -85,6 +86,33 @@ struct RemotePoint {
     }
 };
 
+// Spreads `most` nodes over a face (farthest point first) and gives each dropped node's area to the kept node nearest to it.
+// To couple all nodes of a large face with each other would fill the factorization.
+inline void even_sample(const std::vector<double>& points, std::vector<int>& nodes, std::vector<double>& area, std::size_t most) {
+    if (nodes.size() <= most) return;
+    std::vector<double> dist(nodes.size(), std::numeric_limits<double>::infinity());
+    std::vector<std::size_t> nearest(nodes.size(), 0), kept;
+    std::size_t next = 0;
+    while (kept.size() < most) {
+        const Eigen::Vector3d p = RemotePoint::node(points, nodes[next]);
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const double r = (RemotePoint::node(points, nodes[i]) - p).squaredNorm();
+            if (r < dist[i]) {
+                dist[i] = r;
+                nearest[i] = kept.size();
+            }
+        }
+        kept.push_back(next);
+        next = static_cast<std::size_t>(std::max_element(dist.begin(), dist.end()) - dist.begin());
+    }
+    std::vector<int> n;
+    std::vector<double> a(kept.size(), 0.0);
+    for (std::size_t k : kept) n.push_back(nodes[k]);
+    for (std::size_t i = 0; i < nodes.size(); ++i) a[nearest[i]] += area[i];
+    nodes = std::move(n);
+    area = std::move(a);
+}
+
 // A force that keeps its direction and acts at a point off its face pushes further out of line as the face tilts.
 // For the tilt t of the face, its work beyond the nodal forces is -1/2 t' stiffness t (SOLVER_VERIFICATION.md, P14).
 struct LeverArm {
@@ -106,14 +134,9 @@ struct LeverArm {
         arm.stiffness = r.dot(force) * Eigen::Matrix3d::Identity() -
                         0.5 * (force * r.transpose() + r * force.transpose() + turn + turn.transpose());
         if (!(arm.stiffness.norm() > 1e-12 * force.norm() * std::sqrt(spread.trace()))) return std::nullopt;
-        constexpr std::size_t kNodes = 250;
-        const std::size_t n = std::min(kNodes, face.nodes.size());
-        std::vector<int> nodes;
-        std::vector<double> shares;
-        for (std::size_t i = 0; i < n; ++i) {
-            nodes.push_back(face.nodes[i * face.nodes.size() / n]);
-            shares.push_back(face.share[i * face.nodes.size() / n]);
-        }
+        std::vector<int> nodes = face.nodes;
+        std::vector<double> shares = face.share;
+        even_sample(points, nodes, shares, 250);
         auto tie = RemotePoint::build(points, nodes, shares);
         arm.tie = tie ? std::move(*tie) : face;
         return arm;

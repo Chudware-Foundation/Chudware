@@ -28,6 +28,7 @@ and on which side.
 | Yielding | The load at which a thin bent part collapses | Unsafe: up to 8 % too high | 0.4.2 and older | after 0.4.2 |
 | Heat over time | A part that cools could show a peak 20 °C above its start, and the peak of a short pulse could read 12 % too low | Unsafe for the pulse | 0.4.2 and older | after 0.4.2 |
 | Modal | One of several equal modes could be missing without a word: the twentieth of twenty equal arms read 781 Hz, not 393 | Unsafe | 0.4.2 and older | after 0.4.2 |
+| Modal, vibration, buckling | A mass or an off-face load on a wide face was tied to points that did not cover it evenly: the second frequency of a plate with 3 kg on it read 1.3 % too high | Either | 0.4.2 and older | after 0.4.2 |
 | Vibration response | Random vibration used Miles' equation: at the tip of a beam 38 % too little at 10 Hz, five times too much at 3000 Hz | Either | 0.4.2 and older | after 0.4.2 |
 | All with a yield strength | A material without one was given 250 MPa | Either | 0.4.2 and older | after 0.4.2 |
 | All with fixed faces | On coarse elements the stress read at a clamp was cut down to the highest node | Unsafe: up to 12 % too low | 0.4.1, 0.4.2 | after 0.4.2 |
