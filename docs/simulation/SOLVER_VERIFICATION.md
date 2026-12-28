@@ -1599,7 +1599,7 @@ thickness. The depths here are the same, but at least two and four element sizes
 mesh gets finer, where the field right at the clamp keeps growing. The reported peak counts the result.
 
 The bending of a plate falls off in a curve, not on a straight line. So a third depth, twice as far as the second, tells
-how much higher the curve ends. It counts from 2 % up, never beyond the limit below, and half of it counts as uncertain in the mesh error.
+how much higher the curve ends. It counts from 2.5 % up, never beyond the limit below, and half of it counts as uncertain in the mesh error.
 Until December 28, 2026 the line was straight. Peak stress of clamped plates against thin-plate theory:
 
 | Plate, all edges clamped, pressure | Element size | Before | Now |

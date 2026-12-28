@@ -135,8 +135,8 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                         const Tensor curved = near_stress * (far * third / ((far - near) * (third - near))) -
                                               far_stress * (near * third / ((far - near) * (third - far))) +
                                               third_stress * (near * far / ((third - near) * (third - far)));
-                        // Straight bars came out up to 1.5 % apart by the scatter of the field alone.
-                        if (const double more = von_mises(curved) / std::max(here, 1e-9); more > 1.02) out.curve = more;
+                        // Straight bars came out up to 2.1 % apart by the scatter of the field alone.
+                        if (const double more = von_mises(curved) / std::max(here, 1e-9); more > 1.025) out.curve = more;
                     }
                 }
                 if (yield > 0.0) out.min_fos = std::min(out.min_fos, yield / std::max(here, 1e-9));
