@@ -111,14 +111,14 @@ def test_the_stress_along_each_direction_of_a_core_is_reported_with_its_strength
                  "fos": 4.69, "at_mm": [13, 18, 11]}]}
     shaking = {"sine": {"max_von_mises_mpa": 41.2, "min_fos": 6.7, "directional": core}}
     html = report("fea_frequency_response", {"shaking": shaking})["html"]
-    for text in ("Material with directions", "It holds, with a safety factor of 4.72", "body 2, shear 1-3", "0.106", "0.5", "Not checked: repeated loads.",
+    for text in ("Cores, plies and facings", "It holds, with a safety factor of 4.72", "body 2, shear 1-3", "0.106", "0.5", "Not checked: repeated loads.",
                  "body 2, all directions together", "4.69"):
         assert text in html, text
     assert "all_judged" not in html and "governed_by" not in html
     shaking["sine"]["directional"] = {"stresses": [{"name": "body 2, shear 1-3", "stress_mpa": 0.106}]}
     assert "No strength was given" in report("fea_frequency_response", {"shaking": shaking})["html"]
     html = report("fea_static", {"summary": {"min_fos": 5.1, "directional_fos": 4.72}, "directional": core})["html"]
-    for text in ("Material with directions", "in body 2, shear 1-3.", "Factor of safety along the directions of a core or ply", "Not checked: repeated loads."):
+    for text in ("Cores, plies and facings", "in body 2, shear 1-3.", "Factor of safety of cores, plies and thin facings", "Not checked: repeated loads."):
         assert html.count(text) == 1, text
 
 

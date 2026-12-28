@@ -178,7 +178,7 @@ std::pair<std::string, std::string> called(std::string name) {
                                          {"max_cycle_stress_mpa", "Highest stress of the cycle", "MPa"},
                                          {"max_disp_mm", "Movement", "mm"},
                                          {"life_s", "Cracks after", "s"},
-                                         {"directional_fos", "Safety factor along the material's directions", ""},
+                                         {"directional_fos", "Safety factor of cores, plies and thin facings", ""},
                                          {"slip_safety_factor", "Safety against sliding", ""},
                                          {"bolt_used", "Share of a bolt's proof load", ""},
                                          {"weld_used", "Share of a weld's limit", ""},

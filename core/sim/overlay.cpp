@@ -512,7 +512,7 @@ std::string static_overlay(const std::string& step_path,
     // Rounded summaries must never define exact contour ranges. A null safety factor means the
     // solver gives none, and so does `draft`, so there is none to draw either. A body with
     // directions is judged along each of them, which a yield strength cannot show.
-    const bool with_fos = !summary.contains("draft") && !summary.contains("directional_fos") &&
+    const bool with_fos = !summary.contains("draft") && !summary.contains("fos_by_direction") &&
                           !(summary.contains("min_fos") && summary["min_fos"].is_null());
     try {
         chudware::prof::phases::StudyScope _study("overlay_static");

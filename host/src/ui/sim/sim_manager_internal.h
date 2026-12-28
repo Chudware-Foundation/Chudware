@@ -593,7 +593,7 @@ inline bool hasYieldField(const Study &s, const std::string &chunk) {
   if (chunk == "permanent_disp")
     return yieldedShare(s) > 0.0 && finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays);
   if (chunk == "temperature") return s.advResult.is_object() && s.advResult.contains("temperature_load");
-  if (chunk.rfind("fos", 0) == 0) return !s.resultSummary.is_object() || !s.resultSummary.contains("directional_fos"); // judged along each direction instead
+  if (chunk.rfind("fos", 0) == 0) return !s.resultSummary.is_object() || !s.resultSummary.contains("fos_by_direction"); // judged along each direction instead
   return true;
 }
 

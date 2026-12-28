@@ -120,7 +120,7 @@ inline Limits limits(const nlohmann::json &verdict) {
       out.open = true;
       const std::string why = c.contains("reason") && c["reason"].is_string() ? c["reason"].get<std::string>() : std::string();
       add(open, name + " " + actual + where + " is " + (factor ? "above " : "under ") + limit +
-                    (why.find("material with directions") != std::string::npos ? ", but a core or ply could not be judged" : ", but resonances are missing"));
+                    (why.find("material with directions") != std::string::npos || why.find("thin facing") != std::string::npos ? ", but a core, ply or facing does not allow a verdict" : ", but resonances are missing"));
     } else {
       add(held, name + " " + actual + where + ", limit " + limit);
     }
@@ -254,7 +254,7 @@ inline Strength strength(const nlohmann::json &shaking) {
   }
   for (const char *kind : {"sine", "random", "shock"})
     if (shaking.contains(kind) && shaking[kind].is_object() && shaking[kind].contains("directional")) {
-      out.text += " That leaves out the core or ply, which has its own strengths.";
+      out.text += " Cores, plies and thin facings are judged by themselves.";
       break;
     }
   out.fails = *out.fos < 1.0 || tires || wornOut;

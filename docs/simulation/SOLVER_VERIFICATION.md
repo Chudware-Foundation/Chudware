@@ -1832,7 +1832,38 @@ Limits. Only directions with a strength count, and those without are listed as n
 Where the core ends free, the pull through its glue has a peak at the edge that follows the mesh. A layup given as one body with average numbers has the wrong bending stiffness, because the outer plies count most
 there. Give each ply its body. Fatigue, buckling and contact studies refuse such a material, and so do static ones with bolts, welds, heat or yielding.
 
-To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`, `python -m benchmarks.measured.angled_fibres`.
+A thin facing on a soft core can also wrinkle: it buckles in short waves, long before its metal yields. Where a study has a flat facing on both sides of a
+core at least 20 times softer, Chudware works out the compression that is safe with the design rules of
+[NASA CR-1457](https://ntrs.nasa.gov/citations/19700004831), section 2.2, and takes the lower of two. `E` and `t` are those of the facing, `Ec`, `G` and `tc` those of the core,
+`G` along the compression that counts most, or the lower one where that is not clear:
+
+| Core | It wrinkles at | The core shears first at |
+|---|---|---|
+| Honeycomb | `0.33 √(Ec E t / tc)` | `G tc / 2t` |
+| Foam and other solid cores | `0.5 ∛(E Ec G / (1 − ν²))` | `G tc / 2t` |
+
+The stress is the mean of both sides of the facing. Compression in a second direction counts by its third power, as in the report, and a pull does not help. In a test with
+even stress the solver gives the safe compression of every row of the table within 0.1 %, and the shaken strip above gives the stress in its facings within 5 % of the beam.
+
+Against nine panels that NASA pressed until they wrinkled ([TP-1785](https://ntrs.nasa.gov/citations/19810007613), 1981), with facings of 0.56 mm carbon
+fibre on a glass honeycomb:
+
+| Core | Wrinkled at, lowest and average of three | Chudware calls safe |
+|---|---|---|
+| 12.7 mm | 448 and 452 MPa | 299 MPa |
+| 19.05 mm | 332 and 354 MPa | 244 MPa |
+| 25.4 mm | 277 and 311 MPa | 211 MPa |
+
+So it stays about a third below the average, and 24 % below the weakest panel. That is meant: the theory without the reduction gives 743, 607 and 525 MPa, far above what any
+panel held, because real facings are never quite flat. The report calls its rule approximate and advises tests for a final design.
+
+The rule is for even stress. Within half a wave of a held edge, 6 mm on these panels, a facing cannot wrinkle, and that strip does not count. Farther in, a peak counts in full,
+even one too small for a wrinkle to form. At the corners of an end that is held rigidly in all directions that makes the factor of these panels up to a third lower, which is on the safe side.
+
+Limits. It judges flat facings of one even thickness on both sides of the core, not curved ones, and in a facing drawn as several plies not the plies together. Dimples
+in the facing over a single wide cell of a honeycomb are not judged and are listed as such. A buckling study of the panel as a whole is a separate question.
+
+To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`, `python -m benchmarks.measured.angled_fibres`, `python -m benchmarks.measured.facing_wrinkling`.
 
 ### Heat that presses on a held part
 

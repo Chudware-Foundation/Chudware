@@ -228,6 +228,9 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   material: summary.directional_fos is the safety factor of the core, min_fos that of the facings. The same material form holds for a
   part whose fibres all run one way: give all six strengths then, because stress across the fibres and shear break it sooner
   together than each alone, and the factor counts only the strengths it has. For a layup give each ply its body, because the order of the plies decides how it bends.
+  Thin flat facings on both sides of a soft core, honeycomb or foam, are also judged for wrinkling, in static and vibration studies and with any
+  metal: the row with direction "wrinkling" in directional.stresses has the compression and what is safe (strength_mpa), and directional_fos
+  counts it. The metal can be far from yielding then, so read it beside min_fos. A thicker facing or a stiffer core helps.
   Bonded faces make a bolted joint too stiff, so its frequencies read too high, sometimes many times.
   Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only
   where the tightened bolts press them together (joint.pressed_area_mm2). joint.joined_hz has each mode with the faces joined all over: a real joint lies between

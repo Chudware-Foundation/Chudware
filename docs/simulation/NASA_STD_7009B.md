@@ -51,7 +51,7 @@ or averaged. It sets no level to reach: the project does.
 | R 13 limits, R 14 permitted uses | Chudware | [Limits](SOLVER_VERIFICATION.md#5-what-is-not-proven), and [the list below](#permitted-uses-and-limits) | – |
 | R 47 user guidance | Chudware | [Simulation guide](../manual/guide-simulation.md) | No page on retiring old versions |
 | R 15 verified, R 16 domain of verification | Chudware | [What the tests measured](SOLVER_VERIFICATION.md#4-what-the-tests-measured) | – |
-| R 17 validated, R 18 domain of validation | Both | [Measured comparisons](../../benchmarks/measured/README.md): frequencies of aluminium plates held at one end, and of two steel beams bolted together and hung free; stress at notches in aluminium sheet up to 1.5–2 % strain, and at a hole in a bent plate; the force in one bolt while a load opens its joint; how strongly a plate in a frame answers random shaking; frequencies of free panels with honeycomb and foam cores | Nothing measured for several bolts together, slipping, welds, stress while shaking, buckling, fatigue or your part |
+| R 17 validated, R 18 domain of validation | Both | [Measured comparisons](../../benchmarks/measured/README.md): frequencies of aluminium plates held at one end, and of two steel beams bolted together and hung free; stress at notches in aluminium sheet up to 1.5–2 % strain, and at a hole in a bent plate; the force in one bolt while a load opens its joint; how strongly a plate in a frame answers random shaking; frequencies of free panels with honeycomb and foam cores; the pull at which fibre strips broke, and the compression at which thin facings on a honeycomb wrinkled | Nothing measured for several bolts together, slipping, welds, stress while shaking, buckling, fatigue or your part |
 | R 19, R 21 uncertainty of measurements and of the model | Both | Repeatability and reading error are given with the measured sets | Not combined into one figure for the model |
 | R 48, R 50 capability assessment, gaps to the thresholds | Both | The table above | Thresholds are the project's |
 | R 22, R 23 proposed use against permitted use | Project | The list below, and a field for the use | – |
@@ -87,7 +87,7 @@ Inside these lines the solvers are tested; the numbers are in
 - The force in a bolt while its joint is closed: within 1.6 % in one measured joint. As the joint opens it read up to 7 % low, so
   leave a margin there or keep the joint closed.
 
-Not covered: composites and cores outside frequency and vibration studies, their strength under repeated or combined stresses, creep, cracks that grow, rate effects, rubber,
+Not covered: composites and cores outside static, frequency and vibration studies, their strength under repeated stresses, curved facings that wrinkle, dimples over the cells of a honeycomb, creep, cracks that grow, rate effects, rubber,
 fluid–structure coupling, and vibration of joints that rattle.
 
 ## ASME V&V 10

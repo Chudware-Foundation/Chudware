@@ -577,6 +577,12 @@ def test_a_core_needs_its_own_strengths_to_pass():
     assert not judged({**good, "all_judged": False}, least, min_fos=3.0)["passed"]
     tires = judged(good, {"min_endurance_factor": 1.0}, endurance_fos=5.0)
     assert not tires["passed"] and "no life is known" in tires["checks"][0]["reason"]
+    # Metal facings that are only judged for wrinkling keep their life, and still have to hold.
+    facing = {**good, "stresses": [{"direction": "wrinkling", "fos": 2.0}]}
+    assert judged(facing, {"min_endurance_factor": 1.0}, endurance_fos=5.0)["passed"]
+    assert not judged({**facing, "fos": 1.2}, least, min_fos=3.0)["passed"]
+    ply = {**good, "stresses": [{"direction": "wrinkling", "fos": 2.0}, {"direction": "13", "fos": 3.0}]}
+    assert not judged(ply, {"min_endurance_factor": 1.0}, endurance_fos=5.0)["passed"]
 
 
 def test_spec_verdict_none_when_no_spec():

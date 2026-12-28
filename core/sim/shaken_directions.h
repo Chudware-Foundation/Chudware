@@ -4,6 +4,7 @@
 
 #include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
@@ -19,6 +20,10 @@ struct DirectionalBody {
     int node_begin = 0, node_end = 0;
     Eigen::Matrix3d axes;                      // its directions 1, 2 and 3 as rows
     std::array<double, 6> strength_mpa{};      // along 1, 2, 3 and in shear 12, 23, 13; 0: not known
+    // Of the facing of a sandwich panel (facing_wrinkling.h) instead, with 3 square to it:
+    double wrinkles_at_mpa = 0.0, thick_mm = 0.0, half_wave_mm = 0.0;
+    std::string core;                          // what it lies on
+    bool on_cells = false;                     // a honeycomb
 };
 
 // The "directional" of a static study: the highest stress along each direction of these bodies under the movement `u`.
@@ -31,6 +36,7 @@ struct DirectionsWhileShaken {
     struct Body {
         DirectionalBody is;
         std::vector<int> nodes;
+        std::vector<std::array<std::pair<int, double>, 3>> across;  // of a facing: what lies on its other side, by shares
         std::vector<std::uint8_t> beside;  // of nodes: 1 in the two rows of elements at a held face, where stress follows the mesh
         Eigen::MatrixXd stress;            // six rows for each node, MPa, along its own directions
         Eigen::VectorXd steady;            // of a steady load, empty without one

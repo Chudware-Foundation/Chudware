@@ -2213,9 +2213,9 @@ void SimManager::drainSimClientJob(AppState &st) {
                     mm(sm.value("max_disp_mm", 0.0)) + rest("max_disp_mm", mm) +
                     " \xc2\xb7 ";
         const std::string noFos = loosenote::noSafetyFactor(sm);
-        double along = 0.0;  // of a core or ply, which min_fos leaves out
+        double along = 0.0;  // of a core, ply or wrinkling facing, which min_fos leaves out
         const bool haveAlong = finiteNumber(sm, "directional_fos", along);
-        if (haveAlong) s.summary += "core or ply FoS " + factorText(along) + (noFos.empty() ? " \xc2\xb7 " : "");
+        if (haveAlong) s.summary += "FoS of the layers " + factorText(along) + (noFos.empty() ? " \xc2\xb7 " : "");
         s.summary += haveAlong && !noFos.empty() ? std::string()
                      : !noFos.empty()          ? "min FoS " + noFos
                      : yieldedShare(s) > 0.0 ? kit::fmtValue(100.0 * yieldedShare(s), 3) + " % of the part yields"

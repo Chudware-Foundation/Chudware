@@ -48,7 +48,7 @@ int main() {
   using ui::vibration::strength;
   {  // a core is judged by itself, and fails the part
     const nlohmann::json shaking = {{"sine", {{"min_fos", 3.0}, {"directional", {{"verdict", "fail"}, {"headline", "It breaks."}, {"fos", 0.8}}}}}};
-    check(strength(shaking).text.find("leaves out the core") != std::string::npos, "the words for the metal leave out the core");
+    check(strength(shaking).text.find("Cores, plies and thin facings are judged by themselves") != std::string::npos, "the words for the metal say who judges the core");
     check(ui::vibration::joint(shaking).first == "fail", "a core that breaks is told");
     check(ui::vibration::directionalFactor(shaking) == 0.8, "its own factor");
     check(!ui::vibration::directionalFactor(shaking, "fos_raw"), "none beside a held face");

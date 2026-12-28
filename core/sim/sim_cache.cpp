@@ -136,7 +136,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /101: a shaken joint no longer says that repeated loads are not checked.
 // /102: an attached mass, or a load off its face, is tied to nodes that are spread evenly over the face.
 // /103: a core or ply is also judged by the stress along all its directions together.
-constexpr const char* kCacheSchema = "chudware-simcache/103";
+// /104: the thin facings of a sandwich panel are judged against wrinkling.
+constexpr const char* kCacheSchema = "chudware-simcache/104";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -93,6 +93,7 @@
 #include "sim/mesher.h"
 #include "materials/isotropic_refusal.h"
 #include "sim/directional_material.h"
+#include "sim/facing_wrinkling.h"
 #include "sim/sim_cache.h"
 #include "sim/sim_cancel.h"
 #include "sim/progress.h"
@@ -4210,6 +4211,31 @@ std::vector<chudware::sim::DirectionalBody> directional_bodies(const json& mater
     return out;
 }
 
+// The thin facings of sandwich panels among the bodies, to be judged with them.
+std::vector<chudware::sim::DirectionalBody> sandwich_facings(const json& material, const detail::MeshQualityFacts& mesh, const std::vector<double>& points,
+                                                             const std::vector<int>& tets) {
+    if (!material.contains("per_body")) return {};
+    std::vector<chudware::sim::SandwichPart> parts;
+    for (const auto& body : mesh.bodies) {
+        const std::string ordinal = body.source_ordinals.empty() ? "?" : std::to_string(body.source_ordinals.front());
+        const json& entries = material["per_body"];
+        const json own = entries.contains(ordinal) ? entries[ordinal] : material.value("default", json());
+        std::string error;
+        const FeaMaterial m = solver_material(own, error);
+        chudware::sim::SandwichPart part{"body " + ordinal, body.node_begin, body.node_end};
+        if (m.stiffness_mpa) {
+            part.stiffness = *m.stiffness_mpa;
+            part.first = chudware::sim::read_directional(own).axes.row(0).transpose();
+        } else {
+            const double shear = m.E_mpa / (2 * (1 + m.nu)), side = m.E_mpa * m.nu / ((1 + m.nu) * (1 - 2 * m.nu));
+            for (std::size_t i = 0; i < 6; ++i) part.stiffness[7 * i] = i < 3 ? side + 2 * shear : shear;
+            for (const std::size_t at : {1u, 2u, 6u, 8u, 12u, 13u}) part.stiffness[at] = side;
+        }
+        parts.push_back(std::move(part));
+    }
+    return chudware::sim::wrinkling_facings(parts, points, tets);
+}
+
 // The warning about those of them that have no strength, or "". `where` is the block with their stresses.
 std::string without_strengths(const std::vector<chudware::sim::DirectionalBody>& bodies, const char* where) {
     std::string names;
@@ -7813,15 +7839,19 @@ static nlohmann::json fea_run_static_impl(
             out["warnings"] = json::array();
         out["warnings"].push_back(text);
     }
-    if (directions) {
+    std::vector<chudware::sim::DirectionalBody> facings;
+    if (nodes_per_elem == 10) facings = sandwich_facings(material_input, mesh_quality, points, tets);
+    if (directions || !facings.empty()) {
         std::vector<std::string> texts;
         auto bodies = directional_bodies(material_input, mesh_quality, points.size() / 3);
         if (std::string text = without_strengths(bodies, "directional"); !text.empty()) texts.push_back(std::move(text));
+        std::move(facings.begin(), facings.end(), std::back_inserter(bodies));
         out["directional"] = chudware::sim::loaded_directions(std::move(bodies), points, tets, fixed_nodes, element_materials, r.displacement, texts);
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         for (std::string& text : texts) out["warnings"].push_back(std::move(text));
         // Beside min_fos, which knows nothing of these bodies. Null where one of them has no strength.
         json& block = out["directional"];
+        if (directions) out["summary"]["fos_by_direction"] = true;  // no yield strength to draw a factor from
         for (const auto& [key, from] : {std::pair{"directional_fos", "fos"}, {"directional_fos_raw", "fos_raw"}})
             out["summary"][key] = block.value("all_judged", false) ? block[from] : json();
         if (const std::string why = !loose_at.no_verdict.empty() ? loose_at.no_verdict
@@ -8762,6 +8792,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             directional = directional_bodies(material_input, mesh_quality, points.size() / 3);
             if (const std::string text = without_strengths(directional, "shaking.*.directional"); !text.empty()) warn(text);
         }
+        for (auto& facing : sandwich_facings(material_input, mesh_quality, points, tets)) directional.push_back(std::move(facing));
         for (std::size_t i = 0; i < strengths.size(); ++i) {
             const int node = static_cast<int>(i);
             strengths[i] = {strength(node, "yield_mpa"), strength(node, "endurance_mpa"), strength(node, "ultimate_mpa")};

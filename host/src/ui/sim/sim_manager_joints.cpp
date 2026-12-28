@@ -608,9 +608,9 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       kit::cardEnd();
   };
   if (isStaticFamily(s.type) && s.advResult.is_object() && s.advResult.contains("directional") && s.advResult["directional"].is_object())
-    directionsCard("directional", "Material directions", s.advResult["directional"]);
+    directionsCard("directional", "Cores, plies and facings", s.advResult["directional"]);
   if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
-    for (const auto &[kind, title] : {std::pair{"sine", "Material directions, steady vibration"}, {"random", "Material directions, random vibration"}, {"shock", "Material directions, shock"}})
+    for (const auto &[kind, title] : {std::pair{"sine", "Cores, plies and facings, steady vibration"}, {"random", "Cores, plies and facings, random vibration"}, {"shock", "Cores, plies and facings, shock"}})
       if (const auto [report, where] = vibration::worstAxis(s.advResult["shaking"], kind, "directional"); !report.is_null())
         directionsCard((std::string("directional_") + kind).c_str(), title + where, report);
   if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())

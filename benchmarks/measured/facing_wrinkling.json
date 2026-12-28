@@ -1,0 +1,16 @@
+{
+ "title": "Compression at which the thin facings of honeycomb panels wrinkled",
+ "source": "NASA TP-1785, 1981, table VII (panels BT-4 to BT-12 at room temperature)",
+ "url": "https://ntrs.nasa.gov/citations/19810007613",
+ "rule_url": "https://ntrs.nasa.gov/citations/19700004831",
+ "specimens": "Facings of eight thin plies of carbon fibre in polyimide, laid at 0, 45, -45 and 90 degrees and mirrored, on a glass honeycomb of 3/8 inch cells. Pressed along one direction, with the sides on simple supports. Three panels for each thickness of the core.",
+ "repeatability": "From lowest to highest 1.7 percent of the average for the thinnest core and 29 percent for the thickest.",
+ "panel_mm": [305.0, 330.0],
+ "facing": {"thickness_mm": 0.56, "E_mpa": 53900.0, "nu": 0.33, "strength_mpa": 576.0, "density_g_cm3": 1.55, "from": "The modulus is the average of these panels at 0.2 percent strain, the strength that of the laminate alone. The density does not count."},
+ "core": {"E3_mpa": 345.0, "G13_mpa": 200.0, "G23_mpa": 83.0, "density_g_cm3": 0.064},
+ "panels": [
+  {"core_mm": 12.7, "wrinkled_at_mpa": [454.7, 447.5, 455.1]},
+  {"core_mm": 19.05, "wrinkled_at_mpa": [356.1, 374.6, 332.2]},
+  {"core_mm": 25.4, "wrinkled_at_mpa": [365.8, 276.5, 289.9]}
+ ]
+}

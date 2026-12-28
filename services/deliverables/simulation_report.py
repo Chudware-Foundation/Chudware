@@ -47,7 +47,7 @@ _LABELS = {
     "peak_at_mm": "Peak stress is near (mm)", "rms_von_mises_mpa": "Root mean square of the stress (MPa)",
     "min_fos_masked": "Minimum factor of safety away from fixtures",
     "min_fos_raw": "Unfiltered minimum factor of safety",
-    "directional_fos": "Factor of safety along the directions of a core or ply",
+    "directional_fos": "Factor of safety of cores, plies and thin facings",
     "directional_fos_raw": "The same with the elements beside fixtures",
     "fixed_face_at_mm": "Peak stress is at the fixed face near (mm)",
     "min_fos_tresca": "Minimum Tresca factor of safety",
@@ -509,13 +509,13 @@ def _review(study, result, kind, review):
 
 
 def _directions(layers, along=""):
-    """The stress in a honeycomb core or a ply along its own directions, each beside its strength."""
+    """The stress in cores and plies along their own directions and in facings that can wrinkle, beside what each takes."""
     if not layers:
         return ""
     says = layers.get("headline", "No strength was given, so it is not judged.")
     left = layers.get("not_checked")
-    return (f"<h3>Material with directions{along}</h3><p>{escape(says)}</p>"
-            + _records("Highest stress along each direction", layers.get("stresses"),
+    return (f"<h3>Cores, plies and facings{along}</h3><p>{escape(says)}</p>"
+            + _records("Highest stress of each", layers.get("stresses"),
                        ("name", "stress_mpa", "strength_mpa", "fos", "at_mm"))
             + (f"<p>Not checked: {escape('; '.join(left))}.</p>" if left else ""))
 

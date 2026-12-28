@@ -35,17 +35,17 @@ const std::filesystem::path kStep = std::filesystem::temp_directory_path() / "ch
 using Box = std::array<double, 6>;  // corner, then size
 
 // Points on the face of a box where `axis` has the value `at`.
-json face(const Box& box, int axis, double at) {
+json face(const Box& box, int axis, double at, int steps = 20) {
     std::array<double, 3> normal{};
     normal[axis] = 1.0;
     json out{{"points", json::array()}, {"tol_mm", 1.0}, {"face_normal", normal}, {"perp_tol_mm", 0.01}};
     const int u = (axis + 1) % 3, v = (axis + 2) % 3;
-    for (int i = 0; i <= 20; ++i)
-        for (int j = 0; j <= 20; ++j) {
+    for (int i = 0; i <= steps; ++i)
+        for (int j = 0; j <= steps; ++j) {
             std::array<double, 3> p{};
             p[axis] = at;
-            p[u] = box[u] + box[3 + u] * i / 20.0;
-            p[v] = box[v] + box[3 + v] * j / 20.0;
+            p[u] = box[u] + box[3 + u] * i / steps;
+            p[v] = box[v] + box[3 + v] * j / steps;
             out["points"].push_back(p);
         }
     return out;
@@ -304,9 +304,12 @@ TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and its
     const auto shear_at = [&](const auto& w, int i) {  // node i of `w` is the end of piece i
         return std::abs((w[2 * i + 2] - w[2 * i]) / h - 0.5 * (w[2 * i + 1] + w[2 * i + 3])) * G * d / c;
     };
-    double shear_there = 0.0, random_there = 0.0;
+    // The mean stress of a facing, which can wrinkle it.
+    const auto pressed_at = [&](const auto& w, int i) { return std::abs(w[2 * i + 3] - w[2 * i + 1]) / h * facing * d / 2; };
+    double shear_there = 0.0, random_there = 0.0, pressed_there = 0.0;
     for (int i = n / 24; i + 1 < n; ++i) {  // from 10 mm on
         shear_there = std::max(shear_there, shear_at(moved, i));
+        pressed_there = std::max(pressed_there, pressed_at(moved, i));
         double squares = 0.0;  // each mode by the formula of Miles
         for (int m2 = 0; m2 < 2; ++m2) {
             const Eigen::VectorXd shape = theory.eigenvectors().col(m2);
@@ -322,6 +325,9 @@ TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and its
         return json();
     };
     CHECK(row("sine", "13")["stress_mpa"].get<double>() == doctest::Approx(shear_there).epsilon(0.05));
+    INFO("wrinkling ", row("sine", "wrinkling").dump(), " theory ", pressed_there);
+    CHECK(row("sine", "wrinkling")["stress_mpa"].get<double>() == doctest::Approx(pressed_there).epsilon(0.05));
+    CHECK(row("sine", "wrinkling")["strength_mpa"].get<double>() == doctest::Approx(60 * c / (2 * t)).epsilon(1e-3));
     INFO(row("random", "13")["stress_mpa"].dump(), " theory ", random_there, ", sine ", row("sine", "13")["stress_mpa"].dump(), " theory ", shear_there);
     CHECK(row("random", "13")["stress_mpa"].get<double>() == doctest::Approx(random_there).epsilon(0.05));
     CHECK(core_judged.value("warnings", json::array()).dump().find("beside a held face at") == std::string::npos);
@@ -497,8 +503,96 @@ TEST_CASE("a strip with a honeycomb core sags as sandwich theory says, and its c
     for (const char* key : {"max_disp_mm", "max_von_mises_mpa", "min_fos", "max_von_mises_raw_mpa", "min_fos_raw", "max_principal_mpa", "max_tresca_mpa"})
         CHECK_MESSAGE(most(one, key) == doctest::Approx(most(other, key)).epsilon(1e-3), key);
     CHECK(one["summary"]["directional_fos"].is_null());
-    CHECK_FALSE(other["summary"].contains("directional_fos"));
+    CHECK_FALSE(other["summary"].contains("fos_by_direction"));
+    CHECK(other["directional"]["governed_by"].get<std::string>().find("wrinkling") != std::string::npos);
     CHECK(one["warnings"].dump().find("direction_not_judged: no safety factor counts the stress of body 2,") != std::string::npos);
+}
+
+TEST_CASE("the facings of a pressed sandwich wrinkle where NASA's design rules put it") {
+    const double L = 120, b = 40, t = 1, c = 10, facing = 70000;
+    const Box lower{0, 0, 0, L, b, t}, core{0, 0, t, L, b, c}, upper{0, 0, t + c, L, b, t};
+    const json skin{{"E_mpa", facing}, {"nu", 0.3}, {"density_g_cm3", 2.7}, {"yield_mpa", 270.0}};
+    const auto honeycomb = [](double G) {
+        return json{{"E1_mpa", 1}, {"E2_mpa", 1}, {"E3_mpa", 1000}, {"G12_mpa", 1}, {"G23_mpa", G}, {"G13_mpa", 2 * G}, {"nu12", 0.3}, {"nu13", 0},
+                    {"nu23", 0}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", 0.05}, {"strength_mpa", {{"13", 5}, {"23", 3}}}};
+    };
+    const auto solid = [](double E) { return json{{"E_mpa", E}, {"nu", 0.3}, {"density_g_cm3", 0.1}, {"yield_mpa", 50.0}}; };
+    const json foam = solid(1000);
+    // Rollers at two sides and forces on the ends of the facings: the same stress everywhere in them.
+    const auto pressed = [&](const json& middle, double x, double y) {
+        json s = study({lower, core, upper}, 5.0, 0.3);
+        s["material"] = {{"per_body", {{"1", skin}, {"2", middle}, {"3", skin}}}};
+        s["interfaces"] = {{"default", "bonded"}};
+        s["loads"] = json::array();
+        for (const Box& part : {lower, core, upper})
+            for (const int axis : {0, 1}) {
+                json side = face(part, axis, 0.0, 80);
+                side["dofs"] = {axis};
+                s["fixtures"].push_back(side);
+            }
+        json down = face(lower, 2, 0.0, 80);
+        down["dofs"] = {2};
+        s["fixtures"].push_back(down);
+        for (const Box& part : {lower, upper}) {
+            s["loads"].push_back({{"type", "force"}, {"vector", {-x * b * t, 0, 0}}, {"faces", face(part, 0, L)}});
+            if (y != 0) s["loads"].push_back({{"type", "force"}, {"vector", {0, -y * L * t, 0}}, {"faces", face(part, 1, b, 80)}});
+        }
+        return solved(s);
+    };
+    const auto rows = [](const json& out) {
+        std::vector<json> found;
+        for (const json& one : out["directional"]["stresses"])
+            if (one["direction"] == "wrinkling") found.push_back(one);
+        return found;
+    };
+    const double stiff = 0.33 * std::sqrt(1000 * facing * t / c), shears = 30 * c / (2 * t);
+    const double soft = 0.5 * std::cbrt(facing * 1000 * (1000 / 2.6) / (1 - 0.09));
+    for (const auto& [middle, limit, x] : {std::tuple{honeycomb(400), stiff, 200.0}, {honeycomb(30), shears, 100.0}, {foam, soft, 400.0}, {solid(100), 100 / 2.6 * c / (2 * t), 100.0}}) {
+        const json out = pressed(middle, x, 0);
+        const auto found = rows(out);
+        REQUIRE(found.size() == 2);
+        for (const json& one : found) {
+            INFO(one.dump());
+            CHECK(one["strength_mpa"].get<double>() == doctest::Approx(limit).epsilon(1e-3));
+            CHECK(one["stress_mpa"].get<double>() == doctest::Approx(x).epsilon(0.08));  // foam takes a little of it
+            CHECK(one["core"] == "body 2");
+            CHECK(one["thickness_mm"].get<double>() == doctest::Approx(t).epsilon(1e-4));
+        }
+        CHECK(most(out, "directional_fos") == doctest::Approx(limit / x).epsilon(0.08));
+        CHECK(out["directional"]["governed_by"].get<std::string>().find("wrinkling") != std::string::npos);
+        CHECK(out["summary"].contains("fos_by_direction") == middle.contains("E1_mpa"));
+        CHECK((out["directional"]["not_checked"].dump().find("dimples") != std::string::npos) == middle.contains("E1_mpa"));
+    }
+
+    // The metal holds, and the panel does not.
+    const json gives = pressed(solid(100), 240, 0);
+    CHECK(most(gives, "min_fos") > 1.0);
+    CHECK(most(gives, "directional_fos") < 1.0);
+    CHECK(gives["directional"]["verdict"] == "fail");
+    CHECK(gives["warnings"].dump().find("facing_wrinkles: under the load the compression in body ") != std::string::npos);
+    CHECK(gives["directional"]["headline"].get<std::string>().find("It can wrinkle") == 0);
+
+    // Pressed alike both ways: u^3 = R u^2 + R^3. Pulled one way, only the other counts. Pulled both ways, nothing wrinkles.
+    CHECK(most(pressed(foam, 300, 300), "directional_fos") == doctest::Approx(soft / 300 / 1.46557).epsilon(0.03));
+    CHECK(most(pressed(foam, 300, -300), "directional_fos") == doctest::Approx(soft / 300).epsilon(0.03));
+    CHECK(most(pressed(foam, -300, -300), "directional_fos") == 15.0);
+}
+
+TEST_CASE("only thin flat facings on both sides of a soft core count as a sandwich") {
+    const double L = 100, b = 40;
+    const json skin{{"E_mpa", 70000}, {"nu", 0.3}, {"density_g_cm3", 2.7}, {"yield_mpa", 270.0}}, foam{{"E_mpa", 100}, {"nu", 0.3}, {"density_g_cm3", 0.1}, {"yield_mpa", 2.0}};
+    const auto judged = [&](const Box& lower, const Box& core, const Box& upper, const json& middle) {
+        json s = study({lower, core, upper}, 6.0, 0.3);
+        s["material"] = {{"per_body", {{"1", skin}, {"2", middle}, {"3", skin}}}};
+        s["interfaces"] = {{"default", "bonded"}};
+        for (const Box& part : {lower, core, upper}) s["fixtures"].push_back(face(part, 0, 0.0));
+        s["gravity_g"] = {0, 0, -10};
+        return solved(s)["summary"].contains("directional_fos");
+    };
+    CHECK(judged({0, 0, 0, L, b, 2}, {0, 0, 2, L, b, 10}, {0, 0, 12, L, b, 2}, foam));
+    CHECK_FALSE(judged({0, 0, 0, L, b, 2}, {0, 0, 2, L, b, 10}, {0, 0, 12, L, b, 2}, skin));    // a core as stiff as they are
+    CHECK_FALSE(judged({0, 0, 0, L, b, 12}, {0, 0, 12, L, b, 25}, {0, 0, 37, L, b, 12}, foam));  // blocks, not facings
+    CHECK_FALSE(judged({0, 0, 0, L, b, 2}, {0, 0, 2, L, b, 10}, {45, 15, 12, 10, 10, 4}, foam));  // on one side a block
 }
 
 TEST_CASE("the size of an attached unit counts for the frequencies, not for its weight at rest") {

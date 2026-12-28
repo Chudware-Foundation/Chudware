@@ -555,6 +555,8 @@ def evaluate_vibration_spec(
             values += [v for block in blocks if block for v in _joint_factors(block, name)]
         # A core or a ply has a factor of its own, where its strengths are known, and never a known life.
         layers = [block["directional"] for block in blocks if block and block.get("directional")]
+        if name != "min_fos":  # a facing of plain metal that is only judged for wrinkling keeps its life
+            layers = [layer for layer in layers if any(row.get("direction") != "wrinkling" for row in layer.get("stresses") or [{}])]
         values += [layer.get("fos") if name == "min_fos" and layer.get("all_judged") else None for layer in layers]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]
@@ -571,11 +573,11 @@ def evaluate_vibration_spec(
             check["reason"] = gap
         elif ok and name == "min_fos" and (beside := min((layer.get("fos_raw", limit) for layer in layers), default=limit)) < limit:
             ok = check["passed"] = False
-            check["reason"] = (f"a material with directions has a factor of only {beside:.3g} beside a held face (directional.fos_raw): "
+            check["reason"] = (f"a core, a ply or a thin facing has a factor of only {beside:.3g} beside a held face (directional.fos_raw): "
                                "see the warning")
         checks.append(check)
         passed = passed and ok
-    for joint, what in (("bolts", "a bolt or its joint"), ("welds", "a weld"), ("directional", "a core or a ply")):
+    for joint, what in (("bolts", "a bolt or its joint"), ("welds", "a weld"), ("directional", "a core, a ply or a thin facing")):
         slack = [kind for kind in ("sine", "random", "shock")
                  if (((shaking or {}).get(kind) or {}).get(joint) or {}).get("verdict") == "fail"]
         if checks and slack:

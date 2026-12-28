@@ -387,7 +387,7 @@ TEST_CASE("safety factor plot uses the yield strength of each body") {
     const std::string judged_apart = chudware::sim::static_overlay(
         "", points, tets, 4, std::vector<double>(8, 100.0), std::vector<double>(8, 0.0),
         std::vector<double>(24, 0.0), {}, {}, {}, chudware::sim::node_yield_mpa(core, tets, 4, 8, 250.0),
-        {{"min_fos", 4.0}, {"directional_fos", 2.0}}, why);
+        {{"min_fos", 4.0}, {"directional_fos", 2.0}, {"fos_by_direction", true}}, why);
     ScalarWire none, stress;
     CHECK(read_scalar_wire(judged_apart, "von_mises", stress));
     CHECK_FALSE(read_scalar_wire(judged_apart, "fos", none));

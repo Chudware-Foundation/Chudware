@@ -5674,3 +5674,10 @@ a measure. `scatter` varies the strengths and the moduli.
 two of those stresses of opposite sign, like `s1` and `s2`, add `|s1 s2| (1/S1² + 1/S2² − 1/S3²)` where that is positive. A shaking block takes the highest stress of each direction at
 once, with the signs that count most. `fos` is the lowest of all rows, and `governed_by` names this row unless one direction gives the same within 2 %. `not_checked` lists
 several directions at once only for a body with a single strength.
+
+`directional` also judges thin facings for wrinkling (2026-12-28), in static studies and in every kind of `shaking`, on quadratic elements. It is there for each flat body of one
+thickness that lies on a core at least 20 times softer with another such body on its other side, whatever the materials are, so a study without `E1_mpa` can have `directional`,
+`summary.directional_fos` and `summary.directional_fos_raw` too. Such a body has one row in `stresses[]` with `direction` `"wrinkling"`, `name`, `body`, `core` (the body it lies on), `thickness_mm`, `stress_mpa`,
+`raw_stress_mpa`, `strength_mpa`, `used`, `fos` and `at_mm`. `strength_mpa` is the compression that the design rules of NASA CR-1457 call safe, and `stress_mpa` the single compression that uses as much of it
+as the stresses in the plane of the facing, each the mean of its two sides. Places within half a wave of where the facing is held do not count, in `raw_stress_mpa` neither. `governed_by` is that `name` where it decides, and a factor below 1 gives the warning `facing_wrinkles:` in place of
+`breaks_along_a_direction:`. `summary.fos_by_direction` is true where a body has a material with directions, so that the safety factor over the part is not drawn. `min_fos` and the life of such a facing stay as they are.

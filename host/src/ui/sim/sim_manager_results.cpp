@@ -1353,7 +1353,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (fosLoose && !fosRest)
           verdict = std::string("No verdict: no part of the mesh is away from ") + fosWords.without + ".";
       }
-      // A honeycomb core or a ply is judged by itself, along its own directions. min_fos knows nothing of it.
+      // A honeycomb core, a ply or a thin facing that can wrinkle is judged by itself. min_fos knows nothing of it.
       double along = 0.0, alongRaw = 99.0;
       const bool layered = sm.contains("directional_fos"), haveAlong = finiteNumber(sm, "directional_fos", along);
       finiteNumber(sm, "directional_fos_raw", alongRaw);
@@ -1365,18 +1365,23 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         verdict = noFos + ". No verdict can be given.";
       } else if (layered) {
         const bool beside = alongRaw < 1.0;  // over its strength next to a held face
-        const char *name = onlyLayers ? "Min FoS" : "Min FoS, core or ply";
+        const char *name = onlyLayers ? "Min FoS" : "Min FoS, layers";
+        const std::string by = s.advResult.is_object() && s.advResult.contains("directional") ? s.advResult["directional"].value("governed_by", std::string()) : std::string();
+        const bool wrinkles = by.size() > 9 && by.compare(by.size() - 9, 9, "wrinkling") == 0;
         chips.push_back({name, !haveAlong ? std::string("Not judged") : along >= kFosCap - 1e-6 ? std::string("15 or more") : kit::fmtValue(along, 3),
                          !haveAlong || (beside && along >= 1.0) ? kit::Tone::Warn : along < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
-                         haveAlong ? "The strength that was given for each direction of the material against the highest stress along it."
+                         haveAlong ? wrinkles ? "The compression at which a thin facing on its soft core may wrinkle, by a safe design rule, against the highest one."
+                                              : "The strength that was given for each direction of the material against the highest stress along it."
                                    : "Give the strength of the material in its directions, under Material."});
         if (haveAlong && along < 1.0) {
-          verdict = status == kit::Status::Failed ? "Yields under this load, and the core or ply breaks." : "The core or ply breaks under this load.";
+          verdict = status == kit::Status::Failed ? wrinkles ? "Yields under this load, and a thin facing can wrinkle." : "Yields under this load, and the core or ply breaks."
+                    : wrinkles                             ? "A thin facing can wrinkle under this load."
+                                                           : "The core or ply breaks under this load.";
           status = kit::Status::Failed;
         } else if (status != kit::Status::Failed && (!haveAlong || beside)) {
           status = kit::Status::Retry;
           verdict = !haveAlong ? (onlyLayers ? "No verdict: the material has no strengths." : "The rest holds, but the core or ply could not be judged.")
-                               : "Holds away from the held faces. Beside one the core or ply is over its strength.";
+                               : "Holds away from the held faces. Beside one a layer is over its strength.";
         } else if (onlyLayers) {
           verdict = "Holds under this load, along each direction of the material.";
         }
@@ -2204,8 +2209,8 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       const nlohmann::json shaken = haveRes ? res.value("shaking", nlohmann::json()) : nlohmann::json();
       const bool besideHeld = vibration::directionalFactor(shaken, "fos_raw").value_or(1.0) < 1.0; // over its strength there
       if (const auto own = vibration::directionalFactor(shaken))
-        chips.push_back({strength.fos ? "Safety factor, core or ply" : "Safety factor", factorText(*own), *own < 1.0 ? kit::Tone::Err : besideHeld ? kit::Tone::Warn : kit::Tone::Ok,
-                         "The strength that was given for each direction of the material against the highest stress along it while the part shakes."});
+        chips.push_back({strength.fos ? "Safety factor, layers" : "Safety factor", factorText(*own), *own < 1.0 ? kit::Tone::Err : besideHeld ? kit::Tone::Warn : kit::Tone::Ok,
+                         "For cores, plies and thin facings: the strength in each direction, or the compression at which a facing may wrinkle, against the highest stress while the part shakes."});
       if (strength.endures)
         chips.push_back({"Endless-life factor", factorText(*strength.endures),
                          *strength.endures >= 1.0 ? kit::Tone::Ok : strength.fails ? kit::Tone::Err : kit::Tone::Neutral,

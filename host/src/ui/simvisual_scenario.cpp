@@ -82,7 +82,7 @@ struct Shot {
     render::DocMesh solved;     // the solver's own file of the result on screen
     bool blocks = false;        // the two blocks on the plate are there
     bool arm = false;     // the arm and its stop are in the model
-    bool plates = false, rib = false;
+    bool plates = false, rib = false, sandwich = false;
     int partTab = -1;
     std::string board, network;
     std::vector<std::string> only;
@@ -1839,6 +1839,29 @@ void buildStates() {
         return onStop(st, d);
     }, true, 900, nullptr, stopPictures});
     // Two plates of soft steel under a hard M5 bolt, which presses them past yield, and a light pull.
+    // A panel of two thin facings on a foam core, held at one end: the facing that is pressed wrinkles before it yields.
+    const auto sandwich = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bottom(st)});
+        for (const float z : {50.0f, 55.25f, 60.5f}) d["fixtures"].push_back(flat(st, {-1, 0, 0}, {-60, 100, z}));
+        const auto metal = [](double e, double nu, double density, double yield) {
+            return json{{"E_mpa", e}, {"nu", nu}, {"density_g_cm3", density}, {"yield_mpa", yield}};
+        };
+        const json skin = metal(68900, 0.33, 2.7, 500);
+        d["material"] = {{"name", "Panel"}, {"E_mpa", 68900.0}, {"nu", 0.33}, {"density_g_cm3", 2.7}, {"yield_mpa", 500.0},
+                         {"per_body", {{"1", skin}, {"2", skin}, {"3", metal(20, 0.3, 0.05, 2)}, {"4", skin}}}};
+        d["interfaces"] = {{"default", "bonded"}};
+        d["target_size_mm"] = 3.0;  // the thin facings would ask for far smaller ones everywhere
+        return true;
+    };
+    s.push_back({"static_sandwich", "sim_new_static", [sandwich](AppState& st, json& d) {
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 100, 60.75}), 0, 0, -340)});
+        return sandwich(st, d);
+    }, true, 900});
+    s.push_back({"vibration_sandwich", "sim_new_freqresp", [sandwich](AppState& st, json& d) {
+        d["adv"]["fr_dir"] = 2;
+        d["adv"]["fr_base_g"] = 20.0;
+        return sandwich(st, d);
+    }, true, 900});
     s.push_back({"bolted_plates", "sim_new_static", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-18, 200, 57.5})});
         d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 200, 77}), 0, 0, 1000)});
@@ -1962,7 +1985,7 @@ void simVisualTick(AppState& st) {
         (g.index + 1 < g.states.size() && s.command && !g.states[g.index + 1].command && g.states[g.index + 1].edit &&
          wanted(g.states[g.index + 1].name));
     switch (g.phase) {
-    case 1:
+    case 1: {
         if (!takesPart) {
             next();
             return;
@@ -1981,24 +2004,30 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if ((s.name == "joints" || s.name == "contact" || s.name == "modal_bodies") && !std::exchange(g.blocks, true)) {
+        // Bodies that an earlier scene added would hang loose in this one, so another set starts on a part of its own.
+        const auto adds = [&](bool& there) {
+            if (there) return false;
             sm.handleCommand(st, "sim_material");  // away from a result: its mesh has no model faces
+            const bool others = g.blocks || g.arm || g.plates || g.rib || g.sandwich;
+            g.blocks = g.arm = g.plates = g.rib = g.sandwich = false;
+            there = true;
+            return !others || buildPart(st);
+        };
+        if ((s.name == "joints" || s.name == "contact" || s.name == "modal_bodies") && adds(g.blocks)) {
             if (!applyModel(st, json::array({boxOp("Glued block", "new", 24, 20, 15, {0, 15, 13.5})})) ||
                 !applyModel(st, json::array({boxOp("Loose block", "new", 24, 20, 15, {0, -15, 13.5})}))) {
                 next();
                 return;
             }
         }
-        if ((s.name == "static_stop" || s.name == "static_edge" || s.name == "fatigue_stop") && !std::exchange(g.arm, true)) {
-            sm.handleCommand(st, "sim_material");
+        if ((s.name == "static_stop" || s.name == "static_edge" || s.name == "fatigue_stop") && adds(g.arm)) {
             if (!applyModel(st, json::array({boxOp("Arm", "new", 120, 20, 10, {0, 100, 50})})) ||
                 !applyModel(st, json::array({boxOp("Stop", "new", 10, 20, 20, {-5, 100, 34.9})}))) {
                 next();
                 return;
             }
         }
-        if ((s.name == "bolted_plates" || s.name == "modal_bolted" || s.name == "vibration_bolted") && !std::exchange(g.plates, true)) {
-            sm.handleCommand(st, "sim_material");
+        if ((s.name == "bolted_plates" || s.name == "modal_bolted" || s.name == "vibration_bolted") && adds(g.plates)) {
             const auto plate = [&](const char* name, double height, double z) {
                 return applyModel(st, json::array({boxOp(name, "new", 36, 36, height, {0, 200, z})})) &&
                        applyModel(st, json::array({{{"op", "add_feature"}, {"feature", {
@@ -2010,10 +2039,17 @@ void simVisualTick(AppState& st) {
                 return;
             }
         }
-        if ((s.name == "welded_rib" || s.name == "modal_welded" || s.name == "vibration_welded") && !std::exchange(g.rib, true)) {
-            sm.handleCommand(st, "sim_material");
+        if ((s.name == "welded_rib" || s.name == "modal_welded" || s.name == "vibration_welded") && adds(g.rib)) {
             if (!applyModel(st, json::array({boxOp("Welded plate", "new", 100, 70, 8, {0, 300, 54})})) ||
                 !applyModel(st, json::array({boxOp("Rib", "new", 60, 8, 40, {0, 300, 78})}))) {
+                next();
+                return;
+            }
+        }
+        if ((s.name == "static_sandwich" || s.name == "vibration_sandwich") && adds(g.sandwich)) {
+            if (!applyModel(st, json::array({boxOp("Lower facing", "new", 120, 40, 0.5, {0, 100, 50})})) ||
+                !applyModel(st, json::array({boxOp("Core", "new", 120, 40, 10, {0, 100, 55.25})})) ||
+                !applyModel(st, json::array({boxOp("Upper facing", "new", 120, 40, 0.5, {0, 100, 60.5})}))) {
                 next();
                 return;
             }
@@ -2031,6 +2067,7 @@ void simVisualTick(AppState& st) {
         else if (s.edit) sm.handleCommand(st, "sim_material");
         to(2, 12);
         return;
+    }
     case 2: {
         if ((!idle(st) || (s.command && sm.studyCount() == g.studies)) && pipingNow() - g.since < 60.0) {
             // Refused while the study list still loads after a model edit: ask again.
@@ -2111,7 +2148,7 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_fibres" || s.name == "static_fibres" ? "Direction" : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_sensors" ? "Place" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest"
+                                : s.name == "vibration_fibres" || s.name == "static_fibres" || s.name == "static_sandwich" || s.name == "vibration_sandwich" ? "Direction" : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_sensors" ? "Place" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest"
                                 : s.name.find("_ranges") != std::string::npos ? "Range" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {

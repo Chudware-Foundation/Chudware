@@ -13,6 +13,7 @@ python -m benchmarks.measured.bolted_cap          # about six minutes
 python -m benchmarks.measured.shaken_plate        # about three minutes
 python -m benchmarks.measured.sandwich_panels     # about four minutes, and 16 GB of memory
 python -m benchmarks.measured.angled_fibres       # a few seconds
+python -m benchmarks.measured.facing_wrinkling    # about a minute
 ```
 
 The first two take `--quick`. Run all of them from the root of the checkout, in the environment of
@@ -31,6 +32,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 | [Shaken plate](shaken_plate.json), [NASA CR-164079](https://ntrs.nasa.gov/citations/19810011936): an aluminium plate of 12 × 8 × 1/16 inches in a frame, shaken at random from 0 to 2000 Hz | Acceleration at its middle: four resonances with their share of the shaking, and two frequencies where the middle stands still | With rigid edges every frequency is 7 to 13 % high. With the plate made softer until the first still frequency fits: the second +0.1 %, the resonances +0.2 to +5.9 %. All the shaking together −0.9 %, the four resonances alone −26 to +31 % |
 | [Sandwich panels](sandwich_panels.json), [NASA TN D-3549](https://ntrs.nasa.gov/citations/19660024166): square panels of 36 inches with aluminium facings and an inch of core, free at all edges | 3 frequencies each of two honeycomb panels and one foam panel | Honeycomb: −1.7 to +3.3 %. Foam: +8, +24 and +12 %, where a calculation without shear in the core is 79 to 105 % high |
 | [Angled fibres](angled_fibres.json), [NASA TP-1082](https://ntrs.nasa.gov/citations/19780008155): carbon fibre strips cut at nine angles to their fibres and pulled until they broke | Stress at which each strip broke | From 30 to 75 degrees, the independent part: 5 to 10 % low, on the safe side. At 5, 10 and 15 degrees +10, −22 and −6 %. With each direction judged alone it would promise up to 27 % too much at 30 degrees |
+| [Wrinkling facings](facing_wrinkling.json), [NASA TP-1785](https://ntrs.nasa.gov/citations/19810007613): nine honeycomb panels with thin carbon fibre facings, pressed until these wrinkled | Compression at failure, with cores of 12.7, 19 and 25.4 mm | What Chudware calls safe is 31 to 34 % below the average and 24 to 33 % below the weakest panel of each kind. It is a design rule, so it has to lie below |
 
 What to know before quoting these:
 

@@ -5701,6 +5701,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    strength_mpa: {"13": 2.1, "23": 1.2}. summary.directional_fos is then its safety factor and directional
                    {headline, verdict, governed_by, stresses, not_checked} what decides it. min_fos leaves that body out, so read
                    both. Bond the bodies with interfaces. Not with bolts, welds, contact, temperature or plasticity.
+                   Thin flat facings on both sides of a soft core are judged for wrinkling too, whatever their
+                   material: directional and directional_fos are there then as well (direction "wrinkling").
         welds    : where a one-piece weldment was welded, as in run_fea_contact. The metal
                    beside each line gets the lower strength of welded metal, so min_fos
                    includes the heat-affected zone. Separate parts: use run_fea_contact.
@@ -7010,7 +7012,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         strength that a weld needs, base_stress_mpa that of the metal at its edge, and crack says where it cracks
         and after how many cycles or seconds. Welds crack long before plain metal, so min_fos and life_s do not
         cover them. With a honeycomb core or a ply (run_fea_modal, material) each kind has directional {fos, governed_by, headline,
-        verdict, all_judged, fos_raw, stresses}: the highest stress along each of its own directions against its strength_mpa, and all together (direction "all"). min_fos and life_s
+        verdict, all_judged, fos_raw, stresses}: the highest stress along each of its own directions against its strength_mpa, all together (direction "all"), and in thin facings on a soft core the compression against that at which they may wrinkle (direction "wrinkling"). min_fos and life_s
         leave that body out, and its life is not known. A fos_raw far below fos is a peak beside a held face: hold the facings
         there too, or judge the support by it. Each kind also has supports, the loads for mounting bolts and the interface: for
         every held place (each hole of a fixture is its own) force_n and moment_nmm, the largest of each
