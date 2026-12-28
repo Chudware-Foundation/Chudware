@@ -139,7 +139,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /104: the thin facings of a sandwich panel are judged against wrinkling.
 // /105: a thin sheet glued to a thicker body is meshed for the stack, not for itself.
 // /106: large thin sheets get elements wider than they are thick.
-constexpr const char* kCacheSchema = "chudware-simcache/106";
+// /107: large box-shaped thin parts get the same mesh however much memory is free.
+constexpr const char* kCacheSchema = "chudware-simcache/107";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

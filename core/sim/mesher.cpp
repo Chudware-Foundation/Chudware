@@ -3795,9 +3795,12 @@ bool mesh_thin_steps(const LoadedModel &loaded, double h, int order,
   const double elements = 6 * count[0] * count[1] * count[2];
   const double nodes = (order * count[0] + 1) * (order * count[1] + 1) *
                        (order * count[2] + 1);
-  if (!(elements <= limits.element_ceiling && 3 * nodes <= limits.dof_ceiling &&
-        10 * elements <= std::numeric_limits<int>::max() &&
-        nodes <= std::numeric_limits<int>::max())) return false;
+  // The ceiling of `limits` follows the free memory, so on its own it would give the same
+  // part another mesh, with four times the nodes, on a computer with more room. A larger
+  // grid than this wastes elements on every computer: the graded fill then takes over.
+  constexpr double kLargestGrid = 589824;
+  if (!(elements <= std::min<double>(kLargestGrid, limits.element_ceiling) &&
+        3 * nodes <= limits.dof_ceiling)) return false;
 
   std::vector<double> coords[3];
   std::vector<size_t> start[3];

@@ -1883,9 +1883,11 @@ never past the size that the whole part asks for. Small parts keep the fine mesh
 |---|---|---|
 | Sheet of 400 x 300 x 1 mm held at one end, five frequencies | elements of 4 mm | at most 0.1 % |
 | The same sheet pressed at its end until it buckles | exact, Euler | 0.01 % |
-| Tray above, held at its bottom, five frequencies | elements of 6 mm | at most 0.1 % |
+| Tray above, held at its bottom, five frequencies | elements of 4.5 mm | at most 0.3 % |
 | Tube of 100 mm with a wall of 1 mm, 300 mm long, five frequencies and highest stress | elements of 4 mm | at most 0.9 % |
 | Sheet above with a hole of 5, 10 and 30 mm, pulled: stress at the hole | handbook for a hole in a strip | +2.5 to +3.1 % |
+
+The mesh of a given size does not depend on how much memory is free: `test_mesh` builds the tray with 2 and with 8 GB allowed and gets the same one.
 
 To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`, `python -m benchmarks.measured.angled_fibres`, `python -m benchmarks.measured.facing_wrinkling`.
 

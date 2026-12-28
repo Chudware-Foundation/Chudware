@@ -382,6 +382,33 @@ TEST_CASE("elements grow wider than a sheet is thick only where the sheet is lar
   CHECK(sheet(400, 300, 1, 1).base == doctest::Approx(1.0));    // linear ones are too stiff for that
 }
 
+TEST_CASE("a part gets the same mesh however much memory is free") {
+  struct Cap {
+    std::optional<std::string> saved;
+    explicit Cap(const char *gb) {
+      if (const char *old = std::getenv("CHUDWARE_MEM_CAP_GB")) saved = old;
+      chudware::test::setEnvironment("CHUDWARE_MEM_CAP_GB", gb);
+    }
+    ~Cap() { chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", saved ? saved->c_str() : nullptr); }
+  };
+  // A tray, whose grid over the whole box has a million elements.
+  const TopoDS_Shape tray = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 300, 200, 120).Shape(),
+                                            BRepPrimAPI_MakeBox(gp_Pnt(1.5, 1.5, 1.5), 297, 197, 120).Shape()).Shape();
+  const std::string path = write_step(tray, "chudware_mesh_tray.step");
+  MeshOptions options;
+  options.order = 2;
+  options.target_size_mm = 6.0;
+  int nodes[2] = {};
+  for (int i = 0; i < 2; ++i) {
+    const Cap cap(i ? "2" : "8");
+    const MeshOut mesh = mesh_step(path, options);
+    REQUIRE_MESSAGE(mesh.ok, mesh.error);
+    nodes[i] = mesh.n_nodes;
+  }
+  CHECK(nodes[0] == nodes[1]);
+  CHECK(nodes[0] < 150000);
+}
+
 TEST_CASE("an expired probe budget does not coarsen an explicit size or skip its local band") {
   struct Environment {
     const char *name;
