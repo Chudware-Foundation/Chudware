@@ -58,7 +58,7 @@ DirectionsWhileShaken directions_while_shaken(std::vector<DirectionalBody> bodie
         const std::vector<Six> stress = fea_nodal_stress(part.points, part.tets, part.E_mpa, part.nu, part.materials, u);
         for (DirectionsWhileShaken::Body& body : out.bodies)
             for (std::size_t i = 0; i < body.nodes.size(); ++i)
-                to(body).segment<6>(6 * static_cast<Eigen::Index>(i)) =
+                to(body).template segment<6>(6 * static_cast<Eigen::Index>(i)) =
                     stress.empty() ? Six(Six::Zero()) : along(body.is.axes, stress[static_cast<std::size_t>(body.nodes[i])]);
     };
     for (std::size_t t = 0; t < terms; ++t)
