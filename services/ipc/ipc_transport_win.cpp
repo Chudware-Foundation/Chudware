@@ -141,6 +141,7 @@ IpcConn& IpcConn::operator=(IpcConn&& o) noexcept {
         // std::atomic is not assignable — mirror the Linux path (store/load).
         eof_.store(o.eof_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         readBuf_ = std::move(o.readBuf_);
+        oversized_ = o.oversized_;
         o.h_ = nullptr;
         o.ev_ = nullptr;
         o.writeEvent_ = nullptr;
@@ -187,16 +188,16 @@ void IpcConn::shutdown() {
     if (h_) CancelIoEx((HANDLE)h_, nullptr);
 }
 
-bool IpcConn::readLine(std::string& line, int timeoutMs) {
+bool IpcConn::readLine(std::string& line, int timeoutMs, std::size_t maxLine) {
     if (!h_ || !ev_) return false;
-    constexpr size_t kMaxLine = 64u * 1024u * 1024u;
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeoutMs));
     size_t scanFrom = 0;
     for (;;) {
         const size_t nl = readBuf_.find('\n', scanFrom);
-        if ((nl != std::string::npos && nl > kMaxLine) ||
-            (nl == std::string::npos && readBuf_.size() > kMaxLine)) {
+        if ((nl != std::string::npos && nl > maxLine) ||
+            (nl == std::string::npos && readBuf_.size() > maxLine)) {
+            oversized_ = true;
             clearLineBuffer(readBuf_);
             shutdown();
             return false;
@@ -211,7 +212,7 @@ bool IpcConn::readLine(std::string& line, int timeoutMs) {
                                         : local_pipe_detail::remainingMs(deadline);
         if (timeoutMs > 0 && !wait) return false;
         char buffer[16384];
-        DWORD want = static_cast<DWORD>(std::min(sizeof buffer, kMaxLine + 1 - readBuf_.size()));
+        DWORD want = static_cast<DWORD>(std::min(sizeof buffer, maxLine + 1 - readBuf_.size()));
         if (timeoutMs == 0) {
             DWORD available = 0;
             if (!PeekNamedPipe((HANDLE)h_, nullptr, 0, nullptr, &available, nullptr)) {

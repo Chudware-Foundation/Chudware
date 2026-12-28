@@ -77,6 +77,7 @@ IpcConn& IpcConn::operator=(IpcConn&& o) noexcept {
         fd_ = o.fd_;
         eof_.store(o.eof_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         readBuf_ = std::move(o.readBuf_);
+        oversized_ = o.oversized_;
         o.fd_ = -1;
         o.eof_.store(false, std::memory_order_relaxed);
         o.readBuf_.clear();
@@ -140,15 +141,15 @@ void IpcConn::shutdown() {
     if (fd_ >= 0) ::shutdown(fd_, SHUT_RDWR);
 }
 
-bool IpcConn::readLine(std::string& line, int timeoutMs) {
+bool IpcConn::readLine(std::string& line, int timeoutMs, std::size_t maxLine) {
     if (fd_ < 0) return false;
-    constexpr size_t kMaxLine = 64u * 1024u * 1024u;
     const auto start = std::chrono::steady_clock::now();
     size_t scanFrom = 0;
     for (;;) {
         size_t nl = readBuf_.find('\n', scanFrom);
-        if ((nl != std::string::npos && nl > kMaxLine) ||
-            (nl == std::string::npos && readBuf_.size() > kMaxLine)) {
+        if ((nl != std::string::npos && nl > maxLine) ||
+            (nl == std::string::npos && readBuf_.size() > maxLine)) {
+            oversized_ = true;
             clearLineBuffer(readBuf_);
             eof_.store(true, std::memory_order_release);
             return false;

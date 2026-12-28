@@ -192,7 +192,7 @@ void IpcConn::shutdown() {
     if (ws_) destroySocket(*ws_);
 }
 
-bool IpcConn::readLine(std::string& line, int timeoutMs) {
+bool IpcConn::readLine(std::string& line, int timeoutMs, std::size_t) {
     if (!ws_) return false;
     auto& st = *ws_;
 

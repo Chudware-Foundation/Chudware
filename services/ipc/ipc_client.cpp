@@ -557,6 +557,10 @@ void EngineClient::retainEventLine(std::string&& line) {
     pendingEvents_.store(true, std::memory_order_release);
 }
 
+// The result of a study has its values at every node, over 64 MiB from about half a million nodes on. The daemon is ours, so
+// this only stops a stream that never ends.
+static constexpr std::size_t kMaxReply = 512u * 1024u * 1024u;
+
 void EngineClient::retainEvent(json&& msg) {
     const auto ev = msg.find("event");
     if (ev == msg.end() || !ev->is_string() || *ev == "daemon.draining" || discardEvents_)
@@ -570,7 +574,7 @@ void EngineClient::pollEventsLocked() {
     std::string line;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
     size_t count = 0;
-    while (conn_.valid() && conn_.readLine(line, 0)) {
+    while (conn_.valid() && conn_.readLine(line, 0, kMaxReply)) {
         if (!discardEvents_) retainEventLine(std::move(line));
         // Reading stays bounded even when a writer continuously publishes.
         if (++count >= 256 || std::chrono::steady_clock::now() >= deadline) {
@@ -609,13 +613,13 @@ bool EngineClient::readResponse(int id, json& out, std::string& err, int timeout
             wait = 200;
         }
         if (cancelled) wait = wait < 0 ? 50 : std::min(wait, 50);
-        if (!conn_.readLine(line, wait)) {
+        if (!conn_.readLine(line, wait, kMaxReply)) {
             // abortPending() half-closes the socket, which reads as EOF: report the abort.
             if (abort_.load(std::memory_order_acquire) ||
                 (cancelled && cancelled->load(std::memory_order_acquire))) continue;
             if (conn_.eof() || !conn_.valid()) {
+                err = conn_.oversized() ? "the engine's answer is larger than 512 MB; use a coarser mesh" : "daemon connection closed";
                 closeConnection();
-                err = "daemon connection closed";
                 return false;
             }
             // A poll slice expired with the peer alive. An unbounded call keeps waiting:

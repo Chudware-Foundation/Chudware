@@ -397,6 +397,20 @@ int main(int argc, char** argv) {
     assert(exchangeLocalPipe(pipeName, "status\n", response, 1024, 1000, err));
     assert(response == "recovered");
     recoveredPeer.join();
+    {
+        const std::string large(3 * 1024 * 1024, 'x');
+        std::thread writer([&] {
+            auto conn = listener.accept(2000);
+            assert(conn.writeLine(large));
+            conn.writeLine(large);  // the reader leaves in the middle of it
+        });
+        IpcConn rx = connectTo(pipeName, err);
+        std::string line;
+        assert(rx.readLine(line, 10000, large.size()) && line == large && !rx.oversized());
+        assert(!rx.readLine(line, 10000, large.size() - 1) && rx.oversized());
+        rx.close();
+        writer.join();
+    }
 
     // accept(timeout) leaves an OVERLAPPED connect alive. close must drain it
     // before freeing its event/heap storage, then allow exclusive-name reuse.
@@ -427,6 +441,10 @@ int main(int argc, char** argv) {
         assert(rx.readLine(line, 10000) && line.empty());
         assert(rx.readLine(line, 10000) && line == "after");
         writer.join();
+        std::thread more([&] { tx.writeLine(large); });
+        assert(!rx.readLine(line, 10000, large.size() - 1) && rx.oversized() && rx.eof());
+        rx.close();
+        more.join();
     }
     assertMode(logs, 0700);
     assertMode(logs / "secret.json", 0600);

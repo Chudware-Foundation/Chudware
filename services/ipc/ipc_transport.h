@@ -54,11 +54,13 @@ public:
     bool valid() const { return fd_ >= 0; }
 #endif
 
-    // Read one \n-terminated line (without the \n). Lines longer than 64 MiB
-    // fail closed. timeoutMs < 0 blocks forever; timeoutMs == 0 is a
+    // Read one \n-terminated line (without the \n). Lines longer than `maxLine`
+    // fail closed, and oversized() then says so. timeoutMs < 0 blocks forever; timeoutMs == 0 is a
     // non-blocking poll. Returns false on timeout, EOF, or error — use eof()
     // to distinguish a dead peer from a timeout.
-    bool readLine(std::string& line, int timeoutMs);
+    static constexpr std::size_t kMaxLine = 64u * 1024u * 1024u;
+    bool readLine(std::string& line, int timeoutMs, std::size_t maxLine = kMaxLine);
+    bool oversized() const { return oversized_; }
     // Non-consuming hangup probe, safe while the owning thread dispatches.
     bool peerDisconnected() const;
     // True while bytes of a line whose end has not arrived yet are buffered. Owning
@@ -94,6 +96,7 @@ public:
 #endif
 
 private:
+    bool oversized_ = false;
 #ifdef _WIN32
     void* h_ = nullptr;   // pipe HANDLE (nullptr = invalid; INVALID_HANDLE_VALUE normalized away)
     void* ev_ = nullptr;  // read completion; reads and writes may run concurrently
