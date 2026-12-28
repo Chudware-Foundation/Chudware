@@ -1601,6 +1601,15 @@ void buildStates() {
     };
     s.push_back({"modal_elastic", "sim_new_modal", elastic, true});
     s.push_back({"modal_elastic_setup", "sim_new_modal", elastic, false, 60, "@Fixtures"});
+    const auto fibres = [](AppState& st, json& d) {  // they all run along x
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["material"] = {{"name", "Fibres along X"}, {"E1_mpa", 120000.0}, {"E2_mpa", 8000.0}, {"E3_mpa", 8000.0}, {"G12_mpa", 4500.0}, {"G13_mpa", 4500.0},
+                         {"G23_mpa", 3000.0}, {"nu12", 0.3}, {"nu13", 0.3}, {"nu23", 0.35}, {"density_g_cm3", 1.55}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"modal_fibres", "sim_new_modal", fibres, true});
+    s.push_back({"modal_fibres_settings", "sim_new_modal", fibres, false, 60, "@Material"});
     s.push_back({"static_elastic", "sim_new_static", [](AppState& st, json& d) {
         d["fixtures"] = json::array({gives(bottom(st), {2e4, 2e4, 5e4})});
         d["loads"] = json::array({force(wallTop(st), 0, 0, -1000)});

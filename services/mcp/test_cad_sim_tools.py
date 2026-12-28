@@ -2701,6 +2701,24 @@ def test_modal_takes_a_material_per_body_and_bonds_what_touches(two_faces, monke
             sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
 
 
+def test_modal_takes_a_material_that_is_stiffer_in_some_directions():
+    core = {"E1_mpa": 1, "E2_mpa": 1, "E3_mpa": 1000, "G12_mpa": 1, "G23_mpa": 150, "G13_mpa": 300, "nu12": 0.3, "nu13": 0, "nu23": 0,
+            "density_g_cm3": 0.05, "axis1": [1, 0, 0], "axis3": [0, 0, 1]}
+    resolve = sim_tools._resolve_study_material
+    both = {"per_body": {"2": {**core, "name": "honeycomb"}}, "default": {"E_mpa": 70000, "nu": 0.33, "density_g_cm3": 2.7}}
+    study = {"material": resolve(both, "modal")}
+    assert study["material"]["per_body"]["2"] == {**core, "name": "honeycomb"}
+    sim_tools.simjobs._validate_material("sim_run_modal", study, ("E_mpa", "nu", "density_g_cm3"))
+    with pytest.raises(ValueError, match="does not support a material with directions"):
+        sim_tools.simjobs._validate_material("sim_run_static", study, ("E_mpa", "nu", "yield_mpa"))
+    for change, why in (({"yield_mpa": 2}, "Unknown: yield_mpa"), ({"G13_mpa": None}, "Missing: G13_mpa"), ({"axis1": [1, 0]}, "axis1 must be a direction"),
+                        ({"G23_mpa": 150e6}, "looks like Pa"), ({"density_g_cm3": 50}, "looks like kg/m3")):
+        with pytest.raises(ValueError, match=why):
+            resolve({**core, **change}, "modal")
+    with pytest.raises(ValueError, match="run_fea_modal and run_fea_frequency_response only"):
+        resolve(core, "static")
+
+
 def test_a_body_without_a_yield_strength_is_refused_like_a_part_without_one():
     """250 MPa was put in for it, and the safety factor of a weak plastic read five times too high."""
     plastic = {"E_mpa": 2100, "nu": 0.37, "density_g_cm3": 1.27}

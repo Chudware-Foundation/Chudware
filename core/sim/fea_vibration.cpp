@@ -474,7 +474,8 @@ ShakenStress shaken_by_sine(const ShakenPart& part, const BaseMotion& motion, co
     for (std::size_t w = 0; w < sweep.size(); ++w)
         course.push_back(out.held_used[tiring] * (then > 0.0 ? swing_there(out.waves.col(static_cast<Eigen::Index>(w))) / then : 1.0));
     std::set<double> slopes;  // the face can be of several materials
-    for (const int node : part.fixed_nodes) slopes.insert(slope[static_cast<std::size_t>(node)]);
+    for (const int node : part.fixed_nodes)
+        if (part.unjudged.empty() || !part.unjudged[static_cast<std::size_t>(node)]) slopes.insert(slope[static_cast<std::size_t>(node)]);
     for (const double k : slopes) {
         double fastest = 0.0, all = 0.0;
         for (std::size_t w = 0; w < sweep.size(); ++w) {
@@ -634,6 +635,7 @@ ShakenStress shaken_at_random(const ShakenPart& part, const BaseMotion& motion, 
         if (out.held_node >= 0)
             for (const int node : part.fixed_nodes) {  // they can be of several materials
                 const std::size_t i = static_cast<std::size_t>(node);
+                if (!part.unjudged.empty() && part.unjudged[i]) continue;
                 out.held_life_s = std::min(out.held_life_s, random_life_s(out.held_used[s] / motion.sigmas, rate[static_cast<std::size_t>(out.held_node)],
                                                                           limit[i], ultimate[i]));
             }

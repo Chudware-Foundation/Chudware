@@ -1068,18 +1068,20 @@ bool tet10_stress(const std::vector<double>& points, const int* el, const Eigen:
     return true;
 }
 
+Eigen::Matrix<double, 6, 6> stiffness_of(const FeaMaterial& m) {
+    if (m.stiffness_mpa) return Eigen::Map<const Eigen::Matrix<double, 6, 6>>(m.stiffness_mpa->data());
+    const double mu = m.E_mpa / (2.0 * (1.0 + m.nu));
+    return elasticity(2.0 * mu * m.nu / (1.0 - 2.0 * m.nu), mu);
+}
+
 }  // namespace
 
 std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<double>& points, const std::vector<int>& tets,
                                                           double E_mpa, double nu, const FeaMaterials& materials,
                                                           const double* u, std::vector<double>* scatter) {
     std::vector<Eigen::Matrix<double, 6, 6>> C;
-    const auto add = [&](double E, double poisson) {
-        const double mu = E / (2.0 * (1.0 + poisson));
-        C.push_back(elasticity(2.0 * mu * poisson / (1.0 - 2.0 * poisson), mu));
-    };
-    for (const FeaMaterial& m : materials.materials) add(m.E_mpa, m.nu);
-    if (C.empty()) add(E_mpa, nu);
+    for (const FeaMaterial& m : materials.materials) C.push_back(stiffness_of(m));
+    if (C.empty()) C.push_back(stiffness_of({E_mpa, nu, 0.0}));
     std::vector<Eigen::Matrix<double, 6, 1>> mean(points.size() / 3, Eigen::Matrix<double, 6, 1>::Zero());
     std::vector<double> share(mean.size(), 0.0), squares(scatter ? mean.size() : 0, 0.0);
     std::vector<int> material(squares.size(), -1);
@@ -1136,9 +1138,8 @@ std::vector<double> fea_mesh_energy_error(const std::vector<double>& points, con
             const auto of_another = [&](std::size_t e) {
                 return !materials.elem_material.empty() && materials.elem_material[e] != m;
             };
-            if (!materials.materials.empty()) E_mpa = materials.materials[m].E_mpa, nu = materials.materials[m].nu;
-            const double mu = E_mpa / (2.0 * (1.0 + nu));
-            const Eigen::Matrix<double, 6, 6> C = elasticity(2.0 * mu * nu / (1.0 - 2.0 * nu), mu),
+            const Eigen::Matrix<double, 6, 6> C = stiffness_of(materials.materials.empty() ? FeaMaterial{E_mpa, nu, 0.0}
+                                                                                           : materials.materials[m]),
                                               compliance = C.inverse();
             std::vector<Six> mean(nodes, Six::Zero());
             std::vector<double> share(nodes, 0.0);

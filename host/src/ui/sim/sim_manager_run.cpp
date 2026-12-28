@@ -1263,7 +1263,7 @@ void SimManager::finishStaticModalPrep(
         failStaticModalPrep(st, prep, "This study takes one material for the whole part.");
         return;
       }
-      auto material = study["material"];
+      auto material = record["material"].contains("E1_mpa") ? nlohmann::json::object() : study["material"];
       material.update(record["material"]);
       study["material"] = std::move(material);
     }

@@ -765,6 +765,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         double lam, mu;
         lame(m.E_mpa, m.nu, lam, mu);
         constants.push_back({elasticity(lam, mu), m.density_g_cm3 * 1e-3});
+        if (m.stiffness_mpa) constants.back().C = Eigen::Map<const Eigen::Matrix<double, 6, 6>>(m.stiffness_mpa->data());
         if (!constants.back().C.allFinite()) {
             res.error = "fea_modal: material constants overflowed";
             return res;

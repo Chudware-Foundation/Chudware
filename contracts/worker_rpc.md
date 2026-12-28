@@ -5642,3 +5642,13 @@ which only `ranges` uses and repeats in `ranges.judged_by`. `ranges.results[]` h
 range is that of the factor in `follows`, put into the S-N curve, and null stands for no crack within `endless_above` cycles. `cycles` is missing for a
 part that yields on the first load. For every study with `ranges`, the warning `margin_within_range:` names the factors that are 1 or more as entered
 and below 1 at the low end of their range, and the shares of a bolt's or weld's limit that rise above 1. `run_fea_sensitivity` takes `analysis: "fatigue"`.
+
+## Materials that are stiffer in some directions (2026-12-27, additive)
+
+`study.material`, or an entry or the default of `material.per_body`, of `sim_run_modal`, with and without `base_motion`, can be `{E1_mpa, E2_mpa, E3_mpa, G12_mpa,
+G23_mpa, G13_mpa, nu12, nu13, nu23, density_g_cm3, axis1, axis3}`, all of them needed, and a `name`. `axis1` and `axis3` are directions `[x, y, z]` of the
+part at a right angle, and axis 2 is `axis3` cross `axis1`. `nu12` is the shrinkage along 2 for each unit of stretch along 1, so `nu21 = nu12 E2 / E1`.
+Numbers that no elastic material can have are refused, and so are `E_mpa`, `nu`, `alpha_per_k` and strengths beside them.
+With `base_motion`, `shaking` shows the von Mises stress of such a body in its fields, but no summary, safety factor or life counts it, and the warning
+`direction_not_judged:` names it. Where the whole part is of such a material there is no safety factor, and the stress in the summary is only a measure.
+`bolts`, `welds` and `temperature` are refused with it, and every other solver refuses the material. `study.scatter.stiffness` varies all six moduli.

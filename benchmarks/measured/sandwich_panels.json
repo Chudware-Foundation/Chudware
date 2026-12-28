@@ -1,0 +1,17 @@
+{
+ "title": "Natural frequencies of square sandwich panels with aluminium facings and cores of honeycomb and foam, free at all edges",
+ "source": "C. A. Powell, Jr., and D. G. Stephens, Vibrational Characteristics of Sandwich Panels in a Reduced-Pressure Environment, NASA TN D-3549, 1966, table I and figure 5",
+ "url": "https://ntrs.nasa.gov/citations/19660024166",
+ "measured_with": "Accelerometers on the panel, which rested on soft springs on a shaker, at a pressure of 1 torr. Without the springs, hung and struck, one panel read 0.2 to 0.9 percent lower.",
+ "repeatability": "Not stated.",
+ "side_in": 36.0,
+ "facing": {"thickness_in": 0.016, "material": "2024-T6 aluminium", "E_mpa": 73100.0, "nu": 0.33, "from": "The report names the alloy. The moduli are handbook values."},
+ "honeycomb": {"wall_in": 0.003, "E_mpa": 70000.0, "nu": 0.33, "from": "The report gives the cells and their walls, but no moduli and no alloy. Those of the core follow from both for hexagonal cells of which every third wall is double (Kelsey, Gellatly and Clark, 1958): G across the ribbon t / d of that of the metal, along it 1.50 to 1.67 times as much, taken as 1.58, and E through the panel 8 t / 3 d."},
+ "foam": {"G_mpa": 3.447, "nu": 0.3, "from": "The report gives about 500 psi for the light foam and nothing for the heavy one, 10.1F, which is left out here."},
+ "modes": ["corners up and down in turn", "sides up and down in turn", "middle against the rim"],
+ "panels": [
+  {"name": "5.2H", "core_in": 1.005, "core_kg_m3": 83.0, "mass_kg": 3.90, "cell_in": 0.25, "measured": [117.5, 181.1, 226.5], "report_plate_theory": [124.4, 183.3, 227.8]},
+  {"name": "3.6H", "core_in": 0.990, "core_kg_m3": 58.0, "mass_kg": 3.43, "cell_in": 0.375, "measured": [120.4, 185.0, 232.0], "report_plate_theory": [130.9, 192.9, 239.7]},
+  {"name": "2.1F", "core_in": 1.025, "core_kg_m3": 34.0, "mass_kg": 2.54, "cell_in": null, "measured": [88.5, 117.1, 141.3], "report_plate_theory": [158.2, 232.8, 289.6]}
+ ]
+}

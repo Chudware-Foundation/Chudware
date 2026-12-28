@@ -14,7 +14,7 @@ Three kinds of statement appear here. Keep them apart:
 |---|---|---|
 | **Proof** | A mathematical argument. If the assumptions hold, the conclusion holds. | Certain, given the assumptions |
 | **Test** | The compiled solver was run and compared with the proof's prediction. | Strong evidence that the code does what the proof says. Not a proof of the code: a test covers the cases it runs |
-| **Validation** | A real part was measured and compared with the result. | The only evidence that the *assumptions* fit your part. [Three published sets](../../benchmarks/measured/README.md), of simple metal test pieces, are compared; **none of your part** |
+| **Validation** | A real part was measured and compared with the result. | The only evidence that the *assumptions* fit your part. [Seven published sets](../../benchmarks/measured/README.md), of simple test pieces, are compared; **none of your part** |
 
 So the honest summary is: the method is proven, the code is tested against the proofs, and
 your model of the real part is your responsibility to justify. Nothing here is a
@@ -36,7 +36,7 @@ they are about a different part from yours.
 | A1 | Continuum | The material is a solid block with no gaps, layers or grains that matter at the size you care about. | Lattices, infill prints, composites modelled as solid, cracks |
 | A2 | Equilibrium | Nothing accelerates: the forces on every small piece cancel. (Modal analysis replaces this with force = mass × acceleration. A steady acceleration or rotation counts as a pull on the part, P19.) | Impact, dropped parts, fast machinery |
 | A3 | Small movement | The part barely changes shape, so forces can be balanced on the undeformed shape. | Thin flexible parts, large rotations, snap-fits. Section 4 gives numbers |
-| A4 | Hooke's law | Stress is proportional to strain, equally in every direction. Stiffness `E > 0`, Poisson ratio `−1 < ν < 1/2`. | Yielding (see P15), rubber, printed or rolled parts with a grain, creep, temperature-dependent properties |
+| A4 | Hooke's law | Stress is proportional to strain, equally in every direction. Stiffness `E > 0`, Poisson ratio `−1 < ν < 1/2`. Frequency and vibration studies also take a stiffness for each direction (P1). | Yielding (see P15), rubber, printed or rolled parts with a grain, creep, temperature-dependent properties |
 | A5 | Supported | The supports stop the part from sliding or spinning freely. | A fixture that misses a direction. A free part is refused |
 | A6 | Loads and supports are as drawn | The forces, fixed faces and material values entered are the real ones. | Very often. Usually the largest error in real work |
 | A7 | The mesh fills the part | Elements fit together without gaps and are not folded inside out. | Folded elements are refused (P9). Faceting of curved faces shrinks with refinement |
@@ -91,6 +91,10 @@ proof here cites a check that does not exist.
 6. `K (tr ε)² = 3K · (tr ε)²/3`, so the sum is at least `min(3K, 2μ) · |ε|²`. ∎
 
 As `ν → 1/2`, `K → ∞`. That is why nearly incompressible materials are difficult (section 4).
+
+**With another stiffness in each direction** (`E1_mpa` and so on, in frequency and vibration studies) `C` is the inverse of a symmetric table
+of nine numbers. The claim holds with `c` as its smallest eigenvalue. The solver computes the eigenvalues and refuses numbers that make one
+of them zero or negative. The proofs of P2 to P6 and P13 use nothing else about `C`, so they hold unchanged.
 
 **Checked by.** [algebra] `test_strain_energy_is_a_sum_of_two_squares`
 
@@ -606,6 +610,11 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
 [C++] `a mass on a wide face swings as if every node of the face carried it`
+[C++] `modal: a block that is stiffer in some directions vibrates exactly as the theory says`
+[C++] `modal: a part cut at an angle to its fibres is as stiff as the theory says`
+[C++] `modal: turning a part together with the directions of its material changes nothing`
+[C++] `measured: free sandwich panels with honeycomb and foam cores`
+[C++] `a strip with a honeycomb core swings as sandwich theory says, and only its facings are judged`
 [C++] `modal: the size of an attached unit slows how it rocks and twists as the theory says`
 [C++] `the size of an attached unit counts for the frequencies, not for its weight at rest`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
@@ -1743,6 +1752,37 @@ good as the stiffness given. A rigid fixture is the upper limit: with it every f
 `study.scatter.supports` shows what an uncertain stiffness does.
 
 To run it again: `test_soft_supports`.
+
+### Honeycomb cores and fibres that run one way
+
+A frequency or vibration study takes a stiffness for each direction of a material.
+
+| Part | Theory | Chudware |
+|---|---|---|
+| Block whose faces slide freely in their plane, 12 modes, for two layouts of the directions | Exact, three waves at right angles | at most 0.13 % high |
+| Slender bar cut along its fibres, at 30 degrees and across them | Beam with the modulus of that direction: 97.07, 38.90 and 25.54 Hz | 96.85, 39.16 and 25.58 Hz |
+| Any part turned in space with the directions of its material | No change | none |
+| Strip with two aluminium facings and a honeycomb core, held at one end, meshed from three solids | Beam that bends and shears: 233.96 and 1006.6 Hz | 235.42 (+0.6 %) and 1021.8 (+1.5 %) |
+
+NASA measured square panels of 36 inches with aluminium facings of 0.016 inch and a core of about one inch, free at all edges
+([TN D-3549](https://ntrs.nasa.gov/citations/19660024166), 1966). The stiffness of the honeycombs follows from their cells and walls. For the foam
+the report gives about 500 psi. The panels are drawn as three solids and meshed with elements of 20 mm:
+
+| Panel | Measured (Hz) | Chudware | Plate theory of the report, stiff in shear |
+|---|---|---|---|
+| Honeycomb, 83 kg/m³ | 117.5, 181.1, 226.5 | +1.5, −1.7, −0.8 % | +5.9, +1.2, +0.6 % |
+| Honeycomb, 58 kg/m³ | 120.4, 185.0, 232.0 | +3.3, +0.7, +1.2 % | +8.7, +4.3, +3.3 % |
+| Foam, 34 kg/m³ | 88.5, 117.1, 141.3 | +8.1, +24.3, +12.0 % | +79, +99, +105 % |
+
+The foam panel is not a mesh error: a separate calculation, of a plate that bends and shears as a sum of polynomials, gives the same frequencies
+within 0.5 % for all three panels. A softer foam would fit better, but no single modulus fits its three frequencies, and the cause is not known. So
+measure the shear modulus of a soft core, or give `scatter` a wide range for it. Elements of 30 mm read up to 2 % higher than those of 20 mm.
+
+Limits. The strength of such a material is not judged, because one number cannot hold in every direction: look up the shear strength of the core
+and the pull on its glue yourself. A layup given as one body with average numbers has the wrong bending stiffness, because the outer plies count most
+there. Give each ply its body. Static, fatigue, buckling and contact studies refuse such a material.
+
+To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`.
 
 ### Heat that presses on a held part
 

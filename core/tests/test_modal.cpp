@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "sim/directional_material.h"
 #include "sim/fea_modal.h"
 #include "sim/fea_vibration.h"
 #include "sim/support_forces.h"
@@ -1123,6 +1124,232 @@ TEST_CASE("benchmark: NAFEMS FV12, FV32 and FV52 natural frequencies") {
         const auto carried = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, rho, {}, 10, 10, {}, {}, {}, {}, Eigen::Vector3d::UnitX(), {}, rollers);
         CHECK((!carried.ok && carried.error.find("need supports") != std::string::npos));
     }
+}
+
+// Nine moduli that differ, in the axes given.
+nlohmann::json fibre_block(std::array<double, 3> axis1, std::array<double, 3> axis3) {
+    return {{"E1_mpa", 130000}, {"E2_mpa", 9000}, {"E3_mpa", 14000}, {"G12_mpa", 5000}, {"G23_mpa", 3000}, {"G13_mpa", 7000},
+            {"nu12", 0.3}, {"nu13", 0.25}, {"nu23", 0.4}, {"axis1", axis1}, {"axis3", axis3}};
+}
+
+chudware::sim::FeaMaterials all_of(const nlohmann::json& material, double density, std::size_t elements) {
+    const auto read = chudware::sim::read_directional(material);
+    REQUIRE_MESSAGE(read.error.empty(), read.error);
+    chudware::sim::FeaMaterials table;
+    table.materials = {{read.largest_modulus_mpa, 0.0, 250.0, density}};
+    table.materials[0].stiffness_mpa = read.stiffness_mpa;
+    table.elem_material.assign(elements, 0);
+    return table;
+}
+
+// A block between six smooth walls. Its waves u = A sin(px) cos(qy) cos(rz), and so on, meet the walls exactly, and
+// (Christoffel - density w^2) A = 0 gives three frequencies for each p, q, r. Every modulus takes part.
+TEST_CASE("modal: a block that is stiffer in some directions vibrates exactly as the theory says") {
+    const double L[3] = {60, 40, 30}, rho = 1.6, pi = std::acos(-1.0);
+    const auto m = to_tet10(beam_mesh_rect(L[0], L[1], L[2], 12, 9, 7));
+    std::vector<int> rollers;
+    for (int i = 0; i < static_cast<int>(m.pts.size() / 3); ++i)
+        for (int k = 0; k < 3; ++k)
+            if (const double x = m.pts[static_cast<std::size_t>(3 * i + k)]; x < 1e-9 || x > L[k] - 1e-9) rollers.push_back(3 * i + k);
+    // Which axis of the material lies along x, y and z.
+    for (const auto& [axis1, axis3, own] : {std::tuple{std::array{1.0, 0.0, 0.0}, std::array{0.0, 0.0, 1.0}, std::array{0, 1, 2}},
+                                            std::tuple{std::array{0.0, 0.0, 1.0}, std::array{0.0, 1.0, 0.0}, std::array{1, 2, 0}}}) {
+        const auto given = fibre_block(axis1, axis3);
+        Eigen::Matrix3d compliance;
+        const double E[3] = {130000, 9000, 14000};
+        compliance << 1 / E[0], -0.3 / E[0], -0.25 / E[0], -0.3 / E[0], 1 / E[1], -0.4 / E[1], -0.25 / E[0], -0.4 / E[1], 1 / E[2];
+        const Eigen::Matrix3d C = compliance.inverse();
+        const double G[3][3] = {{0, 5000, 7000}, {5000, 0, 3000}, {7000, 3000, 0}};
+        std::vector<double> exact;
+        for (int p = 0; p < 7; ++p)
+            for (int q = 0; q < 7; ++q)
+                for (int r = 0; r < 7; ++r) {
+                    const double k[3] = {p * pi / L[0], q * pi / L[1], r * pi / L[2]};
+                    Eigen::Matrix3d wave = Eigen::Matrix3d::Zero();
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j)
+                            if (i != j) {
+                                wave(i, i) += G[own[i]][own[j]] * k[j] * k[j];
+                                wave(i, j) = (C(own[i], own[j]) + G[own[i]][own[j]]) * k[i] * k[j];
+                            } else wave(i, i) += C(own[i], own[i]) * k[i] * k[i];
+                    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> waves(wave);
+                    // Along a direction without a wave the sine is zero everywhere, so that motion is none.
+                    for (int i = 0; i < 3; ++i) {
+                        bool real = true;
+                        for (int j = 0; j < 3; ++j)
+                            if (k[j] == 0.0 && std::abs(waves.eigenvectors()(j, i)) > 1e-9) real = false;
+                        if (real && waves.eigenvalues()[i] > 0) exact.push_back(std::sqrt(waves.eigenvalues()[i] * 1e6 / (rho * 1e-3)) / (2 * pi));
+                    }
+                }
+        std::sort(exact.begin(), exact.end());
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 1, 0, 1, {}, 12, 10, {}, {}, all_of(given, rho, m.tets.size() / 10), {}, {}, {}, rollers);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK((r.n_rigid_modes == 0 && r.all_counted));
+        double most = 0;
+        for (std::size_t i = 0; i < 12; ++i) {
+            CHECK(r.freqs_hz[i] == doctest::Approx(exact[i]).epsilon(0.002));
+            most = std::max(most, r.freqs_hz[i] / exact[i] - 1);
+        }
+        MESSAGE("12 modes from ", exact[0], " Hz to ", exact[11], " Hz, at most ", 100 * most, " % high");
+    }
+}
+
+TEST_CASE("modal: a part cut at an angle to its fibres is as stiff as the theory says") {
+    const double length = 300, a = 6, rho = 1.6, pi = std::acos(-1.0);
+    const Mesh10 m = to_tet10(beam_mesh_rect(length, a, a, 60, 2, 2));
+    for (const double degrees : {0.0, 30.0, 90.0}) {
+        const double c = std::cos(degrees * pi / 180), s = std::sin(degrees * pi / 180);
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 1, 0, 1, m.fixed, 2, 10, {}, {},
+                                                   all_of(fibre_block({c, s, 0}, {0, 0, 1}), rho, m.tets.size() / 10));
+        REQUIRE_MESSAGE(r.ok, r.error);
+        // Stiffness of a slim strip along x (Jones, Mechanics of Composite Materials, off-axis modulus).
+        const double E = 1 / (std::pow(c, 4) / 130000 + (1 / 5000.0 - 2 * 0.3 / 130000) * c * c * s * s + std::pow(s, 4) / 9000);
+        const double beam = 1.8751 * 1.8751 / (2 * pi) * std::sqrt(E * 1e6 * a * a / 12 / (rho * 1e-3 * std::pow(length, 4)));
+        MESSAGE(degrees, " degrees: ", r.freqs_hz[0], " and ", r.freqs_hz[1], " Hz, slim beam ", beam, " Hz");
+        for (int i = 0; i < 2; ++i) CHECK(r.freqs_hz[static_cast<std::size_t>(i)] == doctest::Approx(beam).epsilon(0.01));
+    }
+}
+
+TEST_CASE("modal: turning a part together with the directions of its material changes nothing") {
+    const Mesh10 m = to_tet10(beam_mesh_rect(80, 30, 12, 6, 3, 2));
+    const Eigen::Matrix3d turn = Eigen::AngleAxisd(0.9, Eigen::Vector3d(1, -2, 0.7).normalized()).toRotationMatrix();
+    const auto free = [&](bool turned) {
+        auto points = m.pts;
+        Eigen::Vector3d one = Eigen::Vector3d(0.6, 0.8, 0), three = Eigen::Vector3d::UnitZ();
+        if (turned) {
+            one = turn * one, three = turn * three;
+            for (std::size_t i = 0; i < points.size(); i += 3) {
+                const Eigen::Vector3d at = turn * Eigen::Vector3d(points[i], points[i + 1], points[i + 2]);
+                for (int k = 0; k < 3; ++k) points[i + static_cast<std::size_t>(k)] = at[k];
+            }
+        }
+        const auto r = chudware::sim::fea_modal_solve(points, m.tets, 1, 0, 1, {}, 14, 10, {}, {},
+                                                   all_of(fibre_block({one[0], one[1], one[2]}, {three[0], three[1], three[2]}), 1.6, m.tets.size() / 10));
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(r.n_rigid_modes == 6);
+        return r;
+    };
+    const auto straight = free(false), turned = free(true);
+    for (std::size_t i = 6; i < 14; ++i) {
+        CHECK(turned.freqs_hz[i] == doctest::Approx(straight.freqs_hz[i]).epsilon(1e-8));
+        CHECK(turned.mesh_error[i] == doctest::Approx(straight.mesh_error[i]).epsilon(1e-5));
+        CHECK(turned.mesh_error[i] < 0.1);
+    }
+    // One that is as stiff in every direction, described both ways.
+    const double E = 70000, nu = 0.33, G = E / (2 * (1 + nu));
+    const nlohmann::json even = {{"E1_mpa", E}, {"E2_mpa", E}, {"E3_mpa", E}, {"G12_mpa", G}, {"G23_mpa", G}, {"G13_mpa", G},
+                                 {"nu12", nu}, {"nu13", nu}, {"nu23", nu}, {"axis1", {0.6, 0.8, 0}}, {"axis3", {0, 0, 1}}};
+    const auto one = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, 2.7, m.fixed, 6, 10);
+    const auto other = chudware::sim::fea_modal_solve(m.pts, m.tets, 1, 0, 1, m.fixed, 6, 10, {}, {}, all_of(even, 2.7, m.tets.size() / 10));
+    REQUIRE((one.ok && other.ok));
+    for (std::size_t i = 0; i < 6; ++i) CHECK(other.freqs_hz[i] == doctest::Approx(one.freqs_hz[i]).epsilon(1e-9));
+}
+
+// Another way to the same frequencies: a free square plate that bends (D), shears (S) and weighs `mass` per area, whose movement and two
+// turns are each a sum of 12 x 12 Legendre polynomials. The first three vibrations in Hz.
+std::array<double, 3> free_shear_plate(double side, double D, double nu, double S, double mass, double turning) {
+    constexpr int n = 12, points = 16;
+    Eigen::MatrixXd rule = Eigen::MatrixXd::Zero(points, points);  // Gauss points as the eigenvalues of Golub and Welsch
+    for (int i = 1; i < points; ++i) rule(i, i - 1) = rule(i - 1, i) = i / std::sqrt(4.0 * i * i - 1.0);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> gauss(rule);
+    Eigen::MatrixXd P(n, points), slope = Eigen::MatrixXd::Zero(n, points);
+    for (int g = 0; g < points; ++g) {
+        const double x = gauss.eigenvalues()[g];
+        P(0, g) = 1, P(1, g) = x, slope(1, g) = 1;
+        for (int i = 2; i < n; ++i) {
+            P(i, g) = ((2 * i - 1) * x * P(i - 1, g) - (i - 1) * P(i - 2, g)) / i;
+            slope(i, g) = slope(i - 2, g) + (2 * i - 1) * P(i - 1, g);
+        }
+    }
+    const Eigen::VectorXd weight = 2 * gauss.eigenvectors().row(0).array().square().matrix().transpose();
+    const double half = side / 2;
+    const Eigen::MatrixXd one = half * P * weight.asDiagonal() * P.transpose(), two = slope * weight.asDiagonal() * slope.transpose() / half,
+                          mix = slope * weight.asDiagonal() * P.transpose();
+    const auto both = [&](const Eigen::MatrixXd& x, const Eigen::MatrixXd& y) {
+        Eigen::MatrixXd out(n * n, n * n);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) out.block(i * n, j * n, n, n) = x(i, j) * y;
+        return out;
+    };
+    constexpr int N = n * n;
+    const Eigen::MatrixXd xx = both(two, one), yy = both(one, two), all = both(one, one), xy = both(mix, mix.transpose());
+    Eigen::MatrixXd K = Eigen::MatrixXd::Zero(3 * N, 3 * N), M = K;
+    K.block(0, 0, N, N) = S * (xx + yy);
+    K.block(0, N, N, N) = -S * both(mix, one), K.block(0, 2 * N, N, N) = -S * both(one, mix);
+    K.block(N, N, N, N) = D * (xx + (1 - nu) / 2 * yy) + S * all, K.block(2 * N, 2 * N, N, N) = D * (yy + (1 - nu) / 2 * xx) + S * all;
+    K.block(N, 2 * N, N, N) = D * (nu * xy + (1 - nu) / 2 * xy.transpose());
+    K = Eigen::MatrixXd(K.selfadjointView<Eigen::Upper>());
+    M.block(0, 0, N, N) = mass * all, M.block(N, N, N, N) = M.block(2 * N, 2 * N, N, N) = turning * all;
+    const Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> modes(K, M, Eigen::EigenvaluesOnly);
+    std::array<double, 3> hz{};
+    for (int i = 0; i < 3; ++i) hz[static_cast<std::size_t>(i)] = std::sqrt(modes.eigenvalues()[3 + i]) / (2 * std::acos(-1.0));
+    return hz;
+}
+
+// NASA TN D-3549 (Powell and Stephens, 1966): square panels with aluminium facings, on soft springs at 1 torr. Sizes, weights and
+// measured frequencies are from its table I and figure 5. It names no moduli but the shear modulus of the light foam, about 500 psi.
+// Those of the honeycomb follow from its cells and the 0.003 in of their walls, of which every third one is double (Kelsey, Gellatly
+// and Clark, 1958): shear t / d of that of the metal across the ribbon, and 1.5 to 1.67 times as much along it.
+TEST_CASE("measured: free sandwich panels with honeycomb and foam cores") {
+    const double inch = 25.4, side = 36 * inch, facing = 0.016 * inch, E = 73100, nu = 0.33, wall = 70000;
+    struct Panel { const char* name; double core_in, core_density, mass_g, cell_in; std::array<double, 3> measured, plate_theory; };
+    for (const Panel& panel : {Panel{"5.2H", 1.005, 0.083, 3900, 0.25, {117.5, 181.1, 226.5}, {124.4, 183.3, 227.8}},
+                               Panel{"3.6H", 0.990, 0.058, 3430, 0.375, {120.4, 185.0, 232.0}, {130.9, 192.9, 239.7}},
+                               Panel{"2.1F", 1.025, 0.034, 2540, 0.0, {88.5, 117.1, 141.3}, {158.2, 232.8, 289.6}}}) {
+        const double core = panel.core_in * inch;
+        Mesh corners = beam_mesh_rect(side, side, 4, 16, 16, 4);
+        const double height[5] = {0, facing, facing + core / 2, facing + core, 2 * facing + core};
+        for (std::size_t i = 2; i < corners.pts.size(); i += 3) corners.pts[i] = height[std::lround(corners.pts[i])];
+        const Mesh10 m = to_tet10(corners);
+        chudware::sim::FeaMaterials table;
+        // What the facings and the core do not weigh is glue, and lies on the facings.
+        table.materials = {{E, nu, 250.0, (panel.mass_g / (side * side) - panel.core_density * 1e-3 * core) / (2 * facing) * 1e3},
+                           {10.0, 0.0, 250.0, panel.core_density}};
+        if (panel.cell_in > 0) {
+            const double thin = 0.003 / panel.cell_in, G = wall / (2 * (1 + nu));
+            const auto honeycomb = chudware::sim::read_directional(
+                {{"E1_mpa", 1}, {"E2_mpa", 1}, {"E3_mpa", 8.0 / 3 * thin * wall}, {"G12_mpa", 1}, {"G23_mpa", thin * G}, {"G13_mpa", 1.58 * thin * G},
+                 {"nu12", 0.3}, {"nu13", 0}, {"nu23", 0}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}});
+            REQUIRE_MESSAGE(honeycomb.error.empty(), honeycomb.error);
+            table.materials[1].E_mpa = honeycomb.largest_modulus_mpa, table.materials[1].stiffness_mpa = honeycomb.stiffness_mpa;
+        } else table.materials[1].nu = 0.3, table.materials[1].E_mpa = 2 * 1.3 * 3.447;
+        for (std::size_t t = 0; t < m.tets.size(); t += 10) {
+            double z = 0;
+            for (int k = 0; k < 4; ++k) z += m.pts[static_cast<std::size_t>(3 * m.tets[t + static_cast<std::size_t>(k)] + 2)] / 4;
+            table.elem_material.push_back(z > facing && z < facing + core ? 1 : 0);
+        }
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, 1, 0, 1, {}, 9, 10, {}, {}, table);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK((r.n_rigid_modes == 6 && r.all_counted));
+        CHECK(r.mass_g == doctest::Approx(panel.mass_g).epsilon(1e-6));
+        const double h = core + 2 * facing, along = panel.cell_in > 0 ? 0.003 / panel.cell_in * wall / (2 * (1 + nu)) : 3.447;
+        const auto plate = free_shear_plate(side, E * (std::pow(h, 3) - std::pow(core, 3)) / 12 / (1 - nu * nu), nu,
+                                            (panel.cell_in > 0 ? 1.29 : 1.0) * along * std::pow(core + facing, 2) / core, panel.mass_g * 1e-6 / (side * side),
+                                            table.materials[0].density_g_cm3 * 1e-9 * facing * std::pow(core + facing, 2) / 2);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double off = 100 * (r.freqs_hz[6 + i] / panel.measured[i] - 1);
+            CHECK(r.freqs_hz[6 + i] == doctest::Approx(plate[i]).epsilon(0.005));
+            // The light foam is soft enough for its modulus to matter most, and the report gives that only as about 500 psi.
+            if (panel.cell_in > 0) CHECK(std::abs(off) < 4);
+            else CHECK((off > 5 && off < 30));
+            MESSAGE(std::string(panel.name), " mode ", i + 1, ": ", r.freqs_hz[6 + i], " Hz, measured ", panel.measured[i], ", ", off, " %, plate theory ",
+                    100 * (panel.plate_theory[i] / panel.measured[i] - 1), " %");
+        }
+    }
+}
+
+TEST_CASE("a material that no real one can be is refused") {
+    const auto why = [](const char* key, nlohmann::json value) {
+        auto m = fibre_block({1, 0, 0}, {0, 0, 1});
+        m[key] = std::move(value);
+        return chudware::sim::read_directional(m).error;
+    };
+    CHECK(why("nu12", 0.3).empty());
+    CHECK(why("nu12", 4.0).find("more work") != std::string::npos);
+    CHECK(why("G13_mpa", 0).find("G13_mpa above 0") != std::string::npos);
+    CHECK(why("axis1", {1, 0, 1}).find("right angle") != std::string::npos);
+    CHECK(why("axis3", {0, 0, 0}).find("axis3 as a direction") != std::string::npos);
+    CHECK(why("yield_mpa", 400).find("no yield_mpa") != std::string::npos);
 }
 
 TEST_CASE("half of a free panel on its plane of symmetry swings as the whole does") {

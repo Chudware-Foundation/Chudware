@@ -571,6 +571,9 @@ def _json_text(value: Any, label: str) -> str:
         raise ValueError(f"{label} must be finite JSON data: {exc}") from None
 
 
+_DIRECTIONAL = ("E1_mpa", "E2_mpa", "E3_mpa", "G12_mpa", "G23_mpa", "G13_mpa", "nu12", "nu13", "nu23", "density_g_cm3")
+
+
 def _validate_material(method: str, study: dict, keys: tuple) -> None:
     material = study.get("material")
     if not isinstance(material, dict) or not material:
@@ -593,9 +596,13 @@ def _validate_material(method: str, study: dict, keys: tuple) -> None:
                 raise ValueError(f"{method} material.default needs a property object")
             _validate_material(method, {"material": {"yield_mpa": 250.0, **default}}, keys)
         return
+    if "E1_mpa" in material:  # stiffer in some directions
+        if method != "sim_run_modal":
+            raise ValueError(f"{method} does not support a material with directions (E1_mpa)")
+        keys = _DIRECTIONAL
     for key in keys:
         value = _finite(material.get(key), f"{method} material {key}")
-        if key != "nu" and value <= 0.0:
+        if not key.startswith("nu") and value <= 0.0:
             raise ValueError(f"{method} material {key} must be > 0")
         if key == "nu" and not -1.0 < value < 0.5:
             raise ValueError(f"{method} material nu must be between -1 and 0.5")

@@ -1570,6 +1570,8 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
   }
   bool oldCarbon = false;
   auto elastic = [&](const nlohmann::json &leaf) {
+    if (leaf.is_object() && leaf.contains("E1_mpa")) // stiffer in some directions: the solver checks its numbers
+      return s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
     const double e = number(leaf, "E_mpa", 0.0);
     const double nu = number(leaf, "nu", 1.0);
     oldCarbon |= !chudware::materials::isotropic_refusal(leaf).empty();

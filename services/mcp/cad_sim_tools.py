@@ -459,6 +459,35 @@ def _material_for_doc(material, doc_id: str, notes: list, bodies: Optional[list]
     return key
 
 
+_DIRECTIONAL_NUMBERS = ("E1_mpa", "E2_mpa", "E3_mpa", "G12_mpa", "G23_mpa", "G13_mpa", "nu12", "nu13", "nu23", "density_g_cm3")
+
+
+def _directional_material(raw: dict, analysis: str) -> dict:
+    """A material that is stiffer in some directions, as run_fea_modal takes it."""
+    if analysis != "modal":
+        raise ValueError("A material with E1_mpa and so on works in run_fea_modal and run_fea_frequency_response only. For the "
+                         "stress in plies use composite_layup or run_fea_composite.")
+    unknown = [k for k in raw if k not in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3", "name")]
+    missing = [k for k in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3") if raw.get(k) is None]
+    if unknown or missing:
+        raise ValueError("A material with E1_mpa takes exactly " + ", ".join((*_DIRECTIONAL_NUMBERS, "axis1", "axis3")) + " and a name."
+                         + (f" Missing: {', '.join(missing)}." if missing else "") + (f" Unknown: {', '.join(unknown)}." if unknown else "")
+                         + " It has no yield strength, because one number cannot hold in every direction.")
+    mat = {k: _finite_float(raw[k], f"material.{k}") for k in _DIRECTIONAL_NUMBERS}
+    for key in ("axis1", "axis3"):
+        axis = raw[key]
+        if not isinstance(axis, (list, tuple)) or len(axis) != 3:
+            raise ValueError(f"material.{key} must be a direction [x, y, z] of the part.")
+        mat[key] = [_finite_float(v, f"material.{key}") for v in axis]
+    for key, value in mat.items():
+        if key.endswith("_mpa"):
+            _setup.check_material_units({"E_mpa": value})
+    _setup.check_material_units(mat)
+    if raw.get("name"):
+        mat["name"] = str(raw["name"])
+    return mat
+
+
 def _resolve_study_material(
     material, analysis: str, *, conductivity_w_mk=None, specific_heat_j_kgk=None,
     assumptions=None,
@@ -530,6 +559,8 @@ def _resolve_study_material(
             elif not resolved:
                 raise ValueError("material.per_body is empty and no default material was supplied.")
             return out
+        if "E1_mpa" in raw:
+            return _directional_material(raw, analysis)
         unknown = [k for k in raw if _norm_key(k) not in _MATERIAL_INPUT_KEY_NORMS]
         if unknown:
             raise ValueError(
@@ -6312,7 +6343,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    assembly or a part whose bodies differ, {"per_body": {"1": "petg",
                    "2": "6061-T6", "3": {"E_mpa":..., "nu":..., "density_g_cm3":...}},
                    "default": name}. Keys are one-based STEP solid ordinals, as in
-                   run_fea_static.
+                   run_fea_static. A material that is stiffer in some directions, such as a honeycomb core or a
+                   fibre ply, is {"E1_mpa", "E2_mpa", "E3_mpa", "G12_mpa", "G23_mpa", "G13_mpa", "nu12", "nu13", "nu23",
+                   "density_g_cm3", "axis1": [x,y,z], "axis3": [x,y,z]}, its axes as directions of the part. For a
+                   core axis3 goes through the panel and axis1 along the ribbon: E3, G13 (ribbon) and G23 (across)
+                   are in its data sheet, and for E1, E2 and G12 give 1. Draw the facings as bodies of their own.
+                   Not with bolts, welds or temperature. No safety factor counts its stress.
         interfaces : which bodies are joined, {"bonded": [[a,b],...], "default":
                    "bonded"|"free"}; a and b are ordinals or body names. With per_body and
                    no interfaces, bodies whose faces are within 0.5 mm are bonded. The reply's

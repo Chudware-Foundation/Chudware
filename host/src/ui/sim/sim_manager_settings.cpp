@@ -388,6 +388,17 @@ std::string materialRoot(const json &record) {
 
 void addMaterial(const Study &s, const json &record, const std::string &root,
                  const std::string &group, std::vector<Setting> &out) {
+  if (form::valueAt(record, root + "/E1_mpa").is_number()) { // stiffer in some directions
+    for (const char *axis : {"1", "2", "3"})
+      out.push_back(form::number(root + "/E" + axis + "_mpa", std::string("Stiffness along ") + axis, "MPa").in(group).above(0.0));
+    for (const char *plane : {"12", "13", "23"})
+      out.push_back(form::number(root + "/G" + plane + "_mpa", std::string("Shear stiffness ") + plane[0] + "-" + plane[1], "MPa")
+                        .in(group).above(0.0));
+    for (const char *plane : {"12", "13", "23"})
+      out.push_back(form::number(root + "/nu" + plane, std::string("Poisson ratio ") + plane[0] + "-" + plane[1]).in(group));
+    out.push_back(form::number(root + "/density_g_cm3", "Density", "g/cm3").in(group).above(0.0));
+    return;
+  }
   const bool thermal = s.type == StudyType::ThermalFea;
   const auto shown = [&](const char *key, bool used) {
     return used || !form::valueAt(record, root + "/" + key).is_null();

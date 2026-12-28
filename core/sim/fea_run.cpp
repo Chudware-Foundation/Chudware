@@ -92,6 +92,7 @@
 #include "sim/part_movement.h"
 #include "sim/mesher.h"
 #include "materials/isotropic_refusal.h"
+#include "sim/directional_material.h"
 #include "sim/sim_cache.h"
 #include "sim/sim_cancel.h"
 #include "sim/progress.h"
@@ -4140,16 +4141,31 @@ double fea_expansion(const json& m) {
                                                                      : std::numeric_limits<double>::quiet_NaN();
 }
 
+constexpr const char* kOnlyFrequencies =
+    "a material that is stiffer in some directions (E1_mpa and so on) works in frequency and vibration studies only";
+
+// The solver's form of a material, of either kind. `error` says what is wrong with one that has directions.
+FeaMaterial solver_material(const json& m, std::string& error) {
+    if (!is_directional(m)) return {m["E_mpa"].get<double>(), m["nu"].get<double>(), yield_for_solve(m), fea_density(m), fea_expansion(m)};
+    DirectionalMaterial read = read_directional(m);
+    error = std::move(read.error);
+    FeaMaterial out{read.largest_modulus_mpa, 0.0, yield_for_solve(m), fea_density(m)};
+    out.stiffness_mpa = std::move(read.stiffness_mpa);
+    return out;
+}
+
 // What is wrong with a material {per_body: {"1": {...}}, default?: {...}}, or "".
-std::string per_body_input_error(const json& input) {
+std::string per_body_input_error(const json& input, bool frequencies = false) {
     const auto& entries = input["per_body"];
     if (!entries.is_object() || (entries.empty() && !input.contains("default")))
         return "material.per_body must be an ordinal map with assignments or a default";
     for (auto it = entries.begin(); it != entries.end(); ++it)
         if (it.key().empty() || it.key()[0] == '0' ||
             it.key().find_first_not_of("0123456789") != std::string::npos ||
-            !valid_fea_material(it.value()))
+            !(valid_fea_material(it.value()) || is_directional(it.value())))
             return "invalid material for body ordinal '" + it.key() + "'";
+        else if (is_directional(it.value()) && !frequencies)
+            return "body " + it.key() + ": " + kOnlyFrequencies;
         else if (const auto why = materials::isotropic_refusal(it.value()); !why.empty())
             return why;
     const auto yields = [](const json& m) {
@@ -4187,13 +4203,14 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
         if (!ordinals.count(it.key()))
             return "material body ordinal " + it.key() + " is not in the mesh";
     packet["per_body"] = json::object();
+    std::string wrong;
     auto register_material = [&](const json& m) -> uint16_t {
-        const FeaMaterial value{m["E_mpa"].get<double>(), m["nu"].get<double>(),
-                                yield_for_solve(m), fea_density(m), fea_expansion(m)};
+        const FeaMaterial value = solver_material(m, wrong);
         for (size_t i = 0; i < table.materials.size(); ++i) {
             const auto& v = table.materials[i];
             if (v.E_mpa == value.E_mpa && v.nu == value.nu && v.yield_mpa == value.yield_mpa &&
                 v.density_g_cm3 == value.density_g_cm3 &&
+                !v.stiffness_mpa == !value.stiffness_mpa && (!v.stiffness_mpa || *v.stiffness_mpa == *value.stiffness_mpa) &&
                 (v.alpha_per_k == value.alpha_per_k || (std::isnan(v.alpha_per_k) && std::isnan(value.alpha_per_k))))
                 return static_cast<uint16_t>(i);
         }
@@ -4209,6 +4226,7 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
             json m = entries.contains(key) ? entries[key] : input["default"];
             if (table.materials.size() >= 65535) return "too many distinct body materials";
             const uint16_t id = register_material(m);
+            if (!wrong.empty()) return "body " + key + ": " + wrong;
             if (first_id >= 0 && id != first_id)
                 return "fused mesh group mixes materials for ordinals " +
                        json(body.source_ordinals).dump();
@@ -4546,6 +4564,7 @@ static nlohmann::json fea_run_static_impl(
         const auto& entries = material_input["per_body"];
         scalar_material = material_input.contains("default") ? material_input["default"] : entries.begin().value();
     }
+    if (is_directional(scalar_material)) return json{{"ok", false}, {"error", std::string("fea_static: ") + kOnlyFrequencies}};
     if (!valid_fea_material(scalar_material))
         return json{{"ok", false}, {"error", "fea_static: material requires finite E_mpa>0, -1<nu<0.5 and positive yield_mpa/density"}};
     if (const auto why = materials::isotropic_refusal(scalar_material); !why.empty())
@@ -7948,15 +7967,17 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     const json material_input = study.value("material", json::object());
     const bool per_body_material = material_input.is_object() && material_input.contains("per_body");
     if (per_body_material)
-        if (const std::string bad = per_body_input_error(material_input); !bad.empty())
+        if (const std::string bad = per_body_input_error(material_input, true); !bad.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + bad}};
     const json material = !per_body_material ? material_input
         : material_input.contains("default") ? material_input["default"]
                                              : material_input["per_body"].begin().value();
     auto modal_material = [](const json& m) {
-        return valid_fea_material(m) && fea_density(m) > 0.0;
+        return (is_directional(m) || valid_fea_material(m)) && fea_density(m) > 0.0;
     };
-    bool materials_ok = modal_material(material);
+    bool materials_ok = modal_material(material), directions = is_directional(material);
+    if (per_body_material)
+        for (const auto& m : material_input["per_body"]) directions = directions || is_directional(m);
     if (per_body_material)
         for (const auto& m : material_input["per_body"]) materials_ok = materials_ok && modal_material(m);
     if (!materials_ok)
@@ -7965,6 +7986,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                               "density_g_cm3, finite and physically valid"}};
     if (const auto why = materials::isotropic_refusal(material); !why.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + why}};
+    std::string bad_material;
+    const FeaMaterial scalar_material = solver_material(material, bad_material);
+    if (!bad_material.empty()) return json{{"ok", false}, {"error", "fea_modal: " + bad_material}};
+    for (const char* key : {"bolts", "welds", "temperature"})
+        if (directions && study.contains(key) && !study[key].empty())
+            return json{{"ok", false}, {"error", std::string("fea_modal: ") + key + " cannot be combined with a material that is stiffer in "
+                                                 "some directions yet. Bond the parts instead, or leave the heat out."}};
     ContactCandidateOptions tie_opts;
     tie_opts.default_interface = InterfaceKind::Free;
     if (std::string bad; !contact_interface_policy(study, false, tie_opts, bad))
@@ -8143,10 +8171,12 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                     {"error", "fea_modal: the frequencies of a loaded part need quadratic elements (mesh_order 2)"}};
     if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
 
-    const double E_mpa = material["E_mpa"].get<double>();
-    const double nu = material["nu"].get<double>();
-    const double density_g_cm3 = fea_density(material);
+    const double E_mpa = scalar_material.E_mpa, nu = scalar_material.nu, density_g_cm3 = scalar_material.density_g_cm3;
     FeaMaterials element_materials;
+    if (!per_body_material && directions) {
+        element_materials.materials = {scalar_material};
+        element_materials.elem_material.assign(tets.size() / static_cast<std::size_t>(nodes_per_elem), 0);
+    }
     std::vector<uint16_t> body_material;
     json material_packet = material_input;
     if (per_body_material)
@@ -8621,9 +8651,23 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             return m.contains(name) && m[name].is_number() ? m[name].get<double>() : 0.0;
         };
         std::vector<chudware::sim::NodeStrength> strengths(loose_at.no_verdict.empty() ? points.size() / 3 : 0);
+        std::vector<std::uint8_t> unjudged;  // one number says nothing about a material that is stronger in some directions
+        std::string unjudged_bodies;
+        if (directions) {
+            unjudged.resize(points.size() / 3);
+            for (std::size_t i = 0; i < unjudged.size(); ++i) unjudged[i] = is_directional(material_at(static_cast<int>(i)));
+            if (std::all_of(unjudged.begin(), unjudged.end(), [](std::uint8_t u) { return u; })) unjudged.clear();
+            if (per_body_material)
+                for (auto it = material_packet["per_body"].begin(); it != material_packet["per_body"].end(); ++it)
+                    if (is_directional(it.value())) unjudged_bodies += (unjudged_bodies.empty() ? " of body " : ", ") + it.key();
+            warn("direction_not_judged: no safety factor counts the stress" + (unjudged_bodies.empty() ? " of the part" : unjudged_bodies) +
+                 ", because a material with directions is not equally strong in all of them. Compare its stress with the strengths of its "
+                 "maker, for a honeycomb core the shear along and across the ribbon.");
+        }
         for (std::size_t i = 0; i < strengths.size(); ++i) {
             const int node = static_cast<int>(i);
             strengths[i] = {strength(node, "yield_mpa"), strength(node, "endurance_mpa"), strength(node, "ultimate_mpa")};
+            if (!unjudged.empty() && unjudged[i]) strengths[i] = {1e30, 1e30, 1e31};  // yields and cracks never
         }
         chudware::sim::HeldWhileShaken held;
         held.places = chudware::sim::held_places(points, tets, nodes_per_elem, supports.fixtures);
@@ -8641,6 +8685,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                              heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},
                             held, std::nullopt});
         }
+        for (chudware::sim::ShakenAlong& at : axes) at.part.unjudged = unjudged;
         if (welded) {
             // Welding leaves the metal beside each line weaker, not softer, so this comes after the solve.
             FeaMaterials softened = element_materials;

@@ -81,7 +81,7 @@ void vary(json& study, const std::string& name, double by) {
             if (mat.contains("default")) materials.push_back(&mat["default"]);
         } else materials.push_back(&mat);
         for (json* m : materials)
-            changed += name == "stiffness"  ? scale_keys(*m, {"E_mpa"}, by)
+            changed += name == "stiffness"  ? scale_keys(*m, {"E_mpa", "E1_mpa", "E2_mpa", "E3_mpa", "G12_mpa", "G23_mpa", "G13_mpa"}, by)
                        : name == "density"  ? scale_keys(*m, {"density_g_cm3"}, by)
                        : name == "strength" ? scale_keys(*m, {"yield_mpa", "ultimate_mpa", "endurance_mpa"}, by)
                                             : scale_keys(*m, {"alpha_per_k"}, by);

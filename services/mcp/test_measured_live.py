@@ -79,6 +79,18 @@ def test_the_stress_at_a_notch_is_what_gauges_measured_before_and_after_it_yield
         assert gauge == pytest.approx(measured, rel=0.02), average
 
 
+def test_panels_with_a_soft_core_swing_nearly_as_measured():
+    from benchmarks.measured import sandwich_panels as sandwich
+
+    rows = sandwich.compare(30.0)
+    assert len(rows) == 9
+    for r in rows:
+        off = r["chudware"] / r["measured"] - 1
+        # The shear modulus of the foam is known only as about 500 psi.
+        assert (0.05 < off < 0.30) if r["panel"] == "2.1F" else (-0.02 < off < 0.06), r
+        assert r["chudware"] < r["plate_theory"], r
+
+
 def test_a_shaken_plate_answers_as_measured_at_its_middle():
     from benchmarks.measured import shaken_plate as plate
 

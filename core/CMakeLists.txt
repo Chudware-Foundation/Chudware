@@ -397,6 +397,7 @@ add_library(chudware_sim STATIC
   sim/supernodal_llt.cpp
   sim/two_level.cpp
   sim/fea_modal.cpp
+  sim/directional_material.cpp
   sim/load_stiffness.cpp
   sim/spin_modes.cpp
   sim/fea_thermal.cpp

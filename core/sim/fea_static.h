@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -36,6 +37,10 @@ struct FeaMaterial {
     double yield_mpa;
     double density_g_cm3 = 0.0;  // read by the modal solve and by own weight and rotation
     double alpha_per_k = std::numeric_limits<double>::quiet_NaN();  // expansion per degree, NaN when not given
+    // Of a material that is stiffer in some directions (directional_material.h): 6 by 6 in the axes of the part, order
+    // xx, yy, zz, xy, yz, xz, shear as an angle. It replaces nu, and E_mpa is then the largest modulus. Only the
+    // frequency study and the stress of its shapes read it.
+    std::shared_ptr<const std::array<double, 36>> stiffness_mpa = nullptr;
 };
 
 struct FeaMaterials {

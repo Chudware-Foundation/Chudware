@@ -213,6 +213,91 @@ TEST_CASE("a mass on a wide face swings as if every node of the face carried it"
     }
 }
 
+TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and only its facings are judged") {
+    // Facings of 1 mm on a core of 10 mm. Along x the core shears by its G13, which lowers the second mode most.
+    const double L = 240, b = 30, t = 1, c = 10, d = c + t, facing = 70000, G = 120, light = 0.05;
+    const Box lower{0, 0, 0, L, b, t}, core{0, 0, t, L, b, c}, upper{0, 0, t + c, L, b, t};
+    json s = study({lower, core, upper}, 5.0, 0.3);
+    const json skin{{"E_mpa", facing}, {"nu", 0.33}, {"density_g_cm3", 2.7}, {"yield_mpa", 270.0}, {"ultimate_mpa", 310.0}, {"endurance_mpa", 97.0}};
+    const json honeycomb{{"E1_mpa", 1}, {"E2_mpa", 1}, {"E3_mpa", 1000}, {"G12_mpa", 1}, {"G23_mpa", 60}, {"G13_mpa", G}, {"nu12", 0.3},
+                         {"nu13", 0}, {"nu23", 0}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", light}};
+    s["material"] = {{"per_body", {{"1", skin}, {"2", honeycomb}, {"3", skin}}}};
+    s["interfaces"] = {{"default", "bonded"}};
+    for (const Box& part : {lower, core, upper}) s["fixtures"].push_back(face(part, 0, 0.0));
+    const auto bending = [&](const json& out) {  // the modes that move in z
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        std::vector<double> hz;
+        const auto& percent = out["effective_mass"]["percent"];
+        for (std::size_t m = 0; m < percent.size(); ++m)
+            if (percent[m][2].get<double>() > 3.0) hz.push_back(out["freqs_hz"][m]);
+        return hz;
+    };
+    // A beam that bends and shears, in 300 pieces: w and the turn of its section at each end of a piece.
+    const int n = 300;
+    const double h = L / n, D = b * facing * (t * d * d / 2 + t * t * t / 6), S = G * b * d * d / c, m = b * (2 * t * 2.7 + c * light) * 1e-9;
+    Eigen::MatrixXd K = Eigen::MatrixXd::Zero(2 * n + 2, 2 * n + 2), mass = K;
+    for (int i = 0; i < n; ++i) {
+        const Eigen::RowVector4d bend(0, -1 / h, 0, 1 / h), shear(-1 / h, -0.5, 1 / h, -0.5);
+        K.block<4, 4>(2 * i, 2 * i) += h * (D * bend.transpose() * bend + S * shear.transpose() * shear);
+        for (int k = 0; k < 2; ++k) {
+            mass(2 * (i + k), 2 * (i + k)) += m * h / 2;
+            mass(2 * (i + k) + 1, 2 * (i + k) + 1) += b * (2.7e-9 * t * d * d / 2 + light * 1e-9 * c * c * c / 12) * h / 2;
+        }
+    }
+    const Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> theory(K.bottomRightCorner(2 * n, 2 * n), mass.bottomRightCorner(2 * n, 2 * n));
+    const json out = fea_run_modal(s, 6);
+    const auto hz = bending(out);
+    REQUIRE(hz.size() >= 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const double exact = std::sqrt(theory.eigenvalues()[static_cast<Eigen::Index>(i)]) / (2 * std::acos(-1.0));
+        INFO("bending mode ", i + 1, ": ", hz[i], " Hz, sandwich theory ", exact, " Hz");
+        CHECK(hz[i] == doctest::Approx(exact).epsilon(0.02));
+    }
+    // With the ribbon across the strip its softer direction carries the shear.
+    json across = s;
+    across["material"]["per_body"]["2"]["axis1"] = {0, 1, 0};
+    CHECK(bending(fea_run_modal(across, 6))[1] < 0.9 * hz[1]);
+
+    s["base_motion"] = {{"direction", {0, 0, 1}}, {"accel_g", 5.0}, {"sweep_hz", {20.0, 500.0}}, {"damping", 0.02}};
+    const json shaken = fea_run_modal(s, 6);
+    REQUIRE_MESSAGE(shaken.value("ok", false), shaken.value("error", ""));
+    const json& sine = shaken["shaking"]["sine"];
+    CHECK(sine["min_fos"].get<double>() == doctest::Approx(std::min(15.0, 270 / sine["max_von_mises_mpa"].get<double>())).epsilon(0.02));
+    CHECK(shaken["warnings"].dump().find("direction_not_judged: no safety factor counts the stress of body 2,") != std::string::npos);
+
+    // Nor does the core shorten the life: with an even core as strong as the facings, which its little stress cannot crack, it is as long.
+    const auto lives = [&](json core_material) {
+        json w = s;
+        for (json* m : {&w["material"]["per_body"]["1"], &w["material"]["per_body"]["3"]}) (*m)["endurance_mpa"] = 97.0, (*m)["ultimate_mpa"] = 310.0;
+        w["material"]["per_body"]["2"] = std::move(core_material);
+        w["base_motion"]["accel_g"] = 40.0;
+        w["base_motion"]["psd"] = {{20.0, 0.5}, {2000.0, 0.5}};
+        w["base_motion"]["duration_s"] = 60.0;
+        const json out = fea_run_modal(w, 6);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        return std::array<double, 2>{out["shaking"]["sine"]["life_s"], out["shaking"]["random"]["life_s"]};
+    };
+    json even = s["material"]["per_body"]["2"], same = {{"nu", 0.3}, {"density_g_cm3", even["density_g_cm3"]}, {"yield_mpa", 270.0}, {"endurance_mpa", 97.0}, {"ultimate_mpa", 310.0}};
+    same["E_mpa"] = 2.6 * G;
+    even = {{"E1_mpa", 2.6 * G}, {"E2_mpa", 2.6 * G}, {"E3_mpa", 2.6 * G}, {"G12_mpa", G}, {"G23_mpa", G}, {"G13_mpa", G}, {"nu12", 0.3}, {"nu13", 0.3},
+            {"nu23", 0.3}, {"density_g_cm3", even["density_g_cm3"]}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}};
+    const auto judged = lives(same), skipped = lives(even);
+    for (std::size_t i = 0; i < 2; ++i) CHECK(skipped[i] == doctest::Approx(judged[i]).epsilon(0.01));
+
+    const auto refusal = [&](auto&& change, bool frequencies) {
+        json wrong = s;
+        wrong.erase("base_motion");
+        change(wrong);
+        const json reply = frequencies ? fea_run_modal(wrong, 3) : fea_run_static(wrong);
+        CHECK_FALSE(reply["ok"].get<bool>());
+        return reply["error"].get<std::string>();
+    };
+    CHECK(refusal([](json&) {}, false).find("body 2: a material that is stiffer in some directions") != std::string::npos);
+    CHECK(refusal([](json& w) { w["material"] = w["material"]["per_body"]["2"]; }, false).find("frequency and vibration studies only") != std::string::npos);
+    CHECK(refusal([](json& w) { w["temperature"] = {{"uniform_c", 80}}; }, true).find("temperature cannot be combined") != std::string::npos);
+    CHECK(refusal([](json& w) { w["material"]["per_body"]["2"]["nu13"] = 0.3; }, true).find("body 2: a material with E1_mpa needs nu12") != std::string::npos);
+}
+
 TEST_CASE("the size of an attached unit counts for the frequencies, not for its weight at rest") {
     const Box bar{0, 0, 0, 200, 10, 10};
     json s = study({bar}, 3.3, 0.3);  // at 5 mm the bar twists 2.8 % too fast

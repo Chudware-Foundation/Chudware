@@ -218,6 +218,12 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
   ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
   or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+  A honeycomb panel: draw the two facings and the core as three bodies and give the core its own stiffness in each direction,
+  material={"per_body":{"2":{"E1_mpa":1,"E2_mpa":1,"E3_mpa":1000,"G12_mpa":1,"G23_mpa":150,"G13_mpa":300,"nu12":0.3,"nu13":0,
+  "nu23":0,"density_g_cm3":0.05,"axis1":[1,0,0],"axis3":[0,0,1]}},"default":"6061-T6"}: axis3 through the panel, axis1 along the
+  ribbon, E3, G13 and G23 from the data sheet of the core. Add the glue to the density of the facings, it can be a tenth of the
+  weight. A core taken as rigid in shear reads too high, on a light foam by a factor of two. The same material form holds for a
+  part whose fibres all run one way. For a layup give each ply its body, because the order of the plies decides how it bends.
   Bonded faces make a bolted joint too stiff, so its frequencies read too high, sometimes many times.
   Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only
   where the tightened bolts press them together (joint.pressed_area_mm2). joint.joined_hz has each mode with the faces joined all over: a real joint lies between
@@ -230,7 +236,7 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   Mounting bolts that are not in the model: hold each hole, then shaking.*.supports (reactions.supports of a static study)
   has the force and moment at every one. Size the bolts with them: fastener_check.
 
-  fixtures=[] solves the free part, as in orbit: freqs_hz then starts with six rigid motions at 0 Hz, and
+  fixtures=[] solves the free part, as if hung on soft cords: freqs_hz then starts with six rigid motions at 0 Hz, and
   elastic_freqs_hz holds the first n_modes real vibrations, elastic_mesh_error_percent their mesh error.
   Supports that let the part slide or turn do the same with as many as they leave (n_rigid_modes).
 

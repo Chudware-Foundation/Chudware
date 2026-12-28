@@ -84,7 +84,7 @@ struct FeaAttachedMass {
 // pin all 3 DOFs). Empty fixed_nodes => free-free analysis. `nodes_per_elem` selects the
 // element type: 4 (tet4, the connectivity is 4 ints/elem) or 10 (tet10, 10 ints/elem).
 // `materials`, when not empty, gives every element its own E, nu and density in place of the
-// scalar ones. `ties` bond separate bodies (BondTies in fea_contact.h). With a `load`, the part vibrates
+// scalar ones, or its own stiffness in every direction. `ties` bond separate bodies (BondTies in fea_contact.h). With a `load`, the part vibrates
 // about its rest position under it; that needs supports and tet10 elements. With `load->spin` the supports
 // turn with the part, and the frequencies are those that the part itself feels. `roller_dofs` (3 * node + axis)
 // are held in that one direction. What the supports leave of the rigid motions comes first, at 0 Hz.
