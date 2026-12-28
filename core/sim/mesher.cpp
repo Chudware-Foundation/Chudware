@@ -5185,6 +5185,7 @@ bool fill_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
       .glued = options.glued,
       .glued_pairs = options.glued_pairs,
       .unglued_pairs = options.unglued_pairs,
+      .bodies = options.bodies,
       .sheet_mm = options.sheet_mm,
       .local_refine = {},
       .governor_probes = options.governor_probes,
@@ -5682,6 +5683,7 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
     std::string load_error;
     MeshOut part;
     MeshOptions own = options;
+    own.bodies = bodies.size();
     own.sheet_mm = sheets[i];
     const bool meshed = mesh_body(bodies[i].shape, own, budget, part, load_error);
     if (!load_error.empty()) {

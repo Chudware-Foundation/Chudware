@@ -68,6 +68,7 @@ struct ShakenStress {
     std::vector<double> scatter;        // n, MPa: how much the elements around a node differ (FeaResult::stress_scatter)
     std::vector<std::uint8_t> held_read;  // FixedFaceStress::read of the strongest state
     double held_error_gain = 1.0;       // FixedFaceStress::error_gain of the strongest state
+    double held_curve = 1.0;           // FixedFaceStress::curve of the strongest state, as far as it counts
     bool held_too_coarse = false;
     std::vector<std::vector<double>> used;  // for each of ShakenPart::strengths, n: the share of it in use, for a sine
                                             // the most of all its frequencies

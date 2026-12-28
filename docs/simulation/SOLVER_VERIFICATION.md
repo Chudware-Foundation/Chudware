@@ -1598,6 +1598,23 @@ continues it to the face. Weld design codes read a hot-spot stress the same way,
 thickness. The depths here are the same, but at least two and four element sizes. So the value settles as the
 mesh gets finer, where the field right at the clamp keeps growing. The reported peak counts the result.
 
+The bending of a plate falls off in a curve, not on a straight line. So a third depth, twice as far as the second, tells
+how much higher the curve ends. It counts from 2 % up, never beyond the limit below, and half of it counts as uncertain in the mesh error.
+Until December 28, 2026 the line was straight. Peak stress of clamped plates against thin-plate theory:
+
+| Plate, all edges clamped, pressure | Element size | Before | Now |
+|---|---|---|---|
+| Round, 100 mm wide, 2 mm thick | 4 mm | −2 % | +1 % |
+| The same | 8 mm | −9 % | −3 % |
+| Round, 4 mm thick | 8 mm | −10 % | −2 % |
+| Round, 8 mm thick | 8 mm | −11 %, no warning | −4 to +2 % on two meshes, with a warning |
+| Square, 100 x 4 mm | automatic | −7 % | 0 % |
+| Long, 80 x 160 x 4 mm | automatic | −5 % | +1 % |
+
+On its automatic mesh a plain plate now has two elements through its thickness where these fit the element budget, as
+walls have; before it had one. A square plate of 100 x 8 mm reads 8 % under thin-plate theory on the automatic mesh and 3 % under it on the finest:
+that thick, theory itself is about 3 % too high.
+
 Where a hole, a dip or a groove is close to the clamp, such a line runs through its stress and leads far too high. So the
 reading has a limit: 1.2 times the highest stress of any node when that node is beside the clamp and no such feature, 1.05 times where the
 elements are larger than the part is thick, and else that stress itself. Above the limit, the highest node counts. Until December 27, 2026
@@ -1632,7 +1649,7 @@ Peak stress against theory:
 | Sheet 20 × 1, 100 mm long, side force | 1 mm | −4 % | +2 % | +2 % |
 | Round plate 100 × 2, rim clamped, pressure | 2.1 mm | −21 % | 0 % | 0 % |
 | Round plate 100 × 6, rim clamped, pressure | 2 mm | −20 % | −2 % | +4 % |
-| The same | 4.2 mm | −23 % | −7 % | −13 % |
+| The same | 4.2 mm | −23 % | −1 % | −13 % |
 | Bar pulled along its axis | 2.5 mm | +4 % | +6 % | +34 % |
 
 Theory here is beam and thin-plate theory with the stress across the bar left out, so a few percent of

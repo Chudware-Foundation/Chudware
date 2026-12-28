@@ -7087,9 +7087,13 @@ static nlohmann::json fea_run_static_impl(
     }
     const bool highest_at_clamp = r.max_von_mises_raw_node >= 0 && !r.summary_node.empty() &&
                                   !r.summary_node[static_cast<std::size_t>(r.max_von_mises_raw_node)];
-    at_fixture.von_mises_mpa = believed_at_face(at_fixture.von_mises_mpa, r.max_von_mises_raw_mpa, highest_at_clamp, at_fixture.too_coarse);
+    // Yielding levels the stress out, and no curve leads above the yield strength.
+    const double curve = plastic_enabled ? 1.0 : at_fixture.curve, straight = at_fixture.von_mises_mpa;
+    at_fixture.von_mises_mpa = believed_at_face(straight, r.max_von_mises_raw_mpa, highest_at_clamp, at_fixture.too_coarse, curve);
     if (r.min_fos_raw > 0.0)
-        at_fixture.min_fos = 1.0 / believed_at_face(1.0 / at_fixture.min_fos, 1.0 / r.min_fos_raw, highest_at_clamp, at_fixture.too_coarse);
+        at_fixture.min_fos = 1.0 / believed_at_face(1.0 / at_fixture.min_fos, 1.0 / r.min_fos_raw, highest_at_clamp, at_fixture.too_coarse,
+                                                    at_fixture.min_fos < 15.0 ? curve : 1.0);
+    at_fixture.curve = straight > 0.0 ? std::max(1.0, at_fixture.von_mises_mpa / straight) : 1.0;  // as far as it counts
     const bool peak_at_fixture = at_fixture.von_mises_mpa > masked_peak;
     r.max_von_mises_mpa = std::max(masked_peak, at_fixture.von_mises_mpa);
     r.min_fos = std::min(masked_fos, at_fixture.min_fos);
@@ -7718,7 +7722,7 @@ static nlohmann::json fea_run_static_impl(
                             "the part is thick, so it can be far off. Use smaller elements, at most half the thickness");
         } else if (high > 0 && peak > 0.0) {
             double error = 100.0 * std::sqrt(squares / high) / peak;
-            if (read_at_face) error = error * at_fixture.error_gain + kReadingAtFace;
+            if (read_at_face) error = error * at_fixture.error_gain + kReadingAtFace + chudware::sim::curve_error(at_fixture.curve);
             out["summary"]["peak_stress_mesh_error_percent"] = round_nd(error, 2);
             if (error > 10.0)
                 texts.push_back("peak_stress_coarse: the mesh can throw the peak stress and the safety factor off by more "

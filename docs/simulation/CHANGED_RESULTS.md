@@ -34,6 +34,8 @@ and on which side.
 | All with fixed faces | On coarse elements the stress read at a clamp was cut down to the highest node | Unsafe: up to 12 % too low | 0.4.1, 0.4.2 | after 0.4.2 |
 | Butt welds | Bending through the plate did not count for the stress in the weld: 9 MPa where it carried 180 | Unsafe | 0.4.2 | after 0.4.2 |
 | Bolts | Bending in a bolt was left out, and a joint that opened all round was refused | Unsafe where parts tilt or slide over each other | 0.4.2 | after 0.4.2 |
+| All with fixed faces | The stress at the edge of a clamped plate was read on a straight line, where the bending follows a curve | Unsafe on coarse elements: up to 11 % too low | 0.4.1, 0.4.2 | after 0.4.2 |
+| All structural | A plain plate got one element through its thickness on the automatic mesh | Unsafe: a clamped edge read 5 to 7 % too low, with a warning | 0.4.2 and older | after 0.4.2 |
 | Bolts | A joint that opened at one bolt could pass, because the clamp left at the others was added to it | Unsafe | 0.4.2 | after 0.4.2 |
 | Glued parts, contact | A joint between two bodies that do not meet was left out, and only a list in the result said so | Unsafe | 0.4.2 and older | after 0.4.2 |
 | Yielding | With a yield strength of its own in the yielding law, stress and safety factor followed the one of the material | Either | 0.4.2 and older | after 0.4.2 |

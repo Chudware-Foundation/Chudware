@@ -19,6 +19,7 @@ struct FixedFaceStress {
     double tension_mpa = 0.0;    // the largest pull in any direction there or elsewhere on a fixed face (tension_of)
     double min_fos = 15.0;       // lowest yield over stress, 0 to 15
     double error_gain = 1.0;     // how often an error of the stresses it was read from counts in von_mises_mpa
+    double curve = 1.0;          // the stress there on a curve through a third distance over von_mises_mpa, 1 at least
     bool too_coarse = false;     // read where the elements are larger than the part is thick
     // Per node: 1 on a fixed face that has at least one line that could be read.
     std::vector<std::uint8_t> read;
@@ -36,9 +37,14 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
 // theory. Where a hole, a dip or a groove is close, the line runs through its stress and lands up to 1.84 times as
 // high, and then only what the nodes show counts. `at_clamp`: the highest node is beside the clamp and no such feature.
 // Elements larger than the part is thick have that node outside the rows beside the clamp (`too_coarse`).
-inline double believed_at_face(double read, double highest, bool at_clamp, bool too_coarse) {
-    return read > (at_clamp ? 1.2 : too_coarse ? 1.05 : 1.0) * highest ? highest : read;
+// The bending of a plate falls off in a curve, so the straight line of a coarse mesh ends too low. `curve` raises it, up to
+// the same limit: beside a hole or a dip the curve overshoots even more than the line.
+inline double believed_at_face(double read, double highest, bool at_clamp, bool too_coarse, double curve = 1.0) {
+    const double limit = (at_clamp ? 1.2 : too_coarse ? 1.05 : 1.0) * highest;
+    return read > limit ? highest : std::max(read, std::min(read * curve, limit));
 }
+// Half of what the curve added counts as uncertain, percent of the stress.
+inline double curve_error(double curve) { return 50.0 * (curve - 1.0); }
 
 // Whether the stress at the clamp nearest to `node` was read, no farther than one element `edge_mm` past the nearest
 // fixed node, which goes to `nearest`. Where it was not, nobody can tell how much of the stress in the left-out rows is

@@ -382,6 +382,21 @@ TEST_CASE("elements grow wider than a sheet is thick only where the sheet is lar
   CHECK(sheet(400, 300, 1, 1).base == doctest::Approx(1.0));    // linear ones are too stiff for that
 }
 
+TEST_CASE("a plain plate gets two elements through its thickness where they fit the budget") {
+  const auto auto_size = [](double side, double thick, std::size_t bodies) {
+    MeshOptions options;
+    options.order = 2;
+    options.bodies = bodies;
+    const auto band = resolve_size_band(BRepPrimAPI_MakeBox(side, side, thick).Shape(), options, 0.0);
+    REQUIRE_MESSAGE(band.error.empty(), band.error);
+    return band.base;
+  };
+  CHECK(auto_size(100.0, 4.0, 1) < 0.6 * 4.0);
+  CHECK(auto_size(100.0, 4.0, 1) >= 2.0);
+  CHECK(auto_size(100.0, 2.0, 1) == doctest::Approx(2.0));  // four times as many as fit
+  CHECK(auto_size(100.0, 4.0, 6) == doctest::Approx(4.0));  // six bodies share the budget
+}
+
 TEST_CASE("a part gets the same mesh however much memory is free") {
   struct Cap {
     std::optional<std::string> saved;

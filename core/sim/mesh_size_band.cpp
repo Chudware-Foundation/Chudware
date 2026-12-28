@@ -198,12 +198,14 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   // A flat sheet, thinner than the elements that the size of the part asks for, is counted by
   // its area. One layer of elements at least as wide as it is thick measured 6.2 to 7 per h^2.
   constexpr double kSheetFactor = 8.0;
+  constexpr double kPlateFactor = 8.0;  // elements per h^3 of volume, with more than one layer
   double sheet_mm = !explicit_size && options.order == 2 && minimum_side < diagonal / divisor ? minimum_side : 0.0;
   const auto sheet_elements = [&](double h) { return kSheetFactor * volume_estimate / sheet_mm / (h * h); };
   auto predict_elements = [&](double h) {
     if (!(h > 1e-9)) return 0.0;
     if (sheet_mm > 0.0 && band.thin_wall_mm <= 0.0 && h >= sheet_mm)
       return sheet_elements(h);
+    if (sheet_mm > 0.0 && band.thin_wall_mm <= 0.0) return kPlateFactor * volume_estimate / (h * h * h);
     if (band.thin_wall_mm > 0.0)
       return kThinWallPackingFactor * solid_volume / (h * h * h);
     const double vol_term = kTetPackingFactor * volume_estimate / (h * h * h);
@@ -343,6 +345,27 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
     }
     append_note(text);
   }
+  long interactive_budget = static_cast<long>(8000.0 + 52000.0 * band.fineness);
+  if (const char *value = std::getenv("CHUDWARE_MESH_MAX_ELEMS")) {
+    const long configured = std::atol(value);
+    if (configured > 0)
+      interactive_budget = configured;
+  }
+  // A plain plate gets as many elements through its thickness as a wall does, where the budget has room for them. One
+  // layer read the stress at the edge of a clamped square plate 7 % too low, two read it within 1 %.
+  if (sheet_mm > 0.0 && band.thin_wall_mm <= 0.0 && !(options.sheet_mm > 0.0) && options.governor_probes.empty()) {
+    constexpr double kWorthIt = 0.65;  // of the thickness: a wider element leaves one layer
+    const double room = static_cast<double>(interactive_budget) / static_cast<double>(options.bodies);
+    const double layered = std::max({sheet_mm / (1.0 + 2.0 * band.fineness), std::cbrt(kPlateFactor * volume_estimate / room),
+                                     options.min_size_mm});
+    if (layered <= kWorthIt * sheet_mm && layered < base) {
+      char text[160];
+      std::snprintf(text, sizeof(text), "plate: element size %.3g->%.3g mm for about %.2g elements through its %.3g mm", base, layered,
+                    sheet_mm / layered, sheet_mm);
+      append_note(text);
+      base = layered;
+    }
+  }
   if (band.thin_wall_mm > 0.0 && options.order == 2) sheet_mm = band.thin_wall_mm;
   // Quadratic elements bend well even when they are much wider than the sheet. Measured on
   // sheets of 1 mm held at one end: 8 mm wide, all five frequencies of a 400 x 300 mm one lie
@@ -370,12 +393,6 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
                 "the bounding-box bootstrap; solve admission uses actual mesh counts");
   } else if (!explicit_size) {
     band.predicted_elements = predict_elements(base);
-    long interactive_budget = static_cast<long>(8000.0 + 52000.0 * band.fineness);
-    if (const char *value = std::getenv("CHUDWARE_MESH_MAX_ELEMS")) {
-      const long configured = std::atol(value);
-      if (configured > 0)
-        interactive_budget = configured;
-    }
     const bool memory_bound =
         memory_element_limit > 0 && memory_element_limit < interactive_budget;
     const long element_budget =

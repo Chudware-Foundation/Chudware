@@ -140,7 +140,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /105: a thin sheet glued to a thicker body is meshed for the stack, not for itself.
 // /106: large thin sheets get elements wider than they are thick.
 // /107: large box-shaped thin parts get the same mesh however much memory is free.
-constexpr const char* kCacheSchema = "chudware-simcache/107";
+// /108: the stress at a clamp follows the curve of the bending.
+constexpr const char* kCacheSchema = "chudware-simcache/108";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

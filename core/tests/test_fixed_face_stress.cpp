@@ -119,6 +119,11 @@ TEST_CASE("on coarse elements the stress at the clamp is not cut down to what th
   CHECK(believed_at_face(104.0, 100.0, false, true) == 104.0);
   CHECK(believed_at_face(115.0, 100.0, false, true) == 100.0);
   CHECK(believed_at_face(80.0, 100.0, false, false) == 80.0);
+  // The curve of a plate's bending raises the reading, but not past the limit, and never one that is too high already.
+  CHECK(believed_at_face(100.0, 100.0, true, false, 1.1) == doctest::Approx(110.0));
+  CHECK(believed_at_face(100.0, 100.0, true, false, 1.5) == doctest::Approx(120.0));
+  CHECK(believed_at_face(80.0, 100.0, false, false, 1.5) == doctest::Approx(100.0));
+  CHECK(believed_at_face(126.0, 100.0, true, false, 1.5) == 100.0);
 }
 
 TEST_CASE("a material without a yield strength gives its stress and no safety factor") {
@@ -284,11 +289,14 @@ TEST_CASE("a clamped round plate under pressure peaks at its rim") {
   CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.06));
 }
 
-TEST_CASE("a thicker clamped plate on coarse elements") {
-  const double radius = 50.0, thick = 6.0, pressure = 0.4;
+TEST_CASE("thicker clamped plates on coarse elements") {
+  double thick = 0.0, size = 0.0;
+  SUBCASE("6 mm") { thick = 6.0, size = 4.2; }
+  SUBCASE("8 mm, elements as large") { thick = 8.0, size = 8.0; }
+  const double radius = 50.0, pressure = 0.4;
   const double exact = 0.75 * pressure * radius * radius / (thick * thick) * std::sqrt(1.0 - 0.3 + 0.09);
   const json out = solve(
-      BRepPrimAPI_MakeCylinder(radius, thick).Shape(), "chudware_fixed_face_plate6.step", 4.2,
+      BRepPrimAPI_MakeCylinder(radius, thick).Shape(), "chudware_fixed_face_plate6.step", size,
       face([&](double u, double v) { return json{radius * std::cos(2 * kPi * u), radius * std::sin(2 * kPi * u), thick * v}; }),
       json{{"faces", face([&](double u, double v) {
               return json{radius * v * std::cos(2 * kPi * u), radius * v * std::sin(2 * kPi * u), thick};
@@ -296,8 +304,9 @@ TEST_CASE("a thicker clamped plate on coarse elements") {
            {"type", "force"}, {"vector", {0.0, 0.0, -pressure * kPi * radius * radius}}});
   const json& s = out["summary"];
   MESSAGE("plate: peak " << s["max_von_mises_mpa"] << ", left out " << s["max_von_mises_masked_mpa"] << ", raw " << s["max_von_mises_raw_mpa"] << ", exact " << exact);
-  // Low, because the bending falls off in a curve and the reading goes straight, but nearer than any node.
-  CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.08));
+  // The bending falls off in a curve. A straight reading was 7 and 11 % too low.
+  CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(size == 8.0 ? 0.05 : 0.03));
+  if (size == 8.0) CHECK(warned(out, "peak_stress_coarse"));
   CHECK(s["max_von_mises_mpa"].get<double>() > 1.05 * s["max_von_mises_raw_mpa"].get<double>());
 }
 

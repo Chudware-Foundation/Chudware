@@ -100,7 +100,7 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
             low = low.cwiseMin(field.at(n));
             high = high.cwiseMax(field.at(n));
         }
-        const Vec reach = Vec::Constant(reads[1].second);
+        const Vec reach = Vec::Constant(2.0 * reads[1].second);  // see `third` below
         field.open(low - reach, high + reach);
         bool any = false;
         for (const int n : patch.nodes) {
@@ -126,6 +126,18 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                     out.node = n;
                     out.error_gain = 1.0 + 2.0 * near / (far - near);
                     out.too_coarse = wall > 0.0 && h > wall;
+                    const double third = 2.0 * far;
+                    Tensor third_stress;
+                    bool long_enough = field.read(from + third * along, n, third_stress);
+                    for (double d = clear + h; long_enough && d < third; d += h) long_enough = field.read(from + d * along, n, s);
+                    out.curve = 1.0;
+                    if (long_enough) {
+                        const Tensor curved = near_stress * (far * third / ((far - near) * (third - near))) -
+                                              far_stress * (near * third / ((far - near) * (third - far))) +
+                                              third_stress * (near * far / ((third - near) * (third - far)));
+                        // Straight bars came out up to 1.5 % apart by the scatter of the field alone.
+                        if (const double more = von_mises(curved) / std::max(here, 1e-9); more > 1.02) out.curve = more;
+                    }
                 }
                 if (yield > 0.0) out.min_fos = std::min(out.min_fos, yield / std::max(here, 1e-9));
             }

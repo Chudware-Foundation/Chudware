@@ -211,6 +211,7 @@ public:
         out.held_node = face.node;
         out.held_read = face.read;
         out.held_error_gain = face.error_gain;
+        out.held_curve = face.curve;
         out.held_too_coarse = face.too_coarse;
     }
 
@@ -233,8 +234,10 @@ public:
         const int beside = stressed_beside_clamp(part_.tets, judged, part_.fixed_nodes, out.counted, out.at_face());
         const bool feature = beside >= 0 && !(out.von_mises[static_cast<std::size_t>(beside)] < anywhere);
         const bool at_clamp = !counted_[top] && !feature;
+        const double curve = out.held_curve;
         if (out.held_mpa > 0.0) {
-            const double believed = believed_at_face(out.held_mpa, anywhere, at_clamp, out.held_too_coarse);
+            const double believed = believed_at_face(out.held_mpa, anywhere, at_clamp, out.held_too_coarse, curve);
+            out.held_curve = std::max(1.0, believed / out.held_mpa);
             held_swing *= believed / out.held_mpa;
             held_steady *= believed / out.held_mpa;
             out.held_mpa = believed;
@@ -244,7 +247,7 @@ public:
             double highest = 0.0;  // of what swings alone: the nodes at a clamp read the steady pull there too low
             for (std::size_t i = 0; i < nodes_; ++i)
                 highest = std::max(highest, out.used[s][i] * (left.empty() ? 1.0 : strengths[s][i] / part_.strengths[s].limit[i]));
-            out.held_used[s] = believed_at_face(out.held_used[s], highest, at_clamp, out.held_too_coarse) / (left.empty() ? 1.0 : left[s]);
+            out.held_used[s] = believed_at_face(out.held_used[s], highest, at_clamp, out.held_too_coarse, curve) / (left.empty() ? 1.0 : left[s]);
         }
         if (feature && counts_beside_clamp(anywhere, out.held_mpa, most)) {
             out.counted[static_cast<std::size_t>(beside)] = 1;
