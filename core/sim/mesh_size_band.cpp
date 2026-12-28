@@ -195,8 +195,15 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   // walled rings between h = 0.8 and 3 mm, where the bbox surface term above
   // over-predicts 7-20x.
   constexpr double kThinWallPackingFactor = 25.0;
+  // A flat sheet, thinner than the elements that the size of the part asks for, is counted by
+  // its area. One layer of elements at least as wide as it is thick measured 6.2 to 7 per h^2.
+  constexpr double kSheetFactor = 8.0;
+  double sheet_mm = !explicit_size && options.order == 2 && minimum_side < diagonal / divisor ? minimum_side : 0.0;
+  const auto sheet_elements = [&](double h) { return kSheetFactor * volume_estimate / sheet_mm / (h * h); };
   auto predict_elements = [&](double h) {
     if (!(h > 1e-9)) return 0.0;
+    if (sheet_mm > 0.0 && band.thin_wall_mm <= 0.0 && h >= sheet_mm)
+      return sheet_elements(h);
     if (band.thin_wall_mm > 0.0)
       return kThinWallPackingFactor * solid_volume / (h * h * h);
     const double vol_term = kTetPackingFactor * volume_estimate / (h * h * h);
@@ -336,6 +343,14 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
     }
     append_note(text);
   }
+  if (band.thin_wall_mm > 0.0 && options.order == 2) sheet_mm = band.thin_wall_mm;
+  // Quadratic elements bend well even when they are much wider than the sheet. Measured on
+  // sheets of 1 mm held at one end: 8 mm wide, all five frequencies of a 400 x 300 mm one lie
+  // within 0.4 % of those at 4 mm, where one at every millimetre did not finish. The size of
+  // the part still limits the elements, because its waves have to fit into them.
+  constexpr double kSheetWidest = 8.0;
+  double sheet_widest = sheet_mm > 0.0 ? std::min(diagonal / divisor, kSheetWidest * sheet_mm) : 0.0;
+  if (options.max_size_mm > 0.0) sheet_widest = std::min(sheet_widest, options.max_size_mm);
   // The size the GEOMETRY and the study's own controls asked for, before either
   // element-count budget touched it. mesh_loaded_model re-meshes here when a
   // coarsened fill comes back fragmented, so this is a load-bearing field, not
@@ -370,9 +385,14 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
       if (estimate > static_cast<double>(element_budget)) {
         const double raised =
             raise_size(base, estimate, static_cast<double>(element_budget));
-        const double applied = coarsen_cap > 0.0
-                                   ? std::max(base, std::min(raised, coarsen_cap))
-                                   : raised;
+        double applied = coarsen_cap > 0.0
+                             ? std::max(base, std::min(raised, coarsen_cap))
+                             : raised;
+        const double wide = sheet_mm > 0.0
+                                ? std::min(sheet_widest, std::sqrt(sheet_elements(1.0) / static_cast<double>(element_budget)))
+                                : 0.0;
+        const bool widened = wide > applied;
+        if (widened) applied = wide;
         char text[640];
         if (applied > base * (1.0 + 1e-9)) {
           // Both branches must keep the literal "auto-coarsened" marker:
@@ -397,7 +417,12 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
                           estimate / 1000.0, element_budget / 1000, base,
                           applied);
           append_note(text);
-          if (applied < raised * (1.0 - 1e-9) && band.thin_wall_mm > 0.0) {
+          if (widened) {
+            char sheet[160];
+            std::snprintf(sheet, sizeof(sheet),
+                          "a sheet of %.3g mm under elements up to %.0f times as wide", sheet_mm, kSheetWidest);
+            append_note(sheet);
+          } else if (applied < raised * (1.0 - 1e-9) && band.thin_wall_mm > 0.0) {
             char capped[448];
             std::snprintf(
                 capped, sizeof(capped),

@@ -138,7 +138,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /103: a core or ply is also judged by the stress along all its directions together.
 // /104: the thin facings of a sandwich panel are judged against wrinkling.
 // /105: a thin sheet glued to a thicker body is meshed for the stack, not for itself.
-constexpr const char* kCacheSchema = "chudware-simcache/105";
+// /106: large thin sheets get elements wider than they are thick.
+constexpr const char* kCacheSchema = "chudware-simcache/106";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

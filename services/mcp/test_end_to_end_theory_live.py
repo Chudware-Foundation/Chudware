@@ -969,3 +969,17 @@ def test_stretch_follows_the_material_and_not_the_stress(tools, units):
     size = math.hypot(strain * 100, NU * strain * math.hypot(10, 20)) * scale
     assert out["summary"]["max_von_mises_mpa"] == pytest.approx(50, rel=1e-3)
     assert out["summary"]["max_disp_mm"] == pytest.approx(size, rel=1e-3)
+
+
+def test_large_thin_parts_solve_without_a_mesh_size(tools):
+    """Elements as small as the sheet is thick made millions of them, and both studies were refused."""
+    pulled = _part(tools, "e2e large sheet", _box("Sheet", (400, 300, 1), (-200, -150, 0)), _rod("Hole", 5, 3, z=-1, mode="cut"))
+    out = _run(tools, "run_fea_static", doc_id=pulled, material=STEEL, fixtures=[{"face": "-x"}], loads=[{"face": "+x", "force": [3000, 0, 0]}])
+    ratio = 10 / 300  # Heywood: a hole in the middle of a strip, stress on the section that is left
+    peak = 10.0 / (1 - ratio) * (2 + (1 - ratio) ** 3)
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(peak, rel=0.05)
+
+    tray = _part(tools, "e2e tray", _box("Block", (300, 200, 120), (0, 0, 0)), _box("Inside", (297, 197, 120), (1.5, 1.5, 1.5), "cut"))
+    study = dict(doc_id=tray, material=STEEL, fixtures=[{"face": "-z"}], loads=[{"face": "+z", "force": [100, 0, 0]}])
+    alone, finer = (_run(tools, "run_fea_static", **study, **size)["summary"]["max_disp_mm"] for size in ({}, {"mesh_size_mm": 5.0}))
+    assert alone == pytest.approx(finer, rel=0.01)

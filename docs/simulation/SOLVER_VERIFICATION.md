@@ -1873,7 +1873,19 @@ elements by the whole stack, but not wider than 40 times the facing. A plate of 
 | 12 mm | 646, 784 and 1148 Hz | 18.7 MPa | 19,800 |
 | chosen by Chudware | 647, 784 and 1148 Hz | 18.9 MPa | 27,400 |
 
-NASA's panel 5.2H in the comparison above gets the same frequencies within 0.1 % as with elements of 20 mm. A sheet that is loose, only touches, or spans between ribs still gets elements of its own thickness.
+NASA's panel 5.2H in the comparison above gets the same frequencies within 0.1 % as with elements of 20 mm. A sheet that is loose, only touches, or spans between ribs is sized by its own thickness.
+
+Elements as wide as the thickness of a sheet are more than a large one can have: a tray of 300 x 200 x 120 mm with walls of 1.5 mm needed 12 million and was refused.
+Quadratic elements bend well even when they are much wider than that. So where there would be too many, Chudware lets them grow, to at most 8 times the thickness and
+never past the size that the whole part asks for. Small parts keep the fine mesh. The parts here are of aluminium and steel, with no size given:
+
+| Part | Compared with | Difference |
+|---|---|---|
+| Sheet of 400 x 300 x 1 mm held at one end, five frequencies | elements of 4 mm | at most 0.1 % |
+| The same sheet pressed at its end until it buckles | exact, Euler | 0.01 % |
+| Tray above, held at its bottom, five frequencies | elements of 6 mm | at most 0.1 % |
+| Tube of 100 mm with a wall of 1 mm, 300 mm long, five frequencies and highest stress | elements of 4 mm | at most 0.9 % |
+| Sheet above with a hole of 5, 10 and 30 mm, pulled: stress at the hole | handbook for a hole in a strip | +2.5 to +3.1 % |
 
 To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`, `python -m benchmarks.measured.angled_fibres`, `python -m benchmarks.measured.facing_wrinkling`.
 

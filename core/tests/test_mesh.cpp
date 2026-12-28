@@ -360,9 +360,26 @@ TEST_CASE("a thin sheet glued to a thicker body is sized by the stack, a loose o
   const double alone = resolve_size_band(panel[0], options).base;
   options.sheet_mm = glued[0];
   const SizeBand stacked = resolve_size_band(panel[0], options);
-  CHECK(alone == doctest::Approx(0.5));
+  CHECK(alone < 4.001);  // 8 times its own thickness
   CHECK(stacked.base > 5.0);
   CHECK(stacked.base <= 13.0);
+}
+
+TEST_CASE("elements grow wider than a sheet is thick only where the sheet is large") {
+  const auto sheet = [](double length, double width, double height, int order) {
+    MeshOptions options;
+    options.order = order;
+    const SizeBand band = resolve_size_band(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), length, width, height).Shape(), options);
+    REQUIRE_MESSAGE(band.ok, band.error);
+    return band;
+  };
+  CHECK(sheet(60, 40, 1, 2).base == doctest::Approx(1.0));  // few elements, so none is wider
+  const SizeBand large = sheet(400, 300, 1, 2);
+  CHECK(large.base > 4.0);
+  CHECK(large.base <= 8.001);
+  CHECK(large.note.find("auto-coarsened") != std::string::npos);
+  CHECK(sheet(2000, 1500, 1, 2).base == doctest::Approx(8.0));  // never wider than this
+  CHECK(sheet(400, 300, 1, 1).base == doctest::Approx(1.0));    // linear ones are too stiff for that
 }
 
 TEST_CASE("an expired probe budget does not coarsen an explicit size or skip its local band") {
