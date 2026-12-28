@@ -118,7 +118,9 @@ inline Limits limits(const nlohmann::json &verdict) {
       add(over, name + " " + actual + where + ", limit " + limit);
     } else if (!c.value("passed", false)) {
       out.open = true;
-      add(open, name + " " + actual + where + " is " + (factor ? "above " : "under ") + limit + ", but resonances are missing");
+      const std::string why = c.contains("reason") && c["reason"].is_string() ? c["reason"].get<std::string>() : std::string();
+      add(open, name + " " + actual + where + " is " + (factor ? "above " : "under ") + limit +
+                    (why.find("material with directions") != std::string::npos ? ", but a core or ply could not be judged" : ", but resonances are missing"));
     } else {
       add(held, name + " " + actual + where + ", limit " + limit);
     }
@@ -250,7 +252,25 @@ inline Strength strength(const nlohmann::json &shaking) {
     out.text = "The part does not yield, but all its vibration together tires " + of + " too much: it lasts " +
                (times < 1.0 ? std::string("less than one time") : countText(times) + " times") + " as long, and should last 4 times.";
   }
+  for (const char *kind : {"sine", "random", "shock"})
+    if (shaking.contains(kind) && shaking[kind].is_object() && shaking[kind].contains("directional")) {
+      out.text += " That leaves out the core or ply, which has its own strengths.";
+      break;
+    }
   out.fails = *out.fos < 1.0 || tires || wornOut;
+  return out;
+}
+
+// The lowest factor of a core or ply along its own directions, of every kind of shaking and axis. "fos_raw" is that with the
+// elements beside held faces.
+inline std::optional<double> directionalFactor(const nlohmann::json &shaking, const char *key = "fos") {
+  std::optional<double> out;
+  if (!shaking.is_object()) return out;
+  for (const auto &axis : eachAxis(shaking))
+    for (const char *kind : {"sine", "random", "shock"})
+      if (axis.is_object() && axis.contains(kind) && axis[kind].is_object() && axis[kind].contains("directional"))
+        if (const auto &fos = axis[kind]["directional"].value(key, nlohmann::json()); fos.is_number() && (!out || fos.get<double>() < *out))
+          out = fos.get<double>();
   return out;
 }
 
@@ -302,13 +322,13 @@ inline std::pair<nlohmann::json, std::string> worstAxis(const nlohmann::json &sh
   return worst;
 }
 
-// The joint that comes off worst in the sine, the random shaking and the shock: {verdict, headline} of the engine's `bolts`
-// and `welds` blocks. Empty without them.
+// The joint, core or ply that comes off worst in the sine, the random shaking and the shock: {verdict, headline} of the
+// engine's `bolts`, `welds` and `directional` blocks. Empty without them.
 inline std::pair<std::string, std::string> joint(const nlohmann::json &shaking) {
   std::pair<std::string, std::string> worst;
   int rank = 0;
   for (const auto &[kind, name] : {std::pair{"sine", "In the steady vibration"}, {"random", "In the random vibration"}, {"shock", "In the shock"}}) {
-    for (const char *joined : {"bolts", "welds"}) {
+    for (const char *joined : {"bolts", "welds", "directional"}) {
       const auto [report, where] = worstAxis(shaking, kind, joined);
       if (rankOf(report) <= rank) continue;
       rank = rankOf(report);

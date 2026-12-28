@@ -603,7 +603,8 @@ def test_fea_static_cantilever():
 
 def test_cfd_flow_box():
     doc = _new_plate_with_hole()
-    r = _solve("run_cfd_flow", {"velocity": 0.01, "cells": 40, "doc_id": doc})
+    # Two minutes of work on a free machine, and `cells` cannot make it less. Beside other tests it takes several times as long.
+    r = _solve("run_cfd_flow", {"velocity": 0.01, "cells": 40, "doc_id": doc}, timeout_s=1200.0)
     assert r["ok"], r
     assert r["drag_n"] is not None
     assert r["reynolds"] > 0

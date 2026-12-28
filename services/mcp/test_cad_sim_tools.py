@@ -2608,6 +2608,17 @@ def test_a_remote_force_keeps_its_point_and_moment(two_faces):
     assert (second["vector"], second["moment"]) == ([0, 0, 0], [0, 100, 0])
 
 
+def test_a_side_that_leaves_out_level_faces_says_so(monkeypatch):
+    """"-x" of a sandwich strip held only the core, and the frequency fell from 250 to 198 Hz without a word."""
+    monkeypatch.setattr(sim_tools, "_sim_face_points", lambda d, q: [{"points": [[0, 0, 0]], **({"passed_over": 2} if q == "-x" else {})}])
+    notes = []
+    held = sim_tools._build_fixture_sets("d", ["-x", "+x"], notes)
+    assert len(held) == 2 and not any("passed_over" in face for face in held)
+    assert len(notes) == 1 and notes[0].startswith("fixtures -x: ") and "2 smaller faces are level with it" in notes[0]
+    sim_tools._build_load_specs("d", [{"face": "-x", "force": [0, 0, -5]}], "static FEA", notes)
+    assert len(notes) == 2 and notes[1].startswith("loads -x: ")
+
+
 def test_one_remote_force_on_several_faces_is_not_multiplied(two_faces):
     loads = sim_tools._norm_bc_list(
         [{"faces": ["a", "b"], "force": [0, 0, -5], "at": [0, 0, 60]}], "loads")
@@ -2712,9 +2723,12 @@ def test_modal_takes_a_material_that_is_stiffer_in_some_directions():
     with pytest.raises(ValueError, match="does not support a material with directions"):
         sim_tools.simjobs._validate_material("sim_run_static", study, ("E_mpa", "nu", "yield_mpa"))
     for change, why in (({"yield_mpa": 2}, "Unknown: yield_mpa"), ({"G13_mpa": None}, "Missing: G13_mpa"), ({"axis1": [1, 0]}, "axis1 must be a direction"),
-                        ({"G23_mpa": 150e6}, "looks like Pa"), ({"density_g_cm3": 50}, "looks like kg/m3")):
+                        ({"G23_mpa": 150e6}, "looks like Pa"), ({"density_g_cm3": 50}, "looks like kg/m3"),
+                        ({"strength_mpa": 2.1}, "strength_mpa is an object"), ({"strength_mpa": {"31": 2.1}}, "strength_mpa is an object"),
+                        ({"strength_mpa": {"13": 0}}, "must be above 0")):
         with pytest.raises(ValueError, match=why):
             resolve({**core, **change}, "modal")
+    assert resolve({**core, "strength_mpa": {"13": 2.1, "23": 1}}, "modal")["strength_mpa"] == {"13": 2.1, "23": 1.0}
     with pytest.raises(ValueError, match="run_fea_modal and run_fea_frequency_response only"):
         resolve(core, "static")
 

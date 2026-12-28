@@ -2106,3 +2106,16 @@ TEST_CASE("an owner compile names the same owners as a display compile and meshe
         CHECK(faces == 7);
     }
 }
+
+TEST_CASE("a side that takes the largest of several level faces counts those it leaves out") {
+    // A sandwich strip: its end is three faces, and "-x" means the largest one.
+    BRep_Builder build;
+    TopoDS_Compound strip;
+    build.MakeCompound(strip);
+    for (const auto& [z, height] : {std::pair{0.0, 1.0}, {1.0, 10.0}, {11.0, 1.0}})
+        build.Add(strip, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, z), 240, 30, height).Shape());
+    const auto end = chudware::doc::resolve_geom_query(strip, {{"side", "-x"}});
+    CHECK(end.faces.size() == 1);
+    CHECK(end.passed_over == 2);
+    CHECK(chudware::doc::resolve_geom_query(strip, {{"side", "+z"}}).passed_over == 0);
+}

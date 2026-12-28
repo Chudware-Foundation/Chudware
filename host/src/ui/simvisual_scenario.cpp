@@ -1610,6 +1610,18 @@ void buildStates() {
     };
     s.push_back({"modal_fibres", "sim_new_modal", fibres, true});
     s.push_back({"modal_fibres_settings", "sim_new_modal", fibres, false, 60, "@Material"});
+    s.push_back({"vibration_fibres", "sim_new_freqresp", [fibres](AppState& st, json& d) {
+        fibres(st, d);
+        d["material"]["strength_mpa"] = {{"1", 900.0}, {"2", 40.0}, {"3", 40.0}, {"12", 60.0}, {"13", 60.0}};
+        d["adv"]["fr_dir"] = 0;
+        d["adv"]["fr_base_g"] = 20.0;
+        return true;
+    }, true});
+    s.push_back({"vibration_fibres_settings", "sim_new_freqresp", [fibres](AppState& st, json& d) {
+        fibres(st, d);
+        d["material"]["strength_mpa"] = {{"1", 900.0}, {"13", 60.0}};
+        return true;
+    }, false, 60, "@Material"});
     s.push_back({"static_elastic", "sim_new_static", [](AppState& st, json& d) {
         d["fixtures"] = json::array({gives(bottom(st), {2e4, 2e4, 5e4})});
         d["loads"] = json::array({force(wallTop(st), 0, 0, -1000)});
@@ -2051,9 +2063,9 @@ void simVisualTick(AppState& st) {
         }
         if (s.view && s.view[0] == '@' && !g.clicked) problem(std::string("could not click ") + (s.view + 1));
         if ((s.name == "heat_stress_settings" || s.name == "modal_heat_settings" || s.name == "modal_mass_settings" ||
-             s.name == "vibration_ranges_setup") && !g.scrolled) {  // the card stands below the first screen
+             s.name == "vibration_ranges_setup" || s.name == "vibration_fibres_settings") && !g.scrolled) {  // the card stands below the first screen
             if (s.name == "modal_mass_settings") scenario_detail::shotScrollTo("##kit_check", nullptr, true);  // stands above the size
-            else scenario_detail::shotScrollTo(s.name == "vibration_ranges_setup" ? "Face matching" : "Expansion");
+            else scenario_detail::shotScrollTo(s.name == "vibration_ranges_setup" ? "Face matching" : s.name == "vibration_fibres_settings" ? "Reset to defaults" : "Expansion");
             if (pipingNow() - g.since < 12.0) return;
             g.scrolled = true;
         }
@@ -2092,7 +2104,7 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_sensors" ? "Place" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest"
+                                : s.name == "vibration_fibres" ? "Direction" : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_sensors" ? "Place" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest"
                                 : s.name.find("_ranges") != std::string::npos ? "Range" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {

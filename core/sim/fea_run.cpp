@@ -8653,16 +8653,27 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         std::vector<chudware::sim::NodeStrength> strengths(loose_at.no_verdict.empty() ? points.size() / 3 : 0);
         std::vector<std::uint8_t> unjudged;  // one number says nothing about a material that is stronger in some directions
         std::string unjudged_bodies;
+        std::vector<chudware::sim::DirectionalBody> directional;
         if (directions) {
             unjudged.resize(points.size() / 3);
             for (std::size_t i = 0; i < unjudged.size(); ++i) unjudged[i] = is_directional(material_at(static_cast<int>(i)));
             if (std::all_of(unjudged.begin(), unjudged.end(), [](std::uint8_t u) { return u; })) unjudged.clear();
-            if (per_body_material)
-                for (auto it = material_packet["per_body"].begin(); it != material_packet["per_body"].end(); ++it)
-                    if (is_directional(it.value())) unjudged_bodies += (unjudged_bodies.empty() ? " of body " : ", ") + it.key();
-            warn("direction_not_judged: no safety factor counts the stress" + (unjudged_bodies.empty() ? " of the part" : unjudged_bodies) +
-                 ", because a material with directions is not equally strong in all of them. Compare its stress with the strengths of its "
-                 "maker, for a honeycomb core the shear along and across the ribbon.");
+            const auto add = [&](std::string name, const json& own, int begin, int end) {
+                const auto read = chudware::sim::read_directional(own);
+                if (std::none_of(read.strength_mpa.begin(), read.strength_mpa.end(), [](double s) { return s > 0.0; }))
+                    unjudged_bodies += (unjudged_bodies.empty() ? "" : ", ") + name;
+                directional.push_back({std::move(name), begin, end, read.axes, read.strength_mpa});
+            };
+            if (!per_body_material) add("the part", material, 0, static_cast<int>(points.size() / 3));
+            else
+                for (const auto& body : mesh_quality.bodies)
+                    if (const json& own = material_at(body.node_begin); is_directional(own))
+                        add("body " + (body.source_ordinals.empty() ? std::string("?") : std::to_string(body.source_ordinals.front())), own,
+                            body.node_begin, body.node_end);
+            if (!unjudged_bodies.empty())
+                warn("direction_not_judged: no safety factor counts the stress of " + unjudged_bodies +
+                     ", because a material with directions is not equally strong in all of them. Give its strength_mpa, for a honeycomb core "
+                     "the shear strengths along (13) and across the ribbon (23), or compare the stresses in shaking.*.directional with them.");
         }
         for (std::size_t i = 0; i < strengths.size(); ++i) {
             const int node = static_cast<int>(i);
@@ -8685,7 +8696,10 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                              heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},
                             held, std::nullopt});
         }
-        for (chudware::sim::ShakenAlong& at : axes) at.part.unjudged = unjudged;
+        for (chudware::sim::ShakenAlong& at : axes) {
+            at.part.unjudged = unjudged;
+            if (!directional.empty()) at.directional = chudware::sim::directions_while_shaken(directional, at.part);
+        }
         if (welded) {
             // Welding leaves the metal beside each line weaker, not softer, so this comes after the solve.
             FeaMaterials softened = element_materials;

@@ -11,6 +11,7 @@
 #include "sim/fea_vibration.h"
 #include "sim/inner_corner.h"
 #include "sim/loose_elements.h"
+#include "sim/shaken_directions.h"
 #include "sim/shaken_welds.h"
 #include "sim/support_forces.h"
 
@@ -37,6 +38,7 @@ struct ShakenAlong {
     ShakenPart part;
     HeldWhileShaken held;
     std::optional<WeldsWhileShaken> welds;
+    std::optional<DirectionsWhileShaken> directional;
 };
 
 // The result's "shaking" block, of the shaking along each of `axes`, one after the other. Each part gets its strengths from

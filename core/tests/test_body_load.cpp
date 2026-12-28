@@ -213,7 +213,7 @@ TEST_CASE("a mass on a wide face swings as if every node of the face carried it"
     }
 }
 
-TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and only its facings are judged") {
+TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and its core is judged by its own strengths") {
     // Facings of 1 mm on a core of 10 mm. Along x the core shears by its G13, which lowers the second mode most.
     const double L = 240, b = 30, t = 1, c = 10, d = c + t, facing = 70000, G = 120, light = 0.05;
     const Box lower{0, 0, 0, L, b, t}, core{0, 0, t, L, b, c}, upper{0, 0, t + c, L, b, t};
@@ -284,6 +284,64 @@ TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and onl
     const auto judged = lives(same), skipped = lives(even);
     for (std::size_t i = 0; i < 2; ++i) CHECK(skipped[i] == doctest::Approx(judged[i]).epsilon(0.01));
 
+    // The shear in the core, away from the clamp, at the resonance and under even random shaking. The force that the core
+    // carries is spread over the height between the middles of the facings.
+    json strong = s;
+    strong["material"]["per_body"]["2"]["strength_mpa"] = {{"13", 0.5}, {"23", 0.3}};
+    strong["base_motion"] = {{"direction", {0, 0, 1}}, {"accel_g", 5.0}, {"sweep_hz", {100.0, 500.0}}, {"damping", 0.02}, {"psd", {{20.0, 0.05}, {2000.0, 0.05}}}};
+    const json core_judged = fea_run_modal(strong, 8);
+    REQUIRE_MESSAGE(core_judged.value("ok", false), core_judged.value("error", ""));
+    CHECK(core_judged.value("warnings", json::array()).dump().find("direction_not_judged") == std::string::npos);
+    const double first = std::sqrt(theory.eigenvalues()[0]);
+    Eigen::VectorXd ones = Eigen::VectorXd::Zero(2 * n);
+    for (int i = 0; i < n; ++i) ones[2 * i] = 1.0;
+    Eigen::VectorXcd moved = Eigen::VectorXcd::Zero(2 * n);  // in mm at the first resonance
+    for (int m2 = 0; m2 < 6; ++m2) {
+        const Eigen::VectorXd shape = theory.eigenvectors().col(m2);
+        const double own = theory.eigenvalues()[m2], part = shape.dot(mass.bottomRightCorner(2 * n, 2 * n) * ones);
+        moved += shape * (part * 5.0 * 9806.65 / std::complex<double>(own - first * first, 2 * 0.02 * std::sqrt(own) * first));
+    }
+    const auto shear_at = [&](const auto& w, int i) {  // node i of `w` is the end of piece i
+        return std::abs((w[2 * i + 2] - w[2 * i]) / h - 0.5 * (w[2 * i + 1] + w[2 * i + 3])) * G * d / c;
+    };
+    double shear_there = 0.0, random_there = 0.0;
+    for (int i = n / 24; i + 1 < n; ++i) {  // from 10 mm on
+        shear_there = std::max(shear_there, shear_at(moved, i));
+        double squares = 0.0;  // each mode by the formula of Miles
+        for (int m2 = 0; m2 < 2; ++m2) {
+            const Eigen::VectorXd shape = theory.eigenvectors().col(m2);
+            const double own = theory.eigenvalues()[m2], part = shape.dot(mass.bottomRightCorner(2 * n, 2 * n) * ones);
+            const double g_rms = std::sqrt(std::acos(-1.0) / 2 * std::sqrt(own) / (2 * std::acos(-1.0)) * 25 * 0.05);
+            squares += std::pow(shear_at(shape, i) * part * 9806.65 / own * g_rms, 2);
+        }
+        random_there = std::max(random_there, 3 * std::sqrt(squares));
+    }
+    const auto row = [&](const char* kind, const char* direction) {
+        for (const json& one : core_judged["shaking"][kind]["directional"]["stresses"])
+            if (one["direction"] == direction) return one;
+        return json();
+    };
+    CHECK(row("sine", "13")["stress_mpa"].get<double>() == doctest::Approx(shear_there).epsilon(0.05));
+    INFO(row("random", "13")["stress_mpa"].dump(), " theory ", random_there, ", sine ", row("sine", "13")["stress_mpa"].dump(), " theory ", shear_there);
+    CHECK(row("random", "13")["stress_mpa"].get<double>() == doctest::Approx(random_there).epsilon(0.05));
+    CHECK(core_judged.value("warnings", json::array()).dump().find("beside a held face at") == std::string::npos);
+    // Held by the end of the core alone, all of the load goes through the core there: a real peak, and no reason for "it holds".
+    json hung = strong;
+    json end = face(core, 0, 0.0);
+    end["points"] = json::array();
+    for (int i = 0; i <= 60; ++i)
+        for (int j = 0; j <= 20; ++j) end["points"].push_back({0.0, 0.5 * i, t + 0.5 * j});
+    end["tol_mm"] = 0.4;  // finer than face(): it must not reach across the thin facings
+    hung["fixtures"] = json::array({end});
+    const json through = fea_run_modal(hung, 8);
+    REQUIRE_MESSAGE(through.value("ok", false), through.value("error", ""));
+    const json& strained = through["shaking"]["sine"]["directional"];
+    INFO(strained.dump());
+    CHECK(strained["fos_raw"].get<double>() < 0.5 * strained["fos"].get<double>());
+    CHECK(strained["verdict"] != "pass");
+    CHECK(through["warnings"].dump().find("in body 2, shear 1-3 beside a held face") != std::string::npos);
+    CHECK(core_judged["shaking"]["sine"]["directional"]["fos"].get<double>() == doctest::Approx(0.5 / row("sine", "13")["stress_mpa"].get<double>()).epsilon(1e-4));
+
     const auto refusal = [&](auto&& change, bool frequencies) {
         json wrong = s;
         wrong.erase("base_motion");
@@ -294,6 +352,7 @@ TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and onl
     };
     CHECK(refusal([](json&) {}, false).find("body 2: a material that is stiffer in some directions") != std::string::npos);
     CHECK(refusal([](json& w) { w["material"] = w["material"]["per_body"]["2"]; }, false).find("frequency and vibration studies only") != std::string::npos);
+    CHECK(refusal([](json& w) { w["material"]["per_body"]["2"]["strength_mpa"] = {{"31", 2.0}}; }, true).find("strength_mpa as an object with any of") != std::string::npos);
     CHECK(refusal([](json& w) { w["temperature"] = {{"uniform_c", 80}}; }, true).find("temperature cannot be combined") != std::string::npos);
     CHECK(refusal([](json& w) { w["material"]["per_body"]["2"]["nu13"] = 0.3; }, true).find("body 2: a material with E1_mpa needs nu12") != std::string::npos);
 }

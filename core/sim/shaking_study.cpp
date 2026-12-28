@@ -329,6 +329,7 @@ json shaken_along(const ShakenAlong& at, const BaseMotion& motion, const std::ve
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
         if (joint) sine["bolts"] = shaken_joint(*joint, part, r, Shaking::Sine, 1.0, sweeps, ("the sine" + along).c_str(), warnings);
         if (at.welds) sine["welds"] = shaken_welds(*at.welds, r, Shaking::Sine, 1.0, sweeps, ("the sine" + along).c_str(), warnings);
+        if (at.directional) sine["directional"] = shaken_directions(*at.directional, part, r, Shaking::Sine, 1.0, ("the sine" + along).c_str(), warnings);
         sine["supports"] = supports_while_shaken(at.held, r, Shaking::Sine, 1.0);
         out["sine"] = std::move(sine);
     }
@@ -342,6 +343,7 @@ json shaken_along(const ShakenAlong& at, const BaseMotion& motion, const std::ve
         random["rms_von_mises_mpa"] = rounded(r.swing_mpa / kSigmas);
         if (joint) random["bolts"] = shaken_joint(*joint, part, r, Shaking::Random, kSigmas, motion.duration_s, ("the random shaking" + along).c_str(), warnings);
         if (at.welds) random["welds"] = shaken_welds(*at.welds, r, Shaking::Random, kSigmas, motion.duration_s, ("the random shaking" + along).c_str(), warnings);
+        if (at.directional) random["directional"] = shaken_directions(*at.directional, part, r, Shaking::Random, kSigmas, ("the random shaking" + along).c_str(), warnings);
         random["supports"] = supports_while_shaken(at.held, r, Shaking::Random, kSigmas);
         out["random"] = std::move(random);
     }
@@ -360,6 +362,7 @@ json shaken_along(const ShakenAlong& at, const BaseMotion& motion, const std::ve
         shock["max_accel_g"] = rounded(r.accel_g);
         if (joint) shock["bolts"] = shaken_joint(*joint, part, r, Shaking::Shock, 1.0, 0.0, ("the shock" + along).c_str(), warnings);
         if (at.welds) shock["welds"] = shaken_welds(*at.welds, r, Shaking::Shock, 1.0, 0.0, ("the shock" + along).c_str(), warnings);
+        if (at.directional) shock["directional"] = shaken_directions(*at.directional, part, r, Shaking::Shock, 1.0, ("the shock" + along).c_str(), warnings);
         shock["supports"] = supports_while_shaken(at.held, r, Shaking::Shock, 1.0);
         out["shock"] = std::move(shock);
         char text[400];
@@ -385,7 +388,12 @@ json shaken_along(const ShakenAlong& at, const BaseMotion& motion, const std::ve
 
 // Whether `a` is harder on the part than `b`, two blocks of one kind.
 bool harder(const json& a, const json& b) {
-    const json fos = own_value(a, "min_fos"), other = own_value(b, "min_fos");
+    const auto least = [](const json& of) {
+        json fos = own_value(of, "min_fos");
+        const json own = of.value("directional", json::object()).value("fos", json());
+        return own.is_number() && !(fos.is_number() && fos.get<double>() <= own.get<double>()) ? own : fos;
+    };
+    const json fos = least(a), other = least(b);
     if (fos.is_number() && other.is_number() && fos != other) return fos.get<double>() < other.get<double>();
     return a["max_von_mises_mpa"].get<double>() > b["max_von_mises_mpa"].get<double>();
 }

@@ -614,7 +614,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: a part cut at an angle to its fibres is as stiff as the theory says`
 [C++] `modal: turning a part together with the directions of its material changes nothing`
 [C++] `measured: free sandwich panels with honeycomb and foam cores`
-[C++] `a strip with a honeycomb core swings as sandwich theory says, and only its facings are judged`
+[C++] `a strip with a honeycomb core swings as sandwich theory says, and its core is judged by its own strengths`
 [C++] `modal: the size of an attached unit slows how it rocks and twists as the theory says`
 [C++] `the size of an attached unit counts for the frequencies, not for its weight at rest`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
@@ -1778,8 +1778,22 @@ The foam panel is not a mesh error: a separate calculation, of a plate that bend
 within 0.5 % for all three panels. A softer foam would fit better, but no single modulus fits its three frequencies, and the cause is not known. So
 measure the shear modulus of a soft core, or give `scatter` a wide range for it. Elements of 30 mm read up to 2 % higher than those of 20 mm.
 
-Limits. The strength of such a material is not judged, because one number cannot hold in every direction: look up the shear strength of the core
-and the pull on its glue yourself. A layup given as one body with average numbers has the wrong bending stiffness, because the outer plies count most
+In a vibration study the core is judged by its own strengths (`strength_mpa`), each direction by itself. On the strip above, 10 mm and more from the
+clamp, with 2 % damping:
+
+| Highest shear in the core | Theory: the same beam | Chudware |
+|---|---|---|
+| Sine of 5 g at the first resonance | 0.1032 MPa | 0.1060 (+2.7 %) |
+| Random, 0.05 g²/Hz, three times the root mean square of two modes | 0.0637 MPa | 0.0649 (+1.8 %) |
+
+The theory spreads the shear evenly over the height of the core, and the solver finds it a little higher at the facings.
+
+At a support the core can carry far more. When the strip is held by the end of its core alone, the shear there is ten times that further out, and it stays
+at 1.16, 1.17 and 1.21 MPa on elements of 5, 3 and 2 mm. The reported factor leaves out the two rows of elements beside a held face, so a warning gives the
+peak there, the verdict is not a pass while it is above the strength, and a `min_safety_factor` cannot pass on it.
+
+Limits. Stresses along several directions at once can break a material sooner than each alone, which is not counted, and neither are repeated loads.
+Where the core ends free, the pull through its glue has a peak at the edge that follows the mesh. A layup given as one body with average numbers has the wrong bending stiffness, because the outer plies count most
 there. Give each ply its body. Static, fatigue, buckling and contact studies refuse such a material.
 
 To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`.

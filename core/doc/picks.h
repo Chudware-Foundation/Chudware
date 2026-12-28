@@ -178,6 +178,7 @@ struct QueryPicks {
     // returned match whose sid is shared (>= 2). A sid is a 24-bit geometry hash, so identical
     // assembly instances and the occasional collision share one; the caller must not bind it.
     std::map<std::string, int> shared_sids;
+    int passed_over = 0;  // faces level with the one that `side` took, left out because they are smaller
     std::string error;  // non-empty => malformed query; no geometry touched
 };
 // Lazy per-body data for consecutive viewport picks. Face enumeration stays

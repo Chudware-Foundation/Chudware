@@ -102,6 +102,20 @@ def test_a_shaken_part_reports_its_stress_and_both_factors():
     assert "together with that of the tightened bolts" in html
 
 
+def test_the_stress_along_each_direction_of_a_core_is_reported_with_its_strength():
+    core = {"fos": 4.72, "governed_by": "body 2, shear 1-3", "headline": "It holds, with a safety factor of 4.72 in body 2, shear 1-3.",
+            "verdict": "pass", "all_judged": True, "not_checked": ["repeated loads"], "stresses": [
+                {"name": "body 2, shear 1-3", "body": "body 2", "direction": "13", "stress_mpa": 0.106, "raw_stress_mpa": 0.107,
+                 "strength_mpa": 0.5, "used": 0.212, "fos": 4.72, "at_mm": [13, 17, 11]}]}
+    shaking = {"sine": {"max_von_mises_mpa": 41.2, "min_fos": 6.7, "directional": core}}
+    html = report("fea_frequency_response", {"shaking": shaking})["html"]
+    for text in ("Material with directions", "It holds, with a safety factor of 4.72", "body 2, shear 1-3", "0.106", "0.5", "Not checked: repeated loads."):
+        assert text in html, text
+    assert "all_judged" not in html and "governed_by" not in html
+    shaking["sine"]["directional"] = {"stresses": [{"name": "body 2, shear 1-3", "stress_mpa": 0.106}]}
+    assert "No strength was given" in report("fea_frequency_response", {"shaking": shaking})["html"]
+
+
 def test_the_range_of_each_result_is_reported_with_what_was_varied():
     ranges = {"results": [{"result": "min_fos", "label": "Safety factor", "unit": "", "value": 2.5, "range": [2.125, 2.875],
                            "percent_at_low_and_high": {"loads": [11.1, -9.09]}, "mesh_error_percent": 3, "most_from": "loads",

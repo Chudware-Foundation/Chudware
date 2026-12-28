@@ -83,7 +83,8 @@ void vary(json& study, const std::string& name, double by) {
         for (json* m : materials)
             changed += name == "stiffness"  ? scale_keys(*m, {"E_mpa", "E1_mpa", "E2_mpa", "E3_mpa", "G12_mpa", "G23_mpa", "G13_mpa"}, by)
                        : name == "density"  ? scale_keys(*m, {"density_g_cm3"}, by)
-                       : name == "strength" ? scale_keys(*m, {"yield_mpa", "ultimate_mpa", "endurance_mpa"}, by)
+                       : name == "strength" ? scale_keys(*m, {"yield_mpa", "ultimate_mpa", "endurance_mpa"}, by) +
+                                                       (m->contains("strength_mpa") ? scale_keys((*m)["strength_mpa"], {"1", "2", "3", "12", "23", "13"}, by) : 0)
                                             : scale_keys(*m, {"alpha_per_k"}, by);
         if (name == "strength" && study.contains("fatigue"))
             changed += scale_keys(study["fatigue"], {"se_corrected_mpa", "se_base_mpa", "ultimate_mpa", "yield_mpa"}, by);
@@ -177,6 +178,7 @@ std::pair<std::string, std::string> called(std::string name) {
                                          {"max_cycle_stress_mpa", "Highest stress of the cycle", "MPa"},
                                          {"max_disp_mm", "Movement", "mm"},
                                          {"life_s", "Cracks after", "s"},
+                                         {"directional_fos", "Safety factor along the material's directions", ""},
                                          {"slip_safety_factor", "Safety against sliding", ""},
                                          {"bolt_used", "Share of a bolt's proof load", ""},
                                          {"weld_used", "Share of a weld's limit", ""},
@@ -266,6 +268,7 @@ Answers answers(const json& result, const json& study) {
     for (const auto& [prefix, block] : shaken(result)) {
         take(prefix, *block, {"max_von_mises_mpa", "min_fos", "endurance_fos", "max_disp_mm", "life_s"});
         joints(prefix, *block);
+        if (const json& own = part(part(*block, "directional"), "fos"); own.is_number()) keep(prefix + "directional_fos", own);
     }
     if (const json& hz = part(result, "freqs_hz"); hz.is_array()) {
         int moving = 0, skip = result.value("n_rigid_modes", 0);

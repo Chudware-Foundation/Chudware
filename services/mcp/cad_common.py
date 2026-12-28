@@ -9465,6 +9465,8 @@ def _resolve_face_points(doc_id: str, query: Union[str, dict]) -> list:
             out.append(fp)
     if not out:
         raise ValueError(f"Query {query!r} matched faces but no surface points resolved.")
+    if res.get("passed_over"):  # smaller faces level with the one that a side took
+        out[0]["passed_over"] = res["passed_over"]
     return out
 
 

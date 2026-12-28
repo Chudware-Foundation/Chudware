@@ -1,6 +1,8 @@
 #include "sim/directional_material.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 
 #include <Eigen/Dense>
 
@@ -50,6 +52,17 @@ DirectionalMaterial read_directional(const nlohmann::json& material) {
         compliance(i, i) = 1.0 / modulus;
         if (i < 3) out.largest_modulus_mpa = std::max(out.largest_modulus_mpa, modulus);
     }
+    if (material.contains("strength_mpa") && !material["strength_mpa"].is_null()) {
+        const nlohmann::json& strengths = material["strength_mpa"];
+        constexpr const char* kKeys[] = {"1", "2", "3", "12", "23", "13"};
+        const char* form = "strength_mpa as an object with any of 1, 2, 3, 12, 23 and 13, each above 0: {\"13\": 2.1, \"23\": 1.2}";
+        if (!strengths.is_object() || strengths.empty()) return refuse(form);
+        for (const auto& [key, value] : strengths.items()) {
+            const auto at = std::find(std::begin(kKeys), std::end(kKeys), key);
+            if (at == std::end(kKeys) || !value.is_number() || !std::isfinite(value.get<double>()) || !(value.get<double>() > 0.0)) return refuse(form);
+            out.strength_mpa[static_cast<std::size_t>(at - std::begin(kKeys))] = value.get<double>();
+        }
+    }
     constexpr int between[3][2] = {{0, 1}, {0, 2}, {1, 2}};
     for (int i = 0; i < 3; ++i) {
         const double ratio = number(kRatios[i]);
@@ -76,6 +89,7 @@ DirectionalMaterial read_directional(const nlohmann::json& material) {
     if (std::abs(axes.row(0).dot(axes.row(2))) > 0.02) return refuse("axis1 and axis3 at a right angle to each other");
     axes.row(0) = (axes.row(0) - axes.row(0).dot(axes.row(2)) * axes.row(2)).normalized();
     axes.row(1) = axes.row(2).cross(axes.row(0));
+    out.axes = axes;
     const Six turn = strain_along(axes);
     const Six own = scale.asDiagonal() * factor.solve(Six::Identity()) * scale.asDiagonal();
     Six stiffness = turn.transpose() * own * turn;

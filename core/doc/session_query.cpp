@@ -809,6 +809,7 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
         for (const auto& [sid, n] : qp.shared_sids) shared[sid] = n;
         reply["ambiguous_sids"] = std::move(shared);
     }
+    if (qp.passed_over > 0) reply["passed_over"] = qp.passed_over;
     return reply;
 }
 

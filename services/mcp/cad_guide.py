@@ -222,7 +222,9 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   material={"per_body":{"2":{"E1_mpa":1,"E2_mpa":1,"E3_mpa":1000,"G12_mpa":1,"G23_mpa":150,"G13_mpa":300,"nu12":0.3,"nu13":0,
   "nu23":0,"density_g_cm3":0.05,"axis1":[1,0,0],"axis3":[0,0,1]}},"default":"6061-T6"}: axis3 through the panel, axis1 along the
   ribbon, E3, G13 and G23 from the data sheet of the core. Add the glue to the density of the facings, it can be a tenth of the
-  weight. A core taken as rigid in shear reads too high, on a light foam by a factor of two. The same material form holds for a
+  weight. In a vibration study add "strength_mpa":{"13":2.1,"23":1.2} from the data sheet: shaking.*.directional.fos then says
+  whether the core shears off. Hold the ends of the facings as well as that of the core, each by its own entry: "-x" takes only
+  the largest face on that side. min_fos is only that of the facings, and the glue is judged by "3" with the lower strength of glue and core. A core taken as rigid in shear reads too high, on a light foam by a factor of two. The same material form holds for a
   part whose fibres all run one way. For a layup give each ply its body, because the order of the plies decides how it bends.
   Bonded faces make a bolted joint too stiff, so its frequencies read too high, sometimes many times.
   Pass bolts=[{"face": <hole wall>, "grade":"8.8"}] as in run_fea_contact: the parts are then joined only

@@ -5650,5 +5650,14 @@ G23_mpa, G13_mpa, nu12, nu13, nu23, density_g_cm3, axis1, axis3}`, all of them n
 part at a right angle, and axis 2 is `axis3` cross `axis1`. `nu12` is the shrinkage along 2 for each unit of stretch along 1, so `nu21 = nu12 E2 / E1`.
 Numbers that no elastic material can have are refused, and so are `E_mpa`, `nu`, `alpha_per_k` and strengths beside them.
 With `base_motion`, `shaking` shows the von Mises stress of such a body in its fields, but no summary, safety factor or life counts it, and the warning
-`direction_not_judged:` names it. Where the whole part is of such a material there is no safety factor, and the stress in the summary is only a measure.
+`direction_not_judged:` names it when it has no strengths. Where the whole part is of such a material there is no safety factor, and the stress in the summary is only a measure.
 `bolts`, `welds` and `temperature` are refused with it, and every other solver refuses the material. `study.scatter.stiffness` varies all six moduli.
+
+`strength_mpa` of such a material is optional: an object with any of `"1"`, `"2"`, `"3"`, the lower one of pull and push, and `"12"`, `"23"`, `"13"`, in shear.
+Each kind of `shaking` then has `directional`: `stresses[]` with `{name, body, direction, stress_mpa, raw_stress_mpa, at_mm}` for every direction, the
+highest while it shakes, a steady load included, and `strength_mpa`, `used` and `fos` where the strength is known. `raw_stress_mpa` also counts the two rows
+of elements beside held faces. With at least one strength there are `fos`, the lowest, `governed_by`, `verdict` (`fail` below 1; `marginal` below 1.25, or
+while a body has no strength at all or `fos_raw` is below 1), `headline`, `all_judged`, `not_checked` and `fos_raw`, the lowest with the elements beside
+held faces counted too. Where `fos_raw` is lower, a warning `peak excluded near fixtures:` gives the place. A factor below 1 gives the warning `breaks_along_a_direction:`. In a
+`vibration_spec` this `fos` counts for `min_safety_factor`, which cannot pass without strengths or while `fos_raw` is under the limit, and `min_endurance_factor` and `min_life_factor` cannot pass
+beside such a body. `study.scatter.strength` varies these strengths, and `ranges` has `directional_fos`.

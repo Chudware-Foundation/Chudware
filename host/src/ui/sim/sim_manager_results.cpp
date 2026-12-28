@@ -2180,6 +2180,11 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                                "study's steady loads and tightened bolts."
                              : "Yield strength against the highest stress while the part shakes. The part's weight and "
                                "the pull of bolts are not in it."});
+      const nlohmann::json shaken = haveRes ? res.value("shaking", nlohmann::json()) : nlohmann::json();
+      const bool besideHeld = vibration::directionalFactor(shaken, "fos_raw").value_or(1.0) < 1.0; // over its strength there
+      if (const auto own = vibration::directionalFactor(shaken))
+        chips.push_back({strength.fos ? "Safety factor, core or ply" : "Safety factor", factorText(*own), *own < 1.0 ? kit::Tone::Err : besideHeld ? kit::Tone::Warn : kit::Tone::Ok,
+                         "The strength that was given for each direction of the material against the highest stress along it while the part shakes."});
       if (strength.endures)
         chips.push_back({"Endless-life factor", factorText(*strength.endures),
                          *strength.endures >= 1.0 ? kit::Tone::Ok : strength.fails ? kit::Tone::Err : kit::Tone::Neutral,
@@ -2212,7 +2217,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       if (!limits.text.empty())
         verdict = limits.text + " " + verdict;
       const auto [joint, says] = vibration::joint(haveRes ? res.value("shaking", nlohmann::json()) : nlohmann::json());
-      if (joint == "fail")
+      if (joint == "fail" || besideHeld || (strength.text.empty() && !says.empty()))
         verdict = says + " " + verdict;
       if (limits.over || limits.open || strength.fails || joint == "fail")
         status = kit::Status::Failed;

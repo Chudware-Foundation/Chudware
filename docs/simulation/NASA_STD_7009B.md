@@ -87,7 +87,7 @@ Inside these lines the solvers are tested; the numbers are in
 - The force in a bolt while its joint is closed: within 1.6 % in one measured joint. As the joint opens it read up to 7 % low, so
   leave a margin there or keep the joint closed.
 
-Not covered: the strength of composites and cores in these studies, and their stiffness outside frequency and vibration studies, creep, cracks that grow, rate effects, rubber,
+Not covered: composites and cores outside frequency and vibration studies, their strength under repeated or combined stresses, creep, cracks that grow, rate effects, rubber,
 fluid–structure coupling, and vibration of joints that rattle.
 
 ## ASME V&V 10

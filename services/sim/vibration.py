@@ -549,23 +549,33 @@ def evaluate_vibration_spec(
                 blocks[0] = None  # it never tires the part
         together = (shaking or {}).get("life") if name == "life_factor" else None
         # The sine, the random vibration and the tests before tire the same part: their shares count together.
-        values = [_own_factor(block, name) for block in ([together] if together else blocks) if block is not None]
+        values = [_own_factor(block, name) for block in ([together] if together else blocks) if block is not None
+                  and not (name == "min_fos" and name not in block and block.get("directional"))]
         if name == "endurance_fos":  # a weld or bolt that cracks fails the part too
             values += [v for block in blocks if block for v in _joint_factors(block, name)]
+        # A core or a ply has a factor of its own, where its strengths are known, and never a known life.
+        layers = [block["directional"] for block in blocks if block and block.get("directional")]
+        values += [layer.get("fos") if name == "min_fos" and layer.get("all_judged") else None for layer in layers]
         ok = bool(values) and all(v is not None and v >= limit for v in values)
         known = [v for v in values if v is not None]
         check = {"check": key, "limit": limit, "actual": min(known) if known else None, "passed": ok}
         if not values or len(known) < len(values):
             check["reason"] = (shaking or {}).get("no_safety_factor") or (
+                ("a material with directions needs its strength_mpa for this" if name == "min_fos" else
+                 "no life is known for a material with directions") if layers else
                 "a life factor needs random vibration with its duration_s or a sine with its sweep_oct_min, and the "
                 "material's ultimate_mpa and endurance_mpa"
                 if name == "life_factor" else "no such safety factor was computed")
         elif ok and (gap := _harmonic_gap(harmonic) or _random_gap(random)):
             ok = check["passed"] = False
             check["reason"] = gap
+        elif ok and name == "min_fos" and (beside := min((layer.get("fos_raw", limit) for layer in layers), default=limit)) < limit:
+            ok = check["passed"] = False
+            check["reason"] = (f"a material with directions has a factor of only {beside:.3g} beside a held face (directional.fos_raw): "
+                               "see the warning")
         checks.append(check)
         passed = passed and ok
-    for joint, what in (("bolts", "a bolt or its joint"), ("welds", "a weld")):
+    for joint, what in (("bolts", "a bolt or its joint"), ("welds", "a weld"), ("directional", "a core or a ply")):
         slack = [kind for kind in ("sine", "random", "shock")
                  if (((shaking or {}).get(kind) or {}).get(joint) or {}).get("verdict") == "fail"]
         if checks and slack:

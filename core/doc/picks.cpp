@@ -1356,7 +1356,10 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
                 if (c->measure >= max_m - mtol) dominant.push_back(c);
             // Only apply the tie-break if it actually reduces the set (paranoia guard:
             // if all faces have equal area, the set is unchanged and all are returned).
-            if (!dominant.empty()) ext.swap(dominant);
+            if (!dominant.empty()) {
+                out.passed_over = static_cast<int>(ext.size() - dominant.size());
+                ext.swap(dominant);
+            }
         }
         keep.swap(ext);
         }  // !side_done (W3 — skipped when side acted as a facing filter for a size pick)

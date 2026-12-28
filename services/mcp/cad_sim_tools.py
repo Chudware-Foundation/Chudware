@@ -467,12 +467,12 @@ def _directional_material(raw: dict, analysis: str) -> dict:
     if analysis != "modal":
         raise ValueError("A material with E1_mpa and so on works in run_fea_modal and run_fea_frequency_response only. For the "
                          "stress in plies use composite_layup or run_fea_composite.")
-    unknown = [k for k in raw if k not in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3", "name")]
+    unknown = [k for k in raw if k not in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3", "strength_mpa", "name")]
     missing = [k for k in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3") if raw.get(k) is None]
     if unknown or missing:
-        raise ValueError("A material with E1_mpa takes exactly " + ", ".join((*_DIRECTIONAL_NUMBERS, "axis1", "axis3")) + " and a name."
+        raise ValueError("A material with E1_mpa takes exactly " + ", ".join((*_DIRECTIONAL_NUMBERS, "axis1", "axis3")) + ", a name and strength_mpa."
                          + (f" Missing: {', '.join(missing)}." if missing else "") + (f" Unknown: {', '.join(unknown)}." if unknown else "")
-                         + " It has no yield strength, because one number cannot hold in every direction.")
+                         + " It has no yield strength, because one number cannot hold in every direction: strength_mpa has one for each.")
     mat = {k: _finite_float(raw[k], f"material.{k}") for k in _DIRECTIONAL_NUMBERS}
     for key in ("axis1", "axis3"):
         axis = raw[key]
@@ -483,6 +483,13 @@ def _directional_material(raw: dict, analysis: str) -> dict:
         if key.endswith("_mpa"):
             _setup.check_material_units({"E_mpa": value})
     _setup.check_material_units(mat)
+    if raw.get("strength_mpa") is not None:
+        strengths = raw["strength_mpa"]
+        if not isinstance(strengths, dict) or not strengths or any(k not in ("1", "2", "3", "12", "23", "13") for k in strengths):
+            raise ValueError('material.strength_mpa is an object with any of "1", "2", "3", "12", "23" and "13", as in {"13": 2.1, "23": 1.2}.')
+        mat["strength_mpa"] = {k: _finite_float(v, f"material.strength_mpa.{k}") for k, v in strengths.items()}
+        if min(mat["strength_mpa"].values()) <= 0.0:
+            raise ValueError("Each number in material.strength_mpa must be above 0.")
     if raw.get("name"):
         mat["name"] = str(raw["name"])
     return mat
@@ -1498,15 +1505,26 @@ def _vec3_mm(value, where: str) -> list:
     return [_finite_float(x, f"{where}[{i}]") for i, x in enumerate(value)]
 
 
-def _coupled_faces(d: str, face) -> dict:
+def _faces_told(d: str, query, where: str, notes: Optional[list]) -> list:
+    """_sim_face_points. Says so in `notes` when a side ("-x") took only the largest of several level faces: a sandwich panel
+    ends in three."""
+    faces = _sim_face_points(d, query)
+    more = faces[0].pop("passed_over", 0) if faces and isinstance(faces[0], dict) else 0
+    if more and notes is not None:
+        notes.append(f"{where} {_selector_text(query)}: this is the largest face on that side only. {more} smaller "
+                     f"{'face is' if more == 1 else 'faces are'} level with it and left out. Name each face to include it.")
+    return faces
+
+
+def _coupled_faces(d: str, face, where: str, notes: Optional[list]) -> dict:
     """The one face set of a BC item whose `face` may be a list held together."""
     queries = face if isinstance(face, list) else [face]
-    merged = _merge_face_sets([fs for q in queries for fs in _sim_face_points(d, q)])
+    merged = _merge_face_sets([fs for q in queries for fs in _faces_told(d, q, where, notes)])
     merged["selector"] = ", ".join(_selector_text(q) for q in queries)
     return merged
 
 
-def _build_mass_specs(d: str, masses) -> list:
+def _build_mass_specs(d: str, masses, notes: Optional[list] = None) -> list:
     """run_fea_modal `masses` -> the solver's attached point masses."""
     specs: list = []
     for i, raw in enumerate(require_list(
@@ -1520,7 +1538,7 @@ def _build_mass_specs(d: str, masses) -> list:
         grams = _finite_float(item["mass_g"], f"{where}.mass_g")
         if grams <= 0.0:
             raise ValueError(f"{where}.mass_g must be > 0 grams, got {grams:g}.")
-        spec = {"faces": _coupled_faces(d, item["face"]), "mass_g": grams}
+        spec = {"faces": _coupled_faces(d, item["face"], where, notes), "mass_g": grams}
         if item.get("at") is not None:
             spec["at"] = _vec3_mm(item["at"], f"{where}.at")
         if item.get("size_mm") is not None:
@@ -1584,7 +1602,7 @@ def _build_temperature(d: str, temperature: Any, mat: dict, notes: list) -> tupl
             f"temperature.{key}", notes=notes)
     heating = _norm_transient(given["transient"]) if "transient" in given else None
     fixtures, loads, driving = _thermal_boundaries(
-        d, faces["hot_faces"], faces["cold_faces"], faces["loads"], heating["t_init_c"] if heating else None)
+        d, faces["hot_faces"], faces["cold_faces"], faces["loads"], heating["t_init_c"] if heating else None, notes)
     if not driving:
         raise ValueError("temperature has no heat in it: give hot_faces, cold_faces or loads as in run_fea_thermal.")
     leaf = mat.get("default") or next(iter(mat["per_body"].values())) if "per_body" in mat else mat
@@ -1676,10 +1694,11 @@ def _norm_transient(transient) -> dict:
             "capacitance": capacitance}
 
 
-def _thermal_boundaries(d: str, hot_faces: list, cold_faces: list, loads: list, t_init: Optional[float]) -> tuple:
+def _thermal_boundaries(d: str, hot_faces: list, cold_faces: list, loads: list, t_init: Optional[float],
+                        notes: list) -> tuple:
     """The solver's temperature faces and heat loads, and whether they heat anything. `t_init` is None in a steady study."""
     def _faceset(q):
-        faces = _sim_face_points(d, q)
+        faces = _faces_told(d, q, "heat", notes)
         # Tighten each planar oracle separately before forming the union:
         # differently oriented planes must never share one normal.
         for face in faces:
@@ -1781,7 +1800,7 @@ _BODY_LOADS_SHAPE = (
     '"masses": [{"face": <query>, "mass_g": 72, "at": [x, y, z]}]}, each key optional')
 
 
-def _build_body_loads(d: str, body_loads: Any, mat: dict) -> tuple[dict, dict]:
+def _build_body_loads(d: str, body_loads: Any, mat: dict, notes: Optional[list] = None) -> tuple[dict, dict]:
     """`body_loads` -> (the solver's study keys, the same keys as the saved study keeps them)."""
     if body_loads is None:
         return {}, {}
@@ -1822,12 +1841,12 @@ def _build_body_loads(d: str, body_loads: Any, mat: dict) -> tuple[dict, dict]:
                              "has none. Pass density_g_cm3.")
     study = dict(saved)
     if body_loads.get("masses"):
-        study["masses"] = _build_mass_specs(d, body_loads["masses"])
+        study["masses"] = _build_mass_specs(d, body_loads["masses"], notes)
         saved["masses"] = body_loads["masses"]
     return study, saved
 
 
-def _build_load_specs(d: str, loads: list, analysis: str) -> list:
+def _build_load_specs(d: str, loads: list, analysis: str, notes: Optional[list] = None) -> list:
     """Key-normalized `loads` -> the solver's load payload, refusing a study nothing drives.
 
     Shared by run_fea_static and run_fea_fatigue (whose loops were character-identical) so
@@ -1852,7 +1871,7 @@ def _build_load_specs(d: str, loads: list, analysis: str) -> list:
             )
         # Preserve each matched CAD face's complete geometric oracle under one
         # authored load; native union quadrature never multiplies its resultant.
-        spec: dict = {"faces": _coupled_faces(d, ld["face"])}
+        spec: dict = {"faces": _coupled_faces(d, ld["face"], "loads", notes)}
         if "pressure" in ld:
             spec["type"] = "pressure"
             spec["magnitude"] = _finite_float(
@@ -2225,7 +2244,7 @@ def _build_static_study(
     plasticity = _norm_plasticity(plasticity, mat)
     if plasticity is not None:
         mat = {**mat, "plasticity": plasticity}
-    body_study, body_saved = _build_body_loads(d, body_loads, mat)
+    body_study, body_saved = _build_body_loads(d, body_loads, mat, notes)
     if temperature is not None:
         if bolts:
             raise ValueError("temperature cannot be combined with bolts yet: how far the bolts expand is not modelled.")
@@ -2247,7 +2266,7 @@ def _build_static_study(
                 "where it means a free-free modal solve.",
             }
         )
-    fixture_sets = _build_fixture_sets(d, fixtures)
+    fixture_sets = _build_fixture_sets(d, fixtures, notes)
     if not fixture_sets:
         raise _StudyRefusal(
             {
@@ -2259,7 +2278,7 @@ def _build_static_study(
         )
 
     # Tightening the bolts is a load case of its own, and so are weight, rotation and heat.
-    load_specs = _build_load_specs(d, loads, "static FEA") if loads or not (bolts or body_study) else []
+    load_specs = _build_load_specs(d, loads, "static FEA", notes) if loads or not (bolts or body_study) else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "static FEA")
     check = _setup.setup_check(d, fixture_sets, load_specs)
     # Export only after all setup validation and face resolution succeeds.
@@ -2681,7 +2700,7 @@ def _fixture_parts(fixture) -> tuple:
     return (fixture["face"] if how else fixture), how
 
 
-def _build_fixture_sets(d: str, fixtures: list) -> list:
+def _build_fixture_sets(d: str, fixtures: list, notes: Optional[list] = None) -> list:
     """The facesets of normalized fixtures (see _norm_bc_list), one or more for each query."""
     out: list = []
     for q in fixtures:
@@ -2691,7 +2710,7 @@ def _build_fixture_sets(d: str, fixtures: list) -> list:
         # its label so an engine refusal names what the caller wrote, not an ordinal
         # into the expanded list.
         label = _selector_text(q)
-        for fs in _sim_face_points(d, q):
+        for fs in _faces_told(d, q, "fixtures", notes):
             if isinstance(fs, dict):
                 fs["selector"] = label
                 fs.update(how)
@@ -2749,7 +2768,7 @@ def _build_modal_study(
         notes.append("interfaces: bodies that touch were bonded; pass interfaces= to leave a "
                      "pair free")
     advisor = _advisor_params(learned_advisor, advisor_max_dof)
-    fixture_sets = _build_fixture_sets(d, fixtures)
+    fixture_sets = _build_fixture_sets(d, fixtures, notes)
     # F6 (free-free modal): when fixtures=[] the caller is requesting an unconstrained
     # solve — the C++ fea_modal_solve handles empty fixed_nodes by computing the full
     # 6 rigid-body modes near 0 Hz followed by the elastic modes. Only reject when the
@@ -2765,17 +2784,17 @@ def _build_modal_study(
                 "fixtures=[] for a free-free (unconstrained) solve.",
             }
         )
-    mass_specs = _build_mass_specs(d, masses)
+    mass_specs = _build_mass_specs(d, masses, notes)
     loads = _norm_bc_list(require_list(
         loads, "loads", 'a list of {face query + force/pressure}, e.g. [{"face":"top","force":[0,0,-500]}]'),
         "loads", notes=notes) if loads else []
-    body_study, body_saved = _build_body_loads(d, body_loads, mat)
+    body_study, body_saved = _build_body_loads(d, body_loads, mat, notes)
     if temperature is not None:
         heat_study, heat_saved, mat = _build_temperature(d, coerce_json_or_repr(temperature), mat, notes)
         body_study, body_saved = {**body_study, **heat_study}, {**body_saved, **heat_saved}
     if (loads or body_study) and not fixture_sets:
         raise ValueError("A part that carries a load or is heated needs fixtures that hold it.")
-    load_specs = _build_load_specs(d, loads, "modal FEA") if loads else []
+    load_specs = _build_load_specs(d, loads, "modal FEA", notes) if loads else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "modal FEA")
     # Export only after all supplied fixtures have resolved.
     step = _tmp(".step")
@@ -6348,7 +6367,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    "density_g_cm3", "axis1": [x,y,z], "axis3": [x,y,z]}, its axes as directions of the part. For a
                    core axis3 goes through the panel and axis1 along the ribbon: E3, G13 (ribbon) and G23 (across)
                    are in its data sheet, and for E1, E2 and G12 give 1. Draw the facings as bodies of their own.
-                   Not with bolts, welds or temperature. No safety factor counts its stress.
+                   Not with bolts, welds or temperature. For run_fea_frequency_response add "strength_mpa": {"13": 2.1, "23": 1.2},
+                   any of 1, 2, 3 (the lower of pull and push) and 12, 23, 13 (shear).
         interfaces : which bodies are joined, {"bonded": [[a,b],...], "default":
                    "bonded"|"free"}; a and b are ordinals or body names. With per_body and
                    no interfaces, bodies whose faces are within 0.5 mm are bonded. The reply's
@@ -6983,7 +7003,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         any shaking. With welds each kind has welds {verdict, headline, welds}: used is the share of its allowed
         strength that a weld needs, base_stress_mpa that of the metal at its edge, and crack says where it cracks
         and after how many cycles or seconds. Welds crack long before plain metal, so min_fos and life_s do not
-        cover them. Each kind also has supports, the loads for mounting bolts and the interface: for
+        cover them. With a honeycomb core or a ply (run_fea_modal, material) each kind has directional {fos, governed_by, headline,
+        verdict, all_judged, fos_raw, stresses}: the highest stress along each of its own directions against its strength_mpa. min_fos and life_s
+        leave that body out, and its life is not known. A fos_raw far below fos is a peak beside a held face: hold the facings
+        there too, or judge the support by it. Each kind also has supports, the loads for mounting bolts and the interface: for
         every held place (each hole of a fixture is its own) force_n and moment_nmm, the largest of each
         component, steady load included, about its middle at_mm, and max_force_n of the whole force.
         Hold every bolt hole by itself to get the load of every bolt. Damping sets the size of
@@ -7589,7 +7612,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"load_case must be one of {sorted(load_case_map)}, got "
                     f"{load_case!r}."
                 )
-            fixture_sets = _build_fixture_sets(d, fixtures)
+            fixture_sets = _build_fixture_sets(d, fixtures, bc_notes)
             if not fixture_sets:
                 return _dumps(
                     {
@@ -7603,8 +7626,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         ),
                     }
                 )
-            body_study, body_saved = _build_body_loads(d, body_loads, mat)
-            load_specs = _build_load_specs(d, loads, "fatigue") if loads or not body_study else []
+            body_study, body_saved = _build_body_loads(d, body_loads, mat, bc_notes)
+            load_specs = _build_load_specs(d, loads, "fatigue", bc_notes) if loads or not body_study else []
             _reject_fully_constrained_loads(fixture_sets, load_specs, "fatigue FEA")
             check = _setup.setup_check(d, fixture_sets, load_specs)
             if hot_spot is not None:
@@ -7891,7 +7914,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             cp = mat.get("cp_j_kgk")
 
             fixtures, load_specs, thermal_driving = _thermal_boundaries(
-                d, hot_faces, cold_faces, loads, t_init if transient is not None else None)
+                d, hot_faces, cold_faces, loads, t_init if transient is not None else None, bc_notes)
 
             if transient is not None and not thermal_driving:
                 raise _StudyRefusal(

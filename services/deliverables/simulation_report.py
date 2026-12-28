@@ -83,6 +83,7 @@ _LABELS = {
     **{f"E{i}_mpa": f"Stiffness along direction {i} (MPa)" for i in (1, 2, 3)},
     **{f"G{i}_mpa": f"Shear stiffness {i[0]}-{i[1]} (MPa)" for i in ("12", "23", "13")},
     **{f"nu{i}": f"Poisson's ratio {i[0]}-{i[1]}" for i in ("12", "13", "23")},
+    "strength_mpa": "Strength (MPa)",
     "axis1": "Direction 1 [X, Y, Z]", "axis3": "Direction 3 [X, Y, Z]",
     "nu": "Poisson's ratio", "density_g_cm3": "Density (g/cm³)", "engine_build_id": "Build of the solver",
     "mesh_error_percent": "Mesh error, about (%)",
@@ -547,7 +548,15 @@ def _build(params):
             if key == "sine" and "life_s" in block:
                 block["Cracks after, at the worst frequency (s)"] = block.pop("life_s")
             along = f", along {escape(str(axis['name']))}" if "name" in axis else ""
+            layers = block.pop("directional", None) or {}
             parts.append(f"<h3>{title}{along}</h3>" + _table(_rows(block)))
+            if layers:
+                says = layers.get("headline", "No strength was given, so it is not judged.")
+                parts.append(f"<h3>Material with directions{along}</h3><p>{escape(says)}</p>"
+                             + _records("Highest stress along each direction", layers.get("stresses"),
+                                        ("name", "stress_mpa", "strength_mpa", "fos", "at_mm")))
+                if layers.get("not_checked"):
+                    parts.append(f"<p>Not checked: {escape('; '.join(layers['not_checked']))}.</p>")
     readings = list(_accelerometers(result))
     if readings:
         parts.append("<h3>Accelerometers</h3>" + _table(readings, (

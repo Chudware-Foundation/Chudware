@@ -46,6 +46,13 @@ int main() {
   check(r.text == "Not confirmed: safety factor 3 is above 1.5, but resonances are missing.", "open factor", r.text);
 
   using ui::vibration::strength;
+  {  // a core is judged by itself, and fails the part
+    const nlohmann::json shaking = {{"sine", {{"min_fos", 3.0}, {"directional", {{"verdict", "fail"}, {"headline", "It breaks."}, {"fos", 0.8}}}}}};
+    check(strength(shaking).text.find("leaves out the core") != std::string::npos, "the words for the metal leave out the core");
+    check(ui::vibration::joint(shaking).first == "fail", "a core that breaks is told");
+    check(ui::vibration::directionalFactor(shaking) == 0.8, "its own factor");
+    check(!ui::vibration::directionalFactor(shaking, "fos_raw"), "none beside a held face");
+  }
   check(strength(json::object()).text.empty(), "no stress, no words");
   auto part = strength({{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}}});
   check(!part.fails && part.text == "The part carries this vibration for as long as it lasts.", "holds", part.text);

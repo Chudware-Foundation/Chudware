@@ -561,6 +561,24 @@ def test_an_accelerometer_on_the_support_reads_the_input_and_one_on_the_part_its
         harmonic_response(**two, sweep_hz=sweep, at_nodes=[2])
 
 
+def test_a_core_needs_its_own_strengths_to_pass():
+    def judged(directional, spec, **metal):
+        return evaluate_vibration_spec(spec, None, None, {"sine": {**metal, "directional": directional}})
+
+    least = {"min_safety_factor": 1.5}
+    good = {"fos": 2.0, "all_judged": True, "verdict": "pass"}
+    assert judged(good, least, min_fos=3.0)["passed"]
+    assert judged(good, least)["passed"]  # the whole part is of such a material
+    assert not judged({**good, "fos": 1.2}, least, min_fos=3.0)["passed"]
+    beside = judged({**good, "fos_raw": 0.4}, least, min_fos=3.0)
+    assert not beside["passed"] and "0.4 beside a held face" in beside["checks"][0]["reason"]
+    unknown = judged({"stresses": []}, least, min_fos=3.0)
+    assert not unknown["passed"] and "strength_mpa" in unknown["checks"][0]["reason"]
+    assert not judged({**good, "all_judged": False}, least, min_fos=3.0)["passed"]
+    tires = judged(good, {"min_endurance_factor": 1.0}, endurance_fos=5.0)
+    assert not tires["passed"] and "no life is known" in tires["checks"][0]["reason"]
+
+
 def test_spec_verdict_none_when_no_spec():
     assert evaluate_vibration_spec(None, {"peak_accel_g": 1.0}, None) is None
     assert evaluate_vibration_spec({}, {"peak_accel_g": 1.0}, None) is None

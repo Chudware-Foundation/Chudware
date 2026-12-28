@@ -1406,3 +1406,8 @@ Amends section 41. When `params.entities` and `params.constraints` are both list
 constraint with `auto: true` (one that `sketch_fully_define` made) does not count as a silent drop.
 Dropped entities and dropped constraints without `auto: true` still need `replace: true`, and so
 does a `params.constraints` list sent alone.
+
+## 49. Faces that a side leaves out (append-only, 2026-12-28)
+
+`side` alone takes the largest of several faces that lie level at that end. `doc_query` then answers `passed_over`, how many smaller ones it left out.
+It is absent when there are none. The simulation tools say so in `interpreted`, because a support or load on such a side misses those faces.
