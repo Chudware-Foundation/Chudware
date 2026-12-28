@@ -5668,3 +5668,9 @@ contact and plasticity are refused with it, and so is every fatigue study. The r
 `hot_spots`, `low_fos_regions` and `material.body_summary` leave these bodies out, also the ones that count the elements beside held faces, and a note says so.
 `material_yield_mpa` has null for them. Where the whole part is of such a material `min_fos` is null, `fos_note` says why, and the stress in the summary is only
 a measure. `scatter` varies the strengths and the moduli.
+
+`directional` also judges the stress along all directions together (2026-12-28). A body with two or more strengths has one more row in `stresses[]`, with `direction` `"all"`,
+`name`, `body`, `at_mm`, `fos`, `used` and `raw_used`, and no stress or strength. `used` is the root of the sum of `(stress / strength)²` over the known strengths. With strengths along 1, 2 and 3,
+two of those stresses of opposite sign, like `s1` and `s2`, add `|s1 s2| (1/S1² + 1/S2² − 1/S3²)` where that is positive. A shaking block takes the highest stress of each direction at
+once, with the signs that count most. `fos` is the lowest of all rows, and `governed_by` names this row unless one direction gives the same within 2 %. `not_checked` lists
+several directions at once only for a body with a single strength.

@@ -616,6 +616,7 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `measured: free sandwich panels with honeycomb and foam cores`
 [C++] `a strip with a honeycomb core swings as sandwich theory says, and its core is judged by its own strengths`
 [C++] `a fibre bar pulled at an angle to its fibres stretches and is stressed exactly as the theory of plies says`
+[C++] `a material as strong in every direction breaks where the von Mises stress says, when one direction pulls and another pushes`
 [C++] `a strip with a honeycomb core sags as sandwich theory says, and its core and facings are judged apart`
 [C++] `modal: the size of an attached unit slows how it rocks and twists as the theory says`
 [C++] `the size of an attached unit counts for the frequencies, not for its weight at rest`
@@ -1780,7 +1781,7 @@ The foam panel is not a mesh error: a separate calculation, of a plate that bend
 within 0.5 % for all three panels. A softer foam would fit better, but no single modulus fits its three frequencies, and the cause is not known. So
 measure the shear modulus of a soft core, or give `scatter` a wide range for it. Elements of 30 mm read up to 2 % higher than those of 20 mm.
 
-In a vibration study the core is judged by its own strengths (`strength_mpa`), each direction by itself. On the strip above, 10 mm and more from the
+The core is judged by its own strengths (`strength_mpa`). In a vibration study of the strip above, 10 mm and more from the
 clamp, with 2 % damping:
 
 | Highest shear in the core | Theory: the same beam | Chudware |
@@ -1806,11 +1807,32 @@ In a static study:
 The safety factor and the peak of the facings leave the core out, and the core has its own factor beside them. Close to the clamp the facings also bend
 by themselves, because the core shears, which adds to their stress there. The solver shows that, and the simple formula for sandwiches does not.
 
-Limits. Stresses along several directions at once can break a material sooner than each alone, which is not counted, and neither are repeated loads.
+Stresses along several directions break a material sooner together than each would alone. The factor counts that with Hill's rule: the squares of
+stress over strength add up to one when it breaks. NASA pulled carbon fibre strips cut at nine angles to their fibres until they broke
+([TP-1082](https://ntrs.nasa.gov/citations/19780008155), 1978), one strip each:
+
+| Angle to the fibres | Broke at | Chudware | Each direction judged alone |
+|---|---|---|---|
+| 5 degrees | 381 MPa | +10 % | +49 % |
+| 10 degrees | 343 MPa | −22 % | −6 % |
+| 15 degrees | 198 MPa | −6 % | +11 % |
+| 30 degrees | 87 MPa | −5 % | +27 % |
+| 45 degrees | 52 MPa | −5 % | +7 % |
+| 60 degrees | 39 MPa | −10 % | −6 % |
+| 75 degrees | 31 MPa | −6 % | −5 % |
+
+The strengths along and across the fibres are those of the strips at 0 and 90 degrees. The shear strength of the report agrees with the strips at 5 to 15 degrees, so those
+from 30 degrees on are the independent test. The authors think that the strip at 5 degrees broke too early.
+
+Hill's rule also lets two stresses that both pull make up for each other, and so do two that both push. Fibre materials do not get stronger that way, so
+Chudware leaves it out. While something shakes, the highest stress along each direction counts as if all came at the same moment, which can only
+make the factor lower.
+
+Limits. Only directions with a strength count, and those without are listed as not checked. A material that is weaker when pulled than when pushed has one strength here, the lower one. Repeated loads are not counted.
 Where the core ends free, the pull through its glue has a peak at the edge that follows the mesh. A layup given as one body with average numbers has the wrong bending stiffness, because the outer plies count most
 there. Give each ply its body. Fatigue, buckling and contact studies refuse such a material, and so do static ones with bolts, welds, heat or yielding.
 
-To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`.
+To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`, `python -m benchmarks.measured.angled_fibres`.
 
 ### Heat that presses on a held part
 

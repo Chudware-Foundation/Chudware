@@ -12,10 +12,11 @@ python -m benchmarks.measured.bolted_beams        # about two minutes
 python -m benchmarks.measured.bolted_cap          # about six minutes
 python -m benchmarks.measured.shaken_plate        # about three minutes
 python -m benchmarks.measured.sandwich_panels     # about four minutes, and 16 GB of memory
+python -m benchmarks.measured.angled_fibres       # a few seconds
 ```
 
 The first two take `--quick`. Run all of them from the root of the checkout, in the environment of
-[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three lay out their elements
+[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three and the last lay out their elements
 themselves, so they judge the solver and not the mesher. The others build their parts with the CAD tools and let Chudware mesh them.
 
 ## What is here
@@ -29,6 +30,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 | [Bolted cap](bolted_cap.json), [NASA/TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461): a steel cap on a spacer, held by one bolt and pulled at its rim | Force in the bolt at 7 pairs of preload and load, from strain gauges in the bolt | At the two higher preloads −1.5 to +0.6 %. At the low preload −1.4, −4.6 and −6.9 % as a growing load opens the joint |
 | [Shaken plate](shaken_plate.json), [NASA CR-164079](https://ntrs.nasa.gov/citations/19810011936): an aluminium plate of 12 × 8 × 1/16 inches in a frame, shaken at random from 0 to 2000 Hz | Acceleration at its middle: four resonances with their share of the shaking, and two frequencies where the middle stands still | With rigid edges every frequency is 7 to 13 % high. With the plate made softer until the first still frequency fits: the second +0.1 %, the resonances +0.2 to +5.9 %. All the shaking together −0.9 %, the four resonances alone −26 to +31 % |
 | [Sandwich panels](sandwich_panels.json), [NASA TN D-3549](https://ntrs.nasa.gov/citations/19660024166): square panels of 36 inches with aluminium facings and an inch of core, free at all edges | 3 frequencies each of two honeycomb panels and one foam panel | Honeycomb: −1.7 to +3.3 %. Foam: +8, +24 and +12 %, where a calculation without shear in the core is 79 to 105 % high |
+| [Angled fibres](angled_fibres.json), [NASA TP-1082](https://ntrs.nasa.gov/citations/19780008155): carbon fibre strips cut at nine angles to their fibres and pulled until they broke | Stress at which each strip broke | From 30 to 75 degrees, the independent part: 5 to 10 % low, on the safe side. At 5, 10 and 15 degrees +10, −22 and −6 %. With each direction judged alone it would promise up to 27 % too much at 30 degrees |
 
 What to know before quoting these:
 
@@ -73,6 +75,9 @@ What to know before quoting these:
 - **The cores' stiffness was not measured.** That of the honeycombs is calculated from the size and wall of their cells, so nothing was fitted.
   The report gives the foam's shear modulus only as about 500 psi, for one of its two foams; the other is left out. A softer foam would fit better, but no
   single value fits all three frequencies. With `--size 30` the script needs far less memory and reads up to 2 % higher.
+- **The fibre strips were one for each angle.** So nobody knows how far a second strip would have differed, and the strengths of
+  a ply scatter widely. The authors think that the one at 5 degrees broke too early. The strengths along and across the fibres are those of the
+  strips at 0 and 90 degrees, which therefore fit by themselves. The tabs at the ends held the real strips straight and the calculation lets them shear freely.
 - **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
   nothing about your loads, joints, material or supports.
 

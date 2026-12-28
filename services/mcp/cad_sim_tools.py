@@ -6373,7 +6373,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    core axis3 goes through the panel and axis1 along the ribbon: E3, G13 (ribbon) and G23 (across)
                    are in its data sheet, and for E1, E2 and G12 give 1. Draw the facings as bodies of their own.
                    Not with bolts, welds or temperature. For run_fea_frequency_response add "strength_mpa": {"13": 2.1, "23": 1.2},
-                   any of 1, 2, 3 (the lower of pull and push) and 12, 23, 13 (shear).
+                   any of 1, 2, 3 (the lower of pull and push) and 12, 23, 13 (shear). Give all that are known: the
+                   safety factor counts the stress along all of them together.
         interfaces : which bodies are joined, {"bonded": [[a,b],...], "default":
                    "bonded"|"free"}; a and b are ordinals or body names. With per_body and
                    no interfaces, bodies whose faces are within 0.5 mm are bonded. The reply's
@@ -7009,7 +7010,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         strength that a weld needs, base_stress_mpa that of the metal at its edge, and crack says where it cracks
         and after how many cycles or seconds. Welds crack long before plain metal, so min_fos and life_s do not
         cover them. With a honeycomb core or a ply (run_fea_modal, material) each kind has directional {fos, governed_by, headline,
-        verdict, all_judged, fos_raw, stresses}: the highest stress along each of its own directions against its strength_mpa. min_fos and life_s
+        verdict, all_judged, fos_raw, stresses}: the highest stress along each of its own directions against its strength_mpa, and all together (direction "all"). min_fos and life_s
         leave that body out, and its life is not known. A fos_raw far below fos is a peak beside a held face: hold the facings
         there too, or judge the support by it. Each kind also has supports, the loads for mounting bolts and the interface: for
         every held place (each hole of a fixture is its own) force_n and moment_nmm, the largest of each

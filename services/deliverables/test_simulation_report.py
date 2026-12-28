@@ -106,10 +106,13 @@ def test_the_stress_along_each_direction_of_a_core_is_reported_with_its_strength
     core = {"fos": 4.72, "governed_by": "body 2, shear 1-3", "headline": "It holds, with a safety factor of 4.72 in body 2, shear 1-3.",
             "verdict": "pass", "all_judged": True, "not_checked": ["repeated loads"], "stresses": [
                 {"name": "body 2, shear 1-3", "body": "body 2", "direction": "13", "stress_mpa": 0.106, "raw_stress_mpa": 0.107,
-                 "strength_mpa": 0.5, "used": 0.212, "fos": 4.72, "at_mm": [13, 17, 11]}]}
+                 "strength_mpa": 0.5, "used": 0.212, "fos": 4.72, "at_mm": [13, 17, 11]},
+                {"name": "body 2, all directions together", "body": "body 2", "direction": "all", "used": 0.213, "raw_used": 0.22,
+                 "fos": 4.69, "at_mm": [13, 18, 11]}]}
     shaking = {"sine": {"max_von_mises_mpa": 41.2, "min_fos": 6.7, "directional": core}}
     html = report("fea_frequency_response", {"shaking": shaking})["html"]
-    for text in ("Material with directions", "It holds, with a safety factor of 4.72", "body 2, shear 1-3", "0.106", "0.5", "Not checked: repeated loads."):
+    for text in ("Material with directions", "It holds, with a safety factor of 4.72", "body 2, shear 1-3", "0.106", "0.5", "Not checked: repeated loads.",
+                 "body 2, all directions together", "4.69"):
         assert text in html, text
     assert "all_judged" not in html and "governed_by" not in html
     shaking["sine"]["directional"] = {"stresses": [{"name": "body 2, shear 1-3", "stress_mpa": 0.106}]}

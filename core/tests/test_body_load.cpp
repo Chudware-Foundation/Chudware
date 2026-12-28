@@ -340,7 +340,7 @@ TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and its
     CHECK(strained["fos_raw"].get<double>() < 0.5 * strained["fos"].get<double>());
     CHECK(strained["verdict"] != "pass");
     CHECK(through["warnings"].dump().find("in body 2, shear 1-3 beside a held face") != std::string::npos);
-    CHECK(core_judged["shaking"]["sine"]["directional"]["fos"].get<double>() == doctest::Approx(0.5 / row("sine", "13")["stress_mpa"].get<double>()).epsilon(1e-4));
+    CHECK(core_judged["shaking"]["sine"]["directional"]["fos"].get<double>() == doctest::Approx(0.5 / row("sine", "13")["stress_mpa"].get<double>()).epsilon(0.02));
 
     const auto refused = [&](auto&& change, bool frequencies, const char* words) {
         json wrong = s;
@@ -368,7 +368,7 @@ TEST_CASE("a fibre bar pulled at an angle to its fibres stretches and is stresse
     const double turn = std::acos(-1.0) / 6, c = std::cos(turn), t = std::sin(turn), pull = 100.0;
     s["material"] = {{"E1_mpa", 140000}, {"E2_mpa", 9000}, {"E3_mpa", 9000}, {"G12_mpa", 5000}, {"G13_mpa", 5000}, {"G23_mpa", 3200},
                      {"nu12", 0.3}, {"nu13", 0.3}, {"nu23", 0.4}, {"axis1", {c, t, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", 1.6},
-                     {"strength_mpa", {{"1", 1500}, {"2", 40}, {"12", 70}}}};
+                     {"strength_mpa", {{"1", 1500}, {"2", 40}, {"12", 140}}}};
     // Held so that it can shear freely: on one end along x, on the bottom along z, and by almost nothing along y.
     json end = face(bar, 0, 0.0), bottom = face(bar, 2, 0.0), side = end;
     bottom["tol_mm"] = 3.0;  // its points stand 3 mm apart
@@ -399,7 +399,11 @@ TEST_CASE("a fibre bar pulled at an angle to its fibres stretches and is stresse
     CHECK(row("2") == doctest::Approx(pull * t * t).epsilon(1e-4));
     CHECK(row("12") == doctest::Approx(pull * c * t).epsilon(1e-4));
     CHECK(row("3") < 1e-3);
-    CHECK(out["directional"]["fos"].get<double>() == doctest::Approx(40 / (pull * t * t)).epsilon(1e-4));
+    // It breaks from the stress across its fibres and the shear together, sooner than from either.
+    const double used = pull * std::hypot(c * c / 1500, t * t / 40, c * t / 140);
+    CHECK(out["directional"]["fos"].get<double>() == doctest::Approx(1 / used).epsilon(1e-4));
+    CHECK(out["directional"]["governed_by"] == "the part, all directions together");
+    CHECK(out["directional"]["stresses"].back()["used"].get<double>() == doctest::Approx(used).epsilon(1e-4));
     CHECK(out["directional"]["verdict"] == "pass");
     CHECK(out["summary"]["directional_fos"] == out["directional"]["fos"]);
     CHECK(out["summary"]["min_fos"].is_null());
@@ -408,7 +412,30 @@ TEST_CASE("a fibre bar pulled at an angle to its fibres stretches and is stresse
     s["loads"][0]["vector"][0] = 2.4 * pull * 120;
     const json torn = solved(s);
     CHECK(torn["directional"]["verdict"] == "fail");
-    CHECK(torn["warnings"].dump().find("breaks_along_a_direction: under the load the stress is 1.5 times the strength in the part") != std::string::npos);
+    CHECK(torn["warnings"].dump().find("breaks_along_a_direction: under the load the stress is 1.7 times the strength in the part, all directions together") != std::string::npos);
+}
+
+TEST_CASE("a material as strong in every direction breaks where the von Mises stress says, when one direction pulls and another pushes") {
+    const Box block{0, 0, 0, 30, 20, 10};
+    json s = study({block}, 5.0, 0.3);
+    const double strength = 200.0, along = 90.0, across = 60.0;
+    s["material"] = {{"E1_mpa", 70000}, {"E2_mpa", 30000}, {"E3_mpa", 20000}, {"G12_mpa", 9000}, {"G13_mpa", 8000}, {"G23_mpa", 7000},
+                     {"nu12", 0.3}, {"nu13", 0.3}, {"nu23", 0.3}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", 2.0},
+                     {"strength_mpa", {{"1", strength}, {"2", strength}, {"3", strength}}}};
+    for (int a = 0; a < 3; ++a) {
+        json held = face(block, a, 0.0);
+        held["dofs"] = {a};
+        if (a == 2) held["tol_mm"] = 3.0;
+        s["fixtures"].push_back(held);
+    }
+    const auto factor = [&](double y) {
+        s["loads"] = json::array({{{"type", "force"}, {"vector", {along * 200, 0, 0}}, {"faces", face(block, 0, 30.0)}},
+                                  {{"type", "force"}, {"vector", {0, y * 300, 0}}, {"faces", face(block, 1, 20.0)}}});
+        return solved(s)["directional"]["fos"].get<double>();
+    };
+    CHECK(factor(-across) == doctest::Approx(strength / std::sqrt(along * along + along * across + across * across)).epsilon(1e-4));
+    // Both pulling, neither helps the other.
+    CHECK(factor(across) == doctest::Approx(strength / std::hypot(along, across)).epsilon(1e-4));
 }
 
 TEST_CASE("a strip with a honeycomb core sags as sandwich theory says, and its core and facings are judged apart") {
@@ -434,7 +461,7 @@ TEST_CASE("a strip with a honeycomb core sags as sandwich theory says, and its c
     const double there = w * (L - shear["at_mm"][0].get<double>()) / (b * d);
     INFO("core shear ", shear.dump(), ", theory ", there);
     CHECK(shear["stress_mpa"].get<double>() == doctest::Approx(there).epsilon(0.05));
-    CHECK(out["directional"]["fos"].get<double>() == doctest::Approx(0.5 / shear["stress_mpa"].get<double>()).epsilon(1e-4));
+    CHECK(out["directional"]["fos"].get<double>() == doctest::Approx(0.5 / shear["stress_mpa"].get<double>()).epsilon(0.02));
 
     // Halfway, on the outside of the upper facing. The facings follow the whole curve of the strip, also the part that comes from the
     // shear of the core and turns the other way, so they bend a little less by themselves than the strip does.

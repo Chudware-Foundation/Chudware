@@ -591,7 +591,13 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
                 tip = row.metric = textOf(one, "name", "");
                 if (const std::string body = textOf(one, "body", "") + ", "; oneBody && row.metric.rfind(body, 0) == 0)
                   row.metric.erase(0, body.size()); // the narrow column cuts the end off, which tells the rows apart
-                double strength = 0.0;
+                double strength = 0.0, used = 0.0;
+                if (textOf(one, "direction", "") == "all" && finiteNumber(one, "used", used)) {
+                  if (oneBody)
+                    row.metric = "all together";
+                  row.values = {{percent(used), used > 1.0 ? kit::Tone::Err : kit::Tone::Neutral}, {percent(1.0), kit::Tone::Neutral}};
+                  return;
+                }
                 const bool known = finiteNumber(one, "strength_mpa", strength);
                 const double here = numberOf(one, "stress_mpa", 0.0);
                 row.values = {{stress(here), known && here > strength ? kit::Tone::Err : kit::Tone::Neutral},

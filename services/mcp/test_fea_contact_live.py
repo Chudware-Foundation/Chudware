@@ -753,7 +753,7 @@ def test_per_body_refuses_mixed_materials_after_body_fusion(tools):
         material={"per_body": {"1": "steel", "2": "aluminum"}},
         mesh_size_mm=6, doc_id=doc))
     assert out.get("ok") is False, out
-    assert "fused mesh group mixes materials" in out["error"], out
+    assert "touch and have different materials, so say how they are joined" in out["error"], out
     assert "[1,2]" in out["error"], out
 
 

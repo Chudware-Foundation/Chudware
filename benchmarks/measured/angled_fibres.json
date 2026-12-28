@@ -1,0 +1,25 @@
+{
+ "title": "Tensile strength of carbon fibre strips cut at nine angles to their fibres",
+ "source": "C. C. Chamis and J. H. Sinclair, NASA TP-1082, 1978, table III (loads at fracture); J. H. Sinclair and C. C. Chamis, NASA TM-79036, 1979, table I (moduli and strengths)",
+ "url": "https://ntrs.nasa.gov/citations/19780008155",
+ "properties_url": "https://ntrs.nasa.gov/citations/19790003983",
+ "specimens": "Modmor I fibres, about half of the volume, in ERLA-4617 epoxy: eight plies all in one direction, 0.500 inch wide and 0.055 to 0.059 inch thick, with glass fibre tabs at the ends. One strip for each angle.",
+ "repeatability": "Not stated, and one strip each cannot show it. The authors think that the strip at 5 degrees broke too early.",
+ "units": "ksi; each stress is the load at fracture over the area. The reports print them in N/cm2 as well, and both agree.",
+ "width_in": 0.5,
+ "thickness_in": 0.057,
+ "ply": {"E1_ksi": 35000, "E2_ksi": 1120, "G12_ksi": 890, "nu12": 0.27},
+ "strength_ksi": {"1": 81.7, "2": 4.0, "12": 8.0},
+ "strength_from": "1: the strip at 0 degrees. 2: the strip at 90 degrees. 12: the value in the table of properties. The authors read about the same from the strips at 5 to 15 degrees with a rule like the one tested here, so only the strips from 30 to 75 degrees are an independent test.",
+ "strips": [
+  {"degrees": 0, "broke_at_ksi": 81.7},
+  {"degrees": 5, "broke_at_ksi": 55.2},
+  {"degrees": 10, "broke_at_ksi": 49.8},
+  {"degrees": 15, "broke_at_ksi": 28.7},
+  {"degrees": 30, "broke_at_ksi": 12.6},
+  {"degrees": 45, "broke_at_ksi": 7.5},
+  {"degrees": 60, "broke_at_ksi": 5.7},
+  {"degrees": 75, "broke_at_ksi": 4.5},
+  {"degrees": 90, "broke_at_ksi": 4.0}
+ ]
+}

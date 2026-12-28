@@ -79,6 +79,16 @@ def test_the_stress_at_a_notch_is_what_gauges_measured_before_and_after_it_yield
         assert gauge == pytest.approx(measured, rel=0.02), average
 
 
+def test_strips_cut_at_an_angle_to_their_fibres_break_no_later_than_judged():
+    from benchmarks.measured import angled_fibres as fibres
+
+    for strip in fibres.DATA["strips"][4:8]:  # 30 to 75 degrees: the strengths come from the others
+        together, _ = fibres.breaks_at(strip["degrees"])
+        assert 0.88 < together / strip["broke_at_ksi"] < 1.0, strip
+    promised = fibres.breaks_at(30)[1]
+    assert promised > 1.2 * fibres.DATA["strips"][4]["broke_at_ksi"]  # each direction alone
+
+
 def test_panels_with_a_soft_core_swing_nearly_as_measured():
     from benchmarks.measured import sandwich_panels as sandwich
 
