@@ -14,7 +14,7 @@ enum class BcKind : uint8_t {
     Fixed, Roller,                                 // held: everything / some directions
     Force, Pressure, Moment, Shake,                // mechanical input
     Temperature, HeatFlux, HeatPower, Convection,  // thermal
-    Contact, Bond, Bolt, Mass,                     // joints and carried parts
+    Contact, Bond, Bolt, Mass, Sensor,             // joints and carried parts, places that are watched
     Inlet, Outlet, Wall,                           // fluid ports
     Preserve, Exclude,                             // topology regions
 };
@@ -50,6 +50,7 @@ void appendBcFace(BcGeometry& out, const BcSign& sign, const FaceSamples& face, 
 void appendMoment(BcGeometry& out, const std::array<float, 3>& centre,
                   const std::array<float, 3>& axis, float radius);
 // A carried mass: a solid diamond with a ring.
+void appendSensor(BcGeometry& out, const std::array<float, 3>& centre, float size);
 void appendMass(BcGeometry& out, const std::array<float, 3>& centre, float size);
 // A bolt from under its head to its nut (or into its thread).
 void appendBolt(BcGeometry& out, const std::array<float, 3>& head,

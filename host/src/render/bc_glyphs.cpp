@@ -126,7 +126,7 @@ BcFamily bcFamily(BcKind kind) {
     case BcKind::Temperature: return BcFamily::Temperature;
     case BcKind::HeatFlux: case BcKind::HeatPower: return BcFamily::Heat;
     case BcKind::Convection: return BcFamily::Convection;
-    case BcKind::Contact: case BcKind::Bond: case BcKind::Bolt: case BcKind::Mass:
+    case BcKind::Contact: case BcKind::Bond: case BcKind::Bolt: case BcKind::Mass: case BcKind::Sensor:
         return BcFamily::Joint;
     case BcKind::Inlet: return BcFamily::In;
     case BcKind::Outlet: return BcFamily::Out;
@@ -158,6 +158,11 @@ void appendMoment(BcGeometry& g, const std::array<float, 3>& c, const std::array
 void appendMass(BcGeometry& g, const std::array<float, 3>& c, float r) {
     diamond(g, c, 0.62f * r);
     ring(g, c, {1, 0, 0}, {0, 1, 0}, r, 20);
+}
+
+void appendSensor(BcGeometry& g, const std::array<float, 3>& c, float r) {
+    diamond(g, c, 0.4f * r);
+    for (const auto& [u, v] : {std::pair{P{1, 0, 0}, P{0, 1, 0}}, {P{1, 0, 0}, P{0, 0, 1}}, {P{0, 1, 0}, P{0, 0, 1}}}) ring(g, c, u, v, r, 20);
 }
 
 void appendBolt(BcGeometry& g, const std::array<float, 3>& head, const std::array<float, 3>& nut,
@@ -297,6 +302,7 @@ void appendBcSign(BcGeometry& g, const BcSign& s, const FaceSample& at, float r,
         }
         return;
     case BcKind::Mass: appendMass(g, p, r); return;
+    case BcKind::Sensor: appendSensor(g, p, r); return;
     case BcKind::Inlet: {
         const P d = length(s.vec) > 0.0f ? unit(s.vec) : f.n * -1.0f;
         arrow(g, p - d * len, d, len);

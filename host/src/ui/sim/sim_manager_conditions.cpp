@@ -692,6 +692,16 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
       if (out[i].node == SimNode::Fixtures)
         c.faces.insert(c.faces.end(), out[i].faces.begin(), out[i].faces.end());
     out.push_back(std::move(c));
+    const auto watched = s.definition.is_object() ? s.definition.value("response_at", json()) : json();
+    for (std::size_t i = 0; watched.is_array() && i < watched.size(); ++i) {
+      Condition sensor;
+      sensor.point = point3({{"at", watched[i]}}, "at");
+      if (!sensor.point) continue;
+      sensor.sign.kind = BcKind::Sensor;
+      sensor.title = "Accelerometer " + std::to_string(i + 1);
+      sensor.node = SimNode::Study;
+      out.push_back(std::move(sensor));
+    }
   }
 
   if (heated(s) && mesh && boundsOf(*mesh, lo, hi)) {
@@ -905,6 +915,8 @@ const std::vector<SimManager::ConditionBatch> &SimManager::collectConditionBatch
     if (c.sign.kind == BcKind::Bolt) {
       if (c.point && c.end)
         render::appendBolt(g, *c.point, *c.end, c.diameter > 0.0f ? c.diameter : 0.15f * reach, c.tapped);
+    } else if (c.sign.kind == BcKind::Sensor) {
+      if (c.point) render::appendSensor(g, *c.point, 0.15f * reach);
     } else if (remote || c.sign.kind == BcKind::Mass || c.sign.kind == BcKind::Moment) {
       // It acts at one point; broken lines lead to the faces that carry it.
       const P3 at = c.point ? *c.point : middle;

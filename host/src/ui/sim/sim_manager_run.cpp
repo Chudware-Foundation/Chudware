@@ -1358,6 +1358,8 @@ void SimManager::finishStaticModalPrep(
           psd != record.end() && psd->is_array() && psd->size() > 1)
         motion["psd"] = *psd;
       copyNativeKeys(motion, record, {"shock_levels", "shock_q", "duration_s", "damping_levels", "sweep_oct_min", "sweeps", "life_used"});
+      if (const auto places = record.find("response_at"); places != record.end() && places->is_array() && !places->empty())
+        motion["response_at"] = *places;
       if (record.contains("sine_levels")) {
         motion["sine_levels"] = record["sine_levels"];
         if (!record.contains("sweep_hz")) motion.erase("sweep_hz"); // all of them
@@ -2374,6 +2376,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
     if (shaking.contains(kind))
       for (const char *field : {"von_mises", "movement"}) shaking[kind].erase(field); // in the overlay
   params["shaking"] = shaking;
+  for (const auto &place : shaking.value("response_at", nlohmann::json::array())) params["at_nodes"].push_back(place.value("node", 0));
   copyNativeKeys(params, record,
                  {"zeta", "base_accel_g",
                   "sweep_hz", "sine_levels", "psd_breakpoints", "vibration_spec", "damping_levels"});

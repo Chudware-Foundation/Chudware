@@ -50,7 +50,8 @@ _LABELS = {
     "fixed_face_at_mm": "Peak stress is at the fixed face near (mm)",
     "min_fos_tresca": "Minimum Tresca factor of safety",
     "min_fos_rankine": "Minimum Rankine factor of safety",
-    "mesh_order": "Element order", "fr_dir": "Excitation axis",
+    "mesh_order": "Element order", "fr_dir": "Excitation axis", "excitation_dir": "Excitation direction [X, Y, Z]",
+    "response_at": "Accelerometers at [X, Y, Z] (mm)",
     "therm_fix_temp_c": "Fixed temperature (°C)", "therm_t_init_c": "Initial temperature (°C)",
     "therm_t_end_s": "End time (s)", "therm_dt_s": "Time step (s)",
     "n_nodes": "Nodes", "n_elems": "Elements", "n_dof": "Degrees of freedom",
@@ -142,7 +143,7 @@ def _rows(data, prefix="", depth=0):
         if no_fos and key.startswith("min_fos"):
             yield prefix + _label(key), no_fos
             continue
-        if key in _SKIP or (no_fos and key == "fos_note") or key.endswith(("_path", "_dir")) or value is None or value == "":
+        if key in _SKIP or (no_fos and key == "fos_note") or (key not in _LABELS and key.endswith(("_path", "_dir"))) or value is None or value == "":
             continue
         name = prefix + _label(key)
         marked = loose_elements.note(data, key)
@@ -158,6 +159,8 @@ def _rows(data, prefix="", depth=0):
         elif isinstance(value, list):
             if value and len(value) <= 12 and all(not isinstance(v, (list, dict)) for v in value):
                 yield name, value
+            elif key in _LABELS and value and len(value) <= 60 and all(isinstance(v, list) and all(map(_number, v)) for v in value):
+                yield name, "; ".join(map(_value, value))  # a table the user entered: a spectrum, points
         else:
             if key.startswith(("min_fos", "endurance_fos", "factor_of_safety")) and _number(value) and value == 15:
                 value = "15 or more"
@@ -265,7 +268,9 @@ def _setup(study, kind, *, contact_proxy):
         advanced = data.pop("adv")
         if prefix:
             data.update({k: v for k, v in advanced.items() if k.startswith(prefix)})
-    _choices(data, "fr_dir", ("X", "Y", "Z"))
+    _choices(data, "fr_dir", ("X", "Y", "Z", "X, then Y, then Z"))
+    if data.get("excitation_dir"):
+        data.pop("fr_dir", None)
     if not data.get("therm_transient"):
         for key in ("therm_cp", "therm_t_init_c", "therm_t_end_s", "therm_dt_s"):
             data.pop(key, None)
@@ -325,6 +330,20 @@ def _setup(study, kind, *, contact_proxy):
     return out or "<p>Setup parameters were not included in this snapshot.</p>"
 
 
+def _accelerometers(result):
+    """What each accelerometer reads, along each axis of the study."""
+    sine, random = (result.get(k) if isinstance(result.get(k), dict) else {} for k in ("harmonic", "random"))
+    shaking = result.get("shaking") if isinstance(result.get("shaking"), dict) else {}
+    noise = random.get("axes") or [random]
+    for i, place in enumerate(shaking.get("response_at") or []):
+        for k, axis in enumerate(sine.get("axes") or [sine]):
+            peak = (axis.get("at") or [])[i:i + 1] or [{}]
+            level = (noise[k].get("at") or [])[i:i + 1] if k < len(noise) else []
+            along = f", along {axis['name']}" if "name" in axis else ""
+            yield (f"{i + 1}{along}", place.get("at_mm"), peak[0].get("peak_accel_g"), peak[0].get("peak_freq_hz"),
+                   (level or [{}])[0].get("grms"))
+
+
 def _chart(plot):
     xs, ys = plot["x"], plot["y"]
     if (not isinstance(xs, list) or not isinstance(ys, list) or not xs or len(xs) != len(ys)
@@ -372,6 +391,9 @@ def result_plots(result):
     if isinstance(harmonic, dict) and harmonic.get("sweep_hz") and harmonic.get("accel_g"):
         yield plot("Harmonic response", "Frequency (Hz)", "Acceleration (g)",
                    harmonic["sweep_hz"], harmonic["accel_g"])
+        for i, place in enumerate(harmonic.get("at") or [], 1):
+            if place.get("accel_g"):
+                yield plot(f"Accelerometer {i}", "Frequency (Hz)", "Acceleration (g)", harmonic["sweep_hz"], place["accel_g"])
     if result.get("drag_trace"):
         ys = result["drag_trace"]
         yield plot("Drag history", "Solver sample", "Drag (N)",
@@ -494,6 +516,10 @@ def _build(params):
                 block["Cracks after, at the worst frequency (s)"] = block.pop("life_s")
             along = f", along {escape(str(axis['name']))}" if "name" in axis else ""
             parts.append(f"<h3>{title}{along}</h3>" + _table(_rows(block)))
+    readings = list(_accelerometers(result))
+    if readings:
+        parts.append("<h3>Accelerometers</h3>" + _table(readings, (
+            "Place", "At [X, Y, Z] (mm)", "Peak (g)", "Frequency of the peak (Hz)", "Random, root mean square (g)")))
     if shaking.get("life"):
         life = shaking["life"]
         rows = {"Life over all of it": life.get("life_factor"), "Share of the life it takes": life.get("used"),

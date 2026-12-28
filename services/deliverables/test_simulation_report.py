@@ -102,6 +102,22 @@ def test_a_shaken_part_reports_its_stress_and_both_factors():
     assert "together with that of the tightened bolts" in html
 
 
+def test_accelerometers_are_reported_along_each_axis():
+    places = {"response_at": [{"node": 4, "at_mm": [1.5, 0, 60]}]}
+    curve = {"sweep_hz": [4, 5], "accel_g": [7, 8], "at": [{"peak_accel_g": 6.25, "peak_freq_hz": 5, "accel_g": [3, 6.25]}]}
+    html = report("fea_frequency_response", {"shaking": places, "harmonic": curve, "random": {"at": [{"grms": 11.5}]}})["html"]
+    for text in ("<h3>Accelerometers</h3>", "1.5, 0, 60", "6.25", "11.5", "<figcaption>Accelerometer 1</figcaption>"):
+        assert text in html, text
+    each = {"axes": [{"name": "X", **curve}, {"name": "Z", "at": [{"peak_accel_g": 2.75, "peak_freq_hz": 4}]}]}
+    html = report("fea_frequency_response", {"shaking": places, "harmonic": {**curve, **each}},
+                  study={"adv": {"fr_dir": 3}, "response_at": [[1.5, 0, 60], [2, 3, 4]], "psd_breakpoints": [[20, 0.01], [2000, 0.02]]})["html"]
+    for text in ("1, along X", "1, along Z", "2.75", "X, then Y, then Z", "1.5, 0, 60; 2, 3, 4", "20, 0.01; 2000, 0.02"):
+        assert text in html, text
+    html = report("fea_frequency_response", {"harmonic": curve}, study={"adv": {"fr_dir": 2}, "excitation_dir": [0, 0.6, 0.8]})["html"]
+    assert "0, 0.6, 0.8" in html and "Excitation axis" not in html
+    assert "Accelerometers" not in report("fea_frequency_response", {"harmonic": {"sweep_hz": [4, 5], "accel_g": [7, 8]}})["html"]
+
+
 def test_weight_rotation_and_attached_masses_are_in_the_setup():
     study = {"fixtures": ["bottom"], "loads": [], "gravity_g": [0, 0, -5],
              "rotation": {"axis": [0, 0, 1], "at": [0, 0, 0], "rpm": 3000, "alpha_rad_s2": [0, 0, 41]},

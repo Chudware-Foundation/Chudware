@@ -1005,6 +1005,12 @@ std::vector<ResultCurve> resultCurves(const Study &s, const SimManager::UnitSys 
     plots.push_back({"Harmonic response", "Frequency (Hz)", "Acceleration (g)", false, true});
     for (size_t i = 0; i < s.frSweep.size(); ++i)
       plots.back().append(s.frSweep[i], s.frAccel[i]);
+    int sensor = 0;
+    for (const auto &reading : vibration::readings(s.advResult)) {
+      if (reading.curve.empty() || reading.curve.size() != s.frSweep.size()) continue;
+      plots.push_back({"Accelerometer " + std::to_string(++sensor), "Frequency (Hz)", "Acceleration (g)", false, true});
+      for (size_t i = 0; i < s.frSweep.size(); ++i) plots.back().append(s.frSweep[i], reading.curve[i]);
+    }
   }
   if (isFlowFamily(s.type) && !s.dragTrace.empty()) {
     plots.push_back({"Drag history", "Solver sample", "Drag (N)"});
@@ -2242,6 +2248,21 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
       kit::dimText("Shaken along one after the other. The picture and the cards below show the hardest axis of each kind.");
     }
     if (axes.size() > 1) kit::cardEnd();
+    if (const auto readings = vibration::readings(res); !readings.empty()) {
+      if (kit::cardBegin("accelerometers", "Accelerometers", "study_vibration")) {
+        const auto g = [](const std::optional<double> &v) { return v ? kit::fmtQuantity(*v, kit::unitText(kit::Unit::gAccel)) : std::string("\xe2\x80\x94"); };
+        std::vector<kit::MetricRow> rows;
+        for (const auto &one : readings) {
+          kit::MetricRow row;
+          row.metric = one.name;
+          row.values = {{g(one.peak)}, {one.hz ? kit::fmtQuantity(*one.hz, "Hz", 4) : "\xe2\x80\x94"}, {g(one.rms)}};
+          rows.push_back(std::move(row));
+        }
+        kit::metricTable("accelerometers", {"Peak", "At", "Random"}, rows, "Place");
+        kit::dimText("What an accelerometer there would read. Random is the root mean square.");
+      }
+      kit::cardEnd();
+    }
     for (const auto &[kind, title] : {std::pair{"sine", "Steady vibration"}, {"random", "Random vibration"}, {"shock", "Shock"}}) {
       if (!shaking.is_object() || !shaking.contains(kind)) continue;
       const auto &block = shaking[kind];

@@ -140,6 +140,20 @@ int main() {
   const auto judged = limits({{"checks", {{{"check", "min_safety_factor"}, {"axis", "X"}, {"limit", 4.0}, {"actual", 3.0}, {"passed", false}}}}});
   check(judged.text == "Outside the limits: safety factor 3 along X, limit 4.", "a limit along one axis", judged.text);
 
+  // Accelerometers: one line for each place and axis, and one curve for each place.
+  using ui::vibration::readings;
+  check(readings(json()).empty() && readings({{"harmonic", {{"peak_accel_g", 3.0}}}}).empty(), "nobody asked for a place");
+  const auto place = [](double g, double hz) { return json{{"peak_accel_g", g}, {"peak_freq_hz", hz}}; };
+  json shown = place(5.0, 80.0);
+  shown["accel_g"] = {1.0, 5.0, 2.0};
+  auto read = readings({{"harmonic", {{"at", json::array({shown, place(1.0, 90.0)})}}}, {"random", {{"ok", false}}}});
+  check(read.size() == 2 && read[0].name == "1" && *read[0].peak == 5.0 && *read[1].hz == 90.0 && !read[0].rms, "two places");
+  check(read[0].curve.size() == 3 && read[1].curve.empty(), "their curves");
+  read = readings({{"harmonic", {{"at", json::array({shown})}, {"axes", {{{"name", "X"}, {"at", json::array({place(5.0, 80.0)})}},
+                                                                             {{"name", "Z"}, {"at", json::array({place(2.0, 70.0)})}}}}}},
+                   {"random", {{"axes", {{{"at", json::array({{{"grms", 6.0}}})}}, {{"at", json::array({{{"grms", 7.0}}})}}}}}}});
+  check(read.size() == 2 && read[1].name == "1, along Z" && *read[1].peak == 2.0 && *read[1].rms == 7.0 && read[1].curve.empty(), "along each axis");
+
   if (failures == 0) std::printf("vibration limits: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

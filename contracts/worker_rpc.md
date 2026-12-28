@@ -5591,6 +5591,6 @@ nearest to each and where it lies, `at_mm`. A point farther from the part than t
 `sim_freq_response` takes those nodes as `at_nodes`. `harmonic.at[]` has for each the `peak_accel_g`, `peak_freq_hz`, `xyz_g` (along x, y and z at that
 frequency) and `accel_g`, one value for each of `sweep_hz`; `random.at[]` has `grms` and `xyz_grms`. All are absolute accelerations. With several
 axes `harmonic.axes[]` and `random.axes[]` have an `at[]` each. `run_fea_frequency_response` takes `response_at`, adds `at_mm` to each entry and also
-takes `mesh_size_mm`.
+takes `mesh_size_mm`. A vibration study of the app keeps the points as `response_at`, and its report lists the readings.
 A frequency study is now refused for lack of memory only when the graph of its own mesh does not fit, not by its number of elements alone. The
 refusal names a mesh size that should fit.

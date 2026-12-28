@@ -4,6 +4,7 @@
 // factors (contracts/worker_rpc.md, "Stress while the supports shake").
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -257,6 +258,38 @@ inline int rankOf(const nlohmann::json &report) {
   const std::string v = report.is_object() ? report.value("verdict", std::string()) : std::string();
   return v == "fail" ? 3 : v == "marginal" ? 2 : v.empty() ? 0 : 1;
 }
+// What one accelerometer reads: the peak of the steady vibration, its frequency and curve, and the random one's root mean square.
+struct Reading {
+  std::string name; // "1", or "1, along X" for a study along several axes
+  std::optional<double> peak, hz, rms;
+  std::vector<double> curve; // for each frequency of harmonic.sweep_hz, for the axis that the chart shows
+};
+inline std::vector<Reading> readings(const nlohmann::json &result) {
+  std::vector<Reading> out;
+  if (!result.is_object()) return out;
+  const auto part = [&](const char *kind) { return result.contains(kind) && result[kind].is_object() ? result[kind] : nlohmann::json::object(); };
+  const auto list = [](const nlohmann::json &of, const char *key) { return of.contains(key) && of[key].is_array() ? of[key] : nlohmann::json::array(); };
+  const auto number = [](const nlohmann::json &of, const char *key) -> std::optional<double> {
+    if (!of.is_object() || !of.contains(key) || !of[key].is_number()) return std::nullopt;
+    return of[key].get<double>();
+  };
+  const auto sine = part("harmonic"), random = part("random");
+  const auto each = list(sine, "axes"), noise = list(random, "axes"), shown = list(sine, "at");
+  for (std::size_t i = 0; i < shown.size(); ++i)
+    for (std::size_t axis = 0; axis < std::max<std::size_t>(each.size(), 1); ++axis) {
+      const auto at = each.empty() ? shown : list(each[axis], "at");
+      const auto rms = noise.empty() ? list(random, "at") : axis < noise.size() ? list(noise[axis], "at") : nlohmann::json::array();
+      Reading one;
+      one.name = std::to_string(i + 1) + (each.empty() ? "" : ", along " + each[axis].value("name", std::string()));
+      if (i < at.size()) one.peak = number(at[i], "peak_accel_g"), one.hz = number(at[i], "peak_freq_hz");
+      if (i < rms.size()) one.rms = number(rms[i], "grms");
+      if (axis == 0)
+        for (const auto &g : list(shown[i], "accel_g")) one.curve.push_back(g.is_number() ? g.get<double>() : 0.0);
+      out.push_back(std::move(one));
+    }
+  return out;
+}
+
 // The report on the bolts or the welds of one kind of shaking: that of the axis where they come off worst, and ", along X"
 // for a study along several. The picture's axis when they come off alike.
 inline std::pair<nlohmann::json, std::string> worstAxis(const nlohmann::json &shaking, const char *kind, const char *joined) {

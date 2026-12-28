@@ -237,6 +237,11 @@ void addVibration(std::vector<Setting> &out) {
   out.push_back(form::number("/shock_q", "Q of the shock spectrum", "")
                     .in("Vibration input").atLeast(0.5).empty("10").prune()
                     .tip("The Q the spectrum was made with, nearly always 10. The part's own damping ratio should then be 0.05."));
+  out.push_back(form::table("/response_at", "Accelerometers", {"X (mm)", "Y (mm)", "Z (mm)"})
+                    .in("Places to watch")
+                    .tip("Points on the part, up to 12. The study shows what an accelerometer there would read, to compare with a "
+                         "test or to see what something mounted there has to stand. On a light part, add the weight of the "
+                         "accelerometer as a mass."));
   out.push_back(form::number("/vibration_spec/max_peak_accel_g", "Peak acceleration", "g")
                     .in("Pass or fail limits").atLeast(0.0).empty("No limit").prune());
   out.push_back(form::number("/vibration_spec/max_grms", "Random response", "g")
