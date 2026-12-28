@@ -807,6 +807,7 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
       const nlohmann::json &selector = well.picks[k].selector;
       std::snprintf(chipLab, sizeof(chipLab),
                     selector.contains("points") ? "Region %d"
+                    : selector.contains("stiffness_n_mm") ? "Elastic %d"
                     : selector.contains("dofs") ? "Roller %d" : "Face %d", k + 1);
       if (study.type == StudyType::ThermalFea && &well == &study.fixtures) {
         double temp = study.thermFixTempC;
@@ -946,6 +947,7 @@ void SimManager::drawFixturesForm(AppState &st, Study &s) {
         }
       }
     }
+    drawSupportStiffness(st, s);
   }
   kit::cardEnd();
 }

@@ -745,7 +745,9 @@ void drawRanges(const Study &s, const SimManager::UnitSys &u) {
                       kit::fmtValue(both.value("solved", 0.0), 3) + " %. Adding up the single effects gives " +
                       kit::fmtValue(both.value("added", 0.0), 3) + " %.").c_str());
     if (results.size() > rows.size()) kit::dimText("The report lists the rest.");
-    kit::dimText("The mesh error is in it. Not in it: other inputs, how far real supports and joints give way, and what the study assumes.");
+    kit::dimText((std::string("The mesh error is in it. Not in it: other inputs, how far real ") +
+                  (sim::jobj(ranges, "scatter_percent").contains("supports") ? "" : "supports and ") +
+                  "joints give way, and what the study assumes.").c_str());
   }
   kit::cardEnd();
 }

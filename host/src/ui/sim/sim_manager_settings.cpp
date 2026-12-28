@@ -281,8 +281,31 @@ std::vector<Setting> scatterSettings(const Study &s, const json &record) {
   add("masses", "Attached masses", has("masses"), "The weight of what is mounted on the part.");
   add("shaking", "Shaking", shakes, "The levels of the vibration and the shock.");
   add("damping", "Damping", shakes, "Rarely known well without a test: 30 % and more is usual.");
+  bool gives = false;
+  for (const json &fixture : record.value("fixtures", json::array())) gives |= fixture.is_object() && fixture.contains("stiffness_n_mm");
+  add("supports", "Support stiffness", gives, "Of the supports that give way. Rarely known well without a test.");
   add("friction", "Friction", bolted || solvesFriction(record), "Between bolted and touching faces.");
   add("preload", "Bolt preload", bolted, "A torque wrench leaves about 25 to 30 %.");
+  return out;
+}
+
+// How far each support gives way, on the Fixtures card.
+std::vector<Setting> supportStiffness(const json &record) {
+  std::vector<Setting> out;
+  const json fixtures = record.value("fixtures", json::array());
+  for (std::size_t i = 0; fixtures.is_array() && i < fixtures.size(); ++i) {
+    if (!fixtures[i].is_object()) continue;
+    const std::string at = "/fixtures/" + std::to_string(i) + "/stiffness_n_mm";
+    const std::string name = "Stiffness" + (fixtures.size() > 1 ? ", face " + std::to_string(i + 1) : std::string());
+    const auto add = [&](const std::string &path, const std::string &label) {
+      out.push_back(form::number(path, label, "N/mm").above(0.0).empty("Rigid").prune()
+                        .tip("Force that moves this face by 1 mm. The springs are spread evenly over it, so a wide face also "
+                             "resists tilting. Empty: it does not give way."));
+    };
+    if (const json given = fixtures[i].value("stiffness_n_mm", json()); given.is_array() && given.size() == 3)
+      for (int k = 0; k < 3; ++k) add(at + "/" + std::to_string(k), name + ", " + "XYZ"[k]);
+    else add(at, name);
+  }
   return out;
 }
 
@@ -602,6 +625,15 @@ void SimManager::drawParameterEditor(AppState &st, Study &s) {
   if (kit::cardBegin("sim_matching", "Face matching", nullptr, &matchingOpen_))
     drawStudySettings(st, s, "matching", matching);
   kit::cardEnd();
+}
+
+void SimManager::drawSupportStiffness(AppState &st, Study &s) {
+  if (s.type == StudyType::Motion || s.type == StudyType::Topology || s.type == StudyType::ThermalFea || isFlowFamily(s.type))
+    return;
+  if (const auto settings = supportStiffness(studyToJson(s)); !settings.empty()) {
+    drawStudySettings(st, s, "support_stiffness", settings);
+    kit::dimText("Leave empty for a rigid support. A real mount gives way, which lowers frequencies and buckling loads.");
+  }
 }
 
 // The fields of a material entered for this study alone, on the Material card.

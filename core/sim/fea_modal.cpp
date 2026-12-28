@@ -1106,7 +1106,11 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         for (int node : tets) piece[static_cast<std::size_t>(node)] = node;
         for (int e = 0; e < n_tets; ++e)
             for (int j = 1; j < npe; ++j) join(tets[static_cast<std::size_t>(e) * npe], tets[static_cast<std::size_t>(e) * npe + j]);
-        for (const BondSpring& tie : ties) join(tie.a, tie.b);
+        for (const BondSpring& tie : ties) {
+            for (int node : {tie.a, tie.b})  // what stands behind a support that gives way has no element
+                if (piece[static_cast<std::size_t>(node)] < 0) piece[static_cast<std::size_t>(node)] = node;
+            join(tie.a, tie.b);
+        }
         for (const RowSpring& joint : joints)
             for (const auto& [dof, weight] : joint.row) join(joint.row.front().first / 3, dof / 3);
         for (const FeaAttachedMass& mass : attached)

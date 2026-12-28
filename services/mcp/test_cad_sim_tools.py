@@ -2568,10 +2568,23 @@ def test_dofs_fixture_survives_normalization():
         norm([{"face": "top", "pressure": 1.0, "dofs": [0]}], "loads")
 
 
+def test_a_support_that_gives_way_survives_normalization():
+    norm = sim_tools._norm_bc_list
+    assert norm([{"face": "-x", "stiffness_n_mm": 5e4, "type": "fixed"},
+                 {"face": "-y", "dofs": [1], "stiffness_n_mm": [0, 2e3, 0]}], "fixtures", unwrap_query=True) == [
+        {"face": "-x", "stiffness_n_mm": 5e4}, {"face": "-y", "dofs": [1], "stiffness_n_mm": [0, 2e3, 0]}]
+    for bad in (0, -1, "stiff", None, True, [1, 2], [1], float("nan"), [0, 0, 0]):
+        with pytest.raises(ValueError, match="stiffness_n_mm must be above 0"):
+            norm([{"face": "-x", "stiffness_n_mm": bad}], "fixtures", unwrap_query=True)
+    with pytest.raises(ValueError, match="'stiffness_n_mm' belongs on a fixture"):
+        norm([{"face": "top", "pressure": 1.0, "stiffness_n_mm": 5}], "loads")
+
+
 def test_roller_faces_do_not_count_as_fully_fixed_for_load_rejection():
     point = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
     load = [{"faces": {"points": point}}]
     sim_tools._reject_fully_constrained_loads([{"points": point, "dofs": [0]}], load, "static FEA")
+    sim_tools._reject_fully_constrained_loads([{"points": point, "stiffness_n_mm": 1e4}], load, "static FEA")
     with pytest.raises(sim_tools._StudyRefusal):
         sim_tools._reject_fully_constrained_loads([{"points": point}], load, "static FEA")
 

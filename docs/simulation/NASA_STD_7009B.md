@@ -59,7 +59,7 @@ or averaged. It sets no level to reach: the project does.
 | R 25 set-up and its reasons | Both | The report prints the set-up, and the review record the reasons | – |
 | R 26 stay inside the limits, or mark the result | Chudware | Yielded, slid, opened, too coarse, too few modes and similar cases warn or fail, on the result and in the report | A result outside *measured* territory is not marked |
 | R 27 warnings with explanations | Chudware | In the result, the report and the tools' answers | – |
-| R 28, R 29 uncertainty of inputs and results | Both | Mesh error of the peak stress and of each frequency. `run_fea_sensitivity` carries the scatter of materials, loads, masses, damping, friction, preload and dimensions through | Supports that give way |
+| R 28, R 29 uncertainty of inputs and results | Both | Mesh error of the peak stress and of each frequency. `run_fea_sensitivity` carries the scatter of materials, loads, masses, damping, friction, preload, dimensions and the stiffness of the supports through | Fatigue life; the stiffness of joints |
 | R 30 sensitivity | Both | Each input alone at its low and high end, then all off together the way that is worst for the lowest margin, in the app, the report and `run_fea_sensitivity` | Fatigue studies; dimensions only with the tool |
 | R 31, R 35, R 49, R 39 result assessment and risk | Project | – | – |
 | R 32 warnings to the decision maker | Both | At the top of the report. Unmet criteria, waivers and defects have a field | – |
@@ -112,5 +112,5 @@ open report on the same framework by people from the same community,
 In this order:
 
 1. More measured joints: several bolts, welds, then vibration response.
-2. How far supports and joints that give way move the result, and the same ranges for fatigue life.
+2. The same ranges for fatigue life, and for how far joints give way.
 3. An independent review of the solver evidence. This needs people from outside.

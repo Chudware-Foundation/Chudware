@@ -5614,3 +5614,15 @@ axes `harmonic.axes[]` and `random.axes[]` have an `at[]` each. `run_fea_frequen
 takes `mesh_size_mm`. A vibration study of the app keeps the points as `response_at`, and its report lists the readings.
 A frequency study is now refused for lack of memory only when the graph of its own mesh does not fit, not by its number of elements alone. The
 refusal names a mesh size that should fit.
+
+## Supports that give way (2026-12-27, additive)
+
+A fixture of `sim_run_static`, `sim_run_adaptive`, `sim_run_modal` and `sim_run_buckling` takes `stiffness_n_mm`: the stiffness of the whole support
+in N/mm, above 0, one number for all directions or `[x, y, z]`. It is spread evenly over the area of the faces, so a face also resists tilting. `dofs`
+goes with it, and the directions it leaves out are free. A fixture whose nodes make no face is refused, and so are supports that leave the part free to
+move as a whole. Without the key a fixture is rigid, as before.
+Results keep their form: `points`, nodal fields and `n_nodes` hold the nodes of the part alone, `reactions.supports[]` and `shaking.*.supports[]` give
+the force on such a support too, and stress beside it counts in the peak. `study.scatter.supports` is percent of every `stiffness_n_mm`.
+The fixtures of `run_fea_static`, `run_fea_contact`, `run_fea_fatigue`, `run_fea_modal`, `run_fea_frequency_response`, `run_fea_buckling` and
+`render_study_setup` take the same key. Topology studies refuse it. With `export_system_path` the springs are among `bond_springs`, each to a node
+of its own at the end of `points`, which `fixed_nodes` holds.

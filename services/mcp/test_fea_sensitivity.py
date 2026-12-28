@@ -126,3 +126,41 @@ def test_the_tool_refuses_in_words(tools, change, said):  # noqa: F811
     asked = {"analysis": "modal", "setup": {"fixtures": ["bottom"], "material": "6061-T6", "doc_id": doc}, "scatter": {"density": 2}, **change}
     out = json.loads(tools["run_fea_sensitivity"](**asked))
     assert not out["ok"] and said in out["error"], out
+
+
+def test_every_study_takes_supports_that_give_way(tools):  # noqa: F811
+    """A bar so soft at its foot that it swings and moves as a rigid body on springs."""
+    doc, k, half = _drilled(tools, "soft_supports_live", [(100, 20, 8, 4)], []), 200.0, 50.0
+    foot = [{"face": _face_at(doc, 0, -half), "stiffness_n_mm": [k, 1e3 * k, 1e3 * k]}]
+    asked = {"fixtures": foot, "material": "6061-T6", "mesh_fineness": 0.0, "doc_id": doc}
+
+    def solve(tool, **more):
+        out = _contact_result(tools, json.loads(tools[tool](**{**asked, **more})))
+        assert out["ok"], out
+        return out
+
+    # It rocks about its thin side: a face t thick resists tilting with k t^2 / 12.
+    out = _contact_result(tools, json.loads(tools["run_fea_sensitivity"](
+        analysis="modal", setup={**asked, "n_modes": 1}, scatter={"supports": 50})))
+    assert out["ok"], out
+    first = next(r for r in out["ranges"]["results"] if r["result"] == "mode_1_hz")
+    inertia = out["effective_mass"]["mass_g"] * 1e-6 * ((2 * half) ** 2 / 3 + 8**2 / 12)
+    assert first["value"] == pytest.approx(math.sqrt(k * 8**2 / 12 / inertia) / (2 * math.pi), rel=0.005)
+    assert first["percent_at_low_and_high"]["supports"] == pytest.approx(
+        [100 * (math.sqrt(f) - 1) for f in (0.5, 1.5)], abs=0.3)
+    saved, = cb.call("sim_study_list", {"doc_id": doc})["studies"]
+    assert saved["fixtures"][0]["stiffness_n_mm"] == [k, 1e3 * k, 1e3 * k]
+
+    pull = [{"face": _face_at(doc, 0, half), "force": [100, 0, 0]}]
+    out = solve("run_fea_static", loads=pull)
+    assert out["setup_check"]["fixtures"][0]["stiffness_n_mm"] == [k, 1e3 * k, 1e3 * k]
+    assert out["summary"]["max_disp_mm"] == pytest.approx(100 / k, rel=0.01)
+    assert out["reactions"]["supports"][0]["force_n"][0] == pytest.approx(-100, rel=1e-4)
+    assert out["summary"]["max_von_mises_mpa"] == out["summary"]["max_von_mises_raw_mpa"]  # nothing is left out beside it
+    life = solve("run_fea_fatigue", loads=pull, kf=1.0, load_type="reversed")
+    assert life["theories"]["goodman"]["sa_eq_mpa"] == pytest.approx(out["summary"]["max_von_mises_mpa"], rel=0.02)
+    push = [{**pull[0], "force": [-100, 0, 0]}]
+    del asked["mesh_fineness"]
+    soft, rigid = (solve("run_fea_buckling", load=push, fixtures=f)["critical_load_factor"]
+                   for f in ([{**foot[0], "stiffness_n_mm": 1e5}], [foot[0]["face"]]))
+    assert soft < 0.9 * rigid

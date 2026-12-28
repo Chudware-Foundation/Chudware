@@ -90,6 +90,85 @@ std::vector<HeldPlace> held_places(const std::vector<double>& points, const std:
     return out;
 }
 
+SupportGround ground_supports(const std::vector<SoftSupport>& supports, const std::vector<double>& points, const std::vector<int>& tets,
+                              int nodes_per_elem) {
+    SupportGround out;
+    if (!supports.empty()) out.points_ = points;
+    const std::size_t n = points.size() / 3, npe = static_cast<std::size_t>(nodes_per_elem);
+    static constexpr int kTet[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 9, 7}, {1, 2, 3, 5, 8, 9}, {0, 2, 3, 6, 8, 7}};
+    static constexpr int kHex[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+    const auto at = [&](int node) { return Eigen::Vector3d(Eigen::Vector3d::Map(&points[3 * static_cast<std::size_t>(node)])); };
+    for (const SoftSupport& support : supports) {
+        std::vector<char> own(n, 0);
+        for (const int node : support.nodes) own[static_cast<std::size_t>(node)] = 1;
+        // A face of one element alone is on the surface. By its corners, sorted: its nodes, none once seen twice.
+        std::map<std::array<int, 4>, std::vector<int>> faces;
+        for (std::size_t e = 0; e + npe <= tets.size(); e += npe)
+            for (int f = 0; f < (nodes_per_elem == 8 ? 6 : 4); ++f) {
+                const int* local = nodes_per_elem == 8 ? kHex[f] : kTet[f];
+                std::vector<int> face(nodes_per_elem == 4 ? 3 : nodes_per_elem == 8 ? 4 : 6);
+                bool held = true;
+                for (std::size_t i = 0; i < face.size() && held; ++i) {
+                    face[i] = tets[e + static_cast<std::size_t>(local[i])];
+                    held = own[static_cast<std::size_t>(face[i])];
+                }
+                if (!held) continue;
+                std::array<int, 4> key{face[0], face[1], face[2], nodes_per_elem == 8 ? face[3] : -1};
+                std::sort(key.begin(), key.end());
+                const auto [it, added] = faces.try_emplace(key, face);
+                if (!added) it->second.clear();
+            }
+        // The middle nodes of a six-node triangle take a third of its area each. That is exact for the push and for the
+        // tilt of a face that stays flat.
+        std::map<int, double> area;
+        double whole = 0.0;
+        for (const auto& [key, face] : faces) {
+            if (face.empty()) continue;
+            const Eigen::Vector3d a = at(face[0]), b = at(face[1]), c = at(face[2]);
+            double size = 0.5 * (b - a).cross(c - a).norm();
+            if (nodes_per_elem == 8) size += 0.5 * (c - a).cross(at(face[3]) - a).norm();
+            whole += size;
+            const std::size_t from = face.size() == 6 ? 3 : 0;
+            for (std::size_t i = from; i < face.size(); ++i) area[face[i]] += size / static_cast<double>(face.size() - from);
+        }
+        if (!(whole > 0.0)) {
+            out.error = "fixture " + std::to_string(support.fixture + 1) + " gives way (stiffness_n_mm), so it needs a face: its nodes only make points or a line";
+            return out;
+        }
+        for (const auto& [node, own_area] : area) {
+            BondSpring spring;
+            spring.a = node;
+            spring.b = static_cast<int>(out.points_.size() / 3);
+            for (std::size_t d = 0; d < 3; ++d) spring.k[4 * d] = support.k[d] * own_area / whole;
+            const Eigen::Vector3d p = at(node);
+            out.points_.insert(out.points_.end(), {p.x(), p.y(), p.z()});
+            out.nodes.push_back(spring.b);
+            out.holds.push_back(node);
+            out.fixture.push_back(support.fixture);
+            out.springs.push_back(spring);
+        }
+    }
+    return out;
+}
+
+void add_ground(std::vector<HeldPlace>& places, const SupportGround& ground) {
+    std::map<int, HeldPlace*> of;
+    for (HeldPlace& place : places)
+        for (const int node : place.nodes) of[node] = &place;
+    for (std::size_t i = 0; i < ground.nodes.size(); ++i) {
+        const auto it = of.find(ground.holds[i]);
+        if (it == of.end()) continue;
+        HeldPlace* place = it->second;
+        if (place->fixture != ground.fixture[i])  // on the edge of two fixtures, where the node counts for the other one
+            for (HeldPlace& own : places)
+                if (own.fixture == ground.fixture[i]) {
+                    place = &own;
+                    break;
+                }
+        place->nodes.push_back(ground.nodes[i]);
+    }
+}
+
 Eigen::MatrixXd held_loads(const std::vector<double>& points, const std::vector<HeldPlace>& places,
                            const std::vector<int>& dofs, const Eigen::MatrixXd& forces) {
     std::vector<int> place_of(points.size() / 3, -1);

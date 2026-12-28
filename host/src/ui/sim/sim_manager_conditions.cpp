@@ -86,8 +86,8 @@ std::array<bool, 3> heldAxes(const json &owner) {
   return held;
 }
 
-// Name and sign of a support that holds `held`.
-void describeSupport(SimManager::Condition &c, const std::array<bool, 3> &held) {
+// Name and sign of a support that holds `held`. `stiffness`, N/mm on each of its `faces`, is null for a rigid one.
+void describeSupport(SimManager::Condition &c, const std::array<bool, 3> &held, const json &stiffness = json(), std::size_t faces = 1) {
   c.sign.held = held;
   const int count = held[0] + held[1] + held[2];
   c.sign.kind = count == 3 ? BcKind::Fixed : BcKind::Roller;
@@ -98,6 +98,21 @@ void describeSupport(SimManager::Condition &c, const std::array<bool, 3> &held) 
   }
   c.value = count == 3 ? "holds X, Y and Z"
                        : "holds " + axesText(held, true) + ", free in " + axesText(held, false);
+  if (stiffness.is_null()) return;
+  c.sign.kind = BcKind::Spring;
+  c.title = "Elastic support";
+  std::string each;
+  for (std::size_t k = 0; k < 3; ++k) {
+    const json &one = stiffness.is_array() && stiffness.size() == 3 ? stiffness[k] : stiffness;
+    if (!one.is_number() || (!stiffness.is_array() && k > 0)) continue;
+    if (held[k] || !stiffness.is_array()) each += (each.empty() ? "" : " / ") + kit::fmtValue(one.get<double>(), 4);
+  }
+  if (each.empty()) c.missing = "No stiffness set";
+  c.value += (faces > 1 ? ", each gives way at " : ", gives way at ") + each + " N/mm";
+}
+
+json stiffnessOf(const json &selector) {
+  return selector.is_object() ? selector.value("stiffness_n_mm", json()) : json();
 }
 
 std::uint64_t faceKeyOf(const json &selector) {
@@ -513,7 +528,8 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
     if (thermal) finiteNumber(pick.selector, "temp_c", temp);
     const auto held = heldAxes(pick.selector);
     supports[thermal ? std::to_string(temp)
-                     : std::string{char('0' + held[0]), char('0' + held[1]), char('0' + held[2])}]
+                     : std::string{char('0' + held[0]), char('0' + held[1]), char('0' + held[2])} +
+                           stiffnessOf(pick.selector).dump()]
         .push_back(pick);
   }
   for (const auto &group : supports) {
@@ -528,7 +544,8 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
       if (std::isfinite(temp)) c.value = kit::fmtQuantity(temp, degC());
       else c.missing = "No temperature set";
     } else {
-      describeSupport(c, heldAxes(group.second.front().selector));
+      const json &selector = group.second.front().selector;
+      describeSupport(c, heldAxes(selector), stiffnessOf(selector), group.second.size());
     }
     addPicks(c, group.second);
     out.push_back(std::move(c));

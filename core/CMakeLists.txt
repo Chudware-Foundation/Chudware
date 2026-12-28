@@ -1730,6 +1730,16 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME input_scatter COMMAND test_input_scatter)
     set_tests_properties(input_scatter PROPERTIES ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
+    # Supports that give way instead of rigid ones.
+    add_executable(test_soft_supports tests/test_soft_supports.cpp)
+    target_include_directories(test_soft_supports PRIVATE ${doctest_SOURCE_DIR})
+    target_link_libraries(test_soft_supports PRIVATE chudware_mesh)
+    set_target_properties(test_soft_supports PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_polymesh_stage_runtime(test_soft_supports)
+    add_test(NAME soft_supports COMMAND test_soft_supports)
+    set_tests_properties(soft_supports PROPERTIES ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
     # Loose elements: a fixture or load on elements that hang on the part by their corners is
     # refused or named, and a headline value there is marked with the value elsewhere.
     add_executable(test_loose_elements tests/test_loose_elements.cpp)

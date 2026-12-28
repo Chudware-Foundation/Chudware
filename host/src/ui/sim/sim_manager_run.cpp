@@ -168,7 +168,7 @@ nlohmann::json boundarySelector(const nlohmann::json &entry) {
 
 void applyFacesetSettings(nlohmann::json &face, const nlohmann::json &entry) {
   copyNativeKeys(face, entry,
-                 {"tol_mm", "perp_tol_mm", "face_normal", "surface", "temp_c", "dofs"});
+                 {"tol_mm", "perp_tol_mm", "face_normal", "surface", "temp_c", "dofs", "stiffness_n_mm"});
 }
 
 template <typename Fn>

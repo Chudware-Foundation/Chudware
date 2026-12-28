@@ -120,7 +120,7 @@ void wave(BcGeometry& g, const P& from, const P& dir, const P& side, float len, 
 
 BcFamily bcFamily(BcKind kind) {
     switch (kind) {
-    case BcKind::Fixed: case BcKind::Roller: return BcFamily::Support;
+    case BcKind::Fixed: case BcKind::Roller: case BcKind::Spring: return BcFamily::Support;
     case BcKind::Force: case BcKind::Pressure: case BcKind::Moment: case BcKind::Shake:
         return BcFamily::Load;
     case BcKind::Temperature: return BcFamily::Temperature;
@@ -243,6 +243,36 @@ void appendBcSign(BcGeometry& g, const BcSign& s, const FaceSample& at, float r,
                          0.14f * r, 10);
                 line(g, p + out * (1.22f * r) - w.u * (0.6f * r),
                      p + out * (1.22f * r) + w.u * (0.6f * r));
+            }
+        }
+        return;
+    case BcKind::Spring:
+        for (int axis = 0; axis < 3; ++axis) {
+            P d{};
+            d[size_t(axis)] = 1.0f;
+            const float facing = dot(d, f.n);
+            if (!s.held[size_t(axis)]) {
+                doubleArrow(g, p + f.n * (0.18f * r), d, 1.35f * r);
+                continue;
+            }
+            // A coil spring from a hatched ground to the surface, on the same sides as a roller.
+            for (float side : {1.0f, -1.0f}) {
+                if (std::fabs(facing) > 0.3f && side * facing < 0.0f) continue;
+                const P out = d * side;
+                const Frame w = frameOf(out);
+                constexpr int kTurns = 8;
+                P last = p + out * (0.25f * r);
+                line(g, p, last);
+                for (int i = 0; i < kTurns; ++i) {
+                    const P next = p + out * ((0.25f + 0.85f * (float(i) + 0.5f) / kTurns) * r) +
+                                   w.u * ((i % 2 ? -0.26f : 0.26f) * r);
+                    line(g, last, next);
+                    last = next;
+                }
+                const P end = p + out * (1.1f * r);
+                line(g, last, end);
+                line(g, end, end + out * (0.2f * r));
+                hatch(g, end + out * (0.2f * r), w.u, out, 0.6f * r);
             }
         }
         return;

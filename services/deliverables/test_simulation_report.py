@@ -111,6 +111,10 @@ def test_the_range_of_each_result_is_reported_with_what_was_varied():
               "scatter_percent": {"loads": 10, "strength": 5}, "dimensions": [{"name": "Plate.depth", "tolerance": 0.1}],
               "together": {"worst_for": "min_fos", "inputs_percent": {"loads": 8.75}}, "how": "Squares.", "not_varied": "Supports."}
     html = report("fea_static", {"summary": {"min_fos": 2.5}, "ranges": ranges}, study={"scatter": {"loads": 10}})["html"]
+    assert "how far real supports and joints give way" in html
+    soft = {**ranges, "scatter_percent": {"supports": 50}}
+    assert "not how far real joints give way" in report("fea_static", {"summary": {"min_fos": 2.5}, "ranges": soft},
+                                                        study={"scatter": {"supports": 50}})["html"]
     for text in ("loads 10 %, strength 5 %, Plate.depth 0.1 mm", "2.125", "2.875", "loads +11.1 / -9.09", "Movement (mm)", "loads +8.75 %",
                  "moves by -10.75 %", "gives -10.5 %", "Not varied: Supports.", "counts only the inputs listed there"):
         assert text in html, text

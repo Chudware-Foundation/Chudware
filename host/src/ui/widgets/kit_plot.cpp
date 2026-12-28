@@ -704,6 +704,7 @@ PlotHover linePlot(const char* id, const PlotSpec& spec) {
     }
 
     // ---- data (clipped to the plot area) ----
+    const ImVec2 seenMin = dl->GetClipRectMin(), seenMax = dl->GetClipRectMax();
     dl->PushClipRect(a, b, true);
     std::vector<LegendEntry> legend;
     for (size_t bi = 0; bi < spec.bands.size(); ++bi) {
@@ -780,7 +781,8 @@ PlotHover linePlot(const char* id, const PlotSpec& spec) {
             pts.emplace_back(x, y);
             if (!s.points || x < a.x - 0.5f || x > b.x + 0.5f || y < a.y - 0.5f || y > b.y + 0.5f) continue;
             const float dot = m::U(0.6f);  // whole also at the edge of the plot
-            dl->PushClipRect(ImVec2(a.x - 2.0f * dot, a.y - 2.0f * dot), ImVec2(b.x + 2.0f * dot, b.y + 2.0f * dot));
+            dl->PushClipRect(ImVec2(std::max(a.x - 2.0f * dot, seenMin.x), std::max(a.y - 2.0f * dot, seenMin.y)),
+                             ImVec2(std::min(b.x + 2.0f * dot, seenMax.x), std::min(b.y + 2.0f * dot, seenMax.y)));
             dl->AddCircleFilled(ImVec2(x, y), dot, col);
             dl->PopClipRect();
         }

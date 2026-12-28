@@ -74,6 +74,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
              parts that touch holds all of them. A cut model reports the forces of the piece that is
              modelled: a quarter model, a quarter of them. For frequencies and buckling solve the
              whole part: a cut misses the shapes in which its halves move unevenly.
+             {"face": q, "stiffness_n_mm": 5e4} is a support that gives way: N/mm of the whole
+             support, or [kx, ky, kz], spread evenly over the face, alone or with dofs. It works in
+             every study but topology. Real mounts are never rigid: rigid fixtures give the
+             highest frequency and buckling load. Take the stiffness from the mount's data sheet, a
+             test, or force / movement of a static study of the bracket, and say which.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
@@ -122,7 +127,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   run_fea_sensitivity(analysis="modal", setup={...}, scatter={"stiffness": 3, "density": 2}) solves the same setup
   with each input at its low and high end and with all of them off at once. Quote its range beside a frequency or margin that a decision rests on,
   and say where the scatter comes from. dimensions=[{"feature": "Plate", "param": "depth", "tolerance": 0.1}] does the
-  same for sizes of the part, on a copy of it. Supports that give way are not in it.
+  same for sizes of the part, on a copy of it. scatter={"supports": 50} varies fixtures with a stiffness_n_mm.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to an iterative solver that needs less
   (solver_notes and the running job's progress.note say so; slower only for mesh_order=1). Only a refusal that names a coarser

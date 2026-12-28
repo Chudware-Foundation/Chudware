@@ -299,14 +299,16 @@ def setup_check(doc_id: str, fixture_sets: list, load_specs: list) -> dict:
     warnings: list = []
     rows: dict = {}
     for fs in fixture_sets:
-        axes = fs.get("dofs")
-        key = (fs.get("selector"), tuple(axes) if axes else None)
+        axes, gives = fs.get("dofs"), fs.get("stiffness_n_mm")
+        key = (fs.get("selector"), tuple(axes) if axes else None,
+               tuple(gives) if isinstance(gives, (list, tuple)) else gives)
         rows.setdefault(key, []).extend(_leaves(fs))
     fixtures = [{"face": key[0], "faces": len(leaves), "area_mm2": _area(leaves),
-                 "holds": "xyz" if key[1] is None else "".join("xyz"[a] for a in key[1])}
+                 "holds": "xyz" if key[1] is None else "".join("xyz"[a] for a in key[1]),
+                 **({"stiffness_n_mm": key[2]} if key[2] is not None else {})}
                 for key, leaves in rows.items()]
 
-    clamped = {_face_key(f): f for key, leaves in rows.items() if key[1] is None
+    clamped = {_face_key(f): f for key, leaves in rows.items() if key[1] is None and key[2] is None
                for f in leaves}
     held = _area(list(clamped.values()))
     if model and len(clamped) >= len(model):

@@ -4005,15 +4005,29 @@ std::string held_axes(const json& fixture, std::array<bool, 3>& held) {
     return "";
 }
 
+// How stiff a support is that gives way (`stiffness_n_mm`), N/mm along x, y and z. Returns what is wrong with it, or "".
+std::string soft_stiffness(const json& fixture, const std::array<bool, 3>& held, std::array<double, 3>& k) {
+    const json& given = fixture["stiffness_n_mm"];
+    const bool each = given.is_array() && given.size() == 3;
+    for (std::size_t d = 0; d < 3; ++d) {
+        const json& one = each ? given[d] : given;
+        k[d] = !held[d] ? 0.0 : one.is_number() ? one.get<double>() : -1.0;
+        if (held[d] && !(k[d] > 0.0 && std::isfinite(k[d])))
+            return " stiffness_n_mm must be above 0: one number, or three for x, y and z";
+    }
+    return "";
+}
+
 // The supports of a study of shapes (frequencies, buckling).
 struct Supports {
     std::vector<int> fixed_nodes;  // held in every direction, sorted
     std::vector<int> roller_dofs;  // 3 * node + axis, held in that direction only, sorted
     std::vector<std::vector<int>> fixtures;  // the nodes of each
+    std::vector<SoftSupport> soft;  // those that give way
     int left_free = 0;             // of the six rigid motions, when rollers leave some
     bool mirror = false;           // one holds a flat face across itself, as a cut through a symmetric part would
     std::string error;
-    bool none() const { return fixed_nodes.empty() && roller_dofs.empty(); }
+    bool none() const { return fixed_nodes.empty() && roller_dofs.empty() && soft.empty(); }
 };
 constexpr const char* kMirrorWarning =
     "symmetry_plane: a support holds a flat face only across itself. If that is a cut through a symmetric part, the shapes "
@@ -4025,7 +4039,7 @@ Supports resolve_supports(const json& fixtures, const std::vector<double>& point
     Supports out;
     if (!fixtures.is_array()) return out;
     const std::size_t n = points.size() / 3;
-    std::vector<std::uint8_t> held(n * 3, 0), full(n, 0), used(n, 0);
+    std::vector<std::uint8_t> held(n * 3, 0), full(n, 0), used(n, 0), stops(n * 3, 0);
     for (std::size_t i = 0; i < fixtures.size(); ++i) {
         std::array<bool, 3> axes;
         out.error = "fixture " + std::to_string(i + 1);
@@ -4040,6 +4054,17 @@ Supports resolve_supports(const json& fixtures, const std::vector<double>& point
         }
         out.fixtures.push_back(nodes);
         const int count = axes[0] + axes[1] + axes[2];
+        if (fixtures[i].contains("stiffness_n_mm")) {
+            SoftSupport soft{static_cast<int>(i), nodes, {}};
+            if (const std::string bad = soft_stiffness(fixtures[i], axes, soft.k); !bad.empty()) {
+                out.error += bad;
+                return out;
+            }
+            for (const int node : nodes)
+                for (std::size_t d = 0; d < 3; ++d) stops[static_cast<std::size_t>(node) * 3 + d] |= axes[d];
+            out.soft.push_back(std::move(soft));
+            continue;
+        }
         for (std::size_t d = 0; d < 3; ++d) {
             if (!axes[d]) continue;
             double low = std::numeric_limits<double>::infinity(), high = -low;
@@ -4060,10 +4085,11 @@ Supports resolve_supports(const json& fixtures, const std::vector<double>& point
             for (std::size_t d = 0; d < 3; ++d)
                 if (held[3 * i + d]) out.roller_dofs.push_back(static_cast<int>(3 * i + d));
     }
-    if (out.roller_dofs.empty()) return out;
+    if (out.roller_dofs.empty() && out.soft.empty()) return out;
     for (const int node : tets) used[static_cast<std::size_t>(node)] = 1;
-    out.left_free = 6 - rigid_body_rank_points(points, used, held);
-    if (out.left_free > 0 && !may_slide)
+    for (std::size_t d = 0; d < held.size(); ++d) stops[d] |= held[d];
+    out.left_free = 6 - rigid_body_rank_points(points, used, stops);
+    if (out.left_free > 0 && (!may_slide || !out.soft.empty()))
         out.error = "the fixtures leave " + std::to_string(out.left_free) +
                     " of 6 rigid-body modes free: supports that hold one direction (dofs) let the part slide or rotate "
                     "without strain. Hold more axes or fix a face";
@@ -4826,6 +4852,7 @@ static nlohmann::json fea_run_static_impl(
     // node). Only populated while `contact_declared`.
     std::vector<std::vector<int>> fixture_selections;
     std::vector<std::vector<int>> held_by;  // the nodes of each fixture
+    std::vector<SoftSupport> soft_supports;  // fixtures with `stiffness_n_mm`
     // A fixture with `dofs` (a subset of [0,1,2]) is a roller / symmetry-plane
     // support: only those world axes are held, as flat DOF indices node*3 + axis.
     std::vector<int> roller_dofs;
@@ -4844,13 +4871,21 @@ static nlohmann::json fea_run_static_impl(
                 boundary_faceset_membership(fx, points, tets, nodes_per_elem);
             const bool rolls = !(held[0] && held[1] && held[2]);
             // Rollers have a check of their own, once the touching points are known.
-            if (contact_declared) fixture_selections.push_back(rolls ? std::vector<int>{} : node_ids);
+            const bool soft = fx.contains("stiffness_n_mm");
+            if (contact_declared) fixture_selections.push_back(rolls || soft ? std::vector<int>{} : node_ids);
             if (node_ids.empty())
                 return json{{"ok", false},
                             {"error", "fea_static: fixture faces resolved to 0 mesh nodes "
                                       "(tol=" +
                                           std::to_string(tol) + " mm)"}};
             held_by.push_back(node_ids);
+            if (soft) {
+                soft_supports.push_back({static_cast<int>(ordinal), node_ids, {}});
+                roller_nodes.insert(roller_nodes.end(), node_ids.begin(), node_ids.end());
+                if (const std::string bad = soft_stiffness(fx, held, soft_supports.back().k); !bad.empty())
+                    return json{{"ok", false}, {"error", "fea_static: fixture " + label + bad}};
+                continue;
+            }
             if (rolls) {
                 for (int nid : node_ids) {
                     roller_nodes.push_back(nid);
@@ -4873,7 +4908,7 @@ static nlohmann::json fea_run_static_impl(
     std::sort(fixed_nodes.begin(), fixed_nodes.end());
     std::sort(roller_dofs.begin(), roller_dofs.end());
     const std::vector<int> all_roller_dofs = afloat ? std::vector<int>{} : roller_dofs;
-    if (!roller_dofs.empty()) {
+    if (!roller_dofs.empty() || !soft_supports.empty()) {
         // A DOF a full fixture already holds needs no second constraint.
         std::vector<int> kept;
         kept.reserve(roller_dofs.size());
@@ -4894,6 +4929,10 @@ static nlohmann::json fea_run_static_impl(
         for (int nid : fixed_nodes)
             for (int d = 0; d < 3; ++d) held[static_cast<std::size_t>(nid) * 3 + d] = 1;
         for (int d : roller_dofs) held[static_cast<std::size_t>(d)] = 1;
+        for (const SoftSupport& support : soft_supports)
+            for (int nid : support.nodes)
+                for (std::size_t d = 0; d < 3; ++d)
+                    if (support.k[d] > 0.0) held[static_cast<std::size_t>(nid) * 3 + d] = 1;
         if (const int rank = rigid_body_rank_points(points, used, held); rank < 6)
             return json{{"ok", false},
                         {"error", "fea_static: the fixtures leave " +
@@ -4903,7 +4942,9 @@ static nlohmann::json fea_run_static_impl(
                                       "strain. Hold more axes, add a symmetry plane, or fix "
                                       "a face"}};
     }
-    if (fixed_nodes.empty() && roller_dofs.empty() && study.contains("fixtures") &&
+    const SupportGround ground = ground_supports(soft_supports, points, tets, nodes_per_elem);
+    if (!ground.error.empty()) return json{{"ok", false}, {"error", "fea_static: " + ground.error}};
+    if (fixed_nodes.empty() && roller_dofs.empty() && soft_supports.empty() && study.contains("fixtures") &&
         study["fixtures"].is_array() && !study["fixtures"].empty()) {
         // Fixtures were REQUESTED but none matched a mesh node — solving would be
         // unconstrained garbage (or singular). Say exactly what happened.
@@ -5609,6 +5650,9 @@ static nlohmann::json fea_run_static_impl(
                     own[i] = referenced[i] && pre_contact_root[i] == root;
                 for (int d : roller_dofs)
                     if (own[static_cast<std::size_t>(d / 3)]) stops[static_cast<std::size_t>(d)] = 1;
+                for (const BondSpring& s : ground.springs)
+                    for (std::size_t d = 0; d < 3 && own[static_cast<std::size_t>(s.a)]; ++d)
+                        if (s.k[4 * d] > 0.0) stops[3 * static_cast<std::size_t>(s.a) + d] = 1;
                 if (rigid_body_rank_points(points, own, stops) == 6) bond_anchored.insert(root);
             }
             for (const ContactSpring& s : contact_set.springs) {
@@ -6173,9 +6217,13 @@ static nlohmann::json fea_run_static_impl(
     // node-index list because that is the solver's only Dirichlet form: each entry pins
     // all three translational DOFs to zero. A write failure fails the RUN — a V&V export
     // that silently did not happen is worse than no export.
+    const std::vector<double>& solved_points = ground.points(points);
+    const std::vector<int> solved_fixed = ground.fixed(fixed_nodes);
+    const std::vector<double> solved_forces = ground.extended(nodal_forces, 3);
+    const std::vector<BondSpring> solved_springs = ground.with(bond_springs);
     if (!export_system_path.empty()) {
         const std::string& path = export_system_path;
-        const int n_nodes_out = static_cast<int>(points.size() / 3);
+        const int n_nodes_out = static_cast<int>(solved_points.size() / 3);
         json dump;
         dump["nodes_per_elem"] = nodes_per_elem;
         dump["E_mpa"] = E_mpa;
@@ -6185,12 +6233,12 @@ static nlohmann::json fea_run_static_impl(
         json pts = json::array();
         json forces = json::array();
         for (int i = 0; i < n_nodes_out; ++i) {
-            pts.push_back(json::array({points[static_cast<size_t>(i) * 3],
-                                       points[static_cast<size_t>(i) * 3 + 1],
-                                       points[static_cast<size_t>(i) * 3 + 2]}));
-            forces.push_back(json::array({nodal_forces[static_cast<size_t>(i) * 3],
-                                          nodal_forces[static_cast<size_t>(i) * 3 + 1],
-                                          nodal_forces[static_cast<size_t>(i) * 3 + 2]}));
+            pts.push_back(json::array({solved_points[static_cast<size_t>(i) * 3],
+                                       solved_points[static_cast<size_t>(i) * 3 + 1],
+                                       solved_points[static_cast<size_t>(i) * 3 + 2]}));
+            forces.push_back(json::array({solved_forces[static_cast<size_t>(i) * 3],
+                                          solved_forces[static_cast<size_t>(i) * 3 + 1],
+                                          solved_forces[static_cast<size_t>(i) * 3 + 2]}));
         }
         dump["points"] = std::move(pts);
         dump["nodal_forces"] = std::move(forces);
@@ -6202,10 +6250,10 @@ static nlohmann::json fea_run_static_impl(
             elems.push_back(std::move(row));
         }
         dump["elems"] = std::move(elems);
-        dump["fixed_nodes"] = fixed_nodes;
+        dump["fixed_nodes"] = solved_fixed;
         if (!roller_dofs.empty()) dump["roller_dofs"] = roller_dofs;
         json bonds = json::array();
-        for (const BondSpring& s : bond_springs)
+        for (const BondSpring& s : solved_springs)
             bonds.push_back(json{{"a", s.a}, {"b", s.b}, {"k", s.same_every_way() ? json(s.k[0]) : json(s.k)}});
         dump["bond_springs"] = std::move(bonds);
         json contacts = json::array();
@@ -6254,6 +6302,7 @@ static nlohmann::json fea_run_static_impl(
             return json{{"ok", false},
                         {"error", "fea_static: stress_change_from needs a list with the displacement of other loads "
                                   "on this mesh, in an elastic study with contact"}};
+        for (std::vector<double>& from : contact_solver_opts.change_from) from = ground.extended(std::move(from), 3);
     }
     contact_solver_opts.stress_rate = contact_enabled && !plastic_enabled;
     const std::vector<int>& weld_nodes = contact_solver_opts.weld_nodes;
@@ -6268,27 +6317,36 @@ static nlohmann::json fea_run_static_impl(
     FeaStaticResult r =
         plastic_enabled
             ? fea_static_solve_plastic(
-                  points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
-                  nodes_per_elem, bond_springs,
+                  solved_points, tets, E_mpa, nu, yield_mpa, solved_fixed, solved_forces,
+                  nodes_per_elem, solved_springs,
                   contact_enabled ? contact_set.springs
                                   : std::vector<chudware::sim::ContactSpring>{},
                   contact_solver_opts, plasticity, contact_report, plastic_report,
                   job.token(), element_materials, roller_dofs)
             : !bolts.empty()
-            ? solve_bolted(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
-                           nodes_per_elem, bond_springs, contact_set.springs,
+            ? solve_bolted(solved_points, tets, E_mpa, nu, yield_mpa, solved_fixed, solved_forces,
+                           nodes_per_elem, solved_springs, contact_set.springs,
                            contact_solver_opts, bolt_specs, bolts, bolt_friction,
                            tightened_report, contact_report, bolt_report, job.token(),
                            element_materials, roller_dofs, tightened ? &tightened->joint : nullptr)
             : (contact_enabled
-                   ? fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa,
-                                              fixed_nodes, nodal_forces, nodes_per_elem,
-                                              bond_springs, contact_set.springs,
+                   ? fea_static_solve_contact(solved_points, tets, E_mpa, nu, yield_mpa,
+                                              solved_fixed, solved_forces, nodes_per_elem,
+                                              solved_springs, contact_set.springs,
                                               contact_solver_opts, contact_report,
                                               job.token(), element_materials, {}, roller_dofs)
-                   : fea_static_solve(points, tets, E_mpa, nu, yield_mpa, fixed_nodes,
-                                      nodal_forces, nodes_per_elem, bond_springs,
+                   : fea_static_solve(solved_points, tets, E_mpa, nu, yield_mpa, solved_fixed,
+                                      solved_forces, nodes_per_elem, solved_springs,
                                       job.token(), element_materials, roller_dofs));
+    ground.take_off(r.displacement, 3);
+    for (std::vector<double>* values : {&r.disp_magnitude, &r.von_mises, &r.factor_of_safety, &r.stress_scatter, &r.principal1, &r.principal3,
+                                        &r.max_shear, &r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz})
+        ground.take_off(*values, 1);
+    for (std::vector<double>& values : r.von_mises_change) ground.take_off(values, 1);
+    for (auto* stress : {&r.stress_rate, &r.stress_rate_start, &r.bolt_squeeze})
+        for (std::vector<double>& values : *stress) ground.take_off(values, 1);
+    ground.take_off(r.summary_node, 1);
+    if (r.ok) r.n_nodes = static_cast<int>(points.size() / 3), r.n_dof = 3 * r.n_nodes;
     if (tightened) {
         if (!r.ok || !contact_report.converged)
             return json{{"ok", false}, {"error", !r.error.empty() ? r.error : "fea_static: the contact between the bolted parts did not settle"}};
@@ -7556,9 +7614,10 @@ static nlohmann::json fea_run_static_impl(
                              round_nd(r.equilibrium_error_pct, 6)},
                             {"moment_error_pct", round_nd(r.moment_error_pct, 6)}};
     if (!held_by.empty()) {
-        const auto places = chudware::sim::held_places(points, tets, nodes_per_elem, held_by);
+        auto places = chudware::sim::held_places(points, tets, nodes_per_elem, held_by);
+        chudware::sim::add_ground(places, ground);
         out["reactions"]["supports"] = chudware::sim::supports_at_rest(
-            places, chudware::sim::held_loads(points, places, r.held_dofs,
+            places, chudware::sim::held_loads(ground.points(points), places, r.held_dofs,
                                               Eigen::Map<const Eigen::VectorXd>(r.held_force.data(), static_cast<Eigen::Index>(r.held_force.size()))));
     }
     if (r.moment_error_pct > 5.0) {
@@ -8206,8 +8265,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             const auto hold = [&](int node) {
                 if (const int c = found.component[static_cast<size_t>(node)]; c >= 0) held.insert(root(c));
             };
-            for (int node : fixed_nodes) hold(node);
-            for (int d : supports.roller_dofs) hold(d / 3);
+            for (const std::vector<int>& nodes : supports.fixtures)
+                for (int node : nodes) hold(node);
             for (size_t node = 0; node < found.component.size(); ++node)
                 if (const int c = found.component[node]; c >= 0 && !held.count(root(c)))
                     loose.insert(name(static_cast<int>(node)));
@@ -8257,6 +8316,24 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         response_at.push_back({{"node", node}, {"at_mm", {points[3 * node], points[3 * node + 1], points[3 * node + 2]}}});
     }
 
+    const SupportGround ground = ground_supports(supports.soft, points, tets, nodes_per_elem);
+    if (!ground.error.empty()) return json{{"ok", false}, {"error", "fea_modal: " + ground.error}};
+    // Every solve goes through here, so that what stands behind the supports stays out of the result.
+    const auto solve_modes = [&](int modes, const std::optional<Eigen::Vector3d>& direction, double to_hz, const std::vector<RowSpring>& joint,
+                                 double percent, const std::vector<Eigen::Vector3d>& more, bool only_shapes) {
+        chudware::prof::phases::PhaseScope _p("solve");
+        std::optional<SteadyLoad> load = steady_load;
+        if (load) load->nodal_forces = ground.extended(std::move(load->nodal_forces), 3);
+        FeaModalResult found = fea_modal_solve(ground.points(points), tets, E_mpa, nu, density_g_cm3, ground.fixed(fixed_nodes), modes,
+                                               nodes_per_elem, job.token(), attached, element_materials, ground.with(ties), direction, load,
+                                               supports.roller_dofs, to_hz, joint, percent, more, only_shapes);
+        for (std::vector<double>* shape : {&found.mode_shapes, &found.quarter_shapes, &found.steady_shape, &found.load_displacement})
+            ground.take_off(*shape, 3);
+        for (std::vector<double>& shape : found.more_steady_shapes) ground.take_off(shape, 3);
+        found.n_nodes = static_cast<int>(points.size() / 3), found.n_dof = 3 * found.n_nodes;
+        return found;
+    };
+
     // Twice the calibrated peak of a static solve is quick to tell and enough for a solid block. A thin part of as many
     // elements needs a fraction of it, so where that does not fit, the graph of this mesh is asked.
     if (std::string why; !chudware::governor::admit(
@@ -8294,15 +8371,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
-    FeaModalResult r = [&] {
-        chudware::prof::phases::PhaseScope _p("solve");
-        return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3,
-                               fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
-                               element_materials, ties,
-                               base_motion ? std::optional(base_motion->direction) : std::nullopt, steady_load,
-                               supports.roller_dofs, up_to_hz, tight.joint.springs, mass_percent,
-                               base_motion ? base_motion->more_directions : std::vector<Eigen::Vector3d>{});
-    }();
+    FeaModalResult r = solve_modes(n_modes, base_motion ? std::optional(base_motion->direction) : std::nullopt, up_to_hz,
+                                   tight.joint.springs, mass_percent,
+                                   base_motion ? base_motion->more_directions : std::vector<Eigen::Vector3d>{}, false);
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
     PartMovement movement;
     if (loaded) {
@@ -8451,12 +8522,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         out["joint"] = {{"pressed_area_mm2", round_nd(joint.pressed_mm2, 3)}, {"touching_area_mm2", round_nd(joint.touching_mm2, 3)}};
         constexpr int kMostJoined = 40;  // it takes as long again
         if (!base_motion && !turns && r.n_modes <= kMostJoined) {
-            const FeaModalResult joined = [&] {
-                chudware::prof::phases::PhaseScope _p("solve");
-                return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3, fixed_nodes, r.n_modes + 3, nodes_per_elem, job.token(),
-                                       attached, element_materials, ties, std::nullopt, steady_load, supports.roller_dofs, 0.0,
-                                       joined_all_over(joint), 0.0, {}, true);
-            }();
+            const FeaModalResult joined = solve_modes(r.n_modes + 3, std::nullopt, 0.0, joined_all_over(joint), 0.0, {}, true);
             if (job.cancelled()) return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
             if (joined.ok) {
                 std::vector<double> root(points.size() / 3, 0.0);  // of the mass at each node
@@ -8553,12 +8619,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         }
         chudware::sim::HeldWhileShaken held;
         held.places = chudware::sim::held_places(points, tets, nodes_per_elem, supports.fixtures);
-        if (loaded) held.steady = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_load);
+        chudware::sim::add_ground(held.places, ground);
+        if (loaded) held.steady = chudware::sim::held_loads(ground.points(points), held.places, r.held_dofs, r.held_load);
         std::vector<chudware::sim::ShakenAlong> axes;
         for (std::size_t i = 0; i <= r.more_steady_shapes.size(); ++i) {
             const bool more = i > 0;
             if (more && r.held_force.cols() > 0) r.held_force.col(0) = r.more_held_force.col(static_cast<Eigen::Index>(i) - 1);
-            held.terms = chudware::sim::held_loads(points, held.places, r.held_dofs, r.held_force);
+            held.terms = chudware::sim::held_loads(ground.points(points), held.places, r.held_dofs, r.held_force);
             axes.push_back({more ? base_motion->more_directions[i - 1] : base_motion->direction,
                             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
                              more ? r.more_steady_shapes[i - 1] : r.steady_shape, {}, mesh_quality.edge_median_mm,
@@ -8809,14 +8876,21 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         out["solver_notes"] = notes;
         if (!heated && !(force_scale > 0.0L)) return fail("fea_buckling: the reference load is zero");
         if (job.cancelled()) return fail("fea_buckling: cancelled");
+        const SupportGround ground = ground_supports(supports.soft, points, tets, nodes_per_elem);
+        if (!ground.error.empty()) return fail("fea_buckling: " + ground.error);
         FeaBucklingResult result = [&] {
             chudware::prof::phases::PhaseScope phase("solve");
-            return fea_buckling_solve(points, tets, E_mpa, nu, supports.fixed_nodes,
-                                      {nodal_forces, pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa},
+            return fea_buckling_solve(ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes),
+                                      {ground.extended(nodal_forces, 3), pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa},
                                       n_modes, nodes_per_elem,
-                                      max_load_factor, job.token(), supports.roller_dofs);
+                                      max_load_factor, job.token(), supports.roller_dofs, ground.springs);
         }();
         if (!result.ok) return fail(result.error);
+        ground.take_off(result.mode_shapes, 3);
+        ground.take_off(result.reference_displacement, 3);
+        ground.take_off(result.reference_von_mises, 1);
+        ground.take_off(result.summary_node, 1);
+        result.n_nodes = static_cast<int>(n_nodes), result.n_dof = 3 * result.n_nodes;
         // The reference load may be any size, so judge the movement at the critical load.
         PartMovement movement = part_movement(points, result.reference_displacement);
         movement.largest_mm *= result.load_factors.front();

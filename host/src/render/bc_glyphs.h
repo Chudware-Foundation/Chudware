@@ -11,7 +11,7 @@
 namespace render {
 
 enum class BcKind : uint8_t {
-    Fixed, Roller,                                 // held: everything / some directions
+    Fixed, Roller, Spring,                         // held: everything / some directions / but gives way
     Force, Pressure, Moment, Shake,                // mechanical input
     Temperature, HeatFlux, HeatPower, Convection,  // thermal
     Contact, Bond, Bolt, Mass, Sensor,             // joints and carried parts, places that are watched
@@ -34,7 +34,7 @@ struct BcSign {
     std::array<float, 3> vec{};     // force, moment axis, shaking or inlet direction (world)
     bool outward = false;           // pressure that pulls, heat that leaves
     bool alternating = false;       // fully reversed: also drawn the other way
-    std::array<bool, 3> held{true, true, true};  // Roller: world directions that are held
+    std::array<bool, 3> held{true, true, true};  // Roller, Spring: world directions that are held
 };
 
 // One sign at `at`. `size` is the reach of a compact sign, `length` that of an arrow.

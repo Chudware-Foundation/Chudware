@@ -1697,6 +1697,28 @@ theory says 4. Until December 2026 these studies refused such supports, and a cl
 
 To run it again: `test_fea_verification`, `test_body_load`, `test_end_to_end_theory_live.py`.
 
+### Supports that give way
+
+Nothing that a part is mounted on is rigid. A fixture with a stiffness (`stiffness_n_mm`, N/mm for the whole support, or one
+number each for x, y and z) is an even bed of springs on its faces. Each mesh face shares its part of the stiffness between
+the middles of its three edges. That rule is exact for squares, so the push and the tilt of a face that stays flat are exact
+on any mesh of quadratic elements: a face `b` wide resists tilting with `k b²/12`.
+
+| Part | Theory | Chudware |
+|---|---|---|
+| Stiff block on a soft foot, its six swings and turns | Rigid body on springs: 1721.91 to 4267.67 Hz | within 0.001 % |
+| Beam 10 × 10 × 120 mm on a soft foot, what the foot adds to the movement of its tip | `F/k + F L²/(k b²/12)`: 2.1625 mm | 2.1662 (+0.2 %) |
+| Bar between two soft supports, pushed at one end; heated by 50 °C | Springs in a row | within 0.1 % |
+| Column 10 × 10 × 200 mm whose foot can tilt | `u tan u = c L/EI`: 5.925 kN, 10.28 with a rigid foot | 5.921 (−0.07 %) |
+| Force on the foot of a block shaken at its resonance, 2 % damping | `m a √(1 + 1/(4ζ²))`: 61.635 N | 61.645 (+0.02 %) |
+
+The beam comes out a little softer than the formula because its end does not stay quite flat. No stress is left out beside such a
+support, as there is beside a rigid one: the springs do not hold the face against bulging without limit. The result is only as
+good as the stiffness given. A rigid fixture is the upper limit: with it every frequency is the highest that the part can have.
+`study.scatter.supports` shows what an uncertain stiffness does.
+
+To run it again: `test_soft_supports`.
+
 ### Heat that presses on a held part
 
 A steel beam 10 × 10 × 600 mm between two walls, through `run_fea_buckling` and `run_fea_modal` on the default mesh. The exact
@@ -2688,7 +2710,7 @@ How far each solver can be relied on today:
 | Steady and transient heat | P11, P12, exact orders, NAFEMS T4, [sudden heating](#sudden-heating-and-cooling) | Design work within A9. Heed the warnings `heat_layer_thin` and `pulse_between_steps` for short pulses |
 | Weight, steady acceleration and rotation | P19; spinning ring, bending shelf, column, [section 4](#weight-and-rotation) | Design work, like the static solve that carries them. Every density must be right: compare `body_load.mass_g` with the scales |
 | Stress from heat | P20; NAFEMS LE11, hot tube, two metals, held bars, [section 4](#stress-from-heat) | Design work, like the static solve that carries it. Give `E`, `α` and the yield strength of the hot metal: they do not change with the temperature here, and creep is not in it. After a heat-up over time, check more than one moment |
-| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), CalculiX, [measured plates and bolted beams](#measured-metal-parts) | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads set `mass_percent` to 90: it solves the modes that move 90 % of the mass |
+| Modal | P13, exact orders, thick plate on [sliding edges](#supports-that-slide), [soft feet](#supports-that-give-way), CalculiX, [measured plates and bolted beams](#measured-metal-parts) | Design work. A coarse mesh reads high, and `mesh_error_percent` says by how much. No mode is missing while `all_modes_counted` is true. For launch loads set `mass_percent` to 90: it solves the modes that move 90 % of the mass |
 | Modal, with a load on the part | P13; loaded beam, tube under pressure and mass on a column, [section 4](#vibration-under-a-load) | Design work for loads well below buckling. Heat counts, the stress of tightened bolts does not |
 | Modal and vibration, welded parts | P13; [section 4](#bolts-and-welds-in-a-contact-study) | Design work with welds on both sides. With a weld on one side, only with its bead drawn as part of the solid. No comparison with a test yet |
 | Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. Compared with [measured bolted beams](#measured-metal-parts) |

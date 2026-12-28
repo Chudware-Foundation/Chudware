@@ -162,6 +162,7 @@ _BC_ITEM_KEYS = frozenset(
         "t_amb_c",
         "schedule",
         "dofs",
+        "stiffness_n_mm",
         "at",
         "moment",
     }
@@ -920,8 +921,8 @@ def _norm_bc_list(
     Fixture wrappers are validated and unwrapped without ever entering mechanical-load
     normalization. Other wrappers retain their siblings and normalize force representations.
     Raw geometry queries remain byte-identical. A fixture carrying ``dofs`` (a subset of
-    [0, 1, 2]) stays a {"face", "dofs"} pair: a roller / symmetry support that fixes only
-    those world axes.
+    [0, 1, 2]) or ``stiffness_n_mm`` stays a dict with its "face": a roller / symmetry support
+    that fixes only those world axes, or a support that gives way.
     """
     out: list = []
     for i, raw in enumerate(entries):
@@ -948,18 +949,31 @@ def _norm_bc_list(
                 "under 'face' (one query) or 'faces' (a list)."
             )
         for one in _split_face_list(e, where):
-            if not unwrap_query and "dofs" in one:
+            if not unwrap_query and (own := {"dofs", "stiffness_n_mm"} & set(one)):
                 raise ValueError(
-                    f"{where}: 'dofs' belongs on a fixture (a roller/symmetry support), not on "
-                    f"a {arg_name} entry."
+                    f"{where}: {min(own)!r} belongs on a fixture (a roller/symmetry support or one that "
+                    f"gives way), not on a {arg_name} entry."
                 )
-            if unwrap_query and "dofs" in one:
-                extras = set(one) - {"face", "type", "dofs"} - _BC_ITEM_LABELS
+            if unwrap_query:
+                extras = set(one) - {"face", "type", "dofs", "stiffness_n_mm"} - _BC_ITEM_LABELS
                 if extras:
                     raise ValueError(
-                        f"{where}: a dofs fixture supports only face, dofs and type; unsupported "
-                        f"fields {sorted(extras)!r} would otherwise be ignored."
+                        f"{where}: fixture entries only support a face, dofs, stiffness_n_mm and type; "
+                        f"unsupported fields {sorted(extras)!r} would otherwise be ignored."
                     )
+            soft = {}
+            if unwrap_query and "stiffness_n_mm" in one:
+                k = one["stiffness_n_mm"]
+                each = list(k) if isinstance(k, (list, tuple)) else [k]
+                if (len(each) not in ((3,) if isinstance(k, (list, tuple)) else (1,))
+                        or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                               or not math.isfinite(v) or v < 0 for v in each) or not any(each)):
+                    raise ValueError(
+                        f"{where}.stiffness_n_mm must be above 0: the N/mm of the whole support, one "
+                        f"number or three for x, y and z, got {k!r}."
+                    )
+                soft = {"stiffness_n_mm": k}
+            if unwrap_query and "dofs" in one:
                 dofs = one["dofs"]
                 if (not isinstance(dofs, (list, tuple)) or not 1 <= len(dofs) <= 3
                         or any(isinstance(x, bool) or x not in (0, 1, 2) for x in dofs)
@@ -974,22 +988,16 @@ def _norm_bc_list(
                         f"{where}: a dofs fixture is a roller/symmetry support; type "
                         f"{one.get('type')!r} contradicts it."
                     )
-                out.append({"face": one["face"], "dofs": sorted(int(x) for x in dofs)})
+                out.append({"face": one["face"], "dofs": sorted(int(x) for x in dofs), **soft})
                 continue
             if unwrap_query:
-                extras = set(one) - {"face", "type"} - _BC_ITEM_LABELS
-                if extras:
-                    raise ValueError(
-                        f"{where}: fixture entries only support a face, dofs and type='fixed'; "
-                        f"unsupported fields {sorted(extras)!r} would otherwise be ignored."
-                    )
                 fixture_type = str(one.get("type") or "fixed").strip().lower()
                 if fixture_type not in ("fixed", "clamped", "encastre"):
                     raise ValueError(
                         f"{where}: unsupported fixture type {one.get('type')!r}; this solver "
                         "supports only fully fixed/clamped faces."
                     )
-                out.append(one["face"])
+                out.append({"face": one["face"], **soft} if soft else one["face"])
             else:
                 out.append(_polar_to_force(one, where))
     return out
@@ -1855,8 +1863,9 @@ def _reject_fully_constrained_loads(
                 if isinstance(point, (list, tuple)) and len(point) == 3:
                     yield tuple(float(c) for c in point)
 
-    # Only fully fixed sets absorb a load whole; a roller (dofs) face still moves.
-    fixed = {point for fs in fixture_sets if "dofs" not in fs for point in sample_points(fs)}
+    # Only fully fixed sets absorb a load whole; a roller (dofs) face or one that gives way still moves.
+    fixed = {point for fs in fixture_sets if "dofs" not in fs and "stiffness_n_mm" not in fs
+             for point in sample_points(fs)}
     for i, spec in enumerate(load_specs):
         loaded = set(sample_points(spec.get("faces", {})))
         if loaded and loaded.issubset(fixed):
@@ -2632,14 +2641,19 @@ def _collect_adaptive(ctx: dict, res: dict, notes: list) -> dict:
     return out
 
 
+def _fixture_parts(fixture) -> tuple:
+    """The face query of a normalized fixture, and how it holds: {dofs?, stiffness_n_mm?}."""
+    how = ({k: fixture[k] for k in ("dofs", "stiffness_n_mm") if k in fixture}
+           if isinstance(fixture, dict) and "face" in fixture else {})
+    return (fixture["face"] if how else fixture), how
+
+
 def _build_fixture_sets(d: str, fixtures: list) -> list:
     """The facesets of normalized fixtures (see _norm_bc_list), one or more for each query."""
     out: list = []
     for q in fixtures:
-        # A roller / symmetry support: {"face": query, "dofs": [axes]}.
-        dofs = None
-        if isinstance(q, dict) and "dofs" in q and "face" in q:
-            dofs, q = q["dofs"], q["face"]
+        # A roller / symmetry support or one that gives way: {"face": query, "dofs": [axes], "stiffness_n_mm": k}.
+        q, how = _fixture_parts(q)
         # One query can match several faces; each resolved faceset keeps the QUERY as
         # its label so an engine refusal names what the caller wrote, not an ordinal
         # into the expanded list.
@@ -2647,8 +2661,7 @@ def _build_fixture_sets(d: str, fixtures: list) -> list:
         for fs in _sim_face_points(d, q):
             if isinstance(fs, dict):
                 fs["selector"] = label
-                if dofs is not None:
-                    fs["dofs"] = dofs
+                fs.update(how)
             out.append(fs)
     return out
 
@@ -5592,6 +5605,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    symmetry plane (0 x, 1 y, 2 z). Model a quarter or octant of a vessel
                    with one such plane per cut; a set that leaves the part free to slide
                    or spin is refused.
+                   {"face": q, "stiffness_n_mm": 5e4} is a support that gives way (a bracket, a wall, a
+                   rubber mount): the N/mm of the whole support, or [kx, ky, kz], spread evenly over the
+                   face, so a wide face also resists tilting. Rigid supports read too stiff.
         loads    : list of {face query + a force or pressure}, e.g.
                    [{"face":"top","force":[0,0,-500]}]   # newtons, world XYZ
                    [{"face":"top","pressure":0.5}]       # MPa, inward: +p PUSHES INTO the
@@ -6282,7 +6298,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
                    wrapper {"face": q} / {"faces": [q1, q2]}. {"face": q, "dofs": [1, 2]} holds only
-                   world y and z on that face: a bearing that lets a shaft slide along x. What the
+                   world y and z on that face: a bearing that lets a shaft slide along x.
+                   {"face": q, "stiffness_n_mm": 5e4} is a support that gives way, as in run_fea_static. No real
+                   mount is rigid: rigid fixtures give the highest frequencies the part can have. What the
                    supports let the part do without strain comes first, at 0 Hz: n_rigid_modes says how
                    many, and elastic_freqs_hz holds the first n_modes vibrations after them. A cut through a
                    symmetric part misses the modes in which its halves move unevenly: solve the whole part.
@@ -8504,7 +8522,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         scatter  : percent above and below, by input, e.g. {"stiffness": 3, "damping": 40}:
                    stiffness (E), density, strength (yield, ultimate, endurance), expansion, loads (forces,
                    pressures, moments), masses, shaking (level in g), damping, friction, preload
-                   (of every bolt). Ask the user or take it from a data sheet, a drawing or a test,
+                   (of every bolt), supports (stiffness_n_mm of the fixtures that give way, rarely
+                   known well without a test). Ask the user or take it from a data sheet, a drawing or a test,
                    and say where it comes from. All of them at the same confidence, e.g. two
                    standard deviations.
         dimensions : sizes of the part and how far each may be off, above and below, in its own unit (mm or

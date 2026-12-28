@@ -92,6 +92,7 @@ from .cad_sim_tools import (
     _build_load_specs,
     _norm_bc_list,
     _picked_face,
+    _fixture_parts,
     _reject_fully_constrained_loads,
     _selector_text,
     _sim_face_points,
@@ -1432,14 +1433,18 @@ def _sids_areas_text(groups: list) -> str:
 
 
 def _held_text(groups: list, held: list) -> str:
-    """What the fixtures hold: all DOF, or the world axes of each roller/symmetry face."""
+    """What the fixtures hold: all DOF, the world axes of each roller/symmetry face, or how far it gives way."""
     if not any(held):
         return "fully fixed, all DOF"
+    def gives(k):
+        each = k if isinstance(k, (list, tuple)) else [k]
+        return f" by springs of {'/'.join(f'{v:.4g}' for v in each)} N/mm" + (" (x/y/z)" if len(each) > 1 else "")
     return "; ".join(
         f"{', '.join(g['sids']) or 'face'} held "
-        + (f"in {'/'.join('xyz'[a] for a in axes)} only (roller/symmetry)" if axes
+        + (f"in {'/'.join('xyz'[a] for a in how['dofs'])} only (roller/symmetry)" if "dofs" in how
            else "in all DOF")
-        for g, axes in zip(groups, held))
+        + (gives(how["stiffness_n_mm"]) if "stiffness_n_mm" in how else "")
+        for g, how in zip(groups, held))
 
 
 def _entry_anchor(group: dict) -> Optional[list]:
@@ -2393,7 +2398,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         fixtures / load: EXACTLY the run_fea_static dialect, resolved by the same code —
           fixtures = list of face queries held fully fixed, e.g. ["bottom"] or
             [{"of":"face","side":"bottom","pick":"largest"}] or a face SID ("F58db6d"), or
-            {"face": q, "dofs": [0]} for a roller/symmetry face;
+            {"face": q, "dofs": [0]} for a roller/symmetry face, or with "stiffness_n_mm" one that gives way;
           load = the mechanical load(s): [{"face":"top","force":[0,0,-500]}] (newtons, world
             XYZ), the polar form [{"face":"top","magnitude":500,"direction":[0,0,-1]}], or
             [{"face":"top","pressure":0.5}] (MPa, inward along the face normal). A single
@@ -2438,8 +2443,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             require_list(fixtures, "fixtures",
                          'a list of face queries held fixed, e.g. ["bottom"]'),
             "fixtures", unwrap_query=True, notes=notes)
-        held = [q["dofs"] if isinstance(q, dict) and "dofs" in q else None for q in fix_queries]
-        fix_queries = [q["face"] if axes else q for q, axes in zip(fix_queries, held)]
+        held = [_fixture_parts(q)[1] for q in fix_queries]
+        fix_queries = [_fixture_parts(q)[0] for q in fix_queries]
         load_entries = [] if load is None and body_loads else _norm_bc_list(
             require_list(load, "load",
                          'a list of {face query + force or pressure}, e.g. '
@@ -2462,10 +2467,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # fixed face. A refusal is re-raised as the argument error it is.
         try:
             fixture_sets = [_sim_face_points(d, q) for q in fix_queries]
-            for sets, axes in zip(fixture_sets, held):
-                if axes:
-                    for one in sets:
-                        one["dofs"] = axes
+            for sets, how in zip(fixture_sets, held):
+                for one in sets:
+                    one.update(how)
             load_specs = _build_load_specs(d, load_entries, "study setup") if load_entries else []
             # The figure shows no weight in newtons, so it needs no material: the run checks the density.
             pulls, _ = _build_body_loads(d, body_loads, {"density_g_cm3": 1.0})

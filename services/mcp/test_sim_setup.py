@@ -271,6 +271,9 @@ class TestPressureOnCurvedFaces:
         assert "direction [0.000, 0.000, -1.000]" in text
         assert "1 of 1 load entry(ies) are drawn" in text and "short white arrow" not in text
         assert "held in z only (roller/symmetry)" in text
+        _img, text = draw(fixtures=[{"face": "bottom", "stiffness_n_mm": [2e3, 3e3, 4e4]}],
+                          load=[{"face": "top", "pressure": 2}], view="iso", doc_id=bore)
+        assert "held in all DOF by springs of 2000/3000/4e+04 N/mm (x/y/z)" in text
 
     def test_weight_rotation_and_a_mass_are_drawn_without_a_load(self, bore):
         draw = _tools()["render_study_setup"]

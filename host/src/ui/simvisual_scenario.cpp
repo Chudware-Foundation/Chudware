@@ -199,6 +199,10 @@ json roller(json face) {
     face["dofs"] = json::array({2});
     return face;
 }
+json gives(json face, const json& stiffness) {
+    face["stiffness_n_mm"] = stiffness;
+    return face;
+}
 json force(json face, double x, double y, double z) {
     return {{"type", "force"}, {"vec", {x, y, z}}, {"faces", json::array({std::move(face)})}};
 }
@@ -1584,6 +1588,22 @@ void buildStates() {
         d["masses"] = json::array({{{"faces", json::array({wallInner(st)})}, {"mass_g", 500.0}, {"at", {-15, 0, 35}}}});
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
         d["scatter"] = {{"stiffness", 3}, {"density", 2}, {"masses", 5}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
+    // Feet that give way: signs, settings and what they do to the frequencies.
+    const auto elastic = [](AppState& st, json& d) {
+        d["masses"] = json::array({{{"faces", json::array({wallInner(st)})}, {"mass_g", 500.0}, {"at", {-15, 0, 35}}}});
+        d["fixtures"] = json::array({gives(bore(st, 35, 18), 5e4), gives(bore(st, 35, -18), 5e4)});
+        d["scatter"] = {{"supports", 50}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"modal_elastic", "sim_new_modal", elastic, true});
+    s.push_back({"modal_elastic_setup", "sim_new_modal", elastic, false, 60, "@Fixtures"});
+    s.push_back({"static_elastic", "sim_new_static", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({gives(bottom(st), {2e4, 2e4, 5e4})});
+        d["loads"] = json::array({force(wallTop(st), 0, 0, -1000)});
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});

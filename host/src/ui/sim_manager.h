@@ -726,6 +726,7 @@ private:
     bool drawStudySettings(AppState& st, Study& s, const char* id,
                            const std::vector<form::Setting>& settings);
     void drawStudyMaterial(AppState& st, Study& s);
+    void drawSupportStiffness(AppState& st, Study& s);
     void customizeStudyMaterial(AppState& st, Study& s);
     form::Drafts settingDrafts_;      // refused edits of the study named by settingDraftsFor_
     std::string settingDraftsFor_;

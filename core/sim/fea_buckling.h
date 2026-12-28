@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include "sim/fea_static.h"
 #include "sim/load_stiffness.h"
 #include "sim/sim_cancel.h"
 
@@ -27,11 +28,12 @@ struct FeaBucklingResult {
 
 // Linear bifurcation about the elastic reference-load equilibrium:
 // K phi = -lambda K_G phi. Positive factors below max_load_factor, lowest first. `roller_dofs`
-// (3 * node + axis) are held in that one direction; together with fixed_nodes they must hold the part.
+// (3 * node + axis) are held in that one direction; together with fixed_nodes and `ties`, springs between nodes, they must hold the part.
 FeaBucklingResult fea_buckling_solve(
     const std::vector<double>& points, const std::vector<int>& tets,
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const SteadyLoad& load, int n_modes = 4,
     int nodes_per_elem = 4, double max_load_factor = 1e4,
-    const SimCancelToken& cancel_token = {}, const std::vector<int>& roller_dofs = {});
+    const SimCancelToken& cancel_token = {}, const std::vector<int>& roller_dofs = {},
+    const std::vector<BondSpring>& ties = {});
 }

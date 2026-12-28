@@ -22,7 +22,7 @@ FeaBucklingResult fea_buckling_solve(
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const SteadyLoad& load, int n_modes,
     int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token,
-    const std::vector<int>& roller_dofs) {
+    const std::vector<int>& roller_dofs, const std::vector<BondSpring>& ties) {
     FeaBucklingResult result;
     auto refuse = [&](const std::string& error) {
         result.ok = false;
@@ -50,7 +50,7 @@ FeaBucklingResult fea_buckling_solve(
         FeaMaterials heated;
         heated.held_heat_mpa = load.held_heat_mpa;
         const auto reference = fea_static_solve(points, tets, E_mpa, nu, E_mpa,
-            fixed_nodes, load.nodal_forces, nodes_per_elem, {}, cancel_token, heated, roller_dofs);
+            fixed_nodes, load.nodal_forces, nodes_per_elem, ties, cancel_token, heated, roller_dofs);
         if (!reference.ok) return refuse("reference static solve failed: " + reference.error);
         if (!reference.conditioning_warning.empty())
             return refuse("reference stiffness is not positive definite: " + reference.conditioning_warning);
@@ -111,6 +111,13 @@ FeaBucklingResult fea_buckling_solve(
                     if (a%3 == b%3) gt.emplace_back(ra, rb, Ge(a/3,b/3));
                 }
             }
+        }
+        for (const BondSpring& tie : ties) {
+            held.push_back(tie.a), held.push_back(tie.b);
+            tie.stiffness([&](int row, int i, int column, int j, double k) {
+                const int a = reduced[3 * row + i], b = reduced[3 * column + j];
+                if (a >= 0 && b >= 0) kt.emplace_back(a, b, k);
+            });
         }
         for (const LeverArm& arm : load.arms)
             arm.add_stiffness(points, [&](int a, int i, int b, int j, double value) {

@@ -1494,7 +1494,7 @@ inline bool sameFace(const SimSel &pick, const nlohmann::json &selector, uint32_
     return true;
   const auto plain = [](nlohmann::json value) {
     if (value.is_object())
-      for (const char *key : {"_pick", "temp_c", "dofs"})
+      for (const char *key : {"_pick", "temp_c", "dofs", "stiffness_n_mm"})
         value.erase(key);
     return value;
   };

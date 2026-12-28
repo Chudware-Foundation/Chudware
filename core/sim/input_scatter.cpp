@@ -35,6 +35,7 @@ constexpr Input kInputs[] = {
     {"masses", "attached mass"},
     {"shaking", "vibration or shock"},
     {"damping", "damping ratio"},
+    {"supports", "support that gives way (stiffness_n_mm of a fixture)"},
     {"friction", "friction coefficient"},
     {"preload", "bolt"},
 };
@@ -85,6 +86,8 @@ void vary(json& study, const std::string& name, double by) {
                                             : scale_keys(*m, {"alpha_per_k"}, by);
     } else if (name == "loads") {
         changed = scale_rows(study, "loads", {"vector", "magnitude", "moment"}, by);
+    } else if (name == "supports") {
+        changed = scale_rows(study, "fixtures", {"stiffness_n_mm"}, by);
     } else if (name == "masses") {
         changed = scale_rows(study, "masses", {"mass_g"}, by);
     } else if (name == "preload") {
@@ -460,8 +463,9 @@ json solve_with_scatter(const json& study, const StudySolver& solve) {
     json ranges{{"results", rows},
                 {"how", "Each input alone at its low and high end. The range adds them and the mesh error as the root of the sum of "
                         "squares, so it holds for inputs that vary independently, and at the same confidence as the scatter given."},
-                {"not_varied", "Every dimension and input not listed, how far real supports and joints give way, and the "
-                               "assumptions of the study. A range is no comparison with a test."}};
+                {"not_varied", std::string("Every dimension and input not listed, how far real ") +
+                                   (study.value("scatter", json::object()).contains("supports") ? "" : "supports and ") +
+                                   "joints give way, and the assumptions of the study. A range is no comparison with a test."}};
     if (scattered > 0) ranges["scatter_percent"] = study["scatter"];
     if (study.contains("variants") && study["variants"].is_array() && !study["variants"].empty()) {
         json& changed = ranges["dimensions"] = json::array();

@@ -123,6 +123,13 @@ void testSupports() {
     appendBcSign(fixed, sign(BcKind::Fixed), up(), 1, 5);
     const Extent all = extentOf(fixed.tris);
     CHECK(all.hi[0] > 1 && all.lo[0] < -1 && all.hi[1] > 1 && all.lo[1] < -1 && all.hi[2] > 1);
+    // A spring stands on the ground outside the part and ends on its surface.
+    BcSign s = sign(BcKind::Spring);
+    s.held = {false, false, true};
+    BcGeometry spring;
+    appendBcSign(spring, s, up(), 1, 5);
+    CHECK(spring.tris.empty());
+    CHECK(extentOf(spring.segs).hi[2] > 1.2f);
 }
 
 void testMomentTurnsRightHanded() {
@@ -139,12 +146,12 @@ void testMomentTurnsRightHanded() {
 void testEveryKindHasItsOwnShape() {
     std::set<std::pair<size_t, size_t>> shapes;
     int kinds = 0;
-    for (BcKind kind : {BcKind::Fixed, BcKind::Roller, BcKind::Force, BcKind::Pressure, BcKind::Moment,
+    for (BcKind kind : {BcKind::Fixed, BcKind::Roller, BcKind::Spring, BcKind::Force, BcKind::Pressure, BcKind::Moment,
                         BcKind::Shake, BcKind::Temperature, BcKind::HeatFlux, BcKind::HeatPower,
                         BcKind::Convection, BcKind::Contact, BcKind::Bond, BcKind::Mass,
                         BcKind::Outlet, BcKind::Wall, BcKind::Preserve, BcKind::Exclude}) {
         BcSign s = sign(kind);
-        if (kind == BcKind::Roller) s.held = {false, false, true};
+        if (kind == BcKind::Roller || kind == BcKind::Spring) s.held = {false, false, true};
         BcGeometry g;
         appendBcSign(g, s, up(), 1, 5);
         CHECK(!g.segs.empty() || !g.tris.empty());

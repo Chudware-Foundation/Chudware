@@ -977,6 +977,13 @@ def test_bolted_plates_swing_slower_than_glued_ones(tools):
     assert float(first[1]) == pytest.approx(held["freqs_hz"][0], rel=1e-3), range_of
     assert float(first[2]) > glued["freqs_hz"][-1], range_of
 
+    # On a soft foot the tight plates bounce as one mass, with the joint as stiff as before.
+    soft = _contact_result(tools, json.loads(tools["run_fea_modal"](**{
+        **asked, "fixtures": [{"face": "bottom", "stiffness_n_mm": [2e4, 2e4, 1e4]}]}, n_modes=3, bolts=bolts)))
+    assert soft["ok"], soft
+    bounce = math.sqrt(1e4 / (soft["effective_mass"]["mass_g"] * 1e-6)) / (2 * math.pi)
+    assert min(abs(f / bounce - 1) for f in soft["freqs_hz"]) < 0.01, (bounce, soft["freqs_hz"])
+
     shaken = solve("run_fea_frequency_response", sweep_hz=[20, 2000], bolts=bolts)
     assert shaken["ok"], shaken
     assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3)

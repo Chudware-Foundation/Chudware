@@ -85,6 +85,7 @@
       "fea_prepare",
       "inner_corner",
       "input_scatter",
+      "soft_supports",
       "loose_elements",
       "animation_states",
       "body_load",
