@@ -55,6 +55,8 @@ constexpr int kSolveBlock = 24;
 // A front costing more than this (k * f^2) is eliminated on its own with threaded
 // dense kernels; cheaper fronts are eliminated side by side, one thread each.
 constexpr double kBigFrontWork = 5e7;
+// Entries of a block from which a solve shares it between the threads, and of a factor from which it uses any.
+constexpr std::int64_t kBigBlock = 200000, kSerialSolve = 1000000;
 // Nested dissection is tried from this many graph nodes, and stops splitting below
 // the leaf size.
 constexpr int kDissectionMinNodes = 2000;
@@ -102,6 +104,40 @@ bool has_triple_blocks(int n, const int* ap, const int* ai) {
             return false;
     }
     return true;
+}
+
+// Strict-lower graph of the nodes that hold b = 3 consecutive unknowns each, as lists of the later nodes (gp, gi), when
+// the lower triangle is made of 3x3 blocks on them or nearly so. A spring that acts along one direction joins two
+// nodes by a part of a block, and what is missing there counts as zero. Else the graph of the unknowns, with b = 1.
+// 0 when it is too large.
+int node_graph(int n, const int* ap, const int* ai, std::vector<int>& gp, std::vector<int>& gi) {
+    for (const int b : {3, 1}) {
+        if (n % b != 0) continue;
+        const int nn = n / b;
+        std::vector<int> seen(static_cast<std::size_t>(nn), -1);
+        int64_t stored = 0;
+        gp.assign(static_cast<std::size_t>(nn) + 1, 0);
+        gi.clear();
+        for (int node = 0; node < nn; ++node) {
+            const auto first = gi.size();
+            for (int c = node * b; c < (node + 1) * b; ++c) {
+                const int* from = std::lower_bound(ai + ap[c], ai + ap[c + 1], c);
+                stored += ai + ap[c + 1] - from;
+                for (; from != ai + ap[c + 1]; ++from) {
+                    const int row = *from / b;
+                    if (row == node || seen[static_cast<std::size_t>(row)] == node) continue;
+                    seen[static_cast<std::size_t>(row)] = node;
+                    gi.push_back(row);
+                }
+            }
+            if (gi.size() > 2000000000ull) return 0;
+            std::sort(gi.begin() + static_cast<std::ptrdiff_t>(first), gi.end());
+            gp[static_cast<std::size_t>(node) + 1] = static_cast<int>(gi.size());
+        }
+        const double whole = static_cast<double>(b) * b * static_cast<double>(gi.size()) + 0.5 * b * (b + 1.0) * nn;
+        if (b == 1 || whole <= 1.2 * static_cast<double>(stored)) return b;
+    }
+    return 0;
 }
 
 // Strict-lower node graph (g) renumbered by `inv`, as per-node lists keyed by the
@@ -615,26 +651,10 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
     const int* ai = A.innerIndexPtr();
     if (!columns_sorted(n, ap, ai)) return false;
     try {
-        const int b = has_triple_blocks(n, ap, ai) ? 3 : 1;
+        std::vector<int> gp, gi;
+        const int b = node_graph(n, ap, ai, gp, gi);
+        if (b == 0) return false;
         const int nn = n / b;
-
-        // Strict-lower node graph in the original numbering.
-        std::vector<int> gp(static_cast<std::size_t>(nn) + 1, 0), gi;
-        for (int pass = 0; pass < 2; ++pass) {
-            int64_t at = 0;
-            for (int node = 0; node < nn; ++node) {
-                const int c = node * b;
-                for (int p = ap[c]; p < ap[c + 1]; ++p) {
-                    const int r = ai[p];
-                    if (r <= c || r % b != 0) continue;
-                    if (pass == 1) gi[static_cast<std::size_t>(at)] = r / b;
-                    ++at;
-                }
-                if (at > 2000000000LL) return false;
-                gp[static_cast<std::size_t>(node) + 1] = static_cast<int>(at);
-            }
-            if (pass == 0) gi.resize(static_cast<std::size_t>(at));
-        }
 
         // Fill-reducing ordering. order[k] = original node eliminated k-th. Minimum
         // degree is the better local heuristic and nested dissection the better
@@ -835,6 +855,20 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
                 rstart_[static_cast<std::size_t>(f) + 1] = static_cast<int>(rows_.size());
             }
         }
+        place_.resize(rows_.size());
+        for (int f = 0; f < ns; ++f) {
+            const int first = sfirst_[f], end = sfirst_[f + 1];
+            for (int ci = cstart_[f]; ci < cstart_[f + 1]; ++ci) {
+                int at = rstart_[f];
+                for (int p = rstart_[child_[ci]]; p < rstart_[child_[ci] + 1]; ++p) {
+                    const int row = rows_[p];
+                    if (row >= end)
+                        while (at < rstart_[f + 1] && rows_[at] != row) ++at;
+                    if (at == rstart_[f + 1] && row >= end) return false;
+                    place_[p] = row < end ? row - first : end - first + at - rstart_[f];
+                }
+            }
+        }
 
         // Factor layout: one dense (k + m) x k block per supernode.
         lstart_.assign(static_cast<std::size_t>(ns) + 1, 0);
@@ -943,22 +977,8 @@ bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads, In
         const int mcn = rstart_[c + 1] - rstart_[c];
         const int mc = mcn * b;
         loc.resize(mc);
-        const int* rc = rows_.data() + rstart_[c];
-        const int* rs = rows_.data() + rstart_[s];
-        const int nrs = rstart_[s + 1] - rstart_[s];
-        int pos = 0;
-        for (int t = 0; t < mcn; ++t) {
-            const int r = rc[t];
-            int base;
-            if (r < sfirst_[s + 1]) {
-                base = (r - sfirst_[s]) * b;
-            } else {
-                while (pos < nrs && rs[pos] != r) ++pos;
-                if (pos == nrs) return false;
-                base = k + pos * b;
-            }
-            for (int d = 0; d < b; ++d) loc[t * b + d] = base + d;
-        }
+        for (int t = 0; t < mcn; ++t)
+            for (int d = 0; d < b; ++d) loc[t * b + d] = place_[rstart_[c] + t] * b + d;
 #ifdef CHUDWARE_HAVE_OPENMP
 #pragma omp parallel for schedule(static) num_threads(inner_threads) if (inner_threads > 1)
 #endif
@@ -1157,27 +1177,70 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
     return !failed.load();
 }
 
+bool SupernodalLLT::big_block(int s) const { return lstart_[s + 1] - lstart_[s] > kBigBlock; }
+
+// Calls visit(supernode, threads for its own block) for each one after its children, or before them with `down`. Those of
+// one level are independent. The largest go one by one, with all threads on their block.
+template <class Visit>
+void SupernodalLLT::sweep(bool down, const Visit& visit) const {
+    int threads = 1;
+#ifdef CHUDWARE_HAVE_OPENMP
+    if (lx_size_ > kSerialSolve && !omp_in_parallel()) threads = std::max(1, omp_get_max_threads());
+#endif
+    const int levels = static_cast<int>(level_start_.size()) - 1;
+    for (int step = 0; step < levels; ++step) {
+        const int l = down ? levels - 1 - step : step;
+        const int* list = level_order_.data() + level_start_[l];
+        const int count = level_start_[l + 1] - level_start_[l];
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(dynamic, 4) num_threads(threads) if (threads > 1 && count > 1)
+#endif
+        for (int q = 0; q < count; ++q)
+            if (!big_block(list[q])) visit(list[q], 1);
+        for (int q = 0; q < count; ++q)
+            if (big_block(list[q])) visit(list[q], threads);
+    }
+}
+
+// Each supernode takes what its children pass up and passes the rest on, as the fronts do, and a large block is worked off
+// in pieces of a fixed size. So the order of every sum is the same for any number of threads.
 bool SupernodalLLT::lower_solve(const double* in, double* out) const {
     if (!factored_) return false;
     const int b = b_;
-    const int ns = supernodes();
-    Eigen::VectorXd y(n_), tmp(std::max(1, max_rows_));
+    Eigen::VectorXd y(n_);
     for (int node = 0; node < nn_; ++node)
         for (int d = 0; d < b; ++d) y[inv_[node] * b + d] = in[node * b + d];
-    for (int s = 0; s < ns; ++s) {
-        const int k = (sfirst_[s + 1] - sfirst_[s]) * b;
-        const int mn = rstart_[s + 1] - rstart_[s];
-        const int m = mn * b;
-        const std::ptrdiff_t f = static_cast<std::ptrdiff_t>(k) + m;
-        CMap block(lx_ + lstart_[s], f, k, Eigen::OuterStride<>(f));
-        Eigen::Map<Eigen::VectorXd> x1(y.data() + static_cast<std::ptrdiff_t>(sfirst_[s]) * b, k);
-        block.topRows(k).triangularView<Eigen::Lower>().solveInPlace(x1);
-        if (m == 0) continue;
-        tmp.head(m).noalias() = block.bottomRows(m) * x1;
-        const int* rs = rows_.data() + rstart_[s];
-        for (int t = 0; t < mn; ++t)
-            for (int d = 0; d < b; ++d) y[rs[t] * b + d] -= tmp[t * b + d];
-    }
+    Eigen::VectorXd fronts((static_cast<Eigen::Index>(rows_.size()) + nn_) * b);
+    const auto front = [&](int s) { return fronts.data() + (static_cast<std::ptrdiff_t>(rstart_[s]) + sfirst_[s]) * b; };
+    sweep(false, [&](int s, int threads) {
+        const int k = (sfirst_[s + 1] - sfirst_[s]) * b, f = k + (rstart_[s + 1] - rstart_[s]) * b;
+        double* x = front(s);
+        double* own = y.data() + static_cast<std::ptrdiff_t>(sfirst_[s]) * b;
+        std::copy_n(own, k, x);
+        std::fill(x + k, x + f, 0.0);
+        for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci) {
+            const int c = child_[ci];
+            const double* from = front(c) + (sfirst_[c + 1] - sfirst_[c]) * b;
+            for (int p = rstart_[c]; p < rstart_[c + 1]; ++p, from += b)
+                for (int d = 0; d < b; ++d) x[place_[p] * b + d] += from[d];
+        }
+        const CMap block(lx_ + lstart_[s], f, k, Eigen::OuterStride<>(f));
+        const bool big = big_block(s);
+        const int width = big ? kPanel : k, height = big ? kSolveRows : f;
+        for (int j0 = 0; j0 < k; j0 += width) {
+            const int jb = std::min(width, k - j0), j1 = j0 + jb, pieces = (f - j1 + height - 1) / height;
+            Eigen::Map<Eigen::VectorXd> part(x + j0, jb);
+            block.block(j0, j0, jb, jb).triangularView<Eigen::Lower>().solveInPlace(part);
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1 && pieces > 1)
+#endif
+            for (int piece = 0; piece < pieces; ++piece) {
+                const int r0 = j1 + piece * height, nr = std::min(height, f - r0);
+                Eigen::Map<Eigen::VectorXd>(x + r0, nr).noalias() -= block.block(r0, j0, nr, jb) * part;
+            }
+        }
+        std::copy_n(x, k, own);
+    });
     std::copy(y.data(), y.data() + n_, out);
     return true;
 }
@@ -1185,24 +1248,37 @@ bool SupernodalLLT::lower_solve(const double* in, double* out) const {
 bool SupernodalLLT::upper_solve(const double* in, double* out) const {
     if (!factored_) return false;
     const int b = b_;
-    const int ns = supernodes();
     Eigen::VectorXd y = Eigen::Map<const Eigen::VectorXd>(in, n_);
-    Eigen::VectorXd tmp(std::max(1, max_rows_));
-    for (int s = ns - 1; s >= 0; --s) {
-        const int k = (sfirst_[s + 1] - sfirst_[s]) * b;
-        const int mn = rstart_[s + 1] - rstart_[s];
-        const int m = mn * b;
-        const std::ptrdiff_t f = static_cast<std::ptrdiff_t>(k) + m;
-        CMap block(lx_ + lstart_[s], f, k, Eigen::OuterStride<>(f));
-        Eigen::Map<Eigen::VectorXd> x1(y.data() + static_cast<std::ptrdiff_t>(sfirst_[s]) * b, k);
-        if (m > 0) {
-            const int* rs = rows_.data() + rstart_[s];
-            for (int t = 0; t < mn; ++t)
-                for (int d = 0; d < b; ++d) tmp[t * b + d] = y[rs[t] * b + d];
-            x1.noalias() -= block.bottomRows(m).transpose() * tmp.head(m);
+    // Taken once and not by each supernode: between threads an allocation that fails could not be reported.
+    Eigen::VectorXd fronts((static_cast<Eigen::Index>(rows_.size()) + nn_) * b);
+    sweep(true, [&](int s, int threads) {
+        const int k = (sfirst_[s + 1] - sfirst_[s]) * b, f = k + (rstart_[s + 1] - rstart_[s]) * b;
+        auto x = fronts.segment((static_cast<Eigen::Index>(rstart_[s]) + sfirst_[s]) * b, f);
+        double* own = y.data() + static_cast<std::ptrdiff_t>(sfirst_[s]) * b;
+        std::copy_n(own, k, x.data());
+        double* to = x.data() + k;
+        for (int p = rstart_[s]; p < rstart_[s + 1]; ++p, to += b)
+            for (int d = 0; d < b; ++d) to[d] = y[rows_[p] * b + d];
+        const CMap block(lx_ + lstart_[s], f, k, Eigen::OuterStride<>(f));
+        const bool big = big_block(s);
+        const int width = big ? kPanel : k, height = big ? kSolveRows : f;
+        Eigen::MatrixXd sums;
+        for (int j0 = (k - 1) / width * width; j0 >= 0; j0 -= width) {
+            const int jb = std::min(width, k - j0), j1 = j0 + jb, pieces = (f - j1 + height - 1) / height;
+            sums.setZero(jb, pieces);
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1 && pieces > 1)
+#endif
+            for (int piece = 0; piece < pieces; ++piece) {
+                const int r0 = j1 + piece * height, nr = std::min(height, f - r0);
+                sums.col(piece).noalias() += block.block(r0, j0, nr, jb).transpose() * x.segment(r0, nr);
+            }
+            auto part = x.segment(j0, jb);
+            for (int piece = 0; piece < pieces; ++piece) part -= sums.col(piece);
+            block.block(j0, j0, jb, jb).transpose().triangularView<Eigen::Upper>().solveInPlace(part);
         }
-        block.topRows(k).transpose().triangularView<Eigen::Upper>().solveInPlace(x1);
-    }
+        std::copy_n(x.data(), k, own);
+    });
     for (int node = 0; node < nn_; ++node)
         for (int d = 0; d < b; ++d) out[node * b + d] = y[inv_[node] * b + d];
     return true;
@@ -1240,7 +1316,7 @@ uint64_t SupernodalLLT::factor_bytes() const {
         return static_cast<uint64_t>(v.capacity()) * sizeof(v[0]);
     };
     return static_cast<uint64_t>(lx_size_) * sizeof(double) + bytes(inv_) + bytes(sfirst_) +
-           bytes(rstart_) + bytes(rows_) + bytes(lstart_) + bytes(cstart_) + bytes(child_) +
+           bytes(rstart_) + bytes(rows_) + bytes(place_) + bytes(lstart_) + bytes(cstart_) + bytes(child_) +
            bytes(level_start_) + bytes(level_order_) + bytes(amap_start_) + bytes(amap_src_) +
            bytes(amap_dst_);
 }

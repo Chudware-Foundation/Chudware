@@ -28,6 +28,8 @@
 #include <Eigen/Dense>
 #include <Eigen/SparseCore>
 #include <Eigen/SparseCholesky>
+
+#include "prof/phases.h"
 #ifdef CHUDWARE_WITH_CHOLMOD
 #include "sim/cholmod_llt.h"
 #endif
@@ -46,6 +48,29 @@ namespace chudware::sim {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+// y = A x for a symmetric matrix with both its triangles stored: each y_i is one dot product, whichever thread does it.
+class SymmetricProduct {
+public:
+    using Scalar = double;
+    explicit SymmetricProduct(const Eigen::SparseMatrix<double>& A) : A_(A) {}
+    Eigen::Index rows() const { return A_.rows(); }
+    Eigen::Index cols() const { return A_.cols(); }
+    void perform_op(const double* in, double* out) const {
+        const int n = static_cast<int>(A_.cols());
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(static) if (A_.nonZeros() > 200000)
+#endif
+        for (int i = 0; i < n; ++i) {
+            double sum = 0.0;
+            for (Eigen::SparseMatrix<double>::InnerIterator it(A_, i); it; ++it) sum += it.value() * in[it.row()];
+            out[i] = sum;
+        }
+    }
+
+private:
+    const Eigen::SparseMatrix<double>& A_;
+};
 
 #ifdef CHUDWARE_WITH_CHOLMOD
 // Spectra shift-invert op backed by CHOLMOD supernodal LLT (P2). Spectra's stock
@@ -524,15 +549,19 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     out.vectors = rigid;
     const int n = static_cast<int>(K.rows());
     const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
-    Spectra::SparseSymMatProd<double> metric(M);
+    SymmetricProduct metric(M);
     std::mt19937 random(1);
-    op.set_shift(sigma);
+    {
+        prof::phases::PhaseScope factoring("solve.factor");
+        op.set_shift(sigma);
+    }
     const auto search = [&](int wanted) {
+        prof::phases::PhaseScope searching("solve.search");
         const int known = static_cast<int>(rigid.cols());
         wanted = std::min(wanted, n - known - 2);
         if (wanted < 1) return false;
         WithoutKnown<Op> rest{op, rigid, M * rigid};
-        Spectra::SymGEigsShiftSolver<WithoutKnown<Op>, Spectra::SparseSymMatProd<double>, Spectra::GEigsMode::ShiftInvert>
+        Spectra::SymGEigsShiftSolver<WithoutKnown<Op>, SymmetricProduct, Spectra::GEigsMode::ShiftInvert>
             eigs(rest, metric, wanted, std::min(n - known, std::max(3 * wanted + 1, 30)), sigma);
         Eigen::VectorXd start(n);
         for (double& x : start) x = static_cast<double>(random()) / 4294967295.0 - 0.5;
@@ -567,6 +596,7 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     // How many modes lie below `place`, -1 when that cannot be told. The count is that of a matrix which differs from
     // this one by rounding, so no mode may be that close.
     const auto modes_below = [&](double place) {
+        prof::phases::PhaseScope counting("solve.count");
         shifted = K - place * M;
         shifted.makeCompressed();
         double growth = 0.0;
@@ -668,7 +698,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<SteadyLoad>& load,
                                const std::vector<int>& roller_dofs, double up_to_hz,
                                const std::vector<RowSpring>& joints, double mass_percent,
-                               const std::vector<Eigen::Vector3d>& more_directions) {
+                               const std::vector<Eigen::Vector3d>& more_directions, bool only_shapes) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -823,6 +853,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // for tet10 (2nd-order) both K and M are integrated/derived from the quadratic shape
     // functions — far more accurate in bending, which is the real cure for the square-section
     // split + low reading (Bug N-1).
+    std::optional<prof::phases::PhaseScope> phase(std::in_place, "solve.assemble");
     std::vector<Eigen::Triplet<double>> trips;
     std::vector<Eigen::Triplet<double>> mtrips;
     // Mass each free DOF feels when the whole body moves rigidly by one of six motions (the columns): along x, y and z,
@@ -1020,6 +1051,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         res.error = "fea_modal: no valid element stiffness or mass";
         return res;
     }
+    phase.reset();
     if (cancelled()) return cancel_result();
 
     // Turn about the centre of mass c instead: e x (p - c) = e x (p - about) + (c - about) x e.
@@ -1273,15 +1305,28 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         res.error = "fea_modal: eigensolve did not converge";
         return res;
     }
-    if (!turns) {
+    if (!turns && !only_shapes) {
         // What all modes of this mesh carry together. The rest sits at the supports and moves with them.
         // M = own + T^T m T. A heavy mass on a light part would take thousands of rounds, so it is added afterwards:
         // M^-1 b = x - own^-1 T^T (1/m + T own^-1 T^T)^-1 T x, with x = own^-1 b.
-        Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> spread(own_mass);
-        spread.setTolerance(1e-13);
-        Eigen::MatrixXd moves = spread.solve(Eigen::MatrixXd(moved_mass));
+        prof::phases::PhaseScope sharing("solve.movable_mass");
+        // Every column has a solve of its own, so they are shared between the threads.
+        const auto spread = [&](const Eigen::MatrixXd& right) {
+            Eigen::MatrixXd out(right.rows(), right.cols());
+            const int columns = static_cast<int>(right.cols());
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+            for (int c = 0; c < columns; ++c) {
+                Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower> one(own_mass);
+                one.setTolerance(1e-13);
+                out.col(c) = one.solve(right.col(c));
+            }
+            return out;
+        };
+        Eigen::MatrixXd moves = spread(moved_mass);
         if (!attached.empty()) {
-            const Eigen::MatrixXd by_points = spread.solve(point_follows);
+            const Eigen::MatrixXd by_points = spread(point_follows);
             Eigen::MatrixXd between = point_follows.transpose() * by_points;
             for (std::size_t m = 0; m < attached.size(); ++m)
                 between.diagonal().segment<3>(3 * static_cast<Eigen::Index>(m)).array() += 1.0 / attached[m].mass_g;
@@ -1442,7 +1487,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         res.modal_mass.push_back(modal_mass * inv * inv);
     }
     res.mesh_error.assign(static_cast<std::size_t>(k), std::numeric_limits<double>::quiet_NaN());
-    if (nodes_per_elem == 10) {
+    if (nodes_per_elem == 10 && !only_shapes) {
+        prof::phases::PhaseScope judging("solve.mesh_error");
         std::vector<int> held = fixed_nodes;
         for (int d : roller_dofs) held.push_back(d / 3);
         for (const FeaAttachedMass& mass : attached)

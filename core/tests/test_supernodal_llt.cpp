@@ -18,6 +18,10 @@
 #include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "sim/supernodal_llt.h"
 
 using chudware::sim::SupernodalLLT;
@@ -254,6 +258,64 @@ TEST_CASE("lower_solve then upper_solve is the full solve") {
     CHECK(std::abs(y.squaredNorm() - rhs.dot(full)) < 1e-10 * rhs.dot(full));
     REQUIRE(llt.upper_solve(y.data(), x.data()));
     CHECK(rel(x, full) < 1e-13);
+}
+
+TEST_CASE("a large solve gives the same bits with one thread and with many") {
+    const SpMat A = tet10_box(9, 8, 8, 3, 5u);
+    const Eigen::VectorXd rhs = Eigen::VectorXd::Random(A.rows());
+    SupernodalLLT llt;
+    REQUIRE(llt.analyze(A));
+    REQUIRE(llt.factorize(A));
+    CHECK(llt.factor_entries() > 3000000);  // large enough to be shared between threads
+    const Eigen::VectorXd many = supernodal_solve(llt, rhs);
+    CHECK((A * many - rhs).norm() / rhs.norm() < 1e-12);
+#ifdef _OPENMP
+    const int before = omp_get_max_threads();
+    for (const int threads : {1, 3}) {
+        omp_set_num_threads(threads);
+        CHECK(supernodal_solve(llt, rhs) == many);
+    }
+    omp_set_num_threads(before);
+#endif
+}
+
+TEST_CASE("springs along one direction leave the unknowns in threes") {
+    // As between pressed faces: only the third unknown of a pair of nodes is joined, so the 3x3 blocks have gaps.
+    SpMat A = tet10_box(5, 4, 4, 3, 13u);
+    const int nodes = static_cast<int>(A.rows() / 3);
+    std::vector<Eigen::Triplet<double>> trips;
+    for (int i = 0; i + 40 < nodes; i += 7) {
+        const int a = 3 * i + 2, b = 3 * (i + 40) + 2;
+        trips.insert(trips.end(), {{a, a, 50.0}, {b, b, 50.0}, {a, b, -50.0}, {b, a, -50.0}});
+    }
+    SpMat springs(A.rows(), A.rows());
+    springs.setFromTriplets(trips.begin(), trips.end());
+    // The same with those blocks written out.
+    for (int i = 0; i + 40 < nodes; i += 7)
+        for (int u = 0; u < 9; ++u) {
+            const int a = 3 * i + u / 3, b = 3 * (i + 40) + u % 3;
+            trips.insert(trips.end(), {{a, b, 0.0}, {b, a, 0.0}});
+        }
+    SpMat whole(A.rows(), A.rows());
+    whole.setFromTriplets(trips.begin(), trips.end());
+    whole += A;
+    whole.makeCompressed();
+    A += springs;
+    A.makeCompressed();
+    REQUIRE(whole.nonZeros() > A.nonZeros());
+    SupernodalLLT padded;
+    REQUIRE(padded.analyze(whole));
+    REQUIRE(padded.factorize(whole));
+    const Eigen::VectorXd rhs = Eigen::VectorXd::Random(A.rows());
+    SupernodalLLT llt;
+    REQUIRE(llt.analyze(A));
+    REQUIRE(llt.factorize(A));
+    CHECK(rel(supernodal_solve(llt, rhs), reference_solve(A, rhs)) < 1e-10);
+    double growth = 0.0;
+    CHECK(llt.negative_eigenvalues(A, growth) == 0);
+    CHECK(llt.supernodes() == padded.supernodes());
+    CHECK(llt.work() == padded.work());
+    CHECK(supernodal_solve(llt, rhs) == supernodal_solve(padded, rhs));
 }
 
 TEST_CASE("disconnected components and a diagonal matrix factor") {

@@ -806,7 +806,7 @@ add_test(NAME fea_friction COMMAND test_fea_verification "--test-case=friction:*
 # checked against Eigen's SimplicialLDLT on finite-element patterns.
 add_executable(test_supernodal_llt tests/test_supernodal_llt.cpp)
 target_include_directories(test_supernodal_llt PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_supernodal_llt PRIVATE chudware_sim)
+target_link_libraries(test_supernodal_llt PRIVATE chudware_sim $<$<BOOL:${OpenMP_CXX_FOUND}>:OpenMP::OpenMP_CXX>)
 set_target_properties(test_supernodal_llt PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)

@@ -100,11 +100,14 @@ private:
     // Eliminates the fronts of the unknowns that change, or all the others.
     bool eliminate(const Eigen::SparseMatrix<double>& A, int threads, bool changing, Inertia* inertia = nullptr);
     void drop_updates(bool all);
+    template <class Visit>
+    void sweep(bool down, const Visit& visit) const;
+    bool big_block(int s) const;
     // Whether the update of supernode `c`, a child of `s`, is needed again by refactorize().
     bool kept(int c, int s) const { return changes_[s] && !changes_[c]; }
 
     int n_ = 0;       // scalar unknowns
-    int b_ = 1;       // unknowns per graph node (3 when A is made of full 3x3 blocks)
+    int b_ = 1;       // unknowns per graph node (3 when A is made of 3x3 blocks)
     int nn_ = 0;      // graph nodes, n_ / b_
     int64_t pattern_nnz_ = 0;
 
@@ -112,6 +115,7 @@ private:
     std::vector<int> sfirst_;       // S+1: first node of each supernode
     std::vector<int> rstart_;       // S+1: offsets into rows_
     std::vector<int> rows_;         // row nodes below each supernode, ascending
+    std::vector<int> place_;        // of each of them in the front of the parent, whose own columns come first
     std::vector<int64_t> lstart_;   // S+1: offsets of each supernode block in lx_
     std::vector<int> cstart_;       // S+1: offsets into child_
     std::vector<int> child_;        // children of each supernode, ascending

@@ -8455,7 +8455,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 chudware::prof::phases::PhaseScope _p("solve");
                 return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3, fixed_nodes, r.n_modes + 3, nodes_per_elem, job.token(),
                                        attached, element_materials, ties, std::nullopt, steady_load, supports.roller_dofs, 0.0,
-                                       joined_all_over(joint));
+                                       joined_all_over(joint), 0.0, {}, true);
             }();
             if (job.cancelled()) return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
             if (joined.ok) {
