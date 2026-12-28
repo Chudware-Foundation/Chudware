@@ -254,7 +254,7 @@ Answers answers(const json& result, const json& study) {
     };
     if (const json& factor = part(result, "critical_load_factor"); factor.is_number()) keep("critical_load_factor", factor);
     if (result.contains("summary")) {
-        take("", result["summary"], {"max_von_mises_mpa", "min_fos", "max_disp_mm"});
+        take("", result["summary"], {"max_von_mises_mpa", "min_fos", "directional_fos", "max_disp_mm"});
         joints("", result);
         const json& summary = result["summary"];
         if (summary.contains("theories") && !summary.contains("fos_note")) {

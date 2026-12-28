@@ -2096,7 +2096,7 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.advResult["proportional_to_load"] = chudware::sim::proportional_to_load(res);
       copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
-                                       "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
+                                       "bolts", "welds", "directional", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
                                        "effective_mass", "all_modes_counted", "n_rigid_modes", "joint", "reactions",
                                        "mesh_error_percent", "ranges"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
@@ -2213,7 +2213,11 @@ void SimManager::drainSimClientJob(AppState &st) {
                     mm(sm.value("max_disp_mm", 0.0)) + rest("max_disp_mm", mm) +
                     " \xc2\xb7 ";
         const std::string noFos = loosenote::noSafetyFactor(sm);
-        s.summary += !noFos.empty()          ? "min FoS " + noFos
+        double along = 0.0;  // of a core or ply, which min_fos leaves out
+        const bool haveAlong = finiteNumber(sm, "directional_fos", along);
+        if (haveAlong) s.summary += "core or ply FoS " + factorText(along) + (noFos.empty() ? " \xc2\xb7 " : "");
+        s.summary += haveAlong && !noFos.empty() ? std::string()
+                     : !noFos.empty()          ? "min FoS " + noFos
                      : yieldedShare(s) > 0.0 ? kit::fmtValue(100.0 * yieldedShare(s), 3) + " % of the part yields"
                      : !draftNote(s).empty() ? std::string("coarse mesh, no safety factor")
                                              : "min FoS " + factorText(sm.value("min_fos", 0.0)) +

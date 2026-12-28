@@ -119,7 +119,7 @@ std::string counted(std::size_t n, const std::string &one) {
 
 kit::Tone verdictTone(const std::string &verdict) {
   return verdict == "fail"       ? kit::Tone::Err
-         : verdict == "marginal" ? kit::Tone::Warn
+         : verdict == "marginal" || verdict == "not_valid" ? kit::Tone::Warn
                                  : kit::Tone::Ok;
 }
 
@@ -579,18 +579,18 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       }
       kit::cardEnd();
     }
-  if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
-    for (const auto &[kind, title] : {std::pair{"sine", "Material directions, steady vibration"}, {"random", "Material directions, random vibration"}, {"shock", "Material directions, shock"}}) {
-      const auto [report, where] = vibration::worstAxis(s.advResult["shaking"], kind, "directional");
-      if (report.is_null())
-        continue;
-      if (kit::cardBegin((std::string("directional_") + kind).c_str(), (title + where).c_str(), "study_material")) {
+  const auto directionsCard = [&](const char *id, const std::string &title, const json &report) {
+      if (kit::cardBegin(id, title.c_str(), "study_material")) {
         const std::string says = textOf(report, "headline", "");
         kit::inlineStatus(says.empty() ? "No strength was given, so it is not judged." : says.c_str(),
                           says.empty() ? kit::Tone::Warn : verdictTone(textOf(report, "verdict", "")));
-        table("directional", rowsOf(report, "stresses"), "used", {"Stress", "Strength"}, "Direction",
-              [&](const json &one, kit::MetricRow &row, std::string &) {
-                row.metric = textOf(one, "name", "");
+        const json rows = rowsOf(report, "stresses");
+        const bool oneBody = std::all_of(rows.begin(), rows.end(), [&](const json &one) { return textOf(one, "body", "") == textOf(rows[0], "body", ""); });
+        table("directional", rows, "used", {"Stress", "Strength"}, "Direction",
+              [&](const json &one, kit::MetricRow &row, std::string &tip) {
+                tip = row.metric = textOf(one, "name", "");
+                if (const std::string body = textOf(one, "body", "") + ", "; oneBody && row.metric.rfind(body, 0) == 0)
+                  row.metric.erase(0, body.size()); // the narrow column cuts the end off, which tells the rows apart
                 double strength = 0.0;
                 const bool known = finiteNumber(one, "strength_mpa", strength);
                 const double here = numberOf(one, "stress_mpa", 0.0);
@@ -600,7 +600,13 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
         caveats(report);
       }
       kit::cardEnd();
-    }
+  };
+  if (isStaticFamily(s.type) && s.advResult.is_object() && s.advResult.contains("directional") && s.advResult["directional"].is_object())
+    directionsCard("directional", "Material directions", s.advResult["directional"]);
+  if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
+    for (const auto &[kind, title] : {std::pair{"sine", "Material directions, steady vibration"}, {"random", "Material directions, random vibration"}, {"shock", "Material directions, shock"}})
+      if (const auto [report, where] = vibration::worstAxis(s.advResult["shaking"], kind, "directional"); !report.is_null())
+        directionsCard((std::string("directional_") + kind).c_str(), title + where, report);
   if (s.type == StudyType::FreqResponse && s.advResult.is_object() && s.advResult.contains("shaking") && s.advResult["shaking"].is_object())
     for (const auto &[kind, title] : {std::pair{"sine", "Welds in the steady vibration"}, {"random", "Welds in the random vibration"}, {"shock", "Welds in the shock"}}) {
       const auto [report, where] = vibration::worstAxis(s.advResult["shaking"], kind, "welds");

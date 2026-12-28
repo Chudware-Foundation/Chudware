@@ -249,3 +249,13 @@ def test_a_ladder_at_a_sharp_corner_gives_the_values_elsewhere():
     assert out["converged"] is False and out["trend"] == "growing_at_sharp_inner_corner"
     assert "[80.0, 88.0, 90.0]" in out["inner_corner_note"]
     assert "loose_elements_note" not in out
+
+
+def test_the_safety_factor_of_a_core_decides_beside_that_of_the_metal():
+    metal = {"min_fos": 3.0}
+    assert loose_elements.judged({**metal, "directional_fos": 0.6, "directional_fos_raw": 0.5}, "min_fos") == 0.5
+    assert loose_elements.judged({**metal, "directional_fos": 1.6, "directional_fos_raw": 1.2}, "min_fos") == 1.6
+    assert loose_elements.judged({**metal, "directional_fos": 1.6, "directional_fos_raw": 0.4}, "min_fos") == 0.4  # beside a held face
+    assert loose_elements.judged({**metal, "directional_fos": 9.0, "directional_fos_raw": 9.0}, "min_fos") == 3.0
+    assert loose_elements.judged({**metal, "directional_fos": None}, "min_fos") is None  # nobody gave its strengths
+    assert loose_elements.judged({**metal, "directional_fos": None}, "max_disp_mm") is None

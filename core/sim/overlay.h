@@ -90,7 +90,8 @@ inline std::string overlay_note(const std::string& why) {
 }
 
 // Yield strength at each node for static_overlay, from the result's `material_id` and
-// `material_yield_mpa`: the weakest of the elements around it. `fallback` is the study's value.
+// `material_yield_mpa`: the weakest of the elements around it. `fallback` is the study's value,
+// also for a body whose entry is null.
 std::vector<double> node_yield_mpa(const nlohmann::json& result, const std::vector<int>& tets,
                                    int nodes_per_elem, std::size_t nodes, double fallback);
 

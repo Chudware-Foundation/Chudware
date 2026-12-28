@@ -463,10 +463,9 @@ _DIRECTIONAL_NUMBERS = ("E1_mpa", "E2_mpa", "E3_mpa", "G12_mpa", "G23_mpa", "G13
 
 
 def _directional_material(raw: dict, analysis: str) -> dict:
-    """A material that is stiffer in some directions, as run_fea_modal takes it."""
-    if analysis != "modal":
-        raise ValueError("A material with E1_mpa and so on works in run_fea_modal and run_fea_frequency_response only. For the "
-                         "stress in plies use composite_layup or run_fea_composite.")
+    """A material that is stiffer in some directions, as run_fea_static and run_fea_modal take it."""
+    if analysis not in ("static", "modal"):
+        raise ValueError("A material with E1_mpa and so on works in run_fea_static, run_fea_modal and run_fea_frequency_response only.")
     unknown = [k for k in raw if k not in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3", "strength_mpa", "name")]
     missing = [k for k in (*_DIRECTIONAL_NUMBERS, "axis1", "axis3") if raw.get(k) is None]
     if unknown or missing:
@@ -2895,6 +2894,7 @@ _EVIDENCE_KEYS = (
     "welds",
     "plasticity",
     "material",
+    "directional",
     "ranges",
 )
 
@@ -4331,6 +4331,7 @@ _MONITORABLE = (
     "max_von_mises_mpa",
     "max_disp_mm",
     "min_fos",
+    "directional_fos",
     "max_tresca_mpa",
     "max_rankine_mpa",
     "max_principal_mpa",
@@ -4797,7 +4798,7 @@ def _convergence_row(step: dict, out: dict, monitor: str, prev: Optional[float])
     # keyway bolt-hole edge" while the field peaked at 402.93 MPa there. Pass-through
     # only — nothing is re-derived here.
     for key in ("max_von_mises_reduction", "max_von_mises_masked_mpa", "max_von_mises_raw_mpa",
-                "min_fos_raw", "underresolved_wall", "resolution_caveat"):
+                "min_fos_raw", "directional_fos", "directional_fos_raw", "underresolved_wall", "resolution_caveat"):
         if key in summary:
             row[key] = summary.get(key)
     row.update(loose_elements.marks(summary))
@@ -5696,6 +5697,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Or {per_body: {"1": name_or_dict, ...}, default: name_or_dict} for
                    heterogeneous bodies; ordinals are one-based STEP solid ordinals.
                    default is optional when every body has an explicit assignment.
+                   A honeycomb core or a fibre ply is the material with E1_mpa and so on of run_fea_modal, with its
+                   strength_mpa: {"13": 2.1, "23": 1.2}. summary.directional_fos is then its safety factor and directional
+                   {headline, verdict, governed_by, stresses, not_checked} what decides it. min_fos leaves that body out, so read
+                   both. Bond the bodies with interfaces. Not with bolts, welds, contact, temperature or plasticity.
         welds    : where a one-piece weldment was welded, as in run_fea_contact. The metal
                    beside each line gets the lower strength of welded metal, so min_fos
                    includes the heat-affected zone. Separate parts: use run_fea_contact.

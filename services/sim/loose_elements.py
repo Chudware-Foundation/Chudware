@@ -58,7 +58,14 @@ def elsewhere(summary, key):
 def judged(summary, key):
     """The value of ``key`` that decides. A tight bolt squeezes the metal under its head on purpose, and
     the bolt check judges that, so there it is the value without the squeeze. Any other mark leaves the
-    value as it is: nothing vouches for those places."""
+    value as it is: nothing vouches for those places. The safety factor of a study with a honeycomb core
+    or a ply is also that along its own directions, and None where nobody gave its strengths."""
+    if key == "min_fos" and isinstance(summary, dict) and "directional_fos" in summary:
+        along, beside = summary["directional_fos"], summary.get("directional_fos_raw")
+        rest = judged({k: v for k, v in summary.items() if k != "directional_fos"}, key)
+        if along is None or rest is None:
+            return None
+        return min(rest, along, beside if beside is not None and beside < 1.0 else along)
     if block_name(summary, key) == "bolt_squeeze" and not summary["bolt_squeeze"].get("also_left_out"):
         value = elsewhere(summary, key)
         if value is not None:

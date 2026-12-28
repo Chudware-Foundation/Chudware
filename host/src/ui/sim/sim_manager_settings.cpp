@@ -397,7 +397,7 @@ void addMaterial(const Study &s, const json &record, const std::string &root,
     for (const char *plane : {"12", "13", "23"})
       out.push_back(form::number(root + "/nu" + plane, std::string("Poisson ratio ") + plane[0] + "-" + plane[1]).in(group));
     out.push_back(form::number(root + "/density_g_cm3", "Density", "g/cm3").in(group).above(0.0));
-    if (s.type == StudyType::FreqResponse)
+    if (s.type == StudyType::FreqResponse || s.type == StudyType::Static)
       for (const auto &[key, label] : {std::pair{"1", "Strength along 1"}, {"2", "Strength along 2"}, {"3", "Strength along 3"},
                                        {"12", "Shear strength 1-2"}, {"13", "Shear strength 1-3"}, {"23", "Shear strength 2-3"}})
         out.push_back(form::number(root + "/strength_mpa/" + key, label, "MPa").in(group).above(0.0).empty("Not judged"));

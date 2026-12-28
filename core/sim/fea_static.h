@@ -38,8 +38,8 @@ struct FeaMaterial {
     double density_g_cm3 = 0.0;  // read by the modal solve and by own weight and rotation
     double alpha_per_k = std::numeric_limits<double>::quiet_NaN();  // expansion per degree, NaN when not given
     // Of a material that is stiffer in some directions (directional_material.h): 6 by 6 in the axes of the part, order
-    // xx, yy, zz, xy, yz, xz, shear as an angle. It replaces nu, and E_mpa is then the largest modulus. Only the
-    // frequency study and the stress of its shapes read it.
+    // xx, yy, zz, xy, yz, xz, shear as an angle. It replaces nu, and E_mpa is then the largest modulus. Such a
+    // material cannot yield, and beside another one its stress counts in no peak and no safety factor.
     std::shared_ptr<const std::array<double, 36>> stiffness_mpa = nullptr;
 };
 
@@ -199,7 +199,10 @@ struct FeaStaticResult {
     std::vector<std::uint8_t> summary_node;
     double max_von_mises_raw_mpa = 0.0;  // max over ALL nodes of von_mises, MPa
     double min_fos_raw = 0.0;            // unmasked minimum factor of safety (clamped 0..15)
-    int summary_excluded_nodes = 0;      // count of summary_node[i] == 0
+    int summary_excluded_nodes = 0;      // count of summary_node[i] == 0, but for the nodes of a material with directions
+    // 1 at the nodes of a material with directions, which no scalar here counts, not even a raw one. Empty when there is
+    // none, or nothing else.
+    std::vector<std::uint8_t> unjudged;
     int max_von_mises_raw_node = -1;     // WHERE the unmasked peak is (node index)
     int n_dof = 0;
     int n_nodes = 0;

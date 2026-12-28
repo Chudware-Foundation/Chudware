@@ -114,6 +114,9 @@ def test_the_stress_along_each_direction_of_a_core_is_reported_with_its_strength
     assert "all_judged" not in html and "governed_by" not in html
     shaking["sine"]["directional"] = {"stresses": [{"name": "body 2, shear 1-3", "stress_mpa": 0.106}]}
     assert "No strength was given" in report("fea_frequency_response", {"shaking": shaking})["html"]
+    html = report("fea_static", {"summary": {"min_fos": 5.1, "directional_fos": 4.72}, "directional": core})["html"]
+    for text in ("Material with directions", "in body 2, shear 1-3.", "Factor of safety along the directions of a core or ply", "Not checked: repeated loads."):
+        assert html.count(text) == 1, text
 
 
 def test_the_range_of_each_result_is_reported_with_what_was_varied():

@@ -1353,11 +1353,33 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         if (fosLoose && !fosRest)
           verdict = std::string("No verdict: no part of the mesh is away from ") + fosWords.without + ".";
       }
-      if (const std::string noFos = loosenote::noSafetyFactor(sm); !noFos.empty()) {
+      // A honeycomb core or a ply is judged by itself, along its own directions. min_fos knows nothing of it.
+      double along = 0.0, alongRaw = 99.0;
+      const bool layered = sm.contains("directional_fos"), haveAlong = finiteNumber(sm, "directional_fos", along);
+      finiteNumber(sm, "directional_fos_raw", alongRaw);
+      const bool onlyLayers = layered && fos <= 0.0 && jointVerdict(s, "directional") != "not_valid";
+      if (const std::string noFos = loosenote::noSafetyFactor(sm); !noFos.empty() && !onlyLayers) {
         status = kit::Status::Failed;
         chips.push_back({"Min FoS", "Not valid", kit::Tone::Err,
                          "The note below says why. Solve again with that corrected."});
         verdict = noFos + ". No verdict can be given.";
+      } else if (layered) {
+        const bool beside = alongRaw < 1.0;  // over its strength next to a held face
+        const char *name = onlyLayers ? "Min FoS" : "Min FoS, core or ply";
+        chips.push_back({name, !haveAlong ? std::string("Not judged") : along >= kFosCap - 1e-6 ? std::string("15 or more") : kit::fmtValue(along, 3),
+                         !haveAlong || (beside && along >= 1.0) ? kit::Tone::Warn : along < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
+                         haveAlong ? "The strength that was given for each direction of the material against the highest stress along it."
+                                   : "Give the strength of the material in its directions, under Material."});
+        if (haveAlong && along < 1.0) {
+          verdict = status == kit::Status::Failed ? "Yields under this load, and the core or ply breaks." : "The core or ply breaks under this load.";
+          status = kit::Status::Failed;
+        } else if (status != kit::Status::Failed && (!haveAlong || beside)) {
+          status = kit::Status::Retry;
+          verdict = !haveAlong ? (onlyLayers ? "No verdict: the material has no strengths." : "The rest holds, but the core or ply could not be judged.")
+                               : "Holds away from the held faces. Beside one the core or ply is over its strength.";
+        } else if (onlyLayers) {
+          verdict = "Holds under this load, along each direction of the material.";
+        }
       }
       if (double times = 0.0; draft.empty() && s.advResult.is_object() && s.advResult.contains("plasticity") &&
                               finiteNumber(s.advResult["plasticity"], "collapse_factor", times)) {
@@ -1752,8 +1774,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     kit::cardEnd();
     if (s.advResult.is_object() && s.advResult.contains("reactions") && s.advResult["reactions"].is_object())
       drawSupports({{"At rest", s.advResult["reactions"].value("supports", nlohmann::json())}}, u.us);
-    if (takesJoints(s.type))
-      drawJointResults(st, s);
+    drawJointResults(st, s);
   } else if (s.type == StudyType::Modal) {
     std::vector<kit::KeyValueItem> rows;
     const auto high = s.advResult.is_object() ? s.advResult.value("mesh_error_percent", nlohmann::json()) : nlohmann::json();

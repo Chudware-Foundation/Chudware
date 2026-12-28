@@ -2720,8 +2720,10 @@ def test_modal_takes_a_material_that_is_stiffer_in_some_directions():
     study = {"material": resolve(both, "modal")}
     assert study["material"]["per_body"]["2"] == {**core, "name": "honeycomb"}
     sim_tools.simjobs._validate_material("sim_run_modal", study, ("E_mpa", "nu", "density_g_cm3"))
+    with pytest.raises(ValueError, match="does not support per-body materials"):
+        sim_tools.simjobs._validate_material("sim_run_buckling", study, ("E_mpa", "nu"))
     with pytest.raises(ValueError, match="does not support a material with directions"):
-        sim_tools.simjobs._validate_material("sim_run_static", study, ("E_mpa", "nu", "yield_mpa"))
+        sim_tools.simjobs._validate_material("sim_run_buckling", {"material": core}, ("E_mpa", "nu"))
     for change, why in (({"yield_mpa": 2}, "Unknown: yield_mpa"), ({"G13_mpa": None}, "Missing: G13_mpa"), ({"axis1": [1, 0]}, "axis1 must be a direction"),
                         ({"G23_mpa": 150e6}, "looks like Pa"), ({"density_g_cm3": 50}, "looks like kg/m3"),
                         ({"strength_mpa": 2.1}, "strength_mpa is an object"), ({"strength_mpa": {"31": 2.1}}, "strength_mpa is an object"),
@@ -2729,8 +2731,10 @@ def test_modal_takes_a_material_that_is_stiffer_in_some_directions():
         with pytest.raises(ValueError, match=why):
             resolve({**core, **change}, "modal")
     assert resolve({**core, "strength_mpa": {"13": 2.1, "23": 1}}, "modal")["strength_mpa"] == {"13": 2.1, "23": 1.0}
-    with pytest.raises(ValueError, match="run_fea_modal and run_fea_frequency_response only"):
-        resolve(core, "static")
+    assert resolve(core, "static") == core
+    sim_tools.simjobs._validate_material("sim_run_static", {"material": core}, ("E_mpa", "nu", "yield_mpa"))
+    with pytest.raises(ValueError, match="run_fea_static, run_fea_modal and run_fea_frequency_response only"):
+        resolve(core, "buckling")
 
 
 def test_a_body_without_a_yield_strength_is_refused_like_a_part_without_one():

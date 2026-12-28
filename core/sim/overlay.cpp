@@ -483,7 +483,8 @@ std::vector<double> node_yield_mpa(const nlohmann::json& result, const std::vect
         ids->size() * static_cast<size_t>(nodes_per_elem) != tets.size())
         return {fallback};
     const auto id = ids->get<std::vector<size_t>>();
-    const auto yield = yields->get<std::vector<double>>();
+    std::vector<double> yield;  // a material with directions has none
+    for (const auto& y : *yields) yield.push_back(y.is_number() ? y.get<double>() : std::numeric_limits<double>::infinity());
     std::vector<double> out(nodes, std::numeric_limits<double>::infinity());
     for (size_t e = 0; e < id.size(); ++e)
         for (int k = 0; k < nodes_per_elem; ++k)
@@ -509,8 +510,9 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& permanent, const std::vector<double>& temperature_c) {
     (void)step_path;
     // Rounded summaries must never define exact contour ranges. A null safety factor means the
-    // solver gives none, and so does `draft`, so there is none to draw either.
-    const bool with_fos = !summary.contains("draft") &&
+    // solver gives none, and so does `draft`, so there is none to draw either. A body with
+    // directions is judged along each of them, which a yield strength cannot show.
+    const bool with_fos = !summary.contains("draft") && !summary.contains("directional_fos") &&
                           !(summary.contains("min_fos") && summary["min_fos"].is_null());
     try {
         chudware::prof::phases::StudyScope _study("overlay_static");

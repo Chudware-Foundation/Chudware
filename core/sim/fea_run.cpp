@@ -4123,12 +4123,17 @@ double yield_for_solve(const json& m) { return m.value("yield_mpa", 250.0); }
 // Why a study with this material can give no safety factor, or "".
 std::string missing_yield(const json& material) {
     std::string bodies;
+    // A material with directions is judged by itself, in `directional`.
+    const char* kByDirection = "One number does not hold for a material that is stronger in some directions. See the factor along each direction";
     if (!material.contains("per_body"))
-        return material.contains("yield_mpa") ? "" : "Not known: the material has no yield strength (yield_mpa)";
+        return is_directional(material) ? kByDirection : material.contains("yield_mpa") ? "" : "Not known: the material has no yield strength (yield_mpa)";
+    bool ordinary = material.contains("default") && !is_directional(material["default"]);
+    for (const auto& m : material["per_body"]) ordinary = ordinary || !is_directional(m);
+    if (!ordinary) return kByDirection;
     for (auto it = material["per_body"].begin(); it != material["per_body"].end(); ++it)
-        if (!it.value().contains("yield_mpa")) bodies += (bodies.empty() ? "" : ", ") + it.key();
+        if (!it.value().contains("yield_mpa") && !is_directional(it.value())) bodies += (bodies.empty() ? "" : ", ") + it.key();
     if (!bodies.empty()) return "Not known: the material of body " + bodies + " has no yield strength (yield_mpa)";
-    if (material.contains("default") && !material["default"].contains("yield_mpa"))
+    if (material.contains("default") && !material["default"].contains("yield_mpa") && !is_directional(material["default"]))
         return "Not known: the default material has no yield strength (yield_mpa)";
     return "";
 }
@@ -4141,8 +4146,8 @@ double fea_expansion(const json& m) {
                                                                      : std::numeric_limits<double>::quiet_NaN();
 }
 
-constexpr const char* kOnlyFrequencies =
-    "a material that is stiffer in some directions (E1_mpa and so on) works in frequency and vibration studies only";
+constexpr const char* kOneSolid =
+    "a material that is stiffer in some directions (E1_mpa and so on) works in static, frequency and vibration studies with parts that are bonded";
 
 // The solver's form of a material, of either kind. `error` says what is wrong with one that has directions.
 FeaMaterial solver_material(const json& m, std::string& error) {
@@ -4155,7 +4160,7 @@ FeaMaterial solver_material(const json& m, std::string& error) {
 }
 
 // What is wrong with a material {per_body: {"1": {...}}, default?: {...}}, or "".
-std::string per_body_input_error(const json& input, bool frequencies = false) {
+std::string per_body_input_error(const json& input) {
     const auto& entries = input["per_body"];
     if (!entries.is_object() || (entries.empty() && !input.contains("default")))
         return "material.per_body must be an ordinal map with assignments or a default";
@@ -4164,8 +4169,6 @@ std::string per_body_input_error(const json& input, bool frequencies = false) {
             it.key().find_first_not_of("0123456789") != std::string::npos ||
             !(valid_fea_material(it.value()) || is_directional(it.value())))
             return "invalid material for body ordinal '" + it.key() + "'";
-        else if (is_directional(it.value()) && !frequencies)
-            return "body " + it.key() + ": " + kOnlyFrequencies;
         else if (const auto why = materials::isotropic_refusal(it.value()); !why.empty())
             return why;
     const auto yields = [](const json& m) {
@@ -4185,6 +4188,38 @@ size_t body_index_of(const detail::MeshQualityFacts& mesh, int node) {
     if (it == bodies.begin()) return bodies.size();
     --it;
     return node < it->node_end ? static_cast<size_t>(it - bodies.begin()) : bodies.size();
+}
+
+// The bodies whose material is stiffer in some directions, with their strengths.
+std::vector<chudware::sim::DirectionalBody> directional_bodies(const json& material, const detail::MeshQualityFacts& mesh, std::size_t nodes) {
+    std::vector<chudware::sim::DirectionalBody> out;
+    const auto add = [&](std::string name, const json& own, int begin, int end) {
+        if (!is_directional(own)) return;
+        const auto read = chudware::sim::read_directional(own);
+        out.push_back({std::move(name), begin, end, read.axes, read.strength_mpa});
+    };
+    if (!material.contains("per_body")) {
+        add("the part", material, 0, static_cast<int>(nodes));
+        return out;
+    }
+    for (const auto& body : mesh.bodies) {
+        const std::string ordinal = body.source_ordinals.empty() ? "?" : std::to_string(body.source_ordinals.front());
+        const json& entries = material["per_body"];
+        add("body " + ordinal, entries.contains(ordinal) ? entries[ordinal] : material.value("default", json()), body.node_begin, body.node_end);
+    }
+    return out;
+}
+
+// The warning about those of them that have no strength, or "". `where` is the block with their stresses.
+std::string without_strengths(const std::vector<chudware::sim::DirectionalBody>& bodies, const char* where) {
+    std::string names;
+    for (const auto& body : bodies)
+        if (std::none_of(body.strength_mpa.begin(), body.strength_mpa.end(), [](double s) { return s > 0.0; }))
+            names += (names.empty() ? "" : ", ") + body.name;
+    if (names.empty()) return "";
+    return "direction_not_judged: no safety factor counts the stress of " + names +
+           ", because a material with directions is not equally strong in all of them. Give its strength_mpa, for a honeycomb core "
+           "the shear strengths along (13) and across the ribbon (23), or compare the stresses in " + where + " with them.";
 }
 
 // Give every element and mesh body its own material from a per_body block that
@@ -4228,8 +4263,8 @@ std::string assign_body_materials(const json& input, const detail::MeshQualityFa
             const uint16_t id = register_material(m);
             if (!wrong.empty()) return "body " + key + ": " + wrong;
             if (first_id >= 0 && id != first_id)
-                return "fused mesh group mixes materials for ordinals " +
-                       json(body.source_ordinals).dump();
+                return "bodies " + json(body.source_ordinals).dump() + " touch and have different materials, so say how they are "
+                       "joined: interfaces {\"default\": \"bonded\"} glues them";
             first_id = id;
             m["material_id"] = id;
             packet["per_body"][key] = std::move(m);
@@ -4564,7 +4599,30 @@ static nlohmann::json fea_run_static_impl(
         const auto& entries = material_input["per_body"];
         scalar_material = material_input.contains("default") ? material_input["default"] : entries.begin().value();
     }
-    if (is_directional(scalar_material)) return json{{"ok", false}, {"error", std::string("fea_static: ") + kOnlyFrequencies}};
+    bool directions = is_directional(material_input);
+    if (per_body_material) {
+        directions = is_directional(material_input.value("default", json()));
+        for (const auto& m : material_input["per_body"]) {
+            directions = directions || is_directional(m);
+            if (is_directional(scalar_material) && !is_directional(m)) scalar_material = m;
+        }
+    }
+    if (directions) {
+        for (const char* key : {"bolts", "welds", "temperature", "adapt"})
+            if (study.contains(key) && !study[key].empty() && study[key] != json(false))
+                return json{{"ok", false}, {"error", std::string("fea_static: ") + key + " cannot be used here yet: " + kOneSolid}};
+        if (const json law = material_input.value("plasticity", json()); law.is_object() && law.value("enabled", json(true)) != json(false))
+            return json{{"ok", false}, {"error", std::string("fea_static: a study in which metal yields cannot be used here yet: ") + kOneSolid}};
+        // Contact that only turns up in the mesh is refused once it is found.
+        if (const json pairs = study.value("interfaces", json());
+            pairs.is_object() && (pairs.value("default", json()) == "contact" || !pairs.value("contact", json()).empty()))
+            return json{{"ok", false}, {"error", std::string("fea_static: contact cannot be used here yet: ") + kOneSolid}};
+        if (is_directional(scalar_material)) {  // the rest of the study asks for one modulus
+            const auto read = read_directional(scalar_material);
+            if (!read.error.empty()) return json{{"ok", false}, {"error", "fea_static: " + read.error}};
+            scalar_material = {{"E_mpa", read.largest_modulus_mpa}, {"nu", 0.0}, {"density_g_cm3", fea_density(scalar_material)}};
+        }
+    }
     if (!valid_fea_material(scalar_material))
         return json{{"ok", false}, {"error", "fea_static: material requires finite E_mpa>0, -1<nu<0.5 and positive yield_mpa/density"}};
     if (const auto why = materials::isotropic_refusal(scalar_material); !why.empty())
@@ -4575,7 +4633,7 @@ static nlohmann::json fea_run_static_impl(
     double E_input = scalar_material["E_mpa"].get<double>();
     if (per_body_material)
         for (const auto& m : material_input["per_body"])
-            E_input = std::min(E_input, m["E_mpa"].get<double>());
+            if (!is_directional(m)) E_input = std::min(E_input, m["E_mpa"].get<double>());
     // ── material.plasticity ──────────────────────────────────────────────────
     // Validated at the study gate (not at the solver) so a malformed elastic-plastic
     // request costs no mesh. yield_mpa defaults to the material's own yield strength,
@@ -4793,6 +4851,13 @@ static nlohmann::json fea_run_static_impl(
                 body_material, material_packet);
             !bad.empty())
             return json{{"ok", false}, {"error", "fea_static: " + bad}};
+    if (directions && nodes_per_elem != 10)
+        return json{{"ok", false}, {"error", "fea_static: a material that is stiffer in some directions needs quadratic elements (mesh_order 2)"}};
+    if (directions && !per_body_material) {
+        std::string bad;
+        element_materials.materials = {solver_material(material_input, bad)};
+        element_materials.elem_material.assign(tets.size() / static_cast<std::size_t>(nodes_per_elem), 0);
+    }
     auto pair_modulus = [&](int a, int b) {
         return per_body_material
             ? std::min(element_materials.materials[node_material_id(a)].E_mpa,
@@ -5355,6 +5420,8 @@ static nlohmann::json fea_run_static_impl(
                                   "clearance and raise max_gap_mm to just above it."},
                     {"notes", notes}};
             contact_enabled = !contact_set.springs.empty();
+            if (contact_enabled && directions)
+                return json{{"ok", false}, {"error", std::string("fea_static: contact cannot be used here yet: ") + kOneSolid}, {"notes", notes}};
             if (contact_enabled) {
             // ── A selection must not SPAN the interface (sim/fea_selection.h) ──
             // Decided the moment both halves are known — the resolved BC nodes and
@@ -6950,16 +7017,22 @@ static nlohmann::json fea_run_static_impl(
     // clamped plate, so the stress there is read from the field outside them and counts. Yielding
     // levels the stress at a clamp out, and a line through elastic material no longer leads to it.
     double masked_peak = r.max_von_mises_mpa, masked_fos = r.min_fos;
+    const auto unjudged = [&](std::size_t node) { return !r.unjudged.empty() && r.unjudged[node]; };
+    std::vector<int> clamped = fixed_nodes;  // of the parts that one safety factor can judge
+    clamped.erase(std::remove_if(clamped.begin(), clamped.end(), [&](int node) { return unjudged(static_cast<std::size_t>(node)); }), clamped.end());
+    if (!r.unjudged.empty())
+        notes.push_back("The peak stress, the hot spots and the safety factor leave out the bodies whose material is stiffer in some "
+                        "directions. Their stresses are in `directional`, each against its own strength.");
     FixedFaceStress at_fixture;
     if (nodes_per_elem == 10 && !plastic_enabled && r.summary_excluded_nodes > 0)
         at_fixture = fixed_face_stress(
-            points, tets, fixed_nodes,
+            points, tets, clamped,
             {&r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz}, [&](int node) {
                 return per_body_material ? element_materials.materials[node_material_id(node)].yield_mpa : yield_mpa;
             });
     // The highest stress of the whole part lies in those rows, but not on the face: then it is no error of the clamp
     // but a hole, a notch or a dip of the part, and it counts.
-    int beside_clamp = stressed_beside_clamp(tets, r.von_mises, fixed_nodes, r.summary_node, at_fixture);
+    int beside_clamp = stressed_beside_clamp(tets, r.von_mises, clamped, r.summary_node, at_fixture);
     if (beside_clamp >= 0 && beside_clamp == r.max_von_mises_raw_node &&
         counts_beside_clamp(r.max_von_mises_raw_mpa, at_fixture.von_mises_mpa, masked_peak)) {
         const auto node = static_cast<std::size_t>(beside_clamp);
@@ -7026,7 +7099,7 @@ static nlohmann::json fea_run_static_impl(
         r.max_von_mises_raw_mpa > 1.05 * r.max_von_mises_mpa) {
         const std::size_t peak = static_cast<std::size_t>(r.max_von_mises_raw_node);
         int nearest = -1;
-        const bool read_there = clamp_was_read(points, fixed_nodes, at_fixture.read, peak, mesh_quality.edge_median_mm, nearest);
+        const bool read_there = clamp_was_read(points, clamped, at_fixture.read, peak, mesh_quality.edge_median_mm, nearest);
         const bool under_bead = std::find(weld_nodes.begin(), weld_nodes.end(), r.max_von_mises_raw_node) != weld_nodes.end();
         char at[96] = {0};
         std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm",
@@ -7071,6 +7144,7 @@ static nlohmann::json fea_run_static_impl(
     {
         const size_t nn = std::min(r.principal1.size(), r.principal3.size());
         for (size_t i = 0; i < nn; ++i) {
+            if (unjudged(i)) continue;
             const double tr = r.principal1[i] - r.principal3[i];
             const double ap =
                 std::max(std::abs(r.principal1[i]), std::abs(r.principal3[i]));
@@ -7095,6 +7169,7 @@ static nlohmann::json fea_run_static_impl(
         }
         min_fos_tresca = min_fos_rankine = 15.0;
         for (size_t i = 0; i < r.principal1.size(); ++i) {
+            if (unjudged(i)) continue;
             const double own_yield = node_yield[i];
             min_fos_tresca = std::min(min_fos_tresca, clamp_fos(own_yield, r.principal1[i] - r.principal3[i]));
             min_fos_rankine = std::min(min_fos_rankine,
@@ -7176,8 +7251,8 @@ static nlohmann::json fea_run_static_impl(
         const double radius = std::max(0.0, mesh_quality.char_len_mm);
         std::vector<double> finite_stresses;
         finite_stresses.reserve(r.von_mises.size());
-        for (double value : r.von_mises)
-            if (std::isfinite(value) && value >= 0.0) finite_stresses.push_back(value);
+        for (std::size_t i = 0; i < r.von_mises.size(); ++i)
+            if (const double value = r.von_mises[i]; std::isfinite(value) && value >= 0.0 && !unjudged(i)) finite_stresses.push_back(value);
         double median = 0.0;
         if (!finite_stresses.empty()) {
             const size_t mid = finite_stresses.size() / 2;
@@ -7192,7 +7267,7 @@ static nlohmann::json fea_run_static_impl(
         for (int rank = 0; rank < 10; ++rank) {
             int best = -1;
             for (int i = 0; i < n_nodes; ++i) {
-                if (!std::isfinite(r.von_mises[i]) || r.von_mises[i] < 0.0) continue;
+                if (!std::isfinite(r.von_mises[i]) || r.von_mises[i] < 0.0 || unjudged(static_cast<std::size_t>(i))) continue;
                 bool clustered = false;
                 for (int j : selected) {
                     double d2 = 0.0;
@@ -7227,7 +7302,7 @@ static nlohmann::json fea_run_static_impl(
                 int best = -1;
                 for (int i = 0; i < n_nodes; ++i) {
                     if (!std::isfinite(r.factor_of_safety[i]) || r.factor_of_safety[i] < 0.0 ||
-                        !std::isfinite(r.von_mises[i]))
+                        !std::isfinite(r.von_mises[i]) || unjudged(static_cast<std::size_t>(i)))
                         continue;
                     bool clustered = false;
                     for (int j : selected) {
@@ -7259,7 +7334,7 @@ static nlohmann::json fea_run_static_impl(
     if (!r.von_mises_change.empty()) out["von_mises_change"] = r.von_mises_change;
     if (study.value("stress_rate", false) && !r.stress_rate[0].empty()) out["stress_rate"] = r.stress_rate;
     if (study.value("stress_rate", false) && !r.bolt_squeeze[0].empty()) out["bolt_squeeze"] = r.bolt_squeeze;
-    if (const auto beside = chudware::sim::clamp_shares(tets, r.von_mises, fixed_nodes, r.summary_node, at_fixture); !beside.nodes.empty())
+    if (const auto beside = chudware::sim::clamp_shares(tets, r.von_mises, clamped, r.summary_node, at_fixture); !beside.nodes.empty())
         out["clamp_shares"] = {{"nodes", beside.nodes}, {"shares", beside.shares}};
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
@@ -7428,7 +7503,13 @@ static nlohmann::json fea_run_static_impl(
             return per_body_material ? element_materials.materials[node_material_id(static_cast<int>(i))].yield_mpa
                                      : yield_mpa;
         };
+        std::vector<double> von_mises = r.von_mises;  // of what is judged
         for (std::size_t i = 0; i < n; ++i) {
+            if (unjudged(i)) {
+                von_mises[i] = tresca[i] = rankine[i] = 0.0;
+                fos_tresca[i] = fos_rankine[i] = 15.0;
+                continue;
+            }
             const double own_yield = yield_at(i);
             tresca[i] = r.principal1[i] - r.principal3[i];
             rankine[i] = std::max(std::abs(r.principal1[i]), std::abs(r.principal3[i]));
@@ -7498,7 +7579,7 @@ static nlohmann::json fea_run_static_impl(
             {"max_principal_mpa", &r.principal1, true, counted},
             {"min_principal_mpa", &r.principal3, false, counted},
             {"max_shear_mpa", &r.max_shear, true, counted},
-            {"max_von_mises_raw_mpa", &r.von_mises},
+            {"max_von_mises_raw_mpa", &von_mises},
             {"max_tresca_mpa", &tresca},
             {"max_abs_principal_mpa", &rankine}};
         if (gives_factor)
@@ -7673,7 +7754,7 @@ static nlohmann::json fea_run_static_impl(
             : json(std::vector<uint16_t>(static_cast<size_t>(r.n_elems), 0));
         // The yield strength the solve used for each material_id.
         json yields = json::array();
-        for (const auto& m : element_materials.materials) yields.push_back(m.yield_mpa);
+        for (const auto& m : element_materials.materials) yields.push_back(m.stiffness_mpa ? json() : json(m.yield_mpa));
         if (yields.empty()) yields.push_back(yield_mpa);
         if (no_yield.empty()) out["material_yield_mpa"] = std::move(yields);
         out["element_von_mises"] = r.element_von_mises;
@@ -7696,7 +7777,8 @@ static nlohmann::json fea_run_static_impl(
             }
             for (size_t b = 0; b < mesh_quality.bodies.size(); ++b)
                 for (int ordinal : mesh_quality.bodies[b].source_ordinals)
-                    summaries[std::to_string(ordinal)] = {{"max_von_mises_mpa", peaks[b]}, {"min_fos", safety[b]}};
+                    if (const int id = body_material[b]; !element_materials.materials[static_cast<std::size_t>(id)].stiffness_mpa)
+                        summaries[std::to_string(ordinal)] = {{"max_von_mises_mpa", peaks[b]}, {"min_fos", safety[b]}};
             const auto zone = chudware::sim::loose_zone(
                 mesh_quality.loose_tets, tets, nodes_per_elem, static_cast<size_t>(r.n_nodes));
             for (size_t b = 0; b < mesh_quality.bodies.size() && !zone.empty(); ++b) {
@@ -7730,6 +7812,26 @@ static nlohmann::json fea_run_static_impl(
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
         out["warnings"].push_back(text);
+    }
+    if (directions) {
+        std::vector<std::string> texts;
+        auto bodies = directional_bodies(material_input, mesh_quality, points.size() / 3);
+        if (std::string text = without_strengths(bodies, "directional"); !text.empty()) texts.push_back(std::move(text));
+        out["directional"] = chudware::sim::loaded_directions(std::move(bodies), points, tets, fixed_nodes, element_materials, r.displacement, texts);
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        for (std::string& text : texts) out["warnings"].push_back(std::move(text));
+        // Beside min_fos, which knows nothing of these bodies. Null where one of them has no strength.
+        json& block = out["directional"];
+        for (const auto& [key, from] : {std::pair{"directional_fos", "fos"}, {"directional_fos_raw", "fos_raw"}})
+            out["summary"][key] = block.value("all_judged", false) ? block[from] : json();
+        if (const std::string why = !loose_at.no_verdict.empty() ? loose_at.no_verdict
+                                    : movement.no_margin() ? "Not valid: the part moves more than its own size" : ""; !why.empty()) {
+            for (const char* key : {"directional_fos", "directional_fos_raw"}) out["summary"][key] = nullptr;
+            for (const char* key : {"fos", "fos_raw", "governed_by", "all_judged"}) block.erase(key);
+            for (json& row : block["stresses"]) row.erase("fos");
+            block["verdict"] = "not_valid";
+            block["headline"] = why + ".";
+        }
     }
     if (!no_yield.empty()) withhold_safety_factor(out, no_yield);
     if (few_points_error >= 0.0)
@@ -7967,7 +8069,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     const json material_input = study.value("material", json::object());
     const bool per_body_material = material_input.is_object() && material_input.contains("per_body");
     if (per_body_material)
-        if (const std::string bad = per_body_input_error(material_input, true); !bad.empty())
+        if (const std::string bad = per_body_input_error(material_input); !bad.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + bad}};
     const json material = !per_body_material ? material_input
         : material_input.contains("default") ? material_input["default"]
@@ -8652,28 +8754,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         };
         std::vector<chudware::sim::NodeStrength> strengths(loose_at.no_verdict.empty() ? points.size() / 3 : 0);
         std::vector<std::uint8_t> unjudged;  // one number says nothing about a material that is stronger in some directions
-        std::string unjudged_bodies;
         std::vector<chudware::sim::DirectionalBody> directional;
         if (directions) {
             unjudged.resize(points.size() / 3);
             for (std::size_t i = 0; i < unjudged.size(); ++i) unjudged[i] = is_directional(material_at(static_cast<int>(i)));
             if (std::all_of(unjudged.begin(), unjudged.end(), [](std::uint8_t u) { return u; })) unjudged.clear();
-            const auto add = [&](std::string name, const json& own, int begin, int end) {
-                const auto read = chudware::sim::read_directional(own);
-                if (std::none_of(read.strength_mpa.begin(), read.strength_mpa.end(), [](double s) { return s > 0.0; }))
-                    unjudged_bodies += (unjudged_bodies.empty() ? "" : ", ") + name;
-                directional.push_back({std::move(name), begin, end, read.axes, read.strength_mpa});
-            };
-            if (!per_body_material) add("the part", material, 0, static_cast<int>(points.size() / 3));
-            else
-                for (const auto& body : mesh_quality.bodies)
-                    if (const json& own = material_at(body.node_begin); is_directional(own))
-                        add("body " + (body.source_ordinals.empty() ? std::string("?") : std::to_string(body.source_ordinals.front())), own,
-                            body.node_begin, body.node_end);
-            if (!unjudged_bodies.empty())
-                warn("direction_not_judged: no safety factor counts the stress of " + unjudged_bodies +
-                     ", because a material with directions is not equally strong in all of them. Give its strength_mpa, for a honeycomb core "
-                     "the shear strengths along (13) and across the ribbon (23), or compare the stresses in shaking.*.directional with them.");
+            directional = directional_bodies(material_input, mesh_quality, points.size() / 3);
+            if (const std::string text = without_strengths(directional, "shaking.*.directional"); !text.empty()) warn(text);
         }
         for (std::size_t i = 0; i < strengths.size(); ++i) {
             const int node = static_cast<int>(i);

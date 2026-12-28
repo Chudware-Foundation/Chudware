@@ -370,6 +370,10 @@ TEST_CASE("safety factor plot uses the yield strength of each body") {
           std::vector<double>{400, 200, 200, 200, 200});
     CHECK(chudware::sim::node_yield_mpa(nlohmann::json::object(), tets, 4, 8, 250.0) ==
           std::vector<double>{250});
+    // A honeycomb core has strengths along its directions and no yield strength.
+    const nlohmann::json core = {{"material_id", {0, 1}}, {"material_yield_mpa", {400.0, nullptr}}};
+    CHECK(chudware::sim::node_yield_mpa(core, tets, 4, 8, 250.0) ==
+          std::vector<double>{400, 400, 400, 400, 250, 250, 250, 250});
     HandoffCleanup cleanup;
     std::string why;
     const std::string uri = chudware::sim::static_overlay(
@@ -380,6 +384,13 @@ TEST_CASE("safety factor plot uses the yield strength of each body") {
     const FeaSurface fs = fea_surface_body(points, tets, 4);
     for (size_t v = 0; v < fos.values.size(); ++v)
         CHECK(fos.values[v] == doctest::Approx(fs.surf_to_vol[v] < 4 ? 4.0 : 2.0));
+    const std::string judged_apart = chudware::sim::static_overlay(
+        "", points, tets, 4, std::vector<double>(8, 100.0), std::vector<double>(8, 0.0),
+        std::vector<double>(24, 0.0), {}, {}, {}, chudware::sim::node_yield_mpa(core, tets, 4, 8, 250.0),
+        {{"min_fos", 4.0}, {"directional_fos", 2.0}}, why);
+    ScalarWire none, stress;
+    CHECK(read_scalar_wire(judged_apart, "von_mises", stress));
+    CHECK_FALSE(read_scalar_wire(judged_apart, "fos", none));
 }
 
 TEST_CASE("a weak body bonded to a strong one does not lower its safety factor") {

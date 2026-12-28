@@ -115,14 +115,14 @@ inline std::vector<std::string> warnings(const nlohmann::json &record) {
   return out;
 }
 
-// Adds what the reports on bolts and welds say when they are not a plain pass: the verdict, then
+// Adds what the reports on bolts, welds and materials with directions say when they are not a plain pass: the verdict, then
 // the reasons. A reopened study has no joint tables, so its safety factor alone would read as a pass.
 inline void addJoints(std::vector<std::string> &list, const nlohmann::json &reports) {
   const auto add = [&](const nlohmann::json &text) {
     if (text.is_string() && std::find(list.begin(), list.end(), text) == list.end())
       list.push_back(text.get<std::string>());
   };
-  for (const char *kind : {"bolts", "welds"}) {
+  for (const char *kind : {"bolts", "welds", "directional"}) {
     const auto report = reports.is_object() ? reports.find(kind) : reports.end();
     if (report == reports.end() || !report->is_object())
       continue;

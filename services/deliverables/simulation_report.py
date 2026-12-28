@@ -47,6 +47,8 @@ _LABELS = {
     "peak_at_mm": "Peak stress is near (mm)", "rms_von_mises_mpa": "Root mean square of the stress (MPa)",
     "min_fos_masked": "Minimum factor of safety away from fixtures",
     "min_fos_raw": "Unfiltered minimum factor of safety",
+    "directional_fos": "Factor of safety along the directions of a core or ply",
+    "directional_fos_raw": "The same with the elements beside fixtures",
     "fixed_face_at_mm": "Peak stress is at the fixed face near (mm)",
     "min_fos_tresca": "Minimum Tresca factor of safety",
     "min_fos_rankine": "Minimum Rankine factor of safety",
@@ -506,6 +508,18 @@ def _review(study, result, kind, review):
     return "".join(parts)
 
 
+def _directions(layers, along=""):
+    """The stress in a honeycomb core or a ply along its own directions, each beside its strength."""
+    if not layers:
+        return ""
+    says = layers.get("headline", "No strength was given, so it is not judged.")
+    left = layers.get("not_checked")
+    return (f"<h3>Material with directions{along}</h3><p>{escape(says)}</p>"
+            + _records("Highest stress along each direction", layers.get("stresses"),
+                       ("name", "stress_mpa", "strength_mpa", "fos", "at_mm"))
+            + (f"<p>Not checked: {escape('; '.join(left))}.</p>" if left else ""))
+
+
 def _build(params):
     study, result = params["study"], params["result"]
     if not isinstance(study, dict) or not isinstance(result, dict) or not result:
@@ -533,7 +547,7 @@ def _build(params):
     contact_proxy = kind == "contact" and {"applied_load_n", "base_reaction_n"} <= result.keys()
     if contact_proxy:
         parts.append("<aside>This contact study uses the two-block proxy model.</aside>")
-    data = {k: v for k, v in result.items() if k not in {"bolts", "welds"}}
+    data = {k: v for k, v in result.items() if k not in {"bolts", "welds", "directional"}}
     summary = data.pop("summary", {})
     ranges = _ranges(data.pop("ranges", None))
     shaking = data.pop("shaking", None) or {}
@@ -548,15 +562,8 @@ def _build(params):
             if key == "sine" and "life_s" in block:
                 block["Cracks after, at the worst frequency (s)"] = block.pop("life_s")
             along = f", along {escape(str(axis['name']))}" if "name" in axis else ""
-            layers = block.pop("directional", None) or {}
-            parts.append(f"<h3>{title}{along}</h3>" + _table(_rows(block)))
-            if layers:
-                says = layers.get("headline", "No strength was given, so it is not judged.")
-                parts.append(f"<h3>Material with directions{along}</h3><p>{escape(says)}</p>"
-                             + _records("Highest stress along each direction", layers.get("stresses"),
-                                        ("name", "stress_mpa", "strength_mpa", "fos", "at_mm")))
-                if layers.get("not_checked"):
-                    parts.append(f"<p>Not checked: {escape('; '.join(layers['not_checked']))}.</p>")
+            layers = block.pop("directional", None)
+            parts.append(f"<h3>{title}{along}</h3>" + _table(_rows(block)) + _directions(layers, along))
     readings = list(_accelerometers(result))
     if readings:
         parts.append("<h3>Accelerometers</h3>" + _table(readings, (
@@ -591,6 +598,7 @@ def _build(params):
                          f"{at_fixture} The unfiltered peak includes those nodes and can be mesh-sensitive.</p>")
     elif summary:
         parts.append(f"<p>{escape(_value(summary))}</p>")
+    parts.append(_directions(result.get("directional")))
     if "temperature" in (data.get("scalar_fields") or []):
         for key in ("min", "max"):
             if "cp_" + key in data:

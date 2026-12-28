@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "sim/directional_material.h"
 #include "sim/fea_run.h"
 #include "sim/fea_welds.h"
 #include "sim/heat_load.h"
@@ -119,6 +120,11 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             return json{{"ok", false},
                         {"error", "fatigue: a temperature is not supported here yet. Run a static study for the stress of each "
                                   "end of the cycle"}};
+        const json made_of = study.value("material", json::object());
+        const json bodies = made_of.is_object() ? made_of.value("per_body", json::object()) : json::object();
+        if (is_directional(made_of) || std::any_of(bodies.begin(), bodies.end(), is_directional))
+            return json{{"ok", false},
+                        {"error", "fatigue: no life is known for a material that is stiffer in some directions (E1_mpa and so on)"}};
         if (study.contains("fatigue") && !study["fatigue"].is_object())
             return json{{"ok", false},
                         {"error", "fatigue: fatigue settings must be an object"}};

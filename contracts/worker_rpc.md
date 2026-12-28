@@ -5661,3 +5661,10 @@ while a body has no strength at all or `fos_raw` is below 1), `headline`, `all_j
 held faces counted too. Where `fos_raw` is lower, a warning `peak excluded near fixtures:` gives the place. A factor below 1 gives the warning `breaks_along_a_direction:`. In a
 `vibration_spec` this `fos` counts for `min_safety_factor`, which cannot pass without strengths or while `fos_raw` is under the limit, and `min_endurance_factor` and `min_life_factor` cannot pass
 beside such a body. `study.scatter.strength` varies these strengths, and `ranges` has `directional_fos`.
+
+`sim_run_static` takes the same material (2026-12-28), on quadratic elements and with parts that are bonded. `bolts`, `welds`, `temperature`, `adapt`,
+contact and plasticity are refused with it, and so is every fatigue study. The result has `directional`, of the same form, and `summary.directional_fos` and
+`summary.directional_fos_raw`, its `fos` and `fos_raw`: null when a body has no strength, or when the study can give no factor. The other numbers of `summary`,
+`hot_spots`, `low_fos_regions` and `material.body_summary` leave these bodies out, also the ones that count the elements beside held faces, and a note says so.
+`material_yield_mpa` has null for them. Where the whole part is of such a material `min_fos` is null, `fos_note` says why, and the stress in the summary is only
+a measure. `scatter` varies the strengths and the moduli.

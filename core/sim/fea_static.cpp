@@ -2241,6 +2241,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         Eigen::Matrix<double, 6, 6> C;
         double mu;
         double yield_mpa;
+        bool directional = false;  // judged by its own strengths (shaken_directions.h), not here
     };
     std::vector<MaterialElasticity> elastic(heterogeneous ? materials.materials.size() : 1);
     for (std::size_t i = 0; i < elastic.size(); ++i) {
@@ -2257,7 +2258,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         double lam;
         lame(material.E_mpa, material.nu, lam, elastic[i].mu);
-        elastic[i].C = elasticity(lam, elastic[i].mu);
+        elastic[i].C = material.stiffness_mpa ? Eigen::Matrix<double, 6, 6>(Eigen::Map<const Eigen::Matrix<double, 6, 6>>(material.stiffness_mpa->data()))
+                                              : elasticity(lam, elastic[i].mu);
+        elastic[i].directional = material.stiffness_mpa != nullptr;
+        if (elastic[i].directional && plasticity) {
+            res.error = "fea_static: a material that is stiffer in some directions cannot yield here";
+            return res;
+        }
         elastic[i].yield_mpa = material.yield_mpa;
         if (!elastic[i].C.allFinite()) {
             res.error = "fea_static: material constants overflowed";
@@ -5604,8 +5611,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 sx_accum[nid] += v.sx;  sy_accum[nid] += v.sy;  sz_accum[nid] += v.sz;
                 txy_accum[nid] += v.txy; tyz_accum[nid] += v.tyz; txz_accum[nid] += v.txz;
             }
-            const double fos =
-                safety_factor(element_material(e).yield_mpa, res.element_von_mises[e]);
+            const double fos = element_material(e).directional ? 15.0 : safety_factor(element_material(e).yield_mpa, res.element_von_mises[e]);
             res.element_factor_of_safety[e] = fos;
             if (heterogeneous)
                 for (int j = 0; j < stride; ++j) {
@@ -5736,6 +5742,19 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                          [](char selected) { return selected != 0; }))
             std::fill(summary_node.begin(), summary_node.end(), 1);
     }
+    // One number says nothing about a material that is stronger in some directions. Beside another one it does not count.
+    std::vector<std::uint8_t>& unjudged = res.unjudged;
+    if (std::any_of(elastic.begin(), elastic.end(), [](const auto& m) { return m.directional; })) {
+        unjudged.assign(static_cast<size_t>(n_nodes), 0);
+        for (int e = 0; e < n_tets; ++e)
+            if (element_material(e).directional)
+                for (int j = 0; j < stride; ++j) unjudged[static_cast<size_t>(tets[static_cast<size_t>(e) * stride + j])] = 1;
+        bool other = false;
+        for (int node : tets) other = other || !unjudged[static_cast<size_t>(node)];
+        if (!other) unjudged.clear();
+        for (size_t i = 0; i < unjudged.size(); ++i)
+            if (unjudged[i]) summary_node[i] = 0;
+    }
     // Summary (trusted max von Mises, global max displacement, factor of safety).
     double max_vm = 0.0, max_disp = 0.0;
     for (int i = 0; i < n_nodes; ++i)
@@ -5772,12 +5791,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     for (int i = 0; i < n_nodes; ++i) {
         const bool selected = summary_node[static_cast<size_t>(i)] != 0;
         res.summary_node[static_cast<size_t>(i)] = selected ? uint8_t{1} : uint8_t{0};
-        if (!selected) ++res.summary_excluded_nodes;
+        if (!selected && (unjudged.empty() || !unjudged[static_cast<size_t>(i)])) ++res.summary_excluded_nodes;
     }
     double max_vm_raw = 0.0;
     int max_vm_raw_node = -1;
     for (int i = 0; i < n_nodes; ++i) {
         const double v = res.von_mises[static_cast<size_t>(i)];
+        if (!unjudged.empty() && unjudged[static_cast<size_t>(i)]) continue;
         if (max_vm_raw_node < 0 || v > max_vm_raw) {
             max_vm_raw = v;
             max_vm_raw_node = i;

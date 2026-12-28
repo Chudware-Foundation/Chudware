@@ -73,7 +73,7 @@ Inside these lines the solvers are tested; the numbers are in
 [section 4](SOLVER_VERIFICATION.md#4-what-the-tests-measured) and
 [section 5](SOLVER_VERIFICATION.md#5-what-is-not-proven). A release decision also needs the project's own assessment.
 
-- One elastic, isotropic metal per part, small strain. Frequency and vibration studies also take materials that are stiffer in some directions. Movements and turns are small, except where a study says that it
+- One elastic, isotropic metal per part, small strain. Static, frequency and vibration studies also take materials that are stiffer in some directions. Movements and turns are small, except where a study says that it
   follows large ones.
 - Yielding with one straight hardening line, loaded once in one direction.
 - Frequencies of parts and of glued, bolted or welded assemblies that stay closed. Damping is an input. It cannot be

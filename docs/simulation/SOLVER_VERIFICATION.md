@@ -92,7 +92,7 @@ proof here cites a check that does not exist.
 
 As `ν → 1/2`, `K → ∞`. That is why nearly incompressible materials are difficult (section 4).
 
-**With another stiffness in each direction** (`E1_mpa` and so on, in frequency and vibration studies) `C` is the inverse of a symmetric table
+**With another stiffness in each direction** (`E1_mpa` and so on, in static, frequency and vibration studies) `C` is the inverse of a symmetric table
 of nine numbers. The claim holds with `c` as its smallest eigenvalue. The solver computes the eigenvalues and refuses numbers that make one
 of them zero or negative. The proofs of P2 to P6 and P13 use nothing else about `C`, so they hold unchanged.
 
@@ -615,6 +615,8 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `modal: turning a part together with the directions of its material changes nothing`
 [C++] `measured: free sandwich panels with honeycomb and foam cores`
 [C++] `a strip with a honeycomb core swings as sandwich theory says, and its core is judged by its own strengths`
+[C++] `a fibre bar pulled at an angle to its fibres stretches and is stressed exactly as the theory of plies says`
+[C++] `a strip with a honeycomb core sags as sandwich theory says, and its core and facings are judged apart`
 [C++] `modal: the size of an attached unit slows how it rocks and twists as the theory says`
 [C++] `the size of an attached unit counts for the frequencies, not for its weight at rest`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
@@ -1755,7 +1757,7 @@ To run it again: `test_soft_supports`.
 
 ### Honeycomb cores and fibres that run one way
 
-A frequency or vibration study takes a stiffness for each direction of a material.
+A static, frequency or vibration study takes a stiffness for each direction of a material.
 
 | Part | Theory | Chudware |
 |---|---|---|
@@ -1792,9 +1794,21 @@ At a support the core can carry far more. When the strip is held by the end of i
 at 1.16, 1.17 and 1.21 MPa on elements of 5, 3 and 2 mm. The reported factor leaves out the two rows of elements beside a held face, so a warning gives the
 peak there, the verdict is not a pass while it is above the strength, and a `min_safety_factor` cannot pass on it.
 
+In a static study:
+
+| Part | Theory | Chudware |
+|---|---|---|
+| Bar pulled at 30 degrees to its fibres: its stretch, and the stress along the fibres, across them and in shear | Exact, even stress | the same in five digits |
+| Strip above under 300 times its weight: how far its end sags | Beam that bends and shears: 2.039 mm | 2.015 (−1.2 %) |
+| Highest shear in its core, off the clamp | Force over the height between the middles of the facings: 0.360 MPa | 0.366 (+1.7 %) |
+| Stress on the outside of its facing, halfway along | The same beam: 11.98 MPa | 11.93 (−0.4 %) |
+
+The safety factor and the peak of the facings leave the core out, and the core has its own factor beside them. Close to the clamp the facings also bend
+by themselves, because the core shears, which adds to their stress there. The solver shows that, and the simple formula for sandwiches does not.
+
 Limits. Stresses along several directions at once can break a material sooner than each alone, which is not counted, and neither are repeated loads.
 Where the core ends free, the pull through its glue has a peak at the edge that follows the mesh. A layup given as one body with average numbers has the wrong bending stiffness, because the outer plies count most
-there. Give each ply its body. Static, fatigue, buckling and contact studies refuse such a material.
+there. Give each ply its body. Fatigue, buckling and contact studies refuse such a material, and so do static ones with bolts, welds, heat or yielding.
 
 To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`.
 

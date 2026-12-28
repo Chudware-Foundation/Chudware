@@ -342,19 +342,136 @@ TEST_CASE("a strip with a honeycomb core swings as sandwich theory says, and its
     CHECK(through["warnings"].dump().find("in body 2, shear 1-3 beside a held face") != std::string::npos);
     CHECK(core_judged["shaking"]["sine"]["directional"]["fos"].get<double>() == doctest::Approx(0.5 / row("sine", "13")["stress_mpa"].get<double>()).epsilon(1e-4));
 
-    const auto refusal = [&](auto&& change, bool frequencies) {
+    const auto refused = [&](auto&& change, bool frequencies, const char* words) {
         json wrong = s;
         wrong.erase("base_motion");
+        if (!frequencies) wrong["gravity_g"] = {0, 0, -1};
         change(wrong);
         const json reply = frequencies ? fea_run_modal(wrong, 3) : fea_run_static(wrong);
+        INFO(reply.value("error", "no error"));
         CHECK_FALSE(reply["ok"].get<bool>());
-        return reply["error"].get<std::string>();
+        CHECK(reply.value("error", "").find(words) != std::string::npos);
     };
-    CHECK(refusal([](json&) {}, false).find("body 2: a material that is stiffer in some directions") != std::string::npos);
-    CHECK(refusal([](json& w) { w["material"] = w["material"]["per_body"]["2"]; }, false).find("frequency and vibration studies only") != std::string::npos);
-    CHECK(refusal([](json& w) { w["material"]["per_body"]["2"]["strength_mpa"] = {{"31", 2.0}}; }, true).find("strength_mpa as an object with any of") != std::string::npos);
-    CHECK(refusal([](json& w) { w["temperature"] = {{"uniform_c", 80}}; }, true).find("temperature cannot be combined") != std::string::npos);
-    CHECK(refusal([](json& w) { w["material"]["per_body"]["2"]["nu13"] = 0.3; }, true).find("body 2: a material with E1_mpa needs nu12") != std::string::npos);
+    refused([](json& w) { w["temperature"] = {{"uniform_c", 80}}; }, false, "temperature cannot be used here yet: a material that is stiffer");
+    refused([](json& w) { w["material"]["plasticity"] = {{"enabled", true}}; }, false, "metal yields cannot be used here yet");
+    refused([](json& w) { w["interfaces"] = {{"default", "contact"}}; w["contact"] = {{"max_gap_mm", 0.1}}; }, false, "contact cannot be used here yet");
+    refused([](json& w) { w["mesh_order"] = 1; }, false, "needs quadratic elements");
+    CHECK(fea_run_fatigue(s).value("error", "").find("no life is known for a material that is stiffer") != std::string::npos);
+    refused([](json& w) { w["material"]["per_body"]["2"]["strength_mpa"] = {{"31", 2.0}}; }, true, "strength_mpa as an object with any of");
+    refused([](json& w) { w["temperature"] = {{"uniform_c", 80}}; }, true, "temperature cannot be combined");
+    refused([](json& w) { w["material"]["per_body"]["2"]["nu13"] = 0.3; }, true, "body 2: a material with E1_mpa needs nu12");
+}
+
+TEST_CASE("a fibre bar pulled at an angle to its fibres stretches and is stressed exactly as the theory of plies says") {
+    const Box bar{0, 0, 0, 60, 12, 10};
+    json s = study({bar}, 5.0, 0.3);
+    const double turn = std::acos(-1.0) / 6, c = std::cos(turn), t = std::sin(turn), pull = 100.0;
+    s["material"] = {{"E1_mpa", 140000}, {"E2_mpa", 9000}, {"E3_mpa", 9000}, {"G12_mpa", 5000}, {"G13_mpa", 5000}, {"G23_mpa", 3200},
+                     {"nu12", 0.3}, {"nu13", 0.3}, {"nu23", 0.4}, {"axis1", {c, t, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", 1.6},
+                     {"strength_mpa", {{"1", 1500}, {"2", 40}, {"12", 70}}}};
+    // Held so that it can shear freely: on one end along x, on the bottom along z, and by almost nothing along y.
+    json end = face(bar, 0, 0.0), bottom = face(bar, 2, 0.0), side = end;
+    bottom["tol_mm"] = 3.0;  // its points stand 3 mm apart
+    end["dofs"] = {0};
+    bottom["dofs"] = {2};
+    side["dofs"] = {1};
+    side["stiffness_n_mm"] = 1e-3;
+    s["fixtures"] = json::array({end, bottom, side});
+    s["loads"] = json::array({{{"type", "force"}, {"vector", {pull * 120, 0, 0}}, {"faces", face(bar, 0, 60.0)}}});
+    s["return_mesh"] = true;
+    const json out = solved(s);
+    const auto points = out["mesh"]["points"].get<std::vector<double>>();
+    const auto moved = out["displacement"].get<std::vector<double>>();
+    const double softness = std::pow(c, 4) / 140000 + std::pow(t, 4) / 9000 + (1.0 / 5000 - 0.6 / 140000) * c * c * t * t;
+    int ends = 0;
+    for (std::size_t i = 0; i < points.size(); i += 3)
+        if (std::abs(points[i] - 60) < 1e-6) {
+            ++ends;
+            CHECK(moved[i] == doctest::Approx(pull * softness * 60).epsilon(1e-5));
+        }
+    CHECK(ends > 10);
+    const auto row = [&](const char* direction) {
+        for (const json& one : out["directional"]["stresses"])
+            if (one["direction"] == direction) return one["stress_mpa"].get<double>();
+        return -1.0;
+    };
+    CHECK(row("1") == doctest::Approx(pull * c * c).epsilon(1e-4));
+    CHECK(row("2") == doctest::Approx(pull * t * t).epsilon(1e-4));
+    CHECK(row("12") == doctest::Approx(pull * c * t).epsilon(1e-4));
+    CHECK(row("3") < 1e-3);
+    CHECK(out["directional"]["fos"].get<double>() == doctest::Approx(40 / (pull * t * t)).epsilon(1e-4));
+    CHECK(out["directional"]["verdict"] == "pass");
+    CHECK(out["summary"]["directional_fos"] == out["directional"]["fos"]);
+    CHECK(out["summary"]["min_fos"].is_null());
+    CHECK(out["summary"]["fos_note"].get<std::string>().find("stronger in some directions") != std::string::npos);
+
+    s["loads"][0]["vector"][0] = 2.4 * pull * 120;
+    const json torn = solved(s);
+    CHECK(torn["directional"]["verdict"] == "fail");
+    CHECK(torn["warnings"].dump().find("breaks_along_a_direction: under the load the stress is 1.5 times the strength in the part") != std::string::npos);
+}
+
+TEST_CASE("a strip with a honeycomb core sags as sandwich theory says, and its core and facings are judged apart") {
+    const double L = 240, b = 30, t = 1, c = 10, d = c + t, facing = 70000, G = 120, light = 0.05, g = 300;
+    const Box lower{0, 0, 0, L, b, t}, core{0, 0, t, L, b, c}, upper{0, 0, t + c, L, b, t};
+    json s = study({lower, core, upper}, 5.0, 0.3);
+    const json skin{{"E_mpa", facing}, {"nu", 0.33}, {"density_g_cm3", 2.7}, {"yield_mpa", 270.0}};
+    s["material"] = {{"per_body", {{"1", skin}, {"3", skin}, {"2", {{"E1_mpa", 1}, {"E2_mpa", 1}, {"E3_mpa", 1000}, {"G12_mpa", 1}, {"G23_mpa", 60},
+        {"G13_mpa", G}, {"nu12", 0.3}, {"nu13", 0}, {"nu23", 0}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", light},
+        {"strength_mpa", {{"13", 0.5}, {"23", 0.3}}}}}}}};
+    s["interfaces"] = {{"default", "bonded"}};
+    for (const Box& part : {lower, core, upper}) s["fixtures"].push_back(face(part, 0, 0.0));
+    s["gravity_g"] = {0, 0, -g};
+    s["return_mesh"] = true;
+    const json out = solved(s);
+    const double w = b * (2 * t * 2.7 + c * light) * 1e-9 * kG * g, D = b * facing * (t * d * d / 2 + t * t * t / 6), S = G * b * d * d / c;
+    const double sag = w * std::pow(L, 4) / (8 * D) + w * L * L / (2 * S);
+    INFO("sag ", most(out, "max_disp_mm"), " mm, theory ", sag);
+    CHECK(most(out, "max_disp_mm") == doctest::Approx(sag).epsilon(0.02));
+    json shear;
+    for (const json& one : out["directional"]["stresses"])
+        if (one["direction"] == "13") shear = one;
+    const double there = w * (L - shear["at_mm"][0].get<double>()) / (b * d);
+    INFO("core shear ", shear.dump(), ", theory ", there);
+    CHECK(shear["stress_mpa"].get<double>() == doctest::Approx(there).epsilon(0.05));
+    CHECK(out["directional"]["fos"].get<double>() == doctest::Approx(0.5 / shear["stress_mpa"].get<double>()).epsilon(1e-4));
+
+    // Halfway, on the outside of the upper facing. The facings follow the whole curve of the strip, also the part that comes from the
+    // shear of the core and turns the other way, so they bend a little less by themselves than the strip does.
+    const auto points = out["mesh"]["points"].get<std::vector<double>>();
+    const auto along = out["stress_xx"].get<std::vector<double>>();
+    double sum = 0.0, at = 0.0;
+    int count = 0;
+    for (std::size_t i = 0; i < along.size(); ++i)
+        if (std::abs(points[3 * i + 2] - (2 * t + c)) < 1e-6 && std::abs(points[3 * i] - L / 2) < 6 && std::abs(points[3 * i + 1] - b / 2) < 10)
+            sum += along[i], at += std::pow(L - points[3 * i], 2), ++count;
+    REQUIRE(count > 3);
+    const double facings = b * facing * t * t * t / 6, sheared = w / S, bent = (w * at / count / 2 + facings * sheared) / D;
+    const double outside = facing * (bent * (c / 2 + t) - sheared * t / 2);
+    INFO("facing ", sum / count, " MPa, theory ", outside);
+    CHECK(sum / count == doctest::Approx(outside).epsilon(0.02));
+
+    // The core counts in none of the numbers of the facings, not even where the load goes through it.
+    CHECK(most(out, "min_fos") == doctest::Approx(270 / most(out, "max_von_mises_mpa")).epsilon(0.03));
+    for (const json& spot : out["hot_spots"]) {
+        const double z = spot["location_mm"][2];
+        CHECK((z < t + 1e-6 || z > t + c - 1e-6));
+    }
+    CHECK(out["material"]["body_summary"].contains("1"));
+    CHECK_FALSE(out["material"]["body_summary"].contains("2"));
+    CHECK(out["material_yield_mpa"].dump().find("null") != std::string::npos);
+
+    // An even material given by directions gives what the same material gives in the ordinary way.
+    json even = s, plain = s;
+    even["material"]["per_body"]["2"] = {{"E1_mpa", 312}, {"E2_mpa", 312}, {"E3_mpa", 312}, {"G12_mpa", G}, {"G23_mpa", G}, {"G13_mpa", G},
+        {"nu12", 0.3}, {"nu13", 0.3}, {"nu23", 0.3}, {"axis1", {1, 0, 0}}, {"axis3", {0, 0, 1}}, {"density_g_cm3", light}};
+    plain["material"]["per_body"]["2"] = {{"E_mpa", 312}, {"nu", 0.3}, {"density_g_cm3", light}, {"yield_mpa", 1e4}};
+    const json one = solved(even), other = solved(plain);
+    for (const char* key : {"max_disp_mm", "max_von_mises_mpa", "min_fos", "max_von_mises_raw_mpa", "min_fos_raw", "max_principal_mpa", "max_tresca_mpa"})
+        CHECK_MESSAGE(most(one, key) == doctest::Approx(most(other, key)).epsilon(1e-3), key);
+    CHECK(one["summary"]["directional_fos"].is_null());
+    CHECK_FALSE(other["summary"].contains("directional_fos"));
+    CHECK(one["warnings"].dump().find("direction_not_judged: no safety factor counts the stress of body 2,") != std::string::npos);
 }
 
 TEST_CASE("the size of an attached unit counts for the frequencies, not for its weight at rest") {

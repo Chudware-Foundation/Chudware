@@ -1,5 +1,5 @@
-// The stress in a material that is not equally strong in all directions while its supports shake: along its own axes, each
-// against its own strength.
+// The stress in a material that is not equally strong in all directions, under a load or while its supports shake: along its
+// own axes, each against its own strength.
 #pragma once
 
 #include <array>
@@ -20,6 +20,11 @@ struct DirectionalBody {
     Eigen::Matrix3d axes;                      // its directions 1, 2 and 3 as rows
     std::array<double, 6> strength_mpa{};      // along 1, 2, 3 and in shear 12, 23, 13; 0: not known
 };
+
+// The "directional" of a static study: the highest stress along each direction of these bodies under the movement `u`.
+nlohmann::json loaded_directions(std::vector<DirectionalBody> bodies, const std::vector<double>& points, const std::vector<int>& tets,
+                                 const std::vector<int>& fixed_nodes, const FeaMaterials& materials, const std::vector<double>& u,
+                                 std::vector<std::string>& warnings);
 
 // Its stress in each term of the movement (ShakenPart::steady_shape, then every mode).
 struct DirectionsWhileShaken {

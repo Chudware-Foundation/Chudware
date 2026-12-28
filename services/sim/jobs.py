@@ -597,7 +597,7 @@ def _validate_material(method: str, study: dict, keys: tuple) -> None:
             _validate_material(method, {"material": {"yield_mpa": 250.0, **default}}, keys)
         return
     if "E1_mpa" in material:  # stiffer in some directions
-        if method != "sim_run_modal":
+        if method not in ("sim_run_static", "sim_run_modal"):
             raise ValueError(f"{method} does not support a material with directions (E1_mpa)")
         keys = _DIRECTIONAL
     for key in keys:

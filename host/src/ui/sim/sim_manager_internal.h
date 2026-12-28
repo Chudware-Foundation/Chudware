@@ -593,6 +593,7 @@ inline bool hasYieldField(const Study &s, const std::string &chunk) {
   if (chunk == "permanent_disp")
     return yieldedShare(s) > 0.0 && finiteNumber(s.advResult["plasticity"], "permanent_disp_mm", stays);
   if (chunk == "temperature") return s.advResult.is_object() && s.advResult.contains("temperature_load");
+  if (chunk.rfind("fos", 0) == 0) return !s.resultSummary.is_object() || !s.resultSummary.contains("directional_fos"); // judged along each direction instead
   return true;
 }
 
@@ -1571,7 +1572,7 @@ inline bool nativeMaterialReady(const Study &s, std::string &blocker) {
   bool oldCarbon = false;
   auto elastic = [&](const nlohmann::json &leaf) {
     if (leaf.is_object() && leaf.contains("E1_mpa")) // stiffer in some directions: the solver checks its numbers
-      return s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
+      return s.type == StudyType::Static || s.type == StudyType::Modal || s.type == StudyType::FreqResponse;
     const double e = number(leaf, "E_mpa", 0.0);
     const double nu = number(leaf, "nu", 1.0);
     oldCarbon |= !chudware::materials::isotropic_refusal(leaf).empty();
