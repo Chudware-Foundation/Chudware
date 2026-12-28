@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from services.mcp import cad_sim_tools, fea_sensitivity as fs
+from services.mcp import cad_sim_tools, fea_advanced, fea_sensitivity as fs
 from services.mcp.test_fea_contact_live import _contact_result, _drilled, _face_at, cb, tools  # noqa: F401
 
 TREE = {"equations": {"globals": [{"name": "Thick", "expr": "6"}, {"name": "Half", "expr": "Thick/2"}]}, "features": [
@@ -115,6 +115,33 @@ def test_the_tool_finds_what_the_formulas_say(tools):  # noqa: F811
     assert rows["max_von_mises_mpa"] == {"loads": pytest.approx([-10, 10], abs=0.05), "strength": pytest.approx([0, 0], abs=0.05)}
     assert rows["min_fos"]["loads"] == pytest.approx([100 / 9, -100 / 11], abs=0.1)
     assert rows["min_fos"]["strength"] == pytest.approx([-5, 5], abs=0.1)
+
+
+def test_a_fatigue_life_moves_as_its_curve_says(tools):  # noqa: F811
+    doc = _drilled(tools, "fatigue_range_live", [(100, 20, 8, 4)], [])
+    setup = {"fixtures": [_face_at(doc, 0, -50)], "material": "6061-T6", "mesh_fineness": 0.0, "doc_id": doc, "kf": 1.0}
+
+    def solve(newton):
+        load = [{"face": _face_at(doc, 0, 50), "force": [0, 0, -newton]}]
+        out = _contact_result(tools, json.loads(tools["run_fea_sensitivity"](
+            analysis="fatigue", setup={**setup, "loads": load}, scatter={"loads": 10, "strength": 5})))
+        assert out["ok"], out
+        return out, {r["result"]: r for r in out["ranges"]["results"]}
+
+    # As much load as leaves the part 5 % of its endless life: 10 % more load ends it.
+    probe, rows = solve(100)
+    out, rows = solve(100 * rows["endurance_fos"]["value"] / 1.05)
+    factor, life = rows["endurance_fos"], rows["cycles"]
+    assert any(w.startswith("margin_within_range") for w in out["warnings"])
+    assert out["regime"] == "infinite" and factor["value"] == pytest.approx(1.05, abs=0.001) == out["fos_endurance"]
+    assert factor["percent_at_low_and_high"]["loads"] == pytest.approx([100 / 9, -100 / 11], abs=0.05)
+    assert factor["percent_at_low_and_high"]["strength"] == pytest.approx([-5, 5], abs=0.05)
+    assert life["value"] is None and life["range"][1] is None and life["endless_above"] == 1e6
+    se, sut = out["se_corrected_mpa"], out["ultimate_mpa"]
+    assert life["range"][0] == pytest.approx(fea_advanced.sn_life(se / factor["range"][0], se, sut), rel=1e-3)
+    assert probe["marin"]["se_corrected_mpa"] == pytest.approx(se, rel=1e-4)
+    saved, = cb.call("sim_study_list", {"doc_id": doc})["studies"]
+    assert saved["scatter"] == {"loads": 10, "strength": 5} and saved["ranges"]["results"]
 
 
 @pytest.mark.parametrize("change, said", [

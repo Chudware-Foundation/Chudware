@@ -118,6 +118,10 @@ def test_the_range_of_each_result_is_reported_with_what_was_varied():
     for text in ("loads 10 %, strength 5 %, Plate.depth 0.1 mm", "2.125", "2.875", "loads +11.1 / -9.09", "Movement (mm)", "loads +8.75 %",
                  "moves by -10.75 %", "gives -10.5 %", "Not varied: Supports.", "counts only the inputs listed there"):
         assert text in html, text
+    life = {"result": "cycles", "label": "Cracks after", "unit": "cycles", "value": None, "range": [312000, None], "follows": "endurance_fos",
+            "endless_above": 1e6}
+    html = report("fea_fatigue", {"ranges": {**ranges, "results": [*ranges["results"], life]}})["html"]
+    assert "Cracks after (cycles)" in html and html.count("Over 1,000,000") == 2 and "312" in html
     assert "No other uncertainty" not in html
     assert "How far the results can move" not in report("fea_static", {"summary": {"min_fos": 2.5}})["html"]
 

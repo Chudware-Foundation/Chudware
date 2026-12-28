@@ -701,6 +701,13 @@ void drawRanges(const Study &s, const SimManager::UnitSys &u) {
   if (results.empty())
     return;
   if (kit::cardBegin("ranges", "How far this can move", "results")) {
+    if (const auto by = sim::jobj(ranges, "judged_by"); s.type == StudyType::Fatigue &&
+        (by.value("theory", std::string()) != kTheoryKeys[s.fatigueMethod < 0 || s.fatigueMethod > 4 ? 0 : s.fatigueMethod] ||
+         std::abs(by.value("reliability_factor", 1.0) - reliability_ke(s.fatigueReliability)) > 1e-6)) {
+      kit::dimText("The mean-stress theory or the reliability was changed after this run. Run the study again to see how far its life can move.");
+      kit::cardEnd();
+      return;
+    }
     const auto shown = [&](double v, const std::string &unit) {
       return unit == "s" ? vibration::timeText(v)
                          : kit::fmtValue(v * (unit == "MPa" ? u.stressFromMpa : unit == "mm" ? u.lenFromMm : 1.0), unit.empty() ? 3 : 4);
@@ -717,7 +724,10 @@ void drawRanges(const Study &s, const SimManager::UnitSys &u) {
       const std::string label = one.value("label", std::string());
       row.metric = label + (unit.empty() || unit == "s" ? "" : unit == "MPa" ? " (" + std::string(kit::unitText(u.stress)) + ")"
                             : unit == "mm" ? " (" + std::string(kit::unitText(u.len)) + ")" : " (" + unit + ")");
-      row.values = {{shown(one.value("value", 0.0), unit)}, {shown(ends[0].get<double>(), unit)}, {shown(ends[1].get<double>(), unit)}};
+      const auto cell = [&](const nlohmann::json &v) {  // null: a life beyond the end of the S-N curve
+        return v.is_number() ? shown(v.get<double>(), unit) : "Over " + kit::fmtValue(one.value("endless_above", 0.0) / 1e6, 3) + " million";
+      };
+      row.values = {{cell(one["value"])}, {cell(ends[0])}, {cell(ends[1])}};
       if (const std::string from = one.value("most_from", std::string()); !from.empty()) {
         auto at = std::find_if(causes.begin(), causes.end(), [&](const auto &c) { return c.first == from; });
         if (at == causes.end()) at = causes.insert(at, {from, {}});
@@ -727,7 +737,7 @@ void drawRanges(const Study &s, const SimManager::UnitSys &u) {
     }
     kit::metricTable("ranges", {"As entered", "Lowest", "Highest"}, rows, "Range");
     if (causes.size() == 1) {
-      kit::dimText(("All of them move most with the " + causes[0].first + ".").c_str());
+      kit::dimText(((rows.size() == 1 ? "It moves" : "All of them move") + std::string(" most with the ") + causes[0].first + ".").c_str());
     } else {
       for (const auto &[from, what] : causes) kit::dimText(("Moves most with the " + from + ": " + what + ".").c_str());
     }

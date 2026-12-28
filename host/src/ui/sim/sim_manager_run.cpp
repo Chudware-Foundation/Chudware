@@ -659,6 +659,8 @@ void SimManager::runFatigue(AppState &st, Study &s) {
                    {"se_base_mpa", seBaseV},
                    {"ultimate_mpa", sutUsed},
                    {"yield_mpa", matSy},
+                   {"theory", kTheoryKeys[s.fatigueMethod < 0 || s.fatigueMethod > 4 ? 0 : s.fatigueMethod]},
+                   {"reliability_factor", reliability_ke(s.fatigueReliability)},
                    {"marin", {{"ka", ka}, {"kb", kb}, {"kc", kc}, {"kd", kd}}}};
   // The ends of the cycle in the record count for a cycle given by its ends. With any other load type they can
   // be left over from the one before it.

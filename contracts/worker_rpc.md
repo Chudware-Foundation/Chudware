@@ -5517,7 +5517,7 @@ one more solve. The warning `joint_matters:` names the modes for which it is mor
 `study.scatter` of `sim_run_static`, `sim_run_adaptive`, `sim_run_modal` and `sim_run_buckling` is an object: percent above and below, by input. The
 inputs are `stiffness`, `density`, `strength`, `expansion`, `loads`, `masses`, `shaking`, `damping`, `friction` and `preload`; each has to be in the
 study. `preload` and `friction` also vary the default of bolts that name none. The study is solved as given, once with each input at its low and once at its high end, and, with two inputs or more, once with all of them
-off together. `sim_run_fatigue` refuses it. The result is that of the study as given, with `ranges`:
+off together. For `sim_run_fatigue` see "How far a fatigue life moves" below. The result is that of the study as given, with `ranges`:
 - `results[] {result, label, unit, value, percent_at_low_and_high, range, range_percent, mesh_error_percent?, most_from, not_known_for?, percent_together?}`. The
   range adds the inputs and the mesh error as the root of the sum of squares. `result` is `mode_1_hz` to `mode_6_hz`, `critical_load_factor`,
   `max_von_mises_mpa`, `min_fos`, `max_disp_mm`, `slip_safety_factor`, `bolt_used` or `weld_used`, for a vibration with `sine.`, `random.` or
@@ -5632,3 +5632,13 @@ of its own at the end of `points`, which `fixed_nodes` holds.
 `study.masses[].size_mm`, `[x, y, z]`: the outer size of the unit along the axes, at most one of them 0. It then resists turning about `at` like an even
 box of that size, in `sim_run_modal` with and without `base_motion` and in `effective_mass`. Without it the unit is a point, as before. A steady load does
 not depend on it. With `rotation` it is refused. `run_fea_modal`, `run_fea_frequency_response` and `body_loads.masses` take it.
+
+## How far a fatigue life moves (2026-12-27, additive)
+
+`sim_run_fatigue` takes `study.scatter` and `study.variants` like the other solvers. `strength` then also varies the strengths of `study.fatigue`.
+`study.fatigue` can say how its caller turns the stress into a life: `theory` (`goodman` when missing), `kf` and `reliability_factor` (1 when missing),
+which only `ranges` uses and repeats in `ranges.judged_by`. `ranges.results[]` has `max_cycle_stress_mpa`, `yield_fos`, `endurance_fos`, with welds
+`weld_endurance_fos`, and two lives, `cycles` and `weld_cycles`, of another form: `{result, label, unit, value, range, follows, endless_above}`. Their
+range is that of the factor in `follows`, put into the S-N curve, and null stands for no crack within `endless_above` cycles. `cycles` is missing for a
+part that yields on the first load. For every study with `ranges`, the warning `margin_within_range:` names the factors that are 1 or more as entered
+and below 1 at the low end of their range, and the shares of a bolt's or weld's limit that rise above 1. `run_fea_sensitivity` takes `analysis: "fatigue"`.

@@ -59,8 +59,8 @@ or averaged. It sets no level to reach: the project does.
 | R 25 set-up and its reasons | Both | The report prints the set-up, and the review record the reasons | – |
 | R 26 stay inside the limits, or mark the result | Chudware | Yielded, slid, opened, too coarse, too few modes and similar cases warn or fail, on the result and in the report | A result outside *measured* territory is not marked |
 | R 27 warnings with explanations | Chudware | In the result, the report and the tools' answers | – |
-| R 28, R 29 uncertainty of inputs and results | Both | Mesh error of the peak stress and of each frequency. `run_fea_sensitivity` carries the scatter of materials, loads, masses, damping, friction, preload, dimensions and the stiffness of the supports through | Fatigue life; the stiffness of joints |
-| R 30 sensitivity | Both | Each input alone at its low and high end, then all off together the way that is worst for the lowest margin, in the app, the report and `run_fea_sensitivity` | Fatigue studies; dimensions only with the tool |
+| R 28, R 29 uncertainty of inputs and results | Both | Mesh error of the peak stress and of each frequency. `run_fea_sensitivity` carries the scatter of materials, loads, masses, damping, friction, preload, dimensions and the stiffness of the supports through, also to a fatigue life | The stiffness of joints; how far the lives of equal parts differ |
+| R 30 sensitivity | Both | Each input alone at its low and high end, then all off together the way that is worst for the lowest margin, in the app, the report and `run_fea_sensitivity` | Dimensions only with the tool |
 | R 31, R 35, R 49, R 39 result assessment and risk | Project | – | – |
 | R 32 warnings to the decision maker | Both | At the top of the report. Unmet criteria, waivers and defects have a field | – |
 | R 33, R 34 uncertainty of the result and how it was found, or a clear statement that there is none | Both | The report gives the mesh error and, with a scatter entered, the range of every result. Else it says that no other uncertainty is in its numbers | – |

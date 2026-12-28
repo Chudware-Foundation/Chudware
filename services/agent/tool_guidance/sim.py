@@ -341,7 +341,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "run_fea_sensitivity": {
         "prompt_note": (
-            "Same static, contact, modal or vibration setup with each uncertain input at its low and high end: how far "
+            "Same static, contact, fatigue, modal or vibration setup with each uncertain input at its low and high end: how far "
             "the answer moves, and its range. scatter in percent comes from the user, a data sheet or a test, never from "
             "a guess that is not named as one. Quote the range with the result."
         ),

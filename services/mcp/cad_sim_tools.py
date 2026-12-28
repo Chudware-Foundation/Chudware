@@ -3459,7 +3459,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             **_setup_fields(meta, {}),
             **_solver_warnings(raw),
             **cycle,
-            **({"body_load": raw["body_load"]} if raw.get("body_load") else {}),
+            **{k: raw[k] for k in ("body_load", "ranges") if raw.get(k)},
         }
     )
     if "peak_stress_mesh_error_percent" in raw["summary"] and life["regime"] not in ("not_valid", "yields_first_cycle"):
@@ -3490,6 +3490,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
                 **{k: life[k] for k in loose_elements.BLOCKS if k in life},
                 **cycle,
             },
+            **({"ranges": raw["ranges"]} if raw.get("ranges") else {}),
             **_solver_warnings(life),
         },
     )
@@ -7613,6 +7614,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "yield_mpa": float(mat["yield_mpa"]),
                 "se_corrected_mpa": corr["se_corrected_mpa"],
                 "se_base_mpa": corr["se_base_mpa"],
+                "theory": theory,
+                "kf": kf,
             }
             fat.update(lt_map[load_type])
             # Export only after all material/BC/fatigue setup checks have passed.
@@ -8519,8 +8522,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         once with all of scatter off together: 2 + 2 x inputs solves. Use it before a margin or a frequency is
         relied on, and for the uncertainty and sensitivity that a design review or NASA-STD-7009B asks for.
 
-        analysis : "static", "contact", "modal" or "vibration".
-        setup    : the arguments of run_fea_static, run_fea_contact, run_fea_modal or
+        analysis : "static", "contact", "fatigue", "modal" or "vibration".
+        setup    : the arguments of run_fea_static, run_fea_contact, run_fea_fatigue, run_fea_modal or
                    run_fea_frequency_response, e.g. {"fixtures": ["bottom"], "material": "6061-T6"}.
         scatter  : percent above and below, by input, e.g. {"stiffness": 3, "damping": 40}:
                    stiffness (E), density, strength (yield, ultimate, endurance), expansion, loads (forces,
@@ -8540,16 +8543,19 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         dimensions, how, not_varied}. results[] is {result, label, unit, value, percent_at_low_and_high: {input: [low, high]},
         range, range_percent, mesh_error_percent, most_from, percent_together}. result is mode_1_hz..., max_von_mises_mpa, min_fos,
         max_disp_mm, slip_safety_factor, bolt_used or weld_used, for a vibration with "sine.", "random." or "shock." in
-        front, there also endurance_fos and life_s. A factor of 15 or more is left out. range adds the inputs and the
+        front, there also endurance_fos and life_s. For fatigue it is max_cycle_stress_mpa, yield_fos, endurance_fos,
+        weld_endurance_fos, cycles and weld_cycles; a null in the last two means no crack within endless_above cycles. Quote
+        the low end of cycles: a small change of the stress is a large one of the life. A factor of 15 or more is left out. range adds the inputs and the
         mesh error as the root of the sum of squares: right for inputs that vary independently. percent_together
         compares that sum with a solve where all of scatter is off at once, in the way that is worst for
-        together.worst_for; the warning inputs_act_together says where they disagree. Modes are compared by number: two
+        together.worst_for; the warning inputs_act_together says where they disagree, and margin_within_range names the
+        margins that hold as entered but not at the bad end of their range. Modes are compared by number: two
         that swap places show as a change of both. A dimension gives another mesh, so it is solved at solved_at,
         farther off than its tolerance, and scaled back: that keeps the mesh out of its effect. Quote the range with
         the result, and not_varied with the range. A long run hands back a job: poll get_job.
         """
         try:
-            solvers = {"static": run_fea_static, "contact": run_fea_contact, "modal": run_fea_modal,
+            solvers = {"static": run_fea_static, "contact": run_fea_contact, "fatigue": run_fea_fatigue, "modal": run_fea_modal,
                        "vibration": run_fea_frequency_response}
             if analysis not in solvers:
                 raise ValueError(f"analysis must be one of {', '.join(solvers)}, got {analysis!r}.")

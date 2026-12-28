@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -84,6 +85,8 @@ void vary(json& study, const std::string& name, double by) {
                        : name == "density"  ? scale_keys(*m, {"density_g_cm3"}, by)
                        : name == "strength" ? scale_keys(*m, {"yield_mpa", "ultimate_mpa", "endurance_mpa"}, by)
                                             : scale_keys(*m, {"alpha_per_k"}, by);
+        if (name == "strength" && study.contains("fatigue"))
+            changed += scale_keys(study["fatigue"], {"se_corrected_mpa", "se_base_mpa", "ultimate_mpa", "yield_mpa"}, by);
     } else if (name == "loads") {
         changed = scale_rows(study, "loads", {"vector", "magnitude", "moment"}, by);
     } else if (name == "supports") {
@@ -169,6 +172,9 @@ std::pair<std::string, std::string> called(std::string name) {
     constexpr const char* kWords[][3] = {{"max_von_mises_mpa", "Peak stress", "MPa"},
                                          {"min_fos", "Safety factor", ""},
                                          {"endurance_fos", "Endless-life factor", ""},
+                                         {"weld_endurance_fos", "Endless-life factor of the welds", ""},
+                                         {"yield_fos", "Safety against yielding", ""},
+                                         {"max_cycle_stress_mpa", "Highest stress of the cycle", "MPa"},
                                          {"max_disp_mm", "Movement", "mm"},
                                          {"life_s", "Cracks after", "s"},
                                          {"slip_safety_factor", "Safety against sliding", ""},
@@ -203,8 +209,18 @@ std::vector<std::pair<std::string, const json*>> shaken(const json& result) {
     return out;
 }
 
+// How the caller of a fatigue study turns its stress into a life: `theory`, `kf` and `reliability_factor` of study.fatigue.
+struct Judged {
+    std::string theory;
+    double kf, reliability;
+};
+Judged judged(const json& study) {
+    const json& fatigue = part(study, "fatigue");
+    return {fatigue.value("theory", std::string("goodman")), fatigue.value("kf", 1.0), fatigue.value("reliability_factor", 1.0)};
+}
+
 // The numbers that a decision rests on.
-Answers answers(const json& result) {
+Answers answers(const json& result, const json& study) {
     Answers out;
     const auto keep = [&](const std::string& name, const json& value) {
         if (!value.is_number()) return;
@@ -238,6 +254,14 @@ Answers answers(const json& result) {
     if (result.contains("summary")) {
         take("", result["summary"], {"max_von_mises_mpa", "min_fos", "max_disp_mm"});
         joints("", result);
+        const json& summary = result["summary"];
+        if (summary.contains("theories") && !summary.contains("fos_note")) {
+            const Judged how = judged(study);
+            take("", summary, {"max_cycle_stress_mpa", "yield_fos"});
+            const double cyclic = part(summary["theories"], how.theory.c_str()).value("sa_eq_mpa", 0.0) * how.kf;
+            if (cyclic > 0.0) keep("endurance_fos", summary.at("se_corrected_mpa").get<double>() * how.reliability / cyclic);
+            keep("weld_endurance_fos", part(part(result, "welds"), "endurance_factor"));
+        }
     }
     for (const auto& [prefix, block] : shaken(result)) {
         take(prefix, *block, {"max_von_mises_mpa", "min_fos", "endurance_fos", "max_disp_mm", "life_s"});
@@ -262,7 +286,8 @@ std::map<std::string, double> mesh_errors(const json& result) {
     }
     const auto stress = [&](const std::string& prefix, const json& block) {
         if (const json& e = part(block, "peak_stress_mesh_error_percent"); e.is_number())
-            for (const char* key : {"max_von_mises_mpa", "min_fos"}) out[prefix + key] = e.get<double>();
+            for (const char* key : {"max_von_mises_mpa", "min_fos", "max_cycle_stress_mpa", "yield_fos", "endurance_fos"})
+                out[prefix + key] = e.get<double>();
     };
     stress("", part(result, "summary"));
     for (const auto& [prefix, block] : shaken(result)) stress(prefix, *block);
@@ -357,7 +382,7 @@ json solve_with_scatter(const json& study, const StudySolver& solve) {
     const auto solved = [&](const json& s, const std::string& name, const char* end, Answers& out) {
         const json r = run(s);
         if (r.value("ok", false)) {
-            out = answers(r);
+            out = answers(r, s);
             other_mesh = other_mesh || r.value("n_nodes", 0) != nodes;
             return true;
         }
@@ -377,7 +402,7 @@ json solve_with_scatter(const json& study, const StudySolver& solve) {
             c.studies[end] = nullptr;
         }
 
-    const Answers nominal = answers(base);
+    const Answers nominal = answers(base, plain);
     const auto effect = [&](const Case& c, const Row& row) -> std::optional<Effect> {
         const double *low = find(c.found[0], row.name), *high = find(c.found[1], row.name);
         if (!low || !high) return std::nullopt;
@@ -460,12 +485,37 @@ json solve_with_scatter(const json& study, const StudySolver& solve) {
         rows.push_back(std::move(out));
     }
 
+    // Strength moves both ends of an S-N curve alike, so the life hangs on the endless-life factor alone and its range follows
+    // from that of the factor. Null: no crack within `endless_above`.
+    const auto life = [&](const char* name, const char* label, const char* factor, double endless_above, double power) {
+        const auto from = std::find_if(rows.begin(), rows.end(), [&](const json& r) { return r["result"] == factor; });
+        if (from == rows.end()) return;
+        const auto cycles = [&](const json& f) {
+            return f.get<double>() >= 1.0 ? json() : json(std::max(1.0, std::round(endless_above * std::pow(f.get<double>(), power))));
+        };
+        rows.push_back({{"result", name}, {"label", label}, {"unit", "cycles"}, {"value", cycles((*from)["value"])},
+                        {"range", {cycles((*from)["range"][0]), cycles((*from)["range"][1])}}, {"follows", factor},
+                        {"endless_above", endless_above}});
+    };
+    const json& fatigue = part(part(base, "summary"), "theories");
+    const Judged how = judged(plain);
+    if (!fatigue.empty()) {
+        const json& summary = base["summary"];
+        const double* yields = find(nominal, "yield_fos");
+        if (!yields || *yields >= 1.0)  // an S-N curve holds only for a part that stays elastic
+            life("cycles", "Cracks after", "endurance_fos", 1e6,
+                 3.0 / std::log10(0.9 * summary.at("sut_mpa").get<double>() / (summary.at("se_corrected_mpa").get<double>() * how.reliability)));
+        life("weld_cycles", "A weld cracks after", "weld_endurance_fos", 1e7, 3.0);
+    }
+
     json ranges{{"results", rows},
                 {"how", "Each input alone at its low and high end. The range adds them and the mesh error as the root of the sum of "
                         "squares, so it holds for inputs that vary independently, and at the same confidence as the scatter given."},
                 {"not_varied", std::string("Every dimension and input not listed, how far real ") +
                                    (study.value("scatter", json::object()).contains("supports") ? "" : "supports and ") +
-                                   "joints give way, and the assumptions of the study. A range is no comparison with a test."}};
+                                   "joints give way, " + (fatigue.empty() ? "" : "how far the lives of equal parts differ, ") +
+                                   "and the assumptions of the study. A range is no comparison with a test."}};
+    if (!fatigue.empty()) ranges["judged_by"] = {{"theory", how.theory}, {"kf", how.kf}, {"reliability_factor", how.reliability}};
     if (scattered > 0) ranges["scatter_percent"] = study["scatter"];
     if (study.contains("variants") && study["variants"].is_array() && !study["variants"].empty()) {
         json& changed = ranges["dimensions"] = json::array();
@@ -495,6 +545,21 @@ json solve_with_scatter(const json& study, const StudySolver& solve) {
     if (other_mesh)
         warn("meshes_differ: not every solve got the same mesh, so part of each change comes from the mesh. Set a mesh size, or "
              "free some memory, and run it again.");
+    std::string lost;
+    for (const json& r : rows) {
+        const auto name = r["result"].get<std::string>();
+        const bool used = ends_with(name, "_used");
+        if (!used && !is_factor(name)) continue;
+        const double value = r["value"].get<double>(), end = r["range"][used ? 1 : 0].get<double>();
+        if (used ? value <= 1.0 && end > 1.0 : value >= 1.0 && end < 1.0) {
+            char numbers[64];
+            std::snprintf(numbers, sizeof numbers, " (%.3g, but %.3g)", value, end);
+            lost += (lost.empty() ? "" : "; ") + r["label"].get<std::string>() + numbers;
+        }
+    }
+    if (!lost.empty())
+        warn("margin_within_range: these hold as entered, but not at the bad end of their range: " + lost +
+             ". Change the part, or find out more exactly what goes in.");
     if (!apart.empty()) {
         std::string names;
         for (const json& n : apart) names += (names.empty() ? "" : "; ") + n.get<std::string>();

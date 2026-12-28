@@ -2329,10 +2329,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // case + strength overrides. The overlay (when a STEP path is present) is
             // packaged inside fea_run_fatigue and returned as "overlay_aicm".
             const json& study = field_or_empty(params, "study");
-            if (study.contains("scatter") || study.contains("variants"))
-                return emit(json{{"ok", false}, {"error", "fatigue: scatter is for static, frequency, vibration and buckling studies. "
-                                                          "Run a static study with it for the range of the stress"}}, out_json, 0);
-            json res = chudware::sim::fea_run_fatigue(study);
+            json res = chudware::sim::solve_with_scatter(study, chudware::sim::fea_run_fatigue);
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_thermal") {

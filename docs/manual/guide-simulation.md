@@ -76,6 +76,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   with each input at its low and high end and with all of them off at once. Quote its range beside a frequency or margin that a decision rests on,
   and say where the scatter comes from. dimensions=[{"feature": "Plate", "param": "depth", "tolerance": 0.1}] does the
   same for sizes of the part, on a copy of it. scatter={"supports": 50} varies fixtures with a stiffness_n_mm.
+  With analysis="fatigue" quote the low end of cycles: a stress 10 % higher can halve a life or end an endless one.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to an iterative solver that needs less
   (solver_notes and the running job's progress.note say so; slower only for mesh_order=1). Only a refusal that names a coarser

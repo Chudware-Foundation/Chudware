@@ -1614,6 +1614,13 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});
+    s.push_back({"fatigue_ranges", "sim_new_fatigue", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bottom(st)});
+        d["loads"] = json::array({force(wallTop(st), 0, 0, -45000)});  // endless as entered, not with both off
+        d["scatter"] = {{"loads", 10}, {"strength", 8}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
     s.push_back({"vibration_sensors_setup", "sim_new_freqresp", watched, false});
     s.push_back({"vibration_shock", "sim_new_freqresp", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});

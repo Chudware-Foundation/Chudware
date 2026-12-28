@@ -171,7 +171,9 @@ inline const char *pullIssue(const Study &s) {
 }
 // Studies that turn heat into stress.
 inline bool takesHeat(StudyType t) { return isStaticFamily(t) || t == StudyType::Buckling || vibrates(t); }
-inline bool takesScatter(StudyType t) { return isStaticFamily(t) || t == StudyType::Buckling || vibrates(t); }
+inline bool takesScatter(StudyType t) {
+  return isStaticFamily(t) || t == StudyType::Fatigue || t == StudyType::Buckling || vibrates(t);
+}
 inline bool heated(const Study &s) { return takesHeat(s.type) && s.heat != Study::Heat::None; }
 // Typical expansion by the name of the material, in 1e-6 per K, or 0. The same values as in services/mcp/cad_common.py.
 inline double typicalGrowth(const std::string &key) {

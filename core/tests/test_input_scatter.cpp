@@ -39,6 +39,60 @@ double pct(double factor) { return 100.0 * (factor - 1.0); }
 
 }  // namespace
 
+TEST_CASE("the range of a fatigue life follows from the range of its factor") {
+    // A cantilever of thickness 10 again: the cycle swings its stress 0.6 F up and down.
+    const auto cycles_of = [](double stress, double endurance, double ultimate) {  // Shigley's line, written out
+        const double a = std::pow(0.9 * ultimate, 2) / endurance, b = -std::log10(0.9 * ultimate / endurance) / 3.0;
+        return std::pow(stress / a, 1.0 / b);
+    };
+    const auto cantilever = [](const json& one) {
+        const double stress = 0.6 * std::abs(one["loads"][0]["vector"][2].get<double>());
+        const json& f = one["fatigue"];
+        return json{{"ok", true},
+                    {"summary", {{"theories", {{"goodman", {{"sa_eq_mpa", stress}}}, {"gerber", {{"sa_eq_mpa", 0.8 * stress}}}}},
+                                 {"se_corrected_mpa", f["se_corrected_mpa"]}, {"sut_mpa", f["ultimate_mpa"]}, {"max_cycle_stress_mpa", stress},
+                                 {"yield_fos", f["yield_mpa"].get<double>() / stress}}},
+                    {"welds", {{"endurance_factor", 41.0 / stress}}}};
+    };
+    json s = study();
+    s["fatigue"] = {{"se_corrected_mpa", 100.0}, {"ultimate_mpa", 310.0}, {"yield_mpa", 276.0}};
+    s["loads"][0]["vector"][2] = -150.0;  // 90 MPa: endless as entered
+    s["scatter"] = {{"loads", 10}, {"strength", 8}};
+    const json r = solve_with_scatter(s, cantilever);
+    REQUIRE(r["ok"] == true);
+    // Neither input alone cracks it (99 MPa against 100, 90 against 92), both together do.
+    const json &factor = row(r, "endurance_fos"), &life = row(r, "cycles");
+    CHECK(factor["value"].get<double>() == doctest::Approx(100.0 / 90.0));
+    const double low = factor["range"][0].get<double>();
+    REQUIRE(low < 1.0);
+    CHECK(life["value"].is_null());
+    CHECK(life["range"][1].is_null());
+    CHECK(life["range"][0].get<double>() == doctest::Approx(cycles_of(100.0 / low, 100.0, 310.0)).epsilon(1e-5));
+    CHECK(life["follows"] == "endurance_fos");
+    // A weld lasts 2 million cycles at its class (90 MPa for steel) and 10 million at 0.585 of it, with the cube of the stress between.
+    CHECK(row(r, "weld_cycles")["value"].get<double>() == doctest::Approx(1e7 * std::pow(41.0 / 90.0, 3)).epsilon(1e-5));
+    CHECK(row(r, "weld_cycles")["range"][1].get<double>() > 1.2 * row(r, "weld_cycles")["value"].get<double>());
+    CHECK(r["ranges"]["together"]["worst_for"] == "weld_endurance_fos");
+    CHECK(r["ranges"]["judged_by"]["theory"] == "goodman");
+    REQUIRE(r["warnings"].size() == 1);
+    const auto said = r["warnings"][0].get<std::string>();
+    CHECK(said.rfind("margin_within_range: ", 0) == 0);
+    CHECK(said.find("Endless-life factor (1.11, but 0.97") != std::string::npos);
+    CHECK(said.find("welds") == std::string::npos);  // too weak as entered already
+
+    // The theory, notch factor and reliability of the caller count. With 0.9 of the endurance strength the line is another one.
+    s["fatigue"].update({{"theory", "gerber"}, {"kf", 1.5}, {"reliability_factor", 0.9}});
+    const json judged = solve_with_scatter(s, cantilever);
+    CHECK(row(judged, "endurance_fos")["value"].get<double>() == doctest::Approx(90.0 / 108.0));
+    CHECK(row(judged, "cycles")["value"].get<double>() == doctest::Approx(cycles_of(108.0, 90.0, 310.0)).epsilon(1e-4));
+
+    // No life for a part that yields on the first load.
+    s["fatigue"]["yield_mpa"] = 80.0;
+    const json yields = solve_with_scatter(s, cantilever);
+    for (const json& one : yields["ranges"]["results"]) CHECK(one["result"] != "cycles");
+    CHECK(row(yields, "yield_fos")["value"].get<double>() < 1.0);
+}
+
 TEST_CASE("each input moves the answers as the formulas say, and the range adds them") {
     json s = study();
     s["scatter"] = {{"loads", 10}, {"strength", 5}, {"stiffness", 4}};

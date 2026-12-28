@@ -354,8 +354,12 @@ def _ranges(ranges):
     rows, worst = [], ranges.get("together") or {}
     for r in ranges["results"]:
         name = r["label"] + (f" ({r['unit']})" if r.get("unit") else "")
-        moves = ", ".join(f"{k} {low:+g} / {high:+g}" for k, (low, high) in r["percent_at_low_and_high"].items())
-        rows.append((name, r["value"], *r["range"], moves, r.get("mesh_error_percent")))
+        moves = ", ".join(f"{k} {low:+g} / {high:+g}" for k, (low, high) in r.get("percent_at_low_and_high", {}).items())
+        numbers = [r["value"], *r["range"]]
+        if "endless_above" in r:  # a life: it follows from the factor above it
+            numbers = [f"Over {r['endless_above']:,.0f}" if v is None else v for v in numbers]
+            moves = "Follows from the endless-life factor"
+        rows.append((name, *numbers, moves, r.get("mesh_error_percent")))
     out = (f"<h2>How far the results can move</h2><p>With these inputs off by as much, up or down: {escape(', '.join(entered))}.</p>"
            + _table(rows, ("Result", "As entered", "Lowest", "Highest", "Moved by each input, low / high end (%)", "Mesh error (%)")))
     for r in ranges["results"]:
