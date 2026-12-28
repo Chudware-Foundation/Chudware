@@ -8314,7 +8314,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         closed_fit_gap_mm : optional non-negative closure threshold in mm. Gaps
                    without an analytic CAD measurement are never idealized.
         mesh_size_mm : explicit BACKGROUND element size in mm; omitted uses the medium
-                   fineness band. Do NOT use this to resolve a clearance — that is what
+                   fineness band, in which a thin sheet bonded to a thicker body is
+                   sized by the stack. Do NOT use this to resolve a clearance — that is what
                    interface_size_mm is for, at a fraction of the element count.
         interface_size_mm : element size the CONTACT FACES are refined to, in mm, applied
                    as LOCAL refinement (fine cells seeded on the candidate faces, the rest

@@ -1444,6 +1444,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/loose_elements.cpp
       sim/inner_corner.cpp
       sim/mesh_size_band.cpp
+      sim/glued_sheets.cpp
       sim/shaking_study.cpp
       sim/input_scatter.cpp
       sim/body_load.cpp

@@ -54,7 +54,7 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   }
 
   const double diagonal = std::sqrt(dx * dx + dy * dy + dz * dz);
-  const double minimum_side = std::min(
+  const double minimum_side = options.sheet_mm > 0.0 ? options.sheet_mm : std::min(
       {dx > 1e-9 ? dx : 1e30, dy > 1e-9 ? dy : 1e30, dz > 1e-9 ? dz : 1e30});
   if (!(diagonal > 1e-6)) {
     band.error = "degenerate bounding box (diagonal <= 1e-6)";
@@ -79,6 +79,13 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   auto append_note = [&band](const char *text) {
     band.note = band.note.empty() ? std::string(text) : band.note + "; " + text;
   };
+
+  if (!explicit_size && options.sheet_mm > 0.0) {
+    char text[160];
+    std::snprintf(text, sizeof(text),
+                  "thin sheet glued to a thicker body: sized as if it were %.3g mm thick", options.sheet_mm);
+    append_note(text);
+  }
 
   // Memory ceiling on element count. The per-element cost is NOT an analytic
   // guess any more: governor::fea_element_limit inverts a model fitted to

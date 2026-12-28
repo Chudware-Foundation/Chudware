@@ -65,6 +65,7 @@
 #include <TopTools_ListOfShape.hxx>
 
 #include "sim/mesh_departure.h"
+#include "sim/glued_sheets.h"
 #include "sim/mesh_size_band.h"
 #include "sim/sim_cancel.h"
 #include "sim/solver_threads.h"
@@ -295,7 +296,7 @@ bool load_model(const std::string &step_path, const MeshOptions &options,
     const TopoDS_Shape &shape =
         *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
     // An explicit size never reads the wall, so skip the ray cast for it.
-    const double wall_mm = options.target_size_mm > 0.0
+    const double wall_mm = options.target_size_mm > 0.0 || options.sheet_mm > 0.0
                                ? 0.0
                                : thin_wall_thickness_mm(loaded.model.surface);
     loaded.band = resolve_size_band(shape, options, wall_mm);
@@ -5178,6 +5179,10 @@ bool fill_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
       .learned_advisor = options.learned_advisor,
       .advisor_max_dof = options.advisor_max_dof,
       .declared_interfaces = options.declared_interfaces,
+      .glued = options.glued,
+      .glued_pairs = options.glued_pairs,
+      .unglued_pairs = options.unglued_pairs,
+      .sheet_mm = options.sheet_mm,
       .local_refine = {},
       .governor_probes = options.governor_probes,
       .iterative_solver = options.iterative_solver};
@@ -5651,11 +5656,31 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
   struct BodyProgressScope {
     ~BodyProgressScope() { clear_progress_body(); }
   } body_progress;
+  std::vector<double> sheets(bodies.size(), 0.0);
+  if (!(options.target_size_mm > 0.0) && (options.glued || !options.glued_pairs.empty())) {
+    std::vector<TopoDS_Shape> shapes;
+    for (const BodyGroup &body : bodies)
+      shapes.push_back(body.shape);
+    const auto listed = [&](const std::vector<std::array<int, 2>> &pairs, std::size_t a, std::size_t b) {
+      const auto has = [&](std::size_t body, int ordinal) {
+        const auto &own = bodies[body].ordinals;
+        return std::find(own.begin(), own.end(), ordinal) != own.end();
+      };
+      return std::any_of(pairs.begin(), pairs.end(), [&](const auto &p) {
+        return (has(a, p[0]) && has(b, p[1])) || (has(a, p[1]) && has(b, p[0]));
+      });
+    };
+    sheets = glued_sheet_mm(shapes, [&](std::size_t a, std::size_t b) {
+      return options.glued ? !listed(options.unglued_pairs, a, b) : listed(options.glued_pairs, a, b);
+    });
+  }
   for (size_t i = 0; i < bodies.size(); ++i) {
     set_progress_body(i + 1, bodies.size());
     std::string load_error;
     MeshOut part;
-    const bool meshed = mesh_body(bodies[i].shape, options, budget, part, load_error);
+    MeshOptions own = options;
+    own.sheet_mm = sheets[i];
+    const bool meshed = mesh_body(bodies[i].shape, own, budget, part, load_error);
     if (!load_error.empty()) {
       out.error = "solid " + std::to_string(i + 1) + ": " + load_error;
       return false;

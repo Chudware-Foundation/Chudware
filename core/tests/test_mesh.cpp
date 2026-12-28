@@ -21,6 +21,7 @@
 #include "sim/fea_adaptive.h"
 #include "sim/fea_fatigue.h"
 #include "sim/fea_run.h"
+#include "sim/glued_sheets.h"
 #include "sim/mesh_size_band.h"
 #include "sim/mesher.h"
 
@@ -318,6 +319,50 @@ TEST_CASE("the element budget never coarsens past four elements across the thinn
   MESSAGE("bulky band: base=" << bulky.base << " note=" << bulky.note);
   CHECK(bulky.base > 12.0);            // coarsened well past the 8.25 mm auto size
   CHECK(bulky.base <= 25.0 * 1.001);   // and never past its own floor (100/4)
+}
+
+TEST_CASE("a thin sheet glued to a thicker body is sized by the stack, a loose one by itself") {
+  const auto slab = [](double x, double y, double z, double length, double width, double height) {
+    return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), length, width, height).Shape();
+  };
+  const auto all = [](std::size_t, std::size_t) { return true; };
+  const auto none = [](std::size_t, std::size_t) { return false; };
+  const std::vector<TopoDS_Shape> panel{slab(0, 0, 0, 300, 200, 0.5), slab(0, 0, 0.5, 300, 200, 12), slab(0, 0, 12.5, 300, 200, 0.5)};
+
+  const auto glued = glued_sheet_mm(panel, all);
+  CHECK(glued[0] == doctest::Approx(13.0));
+  CHECK(glued[1] == 0.0);  // the core is most of the stack
+  CHECK(glued[2] == doctest::Approx(13.0));
+  for (const double thickness : glued_sheet_mm(panel, none)) CHECK(thickness == 0.0);
+  const auto lower = glued_sheet_mm(panel, [](std::size_t a, std::size_t b) { return a + b == 1; });
+  CHECK(lower[0] == doctest::Approx(12.5));
+  CHECK(lower[2] == 0.0);
+
+  // Much thinner than its stack: 40 times its own thickness.
+  CHECK(glued_sheet_mm({slab(0, 0, 0, 300, 200, 0.2), slab(0, 0, 0.2, 300, 200, 12)}, all)[0] == doctest::Approx(8.0).epsilon(0.01));
+  // A patch that covers a part of a plate.
+  CHECK(glued_sheet_mm({slab(0, 0, 0, 300, 200, 6), slab(37, 51, 6, 60, 40, 0.5)}, all)[1] == doctest::Approx(6.5));
+  // A sheet over two bars bends between them, and one that lies apart touches nothing.
+  CHECK(glued_sheet_mm({slab(0, 0, 0, 300, 20, 10), slab(0, 180, 0, 300, 20, 10), slab(0, 0, 10, 300, 200, 0.5)}, all)[2] == 0.0);
+  CHECK(glued_sheet_mm({slab(0, 0, 0, 300, 200, 12), slab(0, 0, 12.1, 300, 200, 0.5)}, all)[1] == 0.0);
+  // Three equal sheets are one plate, three times as thick.
+  for (const double thickness : glued_sheet_mm({slab(0, 0, 0, 300, 200, 1), slab(0, 0, 1, 300, 200, 1), slab(0, 0, 2, 300, 200, 1)}, all))
+    CHECK(thickness == doctest::Approx(3.0));
+  // A liner in a tube.
+  const gp_Ax2 up(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+  const auto pipe = [&](double inner, double outer) {
+    return BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(up, outer, 100).Shape(), BRepPrimAPI_MakeCylinder(up, inner, 100).Shape()).Shape();
+  };
+  CHECK(glued_sheet_mm({pipe(40, 45), pipe(39.5, 40)}, all)[1] == doctest::Approx(5.5).epsilon(0.01));
+
+  MeshOptions options;
+  options.order = 2;
+  const double alone = resolve_size_band(panel[0], options).base;
+  options.sheet_mm = glued[0];
+  const SizeBand stacked = resolve_size_band(panel[0], options);
+  CHECK(alone == doctest::Approx(0.5));
+  CHECK(stacked.base > 5.0);
+  CHECK(stacked.base <= 13.0);
 }
 
 TEST_CASE("an expired probe budget does not coarsen an explicit size or skip its local band") {

@@ -1863,6 +1863,18 @@ even one too small for a wrinkle to form. At the corners of an end that is held 
 Limits. It judges flat facings of one even thickness on both sides of the core, not curved ones, and in a facing drawn as several plies not the plies together. Dimples
 in the facing over a single wide cell of a honeycomb are not judged and are listed as such. A buckling study of the panel as a whole is a separate question.
 
+A sheet that bends alone needs elements of about its own thickness. A facing that is glued to a core mostly stretches, so without a size of your own Chudware sizes its
+elements by the whole stack, but not wider than 40 times the facing. A plate of 300 x 200 mm with facings of 0.5 mm on 12 mm of foam, free at all edges, and one end of it held under 100 N:
+
+| Elements | First three frequencies | Highest stress | Points |
+|---|---|---|---|
+| 40 mm | 657, 814 and 1593 Hz | 14.8 MPa | 4,700 |
+| 24 mm | 644, 785 and 1149 Hz | 19.4 MPa | 7,000 |
+| 12 mm | 646, 784 and 1148 Hz | 18.7 MPa | 19,800 |
+| chosen by Chudware | 647, 784 and 1148 Hz | 18.9 MPa | 27,400 |
+
+NASA's panel 5.2H in the comparison above gets the same frequencies within 0.1 % as with elements of 20 mm. A sheet that is loose, only touches, or spans between ribs still gets elements of its own thickness.
+
 To run it again: `test_modal`, `test_body_load`, `python -m benchmarks.measured.sandwich_panels`, `python -m benchmarks.measured.angled_fibres`, `python -m benchmarks.measured.facing_wrinkling`.
 
 ### Heat that presses on a held part

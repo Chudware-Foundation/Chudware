@@ -2008,6 +2008,17 @@ MeshOptions mesh_options_from_study(const json& study) {
     options.learned_advisor = study.value("learned_advisor", false);
     options.advisor_max_dof = study.value("advisor_max_dof", uint32_t{0});
     options.declared_interfaces = declares_body_interfaces(study);
+    {
+        const bool touching = study.contains("contact") && study["contact"].is_object() && study["contact"].value("enabled", true);
+        ContactCandidateOptions policy;
+        std::string malformed;  // refuses the study later, not the mesh
+        const bool declared = study.contains("interfaces") && !study["interfaces"].is_null();
+        if (contact_interface_policy(study, touching, policy, malformed)) {
+            options.glued = declared ? policy.default_interface == InterfaceKind::Bonded : !touching;
+            options.glued_pairs = policy.bonded_pairs;
+            options.unglued_pairs = policy.contact_pairs;
+        }
+    }
     if (study.contains("governor_probes")) {
       for (const auto& p : study.at("governor_probes")) {
         MeshGovernorProbe probe;
@@ -10470,6 +10481,12 @@ inline uint64_t mesh_opts_key(const MeshOptions &options, uint64_t hash) {
   // single component and no interface at all.
   hash =
       fnv1a(&options.declared_interfaces, sizeof options.declared_interfaces, hash);
+  hash = fnv1a(&options.glued, sizeof options.glued, hash);
+  for (const auto* pairs : {&options.glued_pairs, &options.unglued_pairs}) {
+    const std::size_t count = pairs->size();
+    hash = fnv1a(&count, sizeof count, hash);
+    for (const auto& pair : *pairs) hash = fnv1a(pair.data(), sizeof pair, hash);
+  }
   for (const auto& probe : options.governor_probes) {
     hash = fnv1a(&probe.h, sizeof probe.h, hash);
     hash = fnv1a(&probe.elems, sizeof probe.elems, hash);

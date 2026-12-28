@@ -352,6 +352,11 @@ struct MeshOptions {
   // solids are then meshed as SEPARATE bodies — the declaration is the whole
   // point of the study — instead of being fused into one (MeshOut::fused_*).
   bool declared_interfaces = false;
+  // Which bodies are glued where they touch, by STEP solid ordinals. A thin sheet glued to
+  // something thicker is then not meshed as finely as one that bends alone (glued_sheets.h).
+  bool glued = false;                           // all but `unglued_pairs`; else only `glued_pairs`
+  std::vector<std::array<int, 2>> glued_pairs, unglued_pairs;
+  double sheet_mm = 0.0;  // of the one body being meshed: sizes it instead of its thinnest side
   MeshLocalRefine local_refine;
   // Measurements from preceding legs of the same geometry/order ladder.
   std::vector<MeshGovernorProbe> governor_probes;

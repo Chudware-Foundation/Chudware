@@ -102,6 +102,17 @@ def test_facings_wrinkle_later_than_judged():
         assert r["facings"] == 2 and r["safe_mpa"] < 1.03 * good["safe_mpa"], r
 
 
+def test_a_panel_with_thin_facings_gets_a_mesh_that_solves_without_a_size():
+    """Its facings of 0.56 mm made every element of them as small, and the study ran out of memory."""
+    from benchmarks.measured import facing_wrinkling as wrinkling
+
+    out = wrinkling.judge(wrinkling.register(), 12.7, None)
+    assert 8_000 < out["summary"]["summary_nodes_total"] < 60_000
+    facings = [r for r in out["directional"]["stresses"] if r["direction"] == "wrinkling"]
+    assert len(facings) == 2
+    assert all(r["stress_mpa"] == pytest.approx(wrinkling.PRESSED_MPA, rel=0.03) for r in facings), facings
+
+
 def test_panels_with_a_soft_core_swing_nearly_as_measured():
     from benchmarks.measured import sandwich_panels as sandwich
 
