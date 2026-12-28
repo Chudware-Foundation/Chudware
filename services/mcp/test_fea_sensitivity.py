@@ -4,8 +4,8 @@ import math
 
 import pytest
 
-from services.mcp import fea_sensitivity as fs
-from services.mcp.test_fea_contact_live import _contact_result, _drilled, _face_at, tools  # noqa: F401
+from services.mcp import cad_sim_tools, fea_sensitivity as fs
+from services.mcp.test_fea_contact_live import _contact_result, _drilled, _face_at, cb, tools  # noqa: F401
 
 STUDY = {
     "material": {"per_body": {"1": {"E_mpa": 70000, "density_g_cm3": 2.7, "yield_mpa": 200, "ultimate_mpa": 300}},
@@ -59,6 +59,96 @@ def test_the_range_adds_independent_inputs_and_the_mesh():
     assert rows["mode_1_hz"]["range_percent"] == [-2, 0]  # a coarse mesh reads a frequency too high, never too low
 
 
+TREE = {"equations": {"globals": [{"name": "Thick", "expr": "6"}, {"name": "Half", "expr": "Thick/2"}]}, "features": [
+    {"id": "f1", "name": "Outline", "params": {"constraints": [
+        {"id": "c1", "type": "coincident"}, {"id": "c8", "type": "distance", "value": {"value": 80.0}},
+        {"id": "c9", "type": "distance", "value": {"value": 8.0}, "driven": True}]}},
+    {"id": "f2", "name": "Plate", "params": {"depth": {"value": 0, "expr": "Thick"}, "mode": "boss"}},
+    {"id": "f3", "name": "Hole", "params": {"radius": 4.5, "at": [20, 0, 0]}}]}
+
+
+@pytest.mark.parametrize("row, name, value, steps, op", [
+    ({"variable": "Thick"}, "Thick", 6, [0.5, 0.1], {"op": "eq_set", "name": "Thick", "expr": "7.0"}),
+    ({"feature": "Outline", "constraint": "c8"}, "Outline.c8", 80, [1.6, 0.1],
+     {"op": "sketch_set_dim", "sketch": "f1", "id": "c8", "value": 7.0}),
+    ({"feature": "f3", "param": "radius"}, "f3.radius", 4.5, [0.45, 0.1], {"op": "edit_feature", "id": "f3", "params": {"radius": 7.0}}),
+    ({"feature": "Hole", "param": "at[1]"}, "Hole.at[1]", 0, [0.5, 0.1], {"op": "edit_feature", "id": "f3", "params": {"at": [20, 7.0, 0]}})])
+def test_a_dimension_moves_farther_than_its_tolerance(row, name, value, steps, op):
+    found, = fs.checked_dimensions([{**row, "tolerance": 0.1}], TREE)
+    assert (found["name"], found["value"], found["op"](7.0)) == (name, value, op)
+    assert found["steps"] == pytest.approx(steps)
+
+
+@pytest.mark.parametrize("row, said", [
+    ({"variable": "Half", "tolerance": 1}, "computed"), ({"variable": "Wide", "tolerance": 1}, "It has Thick"),
+    ({"feature": "Plate", "param": "depth", "tolerance": 1}, "follows Thick"), ({"feature": "Hole", "param": "diameter", "tolerance": 1}, "radius"),
+    ({"feature": "Outline", "constraint": "c9", "tolerance": 1}, "only reads"), ({"feature": "Lid", "param": "depth", "tolerance": 1}, "f2=Plate"),
+    ({"variable": "Thick", "tolerance": 0}, "above 0"), ({"variable": "Thick"}, "a dimension is")])
+def test_a_dimension_that_cannot_be_varied_is_refused(row, said):
+    with pytest.raises(ValueError, match=said):
+        fs.checked_dimensions([row], TREE)
+    with pytest.raises(ValueError, match="there twice"):
+        fs.checked_dimensions([{"variable": "Thick", "tolerance": 1}] * 2, TREE)
+
+
+def test_a_face_keeps_its_place_when_the_part_changes():
+    def face(topo, sid, body=1, surf="plane"):
+        return {"body": body, "topo": topo, "owner_feature": "f1", "hint_index": topo, "surf": surf, "sid": sid}
+    before, after = [face(1, "Fa"), face(2, "Fb"), face(1, "Fa", 2)], [face(1, "Fc"), face(2, "Fb"), face(1, "Fd", 2)]
+    setup = {"fixtures": [{"face": "Fb"}, {"sid": "Fa", "body": 1}, {"sid": "Fa", "body": 2}, "bottom"], "mesh_fineness": 0.0}
+    assert fs.with_faces_of(setup, before, after) == {
+        "fixtures": [{"face": "Fb"}, {"sid": "Fc", "body": 1}, {"sid": "Fd", "body": 2}, "bottom"], "mesh_fineness": 0.0}
+    with pytest.raises(ValueError, match="adds or removes faces"):
+        fs.with_faces_of(setup, before, [*after[:2], face(1, "Fd", 2, "cylinder")])
+
+
+def test_a_wide_step_is_brought_back_to_the_tolerance():
+    """y = x**2 around 10, solved at 10 -/+ 1 and asked for at 10 -/+ 0.2."""
+    def reply(y):
+        return {"summary": {"max_von_mises_mpa": y}}
+    row, = fs.table(reply(100), {"Thick": (reply(81), reply(121))}, {}, {"Thick": 0.2})["results"]
+    assert row["percent_at_low_and_high"]["Thick"] == pytest.approx([-3.96, 4.04])
+
+
+def test_the_tool_varies_a_dimension_and_leaves_the_part_alone(tools):  # noqa: F811
+    """A cantilever: f goes with h / L**2, the deflection with L**3 / h**3. The face ids change with the length."""
+    doc = _drilled(tools, "dimensions_live", [(100, 20, 8, 4)], [])
+    before = cb.call("doc_tree", {"doc_id": doc})
+    asked = {"material": "6061-T6", "mesh_fineness": 0.0, "doc_id": doc, "fixtures": [_face_at(doc, 0, -50)["sid"]]}
+    sizes = [{"feature": "Box 0", "param": "length", "tolerance": 1.0}, {"feature": "Box 0", "param": "height", "tolerance": 0.1}]
+    out = _contact_result(tools, json.loads(tools["run_fea_sensitivity"](
+        analysis="modal", setup={**asked, "n_modes": 2}, dimensions=sizes)))
+    assert out["ok"], out
+    first = next(r for r in out["results"] if r["result"] == "mode_1_hz")["percent_at_low_and_high"]
+    assert first["Box 0.length"] == pytest.approx([100 * (0.99 ** -2 - 1), 100 * (1.01 ** -2 - 1)], abs=0.1)
+    assert first["Box 0.height"] == pytest.approx([-1.25, 1.25], abs=0.1)
+    assert out["dimensions"][1] == {"name": "Box 0.height", "value": 8.0, "tolerance": 0.1, "solved_at": [7.5, 8.5]}
+
+    out = _contact_result(tools, json.loads(tools["run_fea_sensitivity"](
+        analysis="static", setup={**asked, "loads": [{"face": _face_at(doc, 0, 50)["sid"], "force": [0, 0, -400]}]},
+        dimensions=sizes[1:], scatter={"loads": 10})))
+    rows = {r["result"]: r["percent_at_low_and_high"] for r in out["results"]}
+    assert rows["max_disp_mm"]["Box 0.height"] == pytest.approx([100 * (f ** -3 - 1) for f in (0.9875, 1.0125)], abs=0.2)
+    assert rows["max_disp_mm"]["loads"] == pytest.approx([-10, 10], abs=0.05)
+    after = cb.call("doc_tree", {"doc_id": doc})
+    assert (after["revision"], after["tree"]) == (before["revision"], before["tree"])
+
+
+def test_a_step_that_breaks_the_part_becomes_the_tolerance(tools):  # noqa: F811
+    """A hole 0.3 mm from the edge: 0.45 mm more radius would open it."""
+    doc = _drilled(tools, "thin_wall_live", [(60, 20, 8, 4)], [(0, 5.2)])
+    held, asked = {"fixtures": [_face_at(doc, 2, 8)["sid"]]}, []
+
+    def prepare(setup):
+        asked.append(setup["fixtures"][0])
+        return ("fea", "stage", {}), ""
+    row = {"feature": "Hole 0 0", "param": "radius", "tolerance": 0.1}
+    found, = cad_sim_tools._changed_parts(doc, [row], held, {}, prepare)
+    assert found["step"] == 0.1 and len(found["payloads"]) == 2 and len(asked) == 3  # the low end also built at 0.45
+    with pytest.raises(ValueError, match="radius at 4.5 -/\\+ 0.4: that adds or removes faces"):
+        cad_sim_tools._changed_parts(doc, [{**row, "tolerance": 0.4}], held, {}, prepare)
+
+
 def test_the_tool_finds_what_the_formulas_say(tools):  # noqa: F811
     doc = _drilled(tools, "sensitivity_live", [(100, 20, 8, 4)], [])
     held = [_face_at(doc, 0, -50)]
@@ -85,7 +175,8 @@ def test_the_tool_finds_what_the_formulas_say(tools):  # noqa: F811
 
 @pytest.mark.parametrize("change, said", [
     ({"analysis": "buckling"}, "analysis must be"), ({"setup": {"fixture": ["bottom"]}}, "takes no 'fixture'"),
-    ({"setup": {"fixtures": ["bottom"], "vtu_path": "a.vtu"}}, "writes no files"), ({"scatter": {"speed": 1}}, "unknown input")])
+    ({"setup": {"fixtures": ["bottom"], "vtu_path": "a.vtu"}}, "writes no files"), ({"scatter": {"speed": 1}}, "unknown input"),
+    ({"scatter": None}, "scatter, dimensions or both"), ({"scatter": {}}, "scatter must be")])
 def test_the_tool_refuses_in_words(tools, change, said):  # noqa: F811
     asked = {"analysis": "modal", "setup": {"fixtures": ["bottom"]}, "scatter": {"density": 2}, **change}
     out = json.loads(tools["run_fea_sensitivity"](**asked))

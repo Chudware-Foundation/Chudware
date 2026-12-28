@@ -17,6 +17,8 @@ import time
 
 from . import fea_sensitivity, sim_setup as _setup
 from services.sim import loose_elements, part_movement
+from .cad_doc_tools import _engine_reply_failure
+from .cad_motion_tools import _clone_detached
 from .cad_common import (
     CoreError,
     archive_before_write,
@@ -3958,6 +3960,48 @@ def _refusal_evidence(job_id: str) -> dict:
     return {key: refusal[key] for key in (
         "contact", "plasticity", "mesh_quality", "reason", "notes", "selection_spans_contact",
         "unfixed_islands", "provenance", "n_elems", "n_nodes") if key in refusal}
+
+
+def _changed_parts(doc_id: str, dimensions, setup: dict, taken, prepare) -> list:
+    """The dimensions of run_fea_sensitivity, each with the solves of the part at its low and high end.
+
+    They are built on a copy, so the document of the user never changes.
+    """
+    def faces() -> list:
+        return cb.call("doc_query", {"doc_id": copy_id, "query": {"of": "face"}}).get("matches", [])
+
+    copy_id = _clone_detached(doc_id, "run_fea_sensitivity")
+    try:
+        tree = cb.call("doc_tree", {"doc_id": copy_id}).get("tree") or {}
+        if not str(tree.get("schema") or "").startswith("aicad.part"):
+            raise ValueError("dimensions can be varied in a part, not in an assembly.")
+        rows, before = fea_sensitivity.checked_dimensions(dimensions, tree, taken), faces()
+
+        def built(row: dict, value: float) -> dict:
+            made = cb.call("doc_apply_ops", {"doc_id": copy_id, "with_tess": False, "ops": [row["op"](value)]})
+            if refusal := _engine_reply_failure(made):
+                raise ValueError(refusal["error"])
+            asked = fea_sensitivity.with_faces_of(setup, before, faces())
+            solve, said = prepare({**asked, "doc_id": copy_id})
+            if solve is None:
+                raise ValueError(str(json.loads(said).get("error")))
+            return solve[2]
+
+        for row in rows:
+            for step in row["steps"]:
+                try:
+                    row["payloads"] = [built(row, row["value"] + side * step) for side in (-1, 1)]
+                    row["step"] = step
+                    break
+                except Exception as e:  # noqa: BLE001 — a smaller step may still build
+                    refused = f"{row['name']} at {row['value']:g} -/+ {step:g}: {e}"
+                finally:
+                    cb.call("doc_apply_ops", {"doc_id": copy_id, "with_tess": False, "ops": [row["op"](row["value"])]})
+            else:
+                raise ValueError(refused)
+        return rows
+    finally:
+        cb.call("doc_close", {"doc_id": copy_id})
 
 
 #: run_fea_sensitivity sets a list here to get the solve that a tool has prepared, instead of having it run.
@@ -8437,7 +8481,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     def run_fea_sensitivity(
         analysis: str,
         setup: Union[dict, str],
-        scatter: Union[dict, str],
+        scatter: Optional[Union[dict, str]] = None,
+        dimensions: Optional[Union[list, str]] = None,
         background: bool = False,
     ) -> str:
         """How far an FEA answer moves when the inputs are not exactly what was entered.
@@ -8455,6 +8500,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    preload_n or torque_nm on every bolt). Ask the user or take it from a data sheet, a drawing or a test,
                    and say where it comes from. All of them at the same confidence, e.g. two
                    standard deviations.
+        dimensions : sizes of the part and how far each may be off, above and below, in its own unit (mm or
+                   degrees): [{"variable": "Thick", "tolerance": 0.1}, {"feature": "Plate", "param": "depth",
+                   "tolerance": 0.1}, {"feature": "Outline", "constraint": "c8", "tolerance": 0.05}]. param can be
+                   one number of a place: "at[0]". get_part shows them. The part itself is not changed.
+                   Name the faces of fixtures, loads and bolts: points stay where they are. A single
+                   part, not an assembly. Give scatter, dimensions or both.
 
         Returns results[]: {result, value, percent_at_low_and_high: {input: [low, high]}, range, range_percent,
         mesh_error_percent, most_from}. result is mode_1_hz..., max_von_mises_mpa, min_fos, max_disp_mm,
@@ -8462,7 +8513,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         also endurance_fos and life_s. A factor of 15 or more is left out. range adds the
         inputs and the mesh error as the root of the sum of squares: right for inputs that vary
         independently. Modes are compared by number: two that swap places show as a change of both.
-        Dimensions are not varied: change them in the model and solve again. Quote
+        A dimension gives another mesh, so it is solved at solved_at, farther off than its tolerance, and scaled
+        back: that keeps the mesh out of its effect. Quote
         the range with the result, and not_varied with the range. A long run hands back a job: poll
         get_job. Nothing is saved as a study.
         """
@@ -8472,25 +8524,37 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             if analysis not in solvers:
                 raise ValueError(f"analysis must be one of {', '.join(solvers)}, got {analysis!r}.")
             setup = require_mapping(coerce_json_or_repr(setup), "setup", f"the arguments of {solvers[analysis].__name__}")
-            scatter = fea_sensitivity.checked_scatter(coerce_json_or_repr(scatter))
+            if scatter is None and dimensions is None:
+                raise ValueError("Give scatter, dimensions or both: what may be off, and how far.")
+            scatter = {} if scatter is None else fea_sensitivity.checked_scatter(coerce_json_or_repr(scatter))
             known = inspect.signature(solvers[analysis]).parameters
             if unknown := sorted(set(setup) - set(known)):
                 raise ValueError(f"{solvers[analysis].__name__} takes no {unknown[0]!r}.")
             if files := sorted({"vtu_path", "export_system_path"} & set(setup)):
                 raise ValueError(f"A sensitivity study writes no files: leave {files[0]} out of setup.")
-            prepared: list = []
-            token = _PREPARED.set(prepared)
-            try:
-                said = solvers[analysis](**{**setup, "background": False})
-            finally:
-                _PREPARED.reset(token)
-            if not prepared:
+
+            def prepare(asked: dict) -> tuple[Optional[tuple], str]:
+                prepared: list = []
+                token = _PREPARED.set(prepared)
+                try:
+                    said = solvers[analysis](**{**asked, "background": False})
+                finally:
+                    _PREPARED.reset(token)
+                return (prepared[0] if prepared else None), said
+
+            sizes = [] if dimensions is None else _changed_parts(
+                _doc(setup.get("doc_id")), coerce_json_or_repr(dimensions), setup, scatter, prepare)
+            solve, said = prepare(setup)
+            if solve is None:
                 return said  # the setup was refused, in words
             reply = json.loads(said)
             notes = reply.pop("notes", [])
             reply.pop("ok", None)
-            run = fea_sensitivity.Runner(prepared[0], scatter, {**reply, "analysis": analysis},
-                                         lambda out: _interpreted(out, notes))
+            if sizes:
+                reply["dimensions"] = [{"name": d["name"], "value": d["value"], "tolerance": d["tolerance"],
+                                        "solved_at": [d["value"] - d["step"], d["value"] + d["step"]]} for d in sizes]
+            run = fea_sensitivity.Runner(solve, scatter, {**reply, "analysis": analysis},
+                                         lambda out: _interpreted(out, notes), sizes)
             out = None if background else run.pump(time.time() + _inline_budget_s())
             if out is None:
                 jid = _start_job("fea_sensitivity", lambda: run.pump(None), run.progress)

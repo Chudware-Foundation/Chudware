@@ -121,7 +121,8 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   run_fea_sensitivity(analysis="modal", setup={...}, scatter={"stiffness": 3, "density": 2}) solves the same setup
   with each input at its low and high end. Quote its range beside a frequency or margin that a decision rests on,
-  and say where the scatter comes from. Dimensions, and supports that give way, are not in it.
+  and say where the scatter comes from. dimensions=[{"feature": "Plate", "param": "depth", "tolerance": 0.1}] does the
+  same for sizes of the part, on a copy of it. Supports that give way are not in it.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to an iterative solver that needs less
   (solver_notes and the running job's progress.note say so; slower only for mesh_order=1). Only a refusal that names a coarser

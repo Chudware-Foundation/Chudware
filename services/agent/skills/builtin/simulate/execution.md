@@ -57,7 +57,7 @@ closes a requirement:
    (each row carries `vtu_path`) and the reply's `released_leg` names the finest solved
    leg's file — pass that reply to `sim_evidence_packet` and the released field travels
    with the numbers instead of needing a fourth solve.
-   For the inputs, `run_fea_sensitivity` solves the setup with stiffness, density, loads or damping at
+   For the inputs, `run_fea_sensitivity` solves the setup with stiffness, density, loads, damping or dimensions at
    their low and high ends: quote its `range`, and where the scatter comes from.
 2. **Check equilibrium AND connectivity.** Read `reactions.equilibrium_error_pct` and
    `moment_error_pct` (large = a joint between bodies loses the moment) before trusting any stress, and `mesh_quality` (aspect_max, jacobian_min, pct_poor,

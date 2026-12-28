@@ -5521,6 +5521,14 @@ mesh_error_percent?, most_from, not_known_for?}`, `scatter_percent`, `how` and `
 solve. A run past the call budget returns `{state: "running", job_id}`, and `get_job` then gives the same reply. It saves no study and writes no
 files. The warning `meshes_differ:` means that part of a change comes from the mesh.
 
+It also takes `dimensions[]`, with or without `scatter`: `{variable, tolerance}`, `{feature, param, tolerance}` (`param` may be one number of a
+place, `at[0]`) or `{feature, constraint, tolerance}`, the tolerance in the unit of the dimension. The part is changed on a copy, and each face of
+`setup` is found again by the feature that made it. A dimension is solved at 5 times its tolerance or 2 % of its value, whichever is more, but at
+most 10 % of its value and never less than its tolerance, and at its tolerance where the part cannot be built so far off. A parabola through the
+three answers then gives the effect of the tolerance, so that the other mesh hardly counts. The reply has
+`dimensions[] {name, value, tolerance, solved_at: [low, high]}`, and `name` is the input in `results`. A dimension that adds or removes faces is
+refused. Points written as coordinates stay where they are.
+
 ## Bolts that bend (2026-12-27, additive)
 
 A bolt of `study.bolts` also bends and twists between its head and nut. `bolts.bolts[]` of `sim_run_static` and `sim_run_modal` has

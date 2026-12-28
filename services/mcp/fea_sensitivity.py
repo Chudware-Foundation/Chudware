@@ -2,11 +2,15 @@
 
 One setup is solved as given, then once with each uncertain input at its low and once at its high end. That gives
 the influence of each input, and all of them together as independent errors (the root of the sum of squares).
+
+A changed dimension also gets another mesh, whose noise can be as large as the change. So a dimension moves by more
+than its tolerance, and the parabola through the three answers says what the tolerance does.
 """
 from __future__ import annotations
 
 import copy
 import math
+import re
 import time
 from typing import Any, Callable, Optional
 
@@ -92,6 +96,105 @@ def checked_scatter(scatter: Any) -> dict[str, float]:
     return {name: float(percent) for name, percent in scatter.items()}
 
 
+def checked_dimensions(dimensions: Any, tree: dict, taken: Any = ()) -> list[dict]:
+    """Each dimension with its name, its value now, the steps to solve at and `op(value)`, the edit that sets it."""
+    form = ('{"variable": "Thick", "tolerance": 0.1}, {"feature": "Plate", "param": "depth", "tolerance": 0.1} or '
+            '{"feature": "Outline", "constraint": "c8", "tolerance": 0.1}')
+    if not isinstance(dimensions, list) or not dimensions:
+        raise ValueError(f"dimensions must be a list of {form}.")
+    out: list[dict] = []
+    for row in dimensions:
+        if not isinstance(row, dict) or set(row) not in ({"variable", "tolerance"}, {"feature", "param", "tolerance"},
+                                                         {"feature", "constraint", "tolerance"}):
+            raise ValueError(f"a dimension is {form}, got {row!r}.")
+        size = row["tolerance"]
+        if isinstance(size, bool) or not isinstance(size, (int, float)) or not (size > 0.0 and math.isfinite(size)):
+            raise ValueError(f"tolerance must be above 0, in the unit of the dimension, got {size!r}.")
+        name, value, op, place = _dimension(row, tree)
+        if name in taken or any(name == d["name"] for d in out):
+            raise ValueError(f"{name!r} is there twice.")
+        # A position can be 0, so it says nothing about how far it may move.
+        wide = 5.0 * size if place else min(max(5.0 * size, 0.02 * abs(value)), 0.1 * abs(value))
+        out.append({"name": name, "value": value, "tolerance": float(size), "op": op,
+                    "steps": [wide, float(size)] if wide > size else [float(size)]})
+    return out
+
+
+def _dimension(row: dict, tree: dict) -> tuple[str, float, Callable[[float], dict], bool]:
+    if "variable" in row:
+        name = row["variable"]
+        known = {g["name"]: g["expr"] for g in (tree.get("equations") or {}).get("globals") or []}
+        if name not in known:
+            raise ValueError(f"no variable {name!r} in this part. It has {', '.join(known) or 'none'}.")
+        try:
+            value = float(known[name])
+        except ValueError:
+            raise ValueError(f"{name} is computed ({known[name]}): vary the variables it comes from.") from None
+        return name, value, lambda v: {"op": "eq_set", "name": name, "expr": repr(v)}, False
+    rows = tree.get("features") or []
+    found = [f for f in rows if row["feature"] in (f["id"], f.get("name"))]
+    if len(found) != 1:
+        raise ValueError(f"{'several features are' if found else 'no feature is'} called {row['feature']!r}. "
+                         f"Features: {', '.join(f['id'] + '=' + str(f.get('name')) for f in rows)}.")
+    feature, params = found[0], found[0].get("params") or {}
+    if "constraint" in row:
+        key = row["constraint"]
+        held = {c["id"]: c for c in params.get("constraints") or [] if "value" in c}
+        if key not in held:
+            raise ValueError(f"{row['feature']} has no dimension {key!r}. It has {', '.join(held) or 'none'}.")
+        if held[key].get("driven"):
+            raise ValueError(f"{row['feature']}.{key} only reads a size, it does not set one.")
+        value = _plain(held[key]["value"], f"{row['feature']}.{key}")
+        return f"{row['feature']}.{key}", value, lambda v: {"op": "sketch_set_dim", "sketch": feature["id"], "id": key, "value": v}, False
+    key = str(row["param"])
+    base, index = (m[1], int(m[2])) if (m := re.fullmatch(r"(\w+)\[(\d)\]", key)) else (key, None)
+    now = params.get(base)
+    if index is not None:
+        if not isinstance(now, list) or index >= len(now):
+            raise ValueError(f"{row['feature']} has no {key!r}.")
+        value = _plain(now[index], f"{row['feature']}.{key}")
+        return (f"{row['feature']}.{key}", value,
+                lambda v: {"op": "edit_feature", "id": feature["id"], "params": {base: [*now[:index], v, *now[index + 1:]]}}, True)
+    if now is None or isinstance(now, (bool, str, list)):
+        sizes = [k for k, v in params.items() if isinstance(v, (int, float, dict)) and not isinstance(v, bool)]
+        raise ValueError(f"{row['feature']} has no size {key!r}. It has {', '.join(sizes) or 'none'}.")
+    value = _plain(now, f"{row['feature']}.{key}")
+    return f"{row['feature']}.{key}", value, lambda v: {"op": "edit_feature", "id": feature["id"], "params": {base: v}}, False
+
+
+def _plain(now: Any, name: str) -> float:
+    if isinstance(now, dict):
+        if now.get("expr"):
+            raise ValueError(f"{name} follows {now['expr']}: vary the variable instead.")
+        now = now.get("value")
+    if isinstance(now, bool) or not isinstance(now, (int, float)):
+        raise ValueError(f"{name} is not a number.")
+    return float(now)
+
+
+def with_faces_of(setup: Any, before: list[dict], after: list[dict]) -> Any:
+    """The setup with each face id replaced by that of the same face in the changed part, or ValueError."""
+    def same(rows: list[dict]) -> list[tuple]:
+        return [tuple(f.get(k) for k in ("body", "topo", "owner_feature", "hint_index", "surf")) for f in rows]
+    if same(before) != same(after):
+        raise ValueError("that adds or removes faces, so the faces of the setup cannot be found again")
+    new = {(old["body"], old["sid"]): now["sid"] for old, now in zip(before, after)}
+    alone = {sid: now for (_, sid), now in new.items()}
+
+    def walk(x: Any) -> Any:
+        if isinstance(x, str):
+            return alone.get(x.strip(), x)
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        if isinstance(x, dict):
+            out = {k: walk(v) for k, v in x.items()}
+            if isinstance(x.get("sid"), str):
+                out["sid"] = new.get((x.get("body"), x["sid"].strip()), out["sid"])
+            return out
+        return x
+    return walk(setup)
+
+
 def answers(result: dict) -> dict[str, float]:
     """The numbers of a solver reply that a decision rests on."""
     out: dict[str, float] = {}
@@ -142,8 +245,12 @@ def mesh_errors(result: dict) -> dict[str, float]:
     return {k: float(v) for k, v in out.items() if isinstance(v, (int, float))}
 
 
-def table(base: dict, runs: dict[str, tuple[Optional[dict], Optional[dict]]], scatter: dict[str, float]) -> dict:
-    """The reply: for each number its value, what each input does to it, and the range with all of them."""
+def table(base: dict, runs: dict[str, tuple[Optional[dict], Optional[dict]]], scatter: dict[str, float],
+          nearer: Optional[dict[str, float]] = None) -> dict:
+    """The reply: for each number its value, what each input does to it, and the range with all of them.
+
+    `nearer` has, by input, the share of the solved step that is asked about.
+    """
     nominal, mesh, rows = answers(base), mesh_errors(base), []
     ends = {name: tuple(answers(r) if r else {} for r in pair) for name, pair in runs.items()}
     for key, value in nominal.items():
@@ -152,7 +259,9 @@ def table(base: dict, runs: dict[str, tuple[Optional[dict], Optional[dict]]], sc
             if any(key not in end for end in pair):
                 missing.append(name)
                 continue
-            moves[name] = [round(100.0 * (end[key] / value - 1.0), 2) for end in pair]
+            low, high = (100.0 * (end[key] / value - 1.0) for end in pair)
+            t = (nearer or {}).get(name, 1.0)
+            moves[name] = [round(t * (t * (low + high) + side * (high - low)) / 2.0, 2) for side in (-1, 1)]
         down = [min(0.0, *m) for m in moves.values()]
         up = [max(0.0, *m) for m in moves.values()]
         if key in mesh:  # a frequency reads too high on a coarse mesh, a stress can be off either way
@@ -169,17 +278,19 @@ def table(base: dict, runs: dict[str, tuple[Optional[dict], Optional[dict]]], sc
         if moves:
             row["most_from"] = max(moves, key=lambda n: max(abs(x) for x in moves[n]))
         rows.append(row)
-    return {"scatter_percent": scatter, "results": rows,
+    out = {"results": rows,
             "how": "Each input alone at its low and high end. The range adds them and the mesh error as the root of the sum of "
                    "squares, so it holds for inputs that vary independently, and at the same confidence as the scatter you gave.",
-            "not_varied": "Dimensions, how far real supports and joints give way, the assumptions of the study, and every input "
-                          "not listed. A range is no comparison with a test."}
+            "not_varied": "Every dimension and input not listed, how far real supports and joints give way, and the "
+                          "assumptions of the study. A range is no comparison with a test."}
+    return {"scatter_percent": scatter, **out} if scatter else out
 
 
 class Runner:
     """Solves the setup and its variants one at a time: two at once would split the memory."""
 
-    def __init__(self, solve: tuple[str, str, dict], scatter: dict[str, float], reply: dict, tidy: Callable[[dict], dict]):
+    def __init__(self, solve: tuple[str, str, dict], scatter: dict[str, float], reply: dict, tidy: Callable[[dict], dict],
+                 dimensions: Optional[list[dict]] = None):
         self.kind, self.stage, self.payload = solve
         self.scatter, self.reply, self.tidy = scatter, reply, tidy
         study = self._study(self.payload)
@@ -191,6 +302,9 @@ class Runner:
                 holder["study"] = vary(study, name, 1.0 + end * percent / 100.0)
                 holder["study"].pop("vtu_path", None)
                 self.plan.append((name, end, payload))
+        self.nearer = {d["name"]: d["tolerance"] / d["step"] for d in dimensions or []}
+        for d in dimensions or []:
+            self.plan += [(d["name"], end, payload) for end, payload in zip((-1, 1), d["payloads"])]
         self.done: list = []
         self.job: Optional[str] = None
         self.progress: dict = {"solves_total": len(self.plan), "solves_done": 0}
@@ -221,11 +335,11 @@ class Runner:
             self.done.append((name, end, result))
             self.job = None
             self.progress["solves_done"] = len(self.done)
-        runs = {name: tuple(r for n, _, r in self.done if n == name) for name in self.scatter}
+        runs = {name: tuple(r for n, _, r in self.done if n == name) for name in [*self.scatter, *self.nearer]}
         base = self.done[0][2]
-        out = {"ok": True, **self.reply, **table(base, runs, self.scatter)}
+        out = {"ok": True, **self.reply, **table(base, runs, self.scatter, self.nearer)}
         said = list(base.get("warnings") or [])
-        if any(r and r.get("n_nodes") != base.get("n_nodes") for _, _, r in self.done):
+        if any(r and r.get("n_nodes") != base.get("n_nodes") for name, _, r in self.done if name not in self.nearer):
             said.append("meshes_differ: not every solve got the same mesh, so part of each change comes from the mesh. Set a "
                         "mesh size in the setup, or free some memory, and run it again.")
         if said:
