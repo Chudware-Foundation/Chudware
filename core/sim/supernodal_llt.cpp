@@ -1139,12 +1139,7 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
     const int ns = supernodes();
     const double* ax = A.valuePtr();
     std::atomic<bool> failed{false};
-    const auto is_big = [&](int s) {
-        if (threads == 1) return false;
-        const double k = static_cast<double>(sfirst_[s + 1] - sfirst_[s]) * b_;
-        const double f = k + static_cast<double>(rstart_[s + 1] - rstart_[s]) * b_;
-        return k * f * f > kBigFrontWork;
-    };
+    const auto is_big = [&](int s) { return threads > 1 && big_front(s, b_); };
     const int levels = static_cast<int>(level_start_.size()) - 1;
     for (int l = 0; l < levels && !failed.load(std::memory_order_relaxed); ++l) {
         const int* list = level_order_.data() + level_start_[l];
@@ -1175,6 +1170,12 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
     }
     drop_updates(failed.load() && !changing);
     return !failed.load();
+}
+
+bool SupernodalLLT::big_front(int s, int b) const {
+    const double k = static_cast<double>(sfirst_[s + 1] - sfirst_[s]) * b;
+    const double f = k + static_cast<double>(rstart_[s + 1] - rstart_[s]) * b;
+    return k * f * f > kBigFrontWork;
 }
 
 bool SupernodalLLT::big_block(int s) const { return lstart_[s + 1] - lstart_[s] > kBigBlock; }
@@ -1288,25 +1289,36 @@ bool SupernodalLLT::solve_in_place(double* x) const {
     return lower_solve(x, x) && upper_solve(x, x);
 }
 
-uint64_t SupernodalLLT::update_entries_peak() const {
+uint64_t SupernodalLLT::update_entries_peak(int times) const {
+    const int b = b_ * std::max(1, times);
     const auto entries = [&](int s) {
-        const uint64_t m = static_cast<uint64_t>(rstart_[s + 1] - rstart_[s]) * b_;
-        return m * m;
+        const int m = (rstart_[s + 1] - rstart_[s]) * b;
+        return update_column(m, m);
     };
     uint64_t live = 0, peak = 0;
+    const auto freed = [&](int s) {
+        for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci)
+            if (!kept(child_[ci], s)) live -= entries(child_[ci]);
+    };
     const int levels = static_cast<int>(level_start_.size()) - 1;
     for (const char pass : {char{0}, char{1}})
         for (int l = 0; l < levels; ++l) {
-            // A level's fronts may all allocate before any of them frees a child's update.
-            for (int q = level_start_[l]; q < level_start_[l + 1]; ++q)
-                if (changes_[level_order_[q]] == pass) live += entries(level_order_[q]);
+            const auto each = [&](bool big, const auto& visit) {
+                for (int q = level_start_[l]; q < level_start_[l + 1]; ++q) {
+                    const int s = level_order_[q];
+                    if (changes_[s] == pass && big_front(s, b) == big) visit(s);
+                }
+            };
+            // The small fronts of a level may all allocate before any of them frees a child's update.
+            each(false, [&](int s) { live += entries(s); });
             peak = std::max(peak, live);
-            for (int q = level_start_[l]; q < level_start_[l + 1]; ++q) {
-                const int s = level_order_[q];
-                if (changes_[s] != pass) continue;
-                for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci)
-                    if (!kept(child_[ci], s)) live -= entries(child_[ci]);
-            }
+            each(false, freed);
+            // The big ones follow one by one, as in eliminate().
+            each(true, [&](int s) {
+                live += entries(s);
+                peak = std::max(peak, live);
+                freed(s);
+            });
         }
     return peak;
 }

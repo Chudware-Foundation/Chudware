@@ -3039,7 +3039,7 @@ TEST_CASE("ICCG: a part without supports is not reported as solved by the coarse
 // fills far less than a solid's with the same element count. The element-count model,
 // calibrated on a solid box, refused a 128 x 128 x 4 mm frame at any useful mesh size;
 // the symbolic forecast must see the difference and stay below that model: about 0.4
-// of it with CHOLMOD and 0.7 with the in-tree solver, whose update matrices count too.
+// of it with CHOLMOD and 0.6 with the in-tree solver, whose update matrices count too.
 // It is consulted only where that model refuses, i.e. at sizes like these (480k tet4):
 // on small meshes its assembled-matrix terms dominate and it is the more conservative.
 TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
@@ -3060,7 +3060,8 @@ TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
     CHECK(plate_bytes * 2 < cube_bytes);
     CHECK(plate_bytes < model);
     // A frequency study holds more beside its factor, and was refused at twice the element-count model. Measured on ten-node
-    // elements it peaked at 0.55 to 0.6 of this forecast, both for a thin plate (6.5 GB of 10.6) and for a block (8.6 of 14.8).
+    // elements with the in-tree solver, cubes of 101,901 and 184,372 nodes peaked at 8.0 GB of 9.9 and 18.6 of 21.0, a
+    // tray of 127,711 nodes at 2.3 of 4.3: its bottom is held and so is not factored.
     const uint64_t swinging = chudware::sim::fea_modal_storage_bytes(plate.tets, 4, plate.points.size() / 3, 13);
     CHECK(swinging > plate_bytes);
     CHECK(swinging < 2 * model);

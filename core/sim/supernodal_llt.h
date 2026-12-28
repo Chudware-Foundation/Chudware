@@ -77,9 +77,10 @@ public:
     // Stored factor entries (the dense supernode blocks), for reporting.
     uint64_t factor_entries() const { return static_cast<uint64_t>(lx_size_); }
     // Most entries the update matrices hold at once during factorize(), beside the
-    // factor: each front passes a dense square update to its parent, and the fronts of
-    // one tree level are eliminated together. Those that refactorize() needs again stay.
-    uint64_t update_entries_peak() const;
+    // factor: each front passes the lower half of a dense update to its parent, and the small
+    // fronts of one tree level are eliminated together. Those that refactorize() needs again stay.
+    // `times` > 1 answers for a matrix with a block of that many unknowns in place of each one here.
+    uint64_t update_entries_peak(int times = 1) const;
     int supernodes() const { return static_cast<int>(sfirst_.size()) - 1; }
     // Predicted factorization work, sum over columns of (column count)^2: what the
     // ordering was chosen to minimize, and what a caller should budget time on.
@@ -102,6 +103,7 @@ private:
     void drop_updates(bool all);
     template <class Visit>
     void sweep(bool down, const Visit& visit) const;
+    bool big_front(int s, int b) const;  // with b unknowns per graph node
     bool big_block(int s) const;
     // Whether the update of supernode `c`, a child of `s`, is needed again by refactorize().
     bool kept(int c, int s) const { return changes_[s] && !changes_[c]; }

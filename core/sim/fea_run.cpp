@@ -8536,11 +8536,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         const uint64_t resident = chudware::governor::process_rss_bytes();
         if (storage == 0 || storage > UINT64_MAX - resident) return json{{"ok", false}, {"error", why}};
         if (!chudware::governor::admit(storage + resident, "modal FEA solve", why)) {
-            if (mesh_quality.edge_median_mm > 0.0) {
+            double size_mm = study.value("target_size_mm", 0.0);
+            if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+            if (size_mm > 0.0) {
                 const double room = std::max(1.0, static_cast<double>(chudware::governor::budget_bytes()) - static_cast<double>(resident));
                 char text[160];
                 std::snprintf(text, sizeof text, " A mesh size of about %.2g mm (now %.2g mm) should fit.",
-                              1.1 * mesh_quality.edge_median_mm * std::sqrt(static_cast<double>(storage) / room), mesh_quality.edge_median_mm);
+                              1.1 * size_mm * std::sqrt(static_cast<double>(storage) / room), size_mm);
                 why += text;
             }
             return json{{"ok", false}, {"error", why}};

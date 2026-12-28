@@ -279,6 +279,23 @@ TEST_CASE("a large solve gives the same bits with one thread and with many") {
 #endif
 }
 
+TEST_CASE("the storage forecast counts the updates as they are stored, one triangle of each") {
+    // Two dense groups that meet in a third. The second is eliminated together with it, the first passes it one update.
+    const int side = 400, middle = 400, n = 2 * side + middle;
+    std::vector<Eigen::Triplet<double>> trips;
+    for (int c = 0; c < n; ++c)
+        for (int r = 0; r < n; ++r)
+            if (r / side == c / side || r >= 2 * side || c >= 2 * side) trips.emplace_back(r, c, r == c ? 2.0 * n : -1.0);
+    SpMat A(n, n);
+    A.setFromTriplets(trips.begin(), trips.end());
+    SupernodalLLT llt;
+    REQUIRE(llt.analyze(A));
+    REQUIRE(llt.factorize(A));
+    const double whole = 1.0 * middle * middle;
+    CHECK(llt.update_entries_peak() >= 0.5 * whole);
+    CHECK(llt.update_entries_peak() < 0.65 * whole);
+}
+
 TEST_CASE("springs along one direction leave the unknowns in threes") {
     // As between pressed faces: only the third unknown of a pair of nodes is joined, so the 3x3 blocks have gaps.
     SpMat A = tet10_box(5, 4, 4, 3, 13u);

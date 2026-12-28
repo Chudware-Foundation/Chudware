@@ -245,7 +245,13 @@ uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_pe
         // (2 mm tet10 bracket, 305k nodes: 6.9e7 vs 1.5e8 node-graph entries), so the
         // estimate must come from the solver that will factor.
         long double entries = 0.0L;
+        // Unscaled, the forecast with CHOLMOD came within 8% of the bracket's measured peak
+        // (6.83 GB forecast, 6.30 GB peak), too close for thread workspaces, BLAS buffers and
+        // allocator slack on another machine: there x1.25, as in the element-count model. The
+        // in-tree solver holds exactly what it counts. A cube of 101,901 nodes peaked at
+        // 6.3 GB in a static study, against 7.9 unscaled.
 #ifdef CHUDWARE_WITH_CHOLMOD
+        constexpr long double kMargin = 1.25L;
         {
             const Eigen::SparseMatrix<double> lower = graph;
             CholmodLLT chol;
@@ -258,12 +264,13 @@ uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_pe
             entries = static_cast<long double>(chol.cholmod().lnz);
         }
 #else
+        constexpr long double kMargin = 1.1L;
         {
             SupernodalLLT symbolic;
             if (!symbolic.analyze(graph)) return 0;
             // The multifrontal update matrices live beside the factor while it fills.
             entries = static_cast<long double>(symbolic.factor_entries()) +
-                      static_cast<long double>(symbolic.update_entries_peak());
+                      static_cast<long double>(symbolic.update_entries_peak(3)) / 9.0L;
         }
 #endif
         // Each node pair is a 3x3 block of the displacement system.
@@ -274,11 +281,7 @@ uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_pe
                                    (sizeof(double) + sizeof(int));
         // Load, displacement, residual and recovered stress fields per node.
         const long double vectors = static_cast<long double>(nn) * 3 * 24 * sizeof(double);
-        // x1.25, the element-count model's own safety factor: unscaled, this forecast
-        // plus the resident process came within 8% of the bracket's measured peak
-        // (6.83 GB forecast, 6.30 GB peak), too close for thread workspaces, BLAS
-        // buffers and allocator slack on another machine.
-        const long double total = 1.25L * (factor + matrix + vectors + (64ull << 20));
+        const long double total = kMargin * (factor + matrix + vectors + (64ull << 20));
         return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
                                                              : static_cast<uint64_t>(total);
     } catch (const std::bad_alloc&) {
