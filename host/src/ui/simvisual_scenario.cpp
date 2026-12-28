@@ -1492,7 +1492,7 @@ void buildStates() {
     // Something bolted to the top of the bracket's wall that is not in the model, saved the way an assistant saves it.
     const auto motor = [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
-        d["masses"] = json::array({{{"face", {{"of", "face"}, {"side", "top"}, {"count", 1}}}, {"mass_g", 2500.0}, {"at", {-44, 0, 74}}}});
+        d["masses"] = json::array({{{"face", {{"of", "face"}, {"side", "top"}, {"count", 1}}}, {"mass_g", 2500.0}, {"at", {-44, 0, 74}}, {"size_mm", {30, 50, 36}}}});
         d["mesh_fineness"] = 0.4;
         return true;
     };
@@ -2034,8 +2034,10 @@ void simVisualTick(AppState& st) {
             return;
         }
         if (s.view && s.view[0] == '@' && !g.clicked) problem(std::string("could not click ") + (s.view + 1));
-        if ((s.name == "heat_stress_settings" || s.name == "modal_heat_settings" || s.name == "vibration_ranges_setup") && !g.scrolled) {  // the card stands below the first screen
-            scenario_detail::shotScrollTo(s.name == "vibration_ranges_setup" ? "Face matching" : "Expansion");
+        if ((s.name == "heat_stress_settings" || s.name == "modal_heat_settings" || s.name == "modal_mass_settings" ||
+             s.name == "vibration_ranges_setup") && !g.scrolled) {  // the card stands below the first screen
+            if (s.name == "modal_mass_settings") scenario_detail::shotScrollTo("##kit_check", nullptr, true);  // stands above the size
+            else scenario_detail::shotScrollTo(s.name == "vibration_ranges_setup" ? "Face matching" : "Expansion");
             if (pipingNow() - g.since < 12.0) return;
             g.scrolled = true;
         }

@@ -3431,6 +3431,15 @@ std::string read_attached_masses(const json& study, const std::vector<double>& p
             !std::isfinite(entry["mass_g"].get<double>()) ||
             (entry.contains("at") && !finite_vec3_json(entry["at"])))
             return where + " needs faces, a positive mass_g and, if given, a finite 3-vector 'at'";
+        Eigen::Vector3d size = Eigen::Vector3d::Zero();
+        if (const json given = entry.value("size_mm", json()); !given.is_null()) {
+            if (!finite_vec3_json(given)) return where + ": size_mm must be the lengths of its box along x, y and z";
+            for (int c = 0; c < 3; ++c) size[c] = given[c].get<double>();
+            if (size.minCoeff() < 0.0 || (size.array() > 0.0).count() < 2)
+                return where + ": size_mm must be the lengths of its box along x, y and z, at most one of them 0";
+            if (study.contains("rotation") && !study["rotation"].is_null())
+                return where + ": size_mm does not count in a part that turns. Leave it out, or fuse a body of that size into the part";
+        }
         const FacesetFacetGroups groups = compound_faceset_groups(entry["faces"], points);
         const std::vector<int> ids =
             boundary_faceset_membership(entry["faces"], points, tets, nodes_per_elem, groups);
@@ -3454,6 +3463,7 @@ std::string read_attached_masses(const json& study, const std::vector<double>& p
         FeaAttachedMass mass{entry["mass_g"].get<double>(), tie->centroid, std::move(*tie)};
         if (entry.contains("at"))
             for (int c = 0; c < 3; ++c) mass.at[c] = entry["at"][c].get<double>();
+        mass.inertia = mass.mass_g / 12.0 * (Eigen::Vector3d::Constant(size.squaredNorm()) - size.cwiseAbs2());  // an even box
         attached.push_back(std::move(mass));
     }
     return {};
@@ -8534,12 +8544,15 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 const auto weighed = [&](const FeaModalResult& modes) {
                     const Eigen::Index nodes = 3 * static_cast<Eigen::Index>(root.size());
                     const Eigen::Map<const Eigen::MatrixXd> shapes(modes.mode_shapes.data(), nodes, modes.n_modes);
-                    Eigen::MatrixXd out = Eigen::MatrixXd::Zero(nodes + 3 * static_cast<Eigen::Index>(attached.size()), modes.n_modes);
+                    Eigen::MatrixXd out = Eigen::MatrixXd::Zero(nodes + 6 * static_cast<Eigen::Index>(attached.size()), modes.n_modes);
                     for (Eigen::Index i = 0; i < nodes; ++i) out.row(i) = root[static_cast<std::size_t>(i / 3)] * shapes.row(i);
                     for (std::size_t m = 0; m < attached.size(); ++m)
-                        for (std::size_t i = 0; i < attached[m].tie.nodes.size(); ++i)
-                            out.middleRows<3>(nodes + 3 * static_cast<Eigen::Index>(m)) += std::sqrt(attached[m].mass_g) *
-                                attached[m].tie.follow(points, i, attached[m].at) * shapes.middleRows<3>(3 * attached[m].tie.nodes[i]);
+                        for (std::size_t i = 0; i < attached[m].tie.nodes.size(); ++i) {
+                            const Eigen::Index at = nodes + 6 * static_cast<Eigen::Index>(m);
+                            const auto moved = shapes.middleRows<3>(3 * attached[m].tie.nodes[i]);
+                            out.middleRows<3>(at) += std::sqrt(attached[m].mass_g) * attached[m].tie.follow(points, i, attached[m].at) * moved;
+                            out.middleRows<3>(at + 3) += attached[m].inertia.cwiseSqrt().asDiagonal() * attached[m].tie.turns(points, i) * moved;
+                        }
                     out.colwise().normalize();
                     return out;
                 };

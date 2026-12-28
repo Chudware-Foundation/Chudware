@@ -606,6 +606,8 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
 [C++] `a mass on a wide face swings as if every node of the face carried it`
+[C++] `modal: the size of an attached unit slows how it rocks and twists as the theory says`
+[C++] `the size of an attached unit counts for the frequencies, not for its weight at rest`
 [C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [C++] `modal: the stated mesh error follows the real one`
 [C++] `modal: a thick plate on sliding edges converges to the exact 3-D frequencies`
@@ -1697,6 +1699,28 @@ has no thin-plate assumption, which would give 12,181 Hz for the first. On finer
 theory says 4. Until December 2026 these studies refused such supports, and a clamp instead reads the first beam 45 % too high.
 
 To run it again: `test_fea_verification`, `test_body_load`, `test_end_to_end_theory_live.py`.
+
+### Units mounted on a part
+
+A unit that the part carries is tied to the mean movement and turn of its face, with its mass at its centre of gravity. With its
+outer size (`size_mm`) it also resists turning, as an even box does: `J = m (b² + c²)/12` about each axis. A real unit whose heavy
+parts lie outside, or in the middle, differs from that. Without the size it is a point.
+
+A steel bar of 10 × 10 × 400 mm that weighs next to nothing carries a cube of 100 mm and 500 g on its tip. For each plane the
+theory has two unknowns, the movement and the turn of the tip:
+
+| Motion | Theory | Chudware | As a point |
+|---|---|---|---|
+| Swinging | 20.15 Hz | 20.17 (+0.1 %) | 20.41 |
+| Twisting | 92.89 Hz | 93.32 (+0.5 %) | none |
+| Rocking | 233.3 Hz | 232.3 (−0.4 %) | none |
+| Stretching | 1631 Hz | 1630 (−0.1 %) | 1630 |
+
+As a point the unit has no twisting or rocking frequency at all, so a study would not show the ones at 93 and 233 Hz. The gap
+in twisting comes from the mesh, three elements across the bar here. On a bar of half the length, with a unit of 60 × 80 × 120 mm,
+it was 2.8 % with elements of 5 mm, 0.6 % with 3.3 mm and 0.2 % with 2.5 mm.
+
+To run it again: `test_modal`, `test_body_load`.
 
 ### Supports that give way
 

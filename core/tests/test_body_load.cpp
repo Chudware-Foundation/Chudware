@@ -208,9 +208,46 @@ TEST_CASE("a mass on a wide face swings as if every node of the face carried it"
     REQUIRE_MESSAGE(all.ok, all.error);
     for (std::size_t m = 0; m < 4; ++m) {
         CAPTURE(m);
-        MESSAGE(out["freqs_hz"][m].get<double>(), " ", all.freqs_hz[m], " ", 100 * (out["freqs_hz"][m].get<double>() / all.freqs_hz[m] - 1), " %");
         CHECK(out["freqs_hz"][m].get<double>() == doctest::Approx(all.freqs_hz[m]).epsilon(0.001));
     }
+}
+
+TEST_CASE("the size of an attached unit counts for the frequencies, not for its weight at rest") {
+    const Box bar{0, 0, 0, 200, 10, 10};
+    json s = study({bar}, 3.3, 0.3);  // at 5 mm the bar twists 2.8 % too fast
+    s["material"]["density_g_cm3"] = 1e-4;
+    s["fixtures"].push_back(face(bar, 0, 0.0));
+    s["masses"] = json::array({{{"faces", face(bar, 0, 200.0)}, {"mass_g", 500.0}, {"size_mm", {60, 80, 120}}}});
+    const auto hz = [](const json& study) {
+        const json out = fea_run_modal(study, 4);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        return out["freqs_hz"].get<std::vector<double>>();
+    };
+    // Bending up and down turns it about y, sideways about z.
+    const double EI = kE * 1e4 / 12, L = 200, mass = 500e-6;
+    std::vector<double> theory;
+    for (const double across : {120.0, 80.0}) {
+        const double J = mass / 12 * (60 * 60 + across * across), a = mass * J, b = mass * 4 * EI / L + J * 12 * EI / (L * L * L),
+                     c = 12 * EI * EI / (L * L * L * L), root = std::sqrt(b * b - 4 * a * c);
+        for (const double square : {(b - root) / (2 * a), (b + root) / (2 * a)}) theory.push_back(std::sqrt(square) / (2 * std::acos(-1.0)));
+    }
+    theory.push_back(std::sqrt(kE / 2.6 * 0.140577 * 1e4 / L / (mass / 12 * (80 * 80 + 120 * 120))) / (2 * std::acos(-1.0)));  // twist
+    std::sort(theory.begin(), theory.end());
+    const std::vector<double> got = hz(s);
+    for (std::size_t m = 0; m < 4; ++m) CHECK(got[m] == doctest::Approx(theory[m]).epsilon(0.01));
+
+    s["gravity_g"] = {0, 0, -1};
+    json point = s;
+    point["masses"][0].erase("size_mm");
+    CHECK(most(solved(s), "max_disp_mm") == most(solved(point), "max_disp_mm"));
+    for (const json& bad : {json("large"), json::array({10, 20}), json::array({10, 0, 0}), json::array({-10, 20, 30})}) {
+        s["masses"][0]["size_mm"] = bad;
+        CHECK(fea_run_modal(s, 2).value("error", "").find("size_mm must be the lengths of its box") != std::string::npos);
+    }
+    s["masses"][0]["size_mm"] = {60, 80, 120};
+    s.erase("gravity_g");
+    s["rotation"] = {{"axis", {1, 0, 0}}, {"rpm", 100}};
+    CHECK(fea_run_modal(s, 2).value("error", "").find("does not count in a part that turns") != std::string::npos);
 }
 
 TEST_CASE("a column buckles under its own weight where Greenhill says") {

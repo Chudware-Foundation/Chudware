@@ -1484,7 +1484,8 @@ def _body_loads_text(pulls: dict) -> str:
             bits.append(f"that speed changing by {vec(turn['alpha_rad_s2'])} rad/s2")
     for spec in pulls.get("masses", []):
         bits.append(f"{spec['mass_g']:.4g} g attached"
-                    + (f" at {vec(spec['at'])} mm" if spec.get("at") else ""))
+                    + (f" at {vec(spec['at'])} mm" if spec.get("at") else "")
+                    + (f", {vec(spec['size_mm'])} mm large" if spec.get("size_mm") else ""))
     return "; ".join(bits)
 
 

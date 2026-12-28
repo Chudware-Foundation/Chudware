@@ -1485,13 +1485,15 @@ def _build_mass_specs(d: str, masses) -> list:
             raise ValueError(f'{where} must be {{"face": <query>, "mass_g": <grams>, '
                              f'"at": [x,y,z]}}, got {raw!r}.')
         item = _split_face_list({"mass_g": None, **raw}, where)[0]
-        _reject_ignored_fields(item, {"face", "mass_g", "at"}, where)
+        _reject_ignored_fields(item, {"face", "mass_g", "at", "size_mm"}, where)
         grams = _finite_float(item["mass_g"], f"{where}.mass_g")
         if grams <= 0.0:
             raise ValueError(f"{where}.mass_g must be > 0 grams, got {grams:g}.")
         spec = {"faces": _coupled_faces(d, item["face"]), "mass_g": grams}
         if item.get("at") is not None:
             spec["at"] = _vec3_mm(item["at"], f"{where}.at")
+        if item.get("size_mm") is not None:
+            spec["size_mm"] = _vec3_mm(item["size_mm"], f"{where}.size_mm")
         specs.append(spec)
     return specs
 
@@ -6329,11 +6331,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    The parts are then joined only along them and pass through each other elsewhere, so weld or bond every
                    part that has to stay on. The warning weld_hinge names modes that turn about a weld on one side.
         masses   : what the part carries (a camera, motor or battery), so you do not have to
-                   fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z]}].
-                   Each is a point mass tied to the mean motion of its face, which stays free
-                   to deform. `at` is its center of mass in mm (default: the face centroid);
-                   "faces":[q1,q2] holds ONE mass on several faces. Its own rotary inertia is
-                   not modeled.
+                   fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z],
+                   "size_mm": [40,30,60]}]. Each is tied to the mean motion of its face, which stays
+                   free to deform. `at` is its center of mass in mm (default: the face centroid);
+                   "faces":[q1,q2] holds ONE mass on several faces. size_mm, its outer size along
+                   x, y and z, makes it resist turning like an even box. Without it a unit is a point,
+                   and modes that rock or twist it read too high.
         loads    : the steady load the part vibrates under, as in run_fea_static. Tension raises
                    the frequencies and compression lowers them, to zero where the part buckles, so
                    give every load that presses on a slender or thin part. The stress of tightened

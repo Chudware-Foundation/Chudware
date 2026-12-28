@@ -203,8 +203,9 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   more along x, y and z. The mode with the largest share along an axis is the one to keep away from the
   launcher's own frequencies.
   A bearing that lets a shaft along x slide is {"face": q, "dofs": [1, 2]}: fixing it reads too high.
-  masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
-  battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
+  masses=[{"face": q, "mass_g": 72, "at": [x,y,z], "size_mm": [40,30,60]}] adds what the part carries (camera, motor,
+  battery) at their centers of mass. Do not fuse a stand-in body into the part. size_mm is the outer
+  size of the unit. Without it the unit is a point, and modes that rock or twist it read too high.
   loads and body_loads={"gravity_g":[0,0,-1]} are what the part carries while it vibrates. Tension
   raises the frequencies, compression lowers them to zero where the part buckles. Give them for
   slender and thin parts. A part that buckles under the load is refused.

@@ -991,6 +991,17 @@ bool SimManager::drawLoadFields(AppState &st, const Study &s, SimLoad &ld) {
     if (ld.placed)
       changed |= kit::fieldVec3("at", "Centre of gravity", ld.at,
                                 kit::FieldOpts().withUnit(kit::unitText(u.len)).withScale(u.lenFromMm));
+    if (vibrates(s.type)) {
+      const int lengths = (ld.size[0] > 0.0f) + (ld.size[1] > 0.0f) + (ld.size[2] > 0.0f);
+      const bool wrong = lengths == 1 || std::min({ld.size[0], ld.size[1], ld.size[2]}) < 0.0f;
+      changed |= kit::fieldVec3("size", "Outer size", ld.size,
+                                kit::FieldOpts()
+                                    .withUnit(kit::unitText(u.len))
+                                    .withScale(u.lenFromMm)
+                                    .withIssue(wrong ? "Give all three lengths, or zeros." : nullptr)
+                                    .withTip("Along X, Y and Z. A large unit resists turning, which lowers the frequencies of "
+                                             "shapes that rock or twist it. Zeros: it counts as a point, and those read too high."));
+    }
     return changed;
   }
   if (ld.pressure)

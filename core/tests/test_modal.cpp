@@ -410,6 +410,43 @@ TEST_CASE("modal: an attached mass lowers a cantilever's frequency as beam theor
     }
 }
 
+TEST_CASE("modal: the size of an attached unit slows how it rocks and twists as the theory says") {
+    // A cube on the tip of a beam that weighs almost nothing: for each plane two unknowns, movement and turn of the tip.
+    const double L = 400.0, a = 10.0, E = 210000.0, nu = 0.3, grams = 500.0, side = 100.0;
+    const Mesh10 m = to_tet10(beam_mesh(L, a, 60, 3, 3));
+    std::vector<int> tip;
+    for (int n = 0; n < static_cast<int>(m.pts.size() / 3); ++n)
+        if (std::abs(m.pts[3 * n] - L) < 1e-9) tip.push_back(n);
+    chudware::sim::FeaAttachedMass cube;
+    cube.mass_g = grams;
+    cube.tie = *chudware::sim::RemotePoint::build(m.pts, tip, std::vector<double>(tip.size(), 1.0));
+    cube.at = cube.tie.centroid;
+    const double turning = grams * side * side / 6.0, EI = E * a * a * a * a / 12.0;
+    cube.inertia.setConstant(turning);
+    const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, 1e-4, m.fixed, 6, 10, {}, {cube});
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const double grams_to_tonnes = 1e-6, mass = grams * grams_to_tonnes, J = turning * grams_to_tonnes;
+    Eigen::Matrix2d K, own;
+    K << 12 * EI / (L * L * L), -6 * EI / (L * L), -6 * EI / (L * L), 4 * EI / L;
+    own << mass, 0, 0, J;
+    const Eigen::Vector2d bends = Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::Matrix2d>(K, own).eigenvalues();
+    const double twist = E / (2 * (1 + nu)) * 0.140577 * a * a * a * a / L / J;  // Saint-Venant, square section
+    std::vector<double> theory;
+    for (const double square : {bends(0), bends(0), bends(1), bends(1), twist, E * a * a / L / mass})
+        theory.push_back(std::sqrt(square) / (2 * std::acos(-1.0)));
+    std::sort(theory.begin(), theory.end());
+    for (std::size_t i = 0; i < theory.size(); ++i) {
+        CAPTURE(i);
+        CHECK(r.freqs_hz[i] == doctest::Approx(theory[i]).epsilon(0.005));
+    }
+    // As a point it would swing far too fast in the shapes that turn it.
+    cube.inertia.setZero();
+    const auto point = chudware::sim::fea_modal_solve(m.pts, m.tets, E, nu, 1e-4, m.fixed, 3, 10, {}, {cube});
+    REQUIRE_MESSAGE(point.ok, point.error);
+    CHECK(point.freqs_hz[0] > 1.01 * r.freqs_hz[0]);
+    CHECK(point.freqs_hz[2] > 3 * theory[2]);
+}
+
 TEST_CASE("remote point: nodes on one line cannot carry a moment and are refused") {
     CHECK_FALSE(chudware::sim::RemotePoint::build({0, 0, 0, 1, 0, 0, 2, 0, 0}, {0, 1, 2}, {1, 1, 1}));
 }
@@ -664,6 +701,7 @@ TEST_CASE("modal: the modes together carry all of the mass that can move") {
     chudware::sim::FeaAttachedMass load;
     load.mass_g = 5.0;
     load.at = {40.0, 12.0, 4.0};
+    load.inertia = {900.0, 1400.0, 700.0};
     std::vector<int> end;
     for (int i = 0; i < n; ++i)
         if (m.pts[3 * i] > 30.0 - 1e-9) end.push_back(i);

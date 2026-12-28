@@ -71,11 +71,13 @@ struct FeaModalResult {
     std::string error;  // non-empty when ok==false
 };
 
-// A point mass at `at`, tied to the mean motion of a face. Its own rotary inertia is not modeled.
+// A mass at `at`, tied to the mean motion and turn of a face. `inertia`, g mm^2 about x, y and z through `at`, is what
+// resists turning; a point has none. Not for a part that turns.
 struct FeaAttachedMass {
     double mass_g = 0.0;
     Eigen::Vector3d at = Eigen::Vector3d::Zero();
     RemotePoint tie;
+    Eigen::Vector3d inertia = Eigen::Vector3d::Zero();
 };
 
 // Solve for the lowest n_modes free-vibration modes. BCs arrive resolved (fixed_nodes

@@ -1096,7 +1096,9 @@ def test_sim_run_takes_weight_and_attached_masses():
         assert _await_state(run["job_id"])["state"] == "done"
         return json.loads(_tool("sim_results")(job_id=run["job_id"]))["freqs_hz"][0]
     free = first()
-    assert first(masses=[mass]) < 0.95 * free
+    point = first(masses=[mass])
+    assert point < 0.95 * free
+    assert first(masses=[{**mass, "size_mm": [200, 200, 200]}]) < 0.95 * point  # a large unit resists rocking too
     # A pull raises the frequency, a push lowers it, and so does weight that presses on the part.
     assert first(loads=[{"face": "top", "force": [0, 0, 1e5]}]) > free
     assert first(loads=[{"face": "top", "force": [0, 0, -1e5]}]) < free
@@ -2625,10 +2627,12 @@ def test_a_pressure_with_a_point_is_refused(two_faces):
 def test_attached_masses_are_validated_and_shared(two_faces):
     (spec,) = sim_tools._build_mass_specs(
         "d", [{"faces": ["a", "b"], "mass_g": 72, "at": [1, 2, 3]}])
-    assert spec["mass_g"] == 72 and spec["at"] == [1, 2, 3]
+    assert spec["mass_g"] == 72 and spec["at"] == [1, 2, 3] and "size_mm" not in spec
+    (unit,) = sim_tools._build_mass_specs("d", [{"face": "a", "mass_g": 72, "size_mm": [40, 30, 60]}])
+    assert unit["size_mm"] == [40, 30, 60]
     assert len(spec["faces"]["facesets"]) == 2
     for bad in ({"face": "a"}, {"face": "a", "mass_g": 0}, {"mass_g": 5},
-                {"face": "a", "mass_g": 5, "kg": 1}):
+                {"face": "a", "mass_g": 5, "kg": 1}, {"face": "a", "mass_g": 5, "size_mm": 40}):
         with pytest.raises(ValueError):
             sim_tools._build_mass_specs("d", [bad])
 

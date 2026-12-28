@@ -501,7 +501,7 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
       "/n_nodes",      "/n_elems",    "/freqs_hz",  "/material", "/fixtures",
       "/loads/*/faces", "/loads/*/face"};
   if (takesWeight(s.type))
-    for (const char *key : {"faces", "face", "mass_g", "at"})
+    for (const char *key : {"faces", "face", "mass_g", "at", "size_mm"})
       out.push_back(std::string("/masses/*/") + key);
   // Other names the setup pages read and keep in step with their own.
   for (const char *path :

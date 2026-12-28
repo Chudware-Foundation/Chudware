@@ -155,9 +155,19 @@ void appendMoment(BcGeometry& g, const std::array<float, 3>& c, const std::array
     line(g, c - f.n * (0.35f * r), c + f.n * (0.35f * r));  // the axis it turns about
 }
 
-void appendMass(BcGeometry& g, const std::array<float, 3>& c, float r) {
+void appendMass(BcGeometry& g, const std::array<float, 3>& c, float r, const std::array<float, 3>& box) {
     diamond(g, c, 0.62f * r);
     ring(g, c, {1, 0, 0}, {0, 1, 0}, r, 20);
+    if (!(std::max({box[0], box[1], box[2]}) > 0.0f)) return;
+    for (int k = 0; k < 3; ++k)
+        for (int corner = 0; corner < 4; ++corner) {
+            P from = c;
+            from[(k + 1) % 3] += (corner & 1 ? 0.5f : -0.5f) * box[(k + 1) % 3];
+            from[(k + 2) % 3] += (corner & 2 ? 0.5f : -0.5f) * box[(k + 2) % 3];
+            P to = from;
+            from[k] -= 0.5f * box[k], to[k] += 0.5f * box[k];
+            line(g, from, to);
+        }
 }
 
 void appendSensor(BcGeometry& g, const std::array<float, 3>& c, float r) {

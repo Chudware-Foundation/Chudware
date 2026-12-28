@@ -162,7 +162,8 @@ bool sameValues(const Study &s, const SimLoad &a, const SimLoad &b) {
   if (s.type == StudyType::ThermalFea)
     return a.thermalKind == 1 ? a.hWm2k == b.hWm2k && a.tAmbC == b.tAmbC : a.fluxWm2 == b.fluxWm2;
   if (a.mass)
-    return a.massG == b.massG && a.placed == b.placed && std::equal(std::begin(a.at), std::end(a.at), std::begin(b.at));
+    return a.massG == b.massG && a.placed == b.placed && std::equal(std::begin(a.at), std::end(a.at), std::begin(b.at)) &&
+           std::equal(std::begin(a.size), std::end(a.size), std::begin(b.size));
   return a.pressure ? a.pressureMpa == b.pressureMpa
                     : std::equal(std::begin(a.vec), std::end(a.vec), std::begin(b.vec));
 }

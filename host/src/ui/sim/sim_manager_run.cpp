@@ -1310,7 +1310,7 @@ void SimManager::finishStaticModalPrep(
     for (const auto &load : prep->loads)
       if (load.mass) {
         nlohmann::json mass = {{"faces", facesOf(load)}};
-        copyNativeKeys(mass, load.definition, {"mass_g", "at"});
+        copyNativeKeys(mass, load.definition, {"mass_g", "at", "size_mm"});
         study["masses"].push_back(std::move(mass));
       }
     if (takesHeat(prep->type) && record.contains("temperature")) {

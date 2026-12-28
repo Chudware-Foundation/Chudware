@@ -75,6 +75,11 @@ struct RemotePoint {
                            skew(at - centroid) * inverse_inertia * skew(r));
     }
 
+    // d(turn of the patch about x, y and z) / d(displacement of node i).
+    Eigen::Matrix3d turns(const std::vector<double>& points, std::size_t i) const {
+        return share[i] * inverse_inertia * skew(node(points, nodes[i]) - centroid);
+    }
+
     // d(turn of the patch about the direction `about`) / d(displacement of node i).
     Eigen::Vector3d turn(const std::vector<double>& points, std::size_t i, const Eigen::Vector3d& about) const {
         return share[i] * (inverse_inertia * about).cross(node(points, nodes[i]) - centroid);

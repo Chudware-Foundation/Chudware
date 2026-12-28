@@ -637,6 +637,7 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
     if (ld.mass) {
       nlohmann::json row = {{"faces", faces}, {"mass_g", ld.massG}};
       if (ld.placed) row["at"] = ld.at;
+      if (ld.size[0] != 0.0f || ld.size[1] != 0.0f || ld.size[2] != 0.0f) row["size_mm"] = ld.size;
       if (ld.definition.is_object()) {
         auto native = ld.definition;
         applyTypedChanges(native, ld.typedBaseline, row);
@@ -1113,6 +1114,9 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
         for (int k = 0; k < 3; ++k)
           if ((*at)[k].is_number()) l.at[k] = (*at)[k].get<float>();
       }
+      if (const auto size = row.find("size_mm"); size != row.end() && size->is_array() && size->size() == 3)
+        for (int k = 0; k < 3; ++k)
+          if ((*size)[k].is_number()) l.size[k] = (*size)[k].get<float>();
       const auto faces = row.contains("faces") ? row["faces"] : row.value("face", nlohmann::json());
       if (faces.is_array())
         for (const auto &sel : faces) l.faces.picks.push_back(selFromJson(sel));

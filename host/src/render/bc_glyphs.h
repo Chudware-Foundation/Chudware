@@ -49,9 +49,9 @@ void appendBcFace(BcGeometry& out, const BcSign& sign, const FaceSamples& face, 
 // A turning arrow about `axis` (right-hand rule) round `centre`.
 void appendMoment(BcGeometry& out, const std::array<float, 3>& centre,
                   const std::array<float, 3>& axis, float radius);
-// A carried mass: a solid diamond with a ring.
 void appendSensor(BcGeometry& out, const std::array<float, 3>& centre, float size);
-void appendMass(BcGeometry& out, const std::array<float, 3>& centre, float size);
+// A carried mass: a solid diamond with a ring, in the outline of its box when that is known.
+void appendMass(BcGeometry& out, const std::array<float, 3>& centre, float size, const std::array<float, 3>& box = {});
 // A bolt from under its head to its nut (or into its thread).
 void appendBolt(BcGeometry& out, const std::array<float, 3>& head,
                 const std::array<float, 3>& nut, float diameter, bool tapped);

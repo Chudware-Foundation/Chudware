@@ -124,6 +124,7 @@ struct SimLoad {
     float massG = 100.0f;
     bool placed = false;            // its centre of gravity is given; otherwise it sits on the faces
     float at[3] = {0, 0, 0};        // mm
+    float size[3] = {0, 0, 0};      // mm, of its outer box; 0: a point
     // ThermalFea loads only (structural studies ignore these): heat flux or convection.
     int   thermalKind = 0;          // 0 = heat flux (W/m^2), 1 = convection (h, t_amb)
     float fluxWm2 = 1000.0f;        // W/m^2 (thermalKind 0)
@@ -499,6 +500,7 @@ public:
         render::FaceSamples patch;      // stands here when there is no single model face
         std::vector<float> outline;     // extra lines: the blocks of the contact study
         float diameter = 0.0f;          // bolt
+        std::array<float, 3> size{};    // mass: its outer box, mm, zeros for a point
         bool tapped = false;
         bool selected = false;          // the one open in the pane
         SimNode node = SimNode::Study;  // where its settings are

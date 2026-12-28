@@ -281,7 +281,7 @@ def _setup(study, kind, *, contact_proxy):
     fixtures, loads = data.pop("fixtures", []), data.pop("loads", [])
     data.pop("joint_results", None)
     masses = data.pop("masses", None)
-    out = _table(_rows(data)) + _records("Attached masses", masses, ("mass_g", "at"))
+    out = _table(_rows(data)) + _records("Attached masses", masses, ("mass_g", "at", "size_mm"))
     if kind in {"static", "contact"} and not contact_proxy:
         out += _records("Bolts", data.get("bolts"),
                         ("size", "grade", "preload_n", "torque_nm", "tapped", "engagement_mm", "head", "nut"))

@@ -5626,3 +5626,9 @@ the force on such a support too, and stress beside it counts in the peak. `study
 The fixtures of `run_fea_static`, `run_fea_contact`, `run_fea_fatigue`, `run_fea_modal`, `run_fea_frequency_response`, `run_fea_buckling` and
 `render_study_setup` take the same key. Topology studies refuse it. With `export_system_path` the springs are among `bond_springs`, each to a node
 of its own at the end of `points`, which `fixed_nodes` holds.
+
+## The size of attached masses (2026-12-27, additive)
+
+`study.masses[].size_mm`, `[x, y, z]`: the outer size of the unit along the axes, at most one of them 0. It then resists turning about `at` like an even
+box of that size, in `sim_run_modal` with and without `base_motion` and in `effective_mass`. Without it the unit is a point, as before. A steady load does
+not depend on it. With `rotation` it is refused. `run_fea_modal`, `run_fea_frequency_response` and `body_loads.masses` take it.

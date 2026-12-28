@@ -1005,26 +1005,36 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     }
     Eigen::SparseMatrix<double> own_mass(n_free, n_free);  // of the part, without the attached ones
     own_mass.setFromTriplets(mtrips.begin(), mtrips.end());
-    Eigen::MatrixXd point_follows = Eigen::MatrixXd::Zero(n_free, 3 * static_cast<Eigen::Index>(attached.size()));  // T^T of each
-    // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
+    // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j, and its inertia J, which
+    // turns with them as sum(W_i u_i), adds W_i^T J W_j. All of them together are G G^T.
+    Eigen::MatrixXd carried_by = Eigen::MatrixXd::Zero(n_free, 6 * static_cast<Eigen::Index>(attached.size()));  // G
     for (const FeaAttachedMass& mass : attached) {
-        auto its_follows = point_follows.middleCols<3>(3 * (&mass - attached.data()));
-        std::vector<Eigen::Matrix3d> follow;
-        for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i)
+        auto its_part = carried_by.middleCols<6>(6 * (&mass - attached.data()));
+        const Eigen::Matrix3d inertia = mass.inertia.asDiagonal();
+        std::vector<Eigen::Matrix3d> follow, turn;
+        for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i) {
             follow.push_back(mass.tie.follow(points, i, mass.at));
+            turn.push_back(mass.tie.turns(points, i));
+        }
         const Eigen::Matrix<double, 3, 6> motion = rigid_motion(mass.at);
         whole_mass += mass.mass_g * motion.transpose() * motion;
+        whole_mass.bottomRightCorner<3, 3>() += inertia;
         for (std::size_t i = 0; i < follow.size(); ++i) {
             // The point moves rigidly with the body, so it adds m T_i^T times that motion. An offset
             // mass also loads a DOF across its own axis.
             for (int a = 0; a < 3; ++a) {
                 const int dof = mass.tie.nodes[i] * 3 + a, ra = reduced[dof];
-                const Eigen::Matrix<double, 1, 6> feels = mass.mass_g * follow[i].col(a).transpose() * motion;
-                if (ra >= 0) moved_mass.row(ra) += feels, its_follows.row(ra) += follow[i].col(a).transpose();
+                Eigen::Matrix<double, 1, 6> feels = mass.mass_g * follow[i].col(a).transpose() * motion;
+                feels.tail<3>() += turn[i].col(a).transpose() * inertia;
+                if (ra >= 0) {
+                    moved_mass.row(ra) += feels;
+                    its_part.row(ra).head<3>() += std::sqrt(mass.mass_g) * follow[i].col(a).transpose();
+                    its_part.row(ra).tail<3>() += turn[i].col(a).cwiseProduct(mass.inertia.cwiseSqrt()).transpose();
+                }
                 if (held_row[dof] >= 0) held_moved.row(held_row[dof]) += feels.head<3>();
             }
             for (std::size_t j = 0; j < follow.size(); ++j) {
-                const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
+                const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j] + turn[i].transpose() * inertia * turn[j];
                 const Eigen::Matrix3d out = -mass.mass_g * follow[i].transpose() * across * follow[j];
                 const Eigen::Matrix3d side = mass.mass_g * follow[i].transpose() * coriolis * follow[j];
                 for (int a = 0; a < 3; ++a)
@@ -1330,11 +1340,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         };
         Eigen::MatrixXd moves = spread(moved_mass);
         if (!attached.empty()) {
-            const Eigen::MatrixXd by_points = spread(point_follows);
-            Eigen::MatrixXd between = point_follows.transpose() * by_points;
-            for (std::size_t m = 0; m < attached.size(); ++m)
-                between.diagonal().segment<3>(3 * static_cast<Eigen::Index>(m)).array() += 1.0 / attached[m].mass_g;
-            moves -= by_points * between.ldlt().solve(point_follows.transpose() * moves);
+            const Eigen::MatrixXd by_them = spread(carried_by);
+            Eigen::MatrixXd between = carried_by.transpose() * by_them;
+            between.diagonal().array() += 1.0;
+            moves -= by_them * between.ldlt().solve(carried_by.transpose() * moves);
         }
         for (int i = 0; i < 6; ++i) res.movable_mass[static_cast<std::size_t>(i)] = moved_mass.col(i).dot(moves.col(i));
     }

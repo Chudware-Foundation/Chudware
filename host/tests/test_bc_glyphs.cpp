@@ -210,6 +210,19 @@ DocMesh twoBlocks(float gap) {
     return doc;
 }
 
+void testMassShowsItsBox() {
+    BcGeometry point, box;
+    appendMass(point, {1, 2, 3}, 0.5f);
+    appendMass(box, {1, 2, 3}, 0.5f, {10, 20, 30});
+    CHECK(box.tris == point.tris);
+    CHECK(box.segs.size() == point.segs.size() + 12 * 6);  // the edges
+    for (int k = 0; k < 3; ++k) {
+        float lo = 1e9f, hi = -1e9f;
+        for (size_t i = k; i < box.segs.size(); i += 3) lo = std::min(lo, box.segs[i]), hi = std::max(hi, box.segs[i]);
+        CHECK(std::abs(lo - (float(k + 1) - 5.0f * float(k + 1))) < 1e-4f && std::abs(hi - (float(k + 1) + 5.0f * float(k + 1))) < 1e-4f);
+    }
+}
+
 void testTouching() {
     const FaceSamples meet = touchingPoints(twoBlocks(0), 1, 2, 0.05f);
     CHECK(!meet.points.empty());
@@ -258,6 +271,7 @@ int main() {
     testMomentTurnsRightHanded();
     testEveryKindHasItsOwnShape();
     testBoltAndDashes();
+    testMassShowsItsBox();
     testTouching();
     testCallouts();
     std::printf(failures ? "%d FAILED\n" : "boundary-condition signs: all passed\n", failures);

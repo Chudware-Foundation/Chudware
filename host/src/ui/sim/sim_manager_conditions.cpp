@@ -601,6 +601,11 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
       if (std::isfinite(load.massG) && load.massG > 0.0f)
         c.value = kit::fmtQuantity(load.massG, kit::unitText(kit::Unit::g));
       else c.missing = "No mass set";
+      if (std::max({load.size[0], load.size[1], load.size[2]}) > 0.0f) {
+        c.size = P3{load.size[0], load.size[1], load.size[2]};
+        c.value += ", " + kit::fmtValue(load.size[0], 4) + " \xc3\x97 " + kit::fmtValue(load.size[1], 4) + " \xc3\x97 " +
+                   kit::fmtValue(load.size[2], 4) + " mm";
+      }
       if (load.placed) c.point = P3{load.at[0], load.at[1], load.at[2]};
       else if (load.faces.picks.size() == 1 && nativeFacesetLoad(load)) c.point = middleOf(load.faces.picks[0].selector);
     } else if (load.pressure) {
@@ -940,7 +945,7 @@ const std::vector<SimManager::ConditionBatch> &SimManager::collectConditionBatch
       if (c.sign.kind == BcKind::Force && !empty)
         render::appendBcSign(g, c.sign, {at, {-c.sign.vec[0], -c.sign.vec[1], -c.sign.vec[2]}, FLT_MAX},
                              0.3f * reach, reach);
-      if (c.sign.kind == BcKind::Mass) render::appendMass(g, at, 0.35f * reach);
+      if (c.sign.kind == BcKind::Mass) render::appendMass(g, at, 0.35f * reach, c.size);
       if (c.point)
         for (const auto &face : faces)
           for (std::size_t i = 0; i < face.points.size();
