@@ -84,6 +84,7 @@
       "fea_plastic",
       "fea_prepare",
       "inner_corner",
+      "input_scatter",
       "loose_elements",
       "animation_states",
       "body_load",

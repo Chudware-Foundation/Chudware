@@ -51,6 +51,7 @@ _LABELS = {
     "min_fos_tresca": "Minimum Tresca factor of safety",
     "min_fos_rankine": "Minimum Rankine factor of safety",
     "mesh_order": "Element order", "fr_dir": "Excitation axis", "excitation_dir": "Excitation direction [X, Y, Z]",
+    "scatter": "Inputs may be off by (%)",
     "response_at": "Accelerometers at [X, Y, Z] (mm)",
     "therm_fix_temp_c": "Fixed temperature (°C)", "therm_t_init_c": "Initial temperature (°C)",
     "therm_t_end_s": "End time (s)", "therm_dt_s": "Time step (s)",
@@ -344,6 +345,28 @@ def _accelerometers(result):
                    (level or [{}])[0].get("grms"))
 
 
+def _ranges(ranges):
+    """How far each number moves when the inputs are off as far as the user said."""
+    if not isinstance(ranges, dict) or not ranges.get("results"):
+        return ""
+    entered = [f"{_label(k).lower()} {v:g} %" for k, v in (ranges.get("scatter_percent") or {}).items()]
+    entered += [f"{d['name']} {d['tolerance']:g} mm" for d in ranges.get("dimensions") or []]
+    rows, worst = [], ranges.get("together") or {}
+    for r in ranges["results"]:
+        name = r["label"] + (f" ({r['unit']})" if r.get("unit") else "")
+        moves = ", ".join(f"{k} {low:+g} / {high:+g}" for k, (low, high) in r["percent_at_low_and_high"].items())
+        rows.append((name, r["value"], *r["range"], moves, r.get("mesh_error_percent")))
+    out = (f"<h2>How far the results can move</h2><p>With these inputs off by as much, up or down: {escape(', '.join(entered))}.</p>"
+           + _table(rows, ("Result", "As entered", "Lowest", "Highest", "Moved by each input, low / high end (%)", "Mesh error (%)")))
+    for r in ranges["results"]:
+        both = r.get("percent_together")
+        if both and r["result"] == worst.get("worst_for"):
+            off = ", ".join(f"{k} {v:+g} %" for k, v in worst["inputs_percent"].items())
+            out += (f"<p>Checked with all of them off at once ({escape(off)}): {escape(r['label'])} moves by {both['solved']:g} %. "
+                    f"Adding up the single effects gives {both['added']:g} %.</p>")
+    return out + f"<p>{escape(ranges['how'])}</p><p>Not varied: {escape(ranges['not_varied'])}</p>"
+
+
 def _chart(plot):
     xs, ys = plot["x"], plot["y"]
     if (not isinstance(xs, list) or not isinstance(ys, list) or not xs or len(xs) != len(ys)
@@ -503,6 +526,7 @@ def _build(params):
         parts.append("<aside>This contact study uses the two-block proxy model.</aside>")
     data = {k: v for k, v in result.items() if k not in {"bolts", "welds"}}
     summary = data.pop("summary", {})
+    ranges = _ranges(data.pop("ranges", None))
     shaking = data.pop("shaking", None) or {}
     parts.append("<h2>Results</h2>")
     # Along several axes each has its own tables. A block without axes is that of the one direction.
@@ -595,6 +619,7 @@ def _build(params):
         parts.extend(_chart(plot) for plot in plots)
     parts.append("<h2>Study setup</h2>")
     parts.append(_setup(study, kind, contact_proxy=contact_proxy))
+    parts.append(ranges)
     parts.append(_review(study, result, kind, params.get("review")))
     parts.append("<footer>Review geometry, loads, constraints, model assumptions and convergence "
                  "before using these results for design decisions.</footer></body></html>")

@@ -102,6 +102,22 @@ def test_a_shaken_part_reports_its_stress_and_both_factors():
     assert "together with that of the tightened bolts" in html
 
 
+def test_the_range_of_each_result_is_reported_with_what_was_varied():
+    ranges = {"results": [{"result": "min_fos", "label": "Safety factor", "unit": "", "value": 2.5, "range": [2.125, 2.875],
+                           "percent_at_low_and_high": {"loads": [11.1, -9.09]}, "mesh_error_percent": 3, "most_from": "loads",
+                           "percent_together": {"added": -10.5, "solved": -10.75}},
+                          {"result": "max_disp_mm", "label": "Movement", "unit": "mm", "value": 0.5, "range": [0.45, 0.55],
+                           "percent_at_low_and_high": {"loads": [-10, 10]}}],
+              "scatter_percent": {"loads": 10, "strength": 5}, "dimensions": [{"name": "Plate.depth", "tolerance": 0.1}],
+              "together": {"worst_for": "min_fos", "inputs_percent": {"loads": 8.75}}, "how": "Squares.", "not_varied": "Supports."}
+    html = report("fea_static", {"summary": {"min_fos": 2.5}, "ranges": ranges}, study={"scatter": {"loads": 10}})["html"]
+    for text in ("loads 10 %, strength 5 %, Plate.depth 0.1 mm", "2.125", "2.875", "loads +11.1 / -9.09", "Movement (mm)", "loads +8.75 %",
+                 "moves by -10.75 %", "gives -10.5 %", "Not varied: Supports.", "counts only the inputs listed there"):
+        assert text in html, text
+    assert "No other uncertainty" not in html
+    assert "How far the results can move" not in report("fea_static", {"summary": {"min_fos": 2.5}})["html"]
+
+
 def test_accelerometers_are_reported_along_each_axis():
     places = {"response_at": [{"node": 4, "at_mm": [1.5, 0, 60]}]}
     curve = {"sweep_hz": [4, 5], "accel_g": [7, 8], "at": [{"peak_accel_g": 6.25, "peak_freq_hz": 5, "accel_g": [3, 6.25]}]}

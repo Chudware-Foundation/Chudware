@@ -31,8 +31,8 @@ or averaged. It sets no level to reach: the project does.
 |---|---|---|
 | Use assessment | 1 if the study stays inside [the uses below](#permitted-uses-and-limits) | Earlier, similar studies that were checked |
 | Input pedigree | 0–1: loads and materials are typed in | A source and a scatter for every important input |
-| Uncertainty | 1: the mesh error is estimated, and the report says what else is unknown | The scatter of the inputs, carried through with `run_fea_sensitivity` |
-| Robustness | 0 until inputs are varied | `run_fea_sensitivity` for the important inputs, and inputs varied together |
+| Uncertainty | 1: the mesh error is estimated, and the report says what else is unknown | The scatter of the inputs, entered under "How far inputs may be off" in the study or given to `run_fea_sensitivity` |
+| Robustness | 0 until inputs are varied | The same study: each important input at its low and high end, and all of them off together |
 | Technical review | 0 | A review of this study |
 | Process | 0–1: saved study and report | A documented procedure |
 
@@ -60,10 +60,10 @@ or averaged. It sets no level to reach: the project does.
 | R 26 stay inside the limits, or mark the result | Chudware | Yielded, slid, opened, too coarse, too few modes and similar cases warn or fail, on the result and in the report | A result outside *measured* territory is not marked |
 | R 27 warnings with explanations | Chudware | In the result, the report and the tools' answers | – |
 | R 28, R 29 uncertainty of inputs and results | Both | Mesh error of the peak stress and of each frequency. `run_fea_sensitivity` carries the scatter of materials, loads, masses, damping, friction, preload and dimensions through | Supports that give way |
-| R 30 sensitivity | Both | `run_fea_sensitivity`: each input alone at its low and high end | Inputs changed together, and a button for it in the app |
+| R 30 sensitivity | Both | Each input alone at its low and high end, then all off together the way that is worst for the lowest margin, in the app, the report and `run_fea_sensitivity` | Fatigue studies; dimensions only with the tool |
 | R 31, R 35, R 49, R 39 result assessment and risk | Project | – | – |
 | R 32 warnings to the decision maker | Both | At the top of the report. Unmet criteria, waivers and defects have a field | – |
-| R 33, R 34 uncertainty of the result and how it was found, or a clear statement that there is none | Both | The report gives the mesh error and says that no other uncertainty is in its numbers | – |
+| R 33, R 34 uncertainty of the result and how it was found, or a clear statement that there is none | Both | The report gives the mesh error and, with a scatter entered, the range of every result. Else it says that no other uncertainty is in its numbers | – |
 | R 36 review findings, R 37 qualifications | Project | Fields in the review record | – |
 | R 38 records | Both | Saved studies, and the report with the build of the solver | – |
 
@@ -112,5 +112,5 @@ open report on the same framework by people from the same community,
 In this order:
 
 1. More measured joints: several bolts, welds, then vibration response.
-2. The sensitivity study in the app, and inputs changed together.
+2. How far supports and joints that give way move the result, and the same ranges for fatigue life.
 3. An independent review of the solver evidence. This needs people from outside.

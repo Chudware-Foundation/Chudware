@@ -693,6 +693,63 @@ void drawMovingMass(const Study &s) {
 }
 
 // What each held place takes. `heads`: a name and the engine's list of places, one table each.
+// How far each number moves when the inputs are off as far as the user said (contracts/worker_rpc.md, "How far a result
+// moves with its inputs").
+void drawRanges(const Study &s, const SimManager::UnitSys &u) {
+  const auto ranges = s.advResult.is_object() ? s.advResult.value("ranges", nlohmann::json()) : nlohmann::json();
+  const auto results = sim::jarr(ranges, "results");
+  if (results.empty())
+    return;
+  if (kit::cardBegin("ranges", "How far this can move", "results")) {
+    const auto shown = [&](double v, const std::string &unit) {
+      return unit == "s" ? vibration::timeText(v)
+                         : kit::fmtValue(v * (unit == "MPa" ? u.stressFromMpa : unit == "mm" ? u.lenFromMm : 1.0), unit.empty() ? 3 : 4);
+    };
+    constexpr std::size_t kMost = 12;
+    std::vector<kit::MetricRow> rows;
+    std::vector<std::pair<std::string, std::string>> causes; // what moves which results the most
+    for (const auto &one : results) {
+      if (rows.size() == kMost) break;
+      const std::string unit = one.value("unit", std::string());
+      const auto ends = sim::jarr(one, "range");
+      if (ends.size() != 2) continue;
+      kit::MetricRow row;
+      const std::string label = one.value("label", std::string());
+      row.metric = label + (unit.empty() || unit == "s" ? "" : unit == "MPa" ? " (" + std::string(kit::unitText(u.stress)) + ")"
+                            : unit == "mm" ? " (" + std::string(kit::unitText(u.len)) + ")" : " (" + unit + ")");
+      row.values = {{shown(one.value("value", 0.0), unit)}, {shown(ends[0].get<double>(), unit)}, {shown(ends[1].get<double>(), unit)}};
+      if (const std::string from = one.value("most_from", std::string()); !from.empty()) {
+        auto at = std::find_if(causes.begin(), causes.end(), [&](const auto &c) { return c.first == from; });
+        if (at == causes.end()) at = causes.insert(at, {from, {}});
+        at->second += (at->second.empty() ? "" : "; ") + label;
+      }
+      rows.push_back(std::move(row));
+    }
+    kit::metricTable("ranges", {"As entered", "Lowest", "Highest"}, rows, "Range");
+    if (causes.size() == 1) {
+      kit::dimText(("All of them move most with the " + causes[0].first + ".").c_str());
+    } else {
+      for (const auto &[from, what] : causes) kit::dimText(("Moves most with the " + from + ": " + what + ".").c_str());
+    }
+    std::string entered;
+    const auto scatter = ranges.value("scatter_percent", nlohmann::json::object());
+    for (const auto &[name, percent] : scatter.items())
+      entered += (entered.empty() ? "" : ", ") + name + " " + kit::fmtValue(percent.get<double>(), 3) + " %";
+    for (const auto &one : sim::jarr(ranges, "dimensions"))
+      entered += (entered.empty() ? "" : ", ") + one.value("name", std::string()) + " " + kit::fmtValue(one.value("tolerance", 0.0), 3) + " mm";
+    kit::dimText(("With these off, up or down: " + entered + ".").c_str());
+    for (const auto &one : results)
+      if (const auto both = one.value("percent_together", nlohmann::json());
+          both.is_object() && ranges["together"].value("worst_for", std::string()) == one.value("result", std::string()))
+        kit::dimText(("Checked with all of them off at once, the way that is worst for it: " + one.value("label", std::string()) + " moves by " +
+                      kit::fmtValue(both.value("solved", 0.0), 3) + " %. Adding up the single effects gives " +
+                      kit::fmtValue(both.value("added", 0.0), 3) + " %.").c_str());
+    if (results.size() > rows.size()) kit::dimText("The report lists the rest.");
+    kit::dimText("The mesh error is in it. Not in it: other inputs, how far real supports and joints give way, and what the study assumes.");
+  }
+  kit::cardEnd();
+}
+
 void drawSupports(const std::vector<std::pair<std::string, nlohmann::json>> &tables, bool us) {
   if (std::all_of(tables.begin(), tables.end(), [](const auto &t) { return !t.second.is_array() || t.second.empty(); })) return;
   if (kit::cardBegin("supports", "Forces at the fixtures", "fixture")) {
@@ -1756,6 +1813,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   drawViewportCard(st, s);
 
   // ---- 5. details: adaptive convergence history
+  drawRanges(s, u);
   if (isStatic && !s.adaptPasses.empty()) {
     if (kit::cardBegin("adaptive", "Adaptive refinement")) {
       kit::keyValueRowId("eta", "Global error indicator",
@@ -2364,6 +2422,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                       s.thermTransient ? "Transient conduction" : "Steady conduction",
                       "study_thermal_fea", rows);
   }
+  drawRanges(s, u);
   if (!s.overlayPath.empty()) drawViewportCard(st, s);
   drawMeshSolverCard(s);
   drawAdvisorDisclosure(s);

@@ -139,6 +139,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "sim/numpy_rng.h"
 #include "sim/overlay.h"
 #include "sim/sim_cancel.h"
+#include "sim/input_scatter.h"
 #include "sim/progress.h"
 #include "firmware/firmware_rpc.h"
 #include "sourcing/sourcing.h"
@@ -2261,7 +2262,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // study carries an absolute "vtu_path" — a VTK UnstructuredGrid written
             // there and echoed back as "vtu_path". (overlay/npz are display-only.)
             const json& study = field_or_empty(params, "study");
-            json res = chudware::sim::fea_run_static(study);
+            json res = chudware::sim::solve_with_scatter(study, chudware::sim::fea_run_static);
             // P55b: when the study carries a STEP path, ALSO package a display overlay
             // (best-effort — mirrors the Python worker _static_overlay_path; an overlay
             // failure NEVER fails the solve). Existing result fields are untouched.
@@ -2320,7 +2321,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // "overlay_aicm" already built on the FINAL refined mesh. An optional
             // study "vtu_path" is written from the FINAL pass only.
             const json& study = field_or_empty(params, "study");
-            return emit(chudware::sim::fea_run_adaptive(study), out_json, 0);
+            return emit(chudware::sim::solve_with_scatter(study, chudware::sim::fea_run_adaptive), out_json, 0);
         }
         if (m == "sim_run_fatigue") {
             // High-cycle fatigue study (Goodman/Gerber/Soderberg + S-N life). Reuses
@@ -2328,6 +2329,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // case + strength overrides. The overlay (when a STEP path is present) is
             // packaged inside fea_run_fatigue and returned as "overlay_aicm".
             const json& study = field_or_empty(params, "study");
+            if (study.contains("scatter") || study.contains("variants"))
+                return emit(json{{"ok", false}, {"error", "fatigue: scatter is for static, frequency, vibration and buckling studies. "
+                                                          "Run a static study with it for the range of the stress"}}, out_json, 0);
             json res = chudware::sim::fea_run_fatigue(study);
             return emit(std::move(res), out_json, 0);
         }
@@ -2393,7 +2397,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // optional study "vtu_path" with one 3-vector field per mode.
             const json& study = field_or_empty(params, "study");
             int n_modes = params.value("n_modes", 6);
-            json res = chudware::sim::fea_run_modal(study, n_modes);
+            json res = chudware::sim::solve_with_scatter(
+                study, [&](const json& one) { return chudware::sim::fea_run_modal(one, n_modes); });
             // P55b: when the study carries a STEP path, ALSO package a display overlay of the
             // mode shapes (best-effort; an overlay failure NEVER fails the solve).
             attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
@@ -2426,8 +2431,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 {"reason", "fea_buckling: max_load_factor must be numeric"}},
                             out_json, 0);
             const json& study = field_or_empty(params, "study");
-            json res = chudware::sim::fea_run_buckling(
-                study, params.value("n_modes", 4), params.value("max_load_factor", 1e4));
+            json res = chudware::sim::solve_with_scatter(study, [&](const json& one) {
+                return chudware::sim::fea_run_buckling(one, params.value("n_modes", 4), params.value("max_load_factor", 1e4));
+            });
             attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,
                                                     std::string& why) {
                 return chudware::sim::modal_overlay(

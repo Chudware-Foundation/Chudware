@@ -1571,6 +1571,29 @@ void buildStates() {
         return true;
     };
     s.push_back({"vibration_sensors", "sim_new_freqresp", watched, true});
+    // The same shaking with inputs that are not known exactly, and a static study and one of the frequencies too.
+    const auto uncertain = [threeAxes](AppState& st, json& d) {
+        if (!threeAxes(st, d)) return false;
+        d["adv"]["fr_dir"] = 0;
+        d["scatter"] = {{"stiffness", 3}, {"masses", 5}, {"damping", 30}};
+        return true;
+    };
+    s.push_back({"vibration_ranges", "sim_new_freqresp", uncertain, true});
+    s.push_back({"vibration_ranges_setup", "sim_new_freqresp", uncertain, false});
+    s.push_back({"modal_ranges", "sim_new_modal", [](AppState& st, json& d) {
+        d["masses"] = json::array({{{"faces", json::array({wallInner(st)})}, {"mass_g", 500.0}, {"at", {-15, 0, 35}}}});
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["scatter"] = {{"stiffness", 3}, {"density", 2}, {"masses", 5}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
+    s.push_back({"static_ranges", "sim_new_static", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bottom(st)});
+        d["loads"] = json::array({force(wallTop(st), 0, 0, -1000)});
+        d["scatter"] = {{"loads", 10}, {"strength", 5}, {"stiffness", 3}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    }, true});
     s.push_back({"vibration_sensors_setup", "sim_new_freqresp", watched, false});
     s.push_back({"vibration_shock", "sim_new_freqresp", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
@@ -1991,8 +2014,8 @@ void simVisualTick(AppState& st) {
             return;
         }
         if (s.view && s.view[0] == '@' && !g.clicked) problem(std::string("could not click ") + (s.view + 1));
-        if ((s.name == "heat_stress_settings" || s.name == "modal_heat_settings") && !g.scrolled) {  // the card stands below the first screen
-            scenario_detail::shotScrollTo("Expansion");
+        if ((s.name == "heat_stress_settings" || s.name == "modal_heat_settings" || s.name == "vibration_ranges_setup") && !g.scrolled) {  // the card stands below the first screen
+            scenario_detail::shotScrollTo(s.name == "vibration_ranges_setup" ? "Face matching" : "Expansion");
             if (pipingNow() - g.since < 12.0) return;
             g.scrolled = true;
         }
@@ -2031,7 +2054,8 @@ void simVisualTick(AppState& st) {
         // These stand below the first screen.
         if (const char* below = s.name == "modal_bodies" || s.name == "modal_bolted" ? "Mode" : s.name == "vibration_bolted" ? "Clamped faces"
                                 : s.name == "vibration_welded" ? "Welds in the random vibration"
-                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_sensors" ? "Place" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest" : nullptr) {
+                                : s.name == "vibration_launch" ? "Random vibration" : s.name == "vibration_axes" ? "Axis" : s.name == "vibration_sensors" ? "Place" : s.name == "vibration_load" ? "Copy data as CSV" : s.name == "weight_mass" ? "At rest"
+                                : s.name.find("_ranges") != std::string::npos ? "Range" : nullptr) {
             if (!std::exchange(g.tabled, true)) g.since = pipingNow();
             if (pipingNow() - g.since < (s.name == "modal_bodies" || s.name == "modal_bolted" ? 12.0 : 40.0)) {
                 scenario_detail::shotScrollTo(below, nullptr, true);

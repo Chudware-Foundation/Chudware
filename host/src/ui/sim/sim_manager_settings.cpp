@@ -260,6 +260,32 @@ void addVibration(std::vector<Setting> &out) {
                          "NASA asks for 4."));
 }
 
+// How far each input may be off. The engine then solves the study at both ends of each (core/sim/input_scatter.h).
+std::vector<Setting> scatterSettings(const Study &s, const json &record) {
+  std::vector<Setting> out;
+  if (!takesScatter(s.type)) return out;
+  const auto has = [&](const char *key) { return record.contains(key) && !record[key].empty(); };
+  const bool shakes = s.type == StudyType::FreqResponse, moves = vibrates(s.type), bolted = has("bolts");
+  const auto add = [&](const char *key, const char *label, bool used, const char *tip) {
+    const std::string path = std::string("/scatter/") + key;
+    if (used || !form::valueAt(record, path).is_null())
+      out.push_back(form::number(path, label, "%").above(0.0).atMost(99.0)
+                        .empty("Not checked").prune().tip(tip));
+  };
+  add("stiffness", "Stiffness", true,
+      "Of every material. Metals are often within 3 %.");
+  add("density", "Density", moves || pullsItself(s), "Of every material.");
+  add("strength", "Strength", s.type != StudyType::Modal && s.type != StudyType::Buckling, "Yield, ultimate and endurance strength.");
+  add("expansion", "Thermal expansion", heated(s), "Of every material.");
+  add("loads", "Loads", has("loads") && s.type != StudyType::Modal, "Every force, pressure and moment, but not weight.");
+  add("masses", "Attached masses", has("masses"), "The weight of what is mounted on the part.");
+  add("shaking", "Shaking", shakes, "The levels of the vibration and the shock.");
+  add("damping", "Damping", shakes, "Rarely known well without a test: 30 % and more is usual.");
+  add("friction", "Friction", bolted || solvesFriction(record), "Between bolted and touching faces.");
+  add("preload", "Bolt preload", bolted, "A torque wrench leaves about 25 to 30 %.");
+  return out;
+}
+
 std::vector<Setting> studySettings(const Study &s, const json &record,
                                    const std::vector<form::Choice> &bodies) {
   using T = StudyType;
@@ -477,6 +503,8 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
     out.insert(out.end(), {"/gravity_g", "/rotation/axis", "/rotation/at", "/rotation/rpm", "/rotation/alpha_rad_s2"});
   if (takesHeat(s.type)) // the Heat card
     out.push_back("/temperature");
+  if (takesScatter(s.type)) // the card of its own below
+    out.push_back("/scatter");
   if (s.type == StudyType::Topology)
     return {"/id", "/type", "/runs", "/last_job", "/results", "/result"};
   json typed = typedStudyJson(Study{});
@@ -527,6 +555,19 @@ bool SimManager::drawStudySettings(AppState &st, Study &s, const char *id,
 }
 
 void SimManager::drawParameterEditor(AppState &st, Study &s) {
+  if (const json record = studyToJson(s); takesScatter(s.type)) {
+    const bool some = record.contains("scatter");
+    if (scatterFor_ != s.id || (some && !scatterSome_))
+      scatterOpen_ = some;
+    scatterFor_ = s.id;
+    scatterSome_ = some;
+    if (kit::cardBegin("sim_scatter", "How far inputs may be off", nullptr, &scatterOpen_)) {
+      kit::dimText("Up and down, in percent. The study is solved again at both ends of each, and the results show how far every number "
+                   "moves. Each input adds two solves. Take the figures from a data sheet or a test.");
+      drawStudySettings(st, s, "scatter", scatterSettings(s, record));
+    }
+    kit::cardEnd();
+  }
   if (takeFocus("sim_parameters")) {
     parameterEditorOpen_ = true;
     parameterScrollUntil_ = static_cast<int>(ImGui::GetTime() * 1000.0) + 600;

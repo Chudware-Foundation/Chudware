@@ -73,6 +73,7 @@ struct Setting {
     Setting& required() { optional = false; return *this; }
     Setting& range(double lo, double hi) { minV = lo; maxV = hi; return *this; }
     Setting& atLeast(double lo) { minV = lo; return *this; }
+    Setting& atMost(double hi) { maxV = hi; return *this; }
     Setting& above(double lo) { minV = lo; aboveMin = true; return *this; }
     Setting& startingFrom(json block) { seed = std::move(block); return *this; }
     Setting& prune() { pruneEmpty = true; return *this; }

@@ -20,8 +20,9 @@ inline thread_local std::optional<std::size_t> elements;
 inline thread_local std::chrono::steady_clock::time_point started;
 inline thread_local nlohmann::json probe;
 inline thread_local nlohmann::json body;
+inline thread_local nlohmann::json solve;
 
-// The base sim.progress event: {type, phase, elapsed_s, elements, probe?, body?}. Every
+// The base sim.progress event: {type, phase, elapsed_s, elements, probe?, body?, solve?}. Every
 // emitter builds on it, so extensions only ever ADD keys to this shape.
 inline nlohmann::json event(const char* phase, std::optional<std::size_t> count) {
     if (count) elements = count;
@@ -34,6 +35,7 @@ inline nlohmann::json event(const char* phase, std::optional<std::size_t> count)
     if (elements) out["elements"] = *elements;
     if (!probe.is_null()) out["probe"] = probe;
     if (!body.is_null()) out["body"] = body;
+    if (!solve.is_null()) out["solve"] = solve;
     return out;
 }
 
@@ -49,6 +51,7 @@ inline void set_progress_sink(void (*sink)(const char*, void*), void* user_data)
     progress_detail::elements.reset();
     progress_detail::probe = nullptr;
     progress_detail::body = nullptr;
+    progress_detail::solve = nullptr;
     if (sink) progress_detail::started = std::chrono::steady_clock::now();
 }
 
@@ -61,6 +64,13 @@ inline void set_progress_body(std::size_t index, std::size_t total) {
 }
 
 inline void clear_progress_body() { progress_detail::body = nullptr; }
+
+// Which solve of a study that is solved several times the following events describe (1-based index of total).
+inline void set_progress_solve(std::size_t index, std::size_t total) {
+    if (progress_detail::sink) progress_detail::solve = {{"index", index}, {"total", total}};
+}
+
+inline void clear_progress_solve() { progress_detail::solve = nullptr; }
 
 // True while an event sink is armed on this thread. Callers that would build
 // metrics only for progress (per-constraint tables) check this first.

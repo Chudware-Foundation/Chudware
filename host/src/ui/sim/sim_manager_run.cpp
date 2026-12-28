@@ -324,7 +324,13 @@ static const char *const kSimPreparingStatus = "Preparing model\xe2\x80\xa6";
 
 // Footer stage line of one progress event: the iteration counter while iterating, else the
 // shared stage label (legacy free text when the event names no stage).
-static std::string stageDisplay(const core::SimProgress &ev) {
+static std::string stageDisplay(core::SimProgress ev) {
+  if (ev.solves > 1) {
+    const std::string which = "Solve " + std::to_string(ev.solve) + " of " + std::to_string(ev.solves);
+    ev.solves = 0;
+    const std::string stage = stageDisplay(std::move(ev));
+    return stage.empty() ? which : which + " \xc2\xb7 " + stage;
+  }
   if (ev.hasIteration && ev.stage == "solve.contact")
     return "Solving \xc2\xb7 contact step " + std::to_string(ev.iteration.index);
   if (ev.hasIteration) {
@@ -1269,6 +1275,7 @@ void SimManager::finishStaticModalPrep(
                    {"fineness", "mesh_order", "order", "target_size_mm", "min_size_mm",
                     "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
                     "interfaces", "bond_gap_mm", "contact"});
+    if (takesScatter(prep->type)) copyNativeKeys(study, record, {"scatter"});
     // Without bolts or welds, parts that touch swing together. One that is joined to nothing held is refused by name.
     if (vibrates(prep->type)) {
       const auto has = [&](const char *key) { return record.contains(key) && !record[key].empty(); };
@@ -1960,7 +1967,7 @@ void SimManager::drainSimClientJob(AppState &st) {
                               "reference_load_n", "mesh_quality", "provenance",
                               "fos_note", "vtu_path", "yield_load_factor", "reference_pressure_mpa",
                               "critical_pressure_mpa", "pressure_direction", "mesh_error_percent",
-                              "temperature_load", "critical_temperature"})
+                              "temperature_load", "critical_temperature", "ranges"})
         if (res.contains(key))
           s.advResult[key] = res[key];
       s.summary = "Lowest load factor " + kit::fmtValue(factor, 3);
@@ -2089,7 +2096,7 @@ void SimManager::drainSimClientJob(AppState &st) {
                                        "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm",
                                        "bolts", "welds", "contact", "plasticity", "body_load", "steady_load", "temperature_load",
                                        "effective_mass", "all_modes_counted", "n_rigid_modes", "joint", "reactions",
-                                       "mesh_error_percent"});
+                                       "mesh_error_percent", "ranges"});
       if (s.nNodes <= 0 || s.nDof <= 0 ||
           (s.type != StudyType::Modal && s.nElems <= 0) ||
           (s.type == StudyType::Modal &&
@@ -2388,7 +2395,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
   nlohmann::json modalEvidence = nlohmann::json::object();
   copyNativeKeys(modalEvidence, modalRes,
                  {"provenance", "mesh_quality", "input_hash", "warnings", "overlay_aicm", "bolts", "joint",
-                  "mesh_error_percent"});
+                  "mesh_error_percent", "ranges"});
   st.rpc.call(
       "sim_freq_response", params,
       [this, &st, sid, docId, prep, modalEvidence = std::move(modalEvidence),
@@ -2468,7 +2475,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
           stu.advResult = r.result;
           stu.advResult["modal_evidence"] = modalEvidence;
           stu.advResult["shaking"] = shaking;
-          copyNativeKeys(stu.advResult, modalEvidence, {"bolts", "joint"});
+          copyNativeKeys(stu.advResult, modalEvidence, {"bolts", "joint", "ranges"});
           stu.advisor = parseAdvisor(r.result);
           stu.warnings = savedresult::warnings(modalEvidence);
           if (const std::string band = r.result.value("band_warning", std::string()); !band.empty())

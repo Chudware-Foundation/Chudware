@@ -1443,8 +1443,8 @@ if(CHUDWARE_WITH_OCCT)
       sim/loose_elements.cpp
       sim/inner_corner.cpp
       sim/mesh_size_band.cpp
-      sim/stress_path.cpp
       sim/shaking_study.cpp
+      sim/input_scatter.cpp
       sim/body_load.cpp
       sim/heat_load.cpp
       sim/fea_run.cpp
@@ -1719,6 +1719,16 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME fixed_face_stress COMMAND test_fixed_face_stress)
     set_tests_properties(fixed_face_stress PROPERTIES
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    # How far an answer moves with its inputs.
+    add_executable(test_input_scatter tests/test_input_scatter.cpp)
+    target_include_directories(test_input_scatter PRIVATE ${doctest_SOURCE_DIR})
+    target_link_libraries(test_input_scatter PRIVATE chudware_mesh)
+    set_target_properties(test_input_scatter PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_polymesh_stage_runtime(test_input_scatter)
+    add_test(NAME input_scatter COMMAND test_input_scatter)
+    set_tests_properties(input_scatter PROPERTIES ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     # Loose elements: a fixture or load on elements that hang on the part by their corners is
     # refused or named, and a headline value there is marked with the value elsewhere.
@@ -3110,7 +3120,7 @@ target_sources(chudware_sim PRIVATE sim/fea_friction.cpp)
 # sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
 # thread and grade tables so the two cannot disagree about a bolt.
 target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp sim/fea_welds.cpp sim/weld_fatigue.cpp sim/flow_zone.cpp sim/fea_vibration.cpp
-  sim/fixed_face_stress.cpp sim/shaken_joint.cpp sim/shaken_welds.cpp sim/support_forces.cpp)
+  sim/fixed_face_stress.cpp sim/shaken_joint.cpp sim/shaken_welds.cpp sim/stress_path.cpp sim/support_forces.cpp)
 target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with

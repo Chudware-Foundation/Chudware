@@ -85,8 +85,12 @@ def not_known(study: dict, result: dict) -> list[str]:
     if not lines:
         lines.append("The error of the mesh was not estimated. Solve again with smaller elements to see it.")
     damping = ", the damping" if study.get("type", "").removeprefix("fea_") in ("freq_response", "frequency_response") else ""
-    lines.append(f"No other uncertainty is in these numbers: not the scatter of the material, the loads and the dimensions{damping}, "
-                 "and not how far real supports and joints give way.")
+    if (result.get("ranges") or {}).get("results"):
+        lines.append("How far the results can move counts only the inputs listed there, and not how far real supports and joints "
+                     "give way.")
+    else:
+        lines.append(f"No other uncertainty is in these numbers: not the scatter of the material, the loads and the dimensions{damping}, "
+                     "and not how far real supports and joints give way.")
     lines.append("This model was not compared with a measurement of this part, unless the review record says so.")
     return lines
 

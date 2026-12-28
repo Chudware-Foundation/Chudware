@@ -2811,6 +2811,7 @@ _FOS_CAP = 15.0
 # They are forwarded VERBATIM into the reply and into the persisted study: an evidence packet
 # must show what the solver reported, not a value this file re-derived. A key the engine did
 # not send stays ABSENT rather than becoming a null the reader has to interpret.
+#   ranges        how far the numbers move with the inputs of study.scatter and study.variants
 #   contact       the unilateral-contact block of a run_fea_contact solve: candidate vs
 #                 active pair counts, iterations, converged, per-body-pair resultant and
 #                 peak pressure, held_by_contact_only, and the tangential-stabilizer share
@@ -2829,6 +2830,7 @@ _EVIDENCE_KEYS = (
     "welds",
     "plasticity",
     "material",
+    "ranges",
 )
 
 
@@ -3962,59 +3964,64 @@ def _refusal_evidence(job_id: str) -> dict:
         "unfixed_islands", "provenance", "n_elems", "n_nodes") if key in refusal}
 
 
-def _changed_parts(doc_id: str, dimensions, setup: dict, taken, prepare) -> list:
-    """The dimensions of run_fea_sensitivity, each with the solves of the part at its low and high end.
+def _changed_parts(doc_id: str, dimensions, setup: dict, prepare) -> list:
+    """study.variants for the dimensions of run_fea_sensitivity: the part at the low and at the high end of each.
 
     They are built on a copy, so the document of the user never changes.
     """
     def faces() -> list:
         return cb.call("doc_query", {"doc_id": copy_id, "query": {"of": "face"}}).get("matches", [])
 
+    def change(row: dict, value: float) -> dict:
+        return cb.call("doc_apply_ops", {"doc_id": copy_id, "with_tess": False, "ops": [row["op"](value)]})
+
+    def study_at(row: dict, value: float) -> dict:
+        if refusal := _engine_reply_failure(change(row, value)):
+            raise ValueError(refusal["error"])
+        return prepare({**fea_sensitivity.with_faces_of(setup, before, faces()), "doc_id": copy_id})
+
+    out: list = []
     copy_id = _clone_detached(doc_id, "run_fea_sensitivity")
     try:
         tree = cb.call("doc_tree", {"doc_id": copy_id}).get("tree") or {}
         if not str(tree.get("schema") or "").startswith("aicad.part"):
             raise ValueError("dimensions can be varied in a part, not in an assembly.")
-        rows, before = fea_sensitivity.checked_dimensions(dimensions, tree, taken), faces()
-
-        def built(row: dict, value: float) -> dict:
-            made = cb.call("doc_apply_ops", {"doc_id": copy_id, "with_tess": False, "ops": [row["op"](value)]})
-            if refusal := _engine_reply_failure(made):
-                raise ValueError(refusal["error"])
-            asked = fea_sensitivity.with_faces_of(setup, before, faces())
-            solve, said = prepare({**asked, "doc_id": copy_id})
-            if solve is None:
-                raise ValueError(str(json.loads(said).get("error")))
-            return solve[2]
-
-        for row in rows:
+        before = faces()
+        for row in fea_sensitivity.checked_dimensions(dimensions, tree):
+            value = row["value"]
             for step in row["steps"]:
+                ends = [value - step, value + step]
                 try:
-                    row["payloads"] = [built(row, row["value"] + side * step) for side in (-1, 1)]
-                    row["step"] = step
+                    low, high = (study_at(row, end) for end in ends)
                     break
                 except Exception as e:  # noqa: BLE001 — a smaller step may still build
-                    refused = f"{row['name']} at {row['value']:g} -/+ {step:g}: {e}"
+                    refused = f"{row['name']} at {value:g} -/+ {step:g}: {e}"
                 finally:
-                    cb.call("doc_apply_ops", {"doc_id": copy_id, "with_tess": False, "ops": [row["op"](row["value"])]})
+                    change(row, value)
             else:
                 raise ValueError(refused)
-        return rows
+            out.append({"name": row["name"], "value": value, "tolerance": row["tolerance"], "solved_at": ends,
+                        "share": row["tolerance"] / step, "low": low, "high": high})
+        return out
     finally:
         cb.call("doc_close", {"doc_id": copy_id})
 
 
-#: run_fea_sensitivity sets a list here to get the solve that a tool has prepared, instead of having it run.
+#: run_fea_sensitivity sets a list here to get the study that a tool has prepared, instead of having it solved.
 _PREPARED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("prepared_solve", default=None)
+#: ... and here what it adds to the study of that tool.
+_ALSO_IN_STUDY: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("also_in_study", default=None)
 
 
 def _run_solve(
     kind: str, stage: str, payload: dict, meta: dict, *, background: bool, doc_id
 ) -> dict:
     """Start one durable solve, and either hand back its id or wait out the sync budget."""
+    study = (payload.get("params") or payload)["study"] if _PREPARED.get() is not None or _ALSO_IN_STUDY.get() else {}
     if (prepared := _PREPARED.get()) is not None:
-        prepared.append((kind, stage, payload))
-        return {"ok": True, "doc_id": doc_id, "notes": _job_notes({"meta": meta})[-1]}
+        prepared.append(study)
+        return {"ok": True}
+    study.update(_ALSO_IN_STUDY.get() or {})
     if background:
         return _started(simjobs.start(kind, stage, payload, meta), doc_id)
     out = solve_durable_or_handoff(kind, stage, payload, meta)
@@ -4030,7 +4037,7 @@ def _run_solve(
 #: sim_results/sim_status resolve them from the same table get_job reads — an id a sim
 #: tool returned must never come back "unknown" from the sim tools.
 _THREAD_JOB_PREFIX = "job-"
-_THREAD_SIM_KINDS = frozenset({"fea_convergence", "fea_sensitivity", "motion_fea_sweep"})
+_THREAD_SIM_KINDS = frozenset({"fea_convergence", "motion_fea_sweep"})
 _THREAD_STATES = {"running": simjobs.RUNNING, "done": simjobs.DONE, "error": simjobs.FAILED}
 
 
@@ -8487,17 +8494,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     ) -> str:
         """How far an FEA answer moves when the inputs are not exactly what was entered.
 
-        Solves the setup as given, then once with each uncertain input at its low and once at its high end:
-        1 + 2 x inputs solves, one at a time. Use it before a margin or a frequency is relied on, and for
-        the uncertainty and sensitivity that a design review or NASA-STD-7009B asks for.
+        Solves the setup as given, once with each uncertain input at its low and once at its high end, and
+        once with all of scatter off together: 2 + 2 x inputs solves. Use it before a margin or a frequency is
+        relied on, and for the uncertainty and sensitivity that a design review or NASA-STD-7009B asks for.
 
         analysis : "static", "contact", "modal" or "vibration".
         setup    : the arguments of run_fea_static, run_fea_contact, run_fea_modal or
                    run_fea_frequency_response, e.g. {"fixtures": ["bottom"], "material": "6061-T6"}.
         scatter  : percent above and below, by input, e.g. {"stiffness": 3, "damping": 40}:
                    stiffness (E), density, strength (yield, ultimate, endurance), expansion, loads (forces,
-                   pressures, moments), masses, shaking (level in g), damping, friction, preload (needs
-                   preload_n or torque_nm on every bolt). Ask the user or take it from a data sheet, a drawing or a test,
+                   pressures, moments), masses, shaking (level in g), damping, friction, preload
+                   (of every bolt). Ask the user or take it from a data sheet, a drawing or a test,
                    and say where it comes from. All of them at the same confidence, e.g. two
                    standard deviations.
         dimensions : sizes of the part and how far each may be off, above and below, in its own unit (mm or
@@ -8507,16 +8514,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    Name the faces of fixtures, loads and bolts: points stay where they are. A single
                    part, not an assembly. Give scatter, dimensions or both.
 
-        Returns results[]: {result, value, percent_at_low_and_high: {input: [low, high]}, range, range_percent,
-        mesh_error_percent, most_from}. result is mode_1_hz..., max_von_mises_mpa, min_fos, max_disp_mm,
-        slip_safety_factor or weld_used, for a vibration with "sine.", "random." or "shock." in front, there
-        also endurance_fos and life_s. A factor of 15 or more is left out. range adds the
-        inputs and the mesh error as the root of the sum of squares: right for inputs that vary
-        independently. Modes are compared by number: two that swap places show as a change of both.
-        A dimension gives another mesh, so it is solved at solved_at, farther off than its tolerance, and scaled
-        back: that keeps the mesh out of its effect. Quote
-        the range with the result, and not_varied with the range. A long run hands back a job: poll
-        get_job. Nothing is saved as a study.
+        Returns the reply of that analysis, saved as its study, with ranges: {results[], together, scatter_percent,
+        dimensions, how, not_varied}. results[] is {result, label, unit, value, percent_at_low_and_high: {input: [low, high]},
+        range, range_percent, mesh_error_percent, most_from, percent_together}. result is mode_1_hz..., max_von_mises_mpa, min_fos,
+        max_disp_mm, slip_safety_factor, bolt_used or weld_used, for a vibration with "sine.", "random." or "shock." in
+        front, there also endurance_fos and life_s. A factor of 15 or more is left out. range adds the inputs and the
+        mesh error as the root of the sum of squares: right for inputs that vary independently. percent_together
+        compares that sum with a solve where all of scatter is off at once, in the way that is worst for
+        together.worst_for; the warning inputs_act_together says where they disagree. Modes are compared by number: two
+        that swap places show as a change of both. A dimension gives another mesh, so it is solved at solved_at,
+        farther off than its tolerance, and scaled back: that keeps the mesh out of its effect. Quote the range with
+        the result, and not_varied with the range. A long run hands back a job: poll get_job.
         """
         try:
             solvers = {"static": run_fea_static, "contact": run_fea_contact, "modal": run_fea_modal,
@@ -8526,43 +8534,34 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             setup = require_mapping(coerce_json_or_repr(setup), "setup", f"the arguments of {solvers[analysis].__name__}")
             if scatter is None and dimensions is None:
                 raise ValueError("Give scatter, dimensions or both: what may be off, and how far.")
-            scatter = {} if scatter is None else fea_sensitivity.checked_scatter(coerce_json_or_repr(scatter))
             known = inspect.signature(solvers[analysis]).parameters
             if unknown := sorted(set(setup) - set(known)):
                 raise ValueError(f"{solvers[analysis].__name__} takes no {unknown[0]!r}.")
-            if files := sorted({"vtu_path", "export_system_path"} & set(setup)):
-                raise ValueError(f"A sensitivity study writes no files: leave {files[0]} out of setup.")
 
-            def prepare(asked: dict) -> tuple[Optional[tuple], str]:
+            def prepare(asked: dict) -> dict:
                 prepared: list = []
                 token = _PREPARED.set(prepared)
                 try:
                     said = solvers[analysis](**{**asked, "background": False})
                 finally:
                     _PREPARED.reset(token)
-                return (prepared[0] if prepared else None), said
+                if not prepared:
+                    raise ValueError(str(json.loads(said).get("error")))
+                return prepared[0]
 
-            sizes = [] if dimensions is None else _changed_parts(
-                _doc(setup.get("doc_id")), coerce_json_or_repr(dimensions), setup, scatter, prepare)
-            solve, said = prepare(setup)
-            if solve is None:
-                return said  # the setup was refused, in words
-            reply = json.loads(said)
-            notes = reply.pop("notes", [])
-            reply.pop("ok", None)
-            if sizes:
-                reply["dimensions"] = [{"name": d["name"], "value": d["value"], "tolerance": d["tolerance"],
-                                        "solved_at": [d["value"] - d["step"], d["value"] + d["step"]]} for d in sizes]
-            run = fea_sensitivity.Runner(solve, scatter, {**reply, "analysis": analysis},
-                                         lambda out: _interpreted(out, notes), sizes)
-            out = None if background else run.pump(time.time() + _inline_budget_s())
-            if out is None:
-                jid = _start_job("fea_sensitivity", lambda: run.pump(None), run.progress)
-                out = {"ok": True, **reply, "state": "running", "job_id": jid, "solves_total": len(run.plan),
-                       "note": f"{len(run.plan)} solves, one at a time. Poll get_job('{jid}'): progress has solves_done, and "
-                               "result is the table. sim_cancel(progress.current_job_id) stops it. Start no other study "
-                               "meanwhile.",
-                       "next_actions": [f"get_job('{jid}')"]}
-            return _dumps(out)
+            more: dict = {}
+            if scatter is not None:
+                more["scatter"] = require_mapping(coerce_json_or_repr(scatter), "scatter", '{"stiffness": 3, "loads": 10}')
+                if not more["scatter"]:
+                    raise ValueError('scatter must be percent by input, e.g. {"stiffness": 3, "loads": 10}.')
+            if dimensions is not None:
+                files = {"vtu_path", "export_system_path"}
+                more["variants"] = _changed_parts(_doc(setup.get("doc_id")), coerce_json_or_repr(dimensions),
+                                                  {k: v for k, v in setup.items() if k not in files}, prepare)
+            token = _ALSO_IN_STUDY.set(more)
+            try:
+                return solvers[analysis](**{**setup, "background": background})
+            finally:
+                _ALSO_IN_STUDY.reset(token)
         except Exception as e:  # noqa: BLE001
             return _err(e)

@@ -120,7 +120,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   run_fea_sensitivity(analysis="modal", setup={...}, scatter={"stiffness": 3, "density": 2}) solves the same setup
-  with each input at its low and high end. Quote its range beside a frequency or margin that a decision rests on,
+  with each input at its low and high end and with all of them off at once. Quote its range beside a frequency or margin that a decision rests on,
   and say where the scatter comes from. dimensions=[{"feature": "Plate", "param": "depth", "tolerance": 0.1}] does the
   same for sizes of the part, on a copy of it. Supports that give way are not in it.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the

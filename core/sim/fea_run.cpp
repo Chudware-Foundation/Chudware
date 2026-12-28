@@ -4613,7 +4613,7 @@ static nlohmann::json fea_run_static_impl(
                                   "mesh with plasticity at an explicit mesh_size_mm."}};
     }
     std::vector<BoltSpec> bolt_specs;
-    double bolt_friction = 0.15;
+    double bolt_friction = kBoltFriction;
     if (study.contains("bolts")) {
         std::string error;
         if (!parse_bolts(study["bolts"], bolt_specs, error))

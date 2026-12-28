@@ -9500,6 +9500,8 @@ def _persist_study(doc_id: str, record: dict, *, raise_errors: bool = False) -> 
     EVERY failure, for callers (simulate_motion) that must report a study that did not persist.
     """
     _stamp_result(record)
+    if scatter := (record.get("ranges") or {}).get("scatter_percent"):
+        record["scatter"] = scatter  # an input, so the app solves the study again with it
     try:
         rid = record.get("id")
         name = record.get("name", "")

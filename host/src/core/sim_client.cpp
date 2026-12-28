@@ -72,6 +72,11 @@ void parseNativeProgress(const nlohmann::json& d, SimProgress& ev) {
         if (n >= 0) ev.elements = n;
     }
 
+    if (auto one = d.find("solve"); one != d.end() && one->is_object()) {
+        ev.solve = jint(*one, "index");
+        ev.solves = jint(*one, "total");
+    }
+
     auto itIt = d.find("iteration");
     if (itIt != d.end() && itIt->is_object()) {
         const auto& j = *itIt;

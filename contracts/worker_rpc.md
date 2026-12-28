@@ -5514,20 +5514,32 @@ one more solve. The warning `joint_matters:` names the modes for which it is mor
 
 ## How far a result moves with its inputs (2026-12-27, additive)
 
-`run_fea_sensitivity {analysis, setup, scatter, background?}` is a tool, not an engine method. It takes the study that `run_fea_static`,
-`run_fea_contact`, `run_fea_modal` or `run_fea_frequency_response` would solve for `setup`, solves it as given and with each input of `scatter`
-(percent) at its low and high end, one solve at a time, and returns `results[] {result, value, percent_at_low_and_high, range, range_percent,
-mesh_error_percent?, most_from, not_known_for?}`, `scatter_percent`, `how` and `not_varied`. `ok` is false with `failed[]` when a variant did not
-solve. A run past the call budget returns `{state: "running", job_id}`, and `get_job` then gives the same reply. It saves no study and writes no
-files. The warning `meshes_differ:` means that part of a change comes from the mesh.
+`study.scatter` of `sim_run_static`, `sim_run_adaptive`, `sim_run_modal` and `sim_run_buckling` is an object: percent above and below, by input. The
+inputs are `stiffness`, `density`, `strength`, `expansion`, `loads`, `masses`, `shaking`, `damping`, `friction` and `preload`; each has to be in the
+study. `preload` and `friction` also vary the default of bolts that name none. The study is solved as given, once with each input at its low and once at its high end, and, with two inputs or more, once with all of them
+off together. `sim_run_fatigue` refuses it. The result is that of the study as given, with `ranges`:
+- `results[] {result, label, unit, value, percent_at_low_and_high, range, range_percent, mesh_error_percent?, most_from, not_known_for?, percent_together?}`. The
+  range adds the inputs and the mesh error as the root of the sum of squares. `result` is `mode_1_hz` to `mode_6_hz`, `critical_load_factor`,
+  `max_von_mises_mpa`, `min_fos`, `max_disp_mm`, `slip_safety_factor`, `bolt_used` or `weld_used`, for a vibration with `sine.`, `random.` or
+  `shock.` before it, along several axes also `X.`, `Y.` or `Z.`; there `endurance_fos` and `life_s` too. `label` says it in words. Factors of 15 and
+  more and lives of 1e9 s are left out: the solver names nothing higher.
+- `together {worst_for, label, inputs_percent}`: the solve with all inputs off at once, each by the share of its scatter that is worst for `worst_for` and
+  that the root of the sum of squares stands for. `percent_together {added, solved}` compares it with the sum of the single effects.
+- `scatter_percent`, `how`, `not_varied`, and `failed[] {input, end, error}` when a changed study did not solve.
+The warnings are `ranges_incomplete:`, `meshes_differ:` (a part of each change comes from the mesh) and `inputs_act_together:` (the sum is not right for
+the numbers named). `sim.progress` events have `solve {index, total}` meanwhile.
 
-It also takes `dimensions[]`, with or without `scatter`: `{variable, tolerance}`, `{feature, param, tolerance}` (`param` may be one number of a
-place, `at[0]`) or `{feature, constraint, tolerance}`, the tolerance in the unit of the dimension. The part is changed on a copy, and each face of
-`setup` is found again by the feature that made it. A dimension is solved at 5 times its tolerance or 2 % of its value, whichever is more, but at
-most 10 % of its value and never less than its tolerance, and at its tolerance where the part cannot be built so far off. A parabola through the
-three answers then gives the effect of the tolerance, so that the other mesh hardly counts. The reply has
-`dimensions[] {name, value, tolerance, solved_at: [low, high]}`, and `name` is the input in `results`. A dimension that adds or removes faces is
-refused. Points written as coordinates stay where they are.
+`study.variants[] {name, low, high, share, value?, tolerance?, solved_at?}` does the same for a changed part: `low` and `high` are whole studies, and
+`share`, above 0 and at most 1, is how much of that change is asked about. A parabola through the three answers gives it. `ranges.dimensions[]` repeats
+`name`, `value`, `tolerance` and `solved_at`.
+
+The tool `run_fea_sensitivity {analysis, setup, scatter?, dimensions?, background?}` adds both to the study that `run_fea_static`, `run_fea_contact`,
+`run_fea_modal` or `run_fea_frequency_response` makes of `setup`, and gives the reply of that tool. `dimensions[]` is `{variable, tolerance}`,
+`{feature, param, tolerance}` (`param` may be one number of a place, `at[0]`) or `{feature, constraint, tolerance}`, the tolerance in the unit of the
+dimension. The part is changed on a copy, and each face of `setup` is found again by the feature that made it. A dimension is solved at 5 times its
+tolerance or 2 % of its value, whichever is more, but at most 10 % of its value and never less than its tolerance, and at its tolerance where the part
+cannot be built so far off: so the other mesh hardly counts. A dimension that adds or removes faces is refused. Points written as coordinates stay
+where they are.
 
 ## Bolts that bend (2026-12-27, additive)
 

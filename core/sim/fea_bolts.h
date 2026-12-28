@@ -43,6 +43,9 @@ struct BoltSpec {
     double section_modulus() const { return area * std::sqrt(area / kBoltPi) / 4.0; }  // of the thread, mm^3
 };
 
+// The friction between bolted faces when the study gives none.
+inline constexpr double kBoltFriction = 0.15;
+
 // {"head", "nut", "size", "grade"?, "preload_n"? | "torque_nm"? + "nut_factor"?, "tapped"?,
 //  "engagement_mm"?, "washers"?, "name"?}. False with a reason a user can act on.
 bool parse_bolts(const nlohmann::json& bolts, std::vector<BoltSpec>& out, std::string& error);

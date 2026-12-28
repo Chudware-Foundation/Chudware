@@ -56,6 +56,7 @@ struct SimProgress {
     double traceDrag = 0.0;
     double elapsedS = -1.0;   // native: seconds since the solve armed progress; < 0 unreported
     long long elements = -1;  // native: mesh element count; < 0 unreported
+    int solve = 0, solves = 0;  // native: which solve of a study that is solved several times; 0 unreported
     bool hasIteration = false;
     SimIteration iteration;   // valid when hasIteration
 };
