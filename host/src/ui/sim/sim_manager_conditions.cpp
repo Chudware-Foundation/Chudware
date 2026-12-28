@@ -900,6 +900,13 @@ const std::vector<SimManager::ConditionBatch> &SimManager::collectConditionBatch
     return face;
   };
 
+  // In a narrow hole the signs shrink and crowd until their green and orange read as stress and cover the real one. With a
+  // result there, the callout alone points at the hole.
+  const auto crowded = [&](BcKind kind, const render::FaceSamples &face) {
+    return !setup && kind != BcKind::Force && !face.points.empty() &&
+           std::all_of(face.points.begin(), face.points.end(), [&](const render::FaceSample &at) { return at.clearance < 1.2f * reach; });
+  };
+
   const bool anySelected = std::any_of(conditions_.begin(), conditions_.end(),
                                        [](const Condition &c) { return c.selected; });
   for (Condition &c : conditions_) {
@@ -953,11 +960,13 @@ const std::vector<SimManager::ConditionBatch> &SimManager::collectConditionBatch
             render::appendDashes(g, at, face.points[i].point, 0.12f * reach);
       c.marks.push_back({at, {0, 0, 0}, FLT_MAX});
     } else if (!textOnly && !empty) {
-      for (const auto &face : faces) render::appendBcFace(g, c.sign, face, reach, c.strength);
+      for (const auto &face : faces)
+        if (!crowded(c.sign.kind, face)) render::appendBcFace(g, c.sign, face, reach, c.strength);
       for (std::size_t i = 1; i < c.shakes.size(); ++i) {
         render::BcSign other = c.sign;
         other.vec = c.shakes[i];
-        for (const auto &face : faces) render::appendBcFace(g, other, face, reach, c.strength);
+        for (const auto &face : faces)
+          if (!crowded(other.kind, face)) render::appendBcFace(g, other, face, reach, c.strength);
       }
     }
     if (turning && (count || c.point))

@@ -2121,7 +2121,7 @@ void simVisualTick(AppState& st) {
             capture(s.name + "_table");
         }
         g.step = 0;
-        g.pointed = false;
+        g.pointed = g.tabled = false;
         to(7, 4);
         return;
     case 7: {

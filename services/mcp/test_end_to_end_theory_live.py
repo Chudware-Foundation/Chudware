@@ -22,7 +22,7 @@ _ROOT = str(Path(__file__).resolve().parents[2])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from services.mcp import core_bridge as cb  # noqa: E402
+from services.mcp import cad_common, core_bridge as cb  # noqa: E402
 from services.mcp.cad_tools import register_cad_tools  # noqa: E402
 from services.mcp.test_fea_contact_live import _CaptureMCP, _contact_result  # noqa: E402
 
@@ -36,10 +36,12 @@ STEEL = {"name": "steel", "E_mpa": E, "nu": NU, "density_g_cm3": RHO, "yield_mpa
 
 
 @pytest.fixture(scope="module")
-def tools() -> dict:
+def tools():
     mcp = _CaptureMCP()
     register_cad_tools(mcp)
-    return mcp.tools
+    with pytest.MonkeyPatch.context() as patch:  # on a busy machine a slow study would go on in the background
+        patch.setattr(cad_common, "_SYNC_SOLVE_BUDGET_S", 900.0)
+        yield mcp.tools
 
 
 def _box(name, size, corner, mode="new"):
