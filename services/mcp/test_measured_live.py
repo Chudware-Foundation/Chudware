@@ -92,10 +92,14 @@ def test_strips_cut_at_an_angle_to_their_fibres_break_no_later_than_judged():
 def test_facings_wrinkle_later_than_judged():
     from benchmarks.measured import facing_wrinkling as wrinkling
 
-    for r in wrinkling.compare(40.0):
+    fine = wrinkling.compare()
+    for r in fine:
         assert r["facings"] == 2 and r["stress_mpa"] == pytest.approx(wrinkling.PRESSED_MPA, rel=0.03), r
         # The rule is meant for design: below the weakest panel, by not more than half of the average.
         assert 0.5 * r["average"] < r["safe_mpa"] < 0.9 * r["lowest"], r
+    # A mesh so coarse that it chips the edges of the facings must not lose the check, nor call more load safe.
+    for r, good in zip(wrinkling.compare(40.0), fine):
+        assert r["facings"] == 2 and r["safe_mpa"] < 1.03 * good["safe_mpa"], r
 
 
 def test_panels_with_a_soft_core_swing_nearly_as_measured():

@@ -259,7 +259,12 @@ json judged(const DirectionsWhileShaken& of, const std::vector<double>& points, 
     open.push_back("repeated loads");
     if (!wrinkles) open.push_back("wrinkling of thin facings on a soft core");
     else if (cells) open.push_back("dimples in the facings between the cells of a honeycomb");
-    const bool wrinkling = by.size() > 11 && by.compare(by.size() - 11, 11, ", wrinkling") == 0;
+    const auto facing_of = [](const std::string& name) {  // empty when it is not about wrinkling
+        const std::size_t end = name.rfind(", wrinkling");
+        return end == std::string::npos ? std::string() : name.substr(0, end);
+    };
+    const std::string facing = facing_of(by);
+    const bool wrinkling = !facing.empty();
     out["fos"] = six_digits(least);
     out["fos_raw"] = six_digits(least_raw);  // the elements beside held faces count too
     out["governed_by"] = by;
@@ -268,14 +273,14 @@ json judged(const DirectionsWhileShaken& of, const std::vector<double>& points, 
     char text[600];
     std::snprintf(text, sizeof text, least < 1.0 && wrinkling ? "It can wrinkle: the compression is %.2g times what is safe in %s." : least < 1.0 ? "It breaks: the stress is %.2g times the strength in %s." : least >= kMostFos ? "It holds, with a safety factor of 15 or more." :
                   least_raw < 1.0 ? "Away from the held faces it holds, with a safety factor of %.3g in %s. Beside one the stress is higher than the strength." :
-                  "It holds, with a safety factor of %.3g in %s.", least < 1.0 ? 1.0 / least : least, by.c_str());
+                  "It holds, with a safety factor of %.3g in %s.", least < 1.0 ? 1.0 / least : least, (least < 1.0 && wrinkling ? facing : by).c_str());
     out["headline"] = text;
     out["not_checked"] = std::move(open);
     if (least < 1.0 && wrinkling) {
         std::snprintf(text, sizeof text,
-                      "facing_wrinkles: under %s the compression in %s, is %.2g times what a thin facing on this core takes safely. A thicker "
+                      "facing_wrinkles: under %s the compression in %s is %.2g times what a thin facing on this core takes safely. A thicker "
                       "facing or a stiffer core helps. The limit is the safe design rule of NASA CR-1457. The panels that NASA measured held more. Test yours before you count on that.",
-                      what, by.c_str(), 1.0 / least);
+                      what, facing.c_str(), 1.0 / least);
         warnings.push_back(text);
     } else if (least < 1.0) {
         std::snprintf(text, sizeof text, "breaks_along_a_direction: under %s the stress is %.2g times the strength in %s.", what, 1.0 / least, by.c_str());
@@ -287,9 +292,11 @@ json judged(const DirectionsWhileShaken& of, const std::vector<double>& points, 
         else std::snprintf(shows, sizeof shows, "%.2g times the strength", 1.0 / least_raw);
         std::snprintf(text, sizeof text,
                       "peak excluded near fixtures: under %s the mesh shows %s in %s beside a held face at (%.4g, %.4g, %.4g) mm, a "
-                      "safety factor of %.3g. The factor of %.3g leaves that out. Such a peak is real where the load goes through the core at "
-                      "the support, as when the facings beside it are not held. If it stays with a finer mesh, judge the support by it.",
-                      what, shows, raw_by.c_str(), at[0], at[1], at[2], least_raw, least);
+                      "safety factor of %.3g. The factor of %.3g leaves that out. %s",
+                      what, shows, raw_by.c_str(), at[0], at[1], at[2], least_raw, least,
+                      facing_of(raw_by).empty() ? "Such a peak is real where the load goes through the core at the support, as when the facings beside it are not "
+                                                  "held. If it stays with a finer mesh, judge the support by it."
+                                                : "The support also keeps the facing from wrinkling there, so it counts only if it reaches farther in.");
         warnings.push_back(text);
     }
     return out;

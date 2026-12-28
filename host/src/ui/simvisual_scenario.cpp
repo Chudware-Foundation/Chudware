@@ -1846,8 +1846,8 @@ void buildStates() {
         const auto metal = [](double e, double nu, double density, double yield) {
             return json{{"E_mpa", e}, {"nu", nu}, {"density_g_cm3", density}, {"yield_mpa", yield}};
         };
-        const json skin = metal(68900, 0.33, 2.7, 500);
-        d["material"] = {{"name", "Panel"}, {"E_mpa", 68900.0}, {"nu", 0.33}, {"density_g_cm3", 2.7}, {"yield_mpa", 500.0},
+        const json skin = metal(68900, 0.33, 2.7, 900);
+        d["material"] = {{"name", "Panel"}, {"E_mpa", 68900.0}, {"nu", 0.33}, {"density_g_cm3", 2.7}, {"yield_mpa", 900.0},
                          {"per_body", {{"1", skin}, {"2", skin}, {"3", metal(20, 0.3, 0.05, 2)}, {"4", skin}}}};
         d["interfaces"] = {{"default", "bonded"}};
         d["target_size_mm"] = 3.0;  // the thin facings would ask for far smaller ones everywhere
@@ -2005,12 +2005,14 @@ void simVisualTick(AppState& st) {
             }
         }
         // Bodies that an earlier scene added would hang loose in this one, so another set starts on a part of its own.
+        bool anew = false;
         const auto adds = [&](bool& there) {
             if (there) return false;
             sm.handleCommand(st, "sim_material");  // away from a result: its mesh has no model faces
             const bool others = g.blocks || g.arm || g.plates || g.rib || g.sandwich;
             g.blocks = g.arm = g.plates = g.rib = g.sandwich = false;
             there = true;
+            anew = others;
             return !others || buildPart(st);
         };
         if ((s.name == "joints" || s.name == "contact" || s.name == "modal_bodies") && adds(g.blocks)) {
@@ -2053,6 +2055,10 @@ void simVisualTick(AppState& st) {
                 next();
                 return;
             }
+        }
+        if (anew) {  // its list of studies has to load before one is added
+            to(1, 30);
+            return;
         }
         if (s.name == "bolts") sm.handleCommand(st, "sim_material");  // the model returns while the next study is added
         g.studies = sm.studyCount();

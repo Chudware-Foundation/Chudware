@@ -74,24 +74,39 @@ std::optional<Plate> flat_plate(const SandwichPart& part, const std::vector<doub
     if (outside.empty()) return std::nullopt;
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> main(spread);
     Plate plate{main.eigenvectors().col(2)};
+    // That is a mean, which a few tilted triangles turn. The plate has the direction that most of its surface shares.
+    std::sort(outside.begin(), outside.end(), [](const Face& a, const Face& b) { return a.area.squaredNorm() > b.area.squaredNorm(); });
+    double shared = 0.0;
+    Vector3d best = plate.normal;
+    for (std::size_t i = 0; i < std::min<std::size_t>(outside.size(), 20); ++i) {
+        const Vector3d own = outside[i].area.normalized();
+        double alike = 0.0;
+        for (const Face& face : outside)
+            if (face.area.cross(own).norm() < 1e-6 * face.area.norm()) alike += face.area.norm();
+        if (std::abs(own.dot(plate.normal)) > 0.999 && alike > shared) shared = alike, best = own.dot(plate.normal) > 0 ? own : Vector3d(-own);
+    }
+    plate.normal = best;
     plate.from = 1e300, plate.to = -1e300;
     for (const Face& face : outside) {
         const double at = face.middle.dot(plate.normal);
         plate.from = std::min(plate.from, at), plate.to = std::max(plate.to, at);
     }
     const double thick = plate.to - plate.from;
-    double planes = 0.0;
+    // A mesh much coarser than the plate is thick can lose bits of its edge. A triangle there has a corner on the other side, so its
+    // middle is a third of the way through.
+    double planes = 0.0, chipped = 0.0;
     for (const Face& face : outside) {
         const double at = face.middle.dot(plate.normal);
-        if (std::abs(face.area.dot(plate.normal)) > 0.999 * face.area.norm() && std::min(at - plate.from, plate.to - at) < 1e-3 * thick)
-            planes += face.area.norm();
+        const double off = std::min(at - plate.from, plate.to - at);
+        if (std::abs(face.area.dot(plate.normal)) > 0.999 * face.area.norm() && off < 0.34 * thick)
+            (off < 1e-3 * thick ? planes : chipped) += face.area.norm();
     }
-    plate.area = planes / 2;
+    plate.area = (planes + chipped) / 2;
     // The rest is the edge. Holes add to it, so a facing full of them still counts.
     double edge = 0.0;
     for (const Face& face : outside)
         if (std::abs(face.area.dot(plate.normal)) < 0.05 * face.area.norm()) edge += face.area.norm();
-    if (planes + edge < 0.97 * all || !(thick > 0.0) || thick > 0.15 * std::sqrt(plate.area)) return std::nullopt;
+    if (planes + chipped + edge < 0.97 * all || planes < 0.6 * all || !(thick > 0.0) || thick > 0.15 * std::sqrt(plate.area)) return std::nullopt;
     return plate;
 }
 
