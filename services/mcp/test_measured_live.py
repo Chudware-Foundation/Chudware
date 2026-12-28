@@ -77,3 +77,18 @@ def test_the_stress_at_a_notch_is_what_gauges_measured_before_and_after_it_yield
     for average, measured in ((14, 3.72), (30, 1.95)):
         gauge, _ = notched_sheets.pull(sheet, average, True)
         assert gauge == pytest.approx(measured, rel=0.02), average
+
+
+def test_a_shaken_plate_answers_as_measured_at_its_middle():
+    from benchmarks.measured import shaken_plate as plate
+
+    tools = plate.register()
+    out = plate.shake(tools, plate.build(tools), size=6.0)
+    # The real frame is softer than rigid edges, by the same share at both frequencies where the middle stands still.
+    first, second = (got / measured for got, measured in zip(plate.still(out), plate.DATA["still_hz"]["values"], strict=True))
+    assert 1.05 < first < 1.09
+    assert second == pytest.approx(first, rel=0.01)
+    for mode, (hz, power) in zip(plate.MODES, plate.heard(out), strict=True):
+        assert 1.05 < hz / mode["hz"] < 1.15, mode
+        assert 0.7 < (power / mode["power_g2"]) ** 0.5 < 1.4, mode
+    assert out["random"]["at"][0]["grms"] == pytest.approx(plate.DATA["overall_g2"]["measured"] ** 0.5, rel=0.05)

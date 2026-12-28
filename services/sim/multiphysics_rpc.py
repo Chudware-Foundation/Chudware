@@ -348,7 +348,8 @@ def _sim_freq_response(params: dict) -> dict:
             spec=spec, shaking=params.get("shaking"), sweep_hz=sweep, base_accel_g=base_accel,
             sine_levels=params.get("sine_levels") or None, psd=psd_input,
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
-            participation=participation, zeta=zeta, damping_levels=damping_levels)
+            participation=participation, zeta=zeta, damping_levels=damping_levels,
+            at_nodes=params.get("at_nodes") or [])
         if psd_input:
             random: dict = {**(found or {}), "ok": bool(found)}
         else:

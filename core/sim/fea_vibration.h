@@ -39,6 +39,7 @@ struct BaseMotion {
                                                            // it is not known
     double sweeps = 1.0;                                   // how often it does, up or down
     double life_used = 0.0;                                // share of the life that other tests have used, 1 for all of it
+    std::vector<Eigen::Vector3d> response_at;              // mm: places on the part, as those of accelerometers
     double sigmas = 1.0;                                   // random: results are this many times the root mean square
 
     double damping_at(double hz) const;

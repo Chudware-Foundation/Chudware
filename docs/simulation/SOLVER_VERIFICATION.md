@@ -1935,6 +1935,17 @@ numbers. A result that does not get there is refused. Measured on a busy 11-core
 The memory is the estimate that Chudware checks before it starts. Until December 2026 the third part did not
 finish within 40 minutes.
 
+A frequency study always takes the usual solver. Whether it fits is estimated from the part's own mesh, because a thin
+part needs much less than a block of as many elements. Until December 2026 the number of elements alone decided, and a thin plate
+of this size was refused at every mesh setting on a computer with 32 GB:
+
+| Aluminium part, 13 modes, ten-node elements | Nodes | Estimate | Highest use measured |
+|---|---|---|---|
+| Plate 305 × 203 × 1.6 mm, elements of 1.8 mm | 265,637 | 10.6 GB | 6.5 GB |
+| Block 200 × 200 × 200 mm, elements of 10 mm | 101,901 | 14.8 GB | 8.6 GB |
+
+If it does not fit, the message names an element size that should.
+
 These parts have ten-node elements. Their coarser model is made of the corner nodes only. For four-node
 elements, and where the corner nodes are too many for the memory, neighbouring nodes form groups that move as
 rigid pieces. On a computer with 22 threads, meshing included, for a plate that hangs with 0.35 mm play on a steel pin
@@ -2560,7 +2571,7 @@ result names the place.
 
 ### Measured metal parts
 
-Three published tests, solved again with the engine. The numbers, their sources and what makes them differ are in
+Published tests, solved again with the engine. The numbers, their sources and what makes them differ are in
 [benchmarks/measured](../../benchmarks/measured/README.md), with a script for each and room for tests of your own.
 
 | Test | Measured | Difference |
@@ -2569,6 +2580,7 @@ Three published tests, solved again with the engine. The numbers, their sources 
 | 6 sheets with notches or fillets, pulled ([NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288)) | Stress at the root, elastic | +5 to +6 % at notches; −5, −8 and +14 % at fillets |
 | The same sheets, yielding at the root to about 2 % strain | Stress at the root, 31 loads | Within 2.5 % for 29, at most 5.2 % |
 | 2 steel beams bolted together at both ends, hung free, built and meshed by Chudware ([SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568)) | 8 frequencies, after fitting the modulus to each beam alone | 5 within 0.7 %. The 3 that work the joint: −4.2 to −4.8 % with `bolts`, +1.5 to +2.9 % with the faces joined all over |
+| Aluminium plate of 305 × 203 × 1.6 mm in a frame, shaken at random up to 2000 Hz ([NASA CR-164079](https://ntrs.nasa.gov/citations/19810011936)) | Acceleration at its middle: 4 resonances, their strength, and 2 frequencies where it stands still | Rigid edges: frequencies +7 to +13 %. After fitting the stiffness to one still frequency: the other +0.1 %, resonances +0.2 to +5.9 %, all the shaking together −0.9 %, each resonance alone −26 to +31 % |
 
 The frequencies come out high because the calculation holds the plates perfectly rigid and the steel fixture gave way.
 The report's own calculations came out high in the same way, and ours are within 1 % of its best one in the median.

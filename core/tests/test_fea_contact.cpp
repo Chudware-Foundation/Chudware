@@ -32,6 +32,7 @@
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_element.h"
 #include "sim/fea_fatigue.h"
+#include "sim/fea_modal.h"
 #include "sim/fea_run.h"
 #include "sim/stress_path.h"
 #include "sim/fea_welds.h"
@@ -3058,6 +3059,12 @@ TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
     REQUIRE(cube_bytes > 0);
     CHECK(plate_bytes * 2 < cube_bytes);
     CHECK(plate_bytes < model);
+    // A frequency study holds more beside its factor, and was refused at twice the element-count model. Measured on ten-node
+    // elements it peaked at 0.55 to 0.6 of this forecast, both for a thin plate (6.5 GB of 10.6) and for a block (8.6 of 14.8).
+    const uint64_t swinging = chudware::sim::fea_modal_storage_bytes(plate.tets, 4, plate.points.size() / 3, 13);
+    CHECK(swinging > plate_bytes);
+    CHECK(swinging < 2 * model);
+    CHECK(chudware::sim::fea_modal_storage_bytes({0, 1, 2, 7}, 4, 4, 13) == 0);
     CHECK(chudware::sim::fea_direct_storage_bytes({0, 1, 2, 7}, 4, 4) == 0);
 }
 
@@ -3497,6 +3504,7 @@ TEST_CASE("bolts: shaking tires a thread by every swing of its stress") {
     CHECK(bolt_of(stays, "sine")["endurance_fos"].get<double>() == doctest::Approx(0.5).epsilon(1e-3));
     CHECK(bolt_of(stays, "sine")["life_s"].get<double>() == doctest::Approx(2e6 / 8 / hz).epsilon(0.01));
     CHECK_FALSE(stays["shaking"].contains("life"));
+    for (const auto& open : stays["bolts"]["not_checked"]) CHECK(open != "repeated loads");  // this study is about them
 
     // Swept once through it, at 2 octaves a minute.
     double damage = 0.0;

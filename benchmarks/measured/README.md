@@ -10,6 +10,7 @@ python -m benchmarks.measured.notched_sheets      # about five minutes
 python -m benchmarks.measured.bent_plate          # less than a minute
 python -m benchmarks.measured.bolted_beams        # about two minutes
 python -m benchmarks.measured.bolted_cap          # about six minutes
+python -m benchmarks.measured.shaken_plate        # about three minutes
 ```
 
 The first two take `--quick`. Run all of them from the root of the checkout, in the environment of
@@ -25,6 +26,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 | [Bent plate](bent_plate.json), [NACA TN 740](https://ntrs.nasa.gov/citations/19930081505): an aluminium plate of 55 × 55 × 1.06 inches with an 8 inch hole, bent over rollers | Stress at 14 places on both faces, and how far the plate sinks | Highest stress, at the edge of the hole: +3 to +5 %. Farther out +1 to +22 %. Stress across the span 25 to 39 % low. Movement +6 % |
 | [Bolted beams](bolted_beams.json), [SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568): two steel beams bolted together at both ends, hung free, and each beam alone | 5 frequencies of each beam, 8 of the pair | Each beam: −1.8 to −2.2 %. The pair, with the modulus that fits the single beams: within 0.7 % for the five modes that hardly work the joint, −4.2 to −4.8 % for the three that do. With the pads joined all over those three read +1.5 to +2.9 % |
 | [Bolted cap](bolted_cap.json), [NASA/TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461): a steel cap on a spacer, held by one bolt and pulled at its rim | Force in the bolt at 7 pairs of preload and load, from strain gauges in the bolt | At the two higher preloads −1.5 to +0.6 %. At the low preload −1.4, −4.6 and −6.9 % as a growing load opens the joint |
+| [Shaken plate](shaken_plate.json), [NASA CR-164079](https://ntrs.nasa.gov/citations/19810011936): an aluminium plate of 12 × 8 × 1/16 inches in a frame, shaken at random from 0 to 2000 Hz | Acceleration at its middle: four resonances with their share of the shaking, and two frequencies where the middle stands still | With rigid edges every frequency is 7 to 13 % high. With the plate made softer until the first still frequency fits: the second +0.1 %, the resonances +0.2 to +5.9 %. All the shaking together −0.9 %, the four resonances alone −26 to +31 % |
 
 What to know before quoting these:
 
@@ -60,6 +62,12 @@ What to know before quoting these:
   counts, so keep a margin of two on it or measure it.
 - **The cap's sizes come from a drawing.** The report prints the shapes to scale without all their dimensions. They were read from
   the drawing, with the known height of the spacer as the measure; `bolted_cap.json` says which.
+- **How hard the plate was shaken is known only roughly.** The report gives the whole input, 0.60 g², and draws its spectrum
+  without a scale. It is taken as even here, but it dips and rises near each resonance. That, the damping (0.15 to 0.46 %, measured to
+  two digits) and an accelerometer of unknown weight decide how strong each single resonance is, so expect no better than
+  30 % there. The report's own calculation from the measured input differs from its measurement by 9 to 26 % in g. That the
+  whole comes out within 1 % is partly chance: errors of both signs cancel. The two frequencies where the middle
+  stands still depend on none of the three, and are the sharpest test here.
 - **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
   nothing about your loads, joints, material or supports.
 

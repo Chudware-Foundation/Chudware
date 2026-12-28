@@ -218,6 +218,21 @@ def with_resonances(sweep_hz: Sequence[float], freqs_hz: Sequence[float]) -> lis
     return sorted({*sweep, *(float(f) for f in freqs_hz if lo <= float(f) <= hi)})
 
 
+def _checked_nodes(at_nodes: Sequence[int], n_nodes: int) -> list[int]:
+    nodes = [int(n) for n in at_nodes]
+    if any(not 0 <= n < n_nodes for n in nodes):
+        raise ValueError("the places to look at are not in this mesh; run the study again")
+    return nodes
+
+
+def _seen_at(axes: np.ndarray, sweep: np.ndarray) -> dict[str, Any]:
+    """What an accelerometer that measures along x, y and z shows over the sweep."""
+    whole = np.sqrt((axes**2).sum(axis=0))
+    top = int(whole.argmax())
+    return {"peak_accel_g": float(whole[top]), "peak_freq_hz": float(sweep[top]),
+            "xyz_g": axes[:, top].tolist(), "accel_g": whole.tolist()}
+
+
 # ---------------------------------------------------------------------------
 # Harmonic response (modal superposition)
 # ---------------------------------------------------------------------------
@@ -234,10 +249,12 @@ def harmonic_response(
     sine_levels: Optional[Sequence[Sequence[float]]] = None,
     steady_shape: Optional[Sequence[float]] = None,
     damping_levels: Optional[Sequence[Sequence[float]]] = None,
+    at_nodes: Sequence[int] = (),
 ) -> dict[str, Any]:
     """Harmonic base-excitation response spectrum by modal superposition. ``sine_levels`` [[Hz, g], ...]
     replaces ``base_accel_g``: the response is then looked at inside them only. ``damping_levels``
-    [[Hz, ratio], ...] replaces ``zeta``: each mode has the damping at its own frequency."""
+    [[Hz, ratio], ...] replaces ``zeta``: each mode has the damping at its own frequency. ``at_nodes``: the response there comes too,
+    as accelerometers would show it."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
@@ -277,13 +294,17 @@ def harmonic_response(
     base = np.tile(direction, n_nodes)[:, None]
     others = _unsolved(steady_shape, shapes, gamma, freqs, elastic)[:, None]
     total = np.empty_like(sweep)
+    probes = _checked_nodes(at_nodes, n_nodes)
+    seen = np.empty((len(probes), 3, sweep.size))
     for start in range(0, sweep.size, 32):  # bounds memory on large meshes
         coef = relative[:, start:start + 32]
         squared = (2.0 * math.pi * sweep[None, start:start + 32]) ** 2
         power = (base + others * squared + basis.T @ coef.real) ** 2 + (basis.T @ coef.imag) ** 2
-        total[start:start + 32] = np.sqrt(
-            power.reshape(n_nodes, 3, -1).sum(axis=1).max(axis=0))
+        power = power.reshape(n_nodes, 3, -1)
+        total[start:start + 32] = np.sqrt(power.sum(axis=1).max(axis=0))
+        seen[:, :, start:start + 32] = np.sqrt(power[probes])
     total *= level
+    seen *= level
     if not np.all(np.isfinite(total)):
         raise ValueError("harmonic response produced non-finite acceleration")
     per_mode: list[dict[str, Any]] = []
@@ -298,6 +319,7 @@ def harmonic_response(
         "accel_g": total.tolist(),
         "peak_accel_g": float(total[peak_idx]),
         "peak_freq_hz": float(sweep[peak_idx]),
+        **({"at": [_seen_at(one, sweep) for one in seen]} if probes else {}),
         "per_mode": per_mode,
         **({"zeta": float(zeta)} if damping_levels is None else {"damping_levels": [list(p) for p in damping_levels]}),
         **({"base_accel_g": base_accel_g} if sine_levels is None else {"sine_levels": [list(p) for p in points]}),
@@ -322,9 +344,10 @@ def random_response(
     zeta: float = 0.02,
     steady_shape: Optional[Sequence[float]] = None,
     damping_levels: Optional[Sequence[Sequence[float]]] = None,
+    at_nodes: Sequence[int] = (),
 ) -> dict[str, Any]:
     """Root mean square of the acceleration of the node that shakes most under a random base motion.
-    ``damping_levels`` as in ``harmonic_response``."""
+    ``damping_levels`` and ``at_nodes`` as in ``harmonic_response``."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
@@ -356,12 +379,13 @@ def random_response(
     products = ((terms * share) @ terms.conj().T).real
     others = _unsolved(steady_shape, shapes, gamma, freqs, elastic) * (2.0 * math.pi * high) ** 2
     basis = np.vstack([np.tile(direction, n_nodes), others, shapes[elastic].reshape(len(elastic), -1)])
-    squares = np.zeros(n_nodes)
+    by_axis = np.zeros((n_nodes, 3))
+    probes = _checked_nodes(at_nodes, n_nodes)
     sizes, states = np.linalg.eigh(products)
     for size, state in zip(sizes, states.T):
         if size > 0.0:
-            squares += size * ((state[None, :] @ basis).reshape(n_nodes, 3) ** 2).sum(axis=1)
-    total_grms = math.sqrt(float(squares.max()))
+            by_axis += size * (state[None, :] @ basis).reshape(n_nodes, 3) ** 2
+    total_grms = math.sqrt(float(by_axis.sum(axis=1).max()))
     if not math.isfinite(total_grms):
         raise ValueError("random response produced a non-finite GRMS value")
 
@@ -382,6 +406,8 @@ def random_response(
     return {
         "per_mode": per_mode,
         "total_grms": total_grms,
+        **({"at": [{"grms": math.sqrt(float(one.sum())), "xyz_grms": np.sqrt(one).tolist()} for one in by_axis[probes]]}
+           if probes else {}),
         "input_grms": math.sqrt(float(share.sum())),
         "psd_top_hz": high,
         **({"Q": 1.0 / (2.0 * zeta), "zeta": float(zeta)} if damping_levels is None
@@ -562,6 +588,14 @@ def axis_name(direction: Sequence[float]) -> str:
     return "XYZ"[k] if abs(d[k]) > 1.0 - 1e-9 else "(" + ", ".join(f"{x:.3g}" for x in d) + ")"
 
 
+def name_places(places: Sequence[dict[str, Any]], *responses: Optional[dict[str, Any]]) -> None:
+    """Writes into each entry of ``at`` where it is, from the engine's ``shaking.response_at``."""
+    for response in responses:
+        for one in [response, *((response or {}).get("axes") or [])]:
+            for place, seen in zip(places, (one or {}).get("at") or []):
+                seen["at_mm"] = place["at_mm"]
+
+
 def respond_along(
     axes: Sequence[Sequence[float]],
     steady_shapes: Sequence[Optional[Sequence[float]]],
@@ -591,7 +625,7 @@ def respond_along(
     def strongest(found: list[dict[str, Any]], *keys: str) -> dict[str, Any]:
         top = max(range(len(found)), key=lambda i: found[i][keys[0]])
         return {**found[top], "direction": list(axes[top]),
-                "axes": [{"name": name, **{k: one[k] for k in keys}} for name, one in zip(names, found)]}
+                "axes": [{"name": name, **{k: one[k] for k in (*keys, "at") if k in one}} for name, one in zip(names, found)]}
 
     whole = {k: v for k, v in (shaking or {}).items() if k in ("life", "no_safety_factor")}
     verdict = None

@@ -542,6 +542,25 @@ def test_a_bolted_joint_that_slips_passes_no_limit():
     assert broken["passed"] is False and broken["checks"][1]["check"] == "welds"
 
 
+def test_an_accelerometer_on_the_support_reads_the_input_and_one_on_the_part_its_answer():
+    two = {**_sdof_mode(100.0), "mode_shapes_flat": [0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "n_nodes": 2}
+    sweep = [50.0, 80.0, 100.0, 141.0, 300.0]
+    part, held = harmonic_response(**two, sweep_hz=sweep, zeta=0.05, base_accel_g=2.0, at_nodes=[0, 1])["at"]
+    assert held["accel_g"] == pytest.approx([2.0] * 5)
+    assert part["accel_g"] == pytest.approx(list(2.0 * sdof_transmissibility(100.0, sweep, 0.05)), rel=1e-9)
+    assert part["peak_freq_hz"] == 100.0 and part["xyz_g"] == pytest.approx([0.0, 0.0, part["peak_accel_g"]])
+    whole = random_response(**two, psd_breakpoints=[[20.0, 0.01], [2000.0, 0.01]], zeta=0.05, at_nodes=[0, 1])
+    part, held = whole["at"]
+    assert held["grms"] == pytest.approx(whole["input_grms"], rel=1e-9)
+    assert max(part["grms"], held["grms"]) == pytest.approx(whole["total_grms"], rel=1e-9)
+    # Miles' formula plus the slow part of the input, which the part follows.
+    assert part["grms"] ** 2 == pytest.approx(math.pi / 2 * 100.0 * 10.0 * 0.01 * (1 + 4 * 0.05**2), rel=0.02)
+    assert part["xyz_grms"] == pytest.approx([0.0, 0.0, part["grms"]])
+    assert "at" not in random_response(**two, psd_breakpoints=[[20.0, 0.01], [2000.0, 0.01]])
+    with pytest.raises(ValueError, match="not in this mesh"):
+        harmonic_response(**two, sweep_hz=sweep, at_nodes=[2])
+
+
 def test_spec_verdict_none_when_no_spec():
     assert evaluate_vibration_spec(None, {"peak_accel_g": 1.0}, None) is None
     assert evaluate_vibration_spec({}, {"peak_accel_g": 1.0}, None) is None

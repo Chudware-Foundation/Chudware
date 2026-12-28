@@ -5583,3 +5583,14 @@ The modes are solved once. With more than one:
 strongest response, with `direction` and `axes[]` `{name, peak_accel_g, peak_freq_hz}` or `{name, total_grms}`. Each check of `verdict` has its
 `axis`, but for that of `shaking.life`. `run_fea_frequency_response` takes `excitation_dir: "xyz"` or a list.
 A note on the mesh at the peak (`inner_corner`, a loose element) now comes once in `warnings`, from the shaking with the highest stress there.
+
+## What an accelerometer on the part would show (2026-12-27, additive)
+
+`study.base_motion.response_at`: up to 12 points `[x, y, z]` in mm. `shaking.response_at[]` then gives, in the same order, the `node` of the mesh
+nearest to each and where it lies, `at_mm`. A point farther from the part than twice the median edge of its elements is refused.
+`sim_freq_response` takes those nodes as `at_nodes`. `harmonic.at[]` has for each the `peak_accel_g`, `peak_freq_hz`, `xyz_g` (along x, y and z at that
+frequency) and `accel_g`, one value for each of `sweep_hz`; `random.at[]` has `grms` and `xyz_grms`. All are absolute accelerations. With several
+axes `harmonic.axes[]` and `random.axes[]` have an `at[]` each. `run_fea_frequency_response` takes `response_at`, adds `at_mm` to each entry and also
+takes `mesh_size_mm`.
+A frequency study is now refused for lack of memory only when the graph of its own mesh does not fit, not by its number of elements alone. The
+refusal names a mesh size that should fit.

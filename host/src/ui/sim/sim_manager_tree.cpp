@@ -636,6 +636,7 @@ void SimManager::drawStudyRow(AppState &st, int i) {
     sel_ = i;
     node_ = SimNode::Study;
     armedWell_ = -1;
+    showTabOf(st, s.type);
     if (dbl)
       wantOpen = true;
   }

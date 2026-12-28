@@ -355,6 +355,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               sweep_hz=[20, 2000] is a band and always includes the resonances inside it.
               Leave n_modes out: every mode that the input can excite is then found. With
               "band_warning" some are missing, and no limit in vibration_spec passes.
+              response_at=[[x,y,z], ...] adds what accelerometers there would show (harmonic.at,
+              random.at): compare that with a shaker test, their weight added as masses.
     Random:   base motion and modes together over the whole spectrum → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER

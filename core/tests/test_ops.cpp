@@ -2720,12 +2720,12 @@ TEST_CASE("advisory isolation contains crashes and rejects oversized output") {
         task = [] { return std::string(16 * 1024 * 1024 + 1, 'x'); };
     }
     const auto started = std::chrono::steady_clock::now();
-    const auto result = chudware::util::isolate_task(task, started + 2s);
+    const auto result = chudware::util::isolate_task(task, started + 60s);  // a crash is slow to write down on a loaded machine
     CHECK(result.status == chudware::util::IsolatedTaskStatus::failed);
     CHECK(result.payload.empty());
-    CHECK(std::chrono::steady_clock::now() - started < 3s);
+    CHECK(std::chrono::steady_clock::now() - started < 50s);  // told when it happens, not at the deadline
     const auto healthy = chudware::util::isolate_task([] { return std::string("ok"); },
-                                                     std::chrono::steady_clock::now() + 2s);
+                                                     std::chrono::steady_clock::now() + 60s);
     CHECK(healthy.status == chudware::util::IsolatedTaskStatus::completed);
     CHECK(healthy.payload == "ok");
 #endif

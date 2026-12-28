@@ -840,15 +840,14 @@ def test_run_fea_modal_still_refuses_a_genuinely_unknown_argument():
     assert "n_modes (optional)" in err["accepted_params"], err
 
 
-def test_frequency_response_mesh_size_mm_is_still_a_refused_quantity_not_a_spelling():
-    """The boundary this batch must not blur: `num_modes` binds because it is the same
-    COUNT, while `mesh_size_mm` stays refused because millimetres are not a 0..1 factor.
-    Both rules live on the same tool now, so they are pinned together."""
+def test_frequency_response_takes_a_mesh_size_in_mm_and_never_as_a_fineness():
+    """`num_modes` binds because it is the same COUNT; `mesh_size_mm` is a parameter of its
+    own, and a spelling of it that is not stays refused: millimetres are not a 0..1 factor."""
     kwargs, _notes, err = _agent_reconcile("run_fea_frequency_response", fixtures=["bottom"],
                                            num_modes=3, mesh_size_mm=2.0)
-    assert err is not None and err["status"] == "unknown_argument", kwargs
-    assert err["unknown_params"] == ["mesh_size_mm"], err
-    assert "mesh_fineness" not in kwargs and "DIMENSIONLESS" in err["error"], err
+    assert err is None and kwargs["mesh_size_mm"] == 2.0 and kwargs["n_modes"] == 3, (kwargs, err)
+    kwargs, _notes, err = _agent_reconcile("run_fea_frequency_response", fixtures=["bottom"], mesh_size=2.0)
+    assert "mesh_fineness" not in kwargs, kwargs
 
 
 def test_the_mode_count_spellings_are_shared_by_both_dispatch_paths():

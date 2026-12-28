@@ -221,6 +221,19 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   CHECK_FALSE(sine.contains("endurance_fos"));  // the material has no fatigue strength
   CHECK_FALSE(out["shaking"].contains("random"));
   CHECK_FALSE(sine.contains("peak_parts_mpa"));
+  CHECK_FALSE(out["shaking"].contains("response_at"));
+
+  // Accelerometers sit on the nodes nearest to where they were asked for, and none beside the part.
+  json watched = shaken;
+  watched["base_motion"]["response_at"] = json::array({{60.1, 10.0, 10.0}, {30.0, 5.0, 10.0}});
+  const json seen = fea_run_modal(watched, 3);
+  REQUIRE_MESSAGE(seen.value("ok", false), seen.value("error", ""));
+  REQUIRE(seen["shaking"]["response_at"].size() == 2);
+  const json& corner = seen["shaking"]["response_at"][0];
+  CHECK(corner["node"].get<std::size_t>() < seen["n_nodes"].get<std::size_t>());
+  for (const auto& [axis, mm] : {std::pair{0, 60.0}, {1, 10.0}, {2, 10.0}}) CHECK(corner["at_mm"][axis].get<double>() == doctest::Approx(mm));
+  watched["base_motion"]["response_at"] = json::array({{100.0, 10.0, 10.0}, {30.0, 5.0, 10.0}});
+  CHECK(has(fea_run_modal(watched, 3).value("error", ""), "away from the part"));
 
   // The same with a load that stays on the part.
   json loaded = shaken;
@@ -315,6 +328,7 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
                                    {R"({"sweep_oct_min": 2, "sweep_hz": [20]})", "runs through a band"},
                                    {R"({"sweep_oct_min": 2, "psd": [[20, 0.01], [90, 0.02]]})", "runs through a band"},
                                    {R"({"sweeps": 2, "sweep_hz": [20, 90]})", "needs the sweep rate"},
+                                   {R"({"response_at": [[1, 2]], "sweep_hz": [20]})", "response_at"},
                                    {R"({"accel_g": 1})", "sweep_hz, sine_levels, psd or shock_levels"}}) {
     CAPTURE(text);
     shaken["base_motion"] = json::parse(text);

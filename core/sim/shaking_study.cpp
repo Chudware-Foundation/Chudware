@@ -401,7 +401,7 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
         if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
             key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s" &&
             key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps" && key != "life_used" &&
-            key != "axes")
+            key != "axes" && key != "response_at")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
     const auto direction_of = [](const json& d, Eigen::Vector3d& to) -> const char* {
@@ -424,6 +424,18 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
         for (std::size_t i = 0; i < axes->size(); ++i)
             if (const char* bad = direction_of((*axes)[i], i == 0 ? read.direction : read.more_directions[i - 1]))
                 return std::string("each of base_motion.axes is a direction: one of them") + bad;
+    }
+    if (const auto places = found->find("response_at"); places != found->end() && !places->is_null()) {
+        if (!places->is_array() || places->size() > 12) return "base_motion.response_at is a list of at most 12 points [x, y, z] in mm";
+        for (const json& at : *places) {
+            Eigen::Vector3d point;
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (!at.is_array() || at.size() != 3 || !at[k].is_number() || !std::isfinite(at[k].get<double>()))
+                    return "each point of base_motion.response_at is [x, y, z] in mm";
+                point[static_cast<Eigen::Index>(k)] = at[k].get<double>();
+            }
+            read.response_at.push_back(point);
+        }
     }
     if (const auto z = found->find("damping"); z != found->end()) {
         if (!positive(*z) || z->get<double>() >= 1.0) return "base_motion.damping must lie between 0 and 1";

@@ -8079,17 +8079,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                     {"error", "fea_modal: the frequencies of a loaded part need quadratic elements (mesh_order 2)"}};
     if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
 
-    // Governor admission: 2x the calibrated static peak (K + M plus eigensolver
-    // workspace), so this keeps admit() with an explicit estimate.
-    {
-        std::string why;
-        const size_t ne = tets.size() / static_cast<size_t>(nodes_per_elem);
-        if (!chudware::governor::admit(
-                2 * chudware::governor::fea_peak_bytes(ne, nodes_per_elem, 3),
-                "modal FEA solve", why))
-            return json{{"ok", false}, {"error", why}};
-    }
-
     const double E_mpa = material["E_mpa"].get<double>();
     const double nu = material["nu"].get<double>();
     const double density_g_cm3 = fea_density(material);
@@ -8251,6 +8240,56 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         else
             std::snprintf(text, sizeof text, "the welded parts are one solid, so the welds do not change the frequencies");
         notes.push_back(text);
+    }
+
+    json response_at = json::array();  // the node of the mesh nearest to each place asked for
+    for (const Eigen::Vector3d& at : base_motion ? base_motion->response_at : std::vector<Eigen::Vector3d>{}) {
+        std::size_t node = 0;
+        double least = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < points.size() / 3; ++i)
+            if (const double d = (Eigen::Vector3d::Map(&points[3 * i]) - at).norm(); d < least) least = d, node = i;
+        if (!(least <= 2.0 * mesh_quality.edge_median_mm)) {
+            char text[200];
+            std::snprintf(text, sizeof text, "fea_modal: the place [%.4g, %.4g, %.4g] mm in base_motion.response_at is %.3g mm away from the part",
+                          at.x(), at.y(), at.z(), least);
+            return json{{"ok", false}, {"error", text}};
+        }
+        response_at.push_back({{"node", node}, {"at_mm", {points[3 * node], points[3 * node + 1], points[3 * node + 2]}}});
+    }
+
+    // Twice the calibrated peak of a static solve is quick to tell and enough for a solid block. A thin part of as many
+    // elements needs a fraction of it, so where that does not fit, the graph of this mesh is asked.
+    if (std::string why; !chudware::governor::admit(
+            2 * chudware::governor::fea_peak_bytes(tets.size() / static_cast<size_t>(nodes_per_elem), nodes_per_elem, 3), "modal FEA solve", why)) {
+        std::vector<std::array<int, 2>> coupled;
+        const auto together = [&](const std::vector<int>& nodes) {
+            for (std::size_t i = 1; i < nodes.size(); ++i)
+                for (std::size_t j = 0; j < i; ++j)
+                    if (nodes[i] != nodes[j]) coupled.push_back({nodes[i], nodes[j]});
+        };
+        for (const BondSpring& tie : ties) coupled.push_back({tie.a, tie.b});
+        for (const RowSpring& joint : tight.joint.springs) {
+            std::vector<int> nodes;
+            for (const auto& [dof, weight] : joint.row) nodes.push_back(dof / 3);
+            together(nodes);
+        }
+        for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
+        const int n_dof = static_cast<int>(points.size());
+        const uint64_t storage = chudware::sim::fea_modal_storage_bytes(
+            tets, nodes_per_elem, points.size() / 3, up_to_hz > 0.0 || mass_percent > 0.0 ? std::max(n_modes, chudware::sim::fea_most_modes(n_dof)) : n_modes,
+            coupled, body_loads.rpm != 0.0);
+        const uint64_t resident = chudware::governor::process_rss_bytes();
+        if (storage == 0 || storage > UINT64_MAX - resident) return json{{"ok", false}, {"error", why}};
+        if (!chudware::governor::admit(storage + resident, "modal FEA solve", why)) {
+            if (mesh_quality.edge_median_mm > 0.0) {
+                const double room = std::max(1.0, static_cast<double>(chudware::governor::budget_bytes()) - static_cast<double>(resident));
+                char text[160];
+                std::snprintf(text, sizeof text, " A mesh size of about %.2g mm (now %.2g mm) should fit.",
+                              1.1 * mesh_quality.edge_median_mm * std::sqrt(static_cast<double>(storage) / room), mesh_quality.edge_median_mm);
+                why += text;
+            }
+            return json{{"ok", false}, {"error", why}};
+        }
     }
 
     if (job.cancelled())
@@ -8552,7 +8591,12 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         out["shaking"] = chudware::sim::shaking_report(
             std::move(axes), *base_motion, strengths, mesh_quality.loose_tets, mesh_quality.inner_edges, job.token(), texts,
             bolted ? &tight.joint : nullptr);
+        if (!response_at.empty()) out["shaking"]["response_at"] = std::move(response_at);
         if (!loose_at.no_verdict.empty()) out["shaking"]["no_safety_factor"] = loose_at.no_verdict;
+        if (bolted && (out["shaking"].contains("sine") || out["shaking"].contains("random"))) {
+            json& open = out["bolts"]["not_checked"];  // the shaking says how long the threads last
+            open.erase(std::remove(open.begin(), open.end(), json("repeated loads")), open.end());
+        }
         for (const std::string& text : texts) {
             if (!out.contains("warnings")) out["warnings"] = json::array();
             out["warnings"].push_back(text);

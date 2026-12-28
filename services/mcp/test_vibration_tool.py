@@ -198,6 +198,30 @@ def test_verdict_grms_limit_without_psd_fails_closed(freq_tool):
 # Fixture resolution guard
 # ---------------------------------------------------------------------------
 
+def test_accelerometers_and_the_element_size_reach_the_solver_and_answer(freq_tool, monkeypatch):
+    asked = {}
+
+    def call(method, params=None):
+        out = _fake_cb_call(method, params)
+        if method == "sim_run_modal":
+            asked.update(params["study"])
+            out["shaking"] = {"response_at": [{"node": 1, "at_mm": [1.0, 2.0, 3.0]}]}
+        return out
+
+    monkeypatch.setattr(cad_tools.cb, "call", call)
+    out = json.loads(freq_tool(fixtures=["bottom"], psd_breakpoints=[[20, 0.01], [2000, 0.01]], response_at=[[1, 2, 3.1]], mesh_size_mm=4))
+    assert out["ok"], out
+    assert asked["base_motion"]["response_at"] == [[1.0, 2.0, 3.1]] and asked["target_size_mm"] == 4.0
+    seen, noise = out["harmonic"]["at"], out["random"]["at"]
+    assert [p["at_mm"] for p in seen + noise] == [[1.0, 2.0, 3.0]] * 2
+    assert seen[0]["peak_accel_g"] == pytest.approx(out["harmonic"]["peak_accel_g"])
+    assert len(seen[0]["accel_g"]) == len(out["harmonic"]["sweep_hz"])
+    assert noise[0]["grms"] == pytest.approx(out["random"]["total_grms"])
+    assert "response_at" not in out["shaking"]
+    refused = json.loads(freq_tool(fixtures=["bottom"], response_at=[[1, 2]]))
+    assert not refused["ok"] and "response_at" in refused["error"]
+
+
 def test_unresolved_fixtures_error(freq_tool, monkeypatch):
     monkeypatch.setattr(cad_sim_tools, "_resolve_face_points", lambda d, q: [])
     out = json.loads(freq_tool(fixtures=["bogus-face"], sweep_hz=[100.0]))

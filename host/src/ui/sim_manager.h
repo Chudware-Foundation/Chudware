@@ -664,6 +664,7 @@ public:
     bool topologyRunActive() const;
     // Native topology_capabilities() matrix (Loading until the async reply lands).
     const topology::Capabilities& topologyCapabilities() const { return topoCaps_; }
+    static void showTabOf(AppState& st, StudyType type);  // the ribbon tab with the tools of such a study
     // Select a study by its engine id (false when absent). Resets the sub-node to Study.
     bool selectStudyById(AppState& st, const std::string& id);
     std::string activeStudyId() const;

@@ -3548,6 +3548,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
     from services.sim.vibration import (  # noqa: PLC0415
         band_warning,
         damping_note,
+        name_places,
         respond_along,
         with_resonances,
     )
@@ -3565,12 +3566,15 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         k: {n: x for n, x in v.items() if n not in ("von_mises", "movement")} if isinstance(v, dict) else v
         for k, v in (raw.get("shaking") or {}).items()
     }
+    places = shaking.pop("response_at", None) or []
     axes = meta.get("excitation_dir") or [0.0, 0.0, 1.0]
     harm, found, verdict = respond_along(
         axes if isinstance(axes[0], list) else [axes], [raw.get("steady_shape"), *(raw.get("more_steady_shapes") or [])],
         spec=meta.get("vibration_spec"), shaking=shaking, sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
-        base_accel_g=float(meta.get("base_accel_g") or 1.0), sine_levels=meta.get("sine_levels"), psd=psd, **kwargs
+        base_accel_g=float(meta.get("base_accel_g") or 1.0), sine_levels=meta.get("sine_levels"), psd=psd,
+        at_nodes=[p["node"] for p in places], **kwargs
     )
+    name_places(places, harm, found)
     if psd is not None:
         rand: dict = {**(found or {}), "ok": bool(found)}
         if meta.get("psd_source"):
@@ -6773,6 +6777,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         damping_levels: Optional[Union[list, str]] = None,
         welds: Optional[list] = None,
         life_used: float = 0.0,
+        response_at: Optional[list] = None,
+        mesh_size_mm: Optional[float] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6787,6 +6793,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          shaking.axes has the results of each axis, shaking.sine, random and shock are
                          those of the hardest one (`direction`), shaking.life adds up all of them, and
                          every limit of vibration_spec must hold along each axis.
+        mesh_size_mm   : the exact element size in mm instead of mesh_fineness (not both).
+        response_at    : [[x,y,z], ...] in mm, up to 12: what accelerometers there would show, to compare
+                         with a test or to give what is mounted there its own levels. harmonic.at[] then
+                         has peak_accel_g, peak_freq_hz, xyz_g and accel_g (one number for each frequency
+                         of harmonic.sweep_hz), and random.at[] has grms and xyz_grms. The weight of the
+                         accelerometers matters on a light part: add it as masses.
         sweep_hz       : [low, high] = a band, swept at 200 log-spaced points (default
                          10–2000 Hz). A longer list is used as given and one value is a
                          dwell. Every solved mode inside the band is added, so its peak is
@@ -6897,6 +6909,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "when free-free natural frequencies are the intended result."
                 )
             ex_dir = _shake_directions(excitation_dir)
+            if response_at is not None:
+                response_at = [_vec3_mm(p, "response_at") for p in require_list(
+                    response_at, "response_at", "a list of points [x, y, z] in mm")]
             if sweep_hz is not None:
                 sweep_hz = require_list(
                     sweep_hz,
@@ -6976,7 +6991,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         raise ValueError(f"vibration_spec.{key} must be >= 0.")
                     vibration_spec[key] = limit
             ctx = _build_modal_study(fixtures, material, mesh_fineness, False, 0, doc_id, bc_notes,
-                                     masses=masses, loads=loads, body_loads=body_loads,
+                                     masses=masses, loads=loads, body_loads=body_loads, mesh_size_mm=mesh_size_mm,
                                      temperature=temperature, bolts=bolts, welds=welds, interfaces=interfaces)
             study = ctx["study"]
             if every_mode:
@@ -6993,6 +7008,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 **({"sweep_oct_min": sweep_oct_min, "sweeps": sweeps} if sweep_oct_min else {}),
                 **({"shock_levels": shock_levels, "shock_q": shock_q} if shock_levels else {}),
                 **({"life_used": life_used} if life_used else {}),
+                **({"response_at": response_at} if response_at else {}),
             }
             ctx.update({
                 "analysis": "fea_frequency_response",

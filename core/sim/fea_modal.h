@@ -93,6 +93,7 @@ struct FeaAttachedMass {
 // x, y and z. That needs supports and a part that does not turn.
 // `more_directions` are more of the kind of `steady_direction`, which they need. Never throws.
 inline constexpr int kMostModes = 200;
+int fea_most_modes(int n_dof);  // that a large model is given beyond those asked for
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
@@ -106,5 +107,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<int>& roller_dofs = {}, double up_to_hz = 0.0,
                                const std::vector<RowSpring>& joints = {}, double mass_percent = 0.0,
                                const std::vector<Eigen::Vector3d>& more_directions = {});
+
+// Peak memory of that solve in bytes without the resident process, from the graph of this very mesh (see
+// fea_direct_storage_bytes). `coupled` are node pairs that something other than an element joins. 0 when it cannot be told.
+uint64_t fea_modal_storage_bytes(const std::vector<int>& elements, int nodes_per_elem, uint64_t n_nodes, int n_modes,
+                                 const std::vector<std::array<int, 2>>& coupled = {}, bool turns = false);
 
 }  // namespace chudware::sim

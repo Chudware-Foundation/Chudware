@@ -2162,8 +2162,12 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
       {"sim_flow_bc", StudyType::Flow, SimNode::Boundaries, "flow"},
       {"sim_flow_res", StudyType::Flow, SimNode::Mesh, "resolution"},
   };
+  // The Modal tab also serves buckling and vibration studies.
+  const std::string setup = cmdId != "sim_modal_options" ? cmdId
+                            : selIs(StudyType::Buckling)     ? "sim_buckling_options"
+                            : selIs(StudyType::FreqResponse) ? "sim_freqresp_options" : cmdId;
   for (const auto &tc : kTypedSetup) {
-    if (cmdId != tc.id)
+    if (setup != tc.id)
       continue;
     if (isFlowFamily(tc.t)) {
       // The flow pages are shared by both CFD kinds; prefer the selected Thermal study.
@@ -2466,6 +2470,19 @@ void SimManager::configureActive(AppState &st, float density,
   persist(st, studies_[sel_]);
 }
 
+void SimManager::showTabOf(AppState &st, StudyType type) {
+  if (st.activeWorkspace != AppState::Workspace::Simulate) return;
+  switch (type) {
+  case StudyType::Static: case StudyType::Contact: st.ribbonTab = 13; break;
+  case StudyType::Modal: case StudyType::Buckling: case StudyType::FreqResponse: st.ribbonTab = 14; break;
+  case StudyType::Flow: case StudyType::Thermal: st.ribbonTab = 15; break;
+  case StudyType::ThermalFea: st.ribbonTab = 16; break;
+  case StudyType::Fatigue: st.ribbonTab = 17; break;
+  case StudyType::Motion: st.ribbonTab = kRibbonTabMotion; break;
+  case StudyType::Topology: st.ribbonTab = kRibbonTabTopology; break;
+  }
+}
+
 bool SimManager::selectStudyById(AppState &st, const std::string &id) {
   for (int i = 0; i < (int)studies_.size(); ++i)
     if (studies_[i].id == id) {
@@ -2475,6 +2492,7 @@ bool SimManager::selectStudyById(AppState &st, const std::string &id) {
       loadIdx_ = -1;
       armedWell_ = -1;
       st.leftPaneTab = AppState::LP_Simulation;
+      showTabOf(st, studies_[i].type);
       if (isFlowFamily(studies_[i].type))
         refreshThermalCfdCapability(st);
       if (studies_[i].type == StudyType::Topology)

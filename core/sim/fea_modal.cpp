@@ -636,6 +636,27 @@ LowestModes lowest_modes(const Eigen::SparseMatrix<double>& K, const Eigen::Spar
 
 }  // namespace
 
+int fea_most_modes(int n_dof) {
+    return static_cast<int>(std::clamp(1.2e7 / std::max(n_dof, 1), 20.0, 1.0 * kMostModes));
+}
+
+uint64_t fea_modal_storage_bytes(const std::vector<int>& elements, int nodes_per_elem, uint64_t n_nodes, int n_modes,
+                                 const std::vector<std::array<int, 2>>& coupled, bool turns) {
+    const uint64_t direct = fea_direct_storage_bytes(elements, nodes_per_elem, n_nodes, coupled);
+    if (direct == 0) return 0;
+    const double blocks = 2.0 * static_cast<double>(fea_node_pairs(elements, nodes_per_elem, n_nodes)) + static_cast<double>(n_nodes);
+    const double stiffness = 9.0 * blocks * (sizeof(double) + sizeof(int));  // the mass has a third of its entries
+    // One factor at a time, which `direct` covers with the stiffness and its shifted copy. Beside it the mass with and without
+    // what is attached, the stiffness of a load, the next shifted copy while it is made, and the vectors of the search.
+    const double vectors = 3.0 * static_cast<double>(n_nodes) * sizeof(double) * (std::max(30, 3 * n_modes + 10) + 4.0 * n_modes);
+    const double solve = (turns ? 2.0 : 1.0) * static_cast<double>(direct) + 1.25 * (3.0 * stiffness + vectors);
+    // Before that, every entry of every element, and the matrices made of them.
+    const double entries = static_cast<double>(elements.size()) / nodes_per_elem * nodes_per_elem * nodes_per_elem * 12.0;
+    const double assembly = 1.25 * (entries * sizeof(Eigen::Triplet<double>) + 3.0 * stiffness);
+    const double most = std::max(solve, assembly);
+    return most >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(most);
+}
+
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
@@ -992,6 +1013,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     Eigen::SparseMatrix<double> Mff(n_free, n_free);
     Mff.setFromTriplets(mtrips.begin(), mtrips.end());
     Mff.makeCompressed();
+    // Together they are as large as the factor of a thin part, and it need not find room beside them.
+    std::vector<Eigen::Triplet<double>>().swap(trips);
+    std::vector<Eigen::Triplet<double>>().swap(mtrips);
     if (Kff.nonZeros() == 0 || Mff.nonZeros() == 0) {
         res.error = "fea_modal: no valid element stiffness or mass";
         return res;
@@ -1201,7 +1225,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
 
     Eigen::SparseMatrix<double> C(turns ? n_free : 0, turns ? n_free : 0);
     if (turns) C.setFromTriplets(sideways.begin(), sideways.end());
-    const int most = static_cast<int>(std::clamp(1.2e7 / n_dof, 20.0, 1.0 * kMostModes));
+    const int most = fea_most_modes(n_dof);
     if (up_to_hz > 0.0) {
         // The signs of the pivots of K - w^2 M say how many modes lie below w. A mode at w itself may fall on either side.
         const double w = 1e-3 * 2.0 * kPi * up_to_hz;

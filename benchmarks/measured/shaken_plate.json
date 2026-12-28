@@ -1,0 +1,17 @@
+{
+ "source": "G. D. Shepard, J. C. O'Callahan and J. A. McElman, Structural Response and Input Identification, final report of NASA Grant NSG 1295, NASA-CR-164079, University of Lowell, 1981, sections 5.2 to 5.4",
+ "url": "https://ntrs.nasa.gov/citations/19810011936",
+ "plate_in": {"length": 12, "width": 8, "thickness": 0.0625, "held": "in a fixture on the shaker, along all four edges"},
+ "material": {"name": "aluminium", "E_mpa": 68900, "nu": 0.33, "density_g_cm3": 2.7, "from": "Usual values, the report gives none"},
+ "modes": [
+  {"hz": 239.2, "damping": 0.0046, "power_g2": 21.1, "report_model_g2": 26.3},
+  {"hz": 575.5, "damping": 0.0022, "power_g2": 46.9, "report_model_g2": 38.7},
+  {"hz": 1050.3, "damping": 0.0024, "power_g2": 39.9, "report_model_g2": 29.1},
+  {"hz": 1260.5, "damping": 0.0015, "power_g2": 39.3, "report_model_g2": 21.5}
+ ],
+ "overall_g2": {"measured": 155.4, "report_model": 127.9, "note": "Mean square of the acceleration at the middle of the plate. The parts of the four modes and what lies between them."},
+ "still_hz": {"values": [825, 1350], "note": "Where the middle of the plate nearly stands still while the supports shake, read by the report from its figure 5-7."},
+ "input": {"g2": 0.60, "band_hz": [0, 2000], "note": "Mean square of the shaking of the fixture. Its spectrum is drawn without a scale: nearly flat, but it dips and rises at each resonance as the plate pushes back on the shaker."},
+ "report_frequencies_hz": {"finite_elements": [252.2, 626.7, 1192, 1373], "note": "The report's own model, edges perfectly rigid"},
+ "not_known": "The weight of the accelerometer at the middle of the plate, the alloy, and how rigidly the fixture holds the edges."
+}
