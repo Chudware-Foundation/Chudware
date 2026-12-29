@@ -75,6 +75,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iterator>
@@ -3692,16 +3694,51 @@ json doc_mesh_wall_thickness(const json& params) {
         }
         return out;
     };
-    std::vector<float> vertices = floats("vertices");
-    const std::vector<float> points = floats("points");
-    const std::vector<float> normals = floats("normals");
+    std::vector<float> vertices, points, normals;
+    std::vector<uint32_t> triangles;
+    if (const auto path = params.find("data_path"); path != params.end()) {
+        // Little-endian: float vertices, uint32 triangles, float points, float normals.
+        const auto counts = params.value("counts", std::vector<uint64_t>());
+        std::error_code ec;
+        const auto file = std::filesystem::u8path(path->get<std::string>());
+        const uint64_t bytes = std::filesystem::file_size(file, ec);
+        if (ec || counts.size() != 3 || counts[0] > bytes || counts[1] > bytes ||
+            counts[2] > bytes || 12 * (counts[0] + counts[1] + 2 * counts[2]) != bytes)
+            throw OpError("invalid_op", "data_path must hold the arrays that counts describes",
+                          {{"reason", "bad data_path"}});
+        std::ifstream in(file, std::ios::binary);
+        const auto take = [&](auto& out, uint64_t n) {
+            out.resize(3 * n);
+            in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(12 * n));
+        };
+        take(vertices, counts[0]);
+        take(triangles, counts[1]);
+        take(points, counts[2]);
+        take(normals, counts[2]);
+        for (const auto* values : {&vertices, &points, &normals})
+            if (!in || !std::all_of(values->begin(), values->end(),
+                                    [](float v) { return std::isfinite(v); }))
+                throw OpError("invalid_op", "data_path must hold finite mesh coordinates",
+                              {{"reason", "bad data_path"}});
+    } else {
+        vertices = floats("vertices");
+        points = floats("points");
+        normals = floats("normals");
+        const auto it = params.find("triangles");
+        if (it == params.end() || !it->is_array() || it->size() % 3 != 0)
+            throw OpError("invalid_op", "triangles must be a flat [a,b,c,...] index array",
+                          {{"reason", "bad triangles"}});
+        triangles.reserve(it->size());
+        for (const json& j : *it) {
+            // An index no mesh can have stands for anything that is not an index.
+            const bool valid = j.is_number_integer() && j.get<long long>() >= 0 &&
+                               j.get<long long>() < std::numeric_limits<uint32_t>::max();
+            triangles.push_back(valid ? j.get<uint32_t>() : std::numeric_limits<uint32_t>::max());
+        }
+    }
     if (points.size() != normals.size())
         throw OpError("invalid_op", "points and normals must have the same length",
                       {{"reason", "points/normals mismatch"}});
-    const auto tri_it = params.find("triangles");
-    if (tri_it == params.end() || !tri_it->is_array() || tri_it->size() % 3 != 0)
-        throw OpError("invalid_op", "triangles must be a flat [a,b,c,...] index array",
-                      {{"reason", "bad triangles"}});
     const double resolution = params.value("resolution", 0.0);
     if (!std::isfinite(resolution) || resolution < 0.0)
         throw OpError("invalid_op", "resolution must be a non-negative number of mm",
@@ -3709,22 +3746,17 @@ json doc_mesh_wall_thickness(const json& params) {
 
     // One vertex triple per triangle, carrying the triangle's own normal.
     const std::size_t nv = vertices.size() / 3;
-    const std::size_t nt = tri_it->size() / 3;
+    const std::size_t nt = triangles.size() / 3;
     chudware::geom::ThicknessMesh mesh;
     mesh.pos.reserve(9 * nt);
     mesh.nrm.reserve(9 * nt);
     mesh.idx.reserve(3 * nt);
     mesh.tri_group.reserve(nt);
     for (std::size_t t = 0; t < nt; ++t) {
-        uint32_t v[3];
-        for (int k = 0; k < 3; ++k) {
-            const json& j = (*tri_it)[3 * t + k];
-            if (!j.is_number_integer() || j.get<long long>() < 0 ||
-                static_cast<std::size_t>(j.get<long long>()) >= nv)
-                throw OpError("invalid_op", "triangle index out of range",
-                              {{"reason", "bad triangles"}, {"triangle", t}});
-            v[k] = j.get<uint32_t>();
-        }
+        const uint32_t* v = &triangles[3 * t];
+        if (v[0] >= nv || v[1] >= nv || v[2] >= nv)
+            throw OpError("invalid_op", "triangle index out of range",
+                          {{"reason", "bad triangles"}, {"triangle", t}});
         double e1[3], e2[3];
         for (int k = 0; k < 3; ++k) {
             e1[k] = static_cast<double>(vertices[3 * v[1] + k]) - vertices[3 * v[0] + k];

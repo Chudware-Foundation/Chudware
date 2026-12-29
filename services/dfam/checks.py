@@ -15,11 +15,9 @@ from scipy.spatial import ConvexHull, QhullError
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-from services.mcp import core_bridge
-
 from .mesh import PrintMesh
 from .params import PrintParams
-from .geometry import BuildGeometry, depth_peel, fit_cylinder, surface_samples, voxelize
+from .geometry import BuildGeometry, depth_peel, fit_cylinder, surface_samples, voxelize, wall_thickness
 
 CHECK_NAMES = ("min_wall", "overhang", "bridges", "support", "small_holes", "internal_voids",
                "bed_adhesion", "build_volume")
@@ -188,12 +186,8 @@ class CheckContext:
         """(points, normals, triangle ids, area weights, native wall measurement)."""
         if self._walls is None:
             points, normals, tids, weights = surface_samples(self.geom)
-            self._walls = (points, normals, tids, weights, core_bridge.call("mesh_wall_thickness", {
-                "vertices": self.geom.vertices.ravel().tolist(),
-                "triangles": self.geom.mesh.triangles.ravel().tolist(),
-                "points": points.ravel().tolist(),
-                "normals": normals.ravel().tolist(),
-            }))
+            self._walls = (points, normals, tids, weights, wall_thickness(
+                self.geom.vertices, self.geom.mesh.triangles, points, normals))
         return self._walls
 
     @property

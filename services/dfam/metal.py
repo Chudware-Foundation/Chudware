@@ -8,10 +8,9 @@ import math
 import numpy as np
 from scipy import ndimage
 
-from services.mcp import core_bridge
 
 from .checks import CheckContext, _air_components, _ranked, _voxel_region, row
-from .geometry import voxelize
+from .geometry import voxelize, wall_thickness
 
 CHECK_NAMES = ("thin_wall_risk", "min_gap", "powder_escape")
 
@@ -64,12 +63,7 @@ def min_gap(ctx: CheckContext) -> dict:
     if p.min_gap_mm is None:
         return _unpublished("min_gap", "minimum gap")
     points, normals, tids, weights, _ = ctx.walls
-    measured = core_bridge.call("mesh_wall_thickness", {
-        "vertices": g.vertices.ravel().tolist(),
-        "triangles": g.mesh.triangles[:, ::-1].ravel().tolist(),
-        "points": points.ravel().tolist(),
-        "normals": (-normals).ravel().tolist(),
-    })
+    measured = wall_thickness(g.vertices, g.mesh.triangles[:, ::-1], points, -normals)
     gap = np.asarray(measured["thickness"], dtype=float)
     opposing = np.asarray(measured["opposing_cos"], dtype=float)
     bores = np.concatenate([h["tids"] for h in ctx.holes]) if ctx.holes else np.empty(0, dtype=int)

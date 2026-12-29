@@ -14,10 +14,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import cached_property
 import math
+import os
+import tempfile
 import numpy as np
 from numpy.typing import ArrayLike
-from .mesh import PrintMesh
 
+from services.mcp import core_bridge
+
+from .mesh import PrintMesh
 from .params import frame_for_build_dir
 
 _PAIR_LIMIT = 131072
@@ -103,10 +107,7 @@ def _covered_cells(projected, lower, upper, cell, origin):
     triangle covers. Each x column of a triangle contributes only the y span the triangle has
     there, so a long thin diagonal triangle does not visit its whole bounding box."""
     slack = 1e-6 * cell  # far beyond the edge test's tolerance; the caller decides exactly
-    columns = np.maximum(upper[:, 0] - lower[:, 0] + 1, 0)
-    # Most triangles of a fine mesh lie between two rows of centres.
-    columns[upper[:, 1] < lower[:, 1]] = 0
-    for item, local in _expand(columns):
+    for item, local in _expand(np.maximum(upper[:, 0] - lower[:, 0] + 1, 0)):
         ix = lower[item, 0] + local
         x = origin[0] + (ix + .5) * cell
         low, high = np.full(len(item), np.inf), np.full(len(item), -np.inf)
@@ -250,6 +251,21 @@ def voxelize(geom: BuildGeometry, cell: float | None = None, max_cells: int = 30
     solid[:, 0, :] = solid[:, -1, :] = False
     solid[:, :, 0] = solid[:, :, -1] = False
     return Voxels(solid, cell, origin)
+
+
+def wall_thickness(vertices, triangles, points, normals) -> dict:
+    """The engine's inscribed-sphere wall measurement at `points` of a raw mesh.
+
+    The mesh goes over in a file: as JSON, a large assembly takes longer to pass than to measure."""
+    fd, path = tempfile.mkstemp(suffix=".mesh", prefix="chudware_dfam_")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            for values, dtype in ((vertices, "<f4"), (triangles, "<u4"), (points, "<f4"), (normals, "<f4")):
+                f.write(np.ascontiguousarray(values, dtype=dtype).tobytes())
+        return core_bridge.call("mesh_wall_thickness", {
+            "data_path": path, "counts": [len(vertices), len(triangles), len(points)]})
+    finally:
+        os.remove(path)
 
 
 def fit_cylinder(points: ArrayLike, normals: ArrayLike) -> dict | None:
