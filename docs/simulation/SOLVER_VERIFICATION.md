@@ -2272,6 +2272,17 @@ and is pulled with 1500 N:
 On 30 studies of this plate, with elements from 1.1 to 2.7 mm, loads from 5 to 6000 N and different play, both
 solvers gave the same answer 22 times and the same refusal 8 times.
 
+Contact and bolts factor the matrix again in every round, so from 40,000 ten-node nodes such a study uses the other
+solver first, and the usual one if that gives up. With friction or yielding it stays with the usual one. Two steel
+plates, 25 mm wide, with M5 bolts every 25 mm, on a computer with 22 threads, meshing included:
+
+| Plates | Nodes | Usual solver | The other solver | Difference in stress, joint pressure and movement |
+|---|---|---|---|---|
+| 5 mm, one bolt, bent, coarser seats | 24,552 | 13 s, 1.7 GB | 15 s, 0.6 GB | none in the digits shown |
+| 5 mm, one bolt, bent | 60,329 | 45 s, 5.7 GB | 34 s, 0.9 GB | none in the digits shown |
+| 5 mm, two bolts, bent | 99,277 | 158 s, 9.4 GB | 72 s, 1.5 GB | none in the digits shown |
+| 5 mm, three bolts | 163,180 | 153 s, 15.9 GB | 46 s, 2.0 GB | none in the digits shown |
+
 To run it again: `test_fea_contact -tc="ICCG*"`.
 
 ### Electromagnetics

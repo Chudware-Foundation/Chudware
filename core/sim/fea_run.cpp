@@ -6211,8 +6211,20 @@ static nlohmann::json fea_run_static_impl(
     // ICCG is admitted inside the kernel, before pattern allocation and again on
     // measured free-DOF/nnz storage, not against a direct fill extrapolation.
     std::optional<chudware::sim::FeaIterativeSolverScope> iterative_fallback;
+    bool iterative_first = false;         // where it is the quicker one, with the direct solver behind it
     std::string fallback_failure_advice;  // appended when the ICCG fallback fails
     std::string memory_note;  // published with the solve's progress and in solver_notes
+    const auto joined_nodes = [&] {  // by a glued face, a contact or a bolt
+        std::vector<std::array<int, 2>> out;
+        out.reserve(bond_springs.size() + contact_set.springs.size());
+        for (const auto& s : bond_springs) out.push_back({s.a, s.b});
+        if (contact_enabled)
+            for (const auto& s : contact_set.springs) append_couplings(s, out);
+        for (const FeaBolt& b : bolts)
+            for (std::size_t i = 0; i < b.nodes.size(); ++i)
+                for (std::size_t j = i + 1; j < b.nodes.size(); ++j) out.push_back({b.nodes[i], b.nodes[j]});
+        return out;
+    };
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
@@ -6234,14 +6246,7 @@ static nlohmann::json fea_run_static_impl(
             // plate of the same element count needs a fraction of it.
             // Bond ties and contact candidates couple nodes no element does; they are
             // part of the graph the solver factors and can double its fill.
-            coupled.reserve(bond_springs.size() + contact_set.springs.size());
-            for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
-            if (contact_enabled)
-                for (const auto& s : contact_set.springs) append_couplings(s, coupled);
-            for (const FeaBolt& b : bolts)
-                for (std::size_t i = 0; i < b.nodes.size(); ++i)
-                    for (std::size_t j = i + 1; j < b.nodes.size(); ++j)
-                        coupled.push_back({b.nodes[i], b.nodes[j]});
+            coupled = joined_nodes();
             // The frequencies of a bolted joint follow on the same mesh and need more than its tightening.
             const uint64_t storage = tightened ? fea_modal_storage_bytes(tets, nodes_per_elem, points.size() / 3, 10, coupled)
                                                : fea_direct_storage_bytes(tets, nodes_per_elem, points.size() / 3, coupled);
@@ -6389,6 +6394,19 @@ static nlohmann::json fea_run_static_impl(
         }
     }
 
+    // Contact factors its matrix again in every round. Two plates with three bolts, 163,180 nodes, took 153 s and 15.9 GB so,
+    // and 46 s and 2.0 GB with the iterative solver, with the same results. At 24,552 nodes the two are equally quick.
+    // Friction asks for many solutions with one matrix, which a factor gives almost for nothing.
+    if ((contact_enabled || !bolts.empty()) && !iterative_fallback && !plastic_enabled && !contact_friction.any() && nodes_per_elem == 10 &&
+        points.size() / 3 >= 40000 && !std::getenv("CHUDWARE_FEA_SOLVER")) {
+        const uint64_t n_nodes_est = points.size() / 3;
+        const uint64_t storage =
+            fea_two_level_storage_bytes(tets, n_nodes_est, fea_node_pairs(tets, nodes_per_elem, n_nodes_est), joined_nodes());
+        std::string ignored;
+        iterative_first = storage > 0 && chudware::governor::admit(storage + chudware::governor::process_rss_bytes(),
+                                                                   "static FEA solve (two-level)", ignored);
+    }
+
     const auto t_solve0 = std::chrono::steady_clock::now();
     if (!memory_note.empty() && progress_enabled()) {
         json slow = progress_detail::event("solve", tets.size() / static_cast<std::size_t>(nodes_per_elem));
@@ -6505,8 +6523,8 @@ static nlohmann::json fea_run_static_impl(
     // Three routes, ONE kernel: the plastic one subsumes contact (its active-set loop
     // runs inside each load increment), so an elastic-plastic contact study is a
     // single call and not a contact solve with a material pass bolted on.
-    FeaStaticResult r =
-        plastic_enabled
+    const auto solve = [&]() -> FeaStaticResult {
+        return plastic_enabled
             ? fea_static_solve_plastic(
                   solved_points, tets, E_mpa, nu, yield_mpa, solved_fixed, solved_forces,
                   nodes_per_elem, solved_springs,
@@ -6529,6 +6547,17 @@ static nlohmann::json fea_run_static_impl(
                    : fea_static_solve(solved_points, tets, E_mpa, nu, yield_mpa, solved_fixed,
                                       solved_forces, nodes_per_elem, solved_springs,
                                       job.token(), element_materials, roller_dofs));
+    };
+    FeaStaticResult r;
+    if (iterative_first) {
+        const chudware::sim::FeaIterativeSolverScope quicker;
+        r = solve();
+    }
+    if (!iterative_first || (!r.ok && !job.cancelled())) {
+        contact_report = tightened_report = FeaContactReport{};
+        bolt_report = json();
+        r = solve();
+    }
     ground.take_off(r.displacement, 3);
     for (std::vector<double>* values : {&r.disp_magnitude, &r.von_mises, &r.factor_of_safety, &r.stress_scatter, &r.principal1, &r.principal3,
                                         &r.max_shear, &r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz})
