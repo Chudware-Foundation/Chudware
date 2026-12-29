@@ -1558,6 +1558,19 @@ pushes the metal inwards to the hole. The stress from the loads and any tension 
 result keeps the first values and marks them in `summary.bolt_squeeze`. A head that presses harder than its limit gets no
 such mark. The value without the squeeze still depends on the mesh when the elements are as large as the seat, as here.
 
+Beside a clamp, the lines that read the stress at the clamp could lead into the squeezed metal and report its stress at the
+clamp. Two steel plates, 15 and 12 mm thick, held at one side 18 mm from an M5 bolt with 7 kN of preload, and 1 kN of pull:
+
+| Element size, quadratic | Highest stress without the squeeze, before | Now | Stated mesh error, before | Now |
+|---|---|---|---|---|
+| 5 mm | 121 MPa | 121 MPa | 46 % | 46 % |
+| 4 mm | 180 MPa, at the clamp | 102 MPa, beside the head | 189 % | 44 % |
+| 3 mm | 106 MPa | 106 MPa | 27 % | 27 % |
+| automatic | 143 MPa, at the clamp | 106 MPa, beside the head | 140 % | 27 % |
+
+The stated error of a stress without the squeeze leaves out the share of the squeeze as well. It is still on the safe side: in a
+block with the same bolt, elements of 3 and 1.3 mm give 115 and 99 MPa, and the stated error is 41 and 49 %.
+
 A strip pulled to 327 MPa between two bolt holes still fails, although its bolts squeeze it.
 
 To run it again: `test_fea_contact`, "bolts: a head may press as hard as the calculator allows, and no harder" and "bolts:
@@ -1641,7 +1654,9 @@ same as one under 100 times its weight, within 0.3 %. Before, the clamped end of
 
 Where a hole, a dip or a groove is close to the clamp, such a line runs through its stress and leads far too high. So the
 reading has a limit: 1.2 times the highest stress of any node when that node is beside the clamp and no such feature, 1.05 times where the
-elements are larger than the part is thick, and else that stress itself. Above the limit, the highest node counts. Until December 27, 2026
+elements are larger than the part is thick, and else that stress itself. Each line has the first limit for its own place as well: 1.2 times the
+highest stress of any node within two elements of where it starts. A line that leads into the metal under a tight bolt goes past that, and then
+that node gives the stress at the clamp. Above the limit, the highest node counts. Until December 27, 2026
 the highest node was always the limit. On coarse elements no node comes near the stress of a clamp, so that cut a good reading down:
 
 | Bar, side force | Element size | Highest node | Before | Now |

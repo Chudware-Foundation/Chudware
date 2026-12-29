@@ -70,6 +70,7 @@ struct ShakenStress {
     double held_error_gain = 1.0;       // FixedFaceStress::error_gain of the strongest state
     double held_curve = 1.0;           // FixedFaceStress::curve of the strongest state, as far as it counts
     bool held_too_coarse = false;
+    bool held_astray = false;           // FixedFaceStress::astray of the strongest state
     double held_forces_error = -1.0;    // FixedFaceStress::forces_error_percent where the forces of the clamp gave it, else -1
     std::vector<std::vector<double>> used;  // for each of ShakenPart::strengths, n: the share of it in use, for a sine
                                             // the most of all its frequencies

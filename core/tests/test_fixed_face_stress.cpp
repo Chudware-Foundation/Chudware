@@ -15,6 +15,7 @@
 #include <cmath>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -287,6 +288,62 @@ TEST_CASE("a clamped round plate under pressure peaks at its rim") {
                          << ", exact " << exact);
   CHECK(s["max_von_mises_masked_mpa"].get<double>() < 0.85 * exact);
   CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.06));
+}
+
+TEST_CASE("metal that is squeezed near a clamp does not raise the stress at the clamp") {
+  // A block of 3 mm cells, held at x = 0: 10 MPa along x near there, and 200 MPa of squeeze from 9 mm on, as between the head
+  // and the nut of a bolt. A straight line from two depths carries that back to the face as more than 200 MPa.
+  const int nx = 12, ny = 4, nz = 4;
+  const double cell = 3.0;
+  std::vector<double> points;
+  std::vector<int> tets, fixed;
+  const auto add = [&](double x, double y, double z) {
+    points.insert(points.end(), {x, y, z});
+    return static_cast<int>(points.size() / 3) - 1;
+  };
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= nz; ++k) add(cell * i, cell * j, cell * k);
+  std::map<std::pair<int, int>, int> middles;
+  const auto middle = [&](int a, int b) {
+    const auto [it, added] = middles.try_emplace(std::minmax(a, b), 0);
+    if (added) {
+      const auto at = [&](int n, int c) { return points[static_cast<std::size_t>(3 * n + c)]; };
+      it->second = add(0.5 * (at(a, 0) + at(b, 0)), 0.5 * (at(a, 1) + at(b, 1)), 0.5 * (at(a, 2) + at(b, 2)));
+    }
+    return it->second;
+  };
+  const auto id = [&](int i, int j, int k) { return (i * (ny + 1) + j) * (nz + 1) + k; };
+  static constexpr int kPaths[6][2][3] = {{{1, 0, 0}, {1, 1, 0}}, {{0, 1, 0}, {1, 1, 0}}, {{0, 1, 0}, {0, 1, 1}},
+                                          {{0, 0, 1}, {0, 1, 1}}, {{0, 0, 1}, {1, 0, 1}}, {{1, 0, 0}, {1, 0, 1}}};
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      for (int k = 0; k < nz; ++k)
+        for (const auto& path : kPaths) {
+          const int c[4] = {id(i, j, k), id(i + path[0][0], j + path[0][1], k + path[0][2]),
+                            id(i + path[1][0], j + path[1][1], k + path[1][2]), id(i + 1, j + 1, k + 1)};
+          tets.insert(tets.end(), c, c + 4);
+          for (const auto& m : {std::pair{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}}) tets.push_back(middle(c[m.first], c[m.second]));
+        }
+  std::array<std::vector<double>, 6> stress;
+  for (auto& part : stress) part.assign(points.size() / 3, 0.0);
+  const auto read = [&](double squeeze) {
+    fixed.clear();
+    for (std::size_t n = 0; n < points.size() / 3; ++n) {
+      const double x = points[3 * n];
+      if (x < 1e-9) fixed.push_back(static_cast<int>(n));
+      stress[0][n] = 10.0;
+      stress[2][n] = x > 9.5 ? -squeeze : 0.0;
+    }
+    return chudware::sim::fixed_face_stress(points, tets, fixed, {&stress[0], &stress[1], &stress[2], &stress[3], &stress[4], &stress[5]},
+                                            [](int) { return 250.0; });
+  };
+  const auto plain = read(0.0), beside = read(200.0);
+  CHECK(plain.von_mises_mpa == doctest::Approx(10.0));
+  CHECK_FALSE(plain.astray);
+  CHECK(beside.von_mises_mpa == doctest::Approx(10.0));
+  CHECK(beside.min_fos == doctest::Approx(15.0));
+  CHECK(beside.astray);
 }
 
 TEST_CASE("the clamped end of a pulled tube") {

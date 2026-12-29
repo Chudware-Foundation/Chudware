@@ -36,6 +36,7 @@ and on which side.
 | Bolts | Bending in a bolt was left out, and a joint that opened all round was refused | Unsafe where parts tilt or slide over each other | 0.4.2 | after 0.4.2 |
 | All with fixed faces | The stress at the edge of a clamped plate was read on a straight line, where the bending follows a curve | Unsafe on coarse elements: up to 11 % too low | 0.4.1, 0.4.2 | after 0.4.2 |
 | All with fixed faces | The bending at the clamped end of a tube dies out before the lines that read the stress at a clamp begin | Unsafe: 7 % too low for a 2 mm wall and 13 % for a 4 mm wall at 30 mm diameter, without a warning, also in vibration studies | 0.4.2 and older | after 0.4.2 |
+| Bolts | Near a clamp, the stress that a bolt squeezes into the part could be reported at the clamp, in the values without the squeeze | Safe: up to about 80 % too high in test joints, with a large stated mesh error | 0.4.2 and older | after 0.4.2 |
 | All structural | A plain plate got one element through its thickness on the automatic mesh | Unsafe: a clamped edge read 5 to 7 % too low, with a warning | 0.4.2 and older | after 0.4.2 |
 | Bolts | A joint that opened at one bolt could pass, because the clamp left at the others was added to it | Unsafe | 0.4.2 | after 0.4.2 |
 | Glued parts, contact | A joint between two bodies that do not meet was left out, and only a list in the result said so | Unsafe | 0.4.2 and older | after 0.4.2 |

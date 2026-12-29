@@ -192,7 +192,11 @@ public:
         if (loaded() && load != 0.0)
             for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += load * (*part_.load_shape)[i];
         m.stress = fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, under(load), m.u.data(), &m.scatter);
-        for (std::size_t i = 0; i < eased_.size(); ++i) m.stress[i] += load * eased_[i];
+        for (std::size_t i = 0; i < eased_.size(); ++i) {
+            const double before = root(mises(m.stress[i], m.stress[i]));
+            m.stress[i] += load * eased_[i];
+            if (before > 0.0) m.scatter[i] *= std::min(1.0, root(mises(m.stress[i], m.stress[i])) / before);  // of the squeeze, too
+        }
         const bool under_load = loaded() && load != 0.0;
         m.heated = under_load && part_.load_heat;
         if (!part_.held_dofs || !part_.held_force || part_.held_force->cols() != static_cast<Eigen::Index>(terms()) ||
@@ -231,6 +235,7 @@ public:
             face.von_mises_mpa = face.forces_mpa;
             face.node = face.forces_node;
             face.error_gain = face.curve = 1.0;
+            face.astray = false;
         } else {
             face.forces_error_percent = -1.0;
         }
@@ -242,6 +247,7 @@ public:
         out.held_error_gain = face.error_gain;
         out.held_curve = face.curve;
         out.held_too_coarse = face.too_coarse;
+        out.held_astray = face.astray;
         out.held_forces_error = face.forces_error_percent;
     }
 
@@ -282,7 +288,7 @@ public:
                 highest = std::max(highest, out.used[s][i] * (left.empty() ? 1.0 : strengths[s][i] / part_.strengths[s].limit[i]));
             out.held_used[s] = believe(out.held_used[s], highest) / (left.empty() ? 1.0 : left[s]);
         }
-        if (feature && counts_beside_clamp(anywhere, out.held_mpa, most)) {
+        if (feature && counts_beside_clamp(anywhere, out.held_astray ? anywhere : out.held_mpa, most)) {
             out.counted[static_cast<std::size_t>(beside)] = 1;
             most = anywhere;
             out.peak_node = beside;

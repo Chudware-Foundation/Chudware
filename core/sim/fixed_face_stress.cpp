@@ -203,6 +203,26 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
             }
         }
 
+    // A line that leads into metal which something else stresses, such as a bolt, carries that stress back to the face. The
+    // nodes near the clamp show that it is not there: a clamp makes them read too much rather than too little.
+    std::vector<double> nearby(n_nodes, 0.0);  // the highest stress within two elements of each node
+    for (std::size_t i = 0; i < n_nodes; ++i) {
+        Tensor s;
+        for (std::size_t k = 0; k < 6; ++k) s(static_cast<Eigen::Index>(k)) = (*stress[k])[i];
+        nearby[i] = von_mises(s);
+    }
+    for (int row = 0; row < 2; ++row) {
+        const std::vector<double> before = nearby;
+        for (std::size_t e = 0; e < tets.size() / 10; ++e) {
+            double most = 0.0;
+            for (std::size_t j = 0; j < 10; ++j) most = std::max(most, before[static_cast<std::size_t>(tets[10 * e + j])]);
+            for (std::size_t j = 0; j < 10; ++j) {
+                double& at = nearby[static_cast<std::size_t>(tets[10 * e + j])];
+                at = std::max(at, most);
+            }
+        }
+    }
+
     for (const auto& [name, patch] : patches) {
         // Two element sizes is where the clamp's own error ends. Where the elements are fine, that
         // is still inside the zone the clamp disturbs, and the value would grow with every finer
@@ -237,13 +257,17 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                 for (; inside && clear + h < far; clear += h) inside = field.read(from + (clear + h) * along, n, s);
                 if (!inside) break;
                 any = true;
-                const Tensor at_face = near_stress + (near_stress - far_stress) * (near / (far - near));
-                const double here = von_mises(at_face);
+                Tensor at_face = near_stress + (near_stress - far_stress) * (near / (far - near));
+                double here = von_mises(at_face);
+                const double most = nearby[static_cast<std::size_t>(n)];
+                const bool astray = here > 1.2 * most;  // the limit of believed_at_face, for this place
+                if (astray) at_face *= most / here, here = most;
                 out.tension_mpa = std::max(out.tension_mpa, tension_of(at_face, here));
                 if (const auto [it, added] = read_at.try_emplace(n, at_face, here); !added && here > it->second.second) it->second = {at_face, here};
                 if (here > out.von_mises_mpa) {
                     out.von_mises_mpa = here;
                     out.node = n;
+                    out.astray = astray;
                     out.error_gain = 1.0 + 2.0 * near / (far - near);
                     out.too_coarse = wall > 0.0 && h > wall;
                     const double third = 2.0 * far;
@@ -251,7 +275,7 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                     bool long_enough = field.read(from + third * along, n, third_stress);
                     for (double d = clear + h; long_enough && d < third; d += h) long_enough = field.read(from + d * along, n, s);
                     out.curve = 1.0;
-                    if (long_enough) {
+                    if (long_enough && !astray) {
                         const Tensor curved = near_stress * (far * third / ((far - near) * (third - near))) -
                                               far_stress * (near * third / ((far - near) * (third - far))) +
                                               third_stress * (near * far / ((third - near) * (third - far)));

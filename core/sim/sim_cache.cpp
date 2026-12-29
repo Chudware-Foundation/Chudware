@@ -142,7 +142,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /107: large box-shaped thin parts get the same mesh however much memory is free.
 // /108: the stress at a clamp follows the curve of the bending.
 // /109: the forces of the clamp give the stress at its edge.
-constexpr const char* kCacheSchema = "chudware-simcache/109";
+// /110: a bolt near a clamp no longer raises the stress read at the clamp.
+constexpr const char* kCacheSchema = "chudware-simcache/110";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

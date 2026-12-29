@@ -27,6 +27,7 @@ struct FixedFaceStress {
     double forces_tension_mpa = 0.0;
     double forces_min_fos = 15.0;
     double forces_error_percent = 0.0;  // of it, on elements this coarse
+    bool astray = false;         // the line led into metal that something else stresses, so a node near the clamp gave von_mises_mpa
     bool too_coarse = false;     // read where the elements are larger than the part is thick
     // Per node: 1 on a fixed face that has at least one line that could be read.
     std::vector<std::uint8_t> read;

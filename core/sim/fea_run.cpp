@@ -7077,7 +7077,7 @@ static nlohmann::json fea_run_static_impl(
     // but a hole, a notch or a dip of the part, and it counts.
     int beside_clamp = stressed_beside_clamp(tets, r.von_mises, clamped, r.summary_node, at_fixture);
     if (beside_clamp >= 0 && beside_clamp == r.max_von_mises_raw_node &&
-        counts_beside_clamp(r.max_von_mises_raw_mpa, at_fixture.von_mises_mpa, masked_peak)) {
+        counts_beside_clamp(r.max_von_mises_raw_mpa, at_fixture.astray ? r.max_von_mises_raw_mpa : at_fixture.von_mises_mpa, masked_peak)) {
         const auto node = static_cast<std::size_t>(beside_clamp);
         r.summary_node[node] = 1;
         --r.summary_excluded_nodes;
@@ -7715,7 +7715,9 @@ static nlohmann::json fea_run_static_impl(
         std::size_t high = 0;
         for (const auto& [stress, i] : counted)
             if (stress >= 0.9 * peak && std::isfinite(r.stress_scatter[i])) {
-                squares += r.stress_scatter[i] * r.stress_scatter[i];
+                // Where the squeeze of a bolt is set aside, its share of the scatter is too.
+                const double scatter = r.stress_scatter[i] * (r.von_mises[i] > 0.0 ? std::min(1.0, stress / r.von_mises[i]) : 1.0);
+                squares += scatter * scatter;
                 ++high;
             }
         // A peak at a fixed face is read from stresses further in. That multiplies their error, and the reading itself
