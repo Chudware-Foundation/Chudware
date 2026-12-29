@@ -818,7 +818,8 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                            {"features", json(std::vector<std::string>(ids.begin(), ids.end()))}});
         }
     }
-    std::string out = export_bodies(shapes, path, fmt, tess, provenance, step_names);
+    std::vector<std::pair<std::string, TopoDS_Shape>> reread;
+    std::string out = export_bodies(shapes, path, fmt, tess, provenance, step_names, &reread);
 
     // Real metadata + a flush check: never report success on a missing/empty (truncated) file.
     std::error_code fec;
@@ -939,8 +940,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
         try {
             const std::string kernel = f == "stp" ? "step" : f == "igs" ? "iges" : f;
             // Chudware wrote this file a moment ago: no worker needed.
-            auto reread = kernel == "step" || kernel == "iges" || kernel == "brep"
-                ? read_kernel_bodies(out, kernel) : import_bodies(out, kernel);
+            if (reread.empty())
+                reread = kernel == "step" || kernel == "iges" || kernel == "brep"
+                    ? read_kernel_bodies(out, kernel) : import_bodies(out, kernel);
             // With solids in the export, compare SOLIDS: the re-read splits non-solid remnants
             // (a drawing profile's faces and construction wires) into several bodies, so a
             // body count would reject a correct file. Without solids, compare bodies.
