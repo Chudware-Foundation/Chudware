@@ -7977,11 +7977,11 @@ def _components_in_frame(mesh: dict, FI, names: dict, cap_owner=None) -> list:
         for body in np.unique(cap_owner[cap_owner > 0]).tolist():
             who[cap_owner == body] = index.get(owners.get(body), -1)
     H, W = who.shape
+    shown = np.bincount(who.ravel() + 1, minlength=len(keys) + 1)[1:]
     out = []
-    for i, key in enumerate(keys):
+    for i in np.flatnonzero((shown > 0) & (shown >= 0.002 * W * H)).tolist():
+        key = keys[i]
         ys, xs = np.nonzero(who == i)
-        if len(xs) < 0.002 * W * H:
-            continue
         col = ("left", "", "right")[min(2, int(3 * float(np.median(xs)) / W))]
         row = ("top", "", "bottom")[min(2, int(3 * float(np.median(ys)) / H))]
         out.append((_component_label(names, key), len(xs) / (W * H),
@@ -8741,15 +8741,15 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                             draw.line(run[q:q + 3], fill=(180, 86, 91), width=1)
             # Highlighted EDGE targets are drawn last, fat, in their reserved colour.
             for h in hl_draw:
-                for ei in h["edge_idx"]:
-                    for run in _visible_runs(mesh["edges"][ei]["pts"], frame, Zref, eps):
-                        draw.line(run, fill=h["rec"]["colour"], width=3)
+                for run in _visible_runs_of([mesh["edges"][ei]["pts"] for ei in h["edge_idx"]],
+                                            frame, Zref, eps):
+                    draw.line(run, fill=h["rec"]["colour"], width=3)
             # An emphasized EDGE target (a fillet edge, a chamfer) has no face mask to paint —
             # stroke it fat in its palette colour instead so it is unmissable.
             for t in emp_draw:
-                for ei in t["edge_idx"]:
-                    for run in _visible_runs(mesh["edges"][ei]["pts"], frame, Zref, eps):
-                        draw.line(run, fill=tuple(t["rgb"]), width=4)
+                for run in _visible_runs_of([mesh["edges"][ei]["pts"] for ei in t["edge_idx"]],
+                                            frame, Zref, eps):
+                    draw.line(run, fill=tuple(t["rgb"]), width=4)
 
         # ---- emphasis outlines + leader labels ----------------------------------------
         # Drawn before the highlight chips so an explicit `highlight` still wins the top layer.
