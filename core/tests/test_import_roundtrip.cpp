@@ -956,6 +956,31 @@ TEST_CASE("mixed BREP keeps free curves and points without duplicating owned top
     fs::remove(surface_path);
 }
 
+TEST_CASE("every solid of a large IGES file comes back valid and in order") {
+    // The reader repairs the parts at the same time; two of them touch.
+    const fs::path path = tmp("many_solids.iges");
+    std::vector<TopoDS_Shape> parts;
+    for (int i = 0; i < 12; ++i)
+        parts.push_back(BRepAlgoAPI_Cut(
+            BRepPrimAPI_MakeBox(gp_Pnt(i < 2 ? 10.0 * i : 30.0 * i, 0, 0), 10.0, 12.0 + i, 5.0)
+                .Shape(),
+            BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt((i < 2 ? 10.0 * i : 30.0 * i) + 5, 6, -1), gp_Dir(0, 0, 1)),
+                2.0, 7.0).Shape()).Shape());
+    chudware::doc::export_bodies(parts, path.string(), "iges");
+    const auto bodies = chudware::doc::import_bodies(path.string(), "iges");
+    REQUIRE(bodies.size() == parts.size());
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        CAPTURE(i);
+        CHECK(TopExp_Explorer(bodies[i].second, TopAbs_SOLID).More());
+        CHECK(BRepCheck_Analyzer(bodies[i].second).IsValid());
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(bodies[i].second, props);
+        CHECK(props.Mass() == doctest::Approx(5.0 * (10.0 * (12.0 + i) - 4.0 * M_PI)).epsilon(1e-6));
+    }
+    fs::remove(path);
+}
+
 TEST_CASE("IGES shell promotion retains every closed shell and detached surface") {
     const fs::path path = tmp("multiple_shells.iges");
     const TopoDS_Shape first = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();

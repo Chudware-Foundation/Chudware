@@ -178,11 +178,13 @@ struct ExportProvenance {
     std::string doc_hash;  // stepplus_doc_hash of the exported document revision
 };
 // Optional STEP occurrence labels align with input bodies, before splitting disjoint solids.
+// The IGES writer reads its file back to prove it; `readback` receives those bodies.
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies,
                           const std::string& path, const std::string& fmt,
                           const TessOptions& tess = TessOptions{},
                           const ExportProvenance& provenance = ExportProvenance{},
-                          const std::vector<std::string>& step_names = {});
+                          const std::vector<std::string>& step_names = {},
+                          std::vector<std::pair<std::string, TopoDS_Shape>>* readback = nullptr);
 
 // The provenance a Chudware STEP export carries, or nullopt for any other STEP file.
 std::optional<ExportProvenance> read_step_provenance(const std::string& path);
