@@ -1585,6 +1585,19 @@ the edge of its seat. On the same joint:
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
 nodes, so above about seven M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
 
+Frequencies gain little. Two square plates of 60 mm, 15 and 12 mm thick, held below, under one M8 bolt. The first two modes are the same rocking both ways,
+so they should be equal:
+
+| Mesh | Mode 1 | Mode 2 | Mode 3 |
+|---|---|---|---|
+| coarsest, without finer seats | 16,797 Hz | 17,004 Hz | 18,412 Hz |
+| coarsest, with them | 16,842 Hz | 16,972 Hz | 18,266 Hz |
+| 4 mm, without them | 16,765 Hz | 16,825 Hz | 17,806 Hz |
+| 4 mm, with them | 16,787 Hz | 16,798 Hz | 17,837 Hz |
+
+Frequency studies use the finer seats too, so that they and vibration studies give the same frequencies. On the coarsest mesh that takes much longer:
+about two minutes for these plates instead of five seconds.
+
 A strip pulled to 327 MPa between two bolt holes still fails, although its bolts squeeze it.
 
 To run it again: `test_fea_contact`, "bolts: a head may press as hard as the calculator allows, and no harder" and "bolts:
