@@ -89,6 +89,7 @@
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 #include <random>
 
 #ifndef _WIN32
@@ -173,7 +174,20 @@
 #include <StepBasic_ProductDefinition.hxx>
 #include <StepBasic_ProductDefinitionFormation.hxx>
 #include <StepData_StepModel.hxx>
+#include <STEPConstruct_UnitContext.hxx>
+#include <StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx.hxx>
+#include <StepRepr_GlobalUncertaintyAssignedContext.hxx>
+#include <StepRepr_GlobalUnitAssignedContext.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <StepShape_ManifoldSolidBrep.hxx>
+#include <ShapeFix.hxx>
+#include <StepShape_EdgeBasedWireframeModel.hxx>
+#include <StepShape_FaceBasedSurfaceModel.hxx>
+#include <StepShape_GeometricSet.hxx>
+#include <StepShape_ShellBasedSurfaceModel.hxx>
+#include <Transfer_ActorOfTransientProcess.hxx>
+#include <XSAlgo_ShapeProcessor.hxx>
+#include <StepShape_ShapeRepresentation.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TransferBRep.hxx>
 #include <Transfer_TransientProcess.hxx>
@@ -4808,10 +4822,9 @@ std::string step_product_name(const Handle(StepBasic_ProductDefinition)& definit
 // Reuse the transfer bindings. An assembly occurrence is already located, whereas
 // its product definition can be local to the part. Match only exact solid identity
 // AND location. Never assign a compound's product name to its children by position.
-void apply_step_product_names(STEPControl_Reader& reader,
+void apply_step_product_names(const Handle(Transfer_TransientProcess)& process,
                               std::vector<std::pair<std::string, TopoDS_Shape>>& bodies) {
     try {
-        const auto process = reader.WS()->TransferReader()->TransientProcess();
         if (process.IsNull()) return;
         std::unordered_map<TopoDS_Shape, std::string, TopTools_ShapeMapHasher,
                            TopTools_ShapeMapHasher> names;
@@ -4918,6 +4931,119 @@ std::vector<std::pair<std::string, TopoDS_Shape>> nx_assembly_bodies(const std::
     return out;
 }
 
+// The bodies of a STEP file that holds nothing but solids, as TransferRoots gives them. The
+// kernel repairs each solid while it reads, one after another, which takes more than half of the
+// time. Here they are all read first and then repaired at the same time, in the kernel's own
+// steps. Empty when the file holds anything else or too little to gain.
+std::vector<std::pair<std::string, TopoDS_Shape>> step_solids_together(STEPControl_Reader& reader,
+                                                                       int roots) {
+    constexpr int kManySolids = 4;
+    struct Defaults : STEPControl_Reader {
+        using STEPControl_Reader::GetDefaultShapeFixParameters;
+        using STEPControl_Reader::GetDefaultShapeProcessFlags;
+    };
+    const Handle(StepData_StepModel) model = reader.StepModel();
+    if (model.IsNull() || model->InternalParameters.ReadPrecisionMode != 0) return {};
+    int breps = 0;
+    for (int i = 1; i <= model->NbEntities(); ++i) {
+        const auto& entity = model->Value(i);
+        if (entity->IsKind(STANDARD_TYPE(StepShape_ManifoldSolidBrep))) ++breps;
+        if (entity->IsKind(STANDARD_TYPE(StepShape_ShellBasedSurfaceModel)) ||
+            entity->IsKind(STANDARD_TYPE(StepShape_FaceBasedSurfaceModel)) ||
+            entity->IsKind(STANDARD_TYPE(StepShape_EdgeBasedWireframeModel)) ||
+            entity->IsKind(STANDARD_TYPE(StepShape_GeometricSet)))
+            return {};
+    }
+    if (breps < kManySolids || chudware::pool::in_forked_child()) return {};
+
+    // A transfer of its own, so that the reader's is untouched if this one is not used.
+    Handle(XSControl_TransferReader) transfer = new XSControl_TransferReader;
+    transfer->SetController(reader.WS()->NormAdaptor());
+    transfer->SetGraph(reader.WS()->HGraph());
+    if (!transfer->BeginTransfer()) return {};
+    transfer->Actor()->SetProcessingFlags({});
+    const auto process = transfer->TransientProcess();
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    TopoDS_Shape all;
+    for (int i = 1; i <= roots; ++i) {
+        const Handle(Standard_Transient) root = reader.RootForTransfer(i);
+        if (transfer->TransferOne(root) == 0) return {};
+        all = TransferBRep::ShapeResult(process, root);
+        if (all.IsNull()) return {};
+        builder.Add(compound, all);
+    }
+    if (roots != 1) all = compound;
+
+    // Each solid of the file with the tolerance the kernel takes from the units it is written in.
+    struct Solid {
+        TopoDS_Shape shape;
+        double precision;
+    };
+    std::vector<Solid> solids;
+    std::unordered_map<const TopoDS_TShape*, std::size_t> index;
+    std::unordered_set<const TopoDS_TShape*> seen;
+    for (int i = 1; i <= model->NbEntities(); ++i) {
+        const auto rep = Handle(StepShape_ShapeRepresentation)::DownCast(model->Value(i));
+        if (rep.IsNull() || rep->Items().IsNull()) continue;
+        const auto context =
+            Handle(StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx)::DownCast(
+                rep->ContextOfItems());
+        for (int k = 1; k <= rep->NbItems(); ++k) {
+            const auto brep = Handle(StepShape_ManifoldSolidBrep)::DownCast(rep->ItemsValue(k));
+            if (brep.IsNull()) continue;
+            const TopoDS_Shape solid = TransferBRep::ShapeResult(process, brep);
+            if (context.IsNull() || solid.IsNull() || solid.ShapeType() != TopAbs_SOLID ||
+                !solid.Location().IsIdentity() || solid.Orientation() != TopAbs_FORWARD)
+                return {};
+            STEPConstruct_UnitContext units;
+            StepData_Factors factors;
+            factors.SetCascadeUnit(model->LocalLengthUnit());
+            units.ComputeFactors(context->GlobalUnitAssignedContext(), factors);
+            units.ComputeTolerance(context->GlobalUncertaintyAssignedContext());
+            if (!units.HasUncertainty()) return {};
+            // The repair changes shapes in place, so solids that share one cannot run together.
+            TopTools_IndexedMapOfShape parts;
+            TopExp::MapShapes(solid, parts, /*cumOri=*/false, /*cumLoc=*/false);
+            for (int p = 1; p <= parts.Extent(); ++p)
+                if (!seen.insert(parts(p).TShape().get()).second) return {};
+            index.emplace(solid.TShape().get(), solids.size());
+            solids.push_back({solid, units.Uncertainty() * units.LengthFactor()});
+        }
+    }
+    auto bodies = name_bodies(split_import_bodies(all));
+    for (const auto& body : bodies)
+        if (!index.count(body.second.TShape().get())) return {};
+    apply_step_product_names(process, bodies);
+
+    const auto repairs = Defaults().GetDefaultShapeProcessFlags();
+    XSAlgo_ShapeProcessor::ParameterMap defaults;
+    XSAlgo_ShapeProcessor::SetShapeFixParameters(Defaults().GetDefaultShapeFixParameters(), {},
+                                                 defaults);
+    const double smooth = Interface_Static::RVal("read.encoderegularity.angle");
+    chudware::pool::shared().parallel_for(static_cast<int>(solids.size()), [&](int i) {
+        auto& [shape, precision] = solids[i];
+        XSAlgo_ShapeProcessor::ParameterMap params = defaults;
+        XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", precision, true, params);
+        XSAlgo_ShapeProcessor::SetParameter(
+            "FixShape.MaxTolerance3d",
+            std::max(precision, model->InternalParameters.ReadMaxPrecisionVal), true, params);
+        shape = XSAlgo_ShapeProcessor(params).ProcessShape(shape, repairs, Message_ProgressRange());
+        if (smooth > 0) ShapeFix::EncodeRegularity(shape, smooth);
+    });
+    for (auto& [name, body] : bodies) {
+        const TopoDS_Shape& repaired = solids[index.at(body.TShape().get())].shape;
+        // The kernel's reader can leave a solid as something else, and names it differently then.
+        if (repaired.IsNull() || repaired.ShapeType() != TopAbs_SOLID) return {};
+        const TopAbs_Orientation orientation = body.Orientation();
+        body = repaired.Moved(body.Location());
+        body.Compose(orientation);
+        body = ::geom::without_repeated_rims(body);
+    }
+    return bodies;
+}
+
 }  // namespace
 
 std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
@@ -4930,6 +5056,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
             IFSelect_RetDone)
             throw OpError("import_failed", "STEP reader: ReadFile failed", {{"path", path}});
         const int roots = r.NbRootsForTransfer();
+        if (auto bodies = step_solids_together(r, roots); !bodies.empty()) return bodies;
         const int transferred = r.TransferRoots();
         if (transferred != roots) {
             const std::string message = std::to_string(transferred) + " of " +
@@ -4942,7 +5069,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
         if (shape.IsNull())
             throw OpError("import_failed", "STEP reader: no shape transferred", {{"path", path}});
         auto bodies = name_bodies(split_import_bodies(shape));
-        apply_step_product_names(r, bodies);
+        apply_step_product_names(r.WS()->TransferReader()->TransientProcess(), bodies);
         for (auto& body : bodies) body.second = ::geom::without_repeated_rims(body.second);
         return bodies;
     }

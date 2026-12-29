@@ -14,6 +14,7 @@
 #include <optional>
 
 #include <filesystem>
+#include <sstream>
 #include <string>
 #include <fstream>
 #include <cstdint>
@@ -48,6 +49,7 @@
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <DESTEP_Parameters.hxx>
 #include <GProp_GProps.hxx>
 #include <IGESControl_Writer.hxx>
 #include <Poly_Triangulation.hxx>
@@ -81,6 +83,7 @@
 #include "doc/session.h"
 #include "doc/sldprt_native.h"
 #include "environment_test_support.h"
+#include "geom/repeated_rims.h"
 #include "util/source_paths.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/mesher.h"
@@ -642,6 +645,62 @@ TEST_CASE("STEP products follow located solids and keep source ordinals when fil
         {{"keep_bodies", json::array({"Rail bracket"})}});
     REQUIRE(body_count(selected) == 1);
     CHECK(selected.at("volume").get<double>() == doctest::Approx(80.0));
+    fs::remove(step);
+}
+
+TEST_CASE("solids repaired at the same time are the ones the kernel's STEP reader gives") {
+    // Six parts with curved edges, each placed three times in an assembly, in both units.
+    const fs::path step = tmp("repaired_solids.step");
+    Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
+    const auto tool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    const auto assembly = tool->NewShape();
+    std::vector<TopoDS_Shape> placed;
+    for (int i = 0; i < 6; ++i) {
+        const TopoDS_Shape shape = BRepAlgoAPI_Cut(
+            BRepPrimAPI_MakeBox(20.0 + i, 15.0, 8.0).Shape(),
+            BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(9, 7, -1), gp_Dir(0.1 * i, 0, 1)), 3.0, 12.0)
+                .Shape()).Shape();
+        const TopoDS_Shape solid = TopExp_Explorer(shape, TopAbs_SOLID).Current();
+        const auto part = tool->AddShape(solid, false);
+        for (int k = 0; k < 3; ++k) {
+            gp_Trsf at;
+            at.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 2, 3)), 0.7 * k);
+            at.SetTranslationPart(gp_Vec(40.0 * i, 30.0 * k, 0));
+            tool->AddComponent(assembly, part, TopLoc_Location(at));
+            placed.push_back(solid.Moved(TopLoc_Location(at)));
+        }
+    }
+    tool->UpdateAssemblies();
+
+    const auto text = [](const std::vector<TopoDS_Shape>& bodies) {
+        std::ostringstream out;
+        BRepTools::Write(compound(bodies), out);
+        return out.str();
+    };
+    const auto compare = [&] {
+        STEPControl_Reader plain;
+        REQUIRE(plain.ReadFile(step.string().c_str()) == IFSelect_RetDone);
+        plain.TransferRoots();
+        std::vector<TopoDS_Shape> expected;
+        for (const TopoDS_Shape& body : chudware::doc::split_import_bodies(plain.OneShape()))
+            expected.push_back(::geom::without_repeated_rims(body));
+        std::vector<TopoDS_Shape> bodies;
+        for (const auto& body : chudware::doc::read_kernel_bodies(step.string(), "step"))
+            bodies.push_back(body.second);
+        REQUIRE(bodies.size() == placed.size());
+        CHECK(text(bodies) == text(expected));
+    };
+    for (const auto unit : {UnitsMethods_LengthUnit_Millimeter, UnitsMethods_LengthUnit_Inch}) {
+        CAPTURE(static_cast<int>(unit));
+        DESTEP_Parameters params;
+        params.WriteUnit = unit;
+        STEPCAFControl_Writer writer;
+        REQUIRE(writer.Transfer(doc, params));
+        REQUIRE(writer.Write(step.string().c_str()) == IFSelect_RetDone);
+        compare();
+    }
+    chudware::doc::export_bodies(placed, step.string(), "step");
+    compare();
     fs::remove(step);
 }
 

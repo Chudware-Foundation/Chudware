@@ -1627,24 +1627,35 @@ const json& exact_geometry_stats(const CompileResult& r,
     }
     fill_exact_bounds(r.shapes, r.exact_body_bounds);
     const auto& shape_boxes = r.exact_body_bounds;
+    // Topology validity rides the same memoized pass so an op that yields a corrupt body
+    // is reported in its reply. Not BRepCheck's parallel mode: it keeps one curve adaptor
+    // per edge, whose cache the threads checking the faces on either side overwrite for
+    // each other. On a body of swept tubes that corrupted the heap within 1,500 checks.
+    // Bodies are checked at the same time instead, each with a check of its own.
+    std::vector<char> body_valid(r.shapes.size(), true);
+    std::vector<std::size_t> unchecked;
+    for (std::size_t i = 0; i < r.shapes.size(); ++i) {
+        if (r.shapes[i].IsNull()) continue;
+        if (const Checked* before = find_checked(r.shapes[i])) body_valid[i] = before->valid;
+        else if (!surely_valid(r.shapes[i])) unchecked.push_back(i);
+    }
+    const auto check_body = [&](int n) {
+        try {
+            body_valid[unchecked[n]] = ::geom::brep_valid(r.shapes[unchecked[n]]);
+        } catch (const Standard_Failure&) {
+            body_valid[unchecked[n]] = false;
+        }
+    };
+    // brep_valid checks the faces of one large body in parallel, but not from a pool thread.
+    constexpr std::size_t kManyBodies = 8;
+    if (unchecked.size() < kManyBodies || chudware::pool::in_forked_child())
+        for (std::size_t n = 0; n < unchecked.size(); ++n) check_body(static_cast<int>(n));
+    else
+        chudware::pool::shared().parallel_for(static_cast<int>(unchecked.size()), check_body);
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
         const TopoDS_Shape& shape = r.shapes[i];
         if (shape.IsNull()) continue;
-        // Topology validity rides the same memoized pass so an op that yields a corrupt body
-        // is reported in its reply. Not BRepCheck's parallel mode: it keeps one curve adaptor
-        // per edge, whose cache the threads checking the faces on either side overwrite for
-        // each other. On a body of swept tubes that corrupted the heap within 1,500 checks.
-        bool valid = true;
-        if (const Checked* before = find_checked(shape)) {
-            valid = before->valid;
-        } else if (!surely_valid(shape)) {
-            try {
-                valid = ::geom::brep_valid(shape);
-            } catch (const Standard_Failure&) {
-                valid = false;
-            }
-        }
-        if (!valid) invalid_bodies.push_back(static_cast<int>(i));
+        if (!body_valid[i]) invalid_bodies.push_back(static_cast<int>(i));
         if (!shape_boxes[i].IsVoid()) box.Add(shape_boxes[i]);
         TopTools_IndexedMapOfShape face_map, solid_map;
         TopExp::MapShapes(shape, TopAbs_FACE, face_map);
