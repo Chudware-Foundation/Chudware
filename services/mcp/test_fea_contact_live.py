@@ -953,7 +953,8 @@ def _drilled_plates(tools, name, hole):
     return doc
 
 
-def test_pressure_between_bolted_discs_matches_their_cross_section(tools):
+@pytest.mark.parametrize("thick", [12, 5])
+def test_pressure_between_bolted_discs_matches_their_cross_section(tools, thick):
     """Two equal discs under one bolt on a very soft foot, against an independent solution of their cross-section."""
     from benchmarks.machine_elements.bolted_discs import joint_pressure
 
@@ -961,20 +962,20 @@ def test_pressure_between_bolted_discs_matches_their_cross_section(tools):
         return {"op": "add_feature", "feature": {"type": "cylinder", "name": name, "mode": mode, "at": [0, 0, z],
                                                  "centered": True, "params": {"radius": radius, "height": height}}}
 
-    doc = json.loads(tools["new_part"](name="bolted_discs_live"))["doc_id"]
+    doc = json.loads(tools["new_part"](name=f"bolted_discs_live_{thick}"))["doc_id"]
     # A cut goes through the newest body only, so each disc is drilled on its own.
     built = json.loads(tools["add_features"](doc_id=doc, ops=[
-        rod("Lower", -6, 18, 12, "new"), rod("Lower hole", 0, 2.75, 80, "cut"),
-        rod("Upper", 6, 18, 12, "new"), rod("Upper hole", 0, 2.75, 80, "cut")]))
+        rod("Lower", -thick / 2, 18, thick, "new"), rod("Lower hole", 0, 2.75, 80, "cut"),
+        rod("Upper", thick / 2, 18, thick, "new"), rod("Upper hole", 0, 2.75, 80, "cut")]))
     assert built.get("ok"), built
     force = 7000.0
     out = _contact_result(tools, json.loads(tools["run_fea_contact"](
         doc_id=doc, material="steel", fixtures=[{"face": "bottom", "stiffness_n_mm": 100}],
         load=[{"face": "top", "force": [0, 0, -0.01]}],
-        bolts=[{"head": [0, 0, 12], "nut": [0, 0, -12], "size": "M5", "grade": "12.9", "preload_n": force}])))
+        bolts=[{"head": [0, 0, thick], "nut": [0, 0, -thick], "size": "M5", "grade": "12.9", "preload_n": force}])))
     assert out.get("ok"), out
     seat = math.sqrt(force / out["bolts"]["bolts"][0]["head_pressure_mpa"] / math.pi + 2.75**2)
-    _, pressure = joint_pressure(2.75, seat, 18, 12, force)
+    _, pressure = joint_pressure(2.75, seat, 18, thick, force)
     pair = out["contact"]["pairs"][0]
     assert pair["contact_force_n"] == pytest.approx(force, rel=1e-3)
     assert pair["max_contact_pressure_mpa"] == pytest.approx(pressure.max(), rel=0.05)
@@ -1013,8 +1014,11 @@ def test_bolted_plates_swing_slower_than_glued_ones(tools):
 
     shaken = solve("run_fea_frequency_response", sweep_hz=[20, 2000], bolts=bolts)
     assert shaken["ok"], shaken
-    assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3)
-    assert shaken["joint"] == held["joint"]
+    # Where memory runs short, one of the two can get larger elements under the bolt than the other, and says so.
+    coarser = [[w for w in out["warnings"] if w.startswith("bolt_seats_coarse")] for out in (held, shaken)]
+    alike = coarser[0] == coarser[1]
+    assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3 if alike else 1e-2), coarser
+    assert not alike or shaken["joint"] == held["joint"]
     tight = shaken["shaking"]["sine"]["bolts"]
     assert tight["verdict"] == "pass", tight
     parts = shaken["shaking"]["sine"]["peak_parts_mpa"]  # nothing but the bolt loads the plates at rest

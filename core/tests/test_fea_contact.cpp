@@ -3346,12 +3346,26 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     CHECK(nut);
     const auto threaded = seats(1, true).second;  // a thread has no seat at its far end
     for (std::size_t i = 2; i < threaded.points.size(); i += 3) CHECK(threaded.points[i] == doctest::Approx(10.0));
+    nlohmann::json bolt = {{{"head", {0, 0, 10}}, {"nut", {0, 0, 0}}, {"size", "M5"}}};
+    std::vector<chudware::sim::BoltSpec> specs;
+    std::string error;
+    REQUIRE(chudware::sim::parse_bolts(bolt, specs, error));
+    specs[0].joints_mm = {4.0};  // around the hole where the parts meet, but not where the seats would have to grow for it
+    const auto joint = [](const chudware::sim::MeshLocalRefine& finer) {
+        double widest = 0.0;
+        for (std::size_t i = 0; i < finer.points.size(); i += 3)
+            if (std::abs(finer.points[i + 2] - 6.0) < 1e-9) widest = std::max(widest, std::hypot(finer.points[i], finer.points[i + 1]));
+        return widest;
+    };
+    CHECK(joint(chudware::sim::finer_seats(specs)) == doctest::Approx(2.5));
+    CHECK(chudware::sim::finer_seats(specs).size_mm == doctest::Approx(one.size_mm));
+    CHECK(joint(chudware::sim::finer_seats(std::vector(3, specs[0]))) == 0.0);
     const auto many = seats(40, false).second;
     CHECK(many.size_mm > 1.5 * one.size_mm);
     CHECK(125.0 * 40 * 2 * M_PI * radius * radius / (many.size_mm * many.size_mm) == doctest::Approx(100000.0));
 }
 
-TEST_CASE("bolts: the solve with the load starts from what touched once they were tight") {
+TEST_CASE("bolts: the solve with the load starts from what touched once they were tight, and that one from a cone") {
     BoltedRings rings(24, 10, false, true, 4.0);  // so thin that they gape beside the bolt
     const auto rounds = [&](double pull) {
         const auto out = rings.run(0, pull);
@@ -3360,7 +3374,7 @@ TEST_CASE("bolts: the solve with the load starts from what touched once they wer
     };
     const int tightening = rounds(0), loaded = rounds(1);  // a load that changes next to nothing
     INFO("tightening ", tightening, ", loaded ", loaded);
-    CHECK(tightening >= 4);
+    CHECK(tightening <= 6);  // 9 when every point starts out touching
     CHECK(loaded <= 2);
 }
 

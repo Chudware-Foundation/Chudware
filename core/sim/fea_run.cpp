@@ -55,6 +55,7 @@
 #include <Bnd_Box.hxx>
 #include <Extrema_ExtFlag.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <Precision.hxx>
 #include "util/exchange_init.h"
 #include <STEPControl_Reader.hxx>
@@ -1106,6 +1107,53 @@ json contact_resolution_json(const ContactResolution& r) {
     return out;
 }
 
+// The parts of a STEP or BREP file, null when it cannot be read.
+TopoDS_Shape read_geometry(const std::string &path) {
+  TopoDS_Shape shape;
+  try {
+    std::string ending = std::filesystem::u8path(path).extension().string();
+    for (char &c : ending) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ending == ".brep") {
+      BRep_Builder builder;
+      if (!BRepTools::Read(shape, path.c_str(), builder)) return {};
+      return shape;
+    }
+    chudware::init_exchange_translators();
+    STEPControl_Reader reader;
+    if (reader.ReadFile(path.c_str()) != IFSelect_RetDone) return {};
+    reader.TransferRoots();
+    return reader.OneShape();
+  } catch (const Standard_Failure &) {
+  } catch (const std::exception &) {
+  }
+  return {};
+}
+
+// Where faces square to a bolt lie between its head and its nut: the joints it clamps.
+void find_joints(const std::string &step_path, std::vector<chudware::sim::BoltSpec> &bolts) {
+  const TopoDS_Shape shape = read_geometry(step_path);
+  if (shape.IsNull()) return;
+  try {
+    IntCurvesFace_ShapeIntersector faces;
+    faces.Load(shape, Precision::Confusion());
+    for (chudware::sim::BoltSpec &b : bolts) {
+      const double length = (b.nut - b.head).norm(), slack = 0.05 * b.d;
+      const Eigen::Vector3d axis = (b.nut - b.head) / length, at = b.head + 0.5 * (0.5 * b.d + b.seat_radius) * axis.unitOrthogonal();
+      const gp_Dir along(axis.x(), axis.y(), axis.z());
+      faces.Perform(gp_Lin(gp_Pnt(at.x(), at.y(), at.z()), along), slack, b.tapped ? length + slack : length - slack);
+      if (!faces.IsDone()) continue;
+      for (int i = 1; i <= faces.NbPnt(); ++i) {
+        const double depth = faces.WParameter(i);
+        const BRepAdaptor_Surface surface(faces.Face(i));
+        if (surface.GetType() == GeomAbs_Plane && surface.Plane().Axis().Direction().IsParallel(along, 0.05) &&
+            std::none_of(b.joints_mm.begin(), b.joints_mm.end(), [&](double other) { return std::abs(other - depth) < slack; }))
+          b.joints_mm.push_back(depth);
+      }
+    }
+  } catch (const Standard_Failure &) {
+  }
+}
+
 // The mesh of a STEP study with everything that asks for smaller elements somewhere: null with a reason in `err`.
 std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions options, const MeshLocalRefine *finer,
                                               json &governor, std::string &err) {
@@ -1116,8 +1164,10 @@ std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions opt
   std::string unreadable;  // the study itself refuses such bolts
   const double seat_elements = study.value("bolt_seat_elements", chudware::sim::kSeatElements);
   if (!finer && seat_elements > 0.0 && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
-      chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty())
+      chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty()) {
+    find_joints(step_path, bolts);
     options.local_refine = chudware::sim::finer_seats(bolts, seat_elements);
+  }
   auto mesh = mesh_step_cached(step_path, options);
   if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
     options.local_refine = {};
@@ -2280,32 +2330,7 @@ std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_
         note = "no geometry file to measure contact gaps against";
         return nullptr;
     }
-    TopoDS_Shape shape;
-    try {
-        const std::string lower = [&] {
-            std::string s = geometry_path;
-            for (char& c : s) c = static_cast<char>(std::tolower(c));
-            return s;
-        }();
-        const bool brep = lower.size() > 5 &&
-                          lower.compare(lower.size() - 5, 5, ".brep") == 0;
-        if (brep) {
-            BRep_Builder builder;
-            if (!BRepTools::Read(shape, geometry_path.c_str(), builder))
-                shape = TopoDS_Shape();
-        } else {
-            chudware::init_exchange_translators();
-            STEPControl_Reader reader;
-            if (reader.ReadFile(geometry_path.c_str()) == IFSelect_RetDone) {
-                reader.TransferRoots();
-                shape = reader.OneShape();
-            }
-        }
-    } catch (const Standard_Failure&) {
-        shape = TopoDS_Shape();
-    } catch (const std::exception&) {
-        shape = TopoDS_Shape();
-    }
+    const TopoDS_Shape shape = read_geometry(geometry_path);
     if (shape.IsNull()) {
         note = "contact gaps stayed on the mesh facets: the study geometry could not "
                "be re-read for an analytic measurement";
@@ -3675,19 +3700,7 @@ json cad_contact_preflight(const json& study) {
         return packet;
     };
     try {
-        TopoDS_Shape shape;
-        const std::string path = study["step_path"];
-        if (std::filesystem::u8path(path).extension() == ".brep") {
-            BRep_Builder builder;
-            BRepTools::Read(shape, path.c_str(), builder);
-        } else {
-            chudware::init_exchange_translators();
-            STEPControl_Reader reader;
-            if (reader.ReadFile(path.c_str()) == IFSelect_RetDone) {
-                reader.TransferRoots();
-                shape = reader.OneShape();
-            }
-        }
+        const TopoDS_Shape shape = read_geometry(study["step_path"]);
         if (shape.IsNull()) return nullptr; // mesh entry reports geometry read errors
         std::vector<std::vector<CadPreflightFace>> bodies;
         std::vector<Bnd_Box> body_bounds;

@@ -144,7 +144,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /109: the forces of the clamp give the stress at its edge.
 // /110: a bolt near a clamp no longer raises the stress read at the clamp.
 // /111: finer elements under the heads and nuts of bolts.
-constexpr const char* kCacheSchema = "chudware-simcache/111";
+// /112: and around the hole where bolted parts meet.
+constexpr const char* kCacheSchema = "chudware-simcache/112";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

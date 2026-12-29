@@ -1585,7 +1585,10 @@ the edge of its seat. On the same joint, with both plates drilled:
 | 10 | 5 mm | 111 MPa | 7 % |
 
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
-nodes, so above about seven M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
+nodes, so above three M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
+Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as the budget has room beside the seats: with
+one or two M5 bolts. Thin parts press hardest there. Without them the pressure between two discs of 5 mm read 6 % low at the hole, and with more bolts it still does.
+
 Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.
 
 Frequencies gain as well. Two square plates of 60 mm, 15 and 12 mm thick, held below, under one M8 bolt. The first two modes are the same rocking both ways,
@@ -2768,7 +2771,7 @@ on a plate with a 3 mm fillet weld on each side.
 | Stiffness of the clamped parts | Shigley, equation 8-20, itself an approximation | 14 % stiffer |
 | Friction needed under a twist, two meshes | Each other | 1.0 % |
 | Highest pressure between two equal discs of 36 mm under one M5 bolt, three meshes | 32.8 MPa, from an independent solution of their cross-section (`benchmarks/machine_elements/bolted_discs.py`) | 0 to 2 % high |
-| The same with discs of 5 mm instead of 12, where it falls faster beside the hole | 126 MPa | 6 % low |
+| The same with discs of 5 mm instead of 12, where it falls faster beside the hole | 126 MPa | 2 % low |
 | Force in each weld, rib pulled off with 8 kN, seven meshes | Half of the pull | 0.6 to 4.1 % high. The plate bends and pulls the welds sideways too, 1.5 % on the finest |
 | Stress in the weld throat, same cases | Force over throat area | 1 to 8 % high |
 | Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 49, 22 and 26 % above it, on the safe side |

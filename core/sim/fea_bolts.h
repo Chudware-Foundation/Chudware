@@ -40,13 +40,15 @@ struct BoltSpec {
     double k_bend = 0.0, k_twist = 0.0;                   // N mm per radian
     double length = 0.0;                                  // mm between the seats that hold it
     double endurance = 0.0;                               // MPa: how far its stress may swing each way, for ever
+    std::vector<double> joints_mm;                        // how far below the head the faces it clamps meet, where that is known
 
     double section_modulus() const { return area * std::sqrt(area / kBoltPi) / 4.0; }  // of the thread, mm^3
 };
 
 // Finer elements under every head and nut, where the stress beside a bolt rises within a fraction of the seat: `across`
 // of them from the axis to the edge of the seat. Six, because fewer read about 6 % low beside it and more change little
-// (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt").
+// (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt"). Around the hole in every joint too, where thin
+// parts press hardest, as long as the seats need not grow for it.
 constexpr double kSeatElements = 6.0;
 MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements);
 
