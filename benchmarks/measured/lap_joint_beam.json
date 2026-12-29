@@ -1,0 +1,29 @@
+{
+ "title": "Bending frequencies of a square steel bar joined in its middle by a lap joint with three bolts, and of the same bar in one piece",
+ "source": "R. Lacayo, L. Pesaresi, J. Gross, D. Fochler, J. Armand, L. Salles, C. Schwingshackl, M. Allen, M. Brake, Nonlinear modeling of structures with bolted joints: A comparison of two approaches based on a time-domain and frequency-domain solver, Mechanical Systems and Signal Processing 114, 2019, pages 413-438, figures 1, 6 and 20 and table 1",
+ "url": "https://orbi.uliege.be/bitstream/2268/333933/1/Lacayo2019.pdf",
+ "one_piece_source": "S. Smith, S. Catalfamo, M. Brake, C. Schwingshackl, P. Reuss, The Recommendations for Linear Measurement Techniques on the Measurements of Nonlinear System Parameters of a Joint, Sandia National Laboratories, SAND2017-0777J, table 1",
+ "one_piece_url": "https://www.osti.gov/servlets/purl/1429623",
+ "measured_with": "Lap joint: hung from fishing line and bungee cords 50 mm from each end, driven by a shaker with a sine of 0.1 N in steps, read by an accelerometer at one end. One piece: hung from bungee cords, roving hammer.",
+ "repeatability": "Not stated. From 0.1 to 2 N the three resonances of the bolted bar drop by 1.2, 0.4 and 0.2 percent.",
+ "bar": {"length_mm": 720.85, "side_mm": 25.4, "shoulder_mm": 299.72, "hole_diameter_mm": 8.433, "hole_spacing_mm": 30.175,
+  "end_gap_mm": 0.36, "end_gap_from": "A business card of 14 points kept the two halves apart there."},
+ "material": {"name": "304 stainless steel", "E_mpa": 190000.0, "nu": 0.32, "density_g_cm3": 7.8, "yield_mpa": 215.0,
+  "from": "The authors fitted these to the first three frequencies of one half on its own. The yield strength is a handbook value and changes no frequency."},
+ "bolt": {"size": "5/16-24", "torque_nm": 20.0, "preload_n": 11580.0, "preload_from": "The authors' estimate from the torque.",
+  "hardware_g": 28.0, "hardware_from": "Not in the paper: the volume of a bolt, a nut and two washers of this size. Without it the calculated frequencies rise by 1.8, 0.5 and 1.7 percent."},
+ "bolted_modes": [
+  {"mode": "first bending", "measured": 160.5, "authors_joined": 201.0},
+  {"mode": "second bending", "measured": 573.6, "authors_joined": 619.0},
+  {"mode": "third bending", "measured": 1170.7, "authors_joined": 1232.0}
+ ],
+ "bolted_modes_note": "Read from the curves for 0.1 N, to about 0.1, 0.1 and 0.3 Hz. Only bending that opens the joint was measured.",
+ "one_piece_modes": [
+  {"mode": "first bending", "measured": 246.3},
+  {"mode": "second bending", "measured": 674.5},
+  {"mode": "third bending", "measured": 1308.5},
+  {"mode": "first torsion", "measured": 1965.0},
+  {"mode": "fourth bending", "measured": 2130.7},
+  {"mode": "fifth bending", "measured": 3126.8}
+ ]
+}

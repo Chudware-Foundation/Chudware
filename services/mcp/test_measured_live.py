@@ -44,6 +44,16 @@ def test_bolted_beams_swing_as_measured_between_a_joint_pressed_in_rings_and_one
             assert low == pytest.approx(row["measured"], rel=0.012), (row, low)
 
 
+def test_a_bar_with_a_bolted_lap_joint_swings_as_measured_and_so_does_one_in_one_piece():
+    from benchmarks.measured import lap_joint_beam as bar
+
+    tools = bar.register()
+    for row, hz in zip(bar.DATA["one_piece_modes"], bar.one_piece(tools), strict=True):
+        assert hz == pytest.approx(row["measured"], rel=0.02 if "torsion" in row["mode"] else 0.004), row
+    for row, pressed, joined in zip(bar.DATA["bolted_modes"], *bar.bolted(tools), strict=True):
+        assert 0.975 * row["measured"] < pressed < row["measured"] < joined < row["authors_joined"], (row, pressed, joined)
+
+
 def test_a_bolt_carries_what_strain_gauges_measured_in_a_closed_joint_and_little_less_in_an_open_one():
     from benchmarks.measured import bolted_cap as cap
 

@@ -9,6 +9,7 @@ python -m benchmarks.measured.twisted_plates      # about a minute
 python -m benchmarks.measured.notched_sheets      # about five minutes
 python -m benchmarks.measured.bent_plate          # less than a minute
 python -m benchmarks.measured.bolted_beams        # about two minutes
+python -m benchmarks.measured.lap_joint_beam      # about four minutes
 python -m benchmarks.measured.bolted_cap          # about six minutes
 python -m benchmarks.measured.shaken_plate        # about three minutes
 python -m benchmarks.measured.sandwich_panels     # about four minutes, and 16 GB of memory
@@ -28,6 +29,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 | [Notched sheets](notched_sheets.json), [NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288): 6 aluminium sheets with notches or fillets, pulled until they yielded at the root | Stress at the root from strain gauges, 6 elastic and 31 yielding | Elastic: +5 to +6 % at the notches, −5 and −8 % at two fillets, +14 % at the widest fillet. Yielding: within 2.5 % for 29 of 31 loads, at most 5.2 % |
 | [Bent plate](bent_plate.json), [NACA TN 740](https://ntrs.nasa.gov/citations/19930081505): an aluminium plate of 55 × 55 × 1.06 inches with an 8 inch hole, bent over rollers | Stress at 14 places on both faces, and how far the plate sinks | Highest stress, at the edge of the hole: +3 to +5 %. Farther out +1 to +22 %. Stress across the span 25 to 39 % low. Movement +6 % |
 | [Bolted beams](bolted_beams.json), [SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568): two steel beams bolted together at both ends, hung free, and each beam alone | 5 frequencies of each beam, 8 of the pair | Each beam: −1.8 to −2.2 %. The pair, with the modulus that fits the single beams: within 0.7 % for the five modes that hardly work the joint, −4.2 to −4.8 % for the three that do. With the pads joined all over those three read +1.5 to +2.9 % |
+| [Bar with a lap joint](lap_joint_beam.json), [Lacayo and others](https://orbi.uliege.be/bitstream/2268/333933/1/Lacayo2019.pdf) and [SAND2017-0777J](https://www.osti.gov/servlets/purl/1429623): a square steel bar of 721 mm joined in its middle by three bolts, and one in one piece, hung free | 3 bending frequencies with the joint, 6 frequencies in one piece | One piece: bending within 0.3 %, torsion −1.5 %. With the joint, nothing fitted: −2.0, −0.8 and −1.6 %. With the faces joined all over +21, +7 and +4 % |
 | [Bolted cap](bolted_cap.json), [NASA/TM-2004-213282](https://ntrs.nasa.gov/citations/20040171461): a steel cap on a spacer, held by one bolt and pulled at its rim | Force in the bolt at 7 pairs of preload and load, from strain gauges in the bolt | At the two higher preloads −1.5 to +0.6 %. At the low preload −1.4, −4.6 and −6.9 % as a growing load opens the joint |
 | [Shaken plate](shaken_plate.json), [NASA CR-164079](https://ntrs.nasa.gov/citations/19810011936): an aluminium plate of 12 × 8 × 1/16 inches in a frame, shaken at random from 0 to 2000 Hz | Acceleration at its middle: four resonances with their share of the shaking, and two frequencies where the middle stands still | With rigid edges every frequency is 7 to 13 % high. With the plate made softer until the first still frequency fits: the second +0.1 %, the resonances +0.2 to +5.9 %. All the shaking together −0.9 %, the four resonances alone −26 to +31 % |
 | [Sandwich panels](sandwich_panels.json), [NASA TN D-3549](https://ntrs.nasa.gov/citations/19660024166): square panels of 36 inches with aluminium facings and an inch of core, free at all edges | 3 frequencies each of two honeycomb panels and one foam panel | Honeycomb: −1.7 to +3.3 %. Foam: +8, +24 and +12 %, where a calculation without shear in the core is 79 to 105 % high |
@@ -57,6 +59,10 @@ What to know before quoting these:
   15.1 mm. The real faces were not flat: the report measured them and found that they also touch farther out, which makes
   the joint stiffer. Joining the faces all over makes it too stiff. All three modes that work the joint were
   measured between the two. `run_fea_modal` gives both, the second as `joint.joined_hz`.
+- **The bar's bolts were not weighed.** The paper gives no weight, so 28 g for each with its nut and washers is worked out from their size.
+  Without any weight the frequencies would be 1.8, 0.5 and 1.7 % higher, as near to the measurement from the other side. So the comparison is
+  good to about 2 % and not better. The shaker's rod and six small accelerometers are left out. The material values are those that the authors fitted
+  to one loose half. They fit the bar in one piece as well, which was measured in an earlier test.
 - **The beams' width and holes are not in the report.** The width follows from the weight and from two other values that
   agree; `bolted_beams.json` says how. The modulus of the pair was fitted to the single beams, as the report did, so
   only the pair tests the joint. The weight of each bolt sits half at either end, where head and nut are. Placed in the
