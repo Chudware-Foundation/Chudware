@@ -1568,36 +1568,37 @@ clamp. Two steel plates, 15 and 12 mm thick, held at one side 18 mm from an M5 b
 | 3 mm | 106 MPa | 106 MPa | 27 % | 27 % |
 | automatic | 143 MPa, at the clamp | 106 MPa, beside the head | 140 % | 27 % |
 
+Only the upper plate of that model had a hole. With both drilled the automatic mesh gives the same 106 MPa and 27 %.
+
 The stated error of a stress without the squeeze leaves out the share of the squeeze as well. It is still on the safe side: in a
 block with the same bolt, elements of 3 and 1.3 mm give 115 and 99 MPa, and the stated error is 41 and 49 %.
 
 The table above has elements of one size. The mesh is now finer under every head and nut: six elements from the axis of the bolt to
-the edge of its seat. On the same joint:
+the edge of its seat. On the same joint, with both plates drilled:
 
 | Elements to the edge of the seat | Elsewhere | Highest stress without the squeeze | Stated mesh error |
 |---|---|---|---|
 | as elsewhere, before | automatic | 106 MPa | 27 % |
-| 5 | 3 mm, 5 mm, automatic | 104, 101, 101 MPa | 13, 12, 11 % |
-| 6, now | 4 mm, 5 mm, automatic | 107, 113, 114 MPa | 15, 20, 15 % |
-| 7 and 8 | automatic | 110 and 117 MPa | 10 and 11 % |
-| 10 | 5 mm | 110 MPa | 7 % |
+| 5 | automatic | 107 MPa | 16 % |
+| 6, now | 4 mm, 5 mm, automatic | 107, 114, 114 MPa | 15, 16, 15 % |
+| 7 and 8 | automatic | 109 and 116 MPa | 10 and 12 % |
+| 10 | 5 mm | 111 MPa | 7 % |
 
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
 nodes, so above about seven M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
 Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.
 
-Frequencies gain little. Two square plates of 60 mm, 15 and 12 mm thick, held below, under one M8 bolt. The first two modes are the same rocking both ways,
+Frequencies gain as well. Two square plates of 60 mm, 15 and 12 mm thick, held below, under one M8 bolt. The first two modes are the same rocking both ways,
 so they should be equal:
 
 | Mesh | Mode 1 | Mode 2 | Mode 3 |
 |---|---|---|---|
-| coarsest, without finer seats | 16,797 Hz | 17,004 Hz | 18,412 Hz |
-| coarsest, with them | 16,842 Hz | 16,972 Hz | 18,266 Hz |
-| 4 mm, without them | 16,765 Hz | 16,825 Hz | 17,806 Hz |
-| 4 mm, with them | 16,787 Hz | 16,798 Hz | 17,837 Hz |
+| coarsest, without finer seats | 16,849 Hz | 16,933 Hz | 18,373 Hz |
+| coarsest, with them | 16,796 Hz | 16,865 Hz | 18,249 Hz |
+| 4 mm, without them | 16,591 Hz | 16,824 Hz | 17,759 Hz |
+| 4 mm, with them | 16,726 Hz | 16,748 Hz | 17,825 Hz |
 
-Frequency studies use the finer seats too, so that they and vibration studies give the same frequencies. On the coarsest mesh that takes much longer:
-about two minutes for these plates instead of five seconds.
+On the coarsest mesh the finer seats take much longer: minutes for these plates instead of seconds.
 
 A strip pulled to 327 MPa between two bolt holes still fails, although its bolts squeeze it.
 
@@ -2766,6 +2767,7 @@ on a plate with a 3 mm fillet weld on each side.
 | Share of a pull the bolt takes, pulled right at its head and nut | Two springs side by side | below 0.1 % |
 | Stiffness of the clamped parts | Shigley, equation 8-20, itself an approximation | 14 % stiffer |
 | Friction needed under a twist, two meshes | Each other | 1.0 % |
+| Highest pressure between two equal discs of 36 mm under one M5 bolt, three meshes | 32.8 MPa, from an independent solution of their cross-section (`benchmarks/machine_elements/bolted_discs.py`) | 0 to 2 % high |
 | Force in each weld, rib pulled off with 8 kN, seven meshes | Half of the pull | 0.6 to 4.1 % high. The plate bends and pulls the welds sideways too, 1.5 % on the finest |
 | Stress in the weld throat, same cases | Force over throat area | 1 to 8 % high |
 | Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 49, 22 and 26 % above it, on the safe side |
