@@ -107,7 +107,10 @@ def _covered_cells(projected, lower, upper, cell, origin):
     triangle covers. Each x column of a triangle contributes only the y span the triangle has
     there, so a long thin diagonal triangle does not visit its whole bounding box."""
     slack = 1e-6 * cell  # far beyond the edge test's tolerance; the caller decides exactly
-    for item, local in _expand(np.maximum(upper[:, 0] - lower[:, 0] + 1, 0)):
+    columns = np.maximum(upper[:, 0] - lower[:, 0] + 1, 0)
+    # Most triangles of a fine mesh lie between two rows of centres.
+    columns[upper[:, 1] < lower[:, 1]] = 0
+    for item, local in _expand(columns):
         ix = lower[item, 0] + local
         x = origin[0] + (ix + .5) * cell
         low, high = np.full(len(item), np.inf), np.full(len(item), -np.inf)
