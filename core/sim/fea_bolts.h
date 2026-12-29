@@ -50,7 +50,10 @@ struct BoltSpec {
 // (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt"). Around the hole in every joint too, where thin
 // parts press hardest, as long as the seats keep 4 elements.
 constexpr double kSeatElements = 6.0;
-MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements);
+// The bolts share `nodes`. A study whose frequencies follow, or with friction or yielding, needs the direct solver, which
+// has no memory for more.
+constexpr double kSeatNodes = 100000.0, kSeatNodesStatic = 200000.0;
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements, double nodes = kSeatNodes);
 
 // The friction between bolted faces when the study gives none.
 inline constexpr double kBoltFriction = 0.15;

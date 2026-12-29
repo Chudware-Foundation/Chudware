@@ -1166,7 +1166,7 @@ std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions opt
   if (!finer && seat_elements > 0.0 && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
       chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty()) {
     find_joints(step_path, bolts);
-    options.local_refine = chudware::sim::finer_seats(bolts, seat_elements);
+    options.local_refine = chudware::sim::finer_seats(bolts, seat_elements, study.value("bolt_seat_nodes", chudware::sim::kSeatNodes));
   }
   auto mesh = mesh_step_cached(step_path, options);
   if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
@@ -2067,6 +2067,16 @@ int mesh_order_of(const json& study) {
     return study.value("mesh_order", study.value("order", 2));
 }
 
+void allow_more_seat_nodes(json& study) {
+    if (!study.is_object() || !study.contains("bolts") || study.contains("bolt_seat_nodes") || mesh_order_of(study) != 2) return;
+    const json none = json::object();
+    const auto part = [&](const char* key) -> const json& { return study.contains(key) && study[key].is_object() ? study[key] : none; };
+    if ((study.contains("plasticity") && !study["plasticity"].is_null() && study["plasticity"] != false) || part("contact").contains("friction") ||
+        part("contact").contains("friction_pairs"))
+        return;
+    study["bolt_seat_nodes"] = kSeatNodesStatic;
+}
+
 json solve_with_seats_that_fit(json& study, const std::function<json(const json&)>& solve) {
     json out = solve(study);
     if (!study.is_object() || !study.contains("bolts") || study.contains("bolt_seat_elements") || contact_interface_size_mm(study) > 0.0)
@@ -2074,6 +2084,7 @@ json solve_with_seats_that_fit(json& study, const std::function<json(const json&
     for (const double elements : {4.0, 0.0}) {
         if (out.value("ok", false) || !chudware::governor::is_refusal(out.value("error", std::string()))) return out;
         study["bolt_seat_elements"] = elements;
+        study.erase("bolt_seat_nodes");
         out = solve(study);
         if (!out.value("ok", false)) continue;
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();

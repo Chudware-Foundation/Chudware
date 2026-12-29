@@ -1611,12 +1611,13 @@ the edge of its seat. On the same joint, with both plates drilled:
 | 7 and 8 | automatic | 109 and 116 MPa | 10 and 12 % |
 | 10 | 5 mm | 111 MPa | 7 % |
 
-So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
-nodes, so with several bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
+So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 200,000
+nodes in a static or fatigue study, and of 100,000 in the others and with friction or yielding. With several bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
 Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as four elements are left under each head: up to
-four M5 bolts with one joint each. Thin parts press hardest there. Without them the pressure between two discs of 5 mm reads 7 % low at the hole, and with more bolts it still does.
+eight M5 bolts with one joint each, or four with the smaller budget. Thin parts press hardest there. Without them the pressure between two discs of 5 mm reads 7 % low at the hole, and with more bolts it still does.
 With four and five elements under the head and these around the hole it reads 6 and 4 % low, and the highest stress changes by 2 %. Two plates of 5 mm under three bolts read 118 MPa
-at the hole without them and 122.5 MPa now, where the discs have 126. The stated `peak_pressure_loss` was 2 to 4 % in these cases, so it does not show all of it:
+at the hole without them and 122.5 MPa with them, where the discs have 126. Under five bolts it was 117.9 MPa with the smaller budget and is 123.8 MPa now,
+in two minutes with 3.2 GB (257,018 nodes). Under eight it is 121.2 MPa, in two and a half minutes with 4.3 GB. The stated `peak_pressure_loss` was 2 to 4 % in these cases, so it does not show all of it:
 the elements smooth the pressure themselves, and that no average of their forces can tell.
 
 Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.

@@ -2275,6 +2275,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // study carries an absolute "vtu_path" — a VTK UnstructuredGrid written
             // there and echoed back as "vtu_path". (overlay/npz are display-only.)
             json study = field_or_empty(params, "study");
+            chudware::sim::allow_more_seat_nodes(study);
             json res = solve_study(study, chudware::sim::fea_run_static);
             // P55b: when the study carries a STEP path, ALSO package a display overlay
             // (best-effort — mirrors the Python worker _static_overlay_path; an overlay
@@ -2343,6 +2344,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // case + strength overrides. The overlay (when a STEP path is present) is
             // packaged inside fea_run_fatigue and returned as "overlay_aicm".
             json study = field_or_empty(params, "study");
+            chudware::sim::allow_more_seat_nodes(study);
             json res = solve_study(study, chudware::sim::fea_run_fatigue);
             return emit(std::move(res), out_json, 0);
         }
