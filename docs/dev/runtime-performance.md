@@ -1257,6 +1257,42 @@ two of the exports:
 ways. More threads would not help much: the kernel counts references to one shared allocator in
 every small list it makes, and the threads compete for that counter.
 
+### IGES files with many solids
+
+An IGES export read its whole file back twice: once in the writer and once more in
+`doc_export_file`, whose check is stricter. The writer now hands over the bodies it read, and both
+checks use them. Reading an IGES file sews its faces into shells, repairs them and turns the closed
+ones into solids. Shells that have nothing in common are now repaired, turned into solids and
+checked at the same time (`repaired_parts` and the IGES branch of `read_kernel_bodies`).
+
+Best time in seconds on a 22-thread Windows laptop, three alternating rounds of three:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Export 240 solids, 14 MB file | 8.71 | 4.06 |
+| Export 30 placed parts | 0.52 | 0.27 |
+| Import 240 solids | 5.85 | 4.89 |
+
+82 exports had the same files and replies both ways, and 83 imports stored byte-identical geometry.
+
+### SAT files with many solids
+
+Every SAT export is read back too, and the reader healed and checked the bodies one after another.
+It now builds all bodies first and heals them at the same time (`Reader::heal_lump` in
+`acis_read.cpp`), then puts them together in the order of the file. A file with wires, or whose
+bodies share an edge or a vertex, is read in the old order, because healing changes edges in place.
+
+Best time in seconds on a 22-thread Windows laptop, three alternating rounds of three:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Export 240 solids, 3 MB file | 3.32 | 2.34 |
+| Export 30 placed parts | 0.21 | 0.11 |
+| Import 240 solids | 4.86 | 3.74 |
+
+82 exports and 82 imports gave the same results both ways, except for the time of day in the
+file's header.
+
 ## CPU and memory limits
 
 The automatic solver budget starts with the CPUs available to the process.

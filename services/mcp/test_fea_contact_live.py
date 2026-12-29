@@ -974,6 +974,8 @@ def test_pressure_between_bolted_discs_matches_their_cross_section(tools, thick)
         load=[{"face": "top", "force": [0, 0, -0.01]}],
         bolts=[{"head": [0, 0, thick], "nut": [0, 0, -thick], "size": "M5", "grade": "12.9", "preload_n": force}])))
     assert out.get("ok"), out
+    if out["n_nodes"] >= 40000:  # quicker there with a tenth of the memory, on this soft foot too
+        assert "CG(two-level)" in json.dumps(out["provenance"]), out["provenance"]
     seat = math.sqrt(force / out["bolts"]["bolts"][0]["head_pressure_mpa"] / math.pi + 2.75**2)
     _, pressure = joint_pressure(2.75, seat, 18, thick, force)
     pair = out["contact"]["pairs"][0]

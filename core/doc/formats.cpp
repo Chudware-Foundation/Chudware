@@ -4453,7 +4453,8 @@ StepUnit StepUnits::get(const TopoDS_Shape& unit) {
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
                           const std::string& fmt, const TessOptions& tess,
                           const ExportProvenance& provenance,
-                          const std::vector<std::string>& step_names) {
+                          const std::vector<std::string>& step_names,
+                          std::vector<std::pair<std::string, TopoDS_Shape>>* readback) {
     if (bodies.empty())
         throw OpError("export_failed", "export: no bodies to write", {{"format", fmt}});
     const std::string out = abs_path(path);
@@ -4603,6 +4604,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                                       "geometry; use STEP for a guaranteed solid round-trip",
                                       {{"path", out}, {"format", fmt}});
                 }
+                if (readback) *readback = std::move(reread);
             } catch (const OpError&) {
                 throw;
             } catch (const std::exception& e) {
@@ -4931,6 +4933,48 @@ std::vector<std::pair<std::string, TopoDS_Shape>> nx_assembly_bodies(const std::
     return out;
 }
 
+// Whether nothing inside `shape` is in `seen` yet, and adds it. Repairing changes shapes in
+// place, so two that share a face or an edge cannot be repaired at the same time.
+bool add_own_parts(const TopoDS_Shape& shape, std::unordered_set<const TopoDS_TShape*>& seen) {
+    TopTools_IndexedMapOfShape parts;
+    TopExp::MapShapes(shape, parts, /*cumOri=*/false, /*cumLoc=*/false);
+    for (int i = 1; i <= parts.Extent(); ++i)
+        if (!seen.insert(parts(i).TShape().get()).second) return false;
+    return true;
+}
+
+// ShapeFix_Shape on `shape`. The kernel repairs the shells and solids of a compound one after
+// another; here they are repaired at the same time when they have nothing in common.
+TopoDS_Shape repaired_parts(const TopoDS_Shape& shape) {
+    std::vector<TopoDS_Shape> parts;
+    std::unordered_set<const TopoDS_TShape*> seen;
+    bool separate = shape.ShapeType() == TopAbs_COMPOUND && shape.Location().IsIdentity() &&
+                    shape.Orientation() == TopAbs_FORWARD && !chudware::pool::in_forked_child();
+    for (TopoDS_Iterator it(shape); separate && it.More(); it.Next()) {
+        const TopoDS_Shape& part = it.Value();
+        // The kernel skips a step for a shape of one face, so such a part stays with the others.
+        TopExp_Explorer face(part, TopAbs_FACE);
+        if (face.More()) face.Next();
+        separate = (part.ShapeType() == TopAbs_SHELL || part.ShapeType() == TopAbs_SOLID) &&
+                   face.More() && add_own_parts(part, seen);
+        parts.push_back(part);
+    }
+    const auto repair = [](const TopoDS_Shape& part) {
+        ShapeFix_Shape fix(part);
+        fix.Perform();
+        return fix.Shape();
+    };
+    if (!separate || parts.size() < 2) return repair(shape);
+    chudware::pool::shared().parallel_for(static_cast<int>(parts.size()),
+                                          [&](int i) { parts[i] = repair(parts[i]); });
+    TopoDS_Compound out;
+    BRep_Builder builder;
+    builder.MakeCompound(out);
+    for (const TopoDS_Shape& part : parts)
+        if (!part.IsNull()) builder.Add(out, part);
+    return out;
+}
+
 // The bodies of a STEP file that holds nothing but solids, as TransferRoots gives them. The
 // kernel repairs each solid while it reads, one after another, which takes more than half of the
 // time. Here they are all read first and then repaired at the same time, in the kernel's own
@@ -5003,11 +5047,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> step_solids_together(STEPContr
             units.ComputeFactors(context->GlobalUnitAssignedContext(), factors);
             units.ComputeTolerance(context->GlobalUncertaintyAssignedContext());
             if (!units.HasUncertainty()) return {};
-            // The repair changes shapes in place, so solids that share one cannot run together.
-            TopTools_IndexedMapOfShape parts;
-            TopExp::MapShapes(solid, parts, /*cumOri=*/false, /*cumLoc=*/false);
-            for (int p = 1; p <= parts.Extent(); ++p)
-                if (!seen.insert(parts(p).TShape().get()).second) return {};
+            if (!add_own_parts(solid, seen)) return {};
             index.emplace(solid.TShape().get(), solids.size());
             solids.push_back({solid, units.Uncertainty() * units.LengthFactor()});
         }
@@ -5095,29 +5135,42 @@ std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
         sew.Add(raw);
         sew.Perform();
         TopoDS_Shape sewn = sew.SewedShape();
-        ShapeFix_Shape fix(sewn);
-        fix.Perform();
-        TopoDS_Shape fixed = fix.Shape();
+        TopoDS_Shape fixed = sewn.IsNull() ? sewn : repaired_parts(sewn);
         if (fixed.IsNull()) fixed = raw;
         // Promote every valid closed free shell without discarding its siblings.
         // Existing solids retain their order; newly recovered solids follow them.
-        BRepTools_ReShape remaining;
-        std::vector<TopoDS_Shape> promoted;
-        for (TopExp_Explorer ex(fixed, TopAbs_SHELL, TopAbs_SOLID);
-             ex.More(); ex.Next()) {
+        std::vector<TopoDS_Shell> shells;
+        TopTools_MapOfShape listed;
+        std::unordered_set<const TopoDS_TShape*> seen;
+        bool separate = !chudware::pool::in_forked_child();
+        for (TopExp_Explorer ex(fixed, TopAbs_SHELL, TopAbs_SOLID); ex.More(); ex.Next()) {
             const TopoDS_Shell shell = TopoDS::Shell(ex.Current());
-            if (remaining.IsRecorded(shell) || !BRep_Tool::IsClosed(shell)) continue;
+            if (!BRep_Tool::IsClosed(shell) || !listed.Add(shell)) continue;
+            separate = separate && add_own_parts(shell, seen);
+            shells.push_back(shell);
+        }
+        std::vector<TopoDS_Shape> recovered(shells.size());
+        const auto recover = [&](int i) {
             try {
                 ShapeFix_Solid sfix;
-                const TopoDS_Shape solid = sfix.SolidFromShell(shell);
+                const TopoDS_Shape solid = sfix.SolidFromShell(shells[i]);
                 if (!solid.IsNull() && solid.ShapeType() == TopAbs_SOLID &&
-                    BRepCheck_Analyzer(solid).IsValid()) {
-                    remaining.Remove(shell);
-                    promoted.push_back(solid);
-                }
+                    BRepCheck_Analyzer(solid).IsValid())
+                    recovered[i] = solid;
             } catch (const Standard_Failure&) {
                 // Preserve the original shell if promotion cannot recover a solid.
             }
+        };
+        if (separate)
+            chudware::pool::shared().parallel_for(static_cast<int>(shells.size()), recover);
+        else
+            for (std::size_t i = 0; i < shells.size(); ++i) recover(static_cast<int>(i));
+        BRepTools_ReShape remaining;
+        std::vector<TopoDS_Shape> promoted;
+        for (std::size_t i = 0; i < shells.size(); ++i) {
+            if (recovered[i].IsNull()) continue;
+            remaining.Remove(shells[i]);
+            promoted.push_back(recovered[i]);
         }
         if (promoted.empty()) return name_bodies(split_import_bodies(fixed));
         promoted.insert(promoted.begin(), remaining.Apply(fixed));

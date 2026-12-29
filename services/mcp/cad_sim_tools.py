@@ -5750,7 +5750,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    memory budget at that size, the solve falls back to an iterative
                    solver and says so in provenance.solver and solver_notes. It is as
                    accurate ("CG(two-level)") and takes up to about twice as long. "ICCG"
-                   there means that it had to take a much slower way. When even that
+                   there means that it had to take a much slower way. Large studies with
+                   contact or bolts use it from the start, because it is quicker there. When even that
                    would not fit, the refusal names a mesh size that does. A job the
                    out-of-memory killer ends says so and names the memory limit, never
                    a bare missing result.
