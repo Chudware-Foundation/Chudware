@@ -29,8 +29,8 @@
 #   perf               — opt-in (CHUDWARE_RUN_PERF).
 # Then a PASS/SKIP/FAIL summary; exit 1 on any fatal stage failure.
 #
-# CHUDWARE_GATE_PART=core|python|app runs one third of the stages, so linux-gate.yml can run
-# the three at once on separate machines. Unset (or `all`) runs everything.
+# CHUDWARE_GATE_PART=core|python|mcp|app runs one part of the stages, so linux-gate.yml can run
+# them at once on separate machines. Unset (or `all`) runs everything.
 #
 # SKIP semantics: OCCT-absent, emsdk-absent and venv-absent are environment SKIPs, not
 # failures — the gate stays green on a box that simply hasn't provisioned those optional
@@ -61,8 +61,8 @@ echo "gate temp dir: $GATE_TMP"
 
 GATE_PART="${CHUDWARE_GATE_PART:-all}"
 case "$GATE_PART" in
-    all|core|python|app) ;;
-    *) echo "gate.sh: unknown CHUDWARE_GATE_PART '$GATE_PART' (all, core, python or app)" >&2; exit 2 ;;
+    all|core|python|mcp|app) ;;
+    *) echo "gate.sh: unknown CHUDWARE_GATE_PART '$GATE_PART' (all, core, python, mcp or app)" >&2; exit 2 ;;
 esac
 
 declare -a SUMMARY
@@ -570,8 +570,15 @@ stage_linux_packages() {
 # per top-level directory, and for `services/` one per subpackage (plus its few
 # root-level test files) — to avoid the cross-suite import-order pollution failures of a
 # combined run (pytest's import ordering differs per-dir vs. combined).
-stage_pytest() {
-    echo "=== pytest (per-unit Python sweep) ==="
+#
+# services/mcp takes longer than all other units together, so its test files are dealt out in
+# two halves: stage_pytest runs every other unit and the first, stage_pytest_mcp the second.
+stage_pytest() { pytest_sweep 0; }
+stage_pytest_mcp() { pytest_sweep 1; }
+
+pytest_sweep() {
+    local half="$1"
+    echo "=== pytest (per-unit Python sweep, services/mcp half $((half + 1)) of 2) ==="
 
     # --- locate the python runner (see resolve_gate_python above) ---
     local venv_py=""
@@ -669,6 +676,7 @@ stage_pytest() {
             fail_fatal=1
         fi
     fi
+    [ "$half" -eq 0 ] || dirs=("services/mcp")
 
     # Spread each unit's test files over pytest-xdist workers when the runner has it
     # (the testbox image and linux-gate.yml's venv do) and more than one job is allowed: N = CTEST_PARALLEL_LEVEL
@@ -701,15 +709,21 @@ stage_pytest() {
             continue
         fi
 
-        local out_file="${GATE_TMP}/pytest_${dir//\//_}.out"
+        local out_file="${GATE_TMP}/pytest_${dir//\//_}_$half.out"
+        local targets=("$dir")
+        if [ "$dir" = services/mcp ]; then
+            mapfile -t targets < <(find "$dir" -name '__pycache__' -prune -o \
+                                   \( -name 'test_*.py' -o -name '*_test.py' \) -print |
+                                   LC_ALL=C sort | awk -v half="$half" 'NR % 2 == half')
+        fi
 
         echo -n "  $dir ... "
         local rc=0
         # A worker beyond the unit's file count would only pay collection time.
         local unit_args=()
         if [ "$use_xdist" -eq 1 ]; then
-            local unit_files=1 workers
-            if [ -d "$dir" ]; then
+            local unit_files="${#targets[@]}" workers
+            if [ -d "${targets[0]}" ]; then
                 unit_files="$(find "$dir" -name '__pycache__' -prune -o \
                               \( -name 'test_*.py' -o -name '*_test.py' \) -print | wc -l)"
             fi
@@ -718,7 +732,7 @@ stage_pytest() {
                 unit_args=(-n "$workers" --dist loadfile)
             fi
         fi
-        "$venv_py" -m pytest "$dir" -q -rfEs --tb=short "${unit_args[@]}" >"$out_file" 2>&1 || rc=$?
+        "$venv_py" -m pytest "${targets[@]}" -q -rfEs --tb=short "${unit_args[@]}" >"$out_file" 2>&1 || rc=$?
 
         # exit 5 = no tests collected in this unit — an environment SKIP, not a pass
         if [ "$rc" -eq 5 ]; then
@@ -1155,7 +1169,7 @@ HOST_BUILD_OK=0
 # the others need what it builds.
 run_stage() {
     case "$1" in
-        every|core|python|app) ;;
+        every|core|python|mcp|app) ;;
         *) echo "gate.sh: $2 names no gate part ('$1')" >&2; exit 2 ;;
     esac
     if [ "$GATE_PART" = all ] || [ "$1" = every ] || [ "$1" = "$GATE_PART" ]; then "$2"; fi
@@ -1171,6 +1185,7 @@ run_stage app    stage_web_parity
 run_stage app    stage_appimage_smoke
 run_stage python stage_linux_packages
 run_stage python stage_pytest
+run_stage mcp    stage_pytest_mcp
 run_stage app    stage_vv
 run_stage app    stage_modeling
 run_stage app    stage_sensor_node_demo
