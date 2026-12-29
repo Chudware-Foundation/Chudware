@@ -21,23 +21,27 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
-#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRep_Builder.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Shell.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Elips.hxx>
@@ -211,6 +215,34 @@ TEST_CASE("write_sat refuses bad options and empty input by name") {
                          std::runtime_error);
     CHECK_THROWS_WITH_AS(write_sat(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(1, 0, 0)).Edge(), {700, 1.0}),
                          doctest::Contains("free edges"), std::runtime_error);
+}
+
+TEST_CASE("many bodies read back as valid solids in the order they were written") {
+    // The reader heals them at the same time. One body is a single face, one is written twice.
+    std::vector<TopoDS_Shape> shapes;
+    for (int i = 0; i < 12; ++i)
+        shapes.push_back(BRepAlgoAPI_Cut(
+            BRepPrimAPI_MakeBox(gp_Pnt(30.0 * i, 0, 0), 10, 12 + i, 5).Shape(),
+            BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30.0 * i + 5, 6, -1), gp_Dir(0, 0, 1)), 2, 7)
+                .Shape()).Shape());
+    TopoDS_Shell open;
+    BRep_Builder().MakeShell(open);
+    BRep_Builder().Add(open, TopExp_Explorer(shapes[3], TopAbs_FACE).Current());
+    shapes[3] = open;
+    shapes.push_back(shapes[0]);
+    const AcisReadResult read = read_acis(write_sat_bodies(shapes, {700, 1.0}));
+    REQUIRE(read.bodies.size() == shapes.size());
+    CHECK(read.warnings.empty());
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+        CAPTURE(i);
+        CHECK(read.bodies[i].solid == (i != 3));
+        CHECK(BRepCheck_Analyzer(read.bodies[i].shape).IsValid());
+        GProp_GProps got, want;
+        BRepGProp::SurfaceProperties(read.bodies[i].shape, got);
+        BRepGProp::SurfaceProperties(shapes[i], want);
+        CHECK(got.Mass() == doctest::Approx(want.Mass()).epsilon(1e-9));
+        CHECK(got.CentreOfMass().Distance(want.CentreOfMass()) < 1e-6);
+    }
 }
 
 TEST_CASE("write_sat_bodies writes one body per non-null shape, bodies first") {

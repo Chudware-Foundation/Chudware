@@ -22,6 +22,7 @@
 // tools/crypt.py).
 
 #include "doc/acis_read.h"
+#include "util/thread_pool.h"
 #ifdef __APPLE__
 #include "device/numeric_parse.h"
 #endif
@@ -769,6 +770,19 @@ private:
     void attach_pcurve(int ei, int fi, const TopoDS_Face& f, int coedge);
     TopoDS_Face face(int fi, std::map<int, int>& edge_uses, bool& complete);
     TopoDS_Shape heal(const TopoDS_Shape& s) const;
+    // One lump: its faces as read, and what healing made of them. Warnings are kept with it, so
+    // they come in the order of the file whichever lump is healed first.
+    struct LumpB {
+        int record = -1;
+        std::vector<TopoDS_Shell> built;
+        bool closed = false, whole = false, wired = false;
+        std::vector<std::string> notes;
+        std::vector<TopoDS_Shape> solids, sheets;
+    };
+    std::vector<int> lumps_of(int bi) const;
+    bool lumps_apart(const std::vector<std::vector<int>>& lumps) const;
+    LumpB build_lump(int li);
+    void heal_lump(LumpB& lump) const;
     std::optional<gp_GTrsf> transform(int r, bool& affine_only, gp_Trsf& trsf) const;
     double extent_ = 1.0;   // bounding-box diagonal of all ACIS points
 };
@@ -1962,6 +1976,112 @@ std::optional<gp_GTrsf> Reader::transform(int r, bool& affine_only, gp_Trsf& trs
     return g;
 }
 
+// Lumps of a body: the body's chain first, then any lump pointing back at it.
+std::vector<int> Reader::lumps_of(int bi) const {
+    const int n = static_cast<int>(m_.recs.size());
+    std::vector<int> lumps;
+    std::set<int> seen;
+    for (int li = body_[bi]->lump; li >= 0 && lump_[li] && seen.insert(li).second; li = lump_[li]->next)
+        lumps.push_back(li);
+    for (int li = 0; li < n; ++li)
+        if (lump_[li] && lump_[li]->body == bi && !seen.count(li)) lumps.push_back(li);
+    return lumps;
+}
+
+// Whether no two lumps use the same edge or vertex, and no wire uses any. Healing changes edges
+// in place, so only such lumps can be built first and healed at the same time.
+bool Reader::lumps_apart(const std::vector<std::vector<int>>& lumps) const {
+    std::set<int> listed;
+    for (const auto& of_body : lumps)
+        for (int li : of_body)
+            if (!listed.insert(li).second) return false;
+    for (const auto& w : wire_)
+        if (w) return false;
+    std::vector<int> user(m_.recs.size(), -1);
+    const auto claim = [&](int r, int li) {
+        if (r < 0) return true;
+        if (user[r] < 0) user[r] = li;
+        return user[r] == li;
+    };
+    for (const auto& c : coedge_) {
+        if (!c || c->edge < 0 || !edge_[c->edge]) continue;
+        if (c->owner < 0 || !loop_[c->owner]) return false;
+        const int fi = loop_[c->owner]->face;
+        if (fi < 0 || !face_[fi]) return false;
+        const int si = face_[fi]->shell;
+        if (si < 0 || !shell_[si]) return false;
+        const int li = shell_[si]->lump;
+        const EdgeR& e = *edge_[c->edge];
+        if (li < 0 || !claim(c->edge, li) || !claim(e.sv, li) || !claim(e.ev, li)) return false;
+    }
+    return true;
+}
+
+Reader::LumpB Reader::build_lump(int li) {
+    const int n = static_cast<int>(m_.recs.size());
+    const std::size_t noted = out_.warnings.size();
+    LumpB lump;
+    lump.record = li;
+    std::map<int, int> edge_uses;
+    bool complete = true, sided_single = true;
+    for (int si = 0; si < n; ++si) {
+        if (!shell_[si] || shell_[si]->lump != li) continue;
+        TopoDS_Shell sh;
+        bb_.MakeShell(sh);
+        int nfaces = 0;
+        for (int fi = 0; fi < n; ++fi) {
+            if (!face_[fi] || face_[fi]->shell != si) continue;
+            if (face_[fi]->dbl) sided_single = false;
+            TopoDS_Face f = face(fi, edge_uses, complete);
+            if (f.IsNull()) continue;
+            bb_.Add(sh, f);
+            ++nfaces;
+        }
+        if (nfaces > 0) lump.built.push_back(sh);
+        // Free edges of the shell (wire hanging off a solid/sheet).
+        if (shell_[si]->wire >= 0) lump.wired = true;
+    }
+    lump.whole = complete && sided_single;
+    lump.closed = lump.whole;
+    for (const auto& [e, uses] : edge_uses)
+        if (uses != 2) lump.closed = false;
+    lump.notes.assign(std::make_move_iterator(out_.warnings.begin() + noted),
+                      std::make_move_iterator(out_.warnings.end()));
+    out_.warnings.resize(noted);
+    return lump;
+}
+
+void Reader::heal_lump(LumpB& lump) const {
+    if (lump.built.empty()) return;
+    const std::string name = "lump " + label(lump.record);
+    if (lump.closed) {
+        BRep_Builder bb;
+        TopoDS_Solid so;
+        bb.MakeSolid(so);
+        for (const auto& sh : lump.built) bb.Add(so, sh);
+        TopoDS_Shape healed = heal(so);
+        TopoDS_Solid hs;
+        int count = 0;
+        for (TopExp_Explorer ex(healed, TopAbs_SOLID); ex.More(); ex.Next(), ++count)
+            if (count == 0) hs = TopoDS::Solid(ex.Current());
+        if (count == 1) {
+            BRepLib::OrientClosedSolid(hs);
+            GProp_GProps gp;
+            BRepGProp::VolumeProperties(hs, gp);
+            if (gp.Mass() < 0.0) hs.Reverse();
+            if (!BRepCheck_Analyzer(hs).IsValid())
+                lump.notes.push_back(name + ": healed solid does not pass BRepCheck");
+            lump.solids.push_back(hs);
+            return;
+        }
+        lump.notes.push_back(name + ": closed shell did not heal into one solid; kept as shell");
+    }
+    if (!lump.closed && lump.whole)
+        lump.notes.push_back(name + ": shell is open (edges not shared by exactly two faces); "
+                                    "imported as a sheet");
+    for (const auto& sh : lump.built) lump.sheets.push_back(heal(sh));
+}
+
 void Reader::run() {
     parse_topology();
     // Model extent drives the matching/healing tolerances.
@@ -1989,75 +2109,38 @@ void Reader::run() {
     max_tol_ = std::max(1000.0 * prec_, 1e-4 * extent_);
 
     const int n = static_cast<int>(m_.recs.size());
+    std::vector<std::vector<int>> lumps_by_body(n);
+    for (int bi = 0; bi < n; ++bi)
+        if (body_[bi]) lumps_by_body[bi] = lumps_of(bi);
+    const bool apart = lumps_apart(lumps_by_body);
+    std::vector<LumpB> ready;
+    if (apart) {
+        for (const auto& lumps : lumps_by_body)
+            for (int li : lumps) ready.push_back(build_lump(li));
+        chudware::pool::shared().parallel_for(static_cast<int>(ready.size()),
+                                              [&](int i) { heal_lump(ready[i]); });
+    }
+    std::size_t next = 0;
     for (int bi = 0; bi < n; ++bi) {
         if (!body_[bi]) continue;
         const BodyR& br = *body_[bi];
         std::vector<TopoDS_Shape> solids, sheets, wires;
         bool all_closed = true;
         int nlumps = 0;
-        // Lumps of this body: the body's chain first, then any lump pointing back at it.
-        std::vector<int> lumps;
-        {
-            std::set<int> seen;
-            for (int li = br.lump; li >= 0 && lump_[li] && seen.insert(li).second; li = lump_[li]->next)
-                lumps.push_back(li);
-            for (int li = 0; li < n; ++li)
-                if (lump_[li] && lump_[li]->body == bi && !seen.count(li)) lumps.push_back(li);
-        }
+        const std::vector<int>& lumps = lumps_by_body[bi];
         for (int li : lumps) {
             ++nlumps;
-            std::vector<int> shells;
-            for (int si = 0; si < n; ++si)
-                if (shell_[si] && shell_[si]->lump == li) shells.push_back(si);
-            std::map<int, int> edge_uses;
-            bool complete = true, sided_single = true;
-            std::vector<TopoDS_Shell> built;
-            for (int si : shells) {
-                TopoDS_Shell sh;
-                bb_.MakeShell(sh);
-                int nfaces = 0;
-                for (int fi = 0; fi < n; ++fi) {
-                    if (!face_[fi] || face_[fi]->shell != si) continue;
-                    if (face_[fi]->dbl) sided_single = false;
-                    TopoDS_Face f = face(fi, edge_uses, complete);
-                    if (f.IsNull()) continue;
-                    bb_.Add(sh, f);
-                    ++nfaces;
-                }
-                if (nfaces > 0) built.push_back(sh);
-                // Free edges of the shell (wire hanging off a solid/sheet).
-                if (shell_[si]->wire >= 0) all_closed = false;
+            LumpB lump;
+            if (apart) {
+                lump = std::move(ready[next++]);
+            } else {
+                lump = build_lump(li);
+                heal_lump(lump);
             }
-            if (built.empty()) continue;
-            bool closed = complete && sided_single;
-            for (const auto& [e, uses] : edge_uses)
-                if (uses != 2) closed = false;
-            if (closed) {
-                TopoDS_Solid so;
-                bb_.MakeSolid(so);
-                for (const auto& sh : built) bb_.Add(so, sh);
-                TopoDS_Shape healed = heal(so);
-                TopoDS_Solid hs;
-                int count = 0;
-                for (TopExp_Explorer ex(healed, TopAbs_SOLID); ex.More(); ex.Next(), ++count)
-                    if (count == 0) hs = TopoDS::Solid(ex.Current());
-                if (count == 1) {
-                    BRepLib::OrientClosedSolid(hs);
-                    GProp_GProps gp;
-                    BRepGProp::VolumeProperties(hs, gp);
-                    if (gp.Mass() < 0.0) hs.Reverse();
-                    if (!BRepCheck_Analyzer(hs).IsValid())
-                        warn("lump " + label(li) + ": healed solid does not pass BRepCheck");
-                    solids.push_back(hs);
-                    continue;
-                }
-                warn("lump " + label(li) + ": closed shell did not heal into one solid; kept as shell");
-            }
-            all_closed = false;
-            if (!closed && complete && sided_single)
-                warn("lump " + label(li) + ": shell is open (edges not shared by exactly two faces); "
-                     "imported as a sheet");
-            for (const auto& sh : built) sheets.push_back(heal(sh));
+            for (std::string& note : lump.notes) warn(std::move(note));
+            if (lump.wired || !lump.sheets.empty()) all_closed = false;
+            solids.insert(solids.end(), lump.solids.begin(), lump.solids.end());
+            sheets.insert(sheets.end(), lump.sheets.begin(), lump.sheets.end());
         }
         // Wire bodies and free wires: every coedge owned by a wire of this body (or its shells).
         std::vector<int> body_wires;
