@@ -1115,7 +1115,7 @@ def _readability_tiers(metrics: dict, candidates: list, roles: dict, subject,
     axes = [_unit(d["axis"][fi]) for fi in axis_ids if d["revolved"][fi]]
     axes += [_unit(m.get("axis")) for m in matches
              if m.get("kind") == "edge" and m.get("radius") is not None]
-    axes = [a for a in axes if a is not None]
+    axes = list(dict.fromkeys(a for a in axes if a is not None))  # repeated parts share theirs
     stare = np.asarray([max((abs(_dot(c["dir"], a)) for a in axes), default=0.0)
                         for c in candidates])
     mean_cos = (d["vis_front"][:, ids] * d["cos"][:, ids]).sum(axis=1) / np.maximum(
