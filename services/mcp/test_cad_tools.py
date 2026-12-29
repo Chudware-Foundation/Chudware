@@ -601,10 +601,18 @@ def test_fea_static_cantilever():
     assert "min_fos" in s and s["min_fos"] > 0
 
 
+def _with_memory(run):
+    """The result of `run`, once more as long as the tests beside it leave the machine too little memory."""
+    deadline = time.time() + 900
+    while "memory critically low" in json.dumps(out := run()) and time.time() < deadline:
+        time.sleep(20)
+    return out
+
+
 def test_cfd_flow_box():
     doc = _new_plate_with_hole()
     # Two minutes of work on a free machine, and `cells` cannot make it less. Beside other tests it takes several times as long.
-    r = _solve("run_cfd_flow", {"velocity": 0.01, "cells": 40, "doc_id": doc}, timeout_s=1200.0)
+    r = _with_memory(lambda: _solve("run_cfd_flow", {"velocity": 0.01, "cells": 40, "doc_id": doc}, timeout_s=1200.0))
     assert r["ok"], r
     assert r["drag_n"] is not None
     assert r["reynolds"] > 0
@@ -1820,7 +1828,7 @@ def test_cfd_matches_measured_sphere_drag_and_refuses_fast_flow():
     _call("add_features", {"doc_id": doc, "ops": [
         cb.feat("sphere", "S", {"radius": cb.dim(50)})]})
     for re in (20.0, 80.0):
-        r = _solve("run_cfd_flow", {"doc_id": doc, "velocity": re * 1.5e-5 / 0.1, "cells": 40})
+        r = _with_memory(lambda: _solve("run_cfd_flow", {"doc_id": doc, "velocity": re * 1.5e-5 / 0.1, "cells": 40}))
         assert r["ok"] and r["converged"], r
         assert r["reynolds"] == pytest.approx(re, rel=0.01)
         assert r["cd"] == pytest.approx(24.0 / re * (1.0 + 0.15 * re ** 0.687), rel=0.08), r
@@ -1848,15 +1856,19 @@ def test_background_job_and_get_job():
     doc = r["doc_id"]
     _call("add_features", {"doc_id": doc, "ops": [
         cb.feat("sphere", "S", {"radius": cb.dim(40)})]})
-    j, _ = _call("run_cfd_flow", {"doc_id": doc, "velocity": 0.01, "cells": 40,
-                                  "background": True})
-    assert j["ok"] and j.get("job_id") and j["status"] == "running", j
-    jid = j["job_id"]
-    for _ in range(120):
-        g, _ = _call("get_job", {"job_id": jid})
-        if g.get("status") in ("done", "error"):
-            break
-        time.sleep(1)
+
+    def finished():
+        j, _ = _call("run_cfd_flow", {"doc_id": doc, "velocity": 0.01, "cells": 40,
+                                      "background": True})
+        assert j["ok"] and j.get("job_id") and j["status"] == "running", j
+        for _ in range(120):
+            g, _ = _call("get_job", {"job_id": j["job_id"]})
+            if g.get("status") in ("done", "error"):
+                break
+            time.sleep(1)
+        return g
+
+    g = _with_memory(finished)
     assert g["status"] == "done" and g["result"]["ok"], g
 
 
