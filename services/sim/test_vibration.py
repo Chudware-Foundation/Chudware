@@ -636,3 +636,16 @@ def test_spec_verdict_fails_closed_on_nonfinite_limit():
     assert verdict["passed"] is False
     assert verdict["checks"][0]["limit"] is None
     assert "finite" in verdict["checks"][0]["reason"]
+
+
+def test_the_app_gets_the_answer_to_a_force_whatever_the_supports_were_told_before():
+    from ..sim.multiphysics_rpc import _sim_freq_response
+    mode = {k: v for k, v in _sdof_mode(100.0).items() if k not in ("participation", "excitation_dir", "zeta")}
+    keys = {"freqs_hz": mode["freqs_hz"], "mode_shapes": mode["mode_shapes_flat"], "n_nodes": mode["n_nodes"], "zeta": 0.02,
+            "sweep_hz": [100.0]}
+    by_force = _sim_freq_response({**keys, "force_participation": [-1.0]})
+    assert by_force["ok"], by_force
+    stale = _sim_freq_response({**keys, "force_participation": [-1.0], "base_accel_g": 7.0, "excitation_dir": [0.0, 1.0, 0.0]})
+    assert stale["harmonic"]["peak_accel_g"] == by_force["harmonic"]["peak_accel_g"]
+    direct = harmonic_response(**mode, participation=[-1.0, 0.0, 0.0], excitation_dir=[1.0, 0.0, 0.0], zeta=0.02, sweep_hz=[100.0], by_force=True)
+    assert by_force["harmonic"]["peak_accel_g"] == pytest.approx(direct["peak_accel_g"])

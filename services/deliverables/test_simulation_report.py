@@ -248,3 +248,12 @@ def test_a_bolted_joint_gives_a_range_of_frequencies():
     html = report("modal", {"freqs_hz": [278.1, 351.3], "joint": {"pressed_area_mm2": 1268.0, "joined_hz": [294.8, None]}})["html"]
     assert "With the bolted faces joined all over (Hz)" in html and "294.8" in html
     assert "between the two" in html and "Joined hz" not in html and "1268" in html
+
+
+def test_a_load_that_swings_leaves_no_shaking_of_the_supports_in_the_setup():
+    study = {"loads": [{"type": "force", "vec": [20, 0, 0], "swings": True}], "base_accel_g": 3.25, "adv": {"fr_dir": 0, "fr_base_g": 3.25, "fr_zeta": 0.017}}
+    out = report("freq_response", {"harmonic": {"peak_accel_g": 1.5}}, study=study)["html"]
+    assert "Swings" in out and "20, 0, 0" in out and "0.017" in out
+    assert "3.25" not in out and "Excitation axis" not in out
+    study["loads"][0]["swings"] = False
+    assert "Excitation axis" in report("freq_response", {"harmonic": {"peak_accel_g": 1.5}}, study=study)["html"]

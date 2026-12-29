@@ -404,6 +404,18 @@ nlohmann::json setupDefinition(nlohmann::json value) {
 }
 }
 
+// Studies of the tools list what swings by itself, under `force`. Here each load says it.
+static nlohmann::json eachLoadSaysThatItSwings(nlohmann::json j) {
+  if (!j.is_object() || !j.contains("force") || !j["force"].is_array() ||
+      studyTypeFromKey(j.value("type", std::string())) != StudyType::FreqResponse)
+    return j;
+  if (!j.contains("loads") || !j["loads"].is_array()) j["loads"] = nlohmann::json::array();
+  for (auto row : j["force"])
+    if (row.is_object()) row["swings"] = true, j["loads"].push_back(std::move(row));
+  j.erase("force");
+  return j;
+}
+
 nlohmann::json SimManager::studyToJson(const Study& s) {
   auto typed = typedStudyJson(s);
   if (s.type == StudyType::Topology || !s.definition.is_object()) return typed;
@@ -654,6 +666,7 @@ nlohmann::json SimManager::typedStudyJson(const Study &s) {
       l["type"] = "force";
       l["vec"] = {ld.vec[0], ld.vec[1], ld.vec[2]};
     }
+    if (ld.swings || (ld.definition.is_object() && ld.definition.contains("swings"))) l["swings"] = ld.swings;
     // ThermalFea persists its heat-load definition alongside (harmless for
     // others).
     l["thermal_kind"] = ld.thermalKind;
@@ -823,7 +836,8 @@ static SimSel selFromJson(const nlohmann::json &selector) {
   return ss;
 }
 
-Study SimManager::studyFromJson(const nlohmann::json &j) {
+Study SimManager::studyFromJson(const nlohmann::json &record) {
+  const nlohmann::json j = eachLoadSaysThatItSwings(record);
   Study s;
   s.definition = j;
   s.id = j.value("id", std::string());
@@ -1082,6 +1096,7 @@ Study SimManager::studyFromJson(const nlohmann::json &j) {
         if (vector.is_array() && vector.size() == 3)
           for (int k = 0; k < 3; ++k) l.vec[k] = vector[k].get<float>();
       }
+      if (const auto swings = ld.find("swings"); swings != ld.end() && swings->is_boolean()) l.swings = swings->get<bool>();
       l.thermalKind = kind == "convection" ? 1 : ld.value("thermal_kind", 0);
       l.fluxWm2 = kind == "flux" ? ld.value("magnitude", 1000.0f) : ld.value("flux_w_m2", 1000.0f);
       l.hWm2k = ld.value("h", ld.value("h_w_m2k", 10.0f));
@@ -1285,6 +1300,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
           }
         }
     }
+    definition = eachLoadSaysThatItSwings(std::move(definition));
     replacement = studyFromJson(definition);
     if (replacement.meshOrder != 1 && replacement.meshOrder != 2) {
       error = "/mesh_order must be 1 or 2."; return false;

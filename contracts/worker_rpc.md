@@ -5690,3 +5690,7 @@ as the stresses in the plane of the facing, each the mean of its two sides. Plac
 reply also has `swinging_force_n`, the sum of the forces, and `force_participation[n_modes]`, `−φᵀF / (φᵀM φ)` in g. `steady_shape` is how the part bends under the
 force when it does not swing, without its motion as a whole. `shaking` has no `direction`, and `shaking.sine` no `accel_g`.
 `run_fea_frequency_response` takes `force`, gives `swinging_force_n`, and then has no `base_accel_g` in `harmonic` and `input_rms_share` in place of `input_grms` in `random`.
+
+A vibration study of the app says it per load: `loads[].swings: true` in the saved record, beside loads that stay. A record of the tools, which has
+`force`, is read as that. `sim_freq_response` takes `force_participation[n_modes]` in place of `participation`, `excitation_dir` and `base_accel_g`.
+With `base_motion.force`, `scatter.shaking` varies that force.

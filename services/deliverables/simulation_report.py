@@ -279,6 +279,9 @@ def _setup(study, kind, *, contact_proxy):
     _choices(data, "fr_dir", ("X", "Y", "Z", "X, then Y, then Z"))
     if data.get("excitation_dir"):
         data.pop("fr_dir", None)
+    if any(isinstance(load, dict) and load.get("swings") for load in data.get("loads") or []):  # the supports rest
+        for key in ("fr_dir", "fr_base_g", "excitation_dir", "base_accel_g"):
+            data.pop(key, None)
     if not data.get("therm_transient"):
         for key in ("therm_cp", "therm_t_init_c", "therm_t_end_s", "therm_dt_s"):
             data.pop(key, None)

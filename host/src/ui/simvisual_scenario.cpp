@@ -1479,6 +1479,29 @@ void buildStates() {
         d["mesh_fineness"] = 0.4;
         return true;
     }, true});
+    // A motor shakes the plate it stands on: its force grows with the square of the speed, and its weight stays.
+    const auto swings = [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
+        d["loads"] = json::array({{{"faces", json::array({wallInner(st)})}, {"type", "force"}, {"force", {20, 0, 0}}, {"swings", true}},
+                                  {{"faces", json::array({wallInner(st)})}, {"type", "force"}, {"force", {0, 0, -50}}}});
+        d["sine_levels"] = {{20, 0.0001}, {2000, 1.0}};
+        d["scatter"] = {{"shaking", 20}, {"damping", 30}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"vibration_force", "sim_new_freqresp", swings, true});
+    s.push_back({"vibration_force_setup", "sim_new_freqresp", swings, false});
+    // The same hanging free, with the force as the tools write it.
+    const auto adrift = [](AppState& st, json& d) {
+        d["fixtures"] = json::array();
+        d["loads"] = json::array();
+        d["force"] = json::array({{{"face", wallInner(st)}, {"force", {20, 0, 0}}}});
+        d["psd_breakpoints"] = {{20.0, 0.001}, {2000.0, 0.001}};
+        d["mesh_fineness"] = 0.4;
+        return true;
+    };
+    s.push_back({"vibration_force_free", "sim_new_freqresp", adrift, true});
+    s.push_back({"vibration_force_loads", "sim_new_freqresp", adrift, false, 60, "@Loads"});
     const auto weight = [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18)});
         d["loads"] = json::array();

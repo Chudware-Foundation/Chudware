@@ -642,6 +642,10 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
       else c.value += cycle;
       if (c.point) c.value += ", acting off the face";
     }
+    if (s.type == StudyType::FreqResponse && !load.mass && load.swings) {
+      c.sign.alternating = true;
+      if (!c.value.empty()) c.value += ", back and forth";
+    }
     if (!nativeLoadHasFaces(load)) c.missing = "No faces picked";
     addPicks(c, load.faces.picks);
     out.push_back(std::move(c));
@@ -713,7 +717,7 @@ std::vector<SimManager::Condition> SimManager::conditionsOf(AppState &st, const 
     for (std::size_t i = firstSupport; i < out.size(); ++i)
       if (out[i].node == SimNode::Fixtures)
         c.faces.insert(c.faces.end(), out[i].faces.begin(), out[i].faces.end());
-    out.push_back(std::move(c));
+    if (!swingingCount(s)) out.push_back(std::move(c));
     const auto watched = s.definition.is_object() ? s.definition.value("response_at", json()) : json();
     for (std::size_t i = 0; watched.is_array() && i < watched.size(); ++i) {
       Condition sensor;

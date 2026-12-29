@@ -194,17 +194,21 @@ void addThermal(const Study &s, const json &record, std::vector<Setting> &out) {
   }
 }
 
-void addVibration(std::vector<Setting> &out) {
-  out.push_back(form::vector3("/excitation_dir", "Shake direction")
+void addVibration(const json &record, std::vector<Setting> &out, bool swings) {
+  const char *level = swings ? "Times the load" : "Level (g)";
+  if (!swings) out.push_back(form::vector3("/excitation_dir", "Shake direction")
                     .in("Vibration input").empty("Axis")
                     .tip("Any direction instead of the axis picked above, as X, Y and Z."));
   out.push_back(form::numberList("/sweep_hz", "Frequencies", "Hz")
                     .in("Vibration input").above(0.0).empty("10 to 2,000 Hz")
                     .tip("Frequencies to calculate the response at. The part's resonances between the "
                          "first and the last are always added."));
-  out.push_back(form::table("/sine_levels", "Sine levels", {"Frequency (Hz)", "Level (g)"})
+  out.push_back(form::table("/sine_levels", "Sine levels", {"Frequency (Hz)", level})
                     .in("Vibration input").atLeast(0.0)
-                    .tip("For a sine whose level changes with the frequency, as in a launcher's user guide. It "
+                    .tip(swings ? "For a load that changes with the frequency: how many times the load it is there. The force of an "
+                                  "unbalance grows with the square of the speed: enter 0.01 at a tenth of the top speed and 1 at "
+                                  "the top speed."
+                                : "For a sine whose level changes with the frequency, as in a launcher's user guide. It "
                          "takes the place of the base input. Enter a frequency twice for a step."));
   out.push_back(form::number("/sweep_oct_min", "Sweep rate", "octaves/min")
                     .in("Vibration input").above(0.0).empty("Not known").prune()
@@ -215,7 +219,7 @@ void addVibration(std::vector<Setting> &out) {
                     .tip("How often the sine runs through its frequencies, up and down counted separately. The part "
                          "should last four times as many. Needs the sweep rate."));
   out.push_back(form::table("/psd_breakpoints", "Random vibration",
-                            {"Frequency (Hz)", "Level (g\xc2\xb2/Hz)"})
+                            {"Frequency (Hz)", swings ? "Times the load, squared, per Hz" : "Level (g\xc2\xb2/Hz)"})
                     .in("Vibration input").atLeast(0.0)
                     .tip("The test spectrum. With it the study also reports the overall random "
                          "response."));
@@ -231,10 +235,10 @@ void addVibration(std::vector<Setting> &out) {
                     .in("Vibration input").atLeast(0.0)
                     .tip("For damping that was measured at several frequencies. Every mode takes the ratio at its own "
                          "frequency. It takes the place of the damping ratio."));
-  out.push_back(form::table("/shock_levels", "Shock spectrum", {"Frequency (Hz)", "Level (g)"})
+  if (!swings || !record.value("shock_levels", json()).empty()) out.push_back(form::table("/shock_levels", "Shock spectrum", {"Frequency (Hz)", "Level (g)"})
                     .in("Vibration input").atLeast(0.0)
                     .tip("The shock response spectrum of a separation or another shock, as in a launcher's user guide."));
-  out.push_back(form::number("/shock_q", "Q of the shock spectrum", "")
+  if (!swings) out.push_back(form::number("/shock_q", "Q of the shock spectrum", "")
                     .in("Vibration input").atLeast(0.5).empty("10").prune()
                     .tip("The Q the spectrum was made with, nearly always 10. The part's own damping ratio should then be 0.05."));
   out.push_back(form::table("/response_at", "Accelerometers", {"X (mm)", "Y (mm)", "Z (mm)"})
@@ -277,9 +281,9 @@ std::vector<Setting> scatterSettings(const Study &s, const json &record) {
   add("density", "Density", moves || pullsItself(s), "Of every material.");
   add("strength", "Strength", s.type != StudyType::Modal && s.type != StudyType::Buckling, "Yield, ultimate and endurance strength.");
   add("expansion", "Thermal expansion", heated(s), "Of every material.");
-  add("loads", "Loads", has("loads") && s.type != StudyType::Modal, "Every force, pressure and moment, but not weight.");
+  add("loads", "Loads", forceCount(s) > swingingCount(s) && s.type != StudyType::Modal, "Every force, pressure and moment, but not weight.");
   add("masses", "Attached masses", has("masses"), "The weight of what is mounted on the part.");
-  add("shaking", "Shaking", shakes, "The levels of the vibration and the shock.");
+  add("shaking", "Shaking", shakes, swingingCount(s) ? "The loads that swing." : "The levels of the vibration and the shock.");
   add("damping", "Damping", shakes, "Rarely known well without a test: 30 % and more is usual.");
   bool gives = false;
   for (const json &fixture : record.value("fixtures", json::array())) gives |= fixture.is_object() && fixture.contains("stiffness_n_mm");
@@ -319,7 +323,7 @@ std::vector<Setting> studySettings(const Study &s, const json &record,
   if (s.type == T::ThermalFea)
     addThermal(s, record, out);
   if (s.type == T::FreqResponse)
-    addVibration(out);
+    addVibration(record, out, swingingCount(s) > 0);
   if (s.type == T::Buckling)
     out.push_back(form::number("/max_load_factor", "Highest load factor")
                       .in("Buckling").above(0.0).usually(10000.0)

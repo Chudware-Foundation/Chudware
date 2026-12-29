@@ -143,6 +143,11 @@ inline bool takesWeight(StudyType t) {
 inline std::size_t forceCount(const Study &s) {
   return (std::size_t)std::count_if(s.loads.begin(), s.loads.end(), [](const SimLoad &ld) { return !ld.mass; });
 }
+// The forces and pressures that swing in a vibration study. With one of them its supports rest.
+inline std::size_t swingingCount(const Study &s) {
+  if (s.type != StudyType::FreqResponse) return 0;
+  return (std::size_t)std::count_if(s.loads.begin(), s.loads.end(), [](const SimLoad &ld) { return !ld.mass && ld.swings; });
+}
 inline bool takesRotation(StudyType t) { return takesWeight(t) && t != StudyType::Buckling && t != StudyType::FreqResponse; }
 
 // What is wrong with the weight and rotation settings, or null.
@@ -1788,9 +1793,14 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     }
     return true;
   }
+  const std::size_t swinging = swingingCount(s);
   if (s.type == StudyType::FreqResponse &&
-      (!finite(s.frBaseG) || s.frBaseG <= 0.0f || !finite(s.frZeta) || s.frZeta <= 0.0f || s.frZeta >= 1.0f)) {
-    blocker = "Set base input and damping (0 to 1).";
+      ((!swinging && (!finite(s.frBaseG) || s.frBaseG <= 0.0f)) || !finite(s.frZeta) || s.frZeta <= 0.0f || s.frZeta >= 1.0f)) {
+    blocker = swinging ? "Set the damping (0 to 1)." : "Set base input and damping (0 to 1).";
+    return false;
+  }
+  if (swinging && s.definition.is_object() && s.definition.contains("shock_levels") && !s.definition["shock_levels"].empty()) {
+    blocker = "A shock comes through the supports. Clear it, or let no load swing.";
     return false;
   }
   // Without a load, fixtures are optional too: the modes of a free part are intentional.
@@ -1800,7 +1810,7 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     return true;
   }
 
-  if (s.fixtures.empty()) {
+  if (s.fixtures.empty() && (forceCount(s) > swinging || !swinging || pullsItself(s) || heated(s))) {
     blocker = "Pick at least one fixed face.";
     return false;
   }

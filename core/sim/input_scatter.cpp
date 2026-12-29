@@ -133,6 +133,8 @@ void vary(json& study, const std::string& name, double by) {
             if (motion.contains("damping_levels"))
                 for (const json& row : motion["damping_levels"]) most = std::max(most, row.at(1).get<double>());
             if (most >= 1.0) throw Refused("scatter.damping takes a damping ratio to 1 or more");
+        } else if (motion.contains("force")) {
+            changed = scale_rows(motion, "force", {"vector", "magnitude", "moment"}, by);  // the levels are shares of it
         } else {
             changed = scale_keys(motion, {"accel_g"}, by);
             second("sine_levels", by);

@@ -183,6 +183,26 @@ TEST_CASE("a changed part is solved farther off and brought back to its toleranc
     CHECK_FALSE(r.contains("warnings"));  // another mesh belongs to it
 }
 
+TEST_CASE("a force that swings is varied as shaking, once, and the loads that stay on their own") {
+    json s = study();
+    const double stays = s["loads"][0]["vector"][2].get<double>();
+    s["base_motion"] = {{"damping", 0.02}, {"force", {{{"type", "force"}, {"vector", {0.0, 0.0, 8.0}}, {"moment", {4.0, 0.0, 0.0}}}}},
+                        {"sine_levels", {{10.0, 0.01}, {100.0, 1.0}}}, {"psd", {{20.0, 0.1}}}};
+    s["scatter"] = {{"shaking", 50}};
+    std::vector<json> runs;
+    solve_with_scatter(s, [&](const json& one) {
+        runs.push_back(one);
+        return json{{"ok", true}};
+    });
+    REQUIRE(runs.size() == 3);
+    const json& half = runs[1]["base_motion"];
+    CHECK(half["force"][0]["vector"][2].get<double>() == doctest::Approx(4.0));
+    CHECK(half["force"][0]["moment"][0].get<double>() == doctest::Approx(2.0));
+    CHECK(half["sine_levels"] == s["base_motion"]["sine_levels"]);  // shares of the force
+    CHECK(half["psd"] == s["base_motion"]["psd"]);
+    CHECK(runs[1]["loads"][0]["vector"][2].get<double>() == stays);
+}
+
 TEST_CASE("every kind of input is scaled where the study states it") {
     json s = study();
     s["material"] = {{"per_body", {{"1", s["material"]}}}, {"default", {{"E_mpa", 200000.0}, {"alpha_per_k", 1.2e-5}}}};

@@ -1390,7 +1390,7 @@ void SimManager::finishStaticModalPrep(
   const std::uint64_t token = prep->reservationToken;
   const bool forces = std::any_of(prep->loads.begin(), prep->loads.end(), [](const auto &load) { return !load.mass; });
   if (vibrates(prep->type) ? forces : takesWeight(prep->type) || prep->type == StudyType::ThermalFea) {
-    nlohmann::json loads = nlohmann::json::array();
+    nlohmann::json loads = nlohmann::json::array(), swinging = nlohmann::json::array();
     for (const auto &load : prep->loads) {
       if (load.mass || load.heat != StaticModalPrep::Load::Heat::None) continue;
       const auto &row = load.definition;
@@ -1418,9 +1418,15 @@ void SimManager::finishStaticModalPrep(
           copyNativeKeys(item, row, {"at", "moment"});
         }
       }
-      loads.push_back(std::move(item));
+      const bool swings = prep->type == StudyType::FreqResponse && row.value("swings", nlohmann::json()) == true;
+      (swings ? swinging : loads).push_back(std::move(item));
     }
-    study["loads"] = std::move(loads);
+    if (!swinging.empty()) {
+      auto &motion = study["base_motion"];
+      for (const char *key : {"direction", "axes", "accel_g"}) motion.erase(key);
+      motion["force"] = std::move(swinging);
+    }
+    if (!vibrates(prep->type) || !loads.empty()) study["loads"] = std::move(loads);
   }
   if (isStaticFamily(prep->type) || prep->type == StudyType::Buckling ||
       prep->type == StudyType::Fatigue || prep->type == StudyType::ThermalFea) {
@@ -1469,7 +1475,7 @@ void SimManager::finishStaticModalPrep(
       study["mass_percent"] = share;
     nlohmann::json modes = prep->canonical.value("n_modes", nlohmann::json(prep->nModes));
     // Of a part that floats the first six are motions of the whole, which nobody asks for.
-    if (prep->type == StudyType::Modal && modes.is_number_integer() && study.value("fixtures", nlohmann::json()).empty())
+    if (modes.is_number_integer() && study.value("fixtures", nlohmann::json()).empty())
       modes = modes.get<int>() + 6;
     launched = prep->sim->launch("sim_run_modal", {{"study", std::move(study)}, {"n_modes", std::move(modes)}}, note, prep->docId, token);
   }
@@ -2384,6 +2390,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
       {"zeta", shake.damping},
       {"base_accel_g", shake.accelG},
   };
+  if (modalRes.contains("force_participation")) params["force_participation"] = modalRes["force_participation"];
   nlohmann::json shaking = modalRes.value("shaking", nlohmann::json::object());
   for (const char *kind : {"sine", "random", "shock"})
     if (shaking.contains(kind))

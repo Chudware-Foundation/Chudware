@@ -370,11 +370,12 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
     break;
   }
   case StudyType::FreqResponse: {
-    const bool ok = finiteF(s.frBaseG) && s.frBaseG > 0.0f && finiteF(s.frZeta) &&
+    const bool rests = swingingCount(s) > 0;
+    const bool ok = (rests || (finiteF(s.frBaseG) && s.frBaseG > 0.0f)) && finiteF(s.frZeta) &&
                     s.frZeta > 0.0f && s.frZeta < 1.0f;
-    add("Input", "Base excitation", SimNode::Study, ok ? kStepReady : kStepAttention,
+    add("Input", rests ? "Excitation" : "Base excitation", SimNode::Study, ok ? kStepReady : kStepAttention,
         ok ? std::string()
-           : std::string("Set base input and damping (0 to 1)."));
+           : std::string(rests ? "Set the damping (0 to 1)." : "Set base input and damping (0 to 1)."));
     if (!s.bolts.empty() || !s.welds.empty()) add("Joints", "Bolts and welds", SimNode::Study, kStepReady, {});
     break;
   }
@@ -409,7 +410,7 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
           SimNode::Fixtures,
           ok ? kStepReady : kStepAttention,
           ok ? std::string() : std::string("Enter the fixed temperature."));
-    } else if (vibrates(s.type) && !forceCount(s) && !pullsItself(s)) {
+    } else if (vibrates(s.type) && forceCount(s) == swingingCount(s) && !pullsItself(s)) {
       add("Fixtures", "Fixtures", SimNode::Fixtures, kStepOptional,
           "Optional: without fixtures the part floats, as in orbit.");
     } else if (thermal) {
@@ -518,6 +519,8 @@ std::vector<SimManager::SetupStep> SimManager::setupSteps(AppState &st, const St
                           ? ", until " + kit::fmtQuantity(s.modesToMass, "%") + " moves" : std::string());
       else if (s.type == StudyType::ThermalFea)
         step.value = s.thermTransient ? "Transient" : "Steady state";
+      else if (const std::size_t swinging = swingingCount(s))
+        step.value = count(swinging, "load swings", "loads swing");
       else if (s.type == StudyType::FreqResponse)
         step.value = shakingText(s) + " along " +
                      vibration::axisNames(vibration::axes(s.definition.is_object() ? s.definition.value("excitation_dir", nlohmann::json()) : nlohmann::json(), s.frDir));
@@ -885,7 +888,7 @@ void SimManager::drawWellRow(AppState &st, const char *label, SimWell &well, int
 
 void SimManager::drawFixturesForm(AppState &st, Study &s) {
   const bool thermal = s.type == StudyType::ThermalFea;
-  const bool optional = vibrates(s.type) && !forceCount(s) && !pullsItself(s);
+  const bool optional = vibrates(s.type) && forceCount(s) == swingingCount(s) && !pullsItself(s);
   (void)takeFocus("fixtures");
   if (armedWell_ == 0 || armedWell_ == kArmRoller)
     return; // open in the Setup tools card above
@@ -1004,8 +1007,13 @@ bool SimManager::drawLoadFields(AppState &st, const Study &s, SimLoad &ld) {
     }
     return changed;
   }
+  if (s.type == StudyType::FreqResponse)
+    changed |= kit::fieldCheckbox("swings", "Swings", &ld.swings,
+                                  kit::FieldOpts().withTip("On: it swings back and forth, as from a motor, an unbalance or a shaker, and "
+                                                           "the supports rest. Give its highest value. Off: it stays on the part while "
+                                                           "the supports shake."));
   if (ld.pressure)
-    return kit::fieldNumber(
+    return changed | kit::fieldNumber(
         "p", "Pressure", &ld.pressureMpa,
         kit::FieldOpts()
             .withUnit(kit::unitText(u.press))
@@ -2151,15 +2159,19 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
       const nlohmann::json record = studyToJson(s);
       kit::FieldGroup g("fr", "Random vibration");
       static const char *const kAxes[4] = {"X", "Y", "Z", "X, then Y, then Z"};
+      const std::size_t swinging = swingingCount(s);
+      if (swinging)
+        kit::dimText((std::string(swinging == 1 ? "One load swings" : std::to_string(swinging) + " loads swing together") +
+                      " and the supports rest. Switch off Swings on the Loads page to shake the supports instead.").c_str());
       int ax = (s.frDir < 0 || s.frDir > 3) ? 2 : s.frDir;
-      if (kit::fieldEnum("axis", "Axis", &ax, kAxes, 4,
+      if (!swinging && kit::fieldEnum("axis", "Axis", &ax, kAxes, 4,
                          kit::FieldOpts().withTip("The direction the supports shake in. A vibration test usually shakes a "
                                                   "part along all three, one after the other: the study then judges "
                                                   "each and adds up what they take of its life."))) {
         s.frDir = ax;
         persist(st, s);
       }
-      if (kit::fieldNumber("g", "Base input", &s.frBaseG,
+      if (!swinging && kit::fieldNumber("g", "Base input", &s.frBaseG,
                            kit::FieldOpts()
                                .withUnit(kit::Unit::gAccel)
                                .withMin(0.0)
@@ -2190,23 +2202,24 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
       std::vector<const char *> names{"None"};
       int chosen = spectrum.is_array() && !spectrum.empty() ? -1 : 0;
       for (const auto &standard : chudware::sim::kLaunchLevels) {
+        if (swinging) break; // those are for supports
         if (chosen < 0 && spectrum == nlohmann::json(chudware::sim::launch_levels(standard.key))) chosen = (int)names.size();
         names.push_back(standard.name);
       }
       if (chosen < 0) chosen = (int)names.size(), names.push_back("Own table");
-      if (kit::fieldEnum("levels", "Random vibration", &chosen, names.data(), (int)names.size(),
+      if ((!swinging || names.size() > 1) && kit::fieldEnum("levels", "Random vibration", &chosen, names.data(), (int)names.size(),
                          kit::FieldOpts().withTip("General launch levels for a unit of a spacecraft up to 22.7 kg, from NASA "
                                                   "GSFC-STD-7000. Use those of your launcher when you know them: enter them "
                                                   "under Advanced parameters."))) {
         changed = record;
         changed.erase("psd_breakpoints");
-        if (chosen > 0 && chosen <= (int)std::size(chudware::sim::kLaunchLevels))
+        if (!swinging && chosen > 0 && chosen <= (int)std::size(chudware::sim::kLaunchLevels))
           changed["psd_breakpoints"] = chudware::sim::launch_levels(chudware::sim::kLaunchLevels[chosen - 1].key);
       }
       try {
         const double rms = chudware::sim::spectrum_rms(spectrum.get<std::vector<chudware::sim::SpectrumPoint>>());
         if (std::isfinite(rms) && rms > 0.0)
-          kit::dimText((kit::fmtValue(rms, 3) + " g RMS in all. The stress is given at three times the root mean square.").c_str());
+          kit::dimText((kit::fmtValue(rms, 3) + (swinging ? " times the load" : " g") + " RMS in all. The stress is given at three times the root mean square.").c_str());
       } catch (const nlohmann::json::exception &) { // none, or an unfinished table
       }
     }

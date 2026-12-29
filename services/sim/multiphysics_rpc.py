@@ -307,10 +307,11 @@ def _sim_freq_response(params: dict) -> dict:
         if not any(f > 0.0 for f in freqs):
             raise ValueError("modal result has no elastic mode")
         n_nodes = _positive_int_param(params, "n_nodes", 0)
-        participation = params.get("participation")
+        by_force = params.get("force_participation")  # a load on the part swings and its supports rest
+        participation = [x for own in by_force for x in (own, 0.0, 0.0)] if by_force else params.get("participation")
         if not isinstance(participation, (list, tuple)) or not participation:
             raise ValueError("need participation from a modal solve; re-run the modal study")
-        direction_raw = params.get("excitation_dir")
+        direction_raw = [1.0, 0.0, 0.0] if by_force else params.get("excitation_dir")
         direction_raw = [0.0, 0.0, 1.0] if direction_raw is None else direction_raw
         several = isinstance(direction_raw, (list, tuple)) and direction_raw and isinstance(direction_raw[0], (list, tuple))
         axes = []
@@ -324,7 +325,7 @@ def _sim_freq_response(params: dict) -> dict:
         if zeta >= 1.0:
             raise ValueError("zeta must be less than 1 for modal resonance response")
         damping_levels = params.get("damping_levels") or None
-        base_accel = _finite_param(params, "base_accel_g", 1.0, positive=True)
+        base_accel = 1.0 if by_force else _finite_param(params, "base_accel_g", 1.0, positive=True)
 
         raw_sweep = params.get("sweep_hz")
         if raw_sweep:
@@ -348,7 +349,7 @@ def _sim_freq_response(params: dict) -> dict:
             spec=spec, shaking=params.get("shaking"), sweep_hz=sweep, base_accel_g=base_accel,
             sine_levels=params.get("sine_levels") or None, psd=psd_input,
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
-            participation=participation, zeta=zeta, damping_levels=damping_levels,
+            participation=participation, by_force=bool(by_force), zeta=zeta, damping_levels=damping_levels,
             at_nodes=params.get("at_nodes") or [])
         if psd_input:
             random: dict = {**(found or {}), "ok": bool(found)}

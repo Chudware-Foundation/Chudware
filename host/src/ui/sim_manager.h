@@ -119,6 +119,7 @@ struct SimLoad {
     bool pressure = false;          // false = force vector, true = pressure
     float vec[3] = {0, 0, -100};    // N (force)
     float pressureMpa = 0.1f;       // MPa (pressure)
+    bool swings = false;            // in a vibration study: it swings back and forth and the supports rest; otherwise it stays
     // A part that is bolted on but not in the model (study.masses). It loads the faces only through what pulls on it.
     bool mass = false;
     float massG = 100.0f;
