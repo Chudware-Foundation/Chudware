@@ -587,6 +587,9 @@ struct FeaContactOptions {
     // Also report how the stress goes on when the load grows. Not with friction.
     bool stress_rate = false;
     FeaFrictionStart friction_start;
+    // Which springs touched in an earlier solve of the same parts, one per spring: a guess to start from that only saves
+    // rounds. Not with friction.
+    std::vector<char> touching_start;
 };
 
 // ── Small-strain J2 (von Mises) plasticity with isotropic hardening ─────────────

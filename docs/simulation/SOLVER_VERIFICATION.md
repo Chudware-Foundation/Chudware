@@ -2768,6 +2768,7 @@ on a plate with a 3 mm fillet weld on each side.
 | Stiffness of the clamped parts | Shigley, equation 8-20, itself an approximation | 14 % stiffer |
 | Friction needed under a twist, two meshes | Each other | 1.0 % |
 | Highest pressure between two equal discs of 36 mm under one M5 bolt, three meshes | 32.8 MPa, from an independent solution of their cross-section (`benchmarks/machine_elements/bolted_discs.py`) | 0 to 2 % high |
+| The same with discs of 5 mm instead of 12, where it falls faster beside the hole | 126 MPa | 6 % low |
 | Force in each weld, rib pulled off with 8 kN, seven meshes | Half of the pull | 0.6 to 4.1 % high. The plate bends and pulls the welds sideways too, 1.5 % on the finest |
 | Stress in the weld throat, same cases | Force over throat area | 1 to 8 % high |
 | Force in the pulled weld, rib pushed sideways, 2, 4 and 6 elements across | The least that statics allows, 2512 N | 49, 22 and 26 % above it, on the safe side |

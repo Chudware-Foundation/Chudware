@@ -492,7 +492,9 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         bolts[i].k_axial = specs[i].k_axial;
         bolts[i].force_n = -specs[i].k_axial * e;
     }
+    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
     if (solved_friction) options.friction_start = {first.displacement, tightened.friction};
+    for (double push : tight.press) options.touching_start.push_back(push > 0.0);  // a load changes few of them
     const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
     FeaStaticResult last = has_load ? solve(nodal_forces, loaded) : first;
     if (!last.ok) {
@@ -501,7 +503,6 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         return last;
     }
 
-    const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
     const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
     std::map<int, std::vector<std::array<double, 2>>> clamp_at_bolt;
     const auto needed = friction_needed(points, contact_springs, specs, tight, service, clamp_at_bolt);

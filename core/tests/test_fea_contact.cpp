@@ -3247,10 +3247,11 @@ namespace {
 struct BoltedRings {
     nlohmann::json study;
     explicit BoltedRings(int upper_segments = 32, int lower_radial = 10, bool collar = false,
-                         bool quadratic_elements = false) {
+                         bool quadratic_elements = false, double thickness = 20.0) {
         Mesh m;
-        add_tube(m, lower_radial, 32, 5, 5.5, 20.0, 0.0, 20.0, 0.0, 0.0);
-        add_tube(m, 10, upper_segments, 5, 5.5, 20.0, 20.0, 20.0, 0.0, 0.0);
+        const int layers = thickness < 10.0 ? 2 : 5;
+        add_tube(m, lower_radial, 32, layers, 5.5, 20.0, 0.0, thickness, 0.0, 0.0);
+        add_tube(m, 10, upper_segments, layers, 5.5, 20.0, thickness, thickness, 0.0, 0.0);
         if (collar) add_tube(m, 3, 32, 6, 20.0, 26.0, 8.0, 24.0, 0.0, 0.0);  // around both rings
         if (quadratic_elements) m = quadratic(m, true);
         study = {{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", quadratic_elements ? 10 : 4},
@@ -3258,9 +3259,9 @@ struct BoltedRings {
                  {"fixtures", nlohmann::json::array({outer_ring(m, 0.0)})},
                  {"contact", {{"max_gap_mm", 0.05}, {"max_iterations", 60}}},
                  {"bolts", nlohmann::json::array({nlohmann::json{
-                               {"head", {0, 0, 40}}, {"nut", {0, 0, 0}}, {"size", "M10"},
+                               {"head", {0, 0, 2 * thickness}}, {"nut", {0, 0, 0}}, {"size", "M10"},
                                {"grade", "8.8"}, {"preload_n", 20000}}})}};
-        ring = outer_ring(m, 40.0);
+        ring = outer_ring(m, 2 * thickness);
     }
 
     nlohmann::json run(double fx, double fz) {
@@ -3348,6 +3349,19 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     const auto many = seats(40, false).second;
     CHECK(many.size_mm > 1.5 * one.size_mm);
     CHECK(125.0 * 40 * 2 * M_PI * radius * radius / (many.size_mm * many.size_mm) == doctest::Approx(100000.0));
+}
+
+TEST_CASE("bolts: the solve with the load starts from what touched once they were tight") {
+    BoltedRings rings(24, 10, false, true, 4.0);  // so thin that they gape beside the bolt
+    const auto rounds = [&](double pull) {
+        const auto out = rings.run(0, pull);
+        REQUIRE_MESSAGE(out["ok"] == true, out.value("error", std::string()));
+        return out["contact"]["contact_iterations"].get<int>();
+    };
+    const int tightening = rounds(0), loaded = rounds(1);  // a load that changes next to nothing
+    INFO("tightening ", tightening, ", loaded ", loaded);
+    CHECK(tightening >= 4);
+    CHECK(loaded <= 2);
 }
 
 TEST_CASE("bolts: a mesh too fine for the memory gets larger seats instead of a refusal") {

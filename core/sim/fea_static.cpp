@@ -3091,6 +3091,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 n_seeded = n_pairs;
                 seed_rung = "every candidate";
             }
+            if (const std::vector<char>& before = contact_options.touching_start; !frictional && before.size() == pairs.size()) {
+                const std::vector<char> seed = std::exchange(contact_active, before);
+                if (seed_anchors_all()) {
+                    n_seeded = static_cast<int>(std::count(before.begin(), before.end(), char{1}));
+                    seed_rung = "those that touched before";
+                } else {
+                    contact_active = seed;
+                }
+            }
             prof.note("contact seed: %d of %d pair(s) start active — %s", n_seeded,
                       n_pairs, seed_rung);
 
