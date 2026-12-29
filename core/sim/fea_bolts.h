@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "sim/fea_static.h"
+#include "sim/mesher.h"
 
 namespace chudware::sim {
 
@@ -42,6 +43,9 @@ struct BoltSpec {
 
     double section_modulus() const { return area * std::sqrt(area / kBoltPi) / 4.0; }  // of the thread, mm^3
 };
+
+// Finer elements under every head and nut, where the stress beside a bolt rises within a fraction of the seat.
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts);
 
 // The friction between bolted faces when the study gives none.
 inline constexpr double kBoltFriction = 0.15;

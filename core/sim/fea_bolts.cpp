@@ -229,6 +229,39 @@ bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& err
     return true;
 }
 
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts) {
+    // Six elements from the axis to the edge of the seat: fewer read about 6 % low beside it, more change little
+    // (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt"). Many bolts share a budget of nodes.
+    constexpr double kAcross = 6.0, kNodesPerCell = 125.0, kBudget = 100000.0;
+    MeshLocalRefine out;
+    double area = 0.0;
+    for (const BoltSpec& b : bolts) {
+        const double size = b.seat_radius / kAcross;
+        out.size_mm = out.size_mm > 0.0 ? std::min(out.size_mm, size) : size;
+        area += (b.tapped ? 1.0 : 2.0) * kPi * b.seat_radius * b.seat_radius;
+    }
+    out.size_mm = std::max(out.size_mm, std::sqrt(kNodesPerCell * area / kBudget));
+    out.band_mm = 1.5 * out.size_mm;
+    out.max_depth_mm = 3.0 * out.size_mm;
+    out.label = "bolt seats";
+    for (const BoltSpec& b : bolts) {
+        const Eigen::Vector3d axis = (b.nut - b.head).normalized(), u = axis.unitOrthogonal(), v = axis.cross(u);
+        const auto ring = [&](const Eigen::Vector3d& centre) {
+            for (double radius = 0.5 * b.d; radius < b.seat_radius + out.size_mm; radius += out.size_mm) {
+                const int around = std::max(8, static_cast<int>(std::ceil(2.0 * kPi * radius / out.size_mm)));
+                for (int k = 0; k < around; ++k) {
+                    const double turn = 2.0 * kPi * k / around;
+                    const Eigen::Vector3d at = centre + radius * (std::cos(turn) * u + std::sin(turn) * v);
+                    out.points.insert(out.points.end(), {at.x(), at.y(), at.z()});
+                }
+            }
+        };
+        ring(b.head);
+        if (!b.tapped) ring(b.nut);
+    }
+    return out;
+}
+
 bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights, FeaBolt& out,
                std::string& error) {
     const Eigen::Vector3d axis = (spec.nut - spec.head).normalized();

@@ -27,6 +27,7 @@
 #include "util/resource_governor.h"
 
 #include "mechanical/fasteners.h"
+#include "sim/fea_bolts.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_contact_faces.h"
 #ifdef CHUDWARE_WITH_POLYMESH
@@ -3318,6 +3319,35 @@ TEST_CASE("bolts: the stress under the head stays near the washer pressure, howe
         CHECK(summary["max_von_mises_raw_mpa"].get<double>() < 1.3 * pressure);
         CHECK(summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2");
     }
+}
+
+TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") {
+    const auto seats = [](int count, bool tapped) {
+        nlohmann::json bolts = nlohmann::json::array();
+        for (int i = 0; i < count; ++i)
+            bolts.push_back({{"head", {30.0 * i, 0, 10}}, {"nut", {30.0 * i, 0, 0}}, {"size", "M5"}, {"tapped", tapped}});
+        std::vector<chudware::sim::BoltSpec> specs;
+        std::string error;
+        REQUIRE_MESSAGE(chudware::sim::parse_bolts(bolts, specs, error), error);
+        return std::pair{specs[0].seat_radius, chudware::sim::finer_seats(specs)};
+    };
+    const auto [radius, one] = seats(1, false);
+    CHECK(one.size_mm == doctest::Approx(radius / 6.0));
+    bool head = false, nut = false;
+    for (std::size_t i = 0; i < one.points.size(); i += 3) {
+        const double r = std::hypot(one.points[i], one.points[i + 1]), z = one.points[i + 2];
+        CHECK(r >= 2.5 - 1e-9);
+        CHECK(r <= radius + one.size_mm + 1e-9);
+        (z > 5.0 ? head : nut) = true;
+        CHECK((std::abs(z) < 1e-9 || std::abs(z - 10.0) < 1e-9));
+    }
+    CHECK(head);
+    CHECK(nut);
+    const auto threaded = seats(1, true).second;  // a thread has no seat at its far end
+    for (std::size_t i = 2; i < threaded.points.size(); i += 3) CHECK(threaded.points[i] == doctest::Approx(10.0));
+    const auto many = seats(40, false).second;
+    CHECK(many.size_mm > 1.5 * one.size_mm);
+    CHECK(125.0 * 40 * 2 * M_PI * radius * radius / (many.size_mm * many.size_mm) == doctest::Approx(100000.0));
 }
 
 TEST_CASE("bolts: a head may press as hard as the calculator allows, and no harder") {

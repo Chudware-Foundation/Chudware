@@ -1571,10 +1571,25 @@ clamp. Two steel plates, 15 and 12 mm thick, held at one side 18 mm from an M5 b
 The stated error of a stress without the squeeze leaves out the share of the squeeze as well. It is still on the safe side: in a
 block with the same bolt, elements of 3 and 1.3 mm give 115 and 99 MPa, and the stated error is 41 and 49 %.
 
+The table above has elements of one size. The mesh is now finer under every head and nut: six elements from the axis of the bolt to
+the edge of its seat. On the same joint:
+
+| Elements to the edge of the seat | Elsewhere | Highest stress without the squeeze | Stated mesh error |
+|---|---|---|---|
+| as elsewhere, before | automatic | 106 MPa | 27 % |
+| 5 | 3 mm, 5 mm, automatic | 104, 101, 101 MPa | 13, 12, 11 % |
+| 6, now | 4 mm, 5 mm, automatic | 107, 113, 114 MPa | 15, 20, 15 % |
+| 7 and 8 | automatic | 110 and 117 MPa | 10 and 11 % |
+| 10 | 5 mm | 110 MPa | 7 % |
+
+So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
+nodes, so above about seven M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
+
 A strip pulled to 327 MPa between two bolt holes still fails, although its bolts squeeze it.
 
 To run it again: `test_fea_contact`, "bolts: a head may press as hard as the calculator allows, and no harder" and "bolts:
-only the squeeze of the bolt is set aside, not what else stresses the metal there"; and
+only the squeeze of the bolt is set aside, not what else stresses the metal there" and "bolts: the mesh is finer under
+every head and nut, within a budget"; and
 `services/mcp/test_fea_contact_live.py::test_overloaded_metal_between_two_bolt_holes_is_not_passed`.
 
 ### How far the mesh can throw a peak stress off

@@ -39,6 +39,7 @@
 //    The stress at a clamp follows the curve of the bending; before, a clamped plate on coarse elements read up to 11 % too low.
 //    The forces of the clamp count there too; before, the end of a clamped tube read up to 13 % too low.
 //    A bolt near a clamp no longer raises the stress there; before, it could read about 80 % too high.
+//    The mesh is finer under the heads and nuts of bolts; before, the stress beside them read about 5 % too low.
 #pragma once
 
 namespace chudware::sim {

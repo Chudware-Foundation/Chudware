@@ -1204,7 +1204,17 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     options.iterative_solver = iterative_solver;
     if (finer) options.local_refine = *finer;
     const std::string step_path = study["step_path"].get<std::string>();
+    // A contact interface with its own size keeps it: one mesh has one local size.
+    std::vector<chudware::sim::BoltSpec> bolts;
+    std::string unreadable;  // the study itself refuses such bolts
+    if (!finer && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
+        chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty())
+      options.local_refine = chudware::sim::finer_seats(bolts);
     auto mesh = mesh_step_cached(step_path, options);
+    if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
+      options.local_refine = {};
+      mesh = mesh_step_cached(step_path, options);
+    }
     quality.governor = mesh_governor_json(*mesh);
     if (!mesh->ok) {
       err = "mesh failed: " + mesh->error;
