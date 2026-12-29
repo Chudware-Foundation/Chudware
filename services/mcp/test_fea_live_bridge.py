@@ -192,8 +192,8 @@ def _drive(so_path: str, out_path: str) -> None:
     cb.call("doc_export_step", {"doc_id": plates, "path": step})
     side, top = ([cb.call("doc_face_points", {"doc_id": plates, "selector": m}) for m in
                   cb.call("doc_query", {"doc_id": plates, "query": {"of": "face", "side": where}})["matches"]] for where in ("left", "top"))
-    # Three elements across a seat are finer than the rest too, and solve in a fraction of the time of the usual six.
-    joint = {"step_path": step, "material": STEEL, "fixtures": side, "mesh_order": 2, "fineness": 0.0, "bolt_seat_elements": 3,
+    # Two elements across a seat are finer than the rest too, and solve in a fraction of the time of the usual six.
+    joint = {"step_path": step, "material": STEEL, "fixtures": side, "mesh_order": 2, "fineness": 0.0, "bolt_seat_elements": 2,
              "contact": {"enabled": True, "max_gap_mm": 0.1}}
     bolts = [{"head": [0, 0, 16], "nut": [0, 0, 0], "size": "M5", "preload_n": 5000}]
     push = [{"faces": top[-1], "type": "force", "vector": [0.0, 0.0, -P_N]}]
