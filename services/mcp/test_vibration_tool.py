@@ -222,6 +222,31 @@ def test_accelerometers_and_the_element_size_reach_the_solver_and_answer(freq_to
     assert not refused["ok"] and "response_at" in refused["error"]
 
 
+def test_a_swinging_force_reaches_the_solver_and_its_answer_comes_back(freq_tool, monkeypatch):
+    asked = {}
+
+    def call(method, params=None):
+        out = _fake_cb_call(method, params)
+        if method == "sim_run_modal":
+            asked.update(params["study"])
+            out.update(force_participation=[-2.0], swinging_force_n=[0.0, 0.0, 5.0])
+        return out
+
+    monkeypatch.setattr(cad_tools.cb, "call", call)
+    push = [{"face": "top", "force": [0, 0, 5]}]
+    out = json.loads(freq_tool(fixtures=["bottom"], force=push, sweep_hz=[100.0], zeta=0.02))
+    assert out["ok"], out
+    motion = asked["base_motion"]
+    assert motion["force"][0]["vector"] == [0.0, 0.0, 5.0] and not {"direction", "axes", "accel_g"} & set(motion)
+    assert out["harmonic"]["peak_accel_g"] == pytest.approx(2.0 / 0.04) and out["swinging_force_n"] == [0.0, 0.0, 5.0]
+    for more, word in (({"excitation_dir": "x"}, "excitation_dir"), ({"base_accel_g": 2.0}, "base_accel_g"),
+                       ({"shock_levels": [[10, 1], [100, 2]]}, "shock_levels")):
+        refused = json.loads(freq_tool(fixtures=["bottom"], force=push, **more))
+        assert not refused["ok"] and word in refused["error"], refused
+    assert not json.loads(freq_tool(fixtures=["bottom"], force=[]))["ok"]
+    assert not json.loads(freq_tool(fixtures=[]))["ok"]  # without a force something has to shake it
+
+
 def test_unresolved_fixtures_error(freq_tool, monkeypatch):
     monkeypatch.setattr(cad_sim_tools, "_resolve_face_points", lambda d, q: [])
     out = json.loads(freq_tool(fixtures=["bogus-face"], sweep_hz=[100.0]))

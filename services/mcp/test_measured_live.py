@@ -54,6 +54,20 @@ def test_a_bar_with_a_bolted_lap_joint_swings_as_measured_and_so_does_one_in_one
         assert 0.975 * row["measured"] < pressed < row["measured"] < joined < row["authors_joined"], (row, pressed, joined)
 
 
+def test_a_bar_that_hangs_free_moves_under_a_swinging_force_as_newton_says():
+    from benchmarks.measured import lap_joint_beam as bar
+
+    out = bar.driven(bar.register(), False, [5.0, 300.0], [[100, 0.002], [1000, 0.002]], 6.0)
+    mass_kg = bar.LENGTH * bar.SIDE**2 * bar.STEEL["density_g_cm3"] * 1e-6
+    away = bar.pad()[0]
+    far, near = (one["accel_g"][0] for one in out["harmonic"]["at"])
+    assert out["swinging_force_n"] == pytest.approx([0, 0, 1], abs=1e-9)
+    # Force over mass, and the turning: a = F / m (1 + 12 x x_F / L^2). The far end stands almost still.
+    for seen, x in ((far, bar.LENGTH / 2), (near, -bar.LENGTH / 2)):
+        assert seen == pytest.approx(abs(1 + 12 * x * away / bar.LENGTH**2) / (9.80665 * mass_kg), abs=1.5e-3), x
+    assert out["harmonic"]["peak_freq_hz"] == pytest.approx(246.9, rel=0.003)
+
+
 def test_a_bolt_carries_what_strain_gauges_measured_in_a_closed_joint_and_little_less_in_an_open_one():
     from benchmarks.measured import bolted_cap as cap
 

@@ -5681,3 +5681,12 @@ thickness that lies on a core at least 20 times softer with another such body on
 `raw_stress_mpa`, `strength_mpa`, `used`, `fos` and `at_mm`. `strength_mpa` is the compression that the design rules of NASA CR-1457 call safe, and `stress_mpa` the single compression that uses as much of it
 as the stresses in the plane of the facing, each the mean of its two sides. Places within half a wave of where the facing is held do not count, in `raw_stress_mpa` neither. `governed_by` is that `name` where it decides, and a factor below 1 gives the warning `facing_wrinkles:` in place of
 `breaks_along_a_direction:`. `summary.fos_by_direction` is true where a body has a material with directions, so that the safety factor over the part is not drawn. `min_fos` and the life of such a facing stay as they are.
+
+## A force that swings on the part (2026-12-29, additive)
+
+`study.base_motion.force`: a list of loads in the form of `study.loads`, each with its highest value, all in step. The supports then rest. `direction`,
+`axes`, `accel_g` and `shock_levels` are refused beside it. `sine_levels` are shares of the force over the frequency, 1 throughout without them, and `psd` is
+`[[Hz, share²/Hz], …]`. The part may be free or held in part: then at least as many modes as it has motions of its own as a whole, and one more, are needed. The
+reply also has `swinging_force_n`, the sum of the forces, and `force_participation[n_modes]`, `−φᵀF / (φᵀM φ)` in g. `steady_shape` is how the part bends under the
+force when it does not swing, without its motion as a whole. `shaking` has no `direction`, and `shaking.sine` no `accel_g`.
+`run_fea_frequency_response` takes `force`, gives `swinging_force_n`, and then has no `base_accel_g` in `harmonic` and `input_rms_share` in place of `input_grms` in `random`.

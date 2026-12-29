@@ -3070,7 +3070,7 @@
    "timeout_s": 420
   },
   "run_fea_frequency_response": {
-   "prompt_note": "Base-excited modal superposition. fixtures must represent the mount; excitation_dir is a unit direction, base_accel_g is g, damping zeta is assumed, and material density drives Hz. Response peaks should align with returned modal Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no vibration_spec means verdict=null. shaking.sine / shaking.random answer whether it survives: min_fos against yield, endurance_fos against cracking in time, max_disp_mm. Give what stays on the part as loads / body_loads / temperature, or its stress is missing. State the damping you assumed: every resonance scales with 1/zeta.",
+   "prompt_note": "Modal superposition: the supports shake, or with force=[...] a force on the part swings (motor, unbalance, shaker) and the supports rest. fixtures must represent the mount; excitation_dir is a unit direction, base_accel_g is g, damping zeta is assumed, and material density drives Hz. Response peaks should align with returned modal Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no vibration_spec means verdict=null. shaking.sine / shaking.random answer whether it survives: min_fos against yield, endurance_fos against cracking in time, max_disp_mm. Give what stays on the part as loads / body_loads / temperature, or its stress is missing. State the damping you assumed: every resonance scales with 1/zeta.",
    "timeout_s": 420
   },
   "run_fea_modal": {

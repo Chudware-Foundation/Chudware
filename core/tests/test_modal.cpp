@@ -1046,6 +1046,101 @@ TEST_CASE("vibration: stress of a shaken beam, sine and random (tet10)") {
     CHECK(hit["force_n"][2].get<double>() == doctest::Approx(10 * weight).epsilon(1e-3));
 }
 
+TEST_CASE("vibration: a force that swings at the end of a beam moves and stresses it as the theory says (tet10)") {
+    // Timoshenko's beam, with shear and the inertia of turning. One end is held or free, the force F acts at the other.
+    const double L = 100, b = 10, h = 5, E = 200000, rho = 7.85e-9, F = 20;
+    const auto poisson = [](bool held) { return held ? 0.0 : 0.3; };  // a clamp stops the sides from shrinking, which a beam does not know
+    const auto exact = [&](bool held, double hz) {
+        const double EI = E * b * h * h * h / 12, shear = 5.0 / 6.0 * E / (2 + 2 * poisson(held)) * b * h, w2 = std::pow(6.283185307179586 * hz, 2);
+        Eigen::Matrix4d rate = Eigen::Matrix4d::Zero();  // of movement, turn, moment and shear force along the beam
+        rate(0, 1) = 1, rate(0, 3) = 1 / shear, rate(1, 2) = 1 / EI, rate(2, 1) = -rho * b * h * h * h / 12 * w2, rate(2, 3) = -1, rate(3, 0) = -rho * b * h * w2;
+        const auto along = [rate](double x) {
+            Eigen::Matrix4d out = Eigen::Matrix4d::Identity(), term = out;
+            const Eigen::Matrix4d step = rate * x / 64;
+            for (int n = 1; n < 12; ++n) term = (term * step / n).eval(), out += term;
+            for (int n = 0; n < 6; ++n) out = (out * out).eval();
+            return out;
+        };
+        Eigen::Matrix<double, 4, 2> start = Eigen::Matrix<double, 4, 2>::Zero();
+        start.block<2, 2>(held ? 2 : 0, 0).setIdentity();
+        const Eigen::Vector4d first = start * (along(L) * start).bottomRows<2>().fullPivLu().solve(Eigen::Vector2d(0, F));
+        return [=](double x) {
+            const Eigen::Vector4d at = along(x) * first;
+            return std::array{at(0), at(2) * h / 2 / (b * h * h * h / 12), at(3), at(2)};
+        };
+    };
+    auto m = to_tet10(beam_mesh_rect(L, b, h, 40, 4, 2));
+    std::vector<double> force(m.pts.size(), 0.0);
+    std::size_t end = 0, other = 0, middle = 0, at_end = 0;
+    for (std::size_t i = 0; i < m.pts.size() / 3; ++i) {
+        const Eigen::Vector3d p = Eigen::Vector3d::Map(&m.pts[3 * i]);
+        at_end += std::abs(p.x() - L) < 1e-6;
+        if ((p - Eigen::Vector3d(L, 5, h)).norm() < 1e-6) end = i;
+        if ((p - Eigen::Vector3d(0, 5, h)).norm() < 1e-6) other = i;
+        if ((p - Eigen::Vector3d(50, 5, h)).norm() < 1e-6) middle = i;
+    }
+    REQUIRE((end > 0 && middle > 0));
+    for (std::size_t i = 0; i < m.pts.size() / 3; ++i)
+        if (std::abs(m.pts[3 * i] - L) < 1e-6) force[3 * i + 2] = F / at_end;
+    const chudware::sim::FeaMaterials one;
+    for (const bool held : {true, false}) {
+        CAPTURE(held);
+        const std::vector<int> fixed = held ? m.fixed : std::vector<int>{};
+        const auto solve = [&](int modes) {
+            return chudware::sim::fea_modal_solve(m.pts, m.tets, E, poisson(held), 7.85, fixed, modes, 10, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, 0.0, {}, false, force);
+        };
+        const auto modes = solve(held ? 6 : 12);
+        REQUIRE_MESSAGE(modes.ok, modes.error);
+        const std::vector<double> factors = [&] {
+            std::vector<double> three;
+            for (const double own : modes.force_participation) three.insert(three.end(), {own, 0.0, 0.0});
+            return three;
+        }();
+        const chudware::sim::ShakenPart part{m.pts, m.tets, E, poisson(held), one, fixed, modes.freqs_hz, modes.mode_shapes, factors, modes.steady_shape};
+        chudware::sim::BaseMotion motion;
+        motion.by_force = true;
+        motion.direction = Eigen::Vector3d::UnitX();
+        motion.damping = 1e-5;
+        for (const double hz : held ? std::vector<double>{20, 300, 1200, 2000} : std::vector<double>{20, 400, 1500, 4000}) {
+            motion.sweep_hz = {hz};
+            const auto sine = chudware::sim::shaken_by_sine(part, motion);
+            REQUIRE_MESSAGE(sine.error.empty(), sine.error);
+            const auto beam = exact(held, hz);
+            const auto moved = [&](std::size_t node) {
+                std::complex<double> u = 0;
+                for (Eigen::Index t = 0; t < sine.waves.rows(); ++t)
+                    u += sine.waves(t, 0) * (t == 0 ? modes.steady_shape[3 * node + 2] : modes.mode_shapes[(static_cast<std::size_t>(t) - 1) * m.pts.size() + 3 * node + 2]);
+                return u.real();
+            };
+            MESSAGE((held ? "held, " : "free, "), hz, " Hz: end ", moved(end), " against ", beam(L)[0], " mm, other end ", moved(other), " against ",
+                    beam(0)[0], ", stress ", sine.von_mises[middle], " against ", std::abs(beam(50)[1]), " MPa");
+            CHECK(moved(end) == doctest::Approx(beam(L)[0]).epsilon(0.01));
+            if (!held) CHECK(moved(other) == doctest::Approx(beam(0)[0]).epsilon(0.01));
+            CHECK(sine.von_mises[middle] == doctest::Approx(std::abs(beam(50)[1])).epsilon(0.015));
+            if (!held) continue;
+            CHECK(sine.held_mpa == doctest::Approx(std::abs(beam(0)[1])).epsilon(0.04));
+            REQUIRE(modes.held_force.cols() == sine.waves.rows());
+            const Eigen::VectorXd pull = modes.held_force * sine.waves.col(0).real();
+            double shear = 0.0, moment = 0.0;
+            for (std::size_t i = 0; i < modes.held_dofs.size(); ++i) {
+                const int dof = modes.held_dofs[i];
+                if (dof % 3 == 2) shear += pull(static_cast<Eigen::Index>(i));
+                if (dof % 3 == 0) moment += pull(static_cast<Eigen::Index>(i)) * m.pts[static_cast<std::size_t>(dof) + 2];
+            }
+            CHECK(std::abs(shear) == doctest::Approx(std::abs(beam(0)[2])).epsilon(0.01));
+            CHECK(std::abs(moment) == doctest::Approx(std::abs(beam(0)[3])).epsilon(0.01));
+        }
+        // Random in a narrow band is a sine there, with the root of the mean square of the band.
+        motion.damping = 0.02;
+        motion.psd = {{1000, 0.5}, {1002, 0.5}};
+        motion.sweep_hz = {1001};
+        const auto random = chudware::sim::shaken_at_random(part, motion);
+        REQUIRE_MESSAGE(random.error.empty(), random.error);
+        CHECK(random.von_mises[middle] == doctest::Approx(chudware::sim::shaken_by_sine(part, motion).von_mises[middle]).epsilon(1e-3));
+        if (!held) CHECK_FALSE(solve(6 - 1).ok);
+    }
+}
+
 TEST_CASE("vibration: random shaking cracks a part when the damage of its peaks adds up to one") {
     using chudware::sim::random_life_s;
     const double endurance = 120, ultimate = 420, per_s = 250;

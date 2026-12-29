@@ -3627,7 +3627,9 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "freqs_hz": freqs,
         "mode_shapes_flat": shapes,
         "n_nodes": n_nodes,
-        "participation": raw.get("participation") or [],
+        "participation": [x for own in raw.get("force_participation") or [] for x in (own, 0.0, 0.0)] if meta.get("force")
+        else raw.get("participation") or [],
+        "by_force": bool(meta.get("force")),
         "zeta": zeta,
         "damping_levels": meta.get("damping_levels"),
     }
@@ -3637,7 +3639,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         for k, v in (raw.get("shaking") or {}).items()
     }
     places = shaking.pop("response_at", None) or []
-    axes = meta.get("excitation_dir") or [0.0, 0.0, 1.0]
+    axes = [1.0, 0.0, 0.0] if meta.get("force") else meta.get("excitation_dir") or [0.0, 0.0, 1.0]
     harm, found, verdict = respond_along(
         axes if isinstance(axes[0], list) else [axes], [raw.get("steady_shape"), *(raw.get("more_steady_shapes") or [])],
         spec=meta.get("vibration_spec"), shaking=shaking, sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
@@ -3664,7 +3666,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "engine": "cpp+py_modal_superposition",
             "material": mat,
             "fixtures": meta.get("fixtures"),
-            **{k: meta[k] for k in ("masses", "loads", "interfaces") if meta.get(k)},
+            **{k: meta[k] for k in ("masses", "loads", "interfaces", "force") if meta.get(k)},
             **(meta.get("body_loads") or {}),
             **({"steady_load": raw["steady_load"]} if raw.get("steady_load") else {}),
             "n_modes": len(freqs),
@@ -3691,6 +3693,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "random": rand,
         "verdict": verdict,
         "damping_assumption": damping_note(zeta, meta.get("damping_levels")),
+        **({"swinging_force_n": raw["swinging_force_n"]} if meta.get("force") and raw.get("swinging_force_n") else {}),
         **({"steady_load": raw["steady_load"]} if raw.get("steady_load") else {}),
         "saved_to_study": bool(sid),
         # The response is built on this modal solve, so what it says about its mesh holds here.
@@ -6916,6 +6919,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         life_used: float = 0.0,
         response_at: Optional[list] = None,
         mesh_size_mm: Optional[float] = None,
+        force: Optional[Union[list, str]] = None,
     ) -> str:
         """Harmonic + random (PSD) vibration response of the held part vs a base excitation, with stress.
 
@@ -6930,6 +6934,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          shaking.axes has the results of each axis, shaking.sine, random and shock are
                          those of the hardest one (`direction`), shaking.life adds up all of them, and
                          every limit of vibration_spec must hold along each axis.
+        force          : a force that swings on the part instead of its supports, as from a motor, an
+                         unbalanced wheel or a shaker: a list as `loads`, each with its highest value,
+                         all in step. The supports then rest, and excitation_dir, base_accel_g and
+                         shock_levels do not go with it. sine_levels are then shares of that force,
+                         [[f_hz, share], ...], and psd_breakpoints [[f_hz, share^2 per Hz], ...]. An
+                         unbalance grows with the square of the speed: give the force at the highest
+                         speed and sine_levels [[f/10, 0.01], [f, 1]]. Its force turns, so run it once
+                         along each of the two directions across the shaft; together they do at most the sum. With
+                         fixtures=[] the part hangs free, as in a test on soft cords.
         mesh_size_mm   : the exact element size in mm instead of mesh_fineness (not both).
         response_at    : [[x,y,z], ...] in mm, up to 12: what accelerometers there would show, to compare
                          with a test or to give what is mounted there its own levels. harmonic.at[] then
@@ -7042,7 +7055,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 fixtures, "fixtures", 'face queries held fixed, e.g. ["bottom"]'
             )
             bc_notes: list = []
-            if not fixtures:
+            if force is not None:
+                clash = [name for name, given in (("excitation_dir", excitation_dir is not None), ("base_accel_g", base_accel_g != 1.0),
+                                                  ("shock_levels", shock_levels is not None)) if given]
+                if clash:
+                    raise ValueError(f"force swings on the part while its supports rest, so {' and '.join(clash)} cannot come with it. "
+                                     "The size of the force is in force itself, or in sine_levels as a share of it.")
+                force = _norm_bc_list(require_list(
+                    force, "force", 'a list of {face query + force}, e.g. [{"face":"top","force":[0,0,5]}]'), "force", notes=bc_notes)
+                if not force:
+                    raise ValueError("force needs at least one entry, e.g. [{\"face\":\"top\",\"force\":[0,0,5]}].")
+            if not fixtures and not force:
                 raise ValueError(
                     "frequency response needs at least one fixed support face; base excitation "
                     "of a free-free body is undefined. Use run_fea_modal(fixtures=[]) only "
@@ -7137,10 +7160,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             if every_mode:
                 study["up_to_hz"] = "input"
             study["base_motion"] = {
-                **({"axes": ex_dir} if isinstance(ex_dir[0], list) else {"direction": ex_dir}),
+                **({"force": _build_load_specs(ctx["doc"], force, "frequency response", bc_notes)} if force
+                   else {"axes": ex_dir, "accel_g": base_accel_g} if isinstance(ex_dir[0], list)
+                   else {"direction": ex_dir, "accel_g": base_accel_g}),
                 "damping": zeta,
                 **({"damping_levels": damping_levels} if damping_levels else {}),
-                "accel_g": base_accel_g,
                 "sweep_hz": sweep,
                 **({"sine_levels": sine_levels} if sine_levels else {}),
                 **({"psd": psd} if psd else {}),
@@ -7153,11 +7177,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             ctx.update({
                 "analysis": "fea_frequency_response",
                 "n_modes": n_modes,
-                "excitation_dir": ex_dir,
+                "excitation_dir": None if force else ex_dir,
+                **({"force": force} if force else {}),
                 "sweep_hz": sweep,
                 "zeta": zeta,
                 "damping_levels": [list(p) for p in damping_levels] if damping_levels else None,
-                "base_accel_g": base_accel_g,
+                "base_accel_g": None if force else base_accel_g,
                 "sine_levels": [list(p) for p in sine_levels] if sine_levels else None,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,
                 "psd_source": psd_source,

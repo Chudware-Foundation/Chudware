@@ -323,7 +323,8 @@ json shaken_along(const ShakenAlong& at, const BaseMotion& motion, const std::ve
         const double sweeps = motion.sweep_oct_min > 0.0 ? motion.sweeps : 0.0;
         json sine = block(r, part, factor_keys, loose_tets, inner_edges, ("the sine" + along).c_str(), sweeps, wear, warnings);
         if (sweeps > 0.0) sine["sweep_oct_min"] = motion.sweep_oct_min, sine["sweeps"] = sweeps;
-        if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
+        if (motion.by_force && motion.levels.empty()) {}
+        else if (motion.levels.empty()) sine["accel_g"] = motion.accel_g;
         else sine["levels"] = motion.levels;
         sine["peak_stress_hz"] = rounded(r.at_hz);
         sine["peak_disp_hz"] = rounded(r.disp_at_hz);
@@ -409,9 +410,16 @@ std::string read_base_motion(const json& study, std::optional<BaseMotion>& motio
         if (key != "direction" && key != "damping" && key != "accel_g" && key != "sweep_hz" && key != "psd" &&
             key != "sine_levels" && key != "shock_levels" && key != "shock_q" && key != "duration_s" &&
             key != "damping_levels" && key != "sweep_oct_min" && key != "sweeps" && key != "life_used" &&
-            key != "axes" && key != "response_at")
+            key != "axes" && key != "response_at" && key != "force")
             return "base_motion has an unknown key: " + key;
     BaseMotion read;
+    if (const auto force = found->find("force"); force != found->end() && !force->is_null()) {
+        for (const char* key : {"direction", "axes", "accel_g", "shock_levels"})
+            if (found->contains(key) && !(*found)[key].is_null())
+                return std::string("base_motion.force swings by itself, so base_motion.") + key + " cannot come with it";
+        read.by_force = true;
+        read.direction = Eigen::Vector3d::UnitX();
+    }
     const auto direction_of = [](const json& d, Eigen::Vector3d& to) -> const char* {
         if (!d.is_array() || d.size() != 3) return " needs three numbers";
         for (std::size_t k = 0; k < 3; ++k) {
@@ -533,7 +541,7 @@ json shaking_report(std::vector<ShakenAlong> axes, const BaseMotion& motion, con
     }
 
     json out = json::object();
-    if (axes.size() == 1) out["direction"] = {axes[0].direction.x(), axes[0].direction.y(), axes[0].direction.z()};
+    if (axes.size() == 1 && !motion.by_force) out["direction"] = {axes[0].direction.x(), axes[0].direction.y(), axes[0].direction.z()};
     if (motion.damping_levels.empty()) out["damping"] = motion.damping;
     else out["damping_levels"] = motion.damping_levels;
     Wear wear;

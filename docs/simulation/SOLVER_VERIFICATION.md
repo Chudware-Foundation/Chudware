@@ -507,6 +507,23 @@ under random shaking within 0.3 %.
 9. The whole stress and what swings of it can be highest at different frequencies, so each safety factor is the lowest over
    the whole sweep. ∎
 
+**A force on the part.** A motor, an unbalanced wheel or a shaker pushes the part itself while its supports rest (`base_motion.force`).
+1. For a force `F e^{iωt}`, `M u″ + C u′ + K u = F e^{iωt}`, and with `u = Σ φ_i q_i` each `q_i` has `q_i = φ_iᵀF H_i / (m_i ω_i²)`,
+   `m_i = φ_iᵀM φ_i`. That is step 1 of the stress above with `−φ_iᵀF / m_i` in place of `Γ_i g`.
+2. At `ω = 0` it is the static movement `u_s = K⁻¹ F`. So steps 2 to 9 hold as they stand, with this `u_s`. The acceleration is `−ω² u`,
+   without the motion of the supports.
+3. When nothing holds the part, `K` has the rigid motions `R` as its null space. In those `u = −R (RᵀM R)⁻¹ RᵀF / ω²`: force over mass. The rest
+   of the force, `F − M R (RᵀM R)⁻¹ RᵀF`, is in balance, so springs that only just hold the part carry nothing and change no strain. They make
+   `K` solvable, and the rigid part of that solution is taken off again. ∎
+
+A beam of 100 × 10 × 5 mm with the force at its end was compared with Timoshenko's beam, solved exactly, held at the other end and hanging free,
+at eight frequencies from 20 to 4000 Hz: movement within 0.3 %, stress within 1.2 %,
+force and moment at the clamp within 1 % ([C++] `vibration: a force that swings at the end of a beam moves and stresses it as the theory says (tet10)`). For the held beam Poisson's ratio
+is 0 there, because a rigid clamp also stops the metal from shrinking sideways, which no beam theory has (1 % in the movement).
+
+Not in it: a force that turns, as that of an unbalance. It is two forces across the shaft, a quarter turn apart. One run along each gives both, and
+together they are at most the sum. What drives the part must not be much softer or heavier than it, or the two swing together and belong in one model.
+
 **A shock.** A shock is given by its response spectrum `S(f)`: the highest acceleration of an oscillator of frequency `f` on the same supports.
 1. At the peak of `q_i` its speed is 0, so `ω_i² |q_i| = |Γ_i| · |acceleration of the oscillator| ≤ |Γ_i| S(f_i)`. This holds for
    any damping, if the spectrum was made with that of the part.
@@ -2865,7 +2882,7 @@ Published tests, solved again with the engine. The numbers, their sources and wh
 | 6 sheets with notches or fillets, pulled ([NACA TN 2566](https://ntrs.nasa.gov/citations/19930083288)) | Stress at the root, elastic | +5 to +6 % at notches; −5, −8 and +14 % at fillets |
 | The same sheets, yielding at the root to about 2 % strain | Stress at the root, 31 loads | Within 2.5 % for 29, at most 5.2 % |
 | 2 steel beams bolted together at both ends, hung free, built and meshed by Chudware ([SAND2018-11908C](https://www.osti.gov/servlets/purl/1573568)) | 8 frequencies, after fitting the modulus to each beam alone | 5 within 0.7 %. The 3 that work the joint: −4.2 to −4.8 % with `bolts`, +1.5 to +2.9 % with the faces joined all over |
-| Square steel bar of 721 mm with a lap joint and 3 bolts in its middle, hung free ([Lacayo and others](https://orbi.uliege.be/bitstream/2268/333933/1/Lacayo2019.pdf)), and one in one piece ([SAND2017-0777J](https://www.osti.gov/servlets/purl/1429623)) | 3 bending frequencies with the joint, 6 frequencies in one piece | One piece: bending within 0.3 %, torsion −1.5 %. With `bolts`, nothing fitted: −2.0, −0.8 and −1.6 %. The bolts were not weighed, which alone leaves about 2 % open |
+| Square steel bar of 721 mm with a lap joint and 3 bolts in its middle, hung free ([Lacayo and others](https://orbi.uliege.be/bitstream/2268/333933/1/Lacayo2019.pdf)), and one in one piece ([SAND2017-0777J](https://www.osti.gov/servlets/purl/1429623)) | 3 bending frequencies with the joint, 6 frequencies in one piece | One piece: bending within 0.3 %, torsion −1.5 %. With `bolts`, nothing fitted: −2.0, −0.8 and −1.6 %. The bolts were not weighed, which alone leaves about 2 % open. Under a swinging force the far end moves 0.49 g/N just below the first resonance against about 0.4 measured, and 0.63 against about 0.7 just above. At the three resonances 5.7, 32 and 15 g/N against 5.65, 31 and 7.6, with the damping that the authors give. The third is twice too high; their own models read it far too high as well, for a reason they do not know |
 | Aluminium plate of 305 × 203 × 1.6 mm in a frame, shaken at random up to 2000 Hz ([NASA CR-164079](https://ntrs.nasa.gov/citations/19810011936)) | Acceleration at its middle: 4 resonances, their strength, and 2 frequencies where it stands still | Rigid edges: frequencies +7 to +13 %. After fitting the stiffness to one still frequency: the other +0.1 %, resonances +0.2 to +5.9 %, all the shaking together −0.9 %, each resonance alone −26 to +31 % |
 
 The frequencies come out high because the calculation holds the plates perfectly rigid and the steel fixture gave way.
@@ -2979,7 +2996,7 @@ How far each solver can be relied on today:
 | Modal and vibration, welded parts | P13; [section 4](#bolts-and-welds-in-a-contact-study) | Design work with welds on both sides. With a weld on one side, only with its bead drawn as part of the solid. No comparison with a test yet |
 | Modal and vibration, bolted parts | P13; joint as stiff as in the contact study, [section 4](#bolts-and-welds-in-a-contact-study) | Design work while the joint neither slips nor opens. A vibration study checks that against mass times acceleration, within 1 % (sine) and 2 % (random). Glued faces instead read too high. Compared with [measured bolted beams](#measured-metal-parts) |
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
-| Vibration response | P13, shaken-beam closed form for acceleration and stress | Design work. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight, the other steady loads and the bolts |
+| Vibration response | P13, shaken-beam closed form for acceleration and stress, the same for a force on a held and on a free beam, and a [measured bolted bar](#measured-metal-parts) | Design work. A joint adds damping: in the first mode of the bolted bar 0.3 % in place of 0.2 %, which lowers that resonance by a third. In its third mode the calculation is twice too high even so. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight, the other steady loads and the bolts |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding), [measured notches](#measured-metal-parts) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |

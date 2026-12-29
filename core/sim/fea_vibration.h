@@ -5,6 +5,9 @@
 // where u_s is the movement under one g that does not change. Modes above the solved ones are in u_s
 // already, so only their resonances are missing. Stress is linear in v and is added in the same way,
 // with phases. The stress of a load that stays on the part meanwhile is added to it. Units: mm, MPa, Hz, g.
+//
+// A force F e^{iwt} on the part does the same with u_s, the bending under F when it does not change, and
+// G_i g = -phi_i^T F / m_i. A part that nothing holds also moves as a whole: its modes at 0 Hz, with (G_i g / w^2) phi_i.
 #pragma once
 
 #include <algorithm>
@@ -22,6 +25,9 @@
 namespace chudware::sim {
 
 struct BaseMotion {
+    // A force on the part swings instead of its supports. `accel_g`, `levels` and `psd` are then shares of it (g^2 is their
+    // square), and it stands for `direction` in ShakenPart::participation as the first axis. Not for a shock.
+    bool by_force = false;
     Eigen::Vector3d direction = Eigen::Vector3d::UnitZ();  // unit length
     std::vector<Eigen::Vector3d> more_directions;          // the same shaking again along each of these, after the first
     double damping = 0.02;                                 // share of critical, the same for every mode

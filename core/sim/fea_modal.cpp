@@ -698,7 +698,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<SteadyLoad>& load,
                                const std::vector<int>& roller_dofs, double up_to_hz,
                                const std::vector<RowSpring>& joints, double mass_percent,
-                               const std::vector<Eigen::Vector3d>& more_directions, bool only_shapes) {
+                               const std::vector<Eigen::Vector3d>& more_directions, bool only_shapes,
+                               const std::vector<double>& swinging_force) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -834,7 +835,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     if (n_free < 3) { res.error = "fea_modal: too few free DOFs"; return res; }
     // The rows of what is held give the force of the supports: (K - w^2 M) phi there.
     std::vector<int> held_row(n_dof, -1);
-    if (steady_direction)
+    if (steady_direction || !swinging_force.empty())
         for (int d = 0; d < n_dof; ++d)
             if (fixed[d]) held_row[d] = static_cast<int>(res.held_dofs.size()), res.held_dofs.push_back(d);
     const int n_held = static_cast<int>(res.held_dofs.size());
@@ -1569,6 +1570,51 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             const Eigen::MatrixXd forces = Khf * u + 9806.65e-6 * (held_moved * along);
             res.held_force.col(0) = forces.col(0);
             res.more_held_force = forces.rightCols(forces.cols() - 1);
+        }
+    }
+    if (!swinging_force.empty()) {
+        if (turns || steady_direction || swinging_force.size() != static_cast<std::size_t>(n_dof)) {
+            res.error = "fea_modal: a swinging force needs one value for each axis of each node, and a part that does not turn or shake";
+            return res;
+        }
+        if (res.n_rigid_modes < static_cast<int>(rigid.cols())) {
+            res.error = "fea_modal: nothing holds the part, so it needs at least " + std::to_string(rigid.cols() + 1) + " modes under a swinging force";
+            return res;
+        }
+        Eigen::VectorXd force(n_free);
+        for (int d = 0; d < n_dof; ++d)
+            if (reduced[d] >= 0) force(reduced[d]) = swinging_force[static_cast<std::size_t>(d)];
+        // Without supports the force speeds the part up as a whole. The inertia of that is taken off, and what is left, in
+        // balance, bends the part. As many springs as there are such motions keep it in place and carry nothing.
+        const Eigen::MatrixXd carried = Mff * rigid;
+        const Eigen::LDLT<Eigen::MatrixXd> weight(rigid.transpose() * carried);
+        std::vector<std::pair<double*, double>> as_before;
+        if (rigid.cols() > 0) {
+            force -= carried * weight.solve(rigid.transpose() * force);
+            const Eigen::ColPivHouseholderQR<Eigen::MatrixXd> pick(rigid.transpose());
+            for (Eigen::Index i = 0; i < rigid.cols(); ++i) {
+                const Eigen::Index d = pick.colsPermutation().indices()(i);
+                double& own = Kff.coeffRef(d, d);
+                as_before.emplace_back(&own, own);
+                own *= 2.0;
+            }
+        }
+        Eigen::VectorXd u = steady_solve(force);
+        for (const auto& [own, value] : as_before) *own = value;
+        if (u.size() == 0) {
+            res.error = "fea_modal: the movement under the swinging force could not be solved";
+            return res;
+        }
+        if (rigid.cols() > 0) u -= rigid * weight.solve(carried.transpose() * u);
+        res.steady_shape = scatter(u);
+        if (n_held > 0) {
+            res.held_force.col(0) = Khf * u;
+            for (int h = 0; h < n_held; ++h) res.held_force(h, 0) -= swinging_force[static_cast<std::size_t>(res.held_dofs[static_cast<std::size_t>(h)])];
+        }
+        const Eigen::Map<const Eigen::VectorXd> whole(swinging_force.data(), n_dof);
+        for (int m = 0; m < k; ++m) {
+            const Eigen::Map<const Eigen::VectorXd> shape(res.mode_shapes.data() + static_cast<std::size_t>(m) * static_cast<std::size_t>(n_dof), n_dof);
+            res.force_participation.push_back(-1e6 / 9806.65 * shape.dot(whole) / res.modal_mass[static_cast<std::size_t>(m)]);
         }
     }
     res.ok = true;

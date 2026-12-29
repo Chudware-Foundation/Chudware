@@ -786,6 +786,31 @@ def test_every_bolt_hole_of_one_fixture_says_what_it_carries(tools):
         assert p["force_n"][0] == pytest.approx(grams * 1e-6 * 9806.65 * 20 / 4, rel=0.02)
 
 
+def test_a_force_swings_a_block_on_springs_as_newton_says_and_one_that_slides_too(tools):
+    """m x'' + k x = F cos wt moves by F / k / |1 - r^2|, r = w / sqrt(k / m), and its springs carry k times that. On rollers
+    or with nothing below it the block moves by F / m alone."""
+    side, stiff, push = 20.0, 100.0, 10.0
+    doc = _part(tools, "e2e shaken block", _box("Block", (side, side, side), (-side / 2, -side / 2, 0)))
+    kg = side**3 * RHO * 1e-6
+    own_hz = math.sqrt(stiff * 1e3 / kg) / (2 * math.pi)
+    study = dict(doc_id=doc, material=STEEL, mesh_size_mm=5, zeta=1e-4)
+    springs = [{"face": "bottom", "stiffness_n_mm": stiff}]
+    for r in (0.5, 1.5):
+        out = _run(tools, "run_fea_frequency_response", **study, fixtures=springs, sweep_hz=[r * own_hz], force=[{"face": "top", "force": [0, 0, push]}])
+        sine, grown = out["shaking"]["sine"], 1 / abs(1 - r * r)
+        assert sine["max_disp_mm"] == pytest.approx(push / stiff * grown, rel=1e-3)
+        assert sine["supports"][0]["max_force_n"] == pytest.approx(push * grown, rel=1e-3)
+        assert out["harmonic"]["peak_accel_g"] == pytest.approx(push / kg / 9.80665 * r * r * grown, rel=1e-3)
+    sideways = [{"face": "top", "force": [push / 2, 0, 0]}, {"face": "bottom", "force": [push / 2, 0, 0]}]
+    for below in ([{"face": "bottom", "dofs": [2]}], []):
+        out = _run(tools, "run_fea_frequency_response", **study, fixtures=below, sweep_hz=[50.0], force=sideways,
+                   psd_breakpoints=[[20, 0.01], [100, 0.01]])
+        assert out["harmonic"]["peak_accel_g"] == pytest.approx(push / kg / 9.80665, rel=1e-3)
+        assert out["random"]["total_grms"] == pytest.approx(push / kg / 9.80665 * math.sqrt(0.8), rel=1e-3)
+    few = json.loads(tools["run_fea_frequency_response"](**study, fixtures=[], sweep_hz=[50.0], force=sideways, n_modes=3))
+    assert not few["ok"] and "at least 7 modes" in few["error"]
+
+
 def test_a_panel_in_orbit_swings_slower_than_once_a_second(tools):
     """A free beam's first frequency is 22.3733 / (2 pi L^2) sqrt(E I / rho A). At 0.4 Hz it is no rigid motion."""
     length, thick = 7000.0, 4.0

@@ -18,6 +18,14 @@
   {"mode": "third bending", "measured": 1170.7, "authors_joined": 1232.0}
  ],
  "bolted_modes_note": "Read from the curves for 0.1 N, to about 0.1, 0.1 and 0.3 Hz. Only bending that opens the joint was measured.",
+ "driven": {
+  "force_n": 0.1, "force_from_left_mm": 240.2, "read_at": "the far end",
+  "damping": [[160, 0.003], [573, 0.001], [1170, 0.001]],
+  "damping_from": "First mode: figure 10 for 0.1 N, with what the joint takes. The authors worked it out from the height of this same resonance and the shape of the mode in their own model, so it checks the shape and the mass here, not the damping. Second and third: their background damping from ring-down tests. For the first that is 0.002.",
+  "resonance_g_per_n": [5.65, 31.0, 7.6],
+  "beside_first": [{"share_of_first": 0.966, "g_per_n": 0.4}, {"share_of_first": 1.028, "g_per_n": 0.7}],
+  "from": "Read from figures 6 and 20 for 0.1 N. The resonances to about 2 percent, the two places beside the first one to about 15 percent."
+ },
  "one_piece_modes": [
   {"mode": "first bending", "measured": 246.3},
   {"mode": "second bending", "measured": 674.5},

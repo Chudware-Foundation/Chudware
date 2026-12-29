@@ -46,6 +46,10 @@ References
 [3] Harris, C. M. & Piersol, A. G. (2002). "Harris' Shock and Vibration Handbook",
     5th ed., McGraw-Hill. SDOF transmissibility: Ch. 2, Eq. 2.41.
 
+A force on the part in place of the base motion:
+    The same sums without the motion of the base. The participation of mode n is -phi_n^T F / (m_n g), and a part that
+    nothing holds also moves as a whole, a = F / m, which its modes at 0 Hz carry.
+
 Units: mm / kg / N internally; frequencies Hz; accelerations g; PSD g^2/Hz.
 
 Known limitations (stated honestly in every result payload):
@@ -149,6 +153,15 @@ def _modal_basis(freqs, mode_shapes_flat, n_nodes, participation, excitation_dir
     return shapes, factors.reshape(-1, 3) @ direction, direction
 
 
+def _carried(shapes, gamma, direction, elastic, by_force: bool) -> np.ndarray:
+    """The acceleration that every part of the body has whatever the frequency, x, y, z of node after node: that of the
+    supports, or under a force that of the free body as a whole."""
+    if not by_force:
+        return np.tile(direction, shapes.shape[1])
+    whole = [n for n in range(len(gamma)) if n not in elastic]
+    return -gamma[whole] @ shapes[whole].reshape(len(whole), shapes.shape[1] * 3)
+
+
 def _unsolved(steady_shape, shapes, gamma, freqs, elastic) -> np.ndarray:
     """What the modes that were not solved add to the acceleration, per (rad/s)^2 and per g of the supports, x, y, z of
     node after node. ``steady_shape`` is how the part bends, in mm, when its supports accelerate steadily by one g: all
@@ -250,11 +263,13 @@ def harmonic_response(
     steady_shape: Optional[Sequence[float]] = None,
     damping_levels: Optional[Sequence[Sequence[float]]] = None,
     at_nodes: Sequence[int] = (),
+    by_force: bool = False,
 ) -> dict[str, Any]:
     """Harmonic base-excitation response spectrum by modal superposition. ``sine_levels`` [[Hz, g], ...]
     replaces ``base_accel_g``: the response is then looked at inside them only. ``damping_levels``
     [[Hz, ratio], ...] replaces ``zeta``: each mode has the damping at its own frequency. ``at_nodes``: the response there comes too,
-    as accelerometers would show it."""
+    as accelerometers would show it. ``by_force``: a force on the part swings and its supports rest. ``participation`` is then
+    the engine's ``force_participation`` as the first axis, and the levels are shares of the force."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
@@ -284,14 +299,14 @@ def harmonic_response(
     elastic = [n for n, fn in enumerate(freqs) if fn > 0.0]  # a rigid motion is at 0 Hz
     if not elastic:
         raise ValueError("modal result contains no elastic modes")
-    if not np.any(np.reshape(participation, (-1, 3))[elastic]):
+    if not by_force and not np.any(np.reshape(participation, (-1, 3))[elastic]):
         raise ValueError("no elastic mode participates in any direction; re-run the modal solve")
     # Relative response of mode n to a unit base acceleration, with its phase. The absolute
     # acceleration is the base motion plus the modes, so a stiff part follows its base.
     ratio = sweep[None, :] / freqs[elastic][:, None]
     relative = gamma[elastic][:, None] * ratio**2 / (1.0 - ratio**2 + 2j * damping[elastic][:, None] * ratio)
     basis = shapes[elastic].reshape(len(elastic), -1)
-    base = np.tile(direction, n_nodes)[:, None]
+    base = _carried(shapes, gamma, direction, elastic, by_force)[:, None]
     others = _unsolved(steady_shape, shapes, gamma, freqs, elastic)[:, None]
     total = np.empty_like(sweep)
     probes = _checked_nodes(at_nodes, n_nodes)
@@ -310,7 +325,8 @@ def harmonic_response(
     per_mode: list[dict[str, Any]] = []
     for n in elastic:
         amp = abs(float(gamma[n])) * float(np.linalg.norm(shapes[n], axis=1).max())
-        peak = (sdof_transmissibility(float(freqs[n]), sweep, damping[n]) * level).max()
+        alone = np.abs(relative[elastic.index(n)] / gamma[n]) if by_force and gamma[n] else sdof_transmissibility(float(freqs[n]), sweep, damping[n])
+        peak = (alone * level).max()
         per_mode.append({"mode": n, "freq_hz": float(freqs[n]), "zeta": float(damping[n]), "gamma_over_m": amp,
                          "peak_accel_g": amp * float(peak)})
     peak_idx = int(total.argmax())
@@ -322,7 +338,7 @@ def harmonic_response(
         **({"at": [_seen_at(one, sweep) for one in seen]} if probes else {}),
         "per_mode": per_mode,
         **({"zeta": float(zeta)} if damping_levels is None else {"damping_levels": [list(p) for p in damping_levels]}),
-        **({"base_accel_g": base_accel_g} if sine_levels is None else {"sine_levels": [list(p) for p in points]}),
+        **({"sine_levels": [list(p) for p in points]} if sine_levels is not None else {} if by_force else {"base_accel_g": base_accel_g}),
         "method": "modal_superposition_sdof",
         "combination": "complex modal sum per node",
         "citation": _CITATION_HARMONIC,
@@ -345,9 +361,10 @@ def random_response(
     steady_shape: Optional[Sequence[float]] = None,
     damping_levels: Optional[Sequence[Sequence[float]]] = None,
     at_nodes: Sequence[int] = (),
+    by_force: bool = False,
 ) -> dict[str, Any]:
     """Root mean square of the acceleration of the node that shakes most under a random base motion.
-    ``damping_levels`` and ``at_nodes`` as in ``harmonic_response``."""
+    ``damping_levels``, ``at_nodes`` and ``by_force`` as in ``harmonic_response``."""
     freqs = np.asarray(freqs_hz, dtype=float)
     if freqs.ndim != 1 or freqs.size == 0 or not np.all(np.isfinite(freqs)):
         raise ValueError("freqs_hz must contain finite natural frequencies")
@@ -361,7 +378,7 @@ def random_response(
     elastic = [n for n, fn in enumerate(freqs) if fn > 0.0]
     if not elastic:
         raise ValueError("modal result contains no elastic modes")
-    if not np.any(np.reshape(participation, (-1, 3))[elastic]):
+    if not by_force and not np.any(np.reshape(participation, (-1, 3))[elastic]):
         raise ValueError("no elastic mode participates in any direction; re-run the modal solve")
 
     # A resonance is about twice the damping wide: many looks across each one, some everywhere.
@@ -378,7 +395,7 @@ def random_response(
     terms = np.vstack([np.ones(grid.size), (grid / high) ** 2, gamma[elastic][:, None] * ratio**2 * bent])
     products = ((terms * share) @ terms.conj().T).real
     others = _unsolved(steady_shape, shapes, gamma, freqs, elastic) * (2.0 * math.pi * high) ** 2
-    basis = np.vstack([np.tile(direction, n_nodes), others, shapes[elastic].reshape(len(elastic), -1)])
+    basis = np.vstack([_carried(shapes, gamma, direction, elastic, by_force), others, shapes[elastic].reshape(len(elastic), -1)])
     by_axis = np.zeros((n_nodes, 3))
     probes = _checked_nodes(at_nodes, n_nodes)
     sizes, states = np.linalg.eigh(products)
@@ -408,7 +425,7 @@ def random_response(
         "total_grms": total_grms,
         **({"at": [{"grms": math.sqrt(float(one.sum())), "xyz_grms": np.sqrt(one).tolist()} for one in by_axis[probes]]}
            if probes else {}),
-        "input_grms": math.sqrt(float(share.sum())),
+        "input_rms_share" if by_force else "input_grms": math.sqrt(float(share.sum())),
         "psd_top_hz": high,
         **({"Q": 1.0 / (2.0 * zeta), "zeta": float(zeta)} if damping_levels is None
            else {"damping_levels": [list(p) for p in damping_levels]}),

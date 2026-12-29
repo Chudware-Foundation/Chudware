@@ -328,6 +328,11 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               "band_warning" some are missing, and no limit in vibration_spec passes.
               response_at=[[x,y,z], ...] adds what accelerometers there would show (harmonic.at,
               random.at): compare that with a shaker test, their weight added as masses.
+    Force:    force=[{"face": ..., "force": [x,y,z]}] swings on the part itself while its supports rest: a motor, an
+              unbalanced wheel, a shaker. It takes the place of excitation_dir and base_accel_g, and sine_levels and
+              psd_breakpoints are then shares of it. An unbalance grows with the square of the speed: give the
+              force at the highest speed f and sine_levels=[[f/10, 0.01], [f, 1]], and run it once along each direction
+              across the shaft. fixtures=[] is then a part that hangs free, as in a test on soft cords.
     Random:   base motion and modes together over the whole spectrum → per-mode + total GRMS.
               REQUIRES psd_breakpoints=[[f_hz, g2_per_hz], ...] — with no PSD given the
               random field degrades to {ok:false, reason:"no_psd_provided"} (it NEVER

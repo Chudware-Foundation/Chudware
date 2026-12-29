@@ -47,6 +47,9 @@ struct FeaModalResult {
     // n*3, mm: how the part moves when its supports accelerate steadily by one g along `steady_direction`.
     std::vector<double> steady_shape;
     std::vector<std::vector<double>> more_steady_shapes;  // the same along each of `more_directions`
+    // With a `swinging_force` instead, `steady_shape` is how the part bends under it when it does not swing, without its motion
+    // as a whole if nothing holds it, and this is what stands for `participation` along the direction in ShakenPart, one a mode.
+    std::vector<double> force_participation;
     // With `steady_direction`: what the supports hold (3 * node + axis), and the force of each on the part, N. A column for
     // `steady_shape` and one for every mode as `mode_shapes` has it; and those under the steady load.
     std::vector<int> held_dofs;
@@ -94,7 +97,8 @@ struct FeaAttachedMass {
 // With `mass_percent` modes are added, up to the same limit, until together they move that much of `movable_mass` along each of
 // x, y and z. That needs supports and a part that does not turn.
 // `more_directions` are more of the kind of `steady_direction`, which they need. With `only_shapes` the frequencies and their
-// shapes are all that is wanted: `mesh_error` and `movable_mass` stay empty. Never throws.
+// shapes are all that is wanted: `mesh_error` and `movable_mass` stay empty. `swinging_force`, n*3 in N, may act on a part
+// that nothing holds. It is not for a part that turns, nor together with `steady_direction`. Never throws.
 inline constexpr int kMostModes = 200;
 int fea_most_modes(int n_dof);  // that a large model is given beyond those asked for
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
@@ -109,7 +113,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::optional<SteadyLoad>& load = {},
                                const std::vector<int>& roller_dofs = {}, double up_to_hz = 0.0,
                                const std::vector<RowSpring>& joints = {}, double mass_percent = 0.0,
-                               const std::vector<Eigen::Vector3d>& more_directions = {}, bool only_shapes = false);
+                               const std::vector<Eigen::Vector3d>& more_directions = {}, bool only_shapes = false,
+                               const std::vector<double>& swinging_force = {});
 
 // Peak memory of that solve in bytes without the resident process, from the graph of this very mesh (see
 // fea_direct_storage_bytes). `coupled` are node pairs that something other than an element joins. 0 when it cannot be told.

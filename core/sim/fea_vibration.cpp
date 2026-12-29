@@ -141,6 +141,10 @@ public:
         Coefficients c(static_cast<Eigen::Index>(terms()));
         c(0) = 1.0;
         for (std::size_t m = 0; m < gamma_.size(); ++m) {
+            if (!(part_.freqs_hz[m] > 0.0)) {  // the part as a whole, which nothing holds
+                c(static_cast<Eigen::Index>(m) + 1) = gamma_[m] * kGravity / std::pow(2.0 * kPi * hz, 2);
+                continue;
+            }
             const double omega = 2.0 * kPi * part_.freqs_hz[m], r = hz / part_.freqs_hz[m];
             const std::complex<double> gain = 1.0 / std::complex<double>(1.0 - r * r, 2.0 * damping_[m] * r);
             c(static_cast<Eigen::Index>(m) + 1) = -gamma_[m] * kGravity / (omega * omega) * (gain - 1.0);

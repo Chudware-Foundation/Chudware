@@ -8239,6 +8239,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     std::optional<chudware::sim::BaseMotion> base_motion;
     if (const std::string bad = chudware::sim::read_base_motion(study, base_motion); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    if (base_motion && base_motion->by_force)
+        if (json failure = validate_mechanical_load_list(study["base_motion"]["force"], "fea_modal: base_motion.force"); !failure.is_null()) return failure;
     if (welded && base_motion) {
         const auto has_yield = [](const json& m) { return m.contains("yield_mpa") && m["yield_mpa"].is_number() && m["yield_mpa"].get<double>() > 0.0; };
         bool known = has_yield(material);
@@ -8444,7 +8446,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
 
     const Supports supports =
         resolve_supports(study.contains("fixtures") ? study["fixtures"] : json(), points, tets, nodes_per_elem,
-                         !loaded && !base_motion);
+                         !loaded && (!base_motion || base_motion->by_force));
     if (!supports.error.empty()) return json{{"ok", false}, {"error", "fea_modal: " + supports.error}};
     const std::vector<int>& fixed_nodes = supports.fixed_nodes;
 
@@ -8602,6 +8604,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         response_at.push_back({{"node", node}, {"at_mm", {points[3 * node], points[3 * node + 1], points[3 * node + 2]}}});
     }
 
+    std::vector<double> swinging_force;
+    if (base_motion && base_motion->by_force)
+        if (json failure = deposit_mechanical_load_list(study["base_motion"]["force"], points, tets, nodes_per_elem, swinging_force, notes, nullptr,
+                                                        "fea_modal: base_motion.force");
+            !failure.is_null())
+            return failure;
+
     const SupportGround ground = ground_supports(supports.soft, points, tets, nodes_per_elem);
     if (!ground.error.empty()) return json{{"ok", false}, {"error", "fea_modal: " + ground.error}};
     // Every solve goes through here, so that what stands behind the supports stays out of the result.
@@ -8612,7 +8621,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         if (load) load->nodal_forces = ground.extended(std::move(load->nodal_forces), 3);
         FeaModalResult found = fea_modal_solve(ground.points(points), tets, E_mpa, nu, density_g_cm3, ground.fixed(fixed_nodes), modes,
                                                nodes_per_elem, job.token(), attached, element_materials, ground.with(ties), direction, load,
-                                               supports.roller_dofs, to_hz, joint, percent, more, only_shapes);
+                                               supports.roller_dofs, to_hz, joint, percent, more, only_shapes,
+                                               only_shapes || swinging_force.empty() ? std::vector<double>{} : ground.extended(swinging_force, 3));
         for (std::vector<double>* shape : {&found.mode_shapes, &found.quarter_shapes, &found.steady_shape, &found.load_displacement})
             ground.take_off(*shape, 3);
         for (std::vector<double>& shape : found.more_steady_shapes) ground.take_off(shape, 3);
@@ -8640,7 +8650,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
-    FeaModalResult r = solve_modes(n_modes, base_motion ? std::optional(base_motion->direction) : std::nullopt, up_to_hz,
+    FeaModalResult r = solve_modes(n_modes, base_motion && !base_motion->by_force ? std::optional(base_motion->direction) : std::nullopt, up_to_hz,
                                    tight.joint.springs, mass_percent,
                                    base_motion ? base_motion->more_directions : std::vector<Eigen::Vector3d>{}, false);
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
@@ -8871,6 +8881,15 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (base_motion) {
         chudware::prof::phases::PhaseScope _p("post");
         out["steady_shape"] = r.steady_shape;
+        std::vector<double> factors = r.participation;
+        if (base_motion->by_force) {
+            std::array<double, 3> force_n{};
+            for (std::size_t i = 0; i < swinging_force.size(); ++i) force_n[i % 3] += swinging_force[i];
+            out["swinging_force_n"] = force_n;
+            out["force_participation"] = r.force_participation;
+            for (std::size_t m = 0; m < r.force_participation.size(); ++m)
+                Eigen::Vector3d::Map(&factors[3 * m]) = r.force_participation[m] * Eigen::Vector3d::UnitX();
+        }
         if (!r.more_steady_shapes.empty()) out["more_steady_shapes"] = r.more_steady_shapes;
         const auto material_at = [&](int node) -> const json& {
             if (!per_body_material) return material;
@@ -8910,7 +8929,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             if (more && r.held_force.cols() > 0) r.held_force.col(0) = r.more_held_force.col(static_cast<Eigen::Index>(i) - 1);
             held.terms = chudware::sim::held_loads(ground.points(points), held.places, r.held_dofs, r.held_force);
             axes.push_back({more ? base_motion->more_directions[i - 1] : base_motion->direction,
-                            {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, r.participation,
+                            {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, factors,
                              more ? r.more_steady_shapes[i - 1] : r.steady_shape, {}, mesh_quality.edge_median_mm,
                              bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
                              heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},

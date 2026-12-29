@@ -561,6 +561,31 @@ def test_an_accelerometer_on_the_support_reads_the_input_and_one_on_the_part_its
         harmonic_response(**two, sweep_hz=sweep, at_nodes=[2])
 
 
+def test_a_force_moves_an_oscillator_and_a_free_body_as_newton_says():
+    """1 kg on a spring at 100 Hz, pushed by 9.80665 N, and the same 1 kg free with a second motion at 100 Hz."""
+    import numpy as np
+    sweep, zeta = [5.0, 50.0, 100.0, 300.0], 0.03
+    ratio = np.array(sweep) / 100.0
+    swung = ratio**2 / (1 - ratio**2 + 2j * zeta * ratio)  # acceleration over F / m
+    held = {**_sdof_mode(100.0), "participation": [-1.0, 0.0, 0.0], "excitation_dir": [1.0, 0.0, 0.0], "zeta": zeta, "by_force": True}
+    out = harmonic_response(sweep_hz=sweep, **held)
+    assert out["accel_g"] == pytest.approx(np.abs(swung), rel=1e-9)
+    assert out["per_mode"][0]["peak_accel_g"] == pytest.approx(np.abs(swung).max(), rel=1e-9)
+    assert "base_accel_g" not in out
+    free = {**held, "freqs_hz": [0.0, 100.0], "mode_shapes_flat": [0.0, 0.0, 1.0] * 2, "participation": [-1.0, 0.0, 0.0] * 2}
+    assert harmonic_response(sweep_hz=sweep, **free)["accel_g"] == pytest.approx(np.abs(1 - swung), rel=1e-9)
+    # A force that grows with the square of the speed, as from an unbalance: two points say it.
+    grows = harmonic_response(sweep_hz=sweep, sine_levels=[[1.0, 1e-4], [100.0, 1.0], [1000.0, 100.0]], **held)["accel_g"]
+    assert grows == pytest.approx(np.abs(swung) * ratio**2, rel=1e-9)
+    # At random: the area below the spectrum of the response.
+    line = np.linspace(20.0, 400.0, 200001)
+    r = line / 100.0
+    for case, answer in ((held, r**2 / (1 - r**2 + 2j * zeta * r)), (free, 1 - r**2 / (1 - r**2 + 2j * zeta * r))):
+        noise = random_response(psd_breakpoints=[[20.0, 0.01], [400.0, 0.01]], **case)
+        assert noise["total_grms"] == pytest.approx(math.sqrt(0.01 * np.trapezoid(np.abs(answer) ** 2, line)), rel=1e-4)
+        assert "input_grms" not in noise and noise["input_rms_share"] == pytest.approx(math.sqrt(3.8))
+
+
 def test_a_core_needs_its_own_strengths_to_pass():
     def judged(directional, spec, **metal):
         return evaluate_vibration_spec(spec, None, None, {"sine": {**metal, "directional": directional}})

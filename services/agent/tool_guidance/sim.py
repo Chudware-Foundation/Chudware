@@ -607,7 +607,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "run_fea_frequency_response": {
         "prompt_note": (
-            "Base-excited modal superposition. fixtures must represent the mount; "
+            "Modal superposition: the supports shake, or with force=[...] a force on the part swings "
+            "(motor, unbalance, shaker) and the supports rest. fixtures must represent the mount; "
             "excitation_dir is a unit direction, base_accel_g is g, damping zeta is assumed, "
             "and material density drives Hz. Response peaks should align with returned modal "
             "Hz. PSD breakpoints are g²/Hz; no PSD means random.ok=false and no "
