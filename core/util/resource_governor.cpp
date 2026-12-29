@@ -633,6 +633,8 @@ bool admit(uint64_t estimate_bytes, const char* what, std::string& why) {
     return false;
 }
 
+bool is_refusal(const std::string& error) { return error.find(" but this machine's budget is ") != std::string::npos; }
+
 uint64_t fea_peak_bytes(uint64_t n_elements, int nodes_per_element, int dof_per_node) {
     const double g =
         fea_peak_gb(static_cast<double>(n_elements), nodes_per_element, dof_per_node);

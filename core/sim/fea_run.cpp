@@ -1114,9 +1114,10 @@ std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions opt
   // A contact interface with its own size keeps it: one mesh has one local size.
   std::vector<chudware::sim::BoltSpec> bolts;
   std::string unreadable;  // the study itself refuses such bolts
-  if (!finer && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
+  const double seat_elements = study.value("bolt_seat_elements", chudware::sim::kSeatElements);
+  if (!finer && seat_elements > 0.0 && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
       chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty())
-    options.local_refine = chudware::sim::finer_seats(bolts);
+    options.local_refine = chudware::sim::finer_seats(bolts, seat_elements);
   auto mesh = mesh_step_cached(step_path, options);
   if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
     options.local_refine = {};
@@ -2014,6 +2015,24 @@ void add_midside_face_nodes(const std::vector<int>& tets, int nodes_per_elem,
 
 int mesh_order_of(const json& study) {
     return study.value("mesh_order", study.value("order", 2));
+}
+
+json solve_with_seats_that_fit(json& study, const std::function<json(const json&)>& solve) {
+    json out = solve(study);
+    if (!study.is_object() || !study.contains("bolts") || study.contains("bolt_seat_elements") || contact_interface_size_mm(study) > 0.0)
+        return out;
+    for (const double elements : {4.0, 0.0}) {
+        if (out.value("ok", false) || !chudware::governor::is_refusal(out.value("error", std::string()))) return out;
+        study["bolt_seat_elements"] = elements;
+        out = solve(study);
+        if (!out.value("ok", false)) continue;
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back(
+            std::string("bolt_seats_coarse: this computer is short of memory for the usual fine elements under the bolt heads, so they are ") +
+            (elements > 0.0 ? "larger there" : "as large there as elsewhere") +
+            ". The stress beside a bolt can read about 10 % low. Close other programs and solve again for the usual mesh");
+    }
+    return out;
 }
 
 std::shared_ptr<const MeshOut> mesh_of_study(const json& study, const MeshOptions& options, std::string& error) {
@@ -8319,7 +8338,40 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                           study["step_path"].is_string() &&
                           !study["step_path"].get<std::string>().empty();
     if (has_step) modal_study["mesh_order"] = study.value("mesh_order", 2);
+    // Why the frequencies do not fit in memory on this mesh, empty when they do. Twice the calibrated peak of a static solve
+    // is quick to tell and enough for a solid block. A thin part of as many elements needs a fraction of it, so where that
+    // does not fit, the graph of this mesh is asked.
+    const auto short_of_memory = [&](const std::vector<int>& elements, int per_elem, double edge_mm, const auto& coupled) {
+        std::string why;
+        if (chudware::governor::admit(2 * chudware::governor::fea_peak_bytes(elements.size() / static_cast<size_t>(per_elem), per_elem, 3),
+                                      "modal FEA solve", why))
+            return std::string();
+        const uint64_t nodes = static_cast<uint64_t>(*std::max_element(elements.begin(), elements.end())) + 1;
+        const uint64_t storage = chudware::sim::fea_modal_storage_bytes(
+            elements, per_elem, nodes, up_to_hz > 0.0 || mass_percent > 0.0 ? std::max(n_modes, chudware::sim::fea_most_modes(static_cast<int>(3 * nodes))) : n_modes,
+            coupled(), body_loads.rpm != 0.0);
+        const uint64_t resident = chudware::governor::process_rss_bytes();
+        if (storage == 0 || storage > UINT64_MAX - resident) return why;
+        if (chudware::governor::admit(storage + resident, "modal FEA solve", why)) return std::string();
+        double size_mm = study.value("target_size_mm", 0.0);
+        if (!(size_mm > 0.0)) size_mm = edge_mm;
+        if (size_mm > 0.0) {
+            const double room = std::max(1.0, static_cast<double>(chudware::governor::budget_bytes()) - static_cast<double>(resident));
+            char text[160];
+            std::snprintf(text, sizeof text, " A mesh size of about %.2g mm (now %.2g mm) should fit.",
+                          1.1 * size_mm * std::sqrt(static_cast<double>(storage) / room), size_mm);
+            why += text;
+        }
+        return why;
+    };
     TightenedParts tight;
+    if (bolted && has_step) {  // tightening the bolts takes minutes, so what cannot fit is refused before
+        if (const auto mesh = mesh_of_study(modal_study, mesh_options_from_study(modal_study), err); mesh && !mesh->tets.empty())
+            if (const std::string why = short_of_memory(mesh->tets, mesh->nodes_per_elem, mesh->edge_median_mm,
+                                                        [] { return std::vector<std::array<int, 2>>(); }); !why.empty())
+                return json{{"ok", false}, {"error", why}};
+        err.clear();
+    }
     if (bolted) {
         for (const char* key : {"job_id", "base_motion", "up_to_hz", "vtu_path", "export_system_path"}) modal_study.erase(key);
         if (!loaded) modal_study.erase("masses");
@@ -8555,42 +8607,23 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return found;
     };
 
-    // Twice the calibrated peak of a static solve is quick to tell and enough for a solid block. A thin part of as many
-    // elements needs a fraction of it, so where that does not fit, the graph of this mesh is asked.
-    if (std::string why; !chudware::governor::admit(
-            2 * chudware::governor::fea_peak_bytes(tets.size() / static_cast<size_t>(nodes_per_elem), nodes_per_elem, 3), "modal FEA solve", why)) {
-        std::vector<std::array<int, 2>> coupled;
-        const auto together = [&](const std::vector<int>& nodes) {
-            for (std::size_t i = 1; i < nodes.size(); ++i)
-                for (std::size_t j = 0; j < i; ++j)
-                    if (nodes[i] != nodes[j]) coupled.push_back({nodes[i], nodes[j]});
-        };
-        for (const BondSpring& tie : ties) coupled.push_back({tie.a, tie.b});
-        for (const RowSpring& joint : tight.joint.springs) {
-            std::vector<int> nodes;
-            for (const auto& [dof, weight] : joint.row) nodes.push_back(dof / 3);
-            together(nodes);
-        }
-        for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
-        const int n_dof = static_cast<int>(points.size());
-        const uint64_t storage = chudware::sim::fea_modal_storage_bytes(
-            tets, nodes_per_elem, points.size() / 3, up_to_hz > 0.0 || mass_percent > 0.0 ? std::max(n_modes, chudware::sim::fea_most_modes(n_dof)) : n_modes,
-            coupled, body_loads.rpm != 0.0);
-        const uint64_t resident = chudware::governor::process_rss_bytes();
-        if (storage == 0 || storage > UINT64_MAX - resident) return json{{"ok", false}, {"error", why}};
-        if (!chudware::governor::admit(storage + resident, "modal FEA solve", why)) {
-            double size_mm = study.value("target_size_mm", 0.0);
-            if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
-            if (size_mm > 0.0) {
-                const double room = std::max(1.0, static_cast<double>(chudware::governor::budget_bytes()) - static_cast<double>(resident));
-                char text[160];
-                std::snprintf(text, sizeof text, " A mesh size of about %.2g mm (now %.2g mm) should fit.",
-                              1.1 * size_mm * std::sqrt(static_cast<double>(storage) / room), size_mm);
-                why += text;
+    if (const std::string why = short_of_memory(tets, nodes_per_elem, mesh_quality.edge_median_mm, [&] {
+            std::vector<std::array<int, 2>> coupled;
+            const auto together = [&](const std::vector<int>& nodes) {
+                for (std::size_t i = 1; i < nodes.size(); ++i)
+                    for (std::size_t j = 0; j < i; ++j)
+                        if (nodes[i] != nodes[j]) coupled.push_back({nodes[i], nodes[j]});
+            };
+            for (const BondSpring& tie : ties) coupled.push_back({tie.a, tie.b});
+            for (const RowSpring& joint : tight.joint.springs) {
+                std::vector<int> nodes;
+                for (const auto& [dof, weight] : joint.row) nodes.push_back(dof / 3);
+                together(nodes);
             }
-            return json{{"ok", false}, {"error", why}};
-        }
-    }
+            for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
+            return coupled;
+        }); !why.empty())
+        return json{{"ok", false}, {"error", why}};
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};

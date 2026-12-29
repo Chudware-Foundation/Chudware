@@ -99,6 +99,9 @@ uint64_t budget_bytes();
 // outcome — callers surface it verbatim as the study error.
 bool admit(uint64_t estimate_bytes, const char* what, std::string& why);
 
+// Whether a study's error is such a refusal.
+bool is_refusal(const std::string& error);
+
 // ── Calibrated FEA peak-memory model ────────────────────────────────────────────
 // Projected peak working set of ONE direct-solve FEA job (mesh residency +
 // fixed-pattern assembly + sparse factor fill + stress recovery + result packet), from

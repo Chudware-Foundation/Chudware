@@ -1584,6 +1584,7 @@ the edge of its seat. On the same joint:
 
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
 nodes, so above about seven M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
+Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.
 
 Frequencies gain little. Two square plates of 60 mm, 15 and 12 mm thick, held below, under one M8 bolt. The first two modes are the same rocking both ways,
 so they should be equal:

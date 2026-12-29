@@ -44,8 +44,11 @@ struct BoltSpec {
     double section_modulus() const { return area * std::sqrt(area / kBoltPi) / 4.0; }  // of the thread, mm^3
 };
 
-// Finer elements under every head and nut, where the stress beside a bolt rises within a fraction of the seat.
-MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts);
+// Finer elements under every head and nut, where the stress beside a bolt rises within a fraction of the seat: `across`
+// of them from the axis to the edge of the seat. Six, because fewer read about 6 % low beside it and more change little
+// (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt").
+constexpr double kSeatElements = 6.0;
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements);
 
 // The friction between bolted faces when the study gives none.
 inline constexpr double kBoltFriction = 0.15;

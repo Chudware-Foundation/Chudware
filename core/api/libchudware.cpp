@@ -327,6 +327,12 @@ void attach_study_overlay(const json& study, json& res, bool eigenmodes, Build b
     if (uri.empty()) res["solver_notes"].push_back(chudware::sim::overlay_note(why));
     else if (!why.empty()) res["solver_notes"].push_back(why);
 }
+
+// A study with its scatter, on the finest mesh under its bolts that memory allows. `study` keeps which.
+json solve_study(json& study, const chudware::sim::StudySolver& solve) {
+    return chudware::sim::solve_with_seats_that_fit(
+        study, [&](const json& one) { return chudware::sim::solve_with_scatter(one, solve); });
+}
 #endif
 
 // Hex-encode a byte blob (lowercase) for the chunk-bytes diagnostic handlers.
@@ -2268,8 +2274,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // solver_notes} plus mesh_quality, reactions and provenance, and — when the
             // study carries an absolute "vtu_path" — a VTK UnstructuredGrid written
             // there and echoed back as "vtu_path". (overlay/npz are display-only.)
-            const json& study = field_or_empty(params, "study");
-            json res = chudware::sim::solve_with_scatter(study, chudware::sim::fea_run_static);
+            json study = field_or_empty(params, "study");
+            json res = solve_study(study, chudware::sim::fea_run_static);
             // P55b: when the study carries a STEP path, ALSO package a display overlay
             // (best-effort — mirrors the Python worker _static_overlay_path; an overlay
             // failure NEVER fails the solve). Existing result fields are untouched.
@@ -2328,16 +2334,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // eta_target_met, passes_run, stop_reason} and, unlike sim_run_static, an
             // "overlay_aicm" already built on the FINAL refined mesh. An optional
             // study "vtu_path" is written from the FINAL pass only.
-            const json& study = field_or_empty(params, "study");
-            return emit(chudware::sim::solve_with_scatter(study, chudware::sim::fea_run_adaptive), out_json, 0);
+            json study = field_or_empty(params, "study");
+            return emit(solve_study(study, chudware::sim::fea_run_adaptive), out_json, 0);
         }
         if (m == "sim_run_fatigue") {
             // High-cycle fatigue study (Goodman/Gerber/Soderberg + S-N life). Reuses
             // the static stress field; reads study["fatigue"] for the method/load
             // case + strength overrides. The overlay (when a STEP path is present) is
             // packaged inside fea_run_fatigue and returned as "overlay_aicm".
-            const json& study = field_or_empty(params, "study");
-            json res = chudware::sim::solve_with_scatter(study, chudware::sim::fea_run_fatigue);
+            json study = field_or_empty(params, "study");
+            json res = solve_study(study, chudware::sim::fea_run_fatigue);
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_thermal") {
@@ -2400,9 +2406,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // {"study": {...}, "n_modes": <int, default 6>}. Returns {ok, freqs_hz,
             // mode_shapes, n_modes, n_nodes, n_dof} plus mesh_quality/provenance, and an
             // optional study "vtu_path" with one 3-vector field per mode.
-            const json& study = field_or_empty(params, "study");
+            json study = field_or_empty(params, "study");
             int n_modes = params.value("n_modes", 6);
-            json res = chudware::sim::solve_with_scatter(
+            json res = solve_study(
                 study, [&](const json& one) { return chudware::sim::fea_run_modal(one, n_modes); });
             // P55b: when the study carries a STEP path, ALSO package a display overlay of the
             // mode shapes (best-effort; an overlay failure NEVER fails the solve).
@@ -2435,8 +2441,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 {"error", "fea_buckling: max_load_factor must be numeric"},
                                 {"reason", "fea_buckling: max_load_factor must be numeric"}},
                             out_json, 0);
-            const json& study = field_or_empty(params, "study");
-            json res = chudware::sim::solve_with_scatter(study, [&](const json& one) {
+            json study = field_or_empty(params, "study");
+            json res = solve_study(study, [&](const json& one) {
                 return chudware::sim::fea_run_buckling(one, params.value("n_modes", 4), params.value("max_load_factor", 1e4));
             });
             attach_study_overlay(study, res, true, [&](const auto& mesh, const std::string& step_path,

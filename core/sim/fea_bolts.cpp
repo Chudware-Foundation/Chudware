@@ -229,14 +229,12 @@ bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& err
     return true;
 }
 
-MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts) {
-    // Six elements from the axis to the edge of the seat: fewer read about 6 % low beside it, more change little
-    // (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt"). Many bolts share a budget of nodes.
-    constexpr double kAcross = 6.0, kNodesPerCell = 125.0, kBudget = 100000.0;
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across) {
+    constexpr double kNodesPerCell = 125.0, kBudget = 100000.0;  // of nodes, which many bolts share
     MeshLocalRefine out;
     double area = 0.0;
     for (const BoltSpec& b : bolts) {
-        const double size = b.seat_radius / kAcross;
+        const double size = b.seat_radius / across;
         out.size_mm = out.size_mm > 0.0 ? std::min(out.size_mm, size) : size;
         area += (b.tapped ? 1.0 : 2.0) * kPi * b.seat_radius * b.seat_radius;
     }

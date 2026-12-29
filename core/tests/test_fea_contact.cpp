@@ -3350,6 +3350,36 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     CHECK(125.0 * 40 * 2 * M_PI * radius * radius / (many.size_mm * many.size_mm) == doctest::Approx(100000.0));
 }
 
+TEST_CASE("bolts: a mesh too fine for the memory gets larger seats instead of a refusal") {
+    using nlohmann::json;
+    std::string refusal;
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", "1");
+    REQUIRE_FALSE(chudware::governor::admit(uint64_t{1} << 50, "the solve", refusal));
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", nullptr);
+    const json bolted{{"bolts", {{{"head", {0, 0, 10}}, {"nut", {0, 0, 0}}, {"size", "M5"}}}}};
+    const auto solve = [&](json study, double fits, const std::string& error) {
+        json tried = json::array();
+        const json out = chudware::sim::solve_with_seats_that_fit(study, [&](const json& one) {
+            tried.push_back(one.value("bolt_seat_elements", 6.0));
+            return tried.back().get<double>() <= fits ? json{{"ok", true}} : json{{"ok", false}, {"error", error}};
+        });
+        return std::tuple{out, tried, study.value("bolt_seat_elements", 6.0)};
+    };
+    for (const auto& [fits, tries] : {std::pair{6.0, json{6.0}}, {4.0, json{6.0, 4.0}}, {0.0, json{6.0, 4.0, 0.0}}}) {
+        const auto [out, tried, kept] = solve(bolted, fits, refusal);
+        CHECK(out["ok"] == true);
+        CHECK(tried == tries);
+        CHECK(kept == fits);  // the picture is drawn on the mesh of the study as it is now
+        CHECK(out.contains("warnings") == (fits < 6.0));
+    }
+    CHECK(std::get<0>(solve(bolted, -1.0, refusal))["error"] == refusal);
+    CHECK(std::get<1>(solve(bolted, 0.0, "the part is loose")).size() == 1);  // only memory is a reason
+    CHECK(std::get<1>(solve(json::object(), 0.0, refusal)).size() == 1);
+    json sized = bolted;
+    sized["contact"]["interface_size_mm"] = 0.5;
+    CHECK(std::get<1>(solve(sized, 0.0, refusal)).size() == 1);
+}
+
 TEST_CASE("bolts: a head may press as hard as the calculator allows, and no harder") {
     // Without washers an M10 head presses 28 kN on the part with more than its 250 MPa yield
     // strength and less than the 400 MPa ultimate strength that A36 has in the library.
