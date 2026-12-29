@@ -319,9 +319,10 @@ void attach_study_overlay(const json& study, json& res, bool eigenmodes, Build b
     if (eigenmodes) options.order = study.value("mesh_order", 2);
     // fea_run_modal keeps welded parts apart, so that only the welds join them.
     if (eigenmodes && !field_or_empty(study, "welds").empty()) options.declared_interfaces = true;
-    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
-    std::string why = "the mesh could not be read again (" + mesh->error + ")", uri;
-    if (mesh->ok) uri = build(*mesh, step_path, why);
+    std::string error, uri;
+    const auto mesh = chudware::sim::mesh_of_study(study, options, error);
+    std::string why = "the mesh could not be read again (" + error + ")";
+    if (mesh) uri = build(*mesh, step_path, why);
     if (!uri.empty()) res["overlay_aicm"] = uri;
     if (uri.empty()) res["solver_notes"].push_back(chudware::sim::overlay_note(why));
     else if (!why.empty()) res["solver_notes"].push_back(why);
@@ -2216,7 +2217,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
       options.order = params.value("order", params.value("mesh_order", 2));
       chudware::sim::SimJobScope job(params);
       chudware::sim::report_progress("mesh.begin", 0);
-      const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
+      std::string error;
+      auto mesh = chudware::sim::mesh_of_study(params, options, error);
+      if (!mesh) {
+        auto failed = std::make_shared<chudware::sim::MeshOut>();
+        failed->error = error;
+        mesh = std::move(failed);
+      }
       const chudware::sim::MeshOut &r = *mesh;
       chudware::sim::report_progress(r.ok ? "mesh.complete" : "mesh.failed",
                                     static_cast<std::size_t>(r.n_elems));
@@ -2275,10 +2282,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     // caller-supplied inline points/tets are intentionally ignored by
                     // resolve_mesh. Recover that exact cached mesh for the overlay too.
                     const auto options = chudware::sim::mesh_options_from_study(study);
-                    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
-                    if (!mesh->ok) {
+                    std::string error;
+                    const auto mesh = chudware::sim::mesh_of_study(study, options, error);
+                    if (!mesh) {
                         res["solver_notes"].push_back(chudware::sim::overlay_note(
-                            "the mesh could not be read again (" + mesh->error + ")"));
+                            "the mesh could not be read again (" + error + ")"));
                         return emit(std::move(res), out_json, 0);
                     }
                     std::vector<double> vm = flat_values<double>(field_or_empty(res, "von_mises"));

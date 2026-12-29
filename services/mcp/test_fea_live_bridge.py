@@ -176,6 +176,35 @@ def _drive(so_path: str, out_path: str) -> None:
     welded_overlay = overlay_ok(welded, "mode_amplitude")
     cb.call("doc_close", {"doc_id": pair})
 
+    # The mesh is finer at bolts, and where contact asks for its own size. The picture has to be drawn on that mesh.
+    plates = cb.call("doc_new", {"kind": "part", "name": "t_sim4_live_bolted"})["doc_id"]
+
+    def solid(kind: str, name: str, z: float, **sizes) -> dict:
+        return {"op": "add_feature", "feature": {
+            "type": kind, "name": name, "at": [0, 0, z], "centered": True,
+            **({"mode": "cut"} if kind == "cylinder" else {"merge": False}),
+            "params": {k: {"value": v, "expr": None} for k, v in sizes.items()}}}
+
+    r = cb.call("doc_apply_ops", {"doc_id": plates, "ops": [
+        solid("box", "Lower", 4, length=36, width=36, height=8), solid("box", "Upper", 12, length=36, width=36, height=8),
+        solid("cylinder", "Hole", 8, radius=2.75, height=40)]})
+    rebuilt = rebuilt and all(f.get("ok") for f in r["rebuild"]["feature_status"])
+    cb.call("doc_export_step", {"doc_id": plates, "path": step})
+    side, top = ([cb.call("doc_face_points", {"doc_id": plates, "selector": m}) for m in
+                  cb.call("doc_query", {"doc_id": plates, "query": {"of": "face", "side": where}})["matches"]] for where in ("left", "top"))
+    joint = {"step_path": step, "material": STEEL, "fixtures": side, "mesh_order": 2, "fineness": 0.0,
+             "contact": {"enabled": True, "max_gap_mm": 0.1}}
+    bolts = [{"head": [0, 0, 16], "nut": [0, 0, 0], "size": "M5", "preload_n": 5000}]
+    push = [{"faces": top[-1], "type": "force", "vector": [0.0, 0.0, -P_N]}]
+    refined = {}
+    for name, method, scalar, more in (
+            ("bolted", "sim_run_static", "displacement_mag", {"bolts": bolts, "loads": push}),
+            ("bolted_modal", "sim_run_modal", "mode_amplitude", {"bolts": bolts}),
+            ("fine_contact", "sim_run_static", "displacement_mag", {"loads": push, "contact": {**joint["contact"], "interface_size_mm": 3.0}})):
+        solved = cb.call(method, {"n_modes": 2, "study": {**joint, **more}})
+        refined[name] = overlay_ok(solved, scalar) or solved.get("error") or solved.get("solver_notes")
+    cb.call("doc_close", {"doc_id": plates})
+
     cb.call("doc_close", {"doc_id": doc})
     try:
         os.unlink(step)
@@ -188,6 +217,7 @@ def _drive(so_path: str, out_path: str) -> None:
         "static_overlay": static_overlay,
         "modal_overlay": modal_overlay,
         "welded_overlay": welded_overlay or welded.get("error") or welded.get("solver_notes"),
+        "refined_overlays": refined,
         "static_ok": bool(static.get("ok")),
         "static_error": static.get("error"),
         "summary": static.get("summary") or {},
@@ -294,6 +324,11 @@ def test_unicode_step_has_static_and_modal_surface_displacements():
     assert res["static_overlay"], res
     assert res["modal_overlay"], res
     assert res["welded_overlay"] is True, res
+
+
+def test_a_result_is_drawn_on_the_mesh_that_bolts_and_contact_made_finer():
+    refined = _live_results()["refined_overlays"]
+    assert refined == {"bolted": True, "bolted_modal": True, "fine_contact": True}
 
 
 def test_static_deflection_matches_beam_theory():

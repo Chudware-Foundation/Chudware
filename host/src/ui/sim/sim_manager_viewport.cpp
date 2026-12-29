@@ -728,10 +728,13 @@ void SimManager::previewMesh(AppState &st, Study &s) {
             sp = &ss;
             break;
           }
-        if (sp)
+        if (sp) {
           addMeshParams(params, *sp, meshOrder,
                         supportsLearnedAdvisor(sp->type));
-        else
+          // The mesh is finer under the heads and nuts of the bolts.
+          if (const auto record = studyToJson(*sp); record.contains("bolts"))
+            params["bolts"] = record["bolts"];
+        } else
           params["order"] = meshOrder;
         st.rpc.call(
             "sim_mesh", std::move(params),

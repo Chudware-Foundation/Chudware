@@ -1106,6 +1106,186 @@ json contact_resolution_json(const ContactResolution& r) {
     return out;
 }
 
+// The mesh of a STEP study with everything that asks for smaller elements somewhere: null with a reason in `err`.
+std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions options, const MeshLocalRefine *finer,
+                                              json &governor, std::string &err) {
+  if (finer) options.local_refine = *finer;
+  const std::string step_path = study["step_path"].get<std::string>();
+  // A contact interface with its own size keeps it: one mesh has one local size.
+  std::vector<chudware::sim::BoltSpec> bolts;
+  std::string unreadable;  // the study itself refuses such bolts
+  if (!finer && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
+      chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty())
+    options.local_refine = chudware::sim::finer_seats(bolts);
+  auto mesh = mesh_step_cached(step_path, options);
+  if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
+    options.local_refine = {};
+    mesh = mesh_step_cached(step_path, options);
+  }
+  governor = mesh_governor_json(*mesh);
+  if (!mesh->ok) {
+    err = "mesh failed: " + mesh->error;
+    return nullptr;
+  }
+  // ── contact.interface_size_mm: LOCAL refinement of the contact faces ──────
+  // The candidate faces are only knowable from a mesh, so this is a two-pass
+  // operation: mesh once, find the pairs the study's own max_gap_mm produces,
+  // then re-mesh with those candidate nodes as local refinement seeds. It is
+  // the interface that gets refined, not the part — the whole reason the knob
+  // exists is that resolving a 0.35 mm clearance with a uniform element size
+  // costs a million elements.
+  if (const double interface_size = contact_interface_size_mm(study);
+      interface_size > 0.0) {
+    // No gap probe here, deliberately: this pass wants SEED LOCATIONS. With
+    // interface_sample_mm set, faces count up to max_gap_mm plus what flat facets
+    // can lie off a round surface, so every face the study will later judge is
+    // refined, plus a few that turn out to be further apart. Paying for a second
+    // CAD read to refine slightly fewer faces would be the wrong trade.
+    ContactCandidateOptions seed_options;
+    seed_options.max_gap_mm = contact_max_gap_mm(study);
+    seed_options.interface_sample_mm = 2.0 * interface_size;
+    if (!contact_interface_policy(study, true, seed_options, err)) return nullptr;
+    if (!mesh->bodies.empty())
+        seed_options.node_body_ordinal = [&](int node) {
+            for (const auto& body : mesh->bodies)
+                if (node >= body.node_begin && node < body.node_end)
+                    return body.source_ordinals.empty() ? 0 : body.source_ordinals.front();
+            return 0;
+        };
+    const ContactCandidateSet probe = fea_contact_candidates(
+        mesh->points, mesh->tets, mesh->nodes_per_elem, /*E_mpa=*/1.0,
+        seed_options);
+    if (probe.error.empty() && !probe.springs.empty()) {
+      MeshOptions refined = options;
+      refined.local_refine.size_mm = interface_size;
+      // One coarse element of influence around each seed, and never less than
+      // the requested size: the coarse candidates are a node spacing apart,
+      // so a narrower band would refine dots instead of the interface.
+      refined.local_refine.band_mm =
+          std::max(mesh->char_len_mm, 2.0 * interface_size);
+      refined.local_refine.max_depth_mm = 3.0 * interface_size;
+      refined.local_refine.label = "contact interface";
+      // Seeds at the candidate NODES themselves and at points between them wherever the
+      // two faces are that close — on both bodies, so both faces are refined — deduped
+      // onto a grid of the requested size so a dense set cannot blow the seed count up.
+      // The midpoint of the pair was tried first and is worse: it lies in the clearance,
+      // i.e. outside both solids, and the fill carves those cells away.
+      std::set<std::array<long long, 3>> cells;
+      const double cell = std::max(interface_size, 1e-6);
+      auto seed = [&](const double* p) {
+          const std::array<long long, 3> key{
+              static_cast<long long>(std::floor(p[0] / cell)),
+              static_cast<long long>(std::floor(p[1] / cell)),
+              static_cast<long long>(std::floor(p[2] / cell))};
+          if (!cells.insert(key).second) return;
+          for (int c = 0; c < 3; ++c)
+              refined.local_refine.points.push_back(p[c]);
+      };
+      for (const ContactSpring& s : probe.springs) {
+          seed(&mesh->points[static_cast<size_t>(s.a) * 3]);
+          seed(&mesh->points[static_cast<size_t>(s.b) * 3]);
+      }
+      for (size_t i = 0; i + 2 < probe.interface_points.size(); i += 3)
+          seed(&probe.interface_points[i]);
+      const auto refined_mesh = mesh_step_cached(step_path, refined);
+      governor = mesh_governor_json(*refined_mesh);
+      // A refinement contract that cannot be met is a REFUSAL, not a silent
+      // fallback to the coarse mesh the study asked to get away from.
+      if (!refined_mesh->ok) {
+        err = "mesh failed with contact.interface_size_mm = " +
+              std::to_string(interface_size) + " mm: " + refined_mesh->error;
+        return nullptr;
+      }
+      // ── The contract is VERIFIED, not assumed ────────────────────────────
+      // Every lever that can raise a local size raises it silently: the
+      // lattice cannot place below background/4, polymesh floors the
+      // background at its own grid-cell budget, and the element ceiling stops
+      // the bisection waves. The live keyway asked for 0.35 mm and solved a
+      // 1.299 mm interface — converged, balanced, and physically meaningless.
+      // So the achieved size is measured on the mesh and a miss refuses,
+      // naming what bound and what IS achievable.
+      const double achieved = refined_mesh->local_refine_achieved_mm;
+      if (achieved > kInterfaceContractSlack * interface_size) {
+        char text[768];
+        if (refined_mesh->local_refine_ceiling_bound)
+          std::snprintf(
+              text, sizeof(text),
+              "contact.interface_size_mm = %.4g mm was not delivered: the local "
+              "refinement stopped at this machine's mesh element ceiling of %llu "
+              "elements (%d element(s) added over %d bisection wave(s)), so the "
+              "element size AT the interface is %.4g mm. Free memory (the ceiling "
+              "is the study memory budget divided by the measured mesh cost per "
+              "element) or isolate a smaller assembly — %.4g mm is what this "
+              "ceiling affords here",
+              interface_size,
+              static_cast<unsigned long long>(
+                  refined_mesh->local_refine_element_ceiling),
+              refined_mesh->local_refine_elems_added,
+              refined_mesh->local_refine_waves, achieved, achieved);
+        else {
+          // ── The remedy has to be a LEGAL value, and it was not ───────────
+          // `interface_size_mm` becomes the h_min of the mesher's own graded
+          // size field, whose h_max is the background, so a request ABOVE the
+          // background is not a coarser request — it is an illegal one
+          // (`GradedSizing: need 0 < h_min <= h_max`, reproduced on a rover
+          // hinge saddle at a 1.2 mm background). Advising "pass `achieved` or
+          // coarser" when `achieved` exceeded the background therefore closed
+          // the box: every request at or below the background was refused as
+          // undeliverable and every request above it mesh-FAILED, which is the
+          // "no legal value exists" dead end for contact studies.
+          // The field now clamps h_min to the background (mesher.cpp
+          // local_size_field), so a coarse request is legal and trivially met;
+          // this text must still only ever name a value inside (0, background].
+          const double background = refined_mesh->char_len_mm;
+          const double legal = std::min(achieved, background);
+          if (achieved <= background)
+            std::snprintf(
+                text, sizeof(text),
+                "contact.interface_size_mm = %.4g mm was not delivered: after "
+                "%d bisection wave(s) the element size AT the interface is "
+                "%.4g mm (background %.4g mm, the fill's own graded floor "
+                "%.4g mm — bisection is what goes below that). The study is "
+                "refused rather than solved on an interface coarser than it "
+                "asked for. Legal remedies: pass interface_size_mm between "
+                "%.4g mm and the %.4g mm background (it is the size field's "
+                "h_min and must satisfy 0 < interface_size_mm <= "
+                "mesh_size_mm), lower mesh_size_mm to about %.4g mm so the "
+                "fill itself places the request, or re-isolate the bodies so "
+                "the interface carries fewer candidate faces",
+                interface_size, refined_mesh->local_refine_waves, achieved,
+                background, background * 0.25, legal, background,
+                4.0 * interface_size);
+          else
+            std::snprintf(
+                text, sizeof(text),
+                "contact.interface_size_mm = %.4g mm was not delivered: after "
+                "%d bisection wave(s) the element size AT the interface is "
+                "%.4g mm, which is COARSER than the %.4g mm background itself "
+                "— the faces carrying this interface are stretched, not merely "
+                "unrefined, so no interface_size_mm is deliverable here "
+                "(the request is the size field's h_min and must satisfy "
+                "0 < interface_size_mm <= mesh_size_mm, so nothing above the "
+                "background is legal either). Legal remedies: lower "
+                "mesh_size_mm to about %.4g mm so the fill places the request "
+                "on its own lattice, or re-isolate the bodies so the interface "
+                "carries fewer candidate faces",
+                interface_size, refined_mesh->local_refine_waves, achieved,
+                background, 4.0 * interface_size);
+        }
+        err = text;
+        // What the mesher itself hit, when it hit something nameable (a
+        // bisection closure that could not conform, a wave that grew nothing):
+        // the refusal is only actionable if it says so.
+        if (!refined_mesh->local_refine_limit.empty())
+          err += " — " + refined_mesh->local_refine_limit;
+        return nullptr;
+      }
+      mesh = refined_mesh;
+    }
+  }
+  return mesh;
+}
+
 // Resolve the mesh: inline points/tets if present, otherwise mesh the STEP
 // file. `quality` reports the metrics of whichever mesh was resolved, so every
 // study result can describe the discretization it actually solved.
@@ -1202,180 +1382,8 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
   if (has_step) {
     MeshOptions options = mesh_options_from_study(study);
     options.iterative_solver = iterative_solver;
-    if (finer) options.local_refine = *finer;
-    const std::string step_path = study["step_path"].get<std::string>();
-    // A contact interface with its own size keeps it: one mesh has one local size.
-    std::vector<chudware::sim::BoltSpec> bolts;
-    std::string unreadable;  // the study itself refuses such bolts
-    if (!finer && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
-        chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty())
-      options.local_refine = chudware::sim::finer_seats(bolts);
-    auto mesh = mesh_step_cached(step_path, options);
-    if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
-      options.local_refine = {};
-      mesh = mesh_step_cached(step_path, options);
-    }
-    quality.governor = mesh_governor_json(*mesh);
-    if (!mesh->ok) {
-      err = "mesh failed: " + mesh->error;
-      return false;
-    }
-    // ── contact.interface_size_mm: LOCAL refinement of the contact faces ──────
-    // The candidate faces are only knowable from a mesh, so this is a two-pass
-    // operation: mesh once, find the pairs the study's own max_gap_mm produces,
-    // then re-mesh with those candidate nodes as local refinement seeds. It is
-    // the interface that gets refined, not the part — the whole reason the knob
-    // exists is that resolving a 0.35 mm clearance with a uniform element size
-    // costs a million elements.
-    if (const double interface_size = contact_interface_size_mm(study);
-        interface_size > 0.0) {
-      // No gap probe here, deliberately: this pass wants SEED LOCATIONS. With
-      // interface_sample_mm set, faces count up to max_gap_mm plus what flat facets
-      // can lie off a round surface, so every face the study will later judge is
-      // refined, plus a few that turn out to be further apart. Paying for a second
-      // CAD read to refine slightly fewer faces would be the wrong trade.
-      ContactCandidateOptions seed_options;
-      seed_options.max_gap_mm = contact_max_gap_mm(study);
-      seed_options.interface_sample_mm = 2.0 * interface_size;
-      if (!contact_interface_policy(study, true, seed_options, err)) return false;
-      if (!mesh->bodies.empty())
-          seed_options.node_body_ordinal = [&](int node) {
-              for (const auto& body : mesh->bodies)
-                  if (node >= body.node_begin && node < body.node_end)
-                      return body.source_ordinals.empty() ? 0 : body.source_ordinals.front();
-              return 0;
-          };
-      const ContactCandidateSet probe = fea_contact_candidates(
-          mesh->points, mesh->tets, mesh->nodes_per_elem, /*E_mpa=*/1.0,
-          seed_options);
-      if (probe.error.empty() && !probe.springs.empty()) {
-        MeshOptions refined = options;
-        refined.local_refine.size_mm = interface_size;
-        // One coarse element of influence around each seed, and never less than
-        // the requested size: the coarse candidates are a node spacing apart,
-        // so a narrower band would refine dots instead of the interface.
-        refined.local_refine.band_mm =
-            std::max(mesh->char_len_mm, 2.0 * interface_size);
-        refined.local_refine.max_depth_mm = 3.0 * interface_size;
-        refined.local_refine.label = "contact interface";
-        // Seeds at the candidate NODES themselves and at points between them wherever the
-        // two faces are that close — on both bodies, so both faces are refined — deduped
-        // onto a grid of the requested size so a dense set cannot blow the seed count up.
-        // The midpoint of the pair was tried first and is worse: it lies in the clearance,
-        // i.e. outside both solids, and the fill carves those cells away.
-        std::set<std::array<long long, 3>> cells;
-        const double cell = std::max(interface_size, 1e-6);
-        auto seed = [&](const double* p) {
-            const std::array<long long, 3> key{
-                static_cast<long long>(std::floor(p[0] / cell)),
-                static_cast<long long>(std::floor(p[1] / cell)),
-                static_cast<long long>(std::floor(p[2] / cell))};
-            if (!cells.insert(key).second) return;
-            for (int c = 0; c < 3; ++c)
-                refined.local_refine.points.push_back(p[c]);
-        };
-        for (const ContactSpring& s : probe.springs) {
-            seed(&mesh->points[static_cast<size_t>(s.a) * 3]);
-            seed(&mesh->points[static_cast<size_t>(s.b) * 3]);
-        }
-        for (size_t i = 0; i + 2 < probe.interface_points.size(); i += 3)
-            seed(&probe.interface_points[i]);
-        const auto refined_mesh = mesh_step_cached(step_path, refined);
-        quality.governor = mesh_governor_json(*refined_mesh);
-        // A refinement contract that cannot be met is a REFUSAL, not a silent
-        // fallback to the coarse mesh the study asked to get away from.
-        if (!refined_mesh->ok) {
-          err = "mesh failed with contact.interface_size_mm = " +
-                std::to_string(interface_size) + " mm: " + refined_mesh->error;
-          return false;
-        }
-        // ── The contract is VERIFIED, not assumed ────────────────────────────
-        // Every lever that can raise a local size raises it silently: the
-        // lattice cannot place below background/4, polymesh floors the
-        // background at its own grid-cell budget, and the element ceiling stops
-        // the bisection waves. The live keyway asked for 0.35 mm and solved a
-        // 1.299 mm interface — converged, balanced, and physically meaningless.
-        // So the achieved size is measured on the mesh and a miss refuses,
-        // naming what bound and what IS achievable.
-        const double achieved = refined_mesh->local_refine_achieved_mm;
-        if (achieved > kInterfaceContractSlack * interface_size) {
-          char text[768];
-          if (refined_mesh->local_refine_ceiling_bound)
-            std::snprintf(
-                text, sizeof(text),
-                "contact.interface_size_mm = %.4g mm was not delivered: the local "
-                "refinement stopped at this machine's mesh element ceiling of %llu "
-                "elements (%d element(s) added over %d bisection wave(s)), so the "
-                "element size AT the interface is %.4g mm. Free memory (the ceiling "
-                "is the study memory budget divided by the measured mesh cost per "
-                "element) or isolate a smaller assembly — %.4g mm is what this "
-                "ceiling affords here",
-                interface_size,
-                static_cast<unsigned long long>(
-                    refined_mesh->local_refine_element_ceiling),
-                refined_mesh->local_refine_elems_added,
-                refined_mesh->local_refine_waves, achieved, achieved);
-          else {
-            // ── The remedy has to be a LEGAL value, and it was not ───────────
-            // `interface_size_mm` becomes the h_min of the mesher's own graded
-            // size field, whose h_max is the background, so a request ABOVE the
-            // background is not a coarser request — it is an illegal one
-            // (`GradedSizing: need 0 < h_min <= h_max`, reproduced on a rover
-            // hinge saddle at a 1.2 mm background). Advising "pass `achieved` or
-            // coarser" when `achieved` exceeded the background therefore closed
-            // the box: every request at or below the background was refused as
-            // undeliverable and every request above it mesh-FAILED, which is the
-            // "no legal value exists" dead end for contact studies.
-            // The field now clamps h_min to the background (mesher.cpp
-            // local_size_field), so a coarse request is legal and trivially met;
-            // this text must still only ever name a value inside (0, background].
-            const double background = refined_mesh->char_len_mm;
-            const double legal = std::min(achieved, background);
-            if (achieved <= background)
-              std::snprintf(
-                  text, sizeof(text),
-                  "contact.interface_size_mm = %.4g mm was not delivered: after "
-                  "%d bisection wave(s) the element size AT the interface is "
-                  "%.4g mm (background %.4g mm, the fill's own graded floor "
-                  "%.4g mm — bisection is what goes below that). The study is "
-                  "refused rather than solved on an interface coarser than it "
-                  "asked for. Legal remedies: pass interface_size_mm between "
-                  "%.4g mm and the %.4g mm background (it is the size field's "
-                  "h_min and must satisfy 0 < interface_size_mm <= "
-                  "mesh_size_mm), lower mesh_size_mm to about %.4g mm so the "
-                  "fill itself places the request, or re-isolate the bodies so "
-                  "the interface carries fewer candidate faces",
-                  interface_size, refined_mesh->local_refine_waves, achieved,
-                  background, background * 0.25, legal, background,
-                  4.0 * interface_size);
-            else
-              std::snprintf(
-                  text, sizeof(text),
-                  "contact.interface_size_mm = %.4g mm was not delivered: after "
-                  "%d bisection wave(s) the element size AT the interface is "
-                  "%.4g mm, which is COARSER than the %.4g mm background itself "
-                  "— the faces carrying this interface are stretched, not merely "
-                  "unrefined, so no interface_size_mm is deliverable here "
-                  "(the request is the size field's h_min and must satisfy "
-                  "0 < interface_size_mm <= mesh_size_mm, so nothing above the "
-                  "background is legal either). Legal remedies: lower "
-                  "mesh_size_mm to about %.4g mm so the fill places the request "
-                  "on its own lattice, or re-isolate the bodies so the interface "
-                  "carries fewer candidate faces",
-                  interface_size, refined_mesh->local_refine_waves, achieved,
-                  background, 4.0 * interface_size);
-          }
-          err = text;
-          // What the mesher itself hit, when it hit something nameable (a
-          // bisection closure that could not conform, a wave that grew nothing):
-          // the refusal is only actionable if it says so.
-          if (!refined_mesh->local_refine_limit.empty())
-            err += " — " + refined_mesh->local_refine_limit;
-          return false;
-        }
-        mesh = refined_mesh;
-      }
-    }
+    const auto mesh = mesh_step_part(study, options, finer, quality.governor, err);
+    if (!mesh) return false;
     points = mesh->points;
     tets = mesh->tets;
     nodes_per_elem = mesh->nodes_per_elem;
@@ -2006,6 +2014,11 @@ void add_midside_face_nodes(const std::vector<int>& tets, int nodes_per_elem,
 
 int mesh_order_of(const json& study) {
     return study.value("mesh_order", study.value("order", 2));
+}
+
+std::shared_ptr<const MeshOut> mesh_of_study(const json& study, const MeshOptions& options, std::string& error) {
+    json governor;
+    return mesh_step_part(study, options, nullptr, governor, error);
 }
 
 MeshOptions mesh_options_from_study(const json& study) {

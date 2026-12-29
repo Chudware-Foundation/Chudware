@@ -2170,8 +2170,8 @@ void simVisualTick(AppState& st) {
     case 7: {
         if (!st.colormapOn) {
             checkAxes(st);
-            // The answer of a vibration study is a curve: it solves no field for the part.
-            if (!sm.activeOverlayPath().empty() || s.name.rfind("modal", 0) == 0) problem("the result is on screen without colours");
+            // The answer of a vibration study can be a curve alone, without a field for the part.
+            if (!sm.activeOverlayPath().empty() || std::string(s.command ? s.command : "") != "sim_new_freqresp") problem("the result is on screen without colours");
             to(9);
             return;
         }

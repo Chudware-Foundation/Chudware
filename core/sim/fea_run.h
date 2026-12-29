@@ -29,6 +29,9 @@ struct MeshOut;
 struct MeshOptions;
 // One study-option parser shared by the solve and its cached display mesh.
 MeshOptions mesh_options_from_study(const nlohmann::json& study);
+// The mesh that a study of a STEP part is solved on, finer where its bolts and contact faces ask for it. Whoever draws a
+// result uses this one: another mesh has other nodes. Null with a reason in `error`.
+std::shared_ptr<const MeshOut> mesh_of_study(const nlohmann::json& study, const MeshOptions& options, std::string& error);
 // 2 (quadratic) unless the study asks for linear elements.
 int mesh_order_of(const nlohmann::json& study);
 // Shared mesh-only and solved-study governor evidence (RSS is pre-assembly).
