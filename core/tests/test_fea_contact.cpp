@@ -3507,6 +3507,26 @@ TEST_CASE("bolts: a mesh too fine for the memory gets larger seats instead of a 
     CHECK(std::get<1>(solve(sized, 0.0, refusal)).size() == 1);
 }
 
+// The element-count model knows no contact and no bolts: two bolted plates that it put at 2.4 GB took 7.3.
+TEST_CASE("bolts: memory is planned with what the contact and the bolts join, not from the element count alone") {
+    BoltedRings rings;
+    rings.study["bolts"][0]["preload_n"] = 21000;  // no other test has this study, so it is not in the cache
+    const uint64_t model = chudware::governor::fea_peak_bytes(rings.study["tets"].size() / 4, 4, 3);
+    static uint64_t ram = 0;  // half of it is the budget
+    const MemoryProbeScope small([] { return chudware::governor::HostMem{ram, 0}; });
+    ram = 6 * model;
+    const auto planned = rings.run(0, 0);
+    INFO("model ", model, " bytes, ", planned.value("error", std::string()));
+    REQUIRE(planned["provenance"]["governor"].contains("symbolic_estimate_gb"));
+    CHECK(planned["provenance"]["governor"]["symbolic_estimate_gb"].get<double>() > 0.0);
+    // Its frequencies need the direct solver, so where that does not fit they are refused before the bolts are tightened.
+    ram = 2 * model + 2;
+    rings.study["material"]["density_g_cm3"] = 7.85;
+    const auto refused = chudware::sim::fea_run_modal(rings.study, 3);
+    CHECK(refused["ok"] == false);
+    CHECK_MESSAGE(chudware::governor::is_refusal(refused.value("error", std::string())), refused.value("error", std::string()));
+}
+
 TEST_CASE("bolts: a head may press as hard as the calculator allows, and no harder") {
     // Without washers an M10 head presses 28 kN on the part with more than its 250 MPa yield
     // strength and less than the 400 MPa ultimate strength that A36 has in the library.

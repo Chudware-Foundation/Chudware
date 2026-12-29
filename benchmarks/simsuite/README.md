@@ -40,7 +40,8 @@ Rules:
 - **Resource guard**: `run_all.py` installs `resguard` (this dir) before any
   module loads — it caps solver thread pools to a fraction of the machine's
   cores, watchdogs the RSS of the whole process tree (ccx/foam children
-  included), and aborts the run before the OS starts swapping. Budgets scale
+  included), tells the engine to plan its solves for 70 % of the budget, and
+  aborts the run before the OS starts swapping. Budgets scale
   with the host (defaults: 50% of RAM, 75% of cores, 6 GB OS headroom) and are
   tunable via `SIMSUITE_MEM_FRAC` / `SIMSUITE_MEM_CAP_GB` / `SIMSUITE_HEADROOM_GB`
   / `SIMSUITE_CPU_FRAC` / `SIMSUITE_RLIMIT` — so the same suite runs on a 16 GB

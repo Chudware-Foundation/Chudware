@@ -19,7 +19,9 @@ Enforcement is layered:
      a flag (`should_abort()`); at 100% it kills child processes and raises
      KeyboardInterrupt in the main thread so the runner records a module
      error and the OS stays alive.
-  3. On POSIX, RLIMIT_AS (budget + slack) backstops native allocations the
+  3. The engine is told to plan its solves for 70 % of the budget (CHUDWARE_MEM_CAP_GB), so that it takes
+     a coarser mesh or refuses before the watchdog has to step in.
+  4. On POSIX, RLIMIT_AS (budget + slack) backstops native allocations the
      watchdog can't interrupt mid-solve. Children inherit it.
 
 Bench modules can also size cases to the box:
@@ -249,6 +251,18 @@ def _apply_thread_env(workers: int) -> None:
         os.environ.setdefault(var, str(workers))
 
 
+def _apply_engine_cap(budget: Budget) -> None:
+    """Have the engine plan its solves below this budget.
+
+    By itself it plans up to the same half of the RAM, and the tree also holds the test process and its workers. A
+    solve that the engine allowed then ran into the hard limit.
+    """
+    cap = 0.7 * budget.mem_bytes / _GB
+    given = _env_f("CHUDWARE_MEM_CAP_GB", 0.0)  # a test worker inherits the one of the process that started it
+    if not 0.0 < given <= cap:
+        os.environ["CHUDWARE_MEM_CAP_GB"] = f"{cap:.2f}"
+
+
 def _apply_rlimit(budget: Budget) -> None:
     if os.environ.get("SIMSUITE_RLIMIT", "1") != "1" or os.name != "posix":
         return
@@ -275,6 +289,7 @@ def install() -> Budget:
     budget = compute_budget()
     _state["budget"] = budget
     _apply_thread_env(budget.workers)
+    _apply_engine_cap(budget)
     _apply_rlimit(budget)
     wd = _Watchdog(budget)
     _state["watchdog"] = wd

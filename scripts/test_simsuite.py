@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -102,3 +104,19 @@ def test_provenance_hashes_loaded_engine_without_loading_one(monkeypatch, tmp_pa
     library.write_bytes(b"loaded build")
     bridge._dll = SimpleNamespace(_name=str(library))
     assert run_all._provenance()["core_bridge_sha256"] == hashlib.sha256(b"loaded build").hexdigest()
+
+
+def test_the_engine_plans_below_the_guards_own_limit(monkeypatch):
+    sys.path.insert(0, str(Path(run_all.__file__).parent))
+    try:
+        import resguard
+    finally:
+        sys.path.pop(0)
+    budget = resguard.Budget(mem_bytes=8 * 2**30, soft_bytes=0, total_bytes=16 * 2**30, workers=1)
+    for given, planned in ((None, 5.6), ("7", 5.6), ("2", 2.0)):  # a lower cap of the user stays
+        if given is None:
+            monkeypatch.delenv("CHUDWARE_MEM_CAP_GB", raising=False)
+        else:
+            monkeypatch.setenv("CHUDWARE_MEM_CAP_GB", given)
+        resguard._apply_engine_cap(budget)
+        assert float(os.environ["CHUDWARE_MEM_CAP_GB"]) == planned

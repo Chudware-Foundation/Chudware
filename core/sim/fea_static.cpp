@@ -4145,7 +4145,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                    (llt.factor_entries() + llt.update_entries_peak()) * sizeof(double),
                                "contact factorization", why)
                          : kind == SolverKind::Supernodal)) {
-                    prof.note("contact faces: %.3g of %.3g multiplications per step", llt.changing_work(), llt.work());
+                    prof.note("contact faces: %.3g of %.3g multiplications per step, factor %.2f GB and %.2f GB beside it, %.2f GB before", llt.changing_work(),
+                              llt.work(), llt.factor_entries() / 134217728.0, llt.update_entries_peak() / 134217728.0,
+                              chudware::governor::process_rss_bytes() / 1073741824.0);
                     solver = std::move(keeps);
                     symbolic_ok = can_keep = true;
                 }
