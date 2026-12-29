@@ -1275,6 +1275,24 @@ Best time in seconds on a 22-thread Windows laptop, three alternating rounds of 
 
 82 exports had the same files and replies both ways, and 83 imports stored byte-identical geometry.
 
+### SAT files with many solids
+
+Every SAT export is read back too, and the reader healed and checked the bodies one after another.
+It now builds all bodies first and heals them at the same time (`Reader::heal_lump` in
+`acis_read.cpp`), then puts them together in the order of the file. A file with wires, or whose
+bodies share an edge or a vertex, is read in the old order, because healing changes edges in place.
+
+Best time in seconds on a 22-thread Windows laptop, three alternating rounds of three:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Export 240 solids, 3 MB file | 3.32 | 2.34 |
+| Export 30 placed parts | 0.21 | 0.11 |
+| Import 240 solids | 4.86 | 3.74 |
+
+82 exports and 82 imports gave the same results both ways, except for the time of day in the
+file's header.
+
 ## CPU and memory limits
 
 The automatic solver budget starts with the CPUs available to the process.
