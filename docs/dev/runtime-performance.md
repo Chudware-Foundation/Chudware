@@ -1235,6 +1235,28 @@ smaller cases below the direct solver crossover were within 5% of their
 original elapsed times over six alternating batches. Peak commit for these
 cases fell by 29–45%.
 
+### STEP files with many solids
+
+While reading a STEP file, the kernel repairs each solid, one after another. That was more than
+half of the reading, for imports and for the read-back that proves every export.
+`step_solids_together` has the reader leave the repair out and then runs the same one, with the
+same tolerances, on several solids at once. A file with anything but separate solids, or with
+fewer than four, is still read the old way. After a rebuild with eight or more new bodies, their
+validity checks also run at the same time (`exact_geometry_stats`).
+
+Best time in seconds on a 22-thread Windows laptop, three alternating rounds of four imports and
+two of the exports:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Import 240 solids, 16 MB file | 4.79 | 3.98 |
+| Import 30 placed parts, 1 MB file | 0.57 | 0.51 |
+| Export an assembly of 240 components | 3.39 | 2.77 |
+
+83 files with 646 bodies were stored with byte-identical geometry, names and measurements both
+ways. More threads would not help much: the kernel counts references to one shared allocator in
+every small list it makes, and the threads compete for that counter.
+
 ## CPU and memory limits
 
 The automatic solver budget starts with the CPUs available to the process.
