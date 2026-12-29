@@ -289,6 +289,30 @@ TEST_CASE("a clamped round plate under pressure peaks at its rim") {
   CHECK(s["max_von_mises_mpa"].get<double>() == doctest::Approx(exact).epsilon(0.06));
 }
 
+TEST_CASE("the clamped end of a pulled tube") {
+  // The clamp keeps the wall from getting narrower, which bends it, and the bending dies out within two wall thicknesses.
+  // Shell theory, less what the wall has more of on its outside: 0.951, from axisymmetric elements of our own.
+  double size = 0.0;
+  SUBCASE("2 mm") { size = 2.0; }
+  SUBCASE("3 mm") { size = 3.0; }
+  const double outer = 15.0, inner = 13.0, length = 40.0, pull = 100.0;
+  const double exact = 0.951 * pull * (1.0 + 0.3 * std::sqrt(3.0 / (1.0 - 0.09))) * std::sqrt(1.0 - 0.3 + 0.09);
+  const auto ring = [&](double z) {
+    return face([=](double u, double v) {
+      const double r = inner + (outer - inner) * v;
+      return json{r * std::cos(2 * kPi * u), r * std::sin(2 * kPi * u), z};
+    });
+  };
+  const json out = solve(BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(outer, length).Shape(), BRepPrimAPI_MakeCylinder(inner, length).Shape()).Shape(),
+                         "chudware_fixed_face_tube.step", size, ring(0.0),
+                         json{{"faces", ring(length)}, {"type", "force"}, {"vector", {0.0, 0.0, pull * kPi * (outer * outer - inner * inner)}}});
+  const json& s = out["summary"];
+  MESSAGE("tube: peak " << s["max_von_mises_mpa"] << ", raw " << s["max_von_mises_raw_mpa"] << ", error " << s["peak_stress_mesh_error_percent"] << ", exact " << exact);
+  CHECK(s["max_von_mises_mpa"].get<double>() > 0.98 * exact);
+  CHECK(s["max_von_mises_mpa"].get<double>() < 1.06 * exact);
+  CHECK(s["min_fos"].get<double>() == doctest::Approx(250.0 / s["max_von_mises_mpa"].get<double>()).epsilon(1e-3));
+}
+
 TEST_CASE("thicker clamped plates on coarse elements") {
   double thick = 0.0, size = 0.0;
   SUBCASE("6 mm") { thick = 6.0, size = 4.2; }

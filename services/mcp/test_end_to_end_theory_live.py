@@ -171,6 +171,17 @@ def test_pressurised_tube(tools, tmp_path):
     assert math.sqrt(np.mean((stress - theory) ** 2)) < 0.02 * exact
 
 
+def test_a_tube_that_shakes_slowly_reads_as_under_its_weight(tools):
+    """The bending at its clamped end dies out within two wall thicknesses, so only the forces of the clamp show it."""
+    doc = _part(tools, "e2e slow tube", {"op": "add_feature", "feature": {"type": "cylinder", "name": "Tube", "at": [0, 0, 0], "params": {"radius": 15, "height": 60}}},
+                {"op": "add_feature", "feature": {"type": "cylinder", "name": "Bore", "at": [0, 0, 0], "mode": "cut", "params": {"radius": 13, "height": 100}}})
+    weight = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-z"], body_loads={"gravity_g": [100, 0, 0]}, mesh_size_mm=3)["summary"]
+    sine = _run(tools, "run_fea_frequency_response", doc_id=doc, material=STEEL, fixtures=["-z"], base_accel_g=100, excitation_dir=[1, 0, 0],
+                sweep_hz=[0.5, 1.0], mesh_size_mm=3)["shaking"]["sine"]
+    assert sine["max_von_mises_mpa"] == pytest.approx(weight["max_von_mises_mpa"], rel=0.005)
+    assert weight["max_von_mises_mpa"] > 1.5 * weight["max_von_mises_masked_mpa"]
+
+
 def test_a_shelf_bends_under_its_own_weight(tools):
     """Euler-Bernoulli: stress 3 rho g L^2 / h at the wall, end down by 3 rho g L^4 / (2 E h^2) and a little shear."""
     length, high, g = 300.0, 10.0, 20.0

@@ -77,6 +77,10 @@ class Response {
 public:
     Response(const ShakenPart& part, const BaseMotion& motion) : part_(part), motion_(motion) {
         nodes_ = part.points.size() / 3;
+        poisson_.assign(nodes_, part.nu);
+        for (std::size_t e = 0; e < part.materials.elem_material.size() && 10 * e + 9 < part.tets.size(); ++e)
+            for (std::size_t j = 0; j < 10; ++j)
+                poisson_[static_cast<std::size_t>(part.tets[10 * e + j])] = part.materials.materials[part.materials.elem_material[e]].nu;
         const std::size_t modes = part.freqs_hz.size();
         if (part.tets.empty() || part.tets.size() % 10 != 0 || part.steady_shape.size() != 3 * nodes_ ||
             part.mode_shapes.size() != modes * 3 * nodes_ || part.participation.size() != 3 * modes) {
@@ -167,6 +171,8 @@ public:
         std::vector<double> u;
         std::vector<Six> stress;
         std::vector<double> scatter;
+        std::vector<double> held;  // n*3, N: the force of the supports, empty where it is not known
+        bool heated = false;
     };
     // The materials, with the heat of `load` times the steady load.
     FeaMaterials under(double load) const {
@@ -187,6 +193,17 @@ public:
             for (std::size_t i = 0; i < m.u.size(); ++i) m.u[i] += load * (*part_.load_shape)[i];
         m.stress = fea_nodal_stress(part_.points, part_.tets, part_.E_mpa, part_.nu, under(load), m.u.data(), &m.scatter);
         for (std::size_t i = 0; i < eased_.size(); ++i) m.stress[i] += load * eased_[i];
+        const bool under_load = loaded() && load != 0.0;
+        m.heated = under_load && part_.load_heat;
+        if (!part_.held_dofs || !part_.held_force || part_.held_force->cols() != static_cast<Eigen::Index>(terms()) ||
+            part_.held_steady.size() != part_.held_force->rows() || (under_load && !part_.held_load))
+            return m;
+        Eigen::VectorXd force = weights(0) * part_.held_steady;
+        if (terms() > 1) force += part_.held_force->rightCols(weights.size() - 1) * weights.tail(weights.size() - 1);
+        if (under_load) force += load * *part_.held_load;
+        m.held.assign(3 * nodes_, 0.0);
+        for (std::size_t i = 0; i < part_.held_dofs->size(); ++i)
+            if (const auto dof = static_cast<std::size_t>((*part_.held_dofs)[i]); dof < m.held.size()) m.held[dof] += force(static_cast<Eigen::Index>(i));
         return m;
     }
     // The steady load alone.
@@ -204,8 +221,20 @@ public:
             for (std::size_t i = 0; i < nodes_; ++i)
                 s[k][i] = m.stress[i](static_cast<Eigen::Index>(k)) / (strength ? (*strength)[i] : 1.0);
         }
-        return fixed_face_stress(part_.points, part_.tets, part_.fixed_nodes,
-                                 {&s[0], &s[1], &s[2], &s[3], &s[4], &s[5]}, [](int) { return 0.0; });
+        std::vector<double> held = m.held;
+        for (std::size_t i = 0; strength && i < held.size(); ++i) held[i] /= (*strength)[i / 3];
+        FixedFaceStress face = fixed_face_stress(part_.points, part_.tets, part_.fixed_nodes,
+                                                 {&s[0], &s[1], &s[2], &s[3], &s[4], &s[5]}, [](int) { return 0.0; }, held,
+                                                 m.heated ? std::function<double(int)>() : [&](int node) { return poisson_[static_cast<std::size_t>(node)]; });
+        face.tension_mpa = std::max(face.tension_mpa, face.forces_tension_mpa);
+        if (face.forces_mpa > face.von_mises_mpa) {
+            face.von_mises_mpa = face.forces_mpa;
+            face.node = face.forces_node;
+            face.error_gain = face.curve = 1.0;
+        } else {
+            face.forces_error_percent = -1.0;
+        }
+        return face;
     }
     static void read_from(const FixedFaceStress& face, ShakenStress& out) {
         out.held_node = face.node;
@@ -213,6 +242,7 @@ public:
         out.held_error_gain = face.error_gain;
         out.held_curve = face.curve;
         out.held_too_coarse = face.too_coarse;
+        out.held_forces_error = face.forces_error_percent;
     }
 
     // `swing`: what swings at each node, and `held_swing`, `held_steady` at the held faces. `left`: what the steady load
@@ -235,8 +265,11 @@ public:
         const bool feature = beside >= 0 && !(out.von_mises[static_cast<std::size_t>(beside)] < anywhere);
         const bool at_clamp = !counted_[top] && !feature;
         const double curve = out.held_curve;
+        const auto believe = [&](double read, double highest) {  // the forces need no limit
+            return out.held_forces_error >= 0.0 ? read : believed_at_face(read, highest, at_clamp, out.held_too_coarse, curve);
+        };
         if (out.held_mpa > 0.0) {
-            const double believed = believed_at_face(out.held_mpa, anywhere, at_clamp, out.held_too_coarse, curve);
+            const double believed = believe(out.held_mpa, anywhere);
             out.held_curve = std::max(1.0, believed / out.held_mpa);
             held_swing *= believed / out.held_mpa;
             held_steady *= believed / out.held_mpa;
@@ -247,7 +280,7 @@ public:
             double highest = 0.0;  // of what swings alone: the nodes at a clamp read the steady pull there too low
             for (std::size_t i = 0; i < nodes_; ++i)
                 highest = std::max(highest, out.used[s][i] * (left.empty() ? 1.0 : strengths[s][i] / part_.strengths[s].limit[i]));
-            out.held_used[s] = believed_at_face(out.held_used[s], highest, at_clamp, out.held_too_coarse, curve) / (left.empty() ? 1.0 : left[s]);
+            out.held_used[s] = believe(out.held_used[s], highest) / (left.empty() ? 1.0 : left[s]);
         }
         if (feature && counts_beside_clamp(anywhere, out.held_mpa, most)) {
             out.counted[static_cast<std::size_t>(beside)] = 1;
@@ -273,6 +306,7 @@ private:
     const ShakenPart& part_;
     const BaseMotion& motion_;
     std::size_t nodes_ = 0;
+    std::vector<double> poisson_;  // at each node
     std::vector<std::vector<Six>> stress_;
     std::vector<Six> still_;
     std::vector<Six> eased_;  // what is left out of it, n or empty

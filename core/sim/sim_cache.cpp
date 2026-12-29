@@ -141,7 +141,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /106: large thin sheets get elements wider than they are thick.
 // /107: large box-shaped thin parts get the same mesh however much memory is free.
 // /108: the stress at a clamp follows the curve of the bending.
-constexpr const char* kCacheSchema = "chudware-simcache/108";
+// /109: the forces of the clamp give the stress at its edge.
+constexpr const char* kCacheSchema = "chudware-simcache/109";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

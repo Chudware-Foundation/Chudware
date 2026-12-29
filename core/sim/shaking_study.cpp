@@ -40,7 +40,7 @@ double mesh_error_percent(const ShakenStress& r, const std::vector<std::uint8_t>
     if (high == 0 || !(peak > 0.0)) return std::nan("");
     const double error = 100.0 * std::sqrt(squares / high) / peak;
     constexpr double kReadingAtFace = 5.0;  // as in a static study
-    return r.held_mpa > peak ? error * r.held_error_gain + kReadingAtFace + curve_error(r.held_curve) : error;
+    return r.held_mpa > peak ? error * r.held_error_gain + kReadingAtFace + curve_error(r.held_curve) + std::max(r.held_forces_error, 0.0) : error;
 }
 
 std::string time_text(double s) {

@@ -70,6 +70,7 @@ struct ShakenStress {
     double held_error_gain = 1.0;       // FixedFaceStress::error_gain of the strongest state
     double held_curve = 1.0;           // FixedFaceStress::curve of the strongest state, as far as it counts
     bool held_too_coarse = false;
+    double held_forces_error = -1.0;    // FixedFaceStress::forces_error_percent where the forces of the clamp gave it, else -1
     std::vector<std::vector<double>> used;  // for each of ShakenPart::strengths, n: the share of it in use, for a sine
                                             // the most of all its frequencies
     std::vector<double> held_used;          // and at a held face
@@ -126,6 +127,12 @@ struct ShakenPart {
     // MPa: what tight bolts press on the metal between head and nut (LoadState::squeeze). It is left out of the stress that stays.
     const std::array<std::vector<double>, 6>* load_squeeze = nullptr;
     std::vector<std::uint8_t> unjudged = {};  // n, or empty: 1 where the mesh shows no real stress, as under a weld bead
+    // The forces of the supports on the part in each of these movements, N: FeaModalResult::held_dofs, held_force (its first
+    // column is `held_steady` here) and held_load. Null where they are not known.
+    const std::vector<int>* held_dofs = nullptr;
+    const Eigen::MatrixXd* held_force = nullptr;
+    Eigen::VectorXd held_steady = {};
+    const Eigen::VectorXd* held_load = nullptr;
 };
 
 // Seconds until random shaking cracks a place. `used` is the root mean square of what swings as a share of the endurance

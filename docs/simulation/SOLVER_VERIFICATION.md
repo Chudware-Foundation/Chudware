@@ -1615,6 +1615,30 @@ On its automatic mesh a plain plate now has two elements through its thickness w
 walls have; before it had one. A square plate of 100 x 8 mm reads 8 % under thin-plate theory on the automatic mesh and 3 % under it on the finest:
 that thick, theory itself is about 3 % too high.
 
+Some bending dies out before any line can catch it. A tube that is pulled gets narrower, its clamp does not let it, and the
+wall bends within about two wall thicknesses. So the solver also takes the forces with which the clamp holds the part. They are
+nearly exact on any mesh. Over a piece of the edge about as wide as the wall is thick to either side, it finds the evenly rising
+stress with the same force and the same moment, as the stress of a wall is split into a pull and a bending part. The higher
+of the two results counts. Peak stress:
+
+| Part | Element size | Line and curve alone | With the forces |
+|---|---|---|---|
+| Tube, 30 mm outside, 2 mm wall, pulled | 2 mm | −7 %, no warning | +3 % |
+| The same | automatic | −7 %, no warning | +2 % |
+| Tube, 60 mm outside, 2 mm wall, pulled | 3 mm | −2 % | +3 % |
+| Tube, 30 mm outside, 4 mm wall, pulled | automatic | −13 %, no warning | +1 % |
+| The same | 4 mm | +4 % | +4 % |
+| Square plate, 100 x 4 mm, pressure | 4 mm, one element thick | −7 % | 0 % |
+| Sheet 20 x 3 mm, 100 mm long, side force | 1 to 3 mm | −1 to +3 % | +4 to +6 % |
+
+The sheet and the plate are held against theory. The tubes are held against a separate axisymmetric calculation with elements of its
+own: the evenly rising stress across the wall with the force and moment that it finds at the clamp. Taken for each millimeter around
+the middle of the wall, its force and moment are those of shell theory within 0.5 % for a 2 mm wall and 2 % for a 4 mm wall. But the wall has more area outside than
+inside, which shell theory leaves out, so its stress there is 2 to 9 % above the real one.
+
+The forces are used in static and vibration studies with ten-node elements that do not yield. A part that shakes slowly at 100 g now reads the
+same as one under 100 times its weight, within 0.3 %. Before, the clamped end of a tube read 14 % lower in the vibration study.
+
 Where a hole, a dip or a groove is close to the clamp, such a line runs through its stress and leads far too high. So the
 reading has a limit: 1.2 times the highest stress of any node when that node is beside the clamp and no such feature, 1.05 times where the
 elements are larger than the part is thick, and else that stress itself. Above the limit, the highest node counts. Until December 27, 2026

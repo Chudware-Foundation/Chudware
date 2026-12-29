@@ -20,17 +20,27 @@ struct FixedFaceStress {
     double min_fos = 15.0;       // lowest yield over stress, 0 to 15
     double error_gain = 1.0;     // how often an error of the stresses it was read from counts in von_mises_mpa
     double curve = 1.0;          // the stress there on a curve through a third distance over von_mises_mpa, 1 at least
+    // The stress at the edge of a fixed face that the forces of the clamp give, 0 where they give none, with its node, pull
+    // and lowest safety factor. See clamp_force_stress in the .cpp.
+    double forces_mpa = 0.0;
+    int forces_node = -1;
+    double forces_tension_mpa = 0.0;
+    double forces_min_fos = 15.0;
+    double forces_error_percent = 0.0;  // of it, on elements this coarse
     bool too_coarse = false;     // read where the elements are larger than the part is thick
     // Per node: 1 on a fixed face that has at least one line that could be read.
     std::vector<std::uint8_t> read;
 };
 
 // Ten-node tets only. `stress` is the averaged nodal tensor: xx, yy, zz, xy, yz, xz.
-// `yield_of` gives the yield strength at a node, 0 where none is known.
+// `yield_of` gives the yield strength at a node, 0 where none is known. `held_force`: the force of the clamp on each node,
+// three numbers a node, empty where it is not known. `poisson_of`: Poisson's ratio at a node, none for a heated part.
 FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::vector<int>& tets,
                                   const std::vector<int>& fixed_nodes,
                                   const std::array<const std::vector<double>*, 6>& stress,
-                                  const std::function<double(int)>& yield_of);
+                                  const std::function<double(int)>& yield_of,
+                                  const std::vector<double>& held_force = {},
+                                  const std::function<double(int)>& poisson_of = {});
 
 // How much of a stress `read` at a fixed face counts when `highest` is the highest of all nodes. On coarse elements the
 // averaged stress misses the peak of a plain clamp, and the reading came out up to 1.16 times as high and within 5 % of

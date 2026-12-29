@@ -7061,11 +7061,17 @@ static nlohmann::json fea_run_static_impl(
         notes.push_back("The peak stress, the hot spots and the safety factor leave out the bodies whose material is stiffer in some "
                         "directions. Their stresses are in `directional`, each against its own strength.");
     FixedFaceStress at_fixture;
+    std::vector<double> held_force(points.size(), 0.0);
+    for (std::size_t i = 0; i < r.held_dofs.size(); ++i)
+        if (const auto dof = static_cast<std::size_t>(r.held_dofs[i]); dof < held_force.size()) held_force[dof] += r.held_force[i];
     if (nodes_per_elem == 10 && !plastic_enabled && r.summary_excluded_nodes > 0)
         at_fixture = fixed_face_stress(
             points, tets, clamped,
             {&r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz}, [&](int node) {
                 return per_body_material ? element_materials.materials[node_material_id(node)].yield_mpa : yield_mpa;
+            }, held_force,
+            has_heat_load(study) ? std::function<double(int)>() : [&](int node) {
+                return per_body_material ? element_materials.materials[node_material_id(node)].nu : nu;
             });
     // The highest stress of the whole part lies in those rows, but not on the face: then it is no error of the clamp
     // but a hole, a notch or a dip of the part, and it counts.
@@ -7094,6 +7100,13 @@ static nlohmann::json fea_run_static_impl(
         at_fixture.min_fos = 1.0 / believed_at_face(1.0 / at_fixture.min_fos, 1.0 / r.min_fos_raw, highest_at_clamp, at_fixture.too_coarse,
                                                     at_fixture.min_fos < 15.0 ? curve : 1.0);
     at_fixture.curve = straight > 0.0 ? std::max(1.0, at_fixture.von_mises_mpa / straight) : 1.0;  // as far as it counts
+    if (at_fixture.forces_mpa > at_fixture.von_mises_mpa) {
+        at_fixture.von_mises_mpa = at_fixture.forces_mpa;
+        at_fixture.node = at_fixture.forces_node;
+        at_fixture.curve = 1.0;
+        at_fixture.error_gain = 1.0;  // not read from stresses
+    }
+    at_fixture.min_fos = std::min(at_fixture.min_fos, at_fixture.forces_min_fos);
     const bool peak_at_fixture = at_fixture.von_mises_mpa > masked_peak;
     r.max_von_mises_mpa = std::max(masked_peak, at_fixture.von_mises_mpa);
     r.min_fos = std::min(masked_fos, at_fixture.min_fos);
@@ -7722,7 +7735,8 @@ static nlohmann::json fea_run_static_impl(
                             "the part is thick, so it can be far off. Use smaller elements, at most half the thickness");
         } else if (high > 0 && peak > 0.0) {
             double error = 100.0 * std::sqrt(squares / high) / peak;
-            if (read_at_face) error = error * at_fixture.error_gain + kReadingAtFace + chudware::sim::curve_error(at_fixture.curve);
+            if (read_at_face) error = error * at_fixture.error_gain + kReadingAtFace + chudware::sim::curve_error(at_fixture.curve) +
+                                            (at_fixture.node == at_fixture.forces_node && at_fixture.curve == 1.0 ? at_fixture.forces_error_percent : 0.0);
             out["summary"]["peak_stress_mesh_error_percent"] = round_nd(error, 2);
             if (error > 10.0)
                 texts.push_back("peak_stress_coarse: the mesh can throw the peak stress and the safety factor off by more "
@@ -8830,9 +8844,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                              bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
                              heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},
                             held, std::nullopt});
+            if (r.held_force.cols() > 0) axes.back().part.held_steady = r.held_force.col(0);
         }
         for (chudware::sim::ShakenAlong& at : axes) {
             at.part.unjudged = unjudged;
+            at.part.held_dofs = &r.held_dofs;
+            at.part.held_force = &r.held_force;
+            if (loaded && !bolted) at.part.held_load = &r.held_load;
             if (!directional.empty()) at.directional = chudware::sim::directions_while_shaken(directional, at.part);
         }
         if (welded) {
