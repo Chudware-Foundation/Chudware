@@ -234,16 +234,20 @@ bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& err
 MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across) {
     constexpr double kNodesPerCell = 125.0, kBudget = 100000.0;  // of nodes, which many bolts share
     MeshLocalRefine out;
-    double area = 0.0, joints = 0.0;
+    double area = 0.0, joints = 0.0, joint_radii = 0.0;
     for (const BoltSpec& b : bolts) {
         const double size = b.seat_radius / across;
         out.size_mm = out.size_mm > 0.0 ? std::min(out.size_mm, size) : size;
         area += (b.tapped ? 1.0 : 2.0) * kPi * b.seat_radius * b.seat_radius;
+        joints += static_cast<double>(b.joints_mm.size());
+        joint_radii += 0.5 * b.d * static_cast<double>(b.joints_mm.size());
     }
-    out.size_mm = std::max(out.size_mm, std::sqrt(kNodesPerCell * area / kBudget));
-    for (const BoltSpec& b : bolts)  // two elements around the hole, on both faces
-        joints += 2.0 * b.joints_mm.size() * kPi * (std::pow(0.5 * b.d + 2.0 * out.size_mm, 2) - 0.25 * b.d * b.d);
-    const bool room = kNodesPerCell * (area + joints) <= kBudget * out.size_mm * out.size_mm;
+    // Two elements of size s go around the hole of radius r on both faces of a joint, 8 pi (r s + s^2) more. The seats
+    // give way for them down to 4 elements: a thin joint gains more by it than the stress beside the seat loses.
+    const double wanted = out.size_mm, left = kBudget / kNodesPerCell - 8.0 * kPi * joints, half = 4.0 * kPi * joint_radii;
+    const double shared = left > 0.0 ? (half + std::sqrt(half * half + left * area)) / left : std::numeric_limits<double>::infinity();
+    const bool room = joints > 0.0 && shared <= std::max(1.0, across / 4.0) * wanted;
+    out.size_mm = std::max(wanted, room ? shared : std::sqrt(kNodesPerCell * area / kBudget));
     out.band_mm = 1.5 * out.size_mm;
     out.max_depth_mm = 3.0 * out.size_mm;
     out.label = "bolt seats";

@@ -5694,3 +5694,8 @@ force when it does not swing, without its motion as a whole. `shaking` has no `d
 A vibration study of the app says it per load: `loads[].swings: true` in the saved record, beside loads that stay. A record of the tools, which has
 `force`, is read as that. `sim_freq_response` takes `force_participation[n_modes]` in place of `participation`, `excitation_dir` and `base_accel_g`.
 With `base_motion.force`, `scatter.shaking` varies that force.
+
+## Contact pressure at the rim of a face (2026-12-29)
+
+`max_contact_pressure_mpa` is the value at the point of a slope fitted over 0.75 of an element size, no longer the plain average there. Inside a face both
+are the same. At a rim the average read 3 to 7 % low. `peak_pressure_loss` allows for a peak at a rim, where the average falls short by more. Names and units are unchanged.

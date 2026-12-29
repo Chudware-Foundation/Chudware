@@ -48,7 +48,7 @@ struct BoltSpec {
 // Finer elements under every head and nut, where the stress beside a bolt rises within a fraction of the seat: `across`
 // of them from the axis to the edge of the seat. Six, because fewer read about 6 % low beside it and more change little
 // (docs/simulation/SOLVER_VERIFICATION.md, "The metal under a tight bolt"). Around the hole in every joint too, where thin
-// parts press hardest, as long as the seats need not grow for it.
+// parts press hardest, as long as the seats keep 4 elements.
 constexpr double kSeatElements = 6.0;
 MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements);
 

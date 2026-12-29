@@ -495,7 +495,7 @@ struct FeaFrictionStart {
 
 // Per-body-pair contact aggregate. force_n is the resultant body A pushes onto body B
 // (compression only, so it always opposes penetration); contact_force_n is its
-// magnitude. max_contact_pressure_mpa is the peak of force over area, both averaged over
+// magnitude. max_contact_pressure_mpa is the peak of force over area, a slope fitted over
 // 0.75 of an element of the coarser side. It is 0.0 when no active pair carried an area.
 // contact_area_mm2 is the summed area of the ACTIVE pairs: the contact
 // patch this resultant is spread over, so contact_force_n / contact_area_mm2 is a
@@ -510,8 +510,8 @@ struct FeaContactGroup {
     double contact_force_n = 0.0;
     double contact_area_mm2 = 0.0;
     double max_contact_pressure_mpa = 0.0;
-    // How much lower the peak reads when averaged over twice the area, as a share of it. On a
-    // round contact that is about what the reported peak itself lacks.
+    // About the share that the reported peak lacks: how it falls when averaged over twice the area, scaled for a peak
+    // inside a face or at its rim.
     double peak_pressure_loss = 0.0;
     double max_penetration_mm = 0.0;
     // Friction only (FeaContactReport::friction). `friction_force_n` is the resultant A puts on B,

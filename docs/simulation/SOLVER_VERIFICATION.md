@@ -848,7 +848,8 @@ Until December 2026 a spring joined a node to the nearest node of the other face
 push on in lumps, and the stress right under a round contact could read twice too high (section 4).
 
 **Reported pressure** is force ÷ area. The push at one point carries the mesh's own ripple, so the peak is
-averaged over 0.75 of an element size around the point, the nearer the more. It is never reported below the
+averaged over 0.75 of an element size around the point, the nearer the more, with a slope fitted to it. At the rim of a face
+the points all lie to one side, and without the slope the rim got the lower pressure of what lies inside. It is never reported below the
 contact force ÷ the area in contact. Section 4 compares it with Hertz's exact solution for a sphere.
 
 **When only a few points touch.** A loose pin tilts until its ends bite at two or three points of the mesh. That is
@@ -916,6 +917,7 @@ faces together, of the work of the friction forces to the most work friction cou
 pushed straight along a flat face that is side load ÷ `μN`. The slip safety factor is its inverse.
 
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
+[C++] `contact: the highest pressure at the rim of a face is read at the rim, not averaged with what lies inside`
 [C++] `contact: a ring turns on its pin unless the load passes through the pin`
 [C++] `contact: a pin that tilts in its bore moves by the play, however few points touch`
 [C++] `contact: a pin of flat facets that touches at a few points is refused`
@@ -1123,7 +1125,7 @@ stress of `1.30 p₀` on unlike tet10 meshes, and the peak pressure was 10 to 14
 
 A contact that is small for the mesh reads lower, so the result says by how much. It averages the peak over
 twice the area as well: on a round contact the fall is about what the peak itself lacks
-(`peak_pressure_loss`). Above 5 % the result carries the warning `contact_pressure_coarse` with an element
+(`peak_pressure_loss`). A peak at the rim of a face lacks 2.4 times what that average falls, and the number allows for it. Above 5 % the result carries the warning `contact_pressure_coarse` with an element
 size to try. The same dome as a CAD part, through the mesher and the tool, contact radius 2 mm, exact peak
 1399 MPa, exact area 12.57 mm²:
 
@@ -1141,6 +1143,14 @@ anywhere from 15 to 50 %:
 |---|---|---|---|---|---|---|
 | Real gap | 8 % | 13 % | 30 % | 15 % | 22 % | 50 % |
 | Gap reported | 7 % | 22 % | 32 % | 39 % | 41 % | 43 % |
+
+**A peak at a rim.** Two square columns, 20 mm wide, one on the other under an eccentric push. Halfway up the pressure is `F/A + M x/I`,
+highest at one side:
+
+| Elements across | 3 | 4 | 6 |
+|---|---|---|---|
+| Highest pressure, now | 1.5 % low | 1.1 % low | 0.7 % low |
+| Before, as an average only | 7.0 % low | 5.0 % low | 3.2 % low |
 
 A quarter of the dome between two symmetry planes has its highest stress at `0.634 p₀` with 0.8 mm elements and
 `0.632 p₀` with 0.5 mm. Before it read `1.45 p₀` and `0.76 p₀`.
@@ -1602,9 +1612,12 @@ the edge of its seat. On the same joint, with both plates drilled:
 | 10 | 5 mm | 111 MPa | 7 % |
 
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 100,000
-nodes, so above three M5 bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
-Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as the budget has room beside the seats: with
-one or two M5 bolts. Thin parts press hardest there. Without them the pressure between two discs of 5 mm read 6 % low at the hole, and with more bolts it still does.
+nodes, so with several bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
+Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as four elements are left under each head: up to
+four M5 bolts with one joint each. Thin parts press hardest there. Without them the pressure between two discs of 5 mm reads 7 % low at the hole, and with more bolts it still does.
+With four and five elements under the head and these around the hole it reads 6 and 4 % low, and the highest stress changes by 2 %. Two plates of 5 mm under three bolts read 118 MPa
+at the hole without them and 122.5 MPa now, where the discs have 126. The stated `peak_pressure_loss` was 2 to 4 % in these cases, so it does not show all of it:
+the elements smooth the pressure themselves, and that no average of their forces can tell.
 
 Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.
 

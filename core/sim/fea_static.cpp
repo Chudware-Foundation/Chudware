@@ -5378,6 +5378,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         struct Push {
             Eigen::Vector3d at;
             double force = 0.0, area = 0.0, h = 0.0;
+            Eigen::Vector3d normal;
         };
         std::map<int, std::vector<Push>> pushes;
         double sum_normal = 0.0, sum_tangential = 0.0;
@@ -5393,7 +5394,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             FeaContactGroup& g = it->second;
             ++g.candidate_pairs;
-            pushes[cp.group].push_back({cp.at, 0.0, cp.area, cp.h});
+            pushes[cp.group].push_back({cp.at, 0.0, cp.area, cp.h, Eigen::Vector3d(cp.n[0], cp.n[1], cp.n[2])});
             if (contact_active.empty() || !contact_active[p]) continue;
             const auto du = pair_opening(cp, u_full);
             const double rel_n = along_normal(cp, du);
@@ -5419,34 +5420,58 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // Points at the same x stay in order, so equal runs add up the same way.
             std::stable_sort(points_in.begin(), points_in.end(),
                              [](const Push& a, const Push& b) { return a.at(0) < b.at(0); });
-            // The push at a single point carries the mesh's own ripple: average it, the nearer the more.
+            // The push at a single point carries the mesh's own ripple: average it, the nearer the more. At the rim of
+            // a face all that lies to one side, where the pressure has fallen, so a slope is fitted along with it.
             // Wider than this reads a round peak lower, narrower lets the ripple through
             // (Hertz case in test_fea_verification.cpp).
             constexpr double kRadius = 0.75;  // of the element
-            const auto pressure = [&](const Push& centre, double radius) {
-                if (!(radius > 0.0))  // hand-built springs carry no element size
-                    return centre.area > 0.0 ? centre.force / centre.area : 0.0;
+            struct Reading {
+                double fitted = 0.0, average = 0.0, one_sided = 0.0;  // the last: 0 inside a face, 1 at its rim
+            };
+            const auto pressure = [&](const Push& centre, double radius) -> Reading {
+                if (!(radius > 0.0)) {  // hand-built springs carry no element size
+                    const double at_point = centre.area > 0.0 ? centre.force / centre.area : 0.0;
+                    return {at_point, at_point, 0.0};
+                }
                 double force = 0.0, area = 0.0;
+                Eigen::Vector3d force_at = Eigen::Vector3d::Zero(), area_at = Eigen::Vector3d::Zero();
+                Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
                 for (auto it = std::lower_bound(points_in.begin(), points_in.end(), centre.at(0) - radius,
                                                 [](const Push& e, double x) { return e.at(0) < x; });
                      it != points_in.end() && it->at(0) <= centre.at(0) + radius; ++it) {
-                    const double weight = 1.0 - (it->at - centre.at).norm() / radius;
+                    Eigen::Vector3d away = (it->at - centre.at) / radius;
+                    const double weight = 1.0 - away.norm();
                     if (weight <= 0.0) continue;
+                    away -= away.dot(centre.normal) * centre.normal;
                     force += weight * it->force;
                     area += weight * it->area;
+                    force_at += weight * it->force * away;
+                    area_at += weight * it->area * away;
+                    spread += weight * it->area * away * away.transpose();
                 }
-                return area > 0.0 ? force / area : 0.0;
+                if (!(area > 0.0)) return {};
+                // Across a row of points there is no slope to find: this keeps it at zero there.
+                spread += 1e-3 * area * Eigen::Matrix3d::Identity();
+                const Eigen::Vector3d lean = spread.ldlt().solve(area_at);
+                constexpr double kHalfDisc = 1.0 / M_PI;  // how far off its middle the weight of half a disc lies
+                return {std::max(0.0, (force - lean.dot(force_at)) / (area - lean.dot(area_at))), force / area,
+                        std::min(1.0, area_at.norm() / area / kHalfDisc)};
             };
             const Push* top = nullptr;
             for (const Push& at : points_in) {
                 if (!(at.force > 0.0)) continue;
-                const double here = pressure(at, kRadius * at.h);
+                const double here = pressure(at, kRadius * at.h).fitted;
                 if (here > g.max_contact_pressure_mpa) g.max_contact_pressure_mpa = here, top = &at;
             }
-            // A round peak loses in proportion to the area averaged, so twice the area shows the loss.
-            if (top)
-                g.peak_pressure_loss = std::max(
-                    0.0, 1.0 - pressure(*top, kRadius * std::sqrt(2.0) * top->h) / g.max_contact_pressure_mpa);
+            // A round peak loses in proportion to the area averaged, so twice the area shows the loss. A peak at a rim
+            // loses in proportion to the radius, 1 / (sqrt(2) - 1) times what that shows. The fit takes back only a part
+            // of it: the elements themselves smooth the pressure too.
+            if (top) {
+                const Reading close = pressure(*top, kRadius * top->h);
+                const double fall = close.average - pressure(*top, kRadius * std::sqrt(2.0) * top->h).average;
+                const double full = close.average + (1.0 + std::sqrt(2.0) * close.one_sided) * std::max(0.0, fall);
+                g.peak_pressure_loss = full > 0.0 ? std::max(0.0, 1.0 - g.max_contact_pressure_mpa / full) : 0.0;
+            }
         }
         if (frictional) {
             std::map<int, std::vector<SlidePoint>> slide;

@@ -2221,6 +2221,36 @@ constexpr const char* kSqueezeWords = "more than 100 times the load";
 
 }  // namespace
 
+// A square column of two halves under an eccentric push: far from its ends the pressure is F/A + M x/I, highest at a rim.
+TEST_CASE("contact: the highest pressure at the rim of a face is read at the rim, not averaged with what lies inside") {
+    for (const int across : {3, 4, 6}) {
+        Mesh m;
+        add_box(m, across, across, 2 * across, 0, 0, 0, 20, 20, 40);
+        add_box(m, across, across, 2 * across, 0, 0, 40, 20, 20, 40);
+        m = quadratic(m, false);
+        const auto cand = fea_contact_candidates(m.points, m.tets, 10, kE, {});
+        REQUIRE_MESSAGE(cand.error.empty(), cand.error);
+        std::vector<double> forces(m.points.size(), 0.0);
+        const std::vector<int> top = nodes_at_z(m, 80.0);
+        double push = 0.0, moment = 0.0;
+        for (int nid : top) {
+            const double x = m.points[static_cast<std::size_t>(nid) * 3] - 10.0, f = 1000.0 * (1.0 + 0.05 * x) / static_cast<double>(top.size());
+            forces[static_cast<std::size_t>(nid) * 3 + 2] = -f;
+            push += f;
+            moment += f * x;
+        }
+        const double exact = push / 400.0 + moment * 10.0 / (20.0 * 8000.0 / 12.0);
+        FeaContactReport report;
+        const FeaStaticResult r = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0.0), forces, 10, {},
+                                                           cand.springs, FeaContactOptions{}, report);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        REQUIRE(report.groups.size() == 1);
+        const double off = report.groups[0].max_contact_pressure_mpa / exact - 1.0;
+        MESSAGE("elements across ", across, ": ", 100.0 * off, " % off, said ", 100.0 * report.groups[0].peak_pressure_loss, " % low");
+        CHECK(std::abs(off) < 0.03);
+    }
+}
+
 TEST_CASE("glued faces with different meshes pass on an even pull evenly") {
     // 100 MPa through two blocks whose meshes do not fit together. Every point must read 100 MPa.
     for (const auto [upper, gap] : {std::pair{3, 0.0}, std::pair{4, 0.0}, std::pair{5, 0.3}, std::pair{8, 0.3}}) {
@@ -3408,7 +3438,7 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     std::vector<chudware::sim::BoltSpec> specs;
     std::string error;
     REQUIRE(chudware::sim::parse_bolts(bolt, specs, error));
-    specs[0].joints_mm = {4.0};  // around the hole where the parts meet, but not where the seats would have to grow for it
+    specs[0].joints_mm = {4.0};  // around the hole where the parts meet, until the seats would have to give way too far
     const auto joint = [](const chudware::sim::MeshLocalRefine& finer) {
         double widest = 0.0;
         for (std::size_t i = 0; i < finer.points.size(); i += 3)
@@ -3417,7 +3447,18 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     };
     CHECK(joint(chudware::sim::finer_seats(specs)) == doctest::Approx(2.5));
     CHECK(chudware::sim::finer_seats(specs).size_mm == doctest::Approx(one.size_mm));
-    CHECK(joint(chudware::sim::finer_seats(std::vector(3, specs[0]))) == 0.0);
+    for (int count : {3, 4}) {
+        const auto several = chudware::sim::finer_seats(std::vector(static_cast<std::size_t>(count), specs[0]));
+        const double s = several.size_mm;
+        CHECK(joint(several) >= 2.5);
+        CHECK(s > one.size_mm);
+        CHECK(s <= 1.5 * one.size_mm);
+        const double cells = count * 2 * M_PI * (radius * radius + (2.5 + 2 * s) * (2.5 + 2 * s) - 2.5 * 2.5) / (s * s);
+        CHECK(125.0 * cells == doctest::Approx(100000.0));
+    }
+    const auto five = chudware::sim::finer_seats(std::vector(5, specs[0]));
+    CHECK(joint(five) == 0.0);
+    CHECK(five.size_mm < chudware::sim::finer_seats(std::vector(4, specs[0])).size_mm);
     const auto many = seats(40, false).second;
     CHECK(many.size_mm > 1.5 * one.size_mm);
     CHECK(125.0 * 40 * 2 * M_PI * radius * radius / (many.size_mm * many.size_mm) == doctest::Approx(100000.0));
