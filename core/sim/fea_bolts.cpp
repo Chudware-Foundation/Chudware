@@ -492,7 +492,21 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         const bool clamped = deep > 0.0 && std::abs(Eigen::Vector3d::Map(s.normal.data()).dot(axis)) > 0.9;
         options.touching_start.push_back(s.gap0_mm <= 0.0 && (!clamped || arm.norm() < specs[nearest].seat_radius + kPressedCone * deep));
     }
-    FeaStaticResult first = solve(std::vector<double>(nodal_forces.size(), 0.0), tightened);
+    const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
+    const std::vector<double> none(nodal_forces.size(), 0.0);
+    FeaStaticResult first;
+    // Tight bolts add their stiffness to the matrix and nothing else but the contact changes, so both solves share one
+    // factorization. Each bolt costs one more solution per round, which many bolts do not earn back.
+    if (has_load && !solved_friction && bolts.size() <= 12) {
+        options.kept = make_kept_factor();
+        for (std::size_t i = 0; i < bolts.size(); ++i) bolts[i].k_axial_next = specs[i].k_axial;
+        first = solve(none, tightened);
+        for (FeaBolt& b : bolts) b.k_axial_next = 0.0;
+    }
+    if (!first.ok) {
+        options.kept.reset();
+        first = solve(none, tightened);
+    }
     options.touching_start.clear();
     loaded = tightened;
     if (!first.ok) {
@@ -510,7 +524,6 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
     if (solved_friction) options.friction_start = {first.displacement, tightened.friction};
     for (double push : tight.press) options.touching_start.push_back(push > 0.0);  // a load changes few of them
-    const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
     FeaStaticResult last = has_load ? solve(nodal_forces, loaded) : first;
     if (!last.ok) {
         last.error += " (with the bolts tight and the working loads on: the load may have pulled the joint fully open. "

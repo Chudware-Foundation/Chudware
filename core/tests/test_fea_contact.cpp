@@ -315,6 +315,64 @@ void compare_linear_fields(const FeaStaticResult& actual, const FeaStaticResult&
 
 }  // namespace
 
+TEST_CASE("contact: a bolt that comes with the next solve leaves this one as it is and saves the next one its factorization") {
+    Mesh m = stacked_boxes(0.05);
+    ContactCandidateOptions copt;
+    copt.max_gap_mm = 0.5;
+    const auto cand = fea_contact_candidates(m.points, m.tets, 4, kE, copt);
+    const std::vector<int> base = nodes_at_z(m, 0.0), top = nodes_at_z(m, 20.05);
+    const auto solve = [&](double push, double k, double next, const std::shared_ptr<chudware::sim::FeaKeptFactor>& kept,
+                           FeaContactReport& report) {
+        std::vector<double> forces(m.points.size(), 0.0);
+        for (int nid : top) forces[static_cast<std::size_t>(nid) * 3 + 2] = -push / static_cast<double>(top.size());
+        chudware::sim::FeaBolt bolt;
+        bolt.nodes = {top.front(), top.back(), base.front()};
+        for (auto& row : bolt.rows) row.assign(3, {0.0, 0.0, 0.0});
+        bolt.rows[0] = {{0.0, 0.0, 0.5}, {0.0, 0.0, 0.5}, {0.0, 0.0, -1.0}};
+        bolt.k_axial = k;
+        bolt.k_axial_next = next;
+        FeaContactOptions options;
+        options.tangential_stabilization = 1.0;
+        options.kept = kept;
+        return fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, base, forces, 4, {}, cand.springs, options, report, {},
+                                        {}, {bolt});
+    };
+    const auto same = [](const FeaStaticResult& a, const FeaStaticResult& b) {
+        REQUIRE_MESSAGE(a.ok, a.error);
+        REQUIRE_MESSAGE(b.ok, b.error);
+        double most = 0.0, off = 0.0;
+        for (std::size_t d = 0; d < a.displacement.size(); ++d) {
+            most = std::max(most, std::abs(a.displacement[d]));
+            off = std::max(off, std::abs(a.displacement[d] - b.displacement[d]));
+        }
+        CHECK(off <= 1e-9 * most);
+        return most;
+    };
+    const double k = 3e5;
+    const auto kept = chudware::sim::make_kept_factor();
+    FeaContactReport plain, ahead, fresh, went_on, lifted;
+    const double without = same(solve(4000.0, 0.0, 0.0, nullptr, plain), solve(4000.0, 0.0, k, kept, ahead));
+    CHECK(plain.converged);
+    CHECK(ahead.converged);
+    CHECK(ahead.active_pairs == plain.active_pairs);
+    const FeaStaticResult next = solve(3000.0, k, 0.0, kept, went_on), alone = solve(3000.0, k, 0.0, nullptr, fresh);
+    const double with = same(next, alone);
+    CHECK(with < 0.75 * without);  // the bolt carries a share of it
+    CHECK_FALSE(ahead.matrix_was_factored);
+#ifndef CHUDWARE_WITH_CHOLMOD  // which factors everything anew where that is quicker
+    CHECK(went_on.matrix_was_factored);
+    CHECK(next.displacement == alone.displacement);  // to the last bit
+#endif
+    // Another matrix is not taken for the one that was kept.
+    const auto other = chudware::sim::make_kept_factor();
+    solve(4000.0, 0.0, k, other, ahead);
+    FeaContactReport changed;
+    same(solve(3000.0, 2 * k, 0.0, other, changed), solve(3000.0, 2 * k, 0.0, nullptr, fresh));
+    CHECK_FALSE(changed.matrix_was_factored);
+    // A part that only the bolt of the next solve would hold is loose in this one.
+    CHECK_FALSE(solve(-4000.0, 0.0, k, other, lifted).ok);
+}
+
 // ── (a) The gap closes and the load reaches the support ─────────────────────────
 TEST_CASE("contact: stacked boxes with a 0.05 mm gap close and carry the load") {
     const double gap = 0.05;

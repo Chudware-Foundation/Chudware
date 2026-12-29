@@ -372,6 +372,9 @@ struct FeaBolt {
     double k_bend = 0.0, k_twist = 0.0;   // N mm per radian
     double seat_area = 0.0;              // mm^2 of part under the head or nut, the smaller one
     double ultimate_over_yield = 1.0;    // of the part under it; 1 when the ultimate is not known
+    // The k_axial of the next solve, 0 without one. This solve does not hold with it, but factors the matrix that has it
+    // and takes it out of every answer, so that the next one finds its matrix factored (FeaContactOptions::kept).
+    double k_axial_next = 0.0;
 
     double stiffness(std::size_t row) const { return row == 0 ? k_axial : row < 3 ? k_side : row < 5 ? k_bend : k_twist; }
 
@@ -529,6 +532,7 @@ struct FeaContactReport {
     int active_nodes = 0;  // surface nodes the active pairs lie at, on the body with more of them
     int contact_iterations = 0;
     int cycles_broken = 0;
+    bool matrix_was_factored = false;  // by the solve before (FeaContactOptions::kept)
     double hysteresis_tol_g_mm = 0.0;
     double hysteresis_tol_f_n = 0.0;
     // false = the active set was still changing when max_iterations ran out. The
@@ -555,6 +559,10 @@ struct FeaContactReport {
     // One node of every part that contact and friction cannot hold against the load.
     std::vector<int> loose_parts;
 };
+
+// The factorization that one contact solve leaves to the next, where only the contact between the parts differs.
+struct FeaKeptFactor;
+std::shared_ptr<FeaKeptFactor> make_kept_factor();
 
 struct FeaContactOptions {
     int max_iterations = 25;
@@ -590,6 +598,8 @@ struct FeaContactOptions {
     // Which springs touched in an earlier solve of the same parts, one per spring: a guess to start from that only saves
     // rounds. Not with friction.
     std::vector<char> touching_start;
+    // Filled by a solve with FeaBolt::k_axial_next, used up by the next one if its matrix is the same.
+    std::shared_ptr<FeaKeptFactor> kept;
 };
 
 // ── Small-strain J2 (von Mises) plasticity with isotropic hardening ─────────────

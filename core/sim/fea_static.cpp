@@ -1654,6 +1654,33 @@ using fea_factor_cache_detail::PreparedSystem;
 using fea_factor_cache_detail::requested_solver_kind;
 using fea_factor_cache_detail::SolverKind;
 
+struct FeaKeptFactor {
+    std::unique_ptr<FactorSolver> solver;
+    uint64_t matrix = 0;
+};
+std::shared_ptr<FeaKeptFactor> make_kept_factor() { return std::make_shared<FeaKeptFactor>(); }
+
+namespace {
+// Of the whole matrix, values and pattern, and of the unknowns between which it will change.
+uint64_t matrix_key(const Eigen::SparseMatrix<double>& K, const std::vector<int>& changing) {
+    uint64_t h = 1469598103934665603ull;
+    const auto add = [&h](const void* data, std::size_t bytes) {
+        const char* at = static_cast<const char*>(data);
+        for (std::size_t i = 0; i < bytes; i += 8) {
+            uint64_t word = 0;
+            std::memcpy(&word, at + i, std::min<std::size_t>(8, bytes - i));
+            h = (h ^ word) * 0x9E3779B97F4A7C15ull;
+            h ^= h >> 32;
+        }
+    };
+    add(K.valuePtr(), static_cast<std::size_t>(K.nonZeros()) * sizeof(double));
+    add(K.innerIndexPtr(), static_cast<std::size_t>(K.nonZeros()) * sizeof(int));
+    add(K.outerIndexPtr(), static_cast<std::size_t>(K.outerSize() + 1) * sizeof(int));
+    add(changing.data(), changing.size() * sizeof(int));
+    return h;
+}
+}  // namespace
+
 FeaFactorCacheStats fea_factor_cache_stats() {
     auto& s = factor_cache_state();
     std::lock_guard<std::mutex> lk(s.mtx);
@@ -2793,9 +2820,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             prof.note("bond springs: %zu applied (of %zu requested)", n_applied,
                       bond_springs.size());
         }
+        const bool bolts_ahead = contact_mode && !iterative && !frictional &&
+                                 requested_solver_kind() == fea_factor_cache_detail::default_solver_kind() &&
+                                 std::any_of(bolts.begin(), bolts.end(), [](const FeaBolt& b) { return b.k_axial_next > 0.0; });
         for (const FeaBolt& b : bolts)
             for (std::size_t row = 0; row < b.rows.size(); ++row) {
-                const double k = b.stiffness(row);
+                const double k = b.stiffness(row) + (bolts_ahead && row == 0 ? b.k_axial_next : 0.0);
                 if (k == 0.0) continue;
                 const auto& c = b.rows[row];
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
@@ -4084,13 +4114,26 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // in-tree solver keeps the rest of its factorization, where there is memory for it.
             // CHOLMOD repeats everything but can need a fraction of the work for it, so it gives
             // way only where most of the work is kept.
+            std::vector<int> faces;
+            uint64_t matrix = 0;
+            bool can_keep = false;
             if (solver && kind == fea_factor_cache_detail::default_solver_kind()) {
-                std::vector<int> faces;
                 for (const ContactPair& cp : pairs)
                     for (const auto& [node, weight] : cp.opening)
                         for (int i = 0; i < 3; ++i)
                             if (const int row = reduced[static_cast<std::size_t>(node) * 3 + i]; row >= 0)
                                 faces.push_back(row);
+                if (contact_options.kept) matrix = matrix_key(Kff, faces);
+                if (contact_options.kept && contact_options.kept->solver && contact_options.kept->matrix == matrix) {
+                    solver = std::move(contact_options.kept->solver);
+                    symbolic_ok = can_keep = true;
+                    if (contact_report) contact_report->matrix_was_factored = true;
+                    prof.note("contact: the factorization of the last solve goes on");
+                } else if (contact_options.kept) {
+                    contact_options.kept->solver.reset();
+                }
+            }
+            if (solver && kind == fea_factor_cache_detail::default_solver_kind() && !symbolic_ok) {
                 auto keeps = std::make_unique<fea_factor_cache_detail::SupernodalFactorSolver>();
                 const SupernodalLLT& llt = keeps->llt;
                 const double pays = kind == SolverKind::Supernodal ? 1.0 : 0.25;
@@ -4104,12 +4147,46 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                          : kind == SolverKind::Supernodal)) {
                     prof.note("contact faces: %.3g of %.3g multiplications per step", llt.changing_work(), llt.work());
                     solver = std::move(keeps);
-                    symbolic_ok = true;
+                    symbolic_ok = can_keep = true;
                 }
             }
             if (solver && !block_ldlt && !symbolic_ok) symbolic_ok = solver->analyze(Kff);
             prof.mark("contact symbolic analyze");
             std::string solver_label;
+            // With C the pulls of the bolts and D their stiffness, both of the next solve, (K - C D C') u = f has the answer
+            // u = y + Z (1/D - C'Z)^-1 C'y, where K y = f and K Z = C.
+            Eigen::MatrixXd ahead;
+            Eigen::VectorXd ahead_k;
+            if (bolts_ahead) {
+                ahead = Eigen::MatrixXd::Zero(n_free, static_cast<Eigen::Index>(bolts.size()));
+                ahead_k.resize(static_cast<Eigen::Index>(bolts.size()));
+                for (std::size_t b = 0; b < bolts.size(); ++b) {
+                    ahead_k(static_cast<Eigen::Index>(b)) = bolts[b].k_axial_next;
+                    for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)
+                        for (std::size_t c = 0; c < 3; ++c) {
+                            const std::size_t d = static_cast<std::size_t>(bolts[b].nodes[i]) * 3 + c;
+                            if (reduced[d] >= 0 && !roller[d]) ahead(reduced[d], static_cast<Eigen::Index>(b)) += bolts[b].rows[0][i][c];
+                        }
+                }
+            }
+            const auto take_out_next = [&](Eigen::VectorXd& u) {
+                Eigen::MatrixXd z(ahead.rows(), ahead.cols());
+                for (Eigen::Index b = 0; b < ahead.cols(); ++b) {
+                    const Eigen::VectorXd one = solver->solve(ahead.col(b));
+                    if (one.size() != n_free) return false;
+                    z.col(b) = one;
+                }
+                // In parts of the give of the bolt: what is left is the share that the joint takes, 0 for a part that only
+                // the bolt would hold.
+                const Eigen::VectorXd root = ahead_k.cwiseSqrt();
+                const Eigen::MatrixXd left = Eigen::MatrixXd::Identity(ahead.cols(), ahead.cols()) -
+                                             root.asDiagonal() * (ahead.transpose() * z) * root.asDiagonal();
+                const Eigen::LLT<Eigen::MatrixXd> factor(left);
+                if (factor.info() != Eigen::Success || !(factor.matrixLLT().diagonal().minCoeff() > 1e-3)) return false;
+                const Eigen::VectorXd pull = root.asDiagonal() * (ahead.transpose() * u);
+                u += z * (root.asDiagonal() * factor.solve(pull));
+                return u.allFinite();
+            };
             auto solve_iteration = [&](const Eigen::VectorXd& rhs,
                                        Eigen::VectorXd& out) -> bool {
                 const int nthreads = fea_solver_threads(n_free);
@@ -4132,11 +4209,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 if (symbolic_ok && solver->refactorize(Kff)) {
                     out = solver->solve(rhs);
-                    if (out.size() == n_free) {
+                    if (out.size() == n_free && (!bolts_ahead || take_out_next(out))) {
                         solver_label = solver->label();
                         return true;
                     }
                 }
+                if (bolts_ahead) return false;  // the caller solves again without the next stiffness
                 // This active set made the penalty-augmented system indefinite for the
                 // leading factorization. Walk the SAME ladder the static path uses, on
                 // this iteration only — the cached symbolic analysis above stays valid
@@ -4955,6 +5033,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 prof.mark("contact-stress-rate");
             }
             res.solver = solver_label;
+            if (bolts_ahead && can_keep && contact_options.kept) {
+                contact_options.kept->solver = std::move(solver);
+                contact_options.kept->matrix = matrix;
+            }
         } else {
             // ── One factorization path for every element order ────────────────
             // The SPD ladder from factor_and_solve. tet4 used to be pinned to SparseLU
