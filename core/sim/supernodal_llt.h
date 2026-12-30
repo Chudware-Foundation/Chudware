@@ -35,7 +35,8 @@ public:
     SupernodalLLT& operator=(const SupernodalLLT&) = delete;
 
     // Ordering + symbolic factorization. False on an unsupported input (not square,
-    // not compressed, unsorted rows) or when the structure cannot be allocated.
+    // not compressed, unsorted rows). A lack of memory is no property of the matrix: here and in every call below it is
+    // thrown as std::bad_alloc, and never reported as a matrix that is not positive definite.
     //
     // `changing` lists the unknowns between which values will change from one factorization
     // to the next: the contact faces of a study. They are eliminated last where that pays, so
@@ -43,8 +44,8 @@ public:
     bool analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing = {});
 
     // Numeric factorization of a matrix with the analyzed pattern. `threads` <= 0
-    // uses the OpenMP default. False on a non-positive or non-finite pivot, a
-    // pattern mismatch, or an allocation failure; the factor is then unusable until
+    // uses the OpenMP default. False on a non-positive or non-finite pivot or a
+    // pattern mismatch; the factor is then unusable until
     // the next successful factorize().
     bool factorize(const Eigen::SparseMatrix<double>& A, int threads = 0);
 

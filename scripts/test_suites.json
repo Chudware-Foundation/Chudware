@@ -459,6 +459,7 @@
       "services/mcp/test_fea_composite.py",
       "services/mcp/test_fea_ccx_advanced.py",
       "services/mcp/test_element_order_live.py",
+      "services/mcp/test_out_of_memory_live.py",
       "services/mcp/test_end_to_end_theory_live.py",
       "services/mcp/test_fea_contact_live.py",
       "services/mcp/test_fea_hot_spots.py",

@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <new>
 #include <string>
 #include <optional>
 
@@ -108,6 +109,18 @@ TEST_CASE("Polyhedral-FEA emits valid tet4 and tet10 meshes") {
   const MeshOut fine = mesh_step(step, options);
   REQUIRE_MESSAGE(fine.ok, fine.error);
   CHECK(fine.n_elems > tet4.n_elems);
+}
+
+TEST_CASE("after a mesh a failed allocation is still an error that can be caught") {
+  const auto box = write_step(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(), "chudware_mesh_handlers.step");
+  MeshOptions options;
+  options.target_size_mm = 5.0;
+  REQUIRE(mesh_step(box, options).ok);
+  // Geogram's own handler ended the process here, so no solver could refuse a study for lack of memory.
+  const volatile std::size_t too_much = ~std::size_t{0} / 4;
+  void *memory = nullptr;
+  CHECK_THROWS_AS(memory = ::operator new(too_much), std::bad_alloc);
+  CHECK(memory == nullptr);
 }
 
 TEST_CASE("Polyhedral-FEA tet10 solves a cantilever in the analytic band") {

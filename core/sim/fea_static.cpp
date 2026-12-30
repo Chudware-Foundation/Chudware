@@ -2707,6 +2707,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         BlockPattern bp;
         try {
             bp = build_block_pattern(n_nodes, tets, stride, reduced, extra_pairs, cancel_token);
+        } catch (const std::bad_alloc&) {
+            throw;
         } catch (const std::exception& e) {
             res.error = e.what();
             return res;

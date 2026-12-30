@@ -47,6 +47,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
@@ -331,7 +332,17 @@ void attach_study_overlay(const json& study, json& res, bool eigenmodes, Build b
 // A study with its scatter, on the finest mesh under its bolts that memory allows. `study` keeps which.
 json solve_study(json& study, const chudware::sim::StudySolver& solve) {
     return chudware::sim::solve_with_seats_that_fit(
-        study, [&](const json& one) { return chudware::sim::solve_with_scatter(one, solve); });
+        study, [&](const json& one) {
+            try {
+                json out = chudware::sim::solve_with_scatter(one, solve);
+                // Several stages turn what they caught into an error of their own, with the words of the compiler's library.
+                const std::string error = out.value("ok", false) ? std::string() : out.value("error", std::string());
+                if (error.find(std::bad_alloc().what()) != std::string::npos) out["error"] = chudware::governor::out_of_memory();
+                return out;
+            } catch (const std::bad_alloc&) {
+                return json{{"ok", false}, {"error", chudware::governor::out_of_memory()}};
+            }
+        });
 }
 #endif
 
@@ -4548,6 +4559,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         return emit(json{{"code", "revoked"}, {"message", "principal revoked"}}, out_json, 1);
     } catch (const chudware::sim::CellOwnershipError&) {
         return emit(json{{"code", "not_found"}, {"message", "job not found"}}, out_json, 1);
+    } catch (const std::bad_alloc&) {
+        return emit_error(m + ": this computer ran out of memory", out_json);
     } catch (const std::exception& e) {
         return emit_error(std::string("chudware_call(") + m + ") threw: " + e.what(), out_json);
     } catch (...) {

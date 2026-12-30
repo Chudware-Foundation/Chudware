@@ -3590,6 +3590,7 @@ TEST_CASE("bolts: a mesh too fine for the memory gets larger seats instead of a 
         CHECK(out.contains("warnings") == (fits < 6.0));
     }
     CHECK(std::get<0>(solve(bolted, -1.0, refusal))["error"] == refusal);
+    CHECK(std::get<1>(solve(bolted, 0.0, chudware::governor::out_of_memory())).size() == 3);  // a failed allocation is one too
     CHECK(std::get<1>(solve(bolted, 0.0, "the part is loose")).size() == 1);  // only memory is a reason
     CHECK(std::get<1>(solve(json::object(), 0.0, refusal)).size() == 1);
     json sized = bolted;

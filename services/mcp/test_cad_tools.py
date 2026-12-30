@@ -1861,7 +1861,9 @@ def test_background_job_and_get_job():
         j, _ = _call("run_cfd_flow", {"doc_id": doc, "velocity": 0.01, "cells": 40,
                                       "background": True})
         assert j["ok"] and j.get("job_id") and j["status"] == "running", j
-        for _ in range(120):
+        # A quarter of a minute of work on a free machine, and more than two minutes beside other tests.
+        deadline = time.time() + 900
+        while time.time() < deadline:
             g, _ = _call("get_job", {"job_id": j["job_id"]})
             if g.get("status") in ("done", "error"):
                 break

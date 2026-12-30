@@ -22,6 +22,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <new>
 
 #include <Eigen/Dense>
 #include <Eigen/OrderingMethods>
@@ -938,6 +939,9 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
         pattern_nnz_ = A.nonZeros();
         lx_size_ = lstart_[ns];
         return true;
+    } catch (const std::bad_alloc&) {
+        reset();
+        throw;
     } catch (const std::exception&) {
         reset();
         return false;
@@ -952,7 +956,7 @@ bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads, In
     std::unique_ptr<double, decltype(&std::free)> own(nullptr, &std::free);
     if (inertia) {
         own.reset(static_cast<double*>(std::malloc(sizeof(double) * static_cast<std::size_t>(f) * k)));
-        if (!own) return false;
+        if (!own) throw std::bad_alloc();
     }
     double* blk = inertia ? own.get() : lx_ + lstart_[s];
     std::memset(blk, 0, sizeof(double) * static_cast<std::size_t>(f) * k);
@@ -964,7 +968,7 @@ bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads, In
         const auto entries = update_column(m, m);
         if (entries > std::numeric_limits<std::size_t>::max() / sizeof(double)) return false;
         upd = static_cast<double*>(std::calloc(static_cast<std::size_t>(entries), sizeof(double)));
-        if (!upd) return false;
+        if (!upd) throw std::bad_alloc();
         update_[s] = upd;
     }
 
@@ -1112,6 +1116,8 @@ int SupernodalLLT::negative_eigenvalues(const Eigen::SparseMatrix<double>& A, do
         for (const double part : inertia.growth)
             if (!(part <= growth)) growth = part;
         return inertia.negative.load();
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception&) {
         return -1;
     }
@@ -1127,7 +1133,7 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
             return false;
         lx_ = static_cast<double*>(
             std::malloc(sizeof(double) * static_cast<std::size_t>(std::max<int64_t>(lx_size_, 1))));
-        if (!lx_) return false;
+        if (!lx_) throw std::bad_alloc();
     }
 #ifdef CHUDWARE_HAVE_OPENMP
     if (threads <= 0) threads = omp_get_max_threads();
@@ -1138,7 +1144,7 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
 
     const int ns = supernodes();
     const double* ax = A.valuePtr();
-    std::atomic<bool> failed{false};
+    std::atomic<bool> failed{false}, no_memory{false};
     const auto is_big = [&](int s) { return threads > 1 && big_front(s, b_); };
     const int levels = static_cast<int>(level_start_.size()) - 1;
     for (int l = 0; l < levels && !failed.load(std::memory_order_relaxed); ++l) {
@@ -1153,6 +1159,8 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
             bool good = false;
             try {
                 good = process_front(s, ax, 1, inertia);
+            } catch (const std::bad_alloc&) {  // must not leave the thread
+                no_memory.store(true, std::memory_order_relaxed);
             } catch (const std::exception&) {
             }
             if (!good) failed.store(true, std::memory_order_relaxed);
@@ -1163,12 +1171,15 @@ bool SupernodalLLT::eliminate(const Eigen::SparseMatrix<double>& A, int threads,
             bool good = false;
             try {
                 good = process_front(s, ax, threads, inertia);
+            } catch (const std::bad_alloc&) {  // must not leave the thread
+                no_memory.store(true, std::memory_order_relaxed);
             } catch (const std::exception&) {
             }
             if (!good) failed.store(true, std::memory_order_relaxed);
         }
     }
-    drop_updates(failed.load() && !changing);
+    drop_updates((failed.load() && !changing) || no_memory.load());
+    if (no_memory.load()) throw std::bad_alloc();
     return !failed.load();
 }
 

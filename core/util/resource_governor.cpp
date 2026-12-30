@@ -633,7 +633,13 @@ bool admit(uint64_t estimate_bytes, const char* what, std::string& why) {
     return false;
 }
 
-bool is_refusal(const std::string& error) { return error.find(" but this machine's budget is ") != std::string::npos; }
+bool is_refusal(const std::string& error) {
+    return error.find(" but this machine's budget is ") != std::string::npos || error.find(out_of_memory()) != std::string::npos;
+}
+
+std::string out_of_memory() {
+    return "this computer ran out of memory, so there is no result. Close other programs, or use larger elements (mesh_size_mm).";
+}
 
 uint64_t fea_peak_bytes(uint64_t n_elements, int nodes_per_element, int dof_per_node) {
     const double g =

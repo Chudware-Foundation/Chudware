@@ -5716,3 +5716,10 @@ than two bolt diameters get elements of half the size at the edge of the hole. `
 pair under or at `min_clearance_mm`. Pairs whose boxes are further apart than those rows are clear without being measured: they count in `pairs_checked` and have no row.
 Overlaps, contacts and failures stay complete, and the summary is the same. The reply always has `clearances_total`, the number of clearances with or without a row.
 Without the parameter every pair is measured and listed, as before.
+
+## A study that runs out of memory in spite of its forecast (append-only, 2026-12-30)
+
+`sim_run_static`, `sim_run_modal`, `sim_run_buckling`, `sim_run_adaptive` and `sim_run_fatigue` answer `{ok: false, error}` with "this computer ran out of
+memory" in the error. The engine keeps its documents and takes the next call. A lack of memory is never reported as a part that buckles, gives way or does not
+converge. With bolts the study is first solved again with fewer elements under their heads, as after a refusal by the forecast. Every other method answers such a
+failure with an error that ends in the same words.

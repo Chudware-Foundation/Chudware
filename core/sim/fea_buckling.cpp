@@ -152,7 +152,7 @@ FeaBucklingResult fea_buckling_solve(
                 return found;
             };
             // The same question answered by counting the negative pivots, for when the factorization
-            // above does not succeed: it may also have run out of memory. -1 when there is no answer.
+            // above does not succeed. -1 when there is no answer.
             const auto modes_below = [&](double load) {
                 const Eigen::SparseMatrix<double> shifted = KG + (1.0 / load) * K;
                 Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(shifted);
@@ -256,6 +256,8 @@ FeaBucklingResult fea_buckling_solve(
         result.summary_node = reference.summary_node;
         result.ok = true;
         return result;
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception& e) {
         return refuse(e.what());
     }

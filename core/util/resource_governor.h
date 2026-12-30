@@ -101,6 +101,8 @@ bool admit(uint64_t estimate_bytes, const char* what, std::string& why);
 
 // Whether a study's error is such a refusal.
 bool is_refusal(const std::string& error);
+// What to say when an allocation fails in spite of the forecast. It counts as a refusal as well.
+std::string out_of_memory();
 
 // ── Calibrated FEA peak-memory model ────────────────────────────────────────────
 // Projected peak working set of ONE direct-solve FEA job (mesh residency +

@@ -401,18 +401,22 @@ bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
     try {
         CholmodShiftInvert op(K, M);
         return solve(op);
-    } catch (const FactorOutOfMemory&) {
+    } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception&) {}
 #else
     try {
         SupernodalShiftInvert op(K, M);
         return solve(op);
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception&) {}
 #endif
     try {
         LdltShiftInvert op(K, M);
         return solve(op);
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception&) {
         return false;
     }
@@ -651,18 +655,22 @@ LowestModes lowest_modes(const Eigen::SparseMatrix<double>& K, const Eigen::Spar
     try {
         CholmodShiftInvert op(K, M);
         return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
-    } catch (const FactorOutOfMemory&) {
+    } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception&) {}
 #else
     try {
         SupernodalShiftInvert op(K, M);
         return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception&) {}
 #endif
     try {
         LdltShiftInvert op(K, M);
         return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception&) {
         return {};
     }

@@ -31,6 +31,7 @@ set(POLYMESH_REPOSITORY "https://github.com/Hunter-124/Polyhedral-FEA.git"
 set(_pm_managed_patch_files
     "src/advisor/CMakeLists.txt"
     "src/adapt/src/graded_sizing.cpp"
+    "src/mesh/src/geogram_clip.cpp"
     "src/mesh/src/local_refine.cpp")
 
 # --- local development source override ---------------------------------------
@@ -334,6 +335,30 @@ if(NOT _pm_root_is_override)
     message(FATAL_ERROR
       "[polymesh] local refinement source differs from the pinned original and "
       "audited bisection correction")
+  endif()
+endif()
+
+# Geogram, unless told otherwise, takes over the handlers of the whole process: from the first mesh on, a failed allocation
+# anywhere ended the program, and so did a signal. The solver must catch the first and refuse in words.
+if(NOT _pm_root_is_override)
+  set(_pm_clip_source "${_pm_src}/src/mesh/src/geogram_clip.cpp")
+  set(_pm_clip_original_hash
+      "ce59e32f0415aa301087af424e945f303911bd1c24b5d29e3fc7bc44e445adbd")
+  set(_pm_clip_corrected_hash
+      "03f40ccd895866c1ac8427116d40c17b764f4dcfbbc70410fae6720446097955")
+  file(READ "${_pm_clip_source}" _pm_clip_text)
+  string(REPLACE "\r\n" "\n" _pm_clip_text "${_pm_clip_text}")
+  string(SHA256 _pm_clip_hash "${_pm_clip_text}")
+  if(_pm_clip_hash STREQUAL _pm_clip_original_hash)
+    string(REPLACE "GEO::GEOGRAM_INSTALL_ALL" "GEO::GEOGRAM_INSTALL_NONE" _pm_clip_corrected "${_pm_clip_text}")
+    string(SHA256 _pm_clip_derived_hash "${_pm_clip_corrected}")
+    if(NOT _pm_clip_derived_hash STREQUAL _pm_clip_corrected_hash)
+      message(FATAL_ERROR "[polymesh] the handler correction did not produce the audited source")
+    endif()
+    file(WRITE "${_pm_clip_source}" "${_pm_clip_corrected}")
+  elseif(NOT _pm_clip_hash STREQUAL _pm_clip_corrected_hash)
+    message(FATAL_ERROR
+      "[polymesh] geogram_clip.cpp differs from the pinned original and the audited handler correction")
   endif()
 endif()
 
