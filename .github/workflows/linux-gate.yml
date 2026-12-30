@@ -45,13 +45,13 @@ env:
 jobs:
   gate:
     name: Linux gate (${{ matrix.part }})
-    # gate.sh runs its stages one after another. The three parts have about the same amount
+    # gate.sh runs its stages one after another. The four parts have about the same amount
     # of work, so side by side the gate takes as long as one of them. Together they must stay
     # every part gate.sh knows (scripts/test_gate_parts.py).
     strategy:
       fail-fast: false
       matrix:
-        part: [core, python, app]
+        part: [core, python, mcp, app]
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: ubuntu-24.04
     container:
@@ -66,7 +66,7 @@ jobs:
         - /usr/local/lib/android:/host/android
         - /usr/share/dotnet:/host/dotnet
         - /opt/ghc:/host/ghc
-    # Normal is about half an hour; a hung test must not hold up a release for hours.
+    # Normal is about an hour; a hung test must not hold up a release for hours.
     timeout-minutes: 90
     env:
       CHUDWARE_GATE_STRICT: '1'
@@ -160,7 +160,7 @@ jobs:
 
       # A PR archive can only serve that PR and competes with both platforms'
       # shared caches. Keep partial builds on master even when the gate fails.
-      # Only `app` builds both the core and the host, so its cache serves all three parts.
+      # Only `app` builds both the core and the host, so its cache serves all four parts.
       - name: Save the compiler cache
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.part == 'app' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
