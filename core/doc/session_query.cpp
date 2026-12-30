@@ -121,17 +121,20 @@ const std::vector<Bnd_Box>& body_bounds_for_solve(
 
 }  // namespace session_detail
 
-// component_pick_owners of a body of the current solve, looked up once per element.
+// component_pick_owners of a body of the current solve, looked up once per element of a part.
 static std::vector<std::string> owners_for_solve(Session& s, std::size_t body,
                                                  const std::string& kind,
                                                  const std::vector<int>& topo_ids) {
-    auto& known = measurements_for_solve(s).component_owners[{body, kind}];
+    const AsmBodyOut& placed = s.asm_result->bodies[body];
+    auto& known = measurements_for_solve(s).component_owners[{
+        placed.shape_local.TShape().get(),
+        placed.mesh_key.empty() ? std::to_string(body) : placed.mesh_key, kind}];
     std::vector<int> missing;
     for (int id : topo_ids)
         if (!known.count(id)) missing.push_back(id);
     if (!missing.empty()) {
         const auto found = component_pick_owners(s.doc, component_source_base(s),
-                                                 s.asm_result->bodies[body], kind, missing);
+                                                 placed, kind, missing);
         for (std::size_t i = 0; i < missing.size(); ++i) known.emplace(missing[i], found[i]);
     }
     std::vector<std::string> out;
