@@ -3346,3 +3346,27 @@ TEST_CASE("session: a job records the part it machines") {
     cam_close(doc);
     std::filesystem::remove(path);
 }
+
+TEST_CASE("contour2d says which holes the tool does not fit into") {
+    OpContext ctx;
+    ctx.machine.kind = MachineKind::Mill3;
+    ctx.tool.number = 1;
+    ctx.tool.diameter = 6;
+    Operation op;
+    op.type = OpType::Contour2D;
+    op.comp_side = CompSide::Left;
+    op.heights.top = 0;
+    op.heights.bottom = -2;
+    auto square = [](double x, double y, double half) {
+        return Path2{{x - half, y - half}, {x + half, y - half}, {x + half, y + half}, {x - half, y + half}};
+    };
+    Region plate{square(0, 0, 40), {square(-20, 0, 2.5), square(20, 0, 2.5), square(0, 20, 6)}};
+    op.geometry["regions"] = json::array({to_json(plate)});
+    GenResult r = gen_contour2d(op, ctx);
+    REQUIRE(r.ok);
+    REQUIRE(r.warnings.size() == 1);
+    CHECK(r.warnings[0].find("2 holes are too small") != std::string::npos);
+    plate.holes.erase(plate.holes.begin(), plate.holes.begin() + 2);
+    op.geometry["regions"] = json::array({to_json(plate)});
+    CHECK(gen_contour2d(op, ctx).warnings.empty());
+}
