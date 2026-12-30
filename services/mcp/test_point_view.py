@@ -82,6 +82,32 @@ def test_edges_traced_together_are_those_traced_one_by_one():
     assert cc._visible_runs_of([], frame, depth, 1e-6) == []
 
 
+def test_thin_edges_draw_the_same_pixels_in_any_batch_size(monkeypatch):
+    from PIL import Image, ImageDraw
+    frame = {"center": [0, 0, 0], "r": [1, 0, 0], "u": [0, 1, 0], "d": [0, 0, 1], "cu": 0, "cv": 0,
+             "scale": 4.0, "W": 120, "H": 80}
+    depth = np.full((80, 120), -1e30)
+    depth[:, 50:70] = 5.0
+    turn = np.linspace(0, 2 * np.pi, 200)
+    # Finely divided circles, one smaller than a pixel, and a straight edge behind the wall.
+    edges = [np.stack((x + r * np.cos(turn), r * np.sin(turn), 0 * turn), axis=1)
+             for x, r in ((-9, 4), (0, 6), (9.1, 0.02))] + [np.array([[-14.0, 3, 0], [14, 3, 0]])]
+
+    def drawn(runs):
+        image = Image.new("L", (120, 80))
+        for run in runs:
+            ImageDraw.Draw(image).line(run, fill=255, width=1)
+        return image.tobytes()
+
+    runs = cc._visible_runs_of(edges, frame, depth, 1e-6)
+    thin = cc._visible_runs_of(edges, frame, depth, 1e-6, thin=True)
+    assert drawn(thin) == drawn(runs) and any(drawn(thin))
+    assert sum(map(len, thin)) < sum(map(len, runs))
+    monkeypatch.setattr(cc, "_EDGE_BATCH", 150)
+    assert cc._visible_runs_of(edges, frame, depth, 1e-6) == runs
+    assert cc._visible_runs_of(edges, frame, depth, 1e-6, thin=True) == thin
+
+
 def test_view_and_cut_are_named_in_words():
     assert cc._view_words((0, -1, 0)) == "from the front (looking +Y)"
     assert cc._view_words((1, -1, 1)) == "from the front-right, above"

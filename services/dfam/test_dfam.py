@@ -468,6 +468,19 @@ def chamber(opening):
                    box((width,2,10),(center,-6,7)),attributed=True)
 
 
+def test_grown_cells_match_the_distance_transform():
+    from scipy import ndimage
+    from services.dfam.checks import _grown
+    rng=np.random.default_rng(1)
+    for shape in ((1,1,1),(1,9,20),(12,1,7),(17,13,1),(11,14,23)):
+        for reach2 in (0,2,3,9,26,900):
+            mask=rng.random(shape) < .02
+            mask.flat[rng.integers(mask.size)]=True
+            squares=np.rint(ndimage.distance_transform_edt(~mask)**2)
+            assert np.array_equal(_grown(mask,reach2),squares <= reach2), (shape,reach2)
+    assert not _grown(np.zeros((4,5,6),dtype=bool),9).any()
+
+
 def test_support_removal_access_width_and_model_landing():
     p=PrintParams(max_bridge_mm=4,access_mm=3)
     narrow=check(chamber(1),"support",p)

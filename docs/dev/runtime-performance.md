@@ -618,6 +618,12 @@ A check tries each proposed fix on a copy of the part. It saved the unchanged pa
 five times. All trials now open the same saved copy until the part changes. On a plate with 196 holes, four
 bosses and rounded edges that takes about 1.2 s off a `dfm_check` of 7 to 11 s, with the same answers.
 
+The search for support that no tool can reach compared two full distance maps with a small radius. It now
+grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
+Each reported cluster also worked out the bounds of every triangle again; they are now kept. For 240 components
+the printability checks take 2.7 s instead of 3.3 s, and a detailed check of a tilted build, which reports up to
+100 clusters, 3.8 s instead of 13.7 s (best of alternating runs, the second on a busy computer).
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
@@ -665,6 +671,11 @@ finished picture already shows where that outline is, so labels are kept clear o
 An assembly's section has no such outline, and its labels now use the free space there. On a plate with 196 holes
 `render_views` takes 1.8 s instead of 2.45 s and `contact_sheet` 1.3 s instead of 1.8 s (best of three
 alternating runs). Pictures of single parts are unchanged.
+
+The black edge lines of 240 components have 376,000 points per tile, more than the tile has pixels. They are
+now traced in batches that fit the processor's cache, and points that stay in one pixel are left out. That
+halves the tracing, from about 0.17 s to 0.08 s per tile, and takes 0.1 to 0.3 s off a whole `render_views`. The
+lines are the same pixel for pixel in 1,507 cases.
 
 ### Fastener and BOM checks of an assembly
 

@@ -7254,16 +7254,31 @@ def _visible_runs(pts, frame: dict, Zref, eps: float, *, hidden: bool = False) -
     return _visible_runs_of([pts], frame, Zref, eps, hidden=hidden)
 
 
+# Edge points traced at once: more no longer fit the processor's cache and take twice as long.
+_EDGE_BATCH = 1 << 14
+
+
 def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
-                     hidden: bool = False) -> list:
-    """The `_visible_runs` of every polyline, one after the other, in one pass."""
+                     hidden: bool = False, thin: bool = False) -> list:
+    """The `_visible_runs` of every polyline, one after the other, in one pass.
+
+    `thin` is for lines one pixel wide: each run is flat ([x, y, x, y, ...]) in whole pixels,
+    without the points that stay in the pixel of the one before. It draws the same pixels."""
     import numpy as np  # noqa: PLC0415
     polylines = [np.asarray(pts, dtype=np.float64).reshape(len(pts), -1)[:, :3]
                  for pts in polylines if len(pts)]
     if not polylines:
         return []
+    sizes = np.array([len(pts) for pts in polylines])
+    if len(polylines) > 1 and sizes.sum() > _EDGE_BATCH:
+        batch = np.cumsum(sizes) // _EDGE_BATCH
+        cuts = [0, *(np.flatnonzero(batch[1:] != batch[:-1]) + 1).tolist(), len(polylines)]
+        if len(cuts) > 2:
+            return [run for lo, hi in zip(cuts, cuts[1:])
+                    for run in _visible_runs_of(polylines[lo:hi], frame, Zref, eps,
+                                                hidden=hidden, thin=thin)]
     P = np.concatenate(polylines)
-    line = np.repeat(np.arange(len(polylines)), [len(pts) for pts in polylines])
+    line = np.repeat(np.arange(len(polylines)), sizes)
     inside = line[:-1] == line[1:]  # not from the end of one polyline to the start of the next
     line = line[:-1][inside]
     if frame.get("section"):
@@ -7291,9 +7306,16 @@ def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
     # it contributes one invisible sample, which ends the run in progress.
     n = np.where(fin, np.maximum(2, (np.where(fin, seg_len, 0.0) / 2.0).astype(np.int64) + 2), 1)
     seg = np.repeat(np.arange(a.shape[0]), n)
-    j = np.arange(seg.size) - np.repeat(np.cumsum(n) - n, n)
-    t = (j / np.maximum(n - 1, 1)[seg])[:, None]
-    smp = a[seg] * (1.0 - t) + b[seg] * t
+    first = np.cumsum(n) - n
+    smp = np.empty((seg.size, 3))
+    smp[first] = a
+    smp[(first + n - 1)[fin]] = b[fin]
+    # Most segments of a finely divided edge are too short for a point in between.
+    between = np.flatnonzero((n > 2)[seg])
+    if between.size:
+        of = seg[between]
+        t = ((between - first[of]) / (n - 1)[of])[:, None]
+        smp[between] = a[of] * (1.0 - t) + b[of] * t
     ok = fin[seg] & np.isfinite(smp[:, 0]) & np.isfinite(smp[:, 1])
     sx = np.where(ok, smp[:, 0], -1e9)
     sy = np.where(ok, smp[:, 1], -1e9)
@@ -7305,6 +7327,15 @@ def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
     turn = np.concatenate(([True], (vis[1:] != vis[:-1]) | (line[seg[1:]] != line[seg[:-1]]), [True]))
     starts = np.flatnonzero(turn[:-1] & vis)
     ends = np.flatnonzero(turn[1:] & vis) + 1
+    if thin:
+        long = ends - starts > 1
+        starts, ends = starts[long], ends[long]
+        px, py = sx.astype(np.int64), sy.astype(np.int64)
+        keep = np.concatenate(([True], (px[1:] != px[:-1]) | (py[1:] != py[:-1]))) & vis
+        keep[starts] = keep[ends - 1] = True  # a run inside one pixel still marks it
+        at = np.concatenate(([0], 2 * np.cumsum(keep)))
+        flat = np.stack((px[keep], py[keep]), axis=1).ravel().tolist()
+        return [flat[s:e] for s, e in zip(at[starts].tolist(), at[ends].tolist())]
     xy = np.stack((sx, sy), axis=1)
     return [list(map(tuple, xy[s:e].tolist())) for s, e in zip(starts.tolist(), ends.tolist())
             if e - s > 1]
@@ -8711,7 +8742,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             hl_edge_ids = {i for h in hl_draw for i in h["edge_idx"]}
             hl_edge_ids |= {i for t in emp_draw for i in t["edge_idx"]}
             runs = _visible_runs_of([e["pts"] for ei, e in enumerate(mesh["edges"])
-                                     if ei not in hl_edge_ids], frame, Zref, eps)
+                                     if ei not in hl_edge_ids], frame, Zref, eps, thin=True)
             for run in runs:
                 draw.line(run, fill=(112, 125, 139) if (emphasis and emphasis.get("xray"))
                           else _EDGE_RGB, width=1)

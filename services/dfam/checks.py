@@ -240,6 +240,12 @@ class CheckContext:
         return np.degrees(np.arcsin(np.clip(-self.geom.normals[:, 2], 0, 1)))
 
     @cached_property
+    def triangle_bounds(self):
+        """(lowest, highest) corner of every triangle, one row per axis."""
+        t = self.geom.triangles
+        return tuple(np.ascontiguousarray(corner.T) for corner in (t.min(axis=1), t.max(axis=1)))
+
+    @cached_property
     def bed_contact(self):
         return ((self.geom.normals[:, 2] < -0.99) &
                 (self.geom.triangles[:, :, 2].max(axis=1) <= 0.05))
@@ -514,20 +520,13 @@ def support_data(ctx: CheckContext) -> dict:
     needed &= heights > 1e-5
     ids = np.flatnonzero(needed)
     # Union overlapping support intervals per column, rather than double-count stacks.
-    volume = 0.0
-    on_model = 0
-    previous_cell = -1
-    end = 0.0
-    for i in ids:
-        cid, lo, hi = int(peel.cells[i]), float(below[i]), float(peel.z[i])
-        if cid != previous_cell:
-            end = 0.0
-            previous_cell = cid
-        volume += max(hi - max(lo, end), 0) * peel.cell ** 2
-        end = max(end, hi)
-        on_model += lo > 0.05
+    cells, low, high = peel.cells[ids], below[ids], peel.z[ids]
+    # Crossings of a column come in ascending height, so the last one ends the union so far.
+    end = np.zeros(len(ids))
+    end[1:] = np.where(cells[1:] == cells[:-1], np.maximum(high[:-1], 0), 0)
+    volume = float(np.sum(np.maximum(high - np.maximum(low, end), 0))) * peel.cell ** 2
     ctx._support = {"needed": needed, "below": below, "heights": heights,
-                    "volume": volume, "on_model_area": on_model * peel.cell ** 2}
+                    "volume": volume, "on_model_area": int(np.sum(low > 0.05)) * peel.cell ** 2}
     return ctx._support
 
 
@@ -604,6 +603,29 @@ def _air_components(vox):
     return labels, sealed
 
 
+def _grown(mask: np.ndarray, reach2: int) -> np.ndarray:
+    """The cells within a squared distance `reach2`, in cells, of a set cell of the 3D `mask`.
+
+    What a Euclidean distance transform compared with a small radius gives, in a tenth of the time."""
+    nx, ny, nz = mask.shape
+    grown = mask.copy()
+    columns = [np.packbits(grown, axis=2)]  # by reach along Z, eight cells to a byte
+    for step in range(1, min(math.isqrt(reach2), nz - 1) + 1):
+        grown[:, :, step:] |= mask[:, :, :-step]
+        grown[:, :, :-step] |= mask[:, :, step:]
+        columns.append(np.packbits(grown, axis=2))
+    out = np.zeros_like(columns[0])
+    rx, ry = (min(math.isqrt(reach2), n - 1) for n in (nx, ny))
+    for dx in range(-rx, rx + 1):
+        for dy in range(-ry, ry + 1):
+            left = reach2 - dx * dx - dy * dy
+            if left >= 0:
+                out[max(dx, 0):nx + min(dx, 0), max(dy, 0):ny + min(dy, 0)] |= (
+                    columns[min(math.isqrt(left), nz - 1)][max(-dx, 0):nx - max(dx, 0),
+                                                           max(-dy, 0):ny - max(dy, 0)])
+    return np.unpackbits(out, axis=2, count=nz).view(bool)
+
+
 def _enclosed_support(ctx: CheckContext) -> tuple[float, float]:
     if ctx._enclosed is not None:
         return ctx._enclosed
@@ -638,10 +660,11 @@ def _enclosed_support(ctx: CheckContext) -> tuple[float, float]:
                            (zz[None, :] < peel.z[indexes, None]))
     mask &= ~vox.solid
     air = ~vox.solid
-    # Pad the distance transform so boundary cells see genuinely unbounded exterior.
-    pad = max(1, math.ceil(ctx.params.access_mm / (2*vox.cell)) + 1)
-    distance = ndimage.distance_transform_edt(np.pad(air, pad, constant_values=True))[pad:-pad, pad:-pad, pad:-pad] * vox.cell
-    accessible_core = air & (distance >= ctx.params.access_mm / 2)
+    # A tool centre stays its radius away from every solid cell; outside the grid is air.
+    radius = ctx.params.access_mm / 2
+    squares = np.arange((math.ceil(radius / vox.cell) + 1) ** 2)
+    too_close = int(squares[np.sqrt(squares) * vox.cell < radius][-1])
+    accessible_core = ~_grown(vox.solid, too_close)
     labels, _ = ndimage.label(accessible_core)
     exterior_ids = np.unique(np.concatenate([labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(),
                                              labels[:, -1].ravel(), labels[:, :, 0].ravel(), labels[:, :, -1].ravel()]))
@@ -655,7 +678,7 @@ def _enclosed_support(ctx: CheckContext) -> tuple[float, float]:
         # (6-axis upper arm: all 84 inaccessible voxels sat 1.5-1.73 mm from a tool centre,
         # 0.5 mm from a wall). Components keep the reach from jumping through a wall.
         steps = math.ceil(ctx.params.access_mm / (2 * vox.cell)) + 1
-        near = air & (ndimage.distance_transform_edt(~exterior) <= steps)
+        near = air & _grown(exterior, steps ** 2)
         near_labels, _ = ndimage.label(near)
         touched = np.unique(near_labels[exterior])
         reachable = np.isin(near_labels, touched[touched != 0])
@@ -679,8 +702,12 @@ def _voxel_region(ctx: CheckContext, indexes: np.ndarray, **numbers) -> dict:
     # Bbox is axis-aligned in MODEL frame, not two rotated opposite corners.
     allcorners = np.array([[x,y,z] for x in corners[:,0] for y in corners[:,1] for z in corners[:,2]])
     model = g.model_points(allcorners)
-    tids = np.flatnonzero(np.all(g.triangles.max(axis=1) >= corners[0]-vox.cell, axis=1) &
-                          np.all(g.triangles.min(axis=1) <= corners[1]+vox.cell, axis=1))
+    lowest, highest = ctx.triangle_bounds
+    near = np.ones(len(g.areas), dtype=bool)
+    for axis in range(3):
+        near &= highest[axis] >= corners[0, axis] - vox.cell
+        near &= lowest[axis] <= corners[1, axis] + vox.cell
+    tids = np.flatnonzero(near)
     return ctx.region(tids, center=vox.centers(indexes).mean(axis=0), volume_mm3=len(indexes)*vox.cell**3,
                       bbox_mm=[model.min(axis=0), model.max(axis=0)], **numbers)
 

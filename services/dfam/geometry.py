@@ -271,6 +271,12 @@ def wall_thickness(vertices, triangles, points, normals) -> dict:
         os.remove(path)
 
 
+def _cross(a, b) -> np.ndarray:
+    """np.cross of two 3-vectors, without the set-up that takes it longer than the product."""
+    (ax, ay, az), (bx, by, bz) = a.tolist(), b.tolist()
+    return np.array([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx])
+
+
 def fit_cylinder(points: ArrayLike, normals: ArrayLike) -> dict | None:
     """Fit a cylindrical side patch; reject planes, cones and ill-conditioned arcs.
 
@@ -293,9 +299,9 @@ def fit_cylinder(points: ArrayLike, normals: ArrayLike) -> dict | None:
     if axis[np.argmax(np.abs(axis))] < 0:
         axis = -axis
     reference = np.eye(3)[np.argmin(np.abs(axis))]
-    u = np.cross(axis, reference)
+    u = _cross(axis, reference)
     u /= np.linalg.norm(u)
-    v = np.cross(axis, u)
+    v = _cross(axis, u)
     mean = points.mean(axis=0)
     xy = (points - mean) @ np.stack((u, v), axis=1)
     matrix = np.column_stack((2 * xy, np.ones(len(xy))))
