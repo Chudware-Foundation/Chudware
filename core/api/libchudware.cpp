@@ -3838,8 +3838,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 const std::string doc_id = params.value("doc_id", std::string());
                 std::string project_dir;
                 if (!doc_id.empty()) {
-                    const json tree = chudware::ecad::ecad_tree(doc_id);
-                    const std::string path = tree.value("path", std::string());
+                    const std::string path = chudware::ecad::ecad_session_path(doc_id);
                     if (!path.empty()) project_dir = std::filesystem::path(path).parent_path().string();
                 }
                 chudware::ecad::kicad_libs::set_project_dir(project_dir);

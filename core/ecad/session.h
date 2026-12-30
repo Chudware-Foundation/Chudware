@@ -157,6 +157,8 @@ nlohmann::json ecad_simulate(const std::string& doc_id, const nlohmann::json& st
 // libchudware's OCCT-linked ecad_to_3d doc-id form, which lives outside chudware_ecad).
 // Throws OpError("unknown_doc") if no such session is open.
 nlohmann::json ecad_session_doc(const std::string& doc_id);
+// The document's file, empty when it was never saved. Copies nothing else.
+std::string ecad_session_path(const std::string& doc_id);
 
 // Coherent snapshot for KiCad checks/exports: {path, kind, dirty, revision, doc?}.
 nlohmann::json session_file_info(const std::string& doc_id, bool include_doc = true);
