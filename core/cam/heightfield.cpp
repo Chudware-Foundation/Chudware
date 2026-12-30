@@ -5,9 +5,11 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 #include "cam/heightfield.h"
+#include "util/thread_pool.h"
 
 namespace chudware {
 namespace cam {
@@ -63,8 +65,8 @@ std::vector<Seg2> slice_at_z(const TriMesh& mesh, double cut_z) {
     return out;
 }
 
-// Chain unordered segments into closed contours using O(n²) endpoint matching.
-// Adequate for typical cross-sections (< 20 k segments per level).
+// Chain unordered segments into closed contours: each goes on with the first unused segment
+// that has an end within `tol` of its tail.
 std::vector<Path2> chain_segments(std::vector<Seg2> segs, double tol) {
     if (segs.empty()) return {};
     double tol2 = tol * tol;
@@ -76,6 +78,35 @@ std::vector<Path2> chain_segments(std::vector<Seg2> segs, double tol) {
         return dx * dx + dy * dy;
     };
 
+    // The segment ends by grid cell of size `tol`, so a tail looks only at the cells around it.
+    struct End {
+        long long i, j;
+        size_t seg;
+        bool operator<(const End& o) const { return std::tie(i, j, seg) < std::tie(o.i, o.j, o.seg); }
+    };
+    auto cell = [&](const Vec2& p) {
+        return End{static_cast<long long>(std::floor(p.x / tol)), static_cast<long long>(std::floor(p.y / tol)), 0};
+    };
+    std::vector<End> ends;
+    ends.reserve(segs.size() * 2);
+    for (size_t k = 0; k < segs.size(); ++k)
+        for (const Vec2& p : {segs[k].a, segs[k].b}) {
+            ends.push_back(cell(p));
+            ends.back().seg = k;
+        }
+    std::sort(ends.begin(), ends.end());
+    auto next_segment = [&](const Vec2& tail) {
+        size_t best = segs.size();
+        const End at = cell(tail);
+        for (long long i = at.i - 1; i <= at.i + 1; ++i)
+            for (auto it = std::lower_bound(ends.begin(), ends.end(), End{i, at.j - 1, 0});
+                 it != ends.end() && it->i == i && it->j <= at.j + 1; ++it)
+                if (it->seg < best && !used[it->seg] &&
+                    std::min(d2(tail, segs[it->seg].a), d2(tail, segs[it->seg].b)) <= tol2)
+                    best = it->seg;
+        return best;
+    };
+
     for (size_t si = 0; si < segs.size(); ++si) {
         if (used[si]) continue;
         used[si] = true;
@@ -85,25 +116,15 @@ std::vector<Path2> chain_segments(std::vector<Seg2> segs, double tol) {
         bool closed = false;
         while (!closed) {
             const Vec2& tail = chain.back();
-            bool found = false;
-            for (size_t k = 0; k < segs.size(); ++k) {
-                if (used[k]) continue;
-                double da = d2(tail, segs[k].a);
-                double db = d2(tail, segs[k].b);
-                double dmin = std::min(da, db);
-                if (dmin > tol2) continue;
-                used[k] = true;
-                // The closer endpoint is the connection; the other is the extension.
-                Vec2 next = (da < db) ? segs[k].b : segs[k].a;
-                if (d2(next, chain.front()) <= tol2) {
-                    closed = true;
-                } else {
-                    chain.push_back(next);
-                    found = true;
-                }
-                break;
-            }
-            if (!found) break;
+            const size_t k = next_segment(tail);
+            if (k == segs.size()) break;
+            used[k] = true;
+            // The closer endpoint is the connection; the other is the extension.
+            const Vec2 next = d2(tail, segs[k].a) < d2(tail, segs[k].b) ? segs[k].b : segs[k].a;
+            if (d2(next, chain.front()) <= tol2)
+                closed = true;
+            else
+                chain.push_back(next);
         }
         if (chain.size() >= 3) loops.push_back(std::move(chain));
     }
@@ -329,12 +350,10 @@ std::vector<std::vector<Path2>> waterline_sections(const TriMesh& mesh,
                                                    const std::vector<double>& z_levels,
                                                    double tolerance) {
     double tol = (tolerance > 0.0) ? tolerance : 0.01;
-    std::vector<std::vector<Path2>> result;
-    result.reserve(z_levels.size());
-    for (double z : z_levels) {
-        auto segs = slice_at_z(mesh, z);
-        result.push_back(chain_segments(std::move(segs), tol));
-    }
+    std::vector<std::vector<Path2>> result(z_levels.size());
+    pool::shared().parallel_for(static_cast<int>(z_levels.size()), [&](int k) {
+        result[k] = chain_segments(slice_at_z(mesh, z_levels[k]), tol);
+    });
     return result;
 }
 
