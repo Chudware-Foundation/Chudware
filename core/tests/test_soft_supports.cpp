@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -10,6 +11,7 @@
 #include <Eigen/Eigenvalues>
 #include <nlohmann/json.hpp>
 
+#include "environment_test_support.h"
 #include "quadratic_mesh.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_run.h"
@@ -67,14 +69,8 @@ json solved(json out) {
     return out;
 }
 
-}  // namespace
-
-TEST_CASE("a stiff block on soft supports swings at the six frequencies of a rigid body on springs") {
-    const std::array<double, 3> size{40, 30, 20}, k{3e4, 5e4, 9e4};
-    json s = block(size, {4, 3, 2}, 2e8);
-    s["fixtures"] = json::array({soft(face(size, 2, 0.0), k)});
-    const json out = solved(fea_run_modal(s, 7));
-
+// The six frequencies, Hz, of a stiff steel block whose lower face stands on springs `k`, N/mm, along x, y and z.
+std::array<double, 6> rigid_on_springs(const std::array<double, 3>& size, const std::array<double, 3>& k) {
     // About the middle of the face: x, y, z, then the turns. The springs are spread evenly over the face.
     const double m = 7.85e-9 * size[0] * size[1] * size[2], h = size[2] / 2;  // tonnes
     const auto square = [](double a) { return a * a; };
@@ -86,8 +82,22 @@ TEST_CASE("a stiff block on soft supports swings at the six frequencies of a rig
     M(0, 4) = M(4, 0) = m * h;
     M(1, 3) = M(3, 1) = -m * h;
     const Eigen::VectorXd w2 = Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd>(K, M).eigenvalues();
+    std::array<double, 6> out{};
+    for (int i = 0; i < 6; ++i) out[static_cast<std::size_t>(i)] = std::sqrt(w2(i)) / (2 * kPi);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("a stiff block on soft supports swings at the six frequencies of a rigid body on springs") {
+    const std::array<double, 3> size{40, 30, 20}, k{3e4, 5e4, 9e4};
+    json s = block(size, {4, 3, 2}, 2e8);
+    s["fixtures"] = json::array({soft(face(size, 2, 0.0), k)});
+    const json out = solved(fea_run_modal(s, 7));
+
+    const auto theory_hz = rigid_on_springs(size, k);
     for (int i = 0; i < 6; ++i) {
-        const double theory = std::sqrt(w2(i)) / (2 * kPi), got = out["freqs_hz"][i];
+        const double theory = theory_hz[i], got = out["freqs_hz"][i];
         MESSAGE("mode " << i + 1 << ": " << got << " Hz, theory " << theory);
         CHECK(got == doctest::Approx(theory).epsilon(1e-3));
     }
@@ -98,6 +108,24 @@ TEST_CASE("a stiff block on soft supports swings at the six frequencies of a rig
     // Held rigidly it does not swing like that at all.
     s["fixtures"] = json::array({face(size, 2, 0.0)});
     CHECK(solved(fea_run_modal(s, 1))["freqs_hz"][0].get<double>() > 10 * out["freqs_hz"][5].get<double>());
+}
+
+// Where the factor of the stiffness does not fit in memory, the frequencies come from a search that needs none.
+TEST_CASE("a block too large for the memory swings at the frequencies of theory too") {
+    const std::array<double, 3> size{40, 30, 20}, k{3e4, 5e4, 9e4};
+    json s = block(size, {32, 24, 16}, 2e8);
+    s["fixtures"] = json::array({soft(face(size, 2, 0.0), k)});
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", "3");  // the governor never allows less
+    const auto start = std::chrono::steady_clock::now();
+    const json out = fea_run_modal(s, 7);
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", nullptr);
+    REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+    MESSAGE("nodes: ", s["points"].size() / 3, ", ", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), " s");
+    CHECK(out["all_modes_counted"] == false);
+    CHECK(out["warnings"].dump().find("modes_not_counted: this mesh is too large for the memory here") != std::string::npos);
+    const auto theory = rigid_on_springs(size, k);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(out["freqs_hz"][i].get<double>() == doctest::Approx(theory[i]).epsilon(1e-3));
+    CHECK(out["freqs_hz"][6].get<double>() > 10 * theory[5]);
 }
 
 TEST_CASE("a soft support adds its own movement and tilt to a beam, and carries the load") {

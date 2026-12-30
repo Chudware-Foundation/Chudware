@@ -382,6 +382,24 @@ reaches. The solver measures how much its elimination enlarges rounding. If no s
 `modes_not_counted` comes. For a part that turns, `K − ω²M + iωC` has one more negative eigenvalue beyond each frequency, because for its mode
 the derivative of `φ*(K − ω²M + iωC)φ` is `−(φ*Kφ + ω²φ*Mφ)/ω < 0`. The same count proves its list.
 
+**Where the elimination does not fit in memory.** Then the modes come from a search that needs only products with `K` and `M` and a coarser model
+of the part. It improves all modes asked for, and at least four more, together.
+1. By Rayleigh's principle the `i`-th lowest value of `φᵀKφ / φᵀMφ` in any set of shapes is never below the `i`-th `ω²`. So each value found comes down to a
+   true one, and a list can only be too high, by a mode that was passed over.
+2. For a shape `φ` with the residual `r = Kφ − ω²Mφ`, `rᵀK⁻¹r / ω²` is about the square of the relative error of `φ`, and that is the relative error of
+   `ω²`. With the coarser model in place of `K⁻¹` the search goes on until this is below 10⁻¹⁴, or below 10⁻¹⁰ if rounding stops it.
+3. Without the elimination nothing counts the modes. So a second search, at right angles to those found, starts from other shapes. If it finds a
+   lower one, that mode takes its place in the list and the search is repeated.
+
+Step 3 is strong evidence but no proof. `all_modes_counted` is then false, and `modes_not_counted` says why. The direct solver, which counts, stays the first
+choice wherever it fits. Both agree to 3 parts in 10⁸ on held and free beams, on rollers, with a mass 350 times that of the part, with ν = 0.499, on a thin sheet
+and on twenty equal arms ([C++] `modal: the search without a factor finds the same modes`,
+`modal: no mode is missing among many equal ones`), and a stiff block of 105,000 nodes on springs swings at the six frequencies of theory
+([C++] `a block too large for the memory swings at the frequencies of theory too`). When a mode is
+hidden from the first search, the second one finds it ([C++] `modal: a mode that the first search cannot see is found by the second`). A solid block of
+402,900 unknowns took 31 s and 3.4 GB this way, and 148 s and 11.8 GB with the direct solver. Parts that carry a load or turn, and four-node elements,
+always need the direct solver.
+
 **Every mode up to a frequency.** The same count answers "what lies below 2000 Hz?" before any mode is known. With `up_to_hz` the solver
 counts the modes below it, `n`, and then finds the `n + 1` lowest ones, whose list is proven as above. The last one lies above `up_to_hz`,
 so none below it is missing. A vibration study does this by itself, up to 1.5 times the highest frequency of the sine and the random input.

@@ -147,8 +147,9 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /112: and around the hole where bolted parts meet.
 // /113: and with up to about four bolts there. Contact pressure at the rim of a face without the average's bias.
 // /115: contact pressure from a curved fit, smaller elements around bolt holes in static studies.
+// /116: frequencies of large models without a factor of the stiffness, on finer meshes than memory allowed before.
 // /114: contact pressure at a rim from a wider slope, and its stated loss from how steeply it rises.
-constexpr const char* kCacheSchema = "chudware-simcache/115";
+constexpr const char* kCacheSchema = "chudware-simcache/116";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
@@ -469,6 +470,8 @@ std::string hash_fea_study(Kind kind, const json& study) {
                 limit && limit[0] ? limit : "10000";
         }
     }
+    if (kind == Kind::FeaModal)
+        if (const char* selected = std::getenv("CHUDWARE_MODAL_SOLVER")) s["_native_modal_solver"] = selected;
     if (s.contains("step_path")) {
         if (!s["step_path"].is_string()) return {};
         const std::string path = s["step_path"].get<std::string>();

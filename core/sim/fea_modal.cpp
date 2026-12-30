@@ -8,6 +8,8 @@
 #include "sim/tet10_jacobian.h"
 #include "sim/fea_eigen.h"
 #include "sim/fea_element.h"
+#include "sim/block_modes.h"
+#include "sim/two_level.h"
 
 #include "sim/solver_threads.h"
 #include "sim/spin_modes.h"
@@ -423,6 +425,7 @@ struct LowestModes {
     Eigen::MatrixXd vectors;  // x' M x = 1
     bool converged = false;
     bool counted = false;     // proven to be every mode up to the last one
+    bool searched_twice = false;  // instead, a second search from other shapes found none that was missing
     int missing = 0;          // how many are known to lie among them that could not be found
 };
 
@@ -687,6 +690,21 @@ uint64_t fea_modal_storage_bytes(const std::vector<int>& elements, int nodes_per
     return most >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(most);
 }
 
+uint64_t fea_modal_search_storage_bytes(const std::vector<int>& elements, uint64_t n_nodes, int n_modes,
+                                        const std::vector<std::array<int, 2>>& coupled) {
+    const uint64_t pairs = fea_node_pairs(elements, 10, n_nodes);
+    const uint64_t levels = pairs > 0 ? fea_two_level_storage_bytes(elements, n_nodes, pairs, coupled) : 0;
+    if (levels == 0) return 0;
+    const double stiffness = 9.0 * (2.0 * static_cast<double>(pairs) + static_cast<double>(n_nodes)) * (sizeof(double) + sizeof(int));
+    // `levels` holds the stiffness and its preconditioner. Beside them the mass with and without what is attached, a shifted
+    // copy of the stiffness, and the shapes of the search with all that is made of them.
+    const double vectors = 3.0 * static_cast<double>(n_nodes) * sizeof(double) * 24.0 * block_modes_size(n_modes);
+    const double solve = static_cast<double>(levels) + 1.25 * (2.0 * stiffness + vectors);
+    const double entries = static_cast<double>(elements.size()) * 10.0 * 12.0;
+    const double most = std::max(solve, 1.25 * (entries * sizeof(Eigen::Triplet<double>) + 3.0 * stiffness));
+    return most >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(most);
+}
+
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
@@ -699,7 +717,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<int>& roller_dofs, double up_to_hz,
                                const std::vector<RowSpring>& joints, double mass_percent,
                                const std::vector<Eigen::Vector3d>& more_directions, bool only_shapes,
-                               const std::vector<double>& swinging_force) {
+                               const std::vector<double>& swinging_force, bool little_memory) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -832,6 +850,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     int n_free = 0;
     for (int d = 0; d < n_dof; ++d)
         if (!fixed[d]) reduced[d] = n_free++;
+    if (little_memory && (load || nodes_per_elem != 10)) { res.error = "fea_modal: a part that carries a load needs the direct solver"; return res; }
     if (n_free < 3) { res.error = "fea_modal: too few free DOFs"; return res; }
     // The rows of what is held give the force of the supports: (K - w^2 M) phi there.
     std::vector<int> held_row(n_dof, -1);
@@ -1189,9 +1208,35 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // out of the search, but its matrix still needs a little more to be positive definite.
     double sigma = (rigid.cols() > 0 ? -1e-11 : -1e-12) * evscale;
 
+    // A coarser model of the part stands in for the factor where that does not fit in memory. Null when it cannot.
+    const int threads = chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(n_free < 60000 ? 4 : 8)).workers;
+    const auto coarser_model = [&](const Eigen::SparseMatrix<double>& A) {
+        prof::phases::PhaseScope factoring("solve.factor");
+        cap_solver_threads_for_host();
+        std::unique_ptr<TwoLevel> levels;
+        for (const auto coarse : {TwoLevel::Coarse::Corners, TwoLevel::Coarse::Groups}) {
+            levels = std::make_unique<TwoLevel>(coarse, points, tets, npe, reduced, A);
+            const auto fits = [](std::uint64_t bytes) {
+                std::string why;
+                return chudware::governor::admit(bytes + chudware::governor::process_rss_bytes(), "coarser model of the part", why);
+            };
+            if (levels->update(A, threads, fits)) return levels;
+        }
+        levels.reset();
+        return levels;
+    };
+
     // The movement of the held part under each column of loads that stay. Empty when it cannot be solved.
     const auto steady_solve = [&](const Eigen::MatrixXd& force) {
         Eigen::MatrixXd u = force;
+        if (little_memory) {
+            const auto levels = coarser_model(Kff);
+            for (Eigen::Index c = 0; levels && c < u.cols(); ++c)
+                if (!steady_shape(Kff, force.col(c), [&](const auto& r, auto& z) { levels->apply(Kff, r, z); }, threads, cancelled, u.col(c)))
+                    return Eigen::MatrixXd(0, 1);
+            if (!levels) u.resize(0, 1);
+            return u;
+        }
         SupernodalLLT factor;
         bool solved = factor.analyze(Kff) && factor.factorize(Kff);
         for (Eigen::Index c = 0; solved && c < u.cols(); ++c) solved = factor.solve_in_place(u.col(c).data());
@@ -1274,7 +1319,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     Eigen::SparseMatrix<double> C(turns ? n_free : 0, turns ? n_free : 0);
     if (turns) C.setFromTriplets(sideways.begin(), sideways.end());
     const int most = fea_most_modes(n_dof);
-    if (up_to_hz > 0.0) {
+    if (up_to_hz > 0.0 && !little_memory) {
         // The signs of the pivots of K - w^2 M say how many modes lie below w. A mode at w itself may fall on either side.
         const double w = 1e-3 * 2.0 * kPi * up_to_hz;
         double growth = 0.0;
@@ -1296,6 +1341,22 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     Eigen::MatrixXd evecs;
     LowestModes found;
     const auto eigensolve = [&] {
+        if (little_memory) {
+            found = {};
+            const Eigen::SparseMatrix<double> shifted = rigid.cols() > 0 ? Eigen::SparseMatrix<double>(Kff - sigma * Mff) : Eigen::SparseMatrix<double>();
+            const Eigen::SparseMatrix<double>& A = rigid.cols() > 0 ? shifted : Kff;
+            const auto levels = coarser_model(A);
+            const int beside = k_solve - static_cast<int>(rigid.cols());
+            if (!levels) return false;
+            prof::phases::PhaseScope searching("solve.search");
+            const BlockModes modes = block_modes(Kff, Mff, beside, rigid, [&](const auto& r, auto& z) { levels->apply(A, r, z); }, threads, cancelled);
+            found.converged = found.searched_twice = modes.converged;
+            evals.setZero(k_solve);
+            evecs = rigid;
+            evecs.conservativeResize(Eigen::NoChange, k_solve);
+            if (modes.converged && beside > 0) evals.tail(beside) = modes.values, evecs.rightCols(beside) = modes.vectors;
+            return found.converged;
+        }
         found = lowest_modes(Kff, Mff, k_solve, sigma, evscale, rigid, cancel_token);
         evals = found.values;
         evecs = found.vectors;
@@ -1320,6 +1381,19 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         if (cancelled()) return cancel_result();
         res.error = "fea_modal: eigensolve did not converge";
         return res;
+    }
+    if (little_memory && up_to_hz > 0.0) {  // without a count of the modes below, more are found until one lies above
+        const double w = 1e-3 * 2.0 * kPi * up_to_hz;
+        const auto below = [&] { return static_cast<int>((evals.array() < w * w).count()); };
+        while (below() == evals.size() && k_solve < std::min(most, n_free - 2)) {
+            k_solve = std::min({2 * k_solve, most, n_free - 2});
+            if (eigensolve()) continue;
+            if (cancelled()) return cancel_result();
+            res.error = "fea_modal: eigensolve did not converge";
+            return res;
+        }
+        res.modes_below = below() < evals.size() ? below() : -1;
+        k_req = std::max(k_req, std::min(below() + 1, k_solve));
     }
     if (!turns && !only_shapes) {
         // What all modes of this mesh carry together. The rest sits at the supports and moves with them.
@@ -1387,6 +1461,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         return res;
     }
     res.all_counted = found.counted;
+    res.searched_twice = found.searched_twice;
     if (evals.size() < k_req || evecs.cols() < k_req || !evals.allFinite() ||
         !evecs.allFinite()) {
         res.error = "fea_modal: eigensolve returned incomplete or non-finite modes";

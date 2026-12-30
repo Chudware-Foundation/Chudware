@@ -64,6 +64,7 @@ struct FeaModalResult {
     // Whether it is proven that no mode is missing up to the last one given (SOLVER_VERIFICATION.md, P13). A mode that is
     // known to be missing is an error.
     bool all_counted = false;
+    bool searched_twice = false;  // with `little_memory` nothing is counted: a second search from other shapes found no more
     int modes_below = -1;  // with `up_to_hz`: how many modes lie below it; -1 when that could not be counted
     bool mass_reached = false;  // with `mass_percent`: whether the modes given move that much
     int n_rigid_modes = 0;  // how many of them, at 0 Hz, are motions of the part as a whole that its supports let it make
@@ -98,7 +99,8 @@ struct FeaAttachedMass {
 // x, y and z. That needs supports and a part that does not turn.
 // `more_directions` are more of the kind of `steady_direction`, which they need. With `only_shapes` the frequencies and their
 // shapes are all that is wanted: `mesh_error` and `movable_mass` stay empty. `swinging_force`, n*3 in N, may act on a part
-// that nothing holds. It is not for a part that turns, nor together with `steady_direction`. Never throws.
+// that nothing holds. It is not for a part that turns, nor together with `steady_direction`. With `little_memory` the
+// stiffness is not factored (block_modes.h): for ten-node elements without a `load`. Never throws.
 inline constexpr int kMostModes = 200;
 int fea_most_modes(int n_dof);  // that a large model is given beyond those asked for
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
@@ -114,11 +116,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                const std::vector<int>& roller_dofs = {}, double up_to_hz = 0.0,
                                const std::vector<RowSpring>& joints = {}, double mass_percent = 0.0,
                                const std::vector<Eigen::Vector3d>& more_directions = {}, bool only_shapes = false,
-                               const std::vector<double>& swinging_force = {});
+                               const std::vector<double>& swinging_force = {}, bool little_memory = false);
 
 // Peak memory of that solve in bytes without the resident process, from the graph of this very mesh (see
 // fea_direct_storage_bytes). `coupled` are node pairs that something other than an element joins. 0 when it cannot be told.
 uint64_t fea_modal_storage_bytes(const std::vector<int>& elements, int nodes_per_elem, uint64_t n_nodes, int n_modes,
                                  const std::vector<std::array<int, 2>>& coupled = {}, bool turns = false);
+// The same with `little_memory`.
+uint64_t fea_modal_search_storage_bytes(const std::vector<int>& elements, uint64_t n_nodes, int n_modes,
+                                        const std::vector<std::array<int, 2>>& coupled = {});
 
 }  // namespace chudware::sim

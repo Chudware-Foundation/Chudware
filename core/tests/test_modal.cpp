@@ -14,6 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Dense>
+#include <random>
+
+#include "sim/block_modes.h"
 #include "sim/directional_material.h"
 #include "sim/fea_modal.h"
 #include "sim/fea_vibration.h"
@@ -516,13 +520,13 @@ TEST_CASE("modal: bonded bodies vibrate as one part") {
 namespace {
 
 // How many of the lowest frequencies of `arms` equal arms side by side are not those of one arm, each of them `arms` times.
-int wrong_of_equal_arms(int cells, bool held, int arms, int modes) {
+int wrong_of_equal_arms(int cells, bool held, int arms, int modes, bool little_memory = false) {
     const Mesh10 arm = to_tet10(beam_mesh_rect(80.0, 6.0, 3.0, cells, 1, 1));
     const auto solve = [&](const Mesh10& mesh, int n_modes) {
         const auto r = chudware::sim::fea_modal_solve(mesh.pts, mesh.tets, 70000.0, 0.3, 2.7, held ? mesh.fixed : std::vector<int>{},
-                                                      n_modes, 10);
+                                                      n_modes, 10, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, 0.0, {}, false, {}, little_memory);
         REQUIRE_MESSAGE(r.ok, r.error);
-        CHECK(r.all_counted);
+        CHECK((little_memory ? r.searched_twice : r.all_counted));
         return r.freqs_hz;
     };
     const std::vector<double> alone = solve(arm, held ? 8 : 14);
@@ -551,6 +555,9 @@ TEST_CASE("modal: no mode is missing among many equal ones") {
     CHECK(wrong_of_equal_arms(8, false, 3, 20) == 0);
     CHECK(wrong_of_equal_arms(4, false, 9, 45) == 0);
     CHECK(wrong_of_equal_arms(4, false, 40, 45) == 0);
+    CHECK(wrong_of_equal_arms(8, true, 20, 20, true) == 0);
+    CHECK(wrong_of_equal_arms(8, false, 3, 20, true) == 0);
+    CHECK(wrong_of_equal_arms(4, false, 40, 45, true) == 0);
 }
 
 TEST_CASE("modal: no mode is missing among equal arms that turn on a hub") {
@@ -1679,4 +1686,121 @@ TEST_CASE("a shaken beam that carries a steady load is judged by both stresses t
         const auto light_random = chudware::sim::shaken_at_random(alone, motion);
         CHECK(random.von_mises[top] >= std::hypot(shear * 0.97, light_random.von_mises[top]));
     });
+}
+
+// The search that needs no factor of the stiffness gives what the direct solver, whose modes are counted, gives.
+TEST_CASE("modal: the search without a factor finds the same modes") {
+    using chudware::sim::FeaModalResult;
+    const Mesh10 square = to_tet10(beam_mesh(60.0, 6.0, 10, 2, 2));  // its bending modes come in equal pairs
+    const Mesh10 sheet = to_tet10(beam_mesh_rect(60.0, 40.0, 1.0, 12, 8, 1));
+    const int n = static_cast<int>(square.pts.size() / 3);
+    std::vector<int> end, slides;
+    for (int i = 0; i < n; ++i) {
+        if (square.pts[3 * i] > 60.0 - 1e-9) end.push_back(i);
+        if (square.pts[3 * i + 1] < 1e-9) slides.push_back(3 * i + 1);
+    }
+    chudware::sim::FeaAttachedMass heavy;  // far heavier than the part, out on an arm
+    heavy.mass_g = 2000.0;
+    heavy.at = {75.0, 9.0, 3.0};
+    heavy.inertia = {3e5, 5e5, 4e5};
+    heavy.tie = *chudware::sim::RemotePoint::build(square.pts, end, std::vector<double>(end.size(), 1.0));
+    struct Case { const char* name; const Mesh10* mesh; double nu; bool held; bool mass; bool rollers; int modes; };
+    for (const Case& c : {Case{"held", &square, 0.3, true, false, false, 12}, {"free", &square, 0.3, false, false, false, 14},
+                          {"only the rigid modes", &square, 0.3, false, false, false, 6}, {"on rollers", &square, 0.3, false, false, true, 10},
+                          {"with a heavy mass", &square, 0.3, true, true, false, 10}, {"like rubber", &square, 0.499, true, false, false, 8},
+                          {"thin", &sheet, 0.3, true, false, false, 10}}) {
+        const auto solve = [&](bool little_memory, double up_to_hz, double percent) {
+            return chudware::sim::fea_modal_solve(c.mesh->pts, c.mesh->tets, 70000.0, c.nu, 2.7, c.held ? c.mesh->fixed : std::vector<int>{}, c.modes, 10, {},
+                                                  c.mass ? std::vector{heavy} : std::vector<chudware::sim::FeaAttachedMass>{}, {}, {}, {}, {},
+                                                  c.rollers ? slides : std::vector<int>{}, up_to_hz, {}, percent, {}, false, {}, little_memory);
+        };
+        const FeaModalResult direct = solve(false, 0.0, 0.0), other = solve(true, 0.0, 0.0);
+        REQUIRE_MESSAGE(direct.ok, std::string(c.name), ": ", direct.error);
+        REQUIRE_MESSAGE(other.ok, std::string(c.name), ": ", other.error);
+        CHECK(direct.all_counted);
+        CHECK_FALSE(direct.searched_twice);
+        CHECK_FALSE(other.all_counted);  // it proves no count, and says so
+        CHECK(other.searched_twice);
+        CHECK(other.n_rigid_modes == direct.n_rigid_modes);
+        REQUIRE(other.freqs_hz.size() == direct.freqs_hz.size());
+        double worst = 0.0;
+        for (int i = 0; i < c.modes; ++i) worst = std::max(worst, std::abs(other.freqs_hz[i] - direct.freqs_hz[i]) / std::max(direct.freqs_hz[i], 1.0));
+        MESSAGE("without a factor, ", std::string(c.name), ": ", worst);
+        CHECK(worst < 1e-7);
+        if (!c.held || c.mass) continue;
+        // As far as a frequency, and as many as move a share of the mass.
+        const double hz = 0.5 * (direct.freqs_hz[2] + direct.freqs_hz[3]);
+        CHECK(solve(true, hz, 0.0).modes_below == solve(false, hz, 0.0).modes_below);
+        CHECK(solve(true, 1.01 * direct.freqs_hz.back(), 0.0).modes_below == solve(false, 1.01 * direct.freqs_hz.back(), 0.0).modes_below);
+        if (c.modes != 12) continue;
+        const FeaModalResult share = solve(true, 0.0, 80.0), counted = solve(false, 0.0, 80.0);
+        CHECK(share.mass_reached == counted.mass_reached);
+        CHECK(share.n_modes == counted.n_modes);
+    }
+
+    // Its movement under a steady acceleration, and under a force on a part that nothing holds.
+    const auto steady = [&](bool little_memory) {
+        return chudware::sim::fea_modal_solve(square.pts, square.tets, 70000.0, 0.3, 2.7, square.fixed, 4, 10, {}, {heavy}, {}, {}, Eigen::Vector3d(0, 1, 0),
+                                              {}, {}, 0.0, {}, 0.0, {Eigen::Vector3d(1, 0, 0)}, false, {}, little_memory);
+    };
+    std::vector<double> push(square.pts.size(), 0.0);
+    for (const int i : end) push[3 * i + 2] = 1.0;
+    const auto swung = [&](bool little_memory) {
+        return chudware::sim::fea_modal_solve(square.pts, square.tets, 70000.0, 0.3, 2.7, {}, 8, 10, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, 0.0, {}, false,
+                                              push, little_memory);
+    };
+    const auto close = [](const std::vector<double>& a, const std::vector<double>& b) {
+        REQUIRE(a.size() == b.size());
+        const auto x = Eigen::Map<const Eigen::VectorXd>(a.data(), static_cast<Eigen::Index>(a.size()));
+        const auto y = Eigen::Map<const Eigen::VectorXd>(b.data(), static_cast<Eigen::Index>(b.size()));
+        CHECK((x - y).norm() < 1e-7 * y.norm());
+    };
+    const FeaModalResult one = steady(true), same = steady(false), force = swung(true), before = swung(false);
+    REQUIRE_MESSAGE(one.ok, one.error);
+    REQUIRE_MESSAGE(force.ok, force.error);
+    close(one.steady_shape, same.steady_shape);
+    close(one.more_steady_shapes.at(0), same.more_steady_shapes.at(0));
+    close(force.steady_shape, before.steady_shape);
+
+    // It is for ten-node elements without a load.
+    const Mesh linear = beam_mesh(60.0, 6.0, 10, 2, 2);
+    CHECK_FALSE(chudware::sim::fea_modal_solve(linear.pts, linear.tets, 70000.0, 0.3, 2.7, linear.fixed, 4, 4, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, 0.0, {},
+                                               false, {}, true).ok);
+}
+
+// A chain of masses and springs has the eigenvalues 4 sin^2(i pi / (2 (n + 1))).
+TEST_CASE("modal: a mode that the first search cannot see is found by the second") {
+    constexpr int n = 400;
+    Eigen::SparseMatrix<double> K(n, n), M(n, n);
+    std::vector<Eigen::Triplet<double>> entries;
+    for (int i = 0; i < n; ++i) {
+        entries.emplace_back(i, i, 2.0);
+        if (i > 0) entries.emplace_back(i, i - 1, -1.0), entries.emplace_back(i - 1, i, -1.0);
+    }
+    K.setFromTriplets(entries.begin(), entries.end());
+    M.setIdentity();
+    const auto exact = [&](int i) { return 4.0 * std::pow(std::sin((i + 1) * std::acos(-1.0) / (2.0 * (n + 1))), 2); };
+    const Eigen::LDLT<Eigen::MatrixXd> inverse{Eigen::MatrixXd(K)};
+    Eigen::VectorXd third(n);
+    for (int i = 0; i < n; ++i) third(i) = std::sin(3.0 * (i + 1) * std::acos(-1.0) / (n + 1));
+    third.normalize();
+    // The first search improves ten shapes at a time, so an eleventh between two questions whether to stop is the start of the next.
+    constexpr int kModes = 6;
+    for (const bool forever : {false, true}) {
+        bool hidden = true;
+        int since = 0;
+        const auto precondition = [&](const Eigen::VectorXd& r, Eigen::VectorXd& z) {
+            if (++since > chudware::sim::block_modes_size(kModes) && !forever) hidden = false;
+            z = inverse.solve(r);
+            if (hidden) z -= third * third.dot(z);
+        };
+        const auto modes = chudware::sim::block_modes(K, M, kModes, Eigen::MatrixXd(n, 0), precondition, 1, [&] { since = 0; return false; });
+        REQUIRE(modes.converged);
+        CHECK(hidden == forever);
+        for (int i = 0; i < kModes; ++i) CHECK(modes.values(i) == doctest::Approx(exact(forever && i > 1 ? i + 1 : i)).epsilon(1e-9));
+    }
+    int asked = 0;
+    const auto stopped = chudware::sim::block_modes(K, M, kModes, Eigen::MatrixXd(n, 0), [&](const Eigen::VectorXd& r, Eigen::VectorXd& z) { z = inverse.solve(r); },
+                                                    1, [&] { return ++asked > 1; });
+    CHECK_FALSE(stopped.converged);
 }

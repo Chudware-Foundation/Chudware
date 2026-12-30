@@ -6303,7 +6303,6 @@ static nlohmann::json fea_run_static_impl(
                 return json{{"ok", false}, {"error", error},
                             {"provenance", {{"governor", mesh_quality.governor}}}};
             };
-            if (tightened) return refuse(why);  // there is no iterative solver for the frequencies
             if (plastic_enabled)
                 return refuse(why + " The iterative solver that would fit cannot carry "
                                     "plasticity, so this elastic-plastic study needs the "
@@ -8411,18 +8410,34 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     // Why the frequencies do not fit in memory on this mesh, empty when they do. Twice the calibrated peak of a static solve
     // is quick to tell and enough for a solid block. A thin part of as many elements needs a fraction of it, so where that
     // does not fit, the graph of this mesh is asked.
+    const bool forced = std::getenv("CHUDWARE_MODAL_SOLVER") && std::string(std::getenv("CHUDWARE_MODAL_SOLVER")) == "block";
+    bool little_memory = forced;
     const auto short_of_memory = [&](const std::vector<int>& elements, int per_elem, double edge_mm, const auto& coupled) {
         std::string why;
+        if (forced) return why;
+        little_memory = false;
         if (chudware::governor::admit(2 * chudware::governor::fea_peak_bytes(elements.size() / static_cast<size_t>(per_elem), per_elem, 3),
                                       "modal FEA solve", why))
             return std::string();
         const uint64_t nodes = static_cast<uint64_t>(*std::max_element(elements.begin(), elements.end())) + 1;
+        const std::vector<std::array<int, 2>> joined = coupled();
+        const int modes = up_to_hz > 0.0 || mass_percent > 0.0 ? std::max(n_modes, chudware::sim::fea_most_modes(static_cast<int>(3 * nodes))) : n_modes;
         const uint64_t storage = chudware::sim::fea_modal_storage_bytes(
-            elements, per_elem, nodes, up_to_hz > 0.0 || mass_percent > 0.0 ? std::max(n_modes, chudware::sim::fea_most_modes(static_cast<int>(3 * nodes))) : n_modes,
-            coupled(), body_loads.rpm != 0.0);
+            elements, per_elem, nodes, modes,
+            joined, body_loads.rpm != 0.0);
         const uint64_t resident = chudware::governor::process_rss_bytes();
         if (storage == 0 || storage > UINT64_MAX - resident) return why;
         if (chudware::governor::admit(storage + resident, "modal FEA solve", why)) return std::string();
+        // Without the factor the modes cannot be counted, so that is the second choice.
+        if (!loaded && per_elem == 10)
+            if (const uint64_t search = chudware::sim::fea_modal_search_storage_bytes(elements, nodes, modes, joined);
+                search > 0 && search <= UINT64_MAX - resident) {
+                std::string ignored;
+                if (chudware::governor::admit(search + resident, "modal FEA solve (without a factor)", ignored)) {
+                    little_memory = true;
+                    return std::string();
+                }
+            }
         double size_mm = study.value("target_size_mm", 0.0);
         if (!(size_mm > 0.0)) size_mm = edge_mm;
         if (size_mm > 0.0) {
@@ -8677,7 +8692,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         FeaModalResult found = fea_modal_solve(ground.points(points), tets, E_mpa, nu, density_g_cm3, ground.fixed(fixed_nodes), modes,
                                                nodes_per_elem, job.token(), attached, element_materials, ground.with(ties), direction, load,
                                                supports.roller_dofs, to_hz, joint, percent, more, only_shapes,
-                                               only_shapes || swinging_force.empty() ? std::vector<double>{} : ground.extended(swinging_force, 3));
+                                               only_shapes || swinging_force.empty() ? std::vector<double>{} : ground.extended(swinging_force, 3), little_memory);
         for (std::vector<double>* shape : {&found.mode_shapes, &found.quarter_shapes, &found.steady_shape, &found.load_displacement})
             ground.take_off(*shape, 3);
         for (std::vector<double>& shape : found.more_steady_shapes) ground.take_off(shape, 3);
@@ -8739,7 +8754,10 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (supports.mirror) warn(kMirrorWarning);
     out["all_modes_counted"] = r.all_counted;
     out["n_rigid_modes"] = r.n_rigid_modes;
-    if (!r.all_counted)
+    if (r.searched_twice)
+        warn("modes_not_counted: this mesh is too large for the memory here to prove by a count that no mode is missing. A second search "
+             "from other starting shapes found none.");
+    else if (!r.all_counted)
         warn("modes_not_counted: rounding is too large on this model to prove that no mode is missing up to the last one. Compare "
              "with a run that asks for more modes.");
     if (up_to_hz > 0.0) {
