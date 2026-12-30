@@ -8495,7 +8495,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         so: every other scalar is of the full load. run_fea_static gives it too.
         A pair is a point inside a face of one body, where a face of the other lies opposite.
         max_contact_pressure_mpa is fitted over 0.75 of an element, so it reads low where the
-        contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %);
+        contact is small. peak_pressure_loss is about the share that is missing (0.1 = 10 %), and far
+        too high where bending makes the pressure rise evenly across a whole face;
         above 0.05 a contact_pressure_coarse warning gives the interface_size_mm to try.
         contact.edge_force_fraction is the share of the contact force on sharp edges. Above
         0.75, or 0.5 where the edges are a small part of the contact (a loose pin tilting in

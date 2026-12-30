@@ -5701,3 +5701,6 @@ With `base_motion.force`, `scatter.shaking` varies that force.
 
 `max_contact_pressure_mpa` is the value at the point of a slope fitted over 0.75 of an element size, no longer the plain average there. Inside a face both
 are the same. At a rim the average read 3 to 7 % low. `peak_pressure_loss` allows for a peak at a rim, where the average falls short by more. Names and units are unchanged.
+
+At a rim the slope is now fitted over up to twice that width, because the few points right at the edge scatter by several percent. `peak_pressure_loss` is there
+what the pressure changes over half an element, no longer a multiple of what the average falls.
