@@ -676,7 +676,10 @@ pytest_sweep() {
             fail_fatal=1
         fi
     fi
-    [ "$half" -eq 0 ] || dirs=("services/mcp")
+    # Its solves plan for most of the memory that resguard allows one worker, so the file gets a
+    # fresh process after services/mcp instead of one that hundreds of other tests have filled.
+    local alone="services/mcp/test_fea_contact_live.py"
+    if [ "$half" -eq 0 ]; then dirs+=("$alone"); else dirs=("services/mcp"); fi
 
     # Spread each unit's test files over pytest-xdist workers when the runner has it
     # (the testbox image and linux-gate.yml's venv do) and more than one job is allowed: N = CTEST_PARALLEL_LEVEL
@@ -714,7 +717,8 @@ pytest_sweep() {
         if [ "$dir" = services/mcp ]; then
             mapfile -t targets < <(find "$dir" -name '__pycache__' -prune -o \
                                    \( -name 'test_*.py' -o -name '*_test.py' \) -print |
-                                   LC_ALL=C sort | awk -v half="$half" 'NR % 2 == half')
+                                   grep -vxF "$alone" | LC_ALL=C sort |
+                                   awk -v half="$half" 'NR % 2 == half')
         fi
 
         echo -n "  $dir ... "
