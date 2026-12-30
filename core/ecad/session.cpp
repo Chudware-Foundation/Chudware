@@ -2292,6 +2292,11 @@ json ecad_simulate(const std::string& doc_id, const json& study_in, const json& 
     return response;
 }
 
+std::string ecad_session_path(const std::string& doc_id) {
+    EcadLock lk;
+    return require_session(doc_id).path;
+}
+
 json ecad_session_doc(const std::string& doc_id) {
     EcadLock lk;
     Session& s = require_session(doc_id);

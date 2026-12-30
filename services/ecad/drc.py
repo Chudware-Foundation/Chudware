@@ -340,6 +340,37 @@ def same_net(a: Any, b: Any) -> bool:
     return a == b
 
 
+def shape_box(s: _Shape) -> tuple[float, float, float, float]:
+    """The shape's axis-aligned bounds ``(x0, y0, x1, y1)``, copper margin included."""
+    if s.kind == "seg":
+        (ax, ay), (bx, by) = s.pts
+        m = s.margin
+        return (min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m)
+    hx, hy = (s.margin, s.margin) if s.kind == "circle" else s.half
+    return (s.center[0] - hx, s.center[1] - hy, s.center[0] + hx, s.center[1] + hy)
+
+
+def max_clearance(board: dict) -> float:
+    """The largest clearance any two items of the board can need."""
+    values = [float(board.get("rules", {}).get("clearance", 0.0)), 0.0]
+    values += [float(nc["clearance"]) for nc in board.get("net_classes", {}).values()
+               if "clearance" in nc]
+    return max(values)
+
+
+def _near_pairs(shapes: list[_Shape], reach: float):
+    """Index pairs ``i < k`` of the shapes whose bounds come within ``reach``, by a sweep in x."""
+    boxes = [shape_box(s) for s in shapes]
+    active: list[int] = []
+    for i in sorted(range(len(shapes)), key=lambda i: boxes[i][0]):
+        x0, y0, _, y1 = boxes[i]
+        active = [k for k in active if boxes[k][2] + reach >= x0]
+        for k in active:
+            if boxes[k][1] <= y1 + reach and boxes[k][3] + reach >= y0:
+                yield (i, k) if i < k else (k, i)
+        active.append(i)
+
+
 def _net_class_of(board: dict, net: Any) -> str | None:
     for n in board.get("nets", []):
         if isinstance(n, dict) and n.get("name") == net:
@@ -623,23 +654,22 @@ def run_drc(board: dict) -> list[dict]:
 
     # ── clearance: copper-copper spacing between DIFFERENT nets, on a shared layer ──
     shapes = _copper_shapes(board)
-    for i in range(len(shapes)):
-        for k in range(i + 1, len(shapes)):
-            a, b = shapes[i], shapes[k]
-            if same_net(a.net, b.net):
-                continue  # net-aware: same net never clears
-            if not _shared_layer(a, b):
-                continue  # copper on different layers cannot clash
-            req = _clearance_for(board, a, b)
-            d = edge_distance(a, b)
-            if d < req - EPS:
-                layer = sorted(a.layers & b.layers)[0]
-                out.append(_violation(
-                    "clearance", "error",
-                    [(a.loc[0], a.loc[1], layer), (b.loc[0], b.loc[1], layer)],
-                    [a.item_id, b.item_id],
-                    f"clearance {d:.4g}mm < required {req:.4g}mm between {a.item_id} "
-                    f"(net {a.net!r}) and {b.item_id} (net {b.net!r})"))
+    for i, k in _near_pairs(shapes, max_clearance(board) + 1e-6):
+        a, b = shapes[i], shapes[k]
+        if same_net(a.net, b.net):
+            continue  # net-aware: same net never clears
+        if not _shared_layer(a, b):
+            continue  # copper on different layers cannot clash
+        req = _clearance_for(board, a, b)
+        d = edge_distance(a, b)
+        if d < req - EPS:
+            layer = sorted(a.layers & b.layers)[0]
+            out.append(_violation(
+                "clearance", "error",
+                [(a.loc[0], a.loc[1], layer), (b.loc[0], b.loc[1], layer)],
+                [a.item_id, b.item_id],
+                f"clearance {d:.4g}mm < required {req:.4g}mm between {a.item_id} "
+                f"(net {a.net!r}) and {b.item_id} (net {b.net!r})"))
 
     # ── track_width: track.width < rules.track_width_min ──
     tw_min = float(rules.get("track_width_min", 0.0))

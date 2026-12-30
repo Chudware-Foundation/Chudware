@@ -16,6 +16,7 @@
 
 #include "ecad/drc.h"
 #include "ecad/schema.h"
+#include "util/thread_pool.h"
 
 namespace chudware::ecad {
 
@@ -669,7 +670,15 @@ json fill_zones(const json& board, double resolution, bool keep_filled) {
         std::stable_sort(order.begin(), order.end(), [](const json* a, const json* b) {
             return a->value("priority", 0.0) > b->value("priority", 0.0);
         });
-        for (auto* zone : order) (*zone)["filled_polys"] = fill_zone(out, *zone, resolution);
+        // A pour only makes room for the pours on its own layer that were filled before it.
+        std::map<std::string, std::vector<json*>> by_layer;
+        for (auto* zone : order) by_layer[zone->value("layer", "")].push_back(zone);
+        std::vector<const std::vector<json*>*> layers;
+        for (const auto& [name, zones] : by_layer) layers.push_back(&zones);
+        pool::shared().parallel_for(static_cast<int>(layers.size()), [&](int i) {
+            for (auto* zone : *layers[i])
+                (*zone)["filled_polys"] = fill_zone(out, *zone, resolution);
+        });
     }
     return out;
 }

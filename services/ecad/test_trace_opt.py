@@ -6,9 +6,11 @@ Run::
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from pathlib import Path
+import random
 import tempfile
 import time
 
@@ -329,6 +331,69 @@ def test_pure_no_mutate_and_signature():
     for k in ("corners_rounded", "teardrops", "nets_tuned", "drc_ok"):
         assert k in out["report"], out["report"]
     print("  [gate purity + signature] PASS")
+
+
+def test_every_corner_is_rounded_in_one_pass():
+    """A long staircase: more corners than a pass used to stop at, and none left for a second."""
+    b = _board_with_corner_and_z0()
+    b["nets"], b["footprints"], b["vias"] = [{"name": "GND", "class": "default"}], [], []
+    at, pts = (2.0, 2.0), [(2.0, 2.0)]
+    for i in range(80):
+        at = (at[0] + 2.0, at[1]) if i % 2 == 0 else (at[0], at[1] + 2.0)
+        pts.append(at)
+    b["outline"] = _outline(0.0, 0.0, 90.0, 90.0)
+    b["tracks"] = [_seg(f"t{i + 1}", p, q, "GND") for i, (p, q) in enumerate(zip(pts, pts[1:]))]
+    first = optimize_traces(b)
+    assert first["report"]["corners_rounded"] == 79
+    assert optimize_traces(first["doc"])["report"]["corners_rounded"] == 0
+
+
+def test_teardrop_length_follows_its_own_track():
+    """Track ids sort as text, so adding a teardrop moves the others in the list."""
+    b = _board_with_corner_and_z0()
+    b["nets"], b["net_classes"] = [{"name": n, "class": "default"} for n in ("A", "B", "C")], {}
+    b["footprints"] = [_fp(f"f{i}", [5.0, 5.0 + 5 * i], [_smd_pad(f"p{i}", [0.0, 0.0], net)])
+                       for i, net in enumerate("ABC")]
+    b["vias"] = []
+    b["tracks"] = [_seg("t9", (5, 5), (15, 5), "A"), _seg("t10", (5, 10), (5.4, 10), "B"),
+                   _seg("t11", (5, 15), (15, 15), "C")]
+    out = optimize_traces(b)["doc"]
+    length = {t["net"]: math.dist(t["p1"], t["p2"]) for t in out["tracks"]
+              if t.get("role") == "teardrop"}
+    assert length["A"] == pytest.approx(length["C"])
+    assert length["B"] == pytest.approx(0.45 * 0.4)
+
+
+def test_impedance_when_the_net_starts_without_a_reference_plane():
+    b = _board_with_corner_and_z0()
+    b["footprints"], b["vias"] = [], []
+    b["zones"] = [{"id": "z1", "net": "GND", "layer": "B.Cu", "clearance": 0.2,
+                   "polygon": [[10, 1], [39, 1], [39, 29], [10, 29]]}]
+    b["tracks"] = [_seg("t1", (2, 15), (5, 15), "SIG", 0.15), _seg("t2", (5, 15), (35, 15), "SIG", 0.15)]
+    z0 = optimize_traces(b)["report"]["z0"]["SIG"]
+    assert z0["tuned"] and abs(z0["after"] - 50.0) < abs(z0["before"] - 50.0)
+
+
+def test_drc_measures_every_pair_that_is_too_close():
+    """run_drc skips pairs whose bounds are far apart; it must still find all the others."""
+    rng = random.Random(4)
+    for _ in range(20):
+        b = _board_with_corner_and_z0()
+        b["net_classes"] = {"default": {}, "wide": {"clearance": 0.9}}
+        b["nets"] = [{"name": n, "class": rng.choice(["default", "wide"])} for n in "ABCD"]
+        pick = lambda: (rng.uniform(2, 18), rng.uniform(2, 18))  # noqa: E731
+        b["footprints"] = [_fp(f"f{i}", pick(), [_smd_pad(f"p{i}", [0, 0], rng.choice("ABCD"))])
+                           for i in range(12)]
+        b["vias"] = [{"id": f"v{i}", "net": rng.choice("ABCD"), "at": list(pick()), "diameter": 0.8,
+                      "drill": 0.4, "layers": ["F.Cu", "B.Cu"]} for i in range(8)]
+        b["tracks"] = [_seg(f"t{i}", pick(), pick(), rng.choice("ABCD"), 0.25,
+                            rng.choice(["F.Cu", "B.Cu"])) for i in range(12)]
+        shapes = drc._copper_shapes(b)
+        close = {tuple(sorted((p.item_id, q.item_id))) for p, q in itertools.combinations(shapes, 2)
+                 if p.net != q.net and p.layers & q.layers
+                 and drc.edge_distance(p, q) < drc._clearance_for(b, p, q) - drc.EPS}
+        found = [tuple(v["items"]) for v in run_drc(b) if v["rule"] == "clearance"]
+        assert len(found) == len(close) and set(found) == close
 
 
 if __name__ == "__main__":
