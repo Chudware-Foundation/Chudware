@@ -687,7 +687,7 @@ def _dfam_overhang_legacy(row: dict, build_dir: list[float], limit) -> dict:
             "worst": worst[:5]}
 
 
-def _dfm_additive(doc_id: str, params: dict, build_dir: list[float], *,
+def _dfm_additive(ctx, params: dict, build_dir: list[float], *,
                   process: str, suggest_orientation: bool, printer: Optional[str], detail: bool,
                   wanted: Optional[set]) -> tuple[list[dict], dict]:
     """DFAM rows for an additive part plus extras {estimate, orientation, printer}.
@@ -713,7 +713,7 @@ def _dfm_additive(doc_id: str, params: dict, build_dir: list[float], *,
                 raise ValueError(f"no vendor printer preset matches {printer!r}")
             resolved = catalog.resolve(best["name"])
             extras["printer"] = best["name"]
-        mesh, _label, _source = pt.load_doc(doc_id)
+        mesh = ctx.mesh()
         by_size = (params.get("rules") or {}).get("min_wall_by_part_size") or []
         longest = float((mesh.vertices.max(axis=0) - mesh.vertices.min(axis=0)).max()) if by_size else 0.0
         for step in by_size:  # a supplier's minimum wall may grow with the part
@@ -913,6 +913,7 @@ def register_intake_tools(mcp: FastMCP) -> None:
         min_feature, hole_depth_diameter, thread_strategy, draft); ``detail`` lists up to 50 regions per row instead of 5.
         ``dfm_pass`` is true only when every applicable check ran and passed (warn rows pass);
         evaluation gaps/errors are ``not_evaluated`` with ``dfm_pass:null`` and the error.
+        Run it on each part: on an assembly, thin regions and fixes are left out.
         For molding, pass pull_dir=[x,y,z]; otherwise build_dir or +Z is assumed.
         By default, proposed operations are verified on internal detached clones and the
         source is not edited. Trying fixes stops after 60 s; a finding whose fix was not tried
@@ -954,7 +955,7 @@ def register_intake_tools(mcp: FastMCP) -> None:
             minwall = _dfm_number(params.get("min_wall_mm"))
             if proc in ("fdm", "sla", "sls", "mjf", "dmls"):
                 rows, extras = _dfm_additive(
-                    d, params, direction, process=proc, suggest_orientation=suggest_orientation,
+                    ctx, params, direction, process=proc, suggest_orientation=suggest_orientation,
                     printer=printer, detail=detail, wanted=wanted)
             elif proc != "sheet_metal" and (wanted is None or "min_wall" in wanted):
                 rows.append(_dfm_wall(ctx, proc, minwall))

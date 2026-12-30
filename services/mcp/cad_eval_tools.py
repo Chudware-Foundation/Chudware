@@ -264,6 +264,9 @@ def _doc_body_count(doc_id: str) -> int:
     """Solids in the document, from doc_query's per-match body ordinal (1 if unstamped)."""
     faces = (cb.call("doc_query", {"doc_id": doc_id, "query": {"of": "face"}}) or {}
              ).get("matches") or []
+    if any(isinstance(m, dict) and m.get("component") for m in faces):
+        raise ValueError("Wall thickness is measured on one part at a time, and this is an assembly: "
+                         "open the component that you want to measure as its own document.")
     return max((int(m["body"]) for m in faces
                 if isinstance(m, dict) and m.get("body") is not None), default=1)
 

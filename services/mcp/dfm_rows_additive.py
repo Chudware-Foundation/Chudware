@@ -28,14 +28,21 @@ def _sharp(ctx):
         return not_applicable("sharp_internal_corners", f"{len(edges)} sharp inside corners; no corner radius limit is published for {ctx.process}.")
     if wall is None or wall <= 0 or ratio <= 0:
         return not_evaluated("sharp_internal_corners", "Profile needs a positive internal_corner_radius_wall_ratio and minimum wall.")
-    thickness, fields = _eval_thickness_all_bodies(ctx.doc_id, wall)
-    spacing = num((thickness.get("measurement_basis") or {}).get("spacing_mm"))
-    if not spacing or spacing <= 0:
-        return not_evaluated("sharp_internal_corners", "Local wall sampling spacing is unavailable.")
+    components = ctx.components()
+    if not components:
+        thickness, fields = _eval_thickness_all_bodies(ctx.doc_id, wall)
+        spacing = num((thickness.get("measurement_basis") or {}).get("spacing_mm"))
+        if not spacing or spacing <= 0:
+            return not_evaluated("sharp_internal_corners", "Local wall sampling spacing is unavailable.")
     regions, fixes = [], []
     for e in edges[:ctx.limit]:
         at = e.get("mid")
         if not isinstance(at, list) or len(at) != 3:
+            continue
+        if components:  # an assembly has no features of its own that a fillet could change
+            regions.append(region(faces=e.get("faces"), centroid=at, edge_sid=e.get("sid"),
+                dihedral_deg=e.get("dihedral_deg"), component=components.get(e.get("body")),
+                fix_unavailable_reason="Run dfm_check on this component as its own document to size a fillet."))
             continue
         local, samples = _local_field_min(fields, {"body": e.get("body", 1),
             "bbox": {"min": at, "max": at}}, 2 * spacing)
@@ -155,7 +162,11 @@ def _anisotropy(ctx):
             suggested_rotation={"axis": rotation_axis.tolist(),
                 "angle_deg": math.degrees(math.acos(float(np.clip(axis @ in_plane, -1, 1))))}))
     wall_limit = num(ctx.params.get("min_wall_mm"))
-    if wall_limit and wall_limit > 0:
+    assembly = bool(ctx.components())
+    if assembly and not candidates:
+        raise DfmEvidenceError("Thin regions are measured on one part at a time, and this is an assembly: "
+                               "run dfm_check on each component as its own document.")
+    if wall_limit and wall_limit > 0 and not assembly:
         from services.mcp.cad_eval_tools import _eval_thickness_all_bodies, _wall_thickness_result
         from services.mcp.dfm_fix_tools import _region_points
         try:
@@ -197,7 +208,8 @@ def _anisotropy(ctx):
                     if candidates else "No slender pin or thin region stands along the build direction.",
                     basis="Tessellated cylinder axial extent / diameter, or principal thin-region sample extent / inscribed-sphere thickness; axis compared with build direction. Prusa Research, Modeling with 3D printing in mind: https://help.prusa3d.com/article/modeling-with-3d-printing-in-mind_164135",
                     confidence="geometry_heuristic",
-                    assumptions=["Actual load direction and whether a thin region is a cantilever are unknown; unsampled regions are not assessed."],
+                    assumptions=["Actual load direction and whether a thin region is a cantilever are unknown; unsampled regions are not assessed.",
+                                 *(["Only round pins were assessed: thin regions need each component as its own document."] if assembly else [])],
                     metrics={"build_dir": ctx.direction, "regions_evaluated": evaluated},
                     regions=candidates[:ctx.limit], omitted=max(0,len(candidates)-ctx.limit),
                     fix=["Lay the feature axis in the build plane or reinforce locally; check optimize_print_orientation with the actual load direction."] if candidates else [])

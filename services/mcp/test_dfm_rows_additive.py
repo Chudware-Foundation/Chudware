@@ -14,7 +14,7 @@ def test_concave_corner_reports_located_fillet_proposal(monkeypatch):
         "rules": {"internal_corner_radius_wall_ratio": 1},
         "rule_sources": {"internal_corner_radius_wall_ratio": "process guidance"}}},
         [0, 0, 1], "caller")
-    ctx._cache["bores"] = []
+    ctx._cache["bores"] = ctx._cache["faces"] = []
     monkeypatch.setattr(ctx, "edge_analysis", lambda **kw: {"edges": [
         {"sid": "E1", "kind": "concave", "mid": [3, 4, 5],
          "faces": ["F1", "F2"], "owner_feature": "f1", "dihedral_deg": 270}],
@@ -38,7 +38,7 @@ def test_corner_verification_can_be_disabled_without_proposing_ops(monkeypatch):
     ctx = DfmContext("d", "fdm", {"params": {"min_wall_mm": 1,
         "rules": {"internal_corner_radius_wall_ratio": 1}}},
         [0, 0, 1], "caller", options={"verify_fixes": False})
-    ctx._cache["bores"] = []
+    ctx._cache["bores"] = ctx._cache["faces"] = []
     monkeypatch.setattr(ctx, "edge_analysis", lambda **kw: {"edges": [
         {"sid": "E1", "mid": [0, 0, 0], "faces": ["F1", "F2"]}]})
     monkeypatch.setattr(cad_eval_tools, "_eval_thickness_all_bodies",
@@ -51,6 +51,23 @@ def test_corner_verification_can_be_disabled_without_proposing_ops(monkeypatch):
     assert result["status"] == "warn"
     assert result["fix_ops"] == []
     assert result["regions"][0]["fix_unavailable_reason"] == "Fix verification disabled."
+
+
+def test_assembly_corners_name_their_component(monkeypatch):
+    ctx = DfmContext("d", "fdm", {"params": {"min_wall_mm": 1,
+        "rules": {"internal_corner_radius_wall_ratio": 1}}}, [0, 0, 1], "caller")
+    ctx._cache["bores"] = []
+    faces = [{"sid": "F1", "surf": "plane", "body": 1, "component": "k1", "component_name": "bracket"}]
+    monkeypatch.setattr(cb, "call", lambda method, params=None: {"matches": faces})
+    monkeypatch.setattr(ctx, "edge_analysis", lambda **kw: {"edges": [
+        {"sid": "E1", "mid": [0, 0, 0], "faces": ["F1", "F2"], "body": 1}]})
+    monkeypatch.setattr(ctx, "mesh", lambda: SimpleNamespace(faces=[], tri_face=np.array([], dtype=int)))
+    corners, layers = additive.rows(ctx, ["sharp_internal_corners", "layer_anisotropy"])
+    assert corners["status"] == "warn" and corners["fix_ops"] == []
+    assert corners["regions"][0]["component"] == "bracket"
+    assert layers["status"] == "not_evaluated" and "one part at a time" in layers["note"]
+    with pytest.raises(ValueError, match="one part at a time"):
+        cad_eval_tools._eval_thickness_all_bodies("d", 1)
 
 
 def test_build_aligned_boss_is_flagged_as_possible_layer_risk(monkeypatch):
