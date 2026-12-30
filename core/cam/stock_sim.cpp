@@ -5,11 +5,14 @@
 #include "cam/stock_sim.h"
 #include "cam/kinematics.h"
 #include "cam/toolpath.h"
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
+#include <limits>
+#include <optional>
 #include <sstream>
 
 namespace chudware {
@@ -26,6 +29,14 @@ TriMesh flat_plane(const Vec2& lo, const Vec2& hi, double z, double grow) {
     return m;
 }
 
+// std::hypot(dx, dy) <= r, which only a point on the very edge needs hypot for.
+bool within(double dx, double dy, double r) {
+    const double d2 = dx * dx + dy * dy, r2 = r * r;
+    if (d2 < r2 * (1 - 1e-12)) return true;
+    if (d2 > r2 * (1 + 1e-12)) return false;
+    return std::hypot(dx, dy) <= r;
+}
+
 // Lowest tip Z while a moving disc covers this grid point. The closest XY
 // pass alone misses the entire depth of a plunge and part of a ramp.
 bool swept_disc_z(double x, double y, const Vec3& a, const Vec3& b, double radius, double& z) {
@@ -33,11 +44,11 @@ bool swept_disc_z(double x, double y, const Vec3& a, const Vec3& b, double radiu
     const double len2 = dx * dx + dy * dy;
     if (len2 < 1e-18) {
         z = std::min(a.z, b.z);
-        return std::hypot(x - a.x, y - a.y) <= radius;
+        return within(x - a.x, y - a.y, radius);
     }
     const double projection = ((x - a.x) * dx + (y - a.y) * dy) / len2;
     double t = std::clamp(projection, 0.0, 1.0);
-    if (std::hypot(x - (a.x + t * dx), y - (a.y + t * dy)) > radius) return false;
+    if (!within(x - (a.x + t * dx), y - (a.y + t * dy), radius)) return false;
     z = a.z;
     if (a.z == b.z) return true;
 
@@ -76,6 +87,246 @@ bool field_z_equal(const HeightField& a, const HeightField& b) {
             if (a.raw(i, j) != b.raw(i, j)) return false;
     return true;
 }
+
+// What of a tool the sweep needs. The flutes cut from the tip up to flute_length at radius r.
+// Above that the shank runs to the shoulder and the holder starts: stock that rises into those
+// is a crash that a simulation of the tip alone misses.
+struct SweepTool {
+    double r = 1.0, shank_r = 0, holder_r = 0, flute_len = 0, shoulder_len = 0;
+    // The cutting end. A flat end mill is a swept disc; a ball, bull nose or V-bit cuts with
+    // its own shape (as discs they would cut away every slope of a 3D finish).
+    double corner_r = 0, cone_slope = 0;
+
+    bool shaped() const { return corner_r > 0 || cone_slope > 0; }
+    // Height of the cutting end above the tip at distance d from the axis; it never falls as d
+    // grows, and it is convex.
+    double profile(double d) const {
+        if (cone_slope > 0) return d * cone_slope;
+        const double flat = r - corner_r;
+        if (d <= flat) return 0.0;
+        const double e = std::min(d - flat, corner_r);
+        return corner_r - std::sqrt(corner_r * corner_r - e * e);
+    }
+};
+
+SweepTool sweep_tool(const Tool* tool) {
+    SweepTool t;
+    if (!tool) return t;
+    t.r = tool->effective_radius();
+    t.shank_r = tool->shank_diameter * 0.5;
+    t.holder_r = tool->holder_diameter * 0.5;
+    t.flute_len = tool->flute_length;
+    t.shoulder_len = tool->shoulder_length;
+    if (tool->type == ToolType::EndmillBall) t.corner_r = t.r;
+    else if (tool->type == ToolType::EndmillBull) t.corner_r = std::clamp(tool->corner_radius, 0.0, t.r);
+    else if ((tool->type == ToolType::VBit || tool->type == ToolType::ChamferMill) &&
+             tool->tip_angle > 0 && tool->tip_angle < 180)
+        t.cone_slope = 1.0 / std::tan(tool->tip_angle * 0.5 * M_PI / 180.0);
+    return t;
+}
+
+enum class SweepKind { Cut, Rapid, Tilted };
+
+// A straight piece of a move, from tip a to tip b. A tilted one stands at a.
+struct Stroke {
+    Vec3 a, b, axis;
+    SweepTool tool;
+    SweepKind kind;
+    bool holder;   // also look for stock in the way of the shank and the holder
+    int toolpath;  // what cut_by gets
+    int move = 0;
+    int j0 = 0, j1 = -1;  // rows it can reach
+};
+
+// Lowers the field along strokes and counts rapids and holders that meet stock. What happens to
+// a cell depends on that cell alone, so the strokes are collected and then run in their order
+// over bands of rows, on all cores.
+class FieldSweep {
+public:
+    FieldSweep(HeightField& field, std::vector<int>& cut_by, double field_top, double holder_tol)
+        : field_(field), cut_by_(cut_by), field_top_(field_top), holder_tol_(holder_tol),
+          res_(field.res()), nx_(field.nx()), ny_(field.ny()), lo_(field.lo()) {}
+
+    void add(Stroke s) {
+        const double reach = s.holder ? std::max({s.tool.r, s.tool.shank_r, s.tool.holder_r}) : s.tool.r;
+        double y0 = std::min(s.a.y, s.b.y), y1 = std::max(s.a.y, s.b.y);
+        if (s.kind == SweepKind::Tilted) {
+            const double up = normalized(s.axis).y * (s.tool.r + tilted_length(s.tool));
+            y0 += std::min(up, 0.0);
+            y1 += std::max(up, 0.0);
+        }
+        s.j0 = first((y0 - reach - lo_.y) / res_);
+        s.j1 = last((y1 + reach - lo_.y) / res_, ny_);
+        s.move = moves_;
+        if (s.j0 <= s.j1) strokes_.push_back(s);
+    }
+    // The strokes since the last call were one move: a holder that meets stock counts once.
+    void end_move() {
+        ++moves_;
+        if (strokes_.size() >= 50000) flush();
+    }
+    void flush() {
+        if (strokes_.empty()) { moves_ = 0; return; }
+        const int bands = std::clamp(ny_ / 8, 1, 64);
+        struct Hits { int rapid = 0; std::vector<int> holder; };
+        std::vector<Hits> hits(bands);
+        pool::shared().parallel_for(bands, [&](int band) {
+            const int from = (int)((long long)ny_ * band / bands);
+            const int to = (int)((long long)ny_ * (band + 1) / bands) - 1;
+            Hits& h = hits[band];
+            for (const Stroke& s : strokes_) {
+                const int j0 = std::max(s.j0, from), j1 = std::min(s.j1, to);
+                if (j0 > j1) continue;
+                if (s.kind == SweepKind::Tilted) cut_tilted(s, j0, j1);
+                else if (s.kind == SweepKind::Rapid) h.rapid += rapid(s, j0, j1);
+                else if (s.tool.shaped()) cut_shaped(s, j0, j1);
+                else cut_flat(s, j0, j1);
+                if (s.holder && (h.holder.empty() || h.holder.back() != s.move) && holder_meets(s, j0, j1))
+                    h.holder.push_back(s.move);
+            }
+        });
+        std::vector<char> met(moves_ + 1, 0);
+        for (const Hits& h : hits) {
+            rapid_hits_ += h.rapid;
+            for (const int move : h.holder) met[move] = 1;
+        }
+        holder_hits_ += (int)std::count(met.begin(), met.end(), 1);
+        strokes_.clear();
+        moves_ = 0;
+    }
+    int rapid_hits() const { return rapid_hits_; }
+    int holder_hits() const { return holder_hits_; }
+
+private:
+    static int first(double at) { return std::max(0, (int)std::floor(at)); }
+    static int last(double at, int n) { return std::min(n - 1, (int)std::ceil(at)); }
+
+    // Calls f(i, j, x, y) for the cells of rows j0..j1 that lie within `reach` of the box a-b.
+    template <class F> void cells(const Vec3& a, const Vec3& b, double reach, int j0, int j1, F&& f) const {
+        j0 = std::max(j0, first((std::min(a.y, b.y) - reach - lo_.y) / res_));
+        j1 = std::min(j1, last((std::max(a.y, b.y) + reach - lo_.y) / res_, ny_));
+        const int i0 = first((std::min(a.x, b.x) - reach - lo_.x) / res_);
+        const int i1 = last((std::max(a.x, b.x) + reach - lo_.x) / res_, nx_);
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) f(i, j, lo_.x + i * res_, lo_.y + j * res_);
+    }
+    void lower(int i, int j, double z, int toolpath) {
+        float& cell = field_.at(i, j);
+        if (!(z < cell)) return;
+        cell = (float)z;
+        if (!cut_by_.empty()) cut_by_[(size_t)j * nx_ + i] = toolpath;
+    }
+
+    void cut_flat(const Stroke& s, int j0, int j1) {
+        const double low = std::min(s.a.z, s.b.z) - 1e-9;
+        cells(s.a, s.b, s.tool.r, j0, j1, [&](int i, int j, double x, double y) {
+            double z;
+            if (field_.at(i, j) > low && swept_disc_z(x, y, s.a, s.b, s.tool.r, z))
+                lower(i, j, z, s.toolpath);
+        });
+    }
+
+    // The end is set down at n + 1 points along the stroke. Its height over a cell is convex along
+    // the way (a straight line plus a convex profile), so the lowest of them is found by walking
+    // downhill from the point nearest to the cell.
+    void cut_shaped(const Stroke& s, int j0, int j1) {
+        const Vec3 &a = s.a, &b = s.b;
+        const double r = s.tool.r, vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
+        const double step = std::max(std::min(res_ * 0.5, r * 0.25), 1e-3);
+        const int n = std::max(1, (int)std::ceil(std::hypot(vx, vy) / step));
+        const double low = std::min(a.z, b.z), beyond = (r + 1e-9) * (r + 1e-9);
+        cells(a, b, r, j0, j1, [&](int i, int j, double x, double y) {
+            const double stock = field_.at(i, j);
+            if (stock <= low - 1e-9) return;
+            const double t = l2 > 0 ? std::clamp(((x - a.x) * vx + (y - a.y) * vy) / l2, 0.0, 1.0) : 0.0;
+            const double ex = x - a.x - vx * t, ey = y - a.y - vy * t, e2 = ex * ex + ey * ey;
+            // Nowhere on the stroke does it come nearer than this, nor lower.
+            if (e2 > beyond || low + s.tool.profile(std::sqrt(e2)) > stock + 1e-6) return;
+            const auto height = [&](int k) {
+                const double f = (double)k / n;
+                const double d = std::hypot(x - (a.x + vx * f), y - (a.y + vy * f));
+                return d > r ? std::numeric_limits<double>::infinity()
+                             : a.z + (b.z - a.z) * f + s.tool.profile(d);
+            };
+            const int nearest = (int)std::lround(t * n);
+            double z = height(nearest);
+            for (const int way : {-1, 1})
+                for (int k = nearest + way; k >= 0 && k <= n; k += way) {
+                    const double next = height(k);
+                    if (!(next < z)) break;
+                    z = next;
+                }
+            lower(i, j, z, s.toolpath);
+        });
+    }
+
+    static double tilted_length(const SweepTool& t) {
+        return std::max(0.0, (t.flute_len > 0 ? t.flute_len : 4 * t.r) - t.r);
+    }
+    // A tilted tool (4/5-axis) is a chain of spheres along its axis: a ball-ended capsule over
+    // the flute length, set into the top-down field.
+    void cut_tilted(const Stroke& s, int j0, int j1) {
+        const double r = s.tool.r;
+        const Vec3 ax = normalized(s.axis);
+        for (double t = 0; t <= tilted_length(s.tool) + 1e-9; t += std::max(r * 0.5, 1e-3)) {
+            const Vec3 c{s.a.x + ax.x * (r + t), s.a.y + ax.y * (r + t), s.a.z + ax.z * (r + t)};
+            if (c.z - r > field_top_) break;
+            cells(c, c, r, j0, j1, [&](int i, int j, double x, double y) {
+                const double dx = x - c.x, dy = y - c.y, d2 = dx * dx + dy * dy;
+                if (d2 <= r * r) lower(i, j, c.z - std::sqrt(r * r - d2), s.toolpath);
+            });
+        }
+    }
+
+    int rapid(const Stroke& s, int j0, int j1) const {
+        const Vec3 &a = s.a, &b = s.b;
+        const double low = std::min(a.z, b.z);
+        int hits = 0;
+        cells(a, b, s.tool.r, j0, j1, [&](int i, int j, double x, double y) {
+            const double stock = field_.at(i, j);
+            double z;
+            if (stock <= low + 0.01 - 1e-9 || !swept_disc_z(x, y, a, b, s.tool.r, z)) return;
+            if (s.tool.shaped()) {
+                // Its height over this cell where the move passes closest: a ball that lifts out
+                // of its own groove is clear.
+                const double vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
+                const double t = l2 < 1e-12 ? 0
+                    : std::clamp(((x - a.x) * vx + (y - a.y) * vy) / l2, 0.0, 1.0);
+                z = low + s.tool.profile(std::hypot(x - a.x - vx * t, y - a.y - vy * t));
+            }
+            if (stock > z + 0.01) ++hits;
+        });
+        return hits;
+    }
+
+    // Stock above the end of the flutes meets the shank, and stock above the shoulder the holder.
+    bool holder_meets(const Stroke& s, int j0, int j1) const {
+        const SweepTool& t = s.tool;
+        const double low = std::min(s.a.z, s.b.z) + holder_tol_ - 1e-9;
+        bool met = false;
+        cells(s.a, s.b, std::max(t.shank_r, t.holder_r), j0, j1, [&](int i, int j, double x, double y) {
+            const double stock = field_.at(i, j);
+            double tip;
+            if (met) return;
+            met = (t.shank_r > 0 && stock > low + t.flute_len &&
+                   swept_disc_z(x, y, s.a, s.b, t.shank_r, tip) &&
+                   stock > tip + t.flute_len + holder_tol_) ||
+                  (t.holder_r > 0 && stock > low + t.shoulder_len &&
+                   swept_disc_z(x, y, s.a, s.b, t.holder_r, tip) &&
+                   stock > tip + t.shoulder_len + holder_tol_);
+        });
+        return met;
+    }
+
+    HeightField& field_;
+    std::vector<int>& cut_by_;
+    const double field_top_, holder_tol_, res_;
+    const int nx_, ny_;
+    const Vec2 lo_;
+    std::vector<Stroke> strokes_;
+    int moves_ = 0, rapid_hits_ = 0, holder_hits_ = 0;
+};
+
 std::string lineage_hash(const Stock& stock, const std::vector<Toolpath>& toolpaths) {
     std::string bytes = stock.lineage_id.empty() ? stock.to_json().dump() : stock.lineage_id;
     for (const auto& path : toolpaths) bytes += path.to_json().dump();
@@ -300,12 +551,11 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
     int tp_index = -1;
 
     // lower the field along every cutting move; flag rapids through stock
-    int rapid_hits = 0;
-    int holder_hits = 0;
     bool tilted_moves = false;
     double field_top = bottom;
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) field_top = std::max(field_top, field.raw(i, j));
+    FieldSweep sweep(field, cut_by, field_top, opt.gouge_tol);
 
     // ── frame snapshots (aicad.cam_sim_frames/1) ──────────────────────────
     // Total time up front with the same model the sweep accumulates, then
@@ -316,6 +566,7 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
     double elapsed = 0;
     int frames_taken = 0;
     auto push_frame = [&](double t) {
+        sweep.flush();
         bool dc = false;
         HeightField snap = downsample_field(field, 128, dc);
         if (dc) res.frames_clamped = true;
@@ -349,145 +600,10 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             if (rpm > 0) last_rpm_frame = rpm;
             cross_frames();
         }
-        const Tool* tl = tools.find(tp.tool_number);
-        double r = tl ? tl->effective_radius() : 1.0;
-        // non-cutting tool body for holder/shank collision: the flutes cut
-        // to tip_z..tip_z+flute_length at radius r; above that the (wider) shank runs to
-        // the shoulder and the holder above that. Any remaining stock that rises into
-        // those non-cutting zones is a crash the tip-only sim misses.
-        double shank_r = tl ? tl->shank_diameter * 0.5 : 0;
-        double holder_r = tl ? tl->holder_diameter * 0.5 : 0;
-        double flute_len = tl ? tl->flute_length : 0;
-        double shoulder_len = tl ? tl->shoulder_length : 0;
+        const SweepTool tool = sweep_tool(tools.find(tp.tool_number));
         Vec3 prev{0, 0, 1e9};
         Vec3 prev_axis{0, 0, 1};
         bool have = false;
-        // A tilted tool (4/5-axis) is stamped as a chain of spheres along its axis
-        // (a ball-ended capsule over the flute length) into the top-down field.
-        auto stamp_tilted = [&](const Vec3& tip, const Vec3& axis) {
-            const Vec3 ax = normalized(axis);
-            const double reach = flute_len > 0 ? flute_len : 4 * r;
-            for (double t = 0; t <= std::max(0.0, reach - r) + 1e-9; t += std::max(r * 0.5, 1e-3)) {
-                const Vec3 c{tip.x + ax.x * (r + t), tip.y + ax.y * (r + t), tip.z + ax.z * (r + t)};
-                if (c.z - r > field_top) break;
-                const int i0 = std::max(0, (int)std::floor((c.x - r - flo.x) / res_mm));
-                const int i1 = std::min(nx - 1, (int)std::ceil((c.x + r - flo.x) / res_mm));
-                const int j0 = std::max(0, (int)std::floor((c.y - r - flo.y) / res_mm));
-                const int j1 = std::min(ny - 1, (int)std::ceil((c.y + r - flo.y) / res_mm));
-                for (int j = j0; j <= j1; ++j)
-                    for (int i = i0; i <= i1; ++i) {
-                        const double dx = flo.x + i * res_mm - c.x, dy = flo.y + j * res_mm - c.y;
-                        const double d2 = dx * dx + dy * dy;
-                        if (d2 > r * r) continue;
-                        const double z = c.z - std::sqrt(r * r - d2);
-                        if (z < field.raw(i, j)) {
-                            field.set_raw(i, j, z);
-                            if (!cut_by.empty()) cut_by[(size_t)j * nx + i] = tp_index;
-                        }
-                    }
-            }
-        };
-        // The cutting end's height above the tip at radial distance d. A flat end mill is
-        // the swept disc below; a ball, bull nose or V-bit is stamped with its own shape
-        // (stamping all of them as discs cuts away a 3D finish's every slope).
-        const ToolType ttype = tl ? tl->type : ToolType::EndmillFlat;
-        double corner_r = 0, cone_slope = 0;
-        if (ttype == ToolType::EndmillBall) corner_r = r;
-        else if (ttype == ToolType::EndmillBull) corner_r = std::clamp(tl->corner_radius, 0.0, r);
-        else if ((ttype == ToolType::VBit || ttype == ToolType::ChamferMill) &&
-                 tl->tip_angle > 0 && tl->tip_angle < 180)
-            cone_slope = 1.0 / std::tan(tl->tip_angle * 0.5 * M_PI / 180.0);
-        const bool shaped = corner_r > 0 || cone_slope > 0;
-        auto profile = [&](double d) {
-            if (cone_slope > 0) return d * cone_slope;
-            const double flat = r - corner_r;
-            if (d <= flat) return 0.0;
-            const double e = std::min(d - flat, corner_r);
-            return corner_r - std::sqrt(corner_r * corner_r - e * e);
-        };
-        auto stamp_shaped = [&](const Vec3& c) {
-            const int i0 = std::max(0, (int)std::floor((c.x - r - flo.x) / res_mm));
-            const int i1 = std::min(nx - 1, (int)std::ceil((c.x + r - flo.x) / res_mm));
-            const int j0 = std::max(0, (int)std::floor((c.y - r - flo.y) / res_mm));
-            const int j1 = std::min(ny - 1, (int)std::ceil((c.y + r - flo.y) / res_mm));
-            for (int j = j0; j <= j1; ++j)
-                for (int i = i0; i <= i1; ++i) {
-                    const double d = std::hypot(flo.x + i * res_mm - c.x, flo.y + j * res_mm - c.y);
-                    if (d > r) continue;
-                    const double z = c.z + profile(d);
-                    if (z < field.raw(i, j)) {
-                        field.set_raw(i, j, z);
-                        if (!cut_by.empty()) cut_by[(size_t)j * nx + i] = tp_index;
-                    }
-                }
-        };
-        // lower the dexel field under the tool disc along one straight sub-segment a→b
-        // (cutting), or flag a rapid that passes through remaining stock.
-        auto sweep_seg = [&](const Vec3& a, const Vec3& b, bool cutting, bool rapid) {
-            if (cutting && shaped) {
-                const double len = std::hypot(b.x - a.x, b.y - a.y);
-                const double step = std::max(std::min(res_mm * 0.5, r * 0.25), 1e-3);
-                const int n = std::max(1, (int)std::ceil(len / step));
-                for (int k = 0; k <= n; ++k) {
-                    const double f = (double)k / n;
-                    stamp_shaped({a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f});
-                }
-                return;
-            }
-            double minx = std::min(a.x, b.x) - r, maxx = std::max(a.x, b.x) + r;
-            double miny = std::min(a.y, b.y) - r, maxy = std::max(a.y, b.y) + r;
-            int i0 = std::max(0, (int)std::floor((minx - flo.x) / res_mm));
-            int i1 = std::min(nx - 1, (int)std::ceil((maxx - flo.x) / res_mm));
-            int j0 = std::max(0, (int)std::floor((miny - flo.y) / res_mm));
-            int j1 = std::min(ny - 1, (int)std::ceil((maxy - flo.y) / res_mm));
-            for (int j = j0; j <= j1; ++j)
-                for (int i = i0; i <= i1; ++i) {
-                    double x = flo.x + i * res_mm, y = flo.y + j * res_mm;
-                    double zt;
-                    if (!swept_disc_z(x, y, a, b, r, zt)) continue;
-                    if (shaped) {
-                        // Only rapids get here with a shaped end. Its height over this cell where
-                        // the move passes closest: a ball lifting out of its own groove is clear.
-                        const double vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
-                        const double t = l2 < 1e-12 ? 0
-                            : std::clamp(((x - a.x) * vx + (y - a.y) * vy) / l2, 0.0, 1.0);
-                        zt = std::min(a.z, b.z) + profile(std::hypot(x - a.x - vx * t, y - a.y - vy * t));
-                    }
-                    if (cutting) {
-                        if (zt < field.raw(i, j)) {
-                            field.set_raw(i, j, zt);
-                            if (!cut_by.empty()) cut_by[(size_t)j * nx + i] = tp_index;
-                        }
-                    } else if (rapid && opt.check_rapid) {
-                        if (field.raw(i, j) > zt + 0.01) { ++rapid_hits; }
-                    }
-                }
-        };
-        // does the non-cutting body sweep of a→b intersect any remaining stock? Within
-        // the shank radius, stock above the flute end hits the shank; in the annulus out
-        // to the holder radius, stock above the shoulder hits the holder. tip_z tracks the
-        // tip along the segment so a plunging move raises the whole envelope with it.
-        auto holder_hit_seg = [&](const Vec3& a, const Vec3& b) -> bool {
-            double rr = std::max(shank_r, holder_r);
-            if (rr <= 0) return false;
-            double minx = std::min(a.x, b.x) - rr, maxx = std::max(a.x, b.x) + rr;
-            double miny = std::min(a.y, b.y) - rr, maxy = std::max(a.y, b.y) + rr;
-            int i0 = std::max(0, (int)std::floor((minx - flo.x) / res_mm));
-            int i1 = std::min(nx - 1, (int)std::ceil((maxx - flo.x) / res_mm));
-            int j0 = std::max(0, (int)std::floor((miny - flo.y) / res_mm));
-            int j1 = std::min(ny - 1, (int)std::ceil((maxy - flo.y) / res_mm));
-            for (int j = j0; j <= j1; ++j)
-                for (int i = i0; i <= i1; ++i) {
-                    double x = flo.x + i * res_mm, y = flo.y + j * res_mm;
-                    double tipz;
-                    const double h = field.raw(i, j);
-                    if (shank_r > 0 && swept_disc_z(x, y, a, b, shank_r, tipz) &&
-                        h > tipz + flute_len + opt.gouge_tol) return true;
-                    if (holder_r > 0 && swept_disc_z(x, y, a, b, holder_r, tipz) &&
-                        h > tipz + shoulder_len + opt.gouge_tol) return true;
-                }
-            return false;
-        };
         for (const Move& m : tp.moves) {
             if (m.kind == MoveKind::Dwell || m.kind == MoveKind::ToolChange) {
                 if (want_frames > 0) { elapsed += move_time_s(m, prev, setup.machine); cross_frames(); }
@@ -500,8 +616,10 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             bool cutting = (m.kind == MoveKind::Cut || m.kind == MoveKind::Plunge ||
                             m.kind == MoveKind::Lead || m.kind == MoveKind::Arc);
             bool rapid = (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract);
-            bool check_holder = cutting && opt.check_holder && (shank_r > 0 || holder_r > 0);
-            bool holder_hit = false;
+            std::optional<SweepKind> kind;
+            if (cutting) kind = SweepKind::Cut;
+            else if (rapid && opt.check_rapid) kind = SweepKind::Rapid;
+            bool check_holder = cutting && opt.check_holder && (tool.shank_r > 0 || tool.holder_r > 0);
             if (!axis_is_vertical(m.axis) || !axis_is_vertical(prev_axis)) {
                 tilted_moves = true;
                 if (cutting) {
@@ -517,12 +635,14 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                             const Vec3 ax{prev_axis.x + (m.axis.x - prev_axis.x) * f,
                                           prev_axis.y + (m.axis.y - prev_axis.y) * f,
                                           prev_axis.z + (m.axis.z - prev_axis.z) * f};
-                            stamp_tilted({a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
-                                          a.z + (b.z - a.z) * f}, ax);
+                            const Vec3 tip{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
+                                           a.z + (b.z - a.z) * f};
+                            sweep.add({tip, tip, ax, tool, SweepKind::Tilted, false, tp_index});
                         }
                         a = b;
                     }
                 }
+                sweep.end_move();
                 prev = to;
                 prev_axis = m.axis;
                 cross_frames();
@@ -550,21 +670,21 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                              : Vec3{cx + rad * std::cos(a0 + da * f),
                                     cy + rad * std::sin(a0 + da * f),
                                     prev.z + (to.z - prev.z) * f};
-                    sweep_seg(a, b, cutting, rapid);
-                    if (check_holder && !holder_hit) holder_hit = holder_hit_seg(a, b);
+                    if (kind) sweep.add({a, b, m.axis, tool, *kind, check_holder, tp_index});
                     a = b;
                 }
             } else {
-                sweep_seg(prev, to, cutting, rapid);
-                if (check_holder) holder_hit = holder_hit_seg(prev, to);
+                if (kind) sweep.add({prev, to, m.axis, tool, *kind, check_holder, tp_index});
             }
-            if (holder_hit) ++holder_hits;
+            sweep.end_move();
             prev = to;
             prev_axis = m.axis;
             (void)frame_from;
             cross_frames();
         }
     }
+    sweep.flush();
+    const int rapid_hits = sweep.rapid_hits(), holder_hits = sweep.holder_hits();
     // guarantee the last frame is the final remnant field (never exceeding the 64 cap)
     if (want_frames > 0 && res.frames.size() < 64) {
         if (res.frames.empty() || !field_z_equal(res.frames.back(), field) ||
