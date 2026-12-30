@@ -63,9 +63,11 @@
 #include <exception>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -896,6 +898,9 @@ struct session_detail::InterferenceMemo {
 // Threshold mode (also used by motion) classifies requested clearance, not a
 // complete minimum-distance table. Bounds are explicitly lower bounds; exact
 // distance remains mandatory whenever clearance/contact cannot be decided by them.
+// `clearance_rows` (0: all) lists only that many of the tightest clearances, besides every
+// touching pair and every pair under or at the minimum clearance. Pairs whose boxes are
+// further apart than those rows are counted as clear without being measured.
 json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>& members,
                          bool include_coincident = false, double min_clearance_mm = 0.0,
                          bool quick = false,
@@ -904,7 +909,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                          InterferenceSweepCache* sweep_cache = nullptr,
                          const InterferenceBooleanOverrides* overrides = nullptr,
                          std::vector<TopoDS_Shape>* overlap_shapes = nullptr,
-                         InterferenceMemo* memo = nullptr) {
+                         InterferenceMemo* memo = nullptr, std::size_t clearance_rows = 0) {
     const std::size_t n = members.size();
     // The cache is deliberately confined to motion's fixed, scalar threshold request.
     if (!classify_threshold || include_overlap_mesh || sweep_cache == nullptr ||
@@ -1333,17 +1338,87 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         for (std::size_t j = i + 1; j < n; ++j) candidates.push_back({i, j, candidates.size()});
     // The pairs are independent and only read the members (every Boolean is non-destructive),
     // so they run on the pool; the report keeps the pair order.
-    std::vector<PairOutcome> outcomes(candidates.size());
-    chudware::pool::shared().parallel_for(static_cast<int>(candidates.size()), [&](int k) {
-        outcomes[k] = check_pair(candidates[k]);
-    });
-    for (std::size_t k = 0; k < candidates.size(); ++k) {
-        PairOutcome& outcome = outcomes[k];
+    std::vector<PairOutcome> outcomes;
+    const auto check_from = [&](std::size_t first, std::size_t last) {
+        outcomes.resize(last);
+        chudware::pool::shared().parallel_for(static_cast<int>(last - first), [&](int k) {
+            outcomes[first + k] = check_pair(candidates[first + k]);
+        });
         // The retry budget is wall time: a pair that ran out of it beside others gets the
         // whole machine before it is reported as unresolved.
-        if (outcome.kind == InterferenceKind::none && candidates.size() > 1 &&
-            outcome.row.value("reason", std::string()) == "pair_timeout")
-            outcome = check_pair(candidates[k]);
+        for (std::size_t k = first; k < last && candidates.size() > 1; ++k)
+            if (outcomes[k].kind == InterferenceKind::none &&
+                outcomes[k].row.value("reason", std::string()) == "pair_timeout")
+                outcomes[k] = check_pair(candidates[k]);
+    };
+    // Tightest clearances not yet listed for another reason, by gap and then pair order.
+    std::vector<std::pair<double, std::size_t>> tightest_rows;
+    std::size_t pairs_far = 0;
+    const double always_mm = std::max(kCoincidentTol, min_clearance_mm + kClearanceTol);
+    const auto row_gap = [](const json& row) {
+        for (const char* key : {"distance", "distance_lower_bound_mm"})
+            if (const auto it = row.find(key); it != row.end() && it->is_number())
+                return it->get<double>();
+        return std::numeric_limits<double>::infinity();
+    };
+    if (clearance_rows == 0 || candidates.size() <= clearance_rows) {
+        check_from(0, candidates.size());
+    } else {
+        // Nearest boxes first, until no pair left can be among the rows. A box may leave out
+        // the tolerance of its shape.
+        std::vector<double> slack(n, 0.0);
+        for (std::size_t i = 0; i < n; ++i)
+            if (usable[i])
+                for (const TopAbs_ShapeEnum kind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX})
+                    slack[i] = std::max(slack[i], BRep_Tool::MaxTolerance(members[i].second, kind));
+        std::vector<double> apart(candidates.size());
+        for (const PairCandidate& pair : candidates)
+            apart[pair.index] = usable[pair.i] && usable[pair.j]
+                ? boxes[pair.i].Distance(boxes[pair.j]) - slack[pair.i] - slack[pair.j] : -1.0;
+        std::sort(candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) {
+            return std::pair(apart[a.index], a.index) < std::pair(apart[b.index], b.index);
+        });
+        constexpr std::size_t kBatch = 256;
+        std::size_t done = 0;
+        while (done < candidates.size()) {
+            const double limit = tightest_rows.size() < clearance_rows
+                ? std::numeric_limits<double>::infinity()
+                : std::max(always_mm, tightest_rows.back().first);
+            const std::size_t end = std::min(done + kBatch, candidates.size());
+            std::size_t last = done;
+            while (last < end && apart[candidates[last].index] <= limit) ++last;
+            if (last == done) break;
+            check_from(done, last);
+            for (; done < last; ++done) {
+                if (outcomes[done].kind != InterferenceKind::clearance) continue;
+                const double gap = row_gap(outcomes[done].row);
+                if (gap > always_mm) tightest_rows.emplace_back(gap, candidates[done].index);
+            }
+            std::sort(tightest_rows.begin(), tightest_rows.end());
+            if (tightest_rows.size() > clearance_rows) tightest_rows.resize(clearance_rows);
+        }
+        pairs_far = candidates.size() - done;
+        pairs_checked += pairs_far;
+        candidates.resize(done);
+        // Back in pair order.
+        std::vector<std::size_t> order(done);
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return candidates[a].index < candidates[b].index;
+        });
+        std::vector<PairCandidate> sorted_candidates;
+        std::vector<PairOutcome> sorted_outcomes;
+        for (const std::size_t k : order) {
+            sorted_candidates.push_back(candidates[k]);
+            sorted_outcomes.push_back(std::move(outcomes[k]));
+        }
+        candidates.swap(sorted_candidates);
+        outcomes.swap(sorted_outcomes);
+    }
+    std::size_t clearances_unlisted = pairs_far;
+    const bool limited = clearance_rows != 0 && n * (n - 1) / 2 > clearance_rows;
+    for (std::size_t k = 0; k < candidates.size(); ++k) {
+        PairOutcome& outcome = outcomes[k];
         if (outcome.kind == InterferenceKind::none) {
             pair_failures.push_back(std::move(outcome.row));
             continue;
@@ -1365,6 +1440,13 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             if (overlap_shapes) overlap_shapes->push_back(outcome.overlap);
         } else if (outcome.kind == InterferenceKind::contact) {
             contacts.push_back(std::move(outcome.row));
+        } else if (limited && [&] {
+                       const double gap = row_gap(outcome.row);
+                       return gap > always_mm &&
+                              !std::binary_search(tightest_rows.begin(), tightest_rows.end(),
+                                                  std::pair(gap, candidates[k].index));
+                   }()) {
+            ++clearances_unlisted;
         } else {
             clearances.push_back(std::move(outcome.row));
         }
@@ -1456,7 +1538,9 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             summary += " " + std::to_string(uncertain) +
                        " pair(s) are within 0.000001 mm of the clearance threshold (uncertain).";
     }
+    const std::size_t clearances_total = clearances.size() + clearances_unlisted;
     return {{"ok", complete && interferences.empty()}, {"complete", complete},
+            {"clearances_total", clearances_total},
             {"summary", summary}, {"pairs_checked", pairs_checked},
             {"pairs_reused", pairs_reused},
             {"clearance_mode", classify_threshold ? "threshold" : "exact"},
@@ -1817,12 +1901,20 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
     const bool include_overlap_mesh = !params.contains("include_overlap_mesh") ||
                                       !params["include_overlap_mesh"].is_boolean() ||
                                       params["include_overlap_mesh"].get<bool>();
+    std::size_t clearance_rows = 0;
+    if (params.contains("clearance_rows")) {
+        const json& rows = params["clearance_rows"];
+        if (!rows.is_number_integer() || rows.get<long long>() < 1)
+            throw OpError("invalid_op", "clearance_rows must be a positive integer");
+        clearance_rows = rows.get<std::size_t>();
+    }
     std::vector<TopoDS_Shape> overlap_shapes;
     if (!s.interference_memo) s.interference_memo = std::make_shared<InterferenceMemo>();
     json report = interference_report(members, include_coincident, min_clearance_mm, quick,
                                       component_ids, include_overlap_mesh,
                                       clearance_mode == "threshold", nullptr, nullptr,
-                                      &overlap_shapes, s.interference_memo.get());
+                                      &overlap_shapes, s.interference_memo.get(),
+                                      clearance_rows);
     // The features on each side whose faces bound each overlap, so a clash names the two
     // bosses to move. Interfering pairs only; a member without owners (an imported body,
     // a non-native component) has no list.

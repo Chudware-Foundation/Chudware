@@ -1867,7 +1867,8 @@ void AsmPanels::refreshInterference(AppState& st) {
     interferencePending_ = true;
     const int gen = interferenceGen_;
     ++st.rebuildsInFlight;
-    st.rpc.call("eval_interference", {{"doc_id", st.docMirror.docId()}},
+    // A large assembly has hundreds of thousands of clear pairs: list the tightest.
+    st.rpc.call("eval_interference", {{"doc_id", st.docMirror.docId()}, {"clearance_rows", 200}},
         [this, &st, gen](const core::RpcResult& r) {
             --st.rebuildsInFlight;
             if (gen != interferenceGen_) return;
@@ -1885,8 +1886,7 @@ void AsmPanels::refreshInterference(AppState& st) {
             const auto& res = interferenceResult_;
             int nInter = (res.contains("interferences") && res["interferences"].is_array())
                 ? (int)res["interferences"].size() : 0;
-            int nClear = (res.contains("clearances") && res["clearances"].is_array())
-                ? (int)res["clearances"].size() : 0;
+            const int nClear = res.value("clearances_total", 0);
             st.addLog("[asm] interference: " + std::to_string(nInter) + " overlap(s), " +
                       std::to_string(nClear) + " clearance(s)");
         }, 60000);
@@ -1965,6 +1965,11 @@ void AsmPanels::drawInterferenceBody(AppState& st) {
                     ImGui::TextWrapped("Exact gap not measured");
             }
             ImGui::EndTable();
+        }
+        if (const int total = r.value("clearances_total", 0); total > (int)clear.size()) {
+            pushText(pal.textDim);
+            ImGui::TextWrapped("The %d tightest of %d clear pairs.", (int)clear.size(), total);
+            ImGui::PopStyleColor();
         }
         if (inter.empty() && clear.empty()) {
             pushText(pal.textDim);

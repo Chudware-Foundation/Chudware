@@ -209,7 +209,9 @@ def _run_check(check: str, doc_id: str, call: Any) -> list[Finding]:
 
 
 def _check_interference(doc_id: str, call: Any) -> list[Finding]:
-    r = call("doc_eval_interference", doc_id=doc_id) or {}
+    # Only the overlaps are read, so no clearance is listed beyond the tightest.
+    r = call("doc_eval_interference", doc_id=doc_id, include_overlap_mesh=False,
+             clearance_rows=1) or {}
     # Build a name→bbox lookup from the ``parts`` list so the engine can derive
     # the minimum-translation-separation axis without a second RPC call.
     # Kernel returns {parts:[{name, bbox:{min,max,size}, volume}], interferences:[{a,b,volume}]}

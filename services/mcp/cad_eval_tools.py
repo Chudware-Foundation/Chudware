@@ -633,6 +633,8 @@ def promote_touching(res: dict) -> None:
             keep.append(row)
     if moved:
         res["clearances"] = keep
+        if "clearances_total" in res:
+            res["clearances_total"] -= len(moved)
         res["contacts"] = list(res.get("contacts") or []) + moved
 
 
@@ -667,17 +669,19 @@ def compact_interference(res: dict, *, clearance_limit: int = _CLEARANCE_ROWS,
     (False), with `parts_total`."""
     out = dict(res)
     rows = list(res.get("clearances") or [])
-    out["clearances_total"] = len(rows)
+    # The engine may have listed only the tightest rows (clearance_rows) of all it counted.
+    total = max(len(rows), res.get("clearances_total") or 0)
+    out["clearances_total"] = total
     out["clearance_violations"] = [
         r for r in rows if isinstance(r, dict)
         and r.get("clearance_status") in ("below", "within_tolerance")]
-    if clearance_offset or len(rows) > clearance_limit:
+    if clearance_offset or total > clearance_limit:
         ordered = sorted(rows, key=_gap_of)
         end = clearance_offset + clearance_limit
         out["clearances"] = ordered[clearance_offset:end]
         out["clearances_page"] = {"offset": clearance_offset, "limit": clearance_limit,
                                   "order": "tightest first",
-                                  "next_offset": end if end < len(rows) else None}
+                                  "next_offset": end if end < total else None}
     parts = list(res.get("parts") or [])
     out["parts_total"] = len(parts)
     if include_parts is False:
@@ -2307,8 +2311,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         Runs a pairwise interference analysis over every body in the document (for an assembly
         doc, over the world-placed component bodies). For each pair it reports either an
         INTERFERENCE (overlap volume in mm^3 — a real collision the design must not have) or a
-        CLEARANCE. clearance_mode="exact" (default) measures each noninterfering pair's
-        minimum gap. clearance_mode="threshold" classifies overlap and requested clearance,
+        CLEARANCE. clearance_mode="exact" (default) measures the minimum gap of every pair
+        that can be among the tightest it lists; pairs whose bounding boxes are further apart
+        count as clear. clearance_mode="threshold" classifies overlap and requested clearance,
         avoiding unrequested exact gap work. With zero minimum clearance and no coincident
         request, completed overlap classification never launches exact distance work.
         Positive clearance/contact requests still require exact distances when conservative
@@ -2424,7 +2429,8 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
             # so the one complete check that clears placement_unverified was unreadable.
             params = {"doc_id": d, "include_coincident": include_coincident,
                       "min_clearance_mm": min_clearance_mm, "clearance_mode": clearance_mode,
-                      "include_overlap_mesh": False}
+                      "include_overlap_mesh": False,
+                      "clearance_rows": clearance_offset + clearance_limit}
             if members is not None:
                 params["members"] = members
             res = cb.call("eval_interference", params)

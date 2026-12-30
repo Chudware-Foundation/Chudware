@@ -36,6 +36,8 @@ static float gZebraFreq = 18.0f;
 
 // Shared with the viewport and MCP measurement emphasis contract.
 static const auto& kEvalPalette = ui::evalEmphasisPalette;
+// A large assembly has hundreds of thousands of clear pairs: the tightest are listed.
+static constexpr int kClearanceRows = 200;
 
 // Display-only readouts. The property-manager formatters ("%.4g" glued to the unit) double as
 // edit-buffer text, so the dialogs format through kit::fmtQuantity instead: significant digits,
@@ -1909,7 +1911,7 @@ bool EvaluateDialogs::handleCommand(AppState& st, const std::string& cmdId) {
         interferencePartNames_.clear();
         interferencePartChecked_.clear();
         interferenceView_ = InterferenceView{};
-        runEval(st, "eval_interference", nlohmann::json::object());
+        runEval(st, "eval_interference", {{"clearance_rows", kClearanceRows}});
         openWindow_ = "interference";
         title_ = "Interference Detection";
         return true;
@@ -2017,7 +2019,7 @@ void EvaluateDialogs::syncDocument(AppState& st) {
     else if (openWindow_ == "interference") {
         interferencePartNames_.clear();
         interferencePartChecked_.clear();
-        runEval(st, "eval_interference", nlohmann::json::object());
+        runEval(st, "eval_interference", {{"clearance_rows", kClearanceRows}});
     } else if (openWindow_ == "symmetry") {
         if (switched) symmetryOffset_ = 0.0f;
         runSymmetry(st);
@@ -3137,7 +3139,7 @@ void EvaluateDialogs::drawInterference(AppState& st) {
                 errorText_ = "Select at least one member to check interference.";
                 clearOverlays();
             } else {
-                runEval(st, "eval_interference", {{"members", members}});
+                runEval(st, "eval_interference", {{"members", members}, {"clearance_rows", kClearanceRows}});
             }
         }
     }
@@ -3239,6 +3241,11 @@ void EvaluateDialogs::drawInterference(AppState& st) {
     if (hasClear) {
         if (kit::cardBegin("clearances", "Clearances")) {
             kit::dimText("Locate highlights both bodies. The report does not give unique gap endpoints.");
+            const size_t listed = result_["clearances"].size();
+            const size_t total = result_.value("clearances_total", listed);
+            if (listed < total)
+                kit::dimText(("The " + std::to_string(listed) + " tightest of " +
+                              std::to_string(total) + " clear pairs.").c_str());
             int row = 0;
             for (const auto& p : result_["clearances"]) {
                 std::string reading = "Exact gap not measured";

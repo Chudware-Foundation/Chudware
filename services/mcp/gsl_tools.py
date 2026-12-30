@@ -1484,7 +1484,9 @@ def _describe_assembly_text(doc_id: str, *, offset: int = 0, limit: int = _DESCR
                                             "include_coincident": False,
                                             "min_clearance_mm": 0.0,
                                             "clearance_mode": "threshold",
-                                            "include_overlap_mesh": False})
+                                            "include_overlap_mesh": False,
+                                            **({} if detail else
+                                               {"clearance_rows": _DESCRIBE_CLEARANCES})})
     except Exception as e:  # noqa: BLE001
         return _err(e)
     if if_r.get("code") == "engine_connection_lost":

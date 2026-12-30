@@ -139,7 +139,8 @@ def test_default_doc_rpc_dispatches_normalized_core_method(monkeypatch):
 
     adapters.observe_doc("doc-default", "assembly")
 
-    assert calls[0] == ("eval_interference", {"doc_id": "doc-default"})
+    assert calls[0] == ("eval_interference", {
+        "doc_id": "doc-default", "include_overlap_mesh": False, "clearance_rows": 1})
 
 
 def test_raising_doc_check_is_explicit_unknown_not_empty_clean():

@@ -114,6 +114,10 @@ def test_interference_compaction_pages_clearances_tightest_first():
     assert len(out["parts"]) == 30 and out["parts_total"] == 60
     second = compact_interference(res, clearance_offset=20, include_parts=False)
     assert second["clearances"][0]["distance"] == 29.0 and "parts" not in second
+    # The engine may have sent only the tightest rows of all it counted.
+    ends = {**res, "clearances": sorted(res["clearances"], key=lambda r: r["distance"])[:20],
+            "clearances_total": len(res["clearances"])}
+    assert compact_interference(ends) == out
     small = {"clearances": [_pair("a", "b", 3.0)], "parts": [{"name": "a"}]}
     kept = compact_interference(small)
     assert kept["clearances"] == small["clearances"] and kept["parts"] == small["parts"]

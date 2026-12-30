@@ -382,7 +382,8 @@ def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Option
             return source_part
         study, fields = _eval_thickness_all_bodies(which_doc, target)
         interference = cb.call("eval_interference", {"doc_id": which_doc,
-                                                     "include_overlap_mesh": False})
+                                                     "include_overlap_mesh": False,
+                                                     "clearance_rows": 1})
         if not isinstance(interference, dict) or not interference.get("complete"):
             raise ValueError("Body interference evaluation incomplete")
         pairs = sorted(tuple(sorted((str(p.get("a")), str(p.get("b")))))
