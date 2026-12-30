@@ -1356,6 +1356,73 @@ TEST_CASE("sim: a ball or V cutter lifting out of its own groove is not a collis
     }
 }
 
+TEST_CASE("sim: a shaped tool leaves the lowest of all its steps in every cell") {
+    // The sweep looks for the lowest step over a cell; here every step is set down.
+    Setup su;
+    su.stock.type = StockType::Box;
+    su.stock.min = {-10, -8, 0};
+    su.stock.max = {10, 8, 10};
+    Tool tool;
+    tool.number = 1;
+    tool.diameter = 5;
+    SUBCASE("ball") { tool.type = ToolType::EndmillBall; }
+    SUBCASE("bull nose") { tool.type = ToolType::EndmillBull; tool.corner_radius = 1.2; }
+    SUBCASE("V") { tool.type = ToolType::VBit; tool.tip_angle = 60; }
+    const std::vector<Vec3> path = {{-9, -6, 12}, {-9, -6, 6}, {7, -3, 6}, {-6, 1.3, 2.5}, {-6, 1.3, 8}, {8, 7, 4}};
+    Toolpath tp;
+    tp.tool_number = 1;
+    for (const Vec3& p : path) {
+        Move m;
+        m.kind = MoveKind::Cut;
+        m.to = p;
+        tp.moves.push_back(m);
+    }
+    const double r = 2.5, res = 0.5;
+    const auto end = [&](double d) {
+        if (tool.type == ToolType::VBit) return d / std::tan(M_PI / 6);
+        const double c = tool.type == ToolType::EndmillBall ? r : 1.2, e = std::max(0.0, d - (r - c));
+        return c - std::sqrt(std::max(0.0, c * c - e * e));
+    };
+    ToolLibrary lib;
+    lib.tools = {tool};
+    const SimResult sim = simulate_setup(su, lib, {tp}, TriMesh{}, SimOptions{});
+    const HeightField& field = sim.remaining;
+    double worst = 0;
+    for (int j = 0; j < field.ny(); ++j)
+        for (int i = 0; i < field.nx(); ++i) {
+            const double x = field.lo().x + i * res, y = field.lo().y + j * res;
+            double z = 10;
+            for (size_t k = 1; k < path.size(); ++k) {
+                const Vec3 &a = path[k - 1], &b = path[k];
+                const int n = std::max(1, (int)std::ceil(std::hypot(b.x - a.x, b.y - a.y) / (res / 2)));
+                for (int s = 0; s <= n; ++s) {
+                    const double f = (double)s / n;
+                    const double d = std::hypot(x - a.x - (b.x - a.x) * f, y - a.y - (b.y - a.y) * f);
+                    if (d <= r) z = std::min(z, a.z + (b.z - a.z) * f + end(d));
+                }
+            }
+            worst = std::max(worst, std::fabs(field.at(i, j) - z));
+        }
+    CHECK(sim.removed_volume_mm3 > 100);
+    CHECK(worst < 1e-5);
+}
+
+TEST_CASE("op3d: a mesh whose corners were cut off is refused") {
+    // It used to be read past its end: the finishing pass differed from run to run.
+    Operation op;
+    op.id = "op1";
+    op.type = OpType::Parallel3D;
+    op.heights.top = 10;
+    op.heights.bottom = 0;
+    op.geometry["mesh"] = json{{"verts", {0, 0, 5, 10, 0, 5, 10, 10, 5}}, {"tris", {0, 1, 2, 0, 2, 1835}}};
+    OpContext ctx;
+    ctx.tool.type = ToolType::EndmillBall;
+    ctx.tool.diameter = 4;
+    const GenResult r = generate(op, ctx);
+    CHECK_FALSE(r.ok);
+    CHECK(r.error.find("vertex 1835, but there are 3 vertices") != std::string::npos);
+}
+
 TEST_CASE("sim: rapid through stock is flagged") {
     Setup su;
     su.stock.type = StockType::Box;
@@ -1530,6 +1597,18 @@ TEST_CASE("session: new / apply_ops / generate / post / undo / save+open") {
     json gen = cam_generate(doc, json::object());
     CHECK(gen["toolpaths"].size() == 1);
     CHECK(gen["stats"]["count"].get<int>() == 1);
+    // the same without the moves, for a caller that only reads the totals
+    json full = gen["toolpaths"][0];
+    json brief = cam_generate(doc, json{{"include_moves", false}})["toolpaths"][0];
+    CHECK(brief["move_count"] == full["moves"].size());
+    int counted = 0;
+    for (const auto& kind : brief["moves_by_kind"]) counted += kind.get<int>();
+    CHECK(counted == (int)full["moves"].size());
+    CHECK(brief["moves_by_kind"]["cut"].get<int>() > 0);
+    full.erase("moves");
+    brief.erase("move_count");
+    brief.erase("moves_by_kind");
+    CHECK(brief == full);
 
     // post
     json post = cam_post(doc, json{{"dialect", "grbl"}});

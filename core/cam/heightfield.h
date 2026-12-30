@@ -46,6 +46,8 @@ public:
 
     double raw(int i, int j) const;  // node height (clamped indices)
     void set_raw(int i, int j, double z);
+    float& at(int i, int j) { return z_[(size_t)j * nx_ + i]; }  // i and j inside the grid
+    float at(int i, int j) const { return z_[(size_t)j * nx_ + i]; }
 
 private:
     int nx_ = 0, ny_ = 0;

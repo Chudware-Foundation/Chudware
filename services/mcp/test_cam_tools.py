@@ -1128,13 +1128,12 @@ def test_cam_generate_digests_the_moves_and_names_an_empty_result(monkeypatch):
     from services.mcp import cam_tools as ct
     from mcp.server.fastmcp import FastMCP
 
-    moves = ([{"kind": "rapid", "to": [0, 0, 15]}]
-             + [{"kind": "cut", "to": [i, 0, 2]} for i in range(500)])
-
     def fake_call(method, params=None):
         if method == "cam_generate":
+            assert params["include_moves"] is False
             return {"stats": {"count": 1}, "warnings": [],
-                    "toolpaths": [{"op": "op1", "cut_length": 9047.6, "moves": moves}]}
+                    "toolpaths": [{"op": "op1", "cut_length": 9047.6, "move_count": 501,
+                                   "moves_by_kind": {"cut": 500, "rapid": 1}}]}
         raise AssertionError(f"unexpected method {method}")
 
     monkeypatch.setattr(ct.cb, "call", fake_call)
@@ -1416,3 +1415,54 @@ def test_feeds_speeds_answers_every_cam_material():
     assert "dust" in cf["answer"]["coolant"]
     assert m.check_envelope("carbon_fiber", "endmill_flat", 2.0, "roughing", {"max_rpm": 24000},
                             rpm=24000, feed=1200) is None
+
+
+@pytest.mark.skipif(not cb.available(), reason="native engine unavailable")
+def test_an_operation_reads_its_geometry_from_the_part_whole(monkeypatch):
+    """A cam_extract reply is cut at the result limit, so a real part's mesh cannot be passed on
+    by hand. The cut mesh used to be accepted: its triangles read past the end of the vertices and
+    the finishing pass came out different on every run."""
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    part = cb.call("doc_new", {"kind": "part", "name": "Finish", "internal": True})["doc_id"]
+    mcp = FastMCP("test-cam-geometry-extract")
+    ct.register_cam_tools(mcp)
+    monkeypatch.setitem(ct._CAM, "doc_id", None)
+    try:
+        cb.call("doc_apply_ops", {"doc_id": part, "base_revision": -1, "ops": [
+            {"op": "add_feature", "feature": {"type": "box", "params": {
+                "centered": False, "length": 30, "width": 20, "height": 10, "at": [0, 0, 0]}}},
+            {"op": "add_feature", "feature": {"type": "cylinder", "params": {
+                "centered": False, "radius": 4, "height": 6, "at": [15, 10, 5], "mode": "cut"}}}]})
+        _call_tool(mcp, "cam_new_job", {"name": "J", "part_doc_id": part})
+        _call_tool(mcp, "cam_add_tool", {"number": 1, "type": "endmill_ball", "diameter": 4})
+        setup = _call_tool(mcp, "cam_add_setup", {"name": "S", "stock": {
+            "type": "box", "min": [0, 0, 0], "max": [30, 20, 11]}})
+        assert "error" not in setup, setup
+        heights = {"clearance": 25, "retract": 15, "top": 11, "bottom": 5}
+
+        def add(kind, geometry):
+            return _call_tool(mcp, "cam_add_operation", {
+                "type": kind, "tool_number": 1, "geometry": geometry, "heights": heights})
+
+        whole = add("parallel3d", {"extract": "mesh"})
+        assert whole.get("op_id"), whole
+        made = _call_tool(mcp, "cam_generate", {"op_id": whole["op_id"]})
+        assert made["toolpaths"][0]["move_count"] > 50, made
+        [path] = cb.call("cam_generate", {"doc_id": ct._CAM["doc_id"], "op_id": whole["op_id"]})["toolpaths"]
+        z = [m["to"][2] for m in path["moves"] if m["kind"] == "cut"]
+        assert min(z) == pytest.approx(5, abs=0.01) and max(z) == pytest.approx(10, abs=0.01)
+
+        level = add("contour2d", {"extract": {"kind": "section", "z": 8}})
+        assert level.get("op_id"), level
+        assert "no section" in add("contour2d", {"extract": {"kind": "section", "z": 50}})["error"]
+        assert "kind was 'stock'" in add("parallel3d", {"extract": "stock"})["error"]
+
+        mesh = cb.call("cam_extract_from_doc", {"doc_id": part, "kind": "mesh"})["mesh"]
+        cut = add("parallel3d", {"mesh": {"verts": mesh["verts"][:15], "tris": mesh["tris"]}})
+        assert "mesh is incomplete" in cut["error"], cut
+    finally:
+        if ct._CAM.get("doc_id"):
+            cb.call("cam_close", {"doc_id": ct._CAM["doc_id"]})
+        cb.call("doc_close", {"doc_id": part})

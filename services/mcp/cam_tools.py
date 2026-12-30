@@ -328,6 +328,34 @@ def _resolve_extract_kind(value: Any) -> str:
 _GEOMETRY_SLOTS = ("regions", "contours", "open_paths", "points", "profile", "mesh")
 
 
+#: What geometry={"extract": ...} can take from the part, and the slot each kind fills.
+_EXTRACT_SLOTS = {"mesh": "mesh", "section": "regions", "profile": "profile", "walls": "rails"}
+
+
+def _geometry_from_part(spec: Any) -> dict:
+    """The geometry that ``{"extract": spec}`` stands for, read from the job's part in full. A
+    cam_extract reply is cut at the result limit, which a mesh of a real part always exceeds."""
+    spec = {"kind": spec} if isinstance(spec, str) else require_mapping(
+        spec, "geometry.extract", 'a kind or a dict, e.g. {"kind": "section", "z": 5}')
+    unknown = sorted(set(spec) - {"kind", "z", "deflection"})
+    kind = _resolve_extract_kind(spec.get("kind"))
+    if unknown or kind not in _EXTRACT_SLOTS:
+        raise ValueError(f"geometry.extract takes kind ({'|'.join(_EXTRACT_SLOTS)}), z and deflection"
+                         + (f", not {', '.join(unknown)}" if unknown else f"; kind was {kind!r}"))
+    part = _job_part_doc()
+    if not part:
+        raise ValueError("geometry.extract reads the job's part, but there is none: build or open it first")
+    params = {"doc_id": part, "kind": kind, "deflection": spec.get("deflection", 0.1)}
+    if spec.get("z") is not None:
+        params["z"] = spec["z"]
+    slot = _EXTRACT_SLOTS[kind]
+    found = cb.call("cam_extract_from_doc", params).get(slot)
+    if not found:
+        raise ValueError(f"geometry.extract found no {kind} in the job's part"
+                         + (f" at z={spec['z']}" if "z" in params else ""))
+    return {slot: found}
+
+
 def _job_part_doc() -> Optional[str]:
     """The part document the current CAM job machines: its bound part, else the part file
     the job was saved with, opened, else (for a job with no binding, or no job yet) the
@@ -406,29 +434,6 @@ def _materialize_offset_stock(st: dict) -> tuple[dict, Optional[str]]:
                  f"box min={out['min']} max={out['max']} (off_xy={oxy}, off_ztop={otop}, "
                  f"off_zbot={obot}) — an unresolved offset stock has no extent and "
                  f"simulates as 0 mm^3")
-
-
-def _toolpath_digest(tp: Any) -> Any:
-    """A toolpath without its per-move array.
-
-    Measured live 2026-07-30: ONE pocket2d on a 100x60x20 block returned **894,116 chars**
-    from cam_generate — 4,500 individual move objects — which is larger than most context
-    windows and carries nothing a caller can act on that the digest below does not. The
-    G-code is cam_post's job; cam_generate's job is to say whether paths exist and how big
-    they are."""
-    if not isinstance(tp, dict):
-        return tp
-    moves = tp.get("moves")
-    if not isinstance(moves, list):
-        return tp
-    kinds: dict = {}
-    for mv in moves:
-        if isinstance(mv, dict):
-            kinds[str(mv.get("kind", "?"))] = kinds.get(str(mv.get("kind", "?")), 0) + 1
-    out = {k: v for k, v in tp.items() if k != "moves"}
-    out["move_count"] = len(moves)
-    out["moves_by_kind"] = dict(sorted(kinds.items()))
-    return out
 
 
 #: A posted line that commands machine motion: a G0/G1/G2/G3 word, or a bare axis word on a
@@ -857,7 +862,9 @@ def register_cam_tools(mcp: FastMCP) -> None:
         turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe|rotary_wrap|rotary4|swarf|
         multiaxis_finish (cam_op_types lists all).
         `geometry`: {regions|contours|open_paths|points|profile|mesh} (use cam_extract to get it;
-        cam_nest for nested cut2d sheets); drill also
+        cam_nest for nested cut2d sheets), or {"extract": "mesh"} / {"extract": {"kind": "section",
+        "z": 5}} (mesh|section|profile|walls) to read it from the job's part in full. Use that for
+        every mesh, and whenever a cam_extract reply says it was cut; drill also
         takes `axes` (one per point, out of the material) for 5-axis holes, swarf `rails`
         [{"bottom":[[x,y,z]...],"top":[...]}]. 3+2: put params.wcs={"origin","z_dir","x_dir"} with
         a tilted z_dir on a mill4/mill5 setup; that op's regions/contours and heights are then in
@@ -884,6 +891,9 @@ def register_cam_tools(mcp: FastMCP) -> None:
             # crash on stringified dicts — same shape as the run-97813015264134 'str' object
             # has no attribute 'get' failure. Coerce each optional structured arg up front.
             geometry = require_mapping(geometry, "geometry", "a geometry dict") if geometry else None
+            if geometry and "extract" in geometry:
+                geometry = {**geometry, **_geometry_from_part(geometry["extract"])}
+                del geometry["extract"]
             heights = require_mapping(heights, "heights", "a heights dict, e.g. {'clearance':5}") if heights else None
             params = require_mapping(params, "params", "an op-params dict, e.g. {'stepover':2}") if params else None
             # An operation whose geometry dict names its slots but leaves every one EMPTY
@@ -1085,7 +1095,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         echoed: one pocket on a 100x60 block is ~4,500 of them. Post the job for the actual
         motion (cam_post)."""
         try:
-            params: dict = {"doc_id": _job()}
+            # The moves stay in the engine: one pocket has thousands, and cam_post writes them out.
+            params: dict = {"doc_id": _job(), "include_moves": False}
             if setup_id:
                 params["setup_id"] = setup_id
             if op_id:
@@ -1093,9 +1104,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
             r = cb.call("cam_generate", params)
             paths = r.get("toolpaths") if isinstance(r, dict) else None
             if isinstance(paths, list):
-                r["toolpaths"] = [_toolpath_digest(tp) for tp in paths]
-                moves = sum(int(tp.get("move_count") or 0) for tp in r["toolpaths"]
-                            if isinstance(tp, dict))
+                moves = sum(int(tp.get("move_count") or 0) for tp in paths)
                 warns = r.get("warnings") or []
                 # A generate that produced NOTHING is the head of the false-green chain that
                 # ends in a header-only posted program — say so here, in the summary the

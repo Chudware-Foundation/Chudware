@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace chudware {
@@ -248,6 +249,12 @@ TriMesh trimesh_from_json(const json& j) {
                 if (e.is_array() && e.size() >= 3) m.tris.push_back({e[0].get<int>(), e[1].get<int>(), e[2].get<int>()});
         }
     }
+    // A mesh copied from a shortened reply keeps triangles whose corners were cut off.
+    for (const auto& t : m.tris)
+        for (const int corner : t)
+            if (corner < 0 || corner >= (int)m.verts.size())
+                throw std::invalid_argument("mesh is incomplete: a triangle uses vertex " + std::to_string(corner) +
+                                            ", but there are " + std::to_string(m.verts.size()) + " vertices");
     return m;
 }
 json to_json(const TriMesh& m) {

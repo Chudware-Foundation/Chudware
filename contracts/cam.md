@@ -789,3 +789,8 @@ Job tools and stocks are validated by the core whenever an op writes them.
 - `incomplete` on simulate and post results means an operation was left out. `warnings` alone do not.
 - Clearing rings of `pocket2d` and `adaptive2d` link at depth only where the cutter stays inside
   the region; otherwise they retract over the island between.
+- `cam_generate` takes `include_moves` (default true). With false each toolpath has `move_count` and
+  `moves_by_kind` (`{kind: count}`) instead of `moves`; its other fields are the same.
+- A mesh whose triangles use vertices it does not have is refused (`invalid_geometry` when an operation
+  is added or changed). The MCP tool `cam_add_operation` takes `geometry.extract`, a kind (`mesh`,
+  `section`, `profile`, `walls`) or `{kind, z, deflection}`, and reads that from the job's part.

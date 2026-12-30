@@ -4,13 +4,15 @@
 // (never call an undefined generator).
 #include "cam/operations.h"
 
+#include <stdexcept>
+
 #include "cam/kinematics.h"
 #include "cam/op_common.h"
 
 namespace chudware {
 namespace cam {
 
-GenResult generate(const Operation& op, const OpContext& ctx) {
+static GenResult generate_type(const Operation& op, const OpContext& ctx) {
     if (op.suppressed) {
         GenResult r;
         r.ok = true;
@@ -77,6 +79,17 @@ GenResult generate(const Operation& op, const OpContext& ctx) {
     r.ok = false;
     r.error = std::string("unknown operation type: ") + to_string(op.type);
     return r;
+}
+
+GenResult generate(const Operation& op, const OpContext& ctx) {
+    try {
+        return generate_type(op, ctx);
+    } catch (const std::invalid_argument& e) {  // geometry that cannot be machined, as a cut-off mesh
+        GenResult r;
+        r.ok = false;
+        r.error = std::string(to_string(op.type)) + ": " + e.what();
+        return r;
+    }
 }
 
 }  // namespace cam

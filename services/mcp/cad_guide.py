@@ -1733,6 +1733,9 @@ TYPICAL LOOP
      alias of one (6061, CFRP, FR4); anything else is refused. has_coolant=: routers, lasers,
      plasma and waterjets have none by default, so no M8 is posted for them.
   5. cam_add_operation(setup_id, type=..., tool_number=..., geometry=<from extract>, ...).
+     geometry={"extract": "mesh"} or {"extract": {"kind": "section", "z": 5}} (mesh|section|
+     profile|walls) reads it from the job's part in full. Every 3D op needs that for its mesh:
+     a cam_extract reply is cut at the result limit, and a cut-off mesh is refused.
         2.5D mill: face, contour2d, pocket2d (islands), slot, chamfer2d, bore2d, engrave, adaptive2d
         holes:     drill (cycle=drill|peck|chipbreak|tap|ream|bore|spot), thread_mill
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d

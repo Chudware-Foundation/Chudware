@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <utility>
 #include <mutex>
@@ -564,6 +565,15 @@ OpType op_type_of(const json& opj, OpType fallback) {
     return Operation::from_json(json{{"type", opj["type"]}}).type;  // strict: refuses unknown types
 }
 
+static void require_whole_mesh(const Operation& op) {
+    if (!op.geometry.contains("mesh")) return;
+    try {
+        trimesh_from_json(op.geometry["mesh"]);
+    } catch (const std::invalid_argument& e) {
+        throw OpError("invalid_geometry", e.what());
+    }
+}
+
 static void check_stock(const Stock& st, const json& op) {
     const std::string why = stock_problem(st);
     if (!why.empty()) throw OpError("invalid_stock", why, op);
@@ -661,6 +671,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         json opj = op.value("operation", json::object());
         normalize_operation(opj, op_type_of(opj, OpType::Contour2D));
         Operation o = Operation::from_json(opj);
+        require_whole_mesh(o);
         if (o.id.empty()) o.id = new_id("op");
         if (op.contains("ref")) id_map[op["ref"].get<std::string>()] = o.id;
         su.operations.push_back(o);
@@ -682,6 +693,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
                         merged.update(patch);
                     }
                     o = Operation::from_json(merged);
+                    require_whole_mesh(o);
                     o.id = oid;
                     found = true;
                 }
@@ -823,11 +835,25 @@ json cam_job_json(const std::string& doc_id) {
     return must(doc_id).job.to_json();
 }
 
+// A toolpath without its moves (a finishing pass has tens of thousands): how many of each kind.
+static json toolpath_summary(const Toolpath& tp) {
+    std::map<std::string, int> kinds;
+    for (const Move& m : tp.moves) ++kinds[to_string(m.kind)];
+    Toolpath rest = tp;
+    rest.moves.clear();
+    json j = rest.to_json();
+    j.erase("moves");
+    j["move_count"] = tp.moves.size();
+    j["moves_by_kind"] = kinds;
+    return j;
+}
+
 json cam_generate(const std::string& doc_id, const json& params) {
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
     std::string setup_id = params.value("setup_id", std::string());
     std::string op_id = params.value("op_id", std::string());
+    const bool include_moves = params.value("include_moves", true);
     json warnings = json::array();
     json out = json::array();
     s.cache.clear();
@@ -850,7 +876,7 @@ json cam_generate(const std::string& doc_id, const json& params) {
             for (const auto& entry : per_setup) warnings.push_back(entry);
             s.generation_warnings[su.id] = std::move(per_setup);
         }
-        for (auto& tp : tps) out.push_back(tp.to_json());
+        for (auto& tp : tps) out.push_back(include_moves ? tp.to_json() : toolpath_summary(tp));
         if (op_id.empty()) s.cache[su.id] = std::move(tps);
     }
     s.stale = !op_id.empty();
