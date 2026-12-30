@@ -78,6 +78,9 @@ struct BodyMesh {
     std::vector<float> vertexPoints;
     std::vector<uint32_t> vertexIds;
     Vec3 bbMin, bbMax;
+    // Fingerprint of pos, nrm, idx and edgeLines: the renderer skips an upload it already holds.
+    std::array<uint64_t, 2> contentKey{};
+    bool contentKeyReady = false;
 };
 
 // Per-vertex scalar overlay (Evaluate / FEA results). Stored, exposed for C16/C19; minimal use now.

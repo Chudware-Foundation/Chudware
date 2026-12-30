@@ -1,4 +1,6 @@
 #include "renderer.h"
+#include "render/buffer_batch.h"
+#include "render/content_key.h"
 #include "render/result_shape.h"
 #include "render/scalar_probe.h"
 
@@ -419,37 +421,7 @@ void eyeForView(const std::string& v, float& yaw, float& pitch) {
 // border verts (a line loop). Draw ranges are plane*kPlaneQuadVerts + {0, 6}.
 constexpr int kPlaneQuadVerts = 10;
 
-// Bounded content keys avoid retaining CPU copies merely to recognize no-op mesh uploads.
-struct MeshContentKey {
-    std::array<uint64_t, 2> value{{0x243f6a8885a308d3ULL, 0x13198a2e03707344ULL}};
-    void word(uint64_t n) {
-        value[0] ^= n + 0x9e3779b97f4a7c15ULL + (value[0] << 6) + (value[0] >> 2);
-        value[0] *= 0xbf58476d1ce4e5b9ULL;
-        value[1] ^= n;
-        value[1] = ((value[1] << 27) | (value[1] >> 37)) * 0x94d049bb133111ebULL;
-    }
-    void bytes(const void* data, size_t size) {
-        word(size);
-        const auto* p = static_cast<const unsigned char*>(data);
-        while (size >= sizeof(uint64_t)) {
-            uint64_t n;
-            std::memcpy(&n, p, sizeof(n));
-            word(n);
-            p += sizeof(n); size -= sizeof(n);
-        }
-        if (size) {
-            uint64_t n = 0;
-            std::memcpy(&n, p, size);
-            word(n);
-        }
-    }
-    template<class T> void scalar(const T& n) { bytes(&n, sizeof(n)); }
-    template<class T> void vector(const std::vector<T>& v) { bytes(v.data(), v.size() * sizeof(T)); }
-    void vec(const Vec3& v) { scalar(v.x); scalar(v.y); scalar(v.z); }
-    template<class T> void geometry(const T& m) {
-        vector(m.positions); vector(m.normals); vector(m.indices);
-    }
-};
+using render::MeshContentKey;
 
 struct UploadView {
     const std::vector<float>& positions;
@@ -495,8 +467,12 @@ std::array<uint64_t, 2> partContentKey(const std::vector<Renderer::PartMesh>& pa
     key.scalar(frozen);
     for (const auto& p : parts) {
         const auto m = uploadView(p);
-        key.geometry(m);
-        key.vector(m.edgeLines);
+        if (p.documentBody && p.documentBody->contentKeyReady) {
+            for (uint64_t n : p.documentBody->contentKey) key.word(n);
+        } else {
+            key.vector(m.positions); key.vector(m.normals); key.vector(m.indices);
+            key.vector(m.edgeLines);
+        }
         key.vec(m.bbMin); key.vec(m.bbMax);
         key.scalar(p.body_id);
         key.word(p.faces.size());
@@ -1483,7 +1459,7 @@ void Renderer::clearGhost() {
 void Renderer::setAuxMesh(const Mesh& m, float alpha) {
     if (m.empty()) { clearAuxMesh(); return; }
     MeshContentKey fingerprint;
-    fingerprint.geometry(m);
+    fingerprint.vector(m.positions); fingerprint.vector(m.normals); fingerprint.vector(m.indices);
     if (auxMeshKeyValid_ && auxMeshKey_ == fingerprint.value) {
         updateContent(auxAlpha_, std::clamp(alpha, 0.0f, 1.0f));
         updateContent(showAux_, true);
@@ -1833,10 +1809,11 @@ void Renderer::setMesh(const Mesh& m) {
 }
 
 void Renderer::drawSubFaces(const Sub& s, uint32_t firstTri, uint32_t triCount, int editing) {
-    auto draw = [](uint32_t first, uint32_t count) {
+    auto draw = [&s](uint32_t first, uint32_t count) {
         if (count)
             glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count * 3), GL_UNSIGNED_INT,
-                           reinterpret_cast<const void*>(size_t(first) * 3 * sizeof(unsigned int)));
+                           reinterpret_cast<const void*>(
+                               (s.firstIndex + size_t(first) * 3) * sizeof(unsigned int)));
     };
     if (editing < 0 || s.faces.empty()) {
         if (editing != 1) draw(firstTri, triCount);
@@ -1901,6 +1878,30 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
     Vec3 bbMin, bbMax;
     bool first = true;
     subs_.reserve(parts.size());
+    // A result body rewrites its positions as it moves and draws lines over them, so it keeps
+    // buffers of its own.
+    const auto sharesBuffers = [](const PartMesh& p) {
+        return p.disp.empty() && p.outline.empty() && p.elements.empty();
+    };
+    Sub shared;  // the handles, until the first plain body takes them over
+    {
+        std::vector<render::BufferSlice> positions, normals, indices, edges;
+        for (const auto& part : parts) {
+            const auto m = uploadView(part);
+            if (m.empty() || !sharesBuffers(part)) continue;
+            positions.push_back(render::bufferSlice(m.positions));
+            normals.push_back(render::bufferSlice(m.normals));
+            indices.push_back(render::bufferSlice(m.indices));
+            edges.push_back(render::bufferSlice(m.edgeLines));
+        }
+        shared.vboPos = render::uploadTogether(GL_ARRAY_BUFFER, positions);
+        shared.vboNrm = render::uploadTogether(GL_ARRAY_BUFFER, normals);
+        shared.ebo = render::uploadTogether(GL_ELEMENT_ARRAY_BUFFER, indices);
+        shared.vboEdge = render::uploadTogether(GL_ARRAY_BUFFER, edges);
+    }
+    const unsigned int sharedPos = shared.vboPos, sharedNrm = shared.vboNrm,
+                       sharedIdx = shared.ebo, sharedEdge = shared.vboEdge;
+    size_t posAt = 0, nrmAt = 0, idxAt = 0, edgeAt = 0;  // elements already handed out
     for (size_t partIndex = 0; partIndex < parts.size(); ++partIndex) {
         const auto& part = parts[partIndex];
         const auto m = uploadView(part);
@@ -1983,21 +1984,40 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
             }
         }
 
+        const bool sharing = sharesBuffers(part);
+        const auto floatOffset = [](size_t first) {
+            return reinterpret_cast<const void*>(first * sizeof(float));
+        };
+        if (sharing) {
+            std::swap(s.vboPos, shared.vboPos);
+            std::swap(s.vboNrm, shared.vboNrm);
+            std::swap(s.ebo, shared.ebo);
+            std::swap(s.vboEdge, shared.vboEdge);
+            s.firstIndex = idxAt;
+        } else {
+            glGenBuffers(1, &s.vboPos);
+            glGenBuffers(1, &s.vboNrm);
+            glGenBuffers(1, &s.ebo);
+            glGenBuffers(1, &s.vboEdge);
+        }
         glGenVertexArrays(1, &s.vao);
-        glGenBuffers(1, &s.vboPos);
-        glGenBuffers(1, &s.vboNrm);
-        glGenBuffers(1, &s.ebo);
         glBindVertexArray(s.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, s.vboPos);
-        glBufferData(GL_ARRAY_BUFFER, m.positions.size() * sizeof(float), m.positions.data(),
-                     GL_DYNAMIC_DRAW);  // dynamic: deform re-uploads
+        glBindBuffer(GL_ARRAY_BUFFER, sharing ? sharedPos : s.vboPos);
+        if (!sharing)
+            glBufferData(GL_ARRAY_BUFFER, m.positions.size() * sizeof(float), m.positions.data(),
+                         GL_DYNAMIC_DRAW);  // dynamic: deform re-uploads
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-        glBindBuffer(GL_ARRAY_BUFFER, s.vboNrm);
-        glBufferData(GL_ARRAY_BUFFER, m.normals.size() * sizeof(float), m.normals.data(),
-                     GL_STATIC_DRAW);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
+                              floatOffset(sharing ? posAt : 0));
+        glBindBuffer(GL_ARRAY_BUFFER, sharing ? sharedNrm : s.vboNrm);
+        if (!sharing)
+            glBufferData(GL_ARRAY_BUFFER, m.normals.size() * sizeof(float), m.normals.data(),
+                         GL_STATIC_DRAW);
+        if (!m.normals.empty()) {
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
+                                  floatOffset(sharing ? nrmAt : 0));
+        }
 
         // A missing scalar is a constant NaN, not an allocated per-vertex buffer.
         const size_t nverts = m.positions.size() / 3;
@@ -2023,21 +2043,29 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
             glVertexAttrib1f(2, std::numeric_limits<float>::quiet_NaN());
         }
 
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, m.indices.size() * sizeof(unsigned int),
-                     m.indices.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sharing ? sharedIdx : s.ebo);
+        if (!sharing)
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, m.indices.size() * sizeof(unsigned int),
+                         m.indices.data(), GL_STATIC_DRAW);
         glBindVertexArray(0);
 
         // feature edges (line list)
         glGenVertexArrays(1, &s.edgeVao);
-        glGenBuffers(1, &s.vboEdge);
         glBindVertexArray(s.edgeVao);
-        glBindBuffer(GL_ARRAY_BUFFER, s.vboEdge);
-        glBufferData(GL_ARRAY_BUFFER, m.edgeLines.size() * sizeof(float), m.edgeLines.data(),
-                     GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, sharing ? sharedEdge : s.vboEdge);
+        if (!sharing)
+            glBufferData(GL_ARRAY_BUFFER, m.edgeLines.size() * sizeof(float), m.edgeLines.data(),
+                         GL_DYNAMIC_DRAW);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
+                              floatOffset(sharing ? edgeAt : 0));
         glBindVertexArray(0);
+        if (sharing) {
+            posAt += m.positions.size();
+            nrmAt += m.normals.size();
+            idxAt += m.indices.size();
+            edgeAt += m.edgeLines.size();
+        }
 
         s.idxCount = static_cast<int>(m.indices.size());
         s.vertexCount = nverts;
@@ -2392,7 +2420,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
             if (offsetBodies) faceShifted |= applyBodyOffset(faceOffsetLoc, s);
             if (hlr) {
                 glBindVertexArray(s.vao);
-                glDrawElements(GL_TRIANGLES, s.idxCount, GL_UNSIGNED_INT, nullptr);
+                drawSubFaces(s, 0, static_cast<uint32_t>(s.idxCount / 3));
                 continue;
             }
             if (!s.hasScalar && !scalarConstantValid)
@@ -2503,7 +2531,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
             for (const auto& s : ghostSubs_) {
                 if (!s.visible) continue;
                 glBindVertexArray(s.vao);
-                glDrawElements(GL_TRIANGLES, s.idxCount, GL_UNSIGNED_INT, 0);
+                drawSubFaces(s, 0, static_cast<uint32_t>(s.idxCount / 3));
             }
             glUniform1f(alphaLoc, 1.0f);
             glDepthMask(GL_TRUE);
@@ -2528,7 +2556,7 @@ void Renderer::drawCurrent(float yawDeg, float pitchDeg, float zoom) {
             for (const auto& s : auxSubs_) {
                 if (!s.visible) continue;
                 glBindVertexArray(s.vao);
-                glDrawElements(GL_TRIANGLES, s.idxCount, GL_UNSIGNED_INT, 0);
+                drawSubFaces(s, 0, static_cast<uint32_t>(s.idxCount / 3));
             }
             glUniform1f(alphaLoc, 1.0f);
             glDepthMask(GL_TRUE);
@@ -3161,7 +3189,7 @@ void Renderer::drawSectionCap(const Mat4& mvp, int planeIdx) {
         if (!s.visible) continue;   // hidden body never marks the cap stencil
         if (offsetBodies) shifted |= applyBodyOffset(uDepth_.offset, s);
         glBindVertexArray(s.vao);
-        glDrawElements(GL_TRIANGLES, s.idxCount, GL_UNSIGNED_INT, 0);
+        drawSubFaces(s, 0, static_cast<uint32_t>(s.idxCount / 3));
     }
     if (shifted) glUniform3f(uDepth_.offset, 0.0f, 0.0f, 0.0f);
     glBindVertexArray(0);

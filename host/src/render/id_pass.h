@@ -220,13 +220,17 @@ private:
     int guardThinLoc_ = -1, guardIdLoc_ = -1, guardDepthLoc_ = -1, passThroughLoc_ = -1;
 
     // One batched draw covering all of a body's faces (indexed tris), edges (line list), or verts
-    // (points). Each vertex carries its encoded id in vboId.
-    // A hidden body is skipped wholesale; faces use the EBO, edges and vertices do not.
+    // (points). A hidden body is skipped wholesale. All bodies share the buffers below; edges and
+    // vertices also share one vertex array, faces need their own because their indices are
+    // relative to the body's first vertex.
     struct BodyDraw {
-        unsigned int vao = 0, vboPos = 0, vboId = 0, ebo = 0;
+        unsigned int vao = 0;  // faces only
+        size_t first = 0;      // first index (faces) or vertex (edges/verts)
         int count = 0;         // index count (faces) or vertex count (edges/verts)
         uint32_t body_id = 0;  // for the hidden-body skip
     };
+    unsigned int vboPos_ = 0, vboId_ = 0, ebo_ = 0;  // positions, encoded id per vertex, indices
+    unsigned int thinVao_ = 0;
     std::vector<BodyDraw> faceDraws_;  // one per body (all face ranges batched, id per vertex)
     std::vector<BodyDraw> edgeDraws_;  // one per body (all edge polylines batched as a line list)
     std::vector<BodyDraw> vertDraws_;  // one per body (all B-rep verts batched as points)

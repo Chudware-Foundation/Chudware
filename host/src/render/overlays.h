@@ -143,10 +143,11 @@ private:
     struct FaceBuf { size_t body = 0, firstIndex = 0; int idxCount = 0; };
     struct EdgeBuf { size_t body = 0; int firstVertex = 0, vertCount = 0; };
     struct BodyBuf {
-        unsigned int vao = 0, vbo = 0, ebo = 0;
+        unsigned int vao = 0;
         std::vector<int> faceCounts;
         std::vector<const void*> faceOffsets;
     };
+    unsigned int bodyVbo_ = 0, bodyEbo_ = 0;  // geometry of every body
     void appendFaceRange(const FaceBuf& face);
     void drawFaceRanges(const BodyBuf& body, const std::vector<int>& counts,
                         const std::vector<const void*>& offsets);
