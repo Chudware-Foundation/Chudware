@@ -281,6 +281,7 @@
     ],
     "render": [
       "test_aicm_bounds",
+      "test_buffer_batch",
       "test_mesh_reference_data",
       "test_re_points",
       "test_bc_glyphs",

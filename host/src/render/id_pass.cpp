@@ -1,6 +1,5 @@
 #include "id_pass.h"
 
-#include "buffer_batch.h"
 #include "gl_compat.h"
 #include "ui/viewport/glsl_compat.h"
 
@@ -249,14 +248,15 @@ void IdPass::invalidateFrames() {
 }
 
 void IdPass::destroy() {
+    clearDraws();
+    for (BatchBuffer* buffer : {&vboPos_, &vboId_, &ebo_}) buffer->release();
+}
+
+void IdPass::clearDraws() {
     built_ = false;
     invalidateFrames();
     for (const auto& d : faceDraws_) glDeleteVertexArrays(1, &d.vao);
     if (thinVao_) glDeleteVertexArrays(1, &thinVao_);
-    for (unsigned int* buffer : {&vboPos_, &vboId_, &ebo_}) {
-        if (*buffer) glDeleteBuffers(1, buffer);
-        *buffer = 0;
-    }
     thinVao_ = 0;
     faceDraws_.clear();
     edgeDraws_.clear();
@@ -297,13 +297,13 @@ void IdPass::allocTarget(Target& target, int w, int h) {
 }
 
 bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
-    destroy();  // drop old per-body buffers (keep prog_ + targets)
-    built_ = false;
+    clearDraws();  // the buffers stay: the upload below keeps what did not change
     ++docGen_;
     invalidateFrames();
     // The RGBA8 WebGL2 path has the same 32-bit budget as R32UI. Reject oversized IDs
     // before encoding so picking never silently aliases a different body or topology item.
     if (const char* reason = pickIdOverflow(doc)) {
+        destroy();
         err = reason;
         static bool logged = false;
         if (!logged) {
@@ -356,18 +356,22 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
     std::vector<BufferSlice> positions, ids, indices;
     std::vector<size_t> faceVertex;  // first vertex of each face draw
     size_t vertexCount = 0, indexCount = 0;
-    const auto append = [&](const std::vector<float>& xyz, const std::vector<uint32_t>& owner) {
+    using Key = std::array<uint64_t, 2>;
+    enum : uint64_t { kFaces, kEdges, kVertices };
+    const auto append = [&](const std::vector<float>& xyz, const Key& xyzKey,
+                            const std::vector<uint32_t>& owner, const Key& idKey, uint64_t array) {
         const size_t first = vertexCount;
-        positions.push_back(bufferSlice(xyz));
-        ids.push_back(bufferSlice(owner));
+        positions.push_back(bufferSlice(xyz, xyzKey, array));
+        ids.push_back(bufferSlice(owner, idKey, array));
         vertexCount += xyz.size() / 3;
         return first;
     };
     for (size_t i = 0; i < doc.bodies.size(); ++i) {
         const auto& b = doc.bodies[i];
         if (b.pos.empty() || b.idx.empty()) continue;
-        faceVertex.push_back(append(b.pos, doc.derivedReady ? b.faceIds : flat[i].faceIds));
-        indices.push_back(bufferSlice(b.idx));
+        faceVertex.push_back(append(b.pos, b.contentKey, doc.derivedReady ? b.faceIds : flat[i].faceIds,
+                                    b.pickKey, kFaces));
+        indices.push_back(bufferSlice(b.idx, b.contentKey, kFaces));
         faceDraws_.push_back({0, indexCount, (int)b.idx.size(), b.body_id});
         indexCount += b.idx.size();
     }
@@ -375,19 +379,22 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
         const auto& b = doc.bodies[i];
         const auto& lines = doc.derivedReady ? b.edgeLines : flat[i].edgeLines;
         if (lines.empty()) continue;
-        const size_t first = append(lines, doc.derivedReady ? b.edgeIds : flat[i].edgeIds);
+        const size_t first = append(lines, b.contentKey, doc.derivedReady ? b.edgeIds : flat[i].edgeIds,
+                                    b.pickKey, kEdges);
         edgeDraws_.push_back({0, first, (int)(lines.size() / 3), b.body_id});
     }
     for (size_t i = 0; i < doc.bodies.size(); ++i) {
         const auto& b = doc.bodies[i];
         const auto& points = doc.derivedReady ? b.vertexPoints : flat[i].vertexPoints;
         if (points.empty()) continue;
-        const size_t first = append(points, doc.derivedReady ? b.vertexIds : flat[i].vertexIds);
+        const size_t first = append(points, b.pickKey,
+                                    doc.derivedReady ? b.vertexIds : flat[i].vertexIds, b.pickKey,
+                                    kVertices);
         vertDraws_.push_back({0, first, (int)(points.size() / 3), b.body_id});
     }
-    vboPos_ = uploadTogether(GL_ARRAY_BUFFER, positions);
-    vboId_ = uploadTogether(GL_ARRAY_BUFFER, ids);
-    ebo_ = uploadTogether(GL_ELEMENT_ARRAY_BUFFER, indices);
+    vboPos_.upload(GL_ARRAY_BUFFER, positions);
+    vboId_.upload(GL_ARRAY_BUFFER, ids);
+    ebo_.upload(GL_ELEMENT_ARRAY_BUFFER, indices);
 
     // Integer ids MUST go through glVertexAttribIPointer so they reach the shader as a real uint
     // (not float-converted).
@@ -395,11 +402,11 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
         unsigned int vao = 0;
         glGenVertexArrays(1, &vao);
         glBindVertexArray(vao);
-        glBindBuffer(GL_ARRAY_BUFFER, vboPos_);
+        glBindBuffer(GL_ARRAY_BUFFER, vboPos_.id);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
                               reinterpret_cast<const void*>(firstVertex * 3 * sizeof(float)));
-        glBindBuffer(GL_ARRAY_BUFFER, vboId_);
+        glBindBuffer(GL_ARRAY_BUFFER, vboId_.id);
         glEnableVertexAttribArray(1);
         glVertexAttribIPointer(1, 1, GL_UNSIGNED_INT, sizeof(uint32_t),
                                reinterpret_cast<const void*>(firstVertex * sizeof(uint32_t)));
@@ -407,7 +414,7 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
     };
     for (size_t i = 0; i < faceDraws_.size(); ++i) {
         faceDraws_[i].vao = buildVao(faceVertex[i]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_.id);
     }
     if (!edgeDraws_.empty() || !vertDraws_.empty()) thinVao_ = buildVao(0);
     glBindVertexArray(0);

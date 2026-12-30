@@ -233,6 +233,7 @@ set(CHUDWARE_CORE_SOURCES
   src/render/backdrop_text.cpp
   src/render/aicm_loader.cpp
   ../core/util/aicm_handoff.cpp   # aicm-shm:// map for loadAicmFile
+  src/render/buffer_batch.cpp
   src/render/id_pass.cpp
   src/render/overlays.cpp
   src/render/doc_thumbnail.cpp      # offscreen shaded DocMesh previews (AI Active Work cards)
@@ -1546,6 +1547,12 @@ set_target_properties(test_aicm_bounds PROPERTIES
 add_test(NAME test_aicm_bounds COMMAND test_aicm_bounds
   "${CMAKE_CURRENT_SOURCE_DIR}/../contracts/fixtures/box.aicm")
 
+add_executable(test_buffer_batch tests/test_buffer_batch.cpp)
+target_include_directories(test_buffer_batch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_buffer_batch PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_buffer_batch COMMAND test_buffer_batch)
+
 add_executable(test_cef_trace_bounds tests/test_cef_trace_bounds.cpp)
 target_include_directories(test_cef_trace_bounds PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -1870,6 +1877,7 @@ add_executable(profile_viewport
   src/renderer.cpp
   src/core/frame_stats.cpp
   src/render/ref_datum_geom.cpp
+  src/render/buffer_batch.cpp
   src/render/id_pass.cpp
   ../extern/glad/src/gl.c)
 target_include_directories(profile_viewport PRIVATE
