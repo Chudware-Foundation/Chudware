@@ -1,7 +1,5 @@
 #pragma once
 
-#include "vec_math.h"
-
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -35,7 +33,8 @@ struct MeshContentKey {
     }
     template<class T> void scalar(const T& n) { bytes(&n, sizeof(n)); }
     template<class T> void vector(const std::vector<T>& v) { bytes(v.data(), v.size() * sizeof(T)); }
-    void vec(const Vec3& v) { scalar(v.x); scalar(v.y); scalar(v.z); }
+    // Any x/y/z type: the core tests build the loader without the GUI's vec_math.h.
+    template<class V> void vec(const V& v) { scalar(v.x); scalar(v.y); scalar(v.z); }
 };
 
 }  // namespace render
