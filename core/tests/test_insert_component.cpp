@@ -235,6 +235,38 @@ TEST_CASE("assembly face and edge queries keep the local owners across repeated 
                                                     "face", {9, 0, 1, 19, 9});
     CHECK(subset == std::vector<std::string>{"post", "", "base", "", "post"});
 
+    // The copies of one part share their owners; a part of the same shape from another file does not.
+    const fs::path other = tmp("insert_component_owner_twin.step+");
+    struct Twin {
+        fs::path file;
+        std::string id;
+        ~Twin() {
+            if (!id.empty()) doc::doc_close(id);
+            std::error_code ec;
+            fs::remove(file, ec);
+        }
+    } twin{other, {}};
+    doc::stepplus_save({{"schema", "aicad.part/1"}, {"features", json::array({
+        {{"id", "sole"}, {"type", "box"}, {"params", {
+            {"length", 12}, {"width", 8}, {"height", 2}, {"mode", "new"}}}},
+        {{"id", "peg"}, {"type", "box"}, {"params", {
+            {"length", 3}, {"width", 4}, {"height", 6}, {"at", {20, 0, 0}}, {"mode", "new"}}}}
+    })}}, other.string(), {});
+    twin.id = doc::doc_new("assembly", "twins").at("doc_id").get<std::string>();
+    json inserts = json::array();
+    for (const auto& [path, x] : {std::pair{part, 0.0}, {other, 50.0}, {part, 100.0}})
+        inserts.push_back({{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}},
+                           {"transform", pose_tx(x)}});
+    doc::doc_apply_ops(twin.id, -1, inserts, false);
+    const json mixed = doc::doc_query(twin.id, {{"of", "face"}}).at("matches");
+    REQUIRE(mixed.size() == 36);
+    for (const auto& m : mixed) {
+        const bool first = m.at("topo").get<int>() <= 6;
+        const bool from_other = m.at("body").get<int>() == 2;
+        CHECK(m.at("owner_feature") == (from_other ? (first ? "sole" : "peg")
+                                                   : (first ? "base" : "post")));
+    }
+
     // A remembered owner must not outlive a change of the part it came from.
     doc::stepplus_save({{"schema", "aicad.part/1"}, {"features", json::array({
         {{"id", "slab"}, {"type", "box"}, {"params", {

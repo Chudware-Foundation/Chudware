@@ -34,6 +34,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -140,9 +141,12 @@ struct Measurements {
     QueryCache queries;
     PickCache picks;
     BoreEnds bore_ends;
-    // (assembly body index, "face"|"edge") -> topo id -> the feature of the component's own
-    // part that made it, "" when it has none. Finding out compiles the component's part.
-    std::map<std::pair<std::size_t, std::string>, std::map<int, std::string>> component_owners;
+    // (local shape, its source, "face"|"edge") -> topo id -> the feature of the component's own
+    // part that made it, "" when it has none. Finding out looks up the component's file and
+    // compiles its part, so the placed copies of one part share the answer. The source is the
+    // body's mesh_key, or its index when it has none.
+    std::map<std::tuple<const TopoDS_TShape*, std::string, std::string>, std::map<int, std::string>>
+        component_owners;
     bool has_thickness = false;
 };
 
