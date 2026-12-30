@@ -57,18 +57,21 @@ def test_solid_at_counts_the_walls_above_a_point():
     assert sheet._solid_at(ctx, points, np.array([0.0, 0.0, 1.0])).tolist() == [True, False, False, True]
 
 
-def test_hole_to_edge_uses_outer_wire_not_inner_hole(evidence, monkeypatch):
+@pytest.mark.parametrize("order", [("top", "bottom"), ("bottom", "top")])
+def test_hole_to_edge_uses_outer_wire_not_inner_hole(evidence, monkeypatch, order):
     ctx, _ = evidence
     ctx._cache["faces"].extend([
         {"sid": "bore", "surf": "cylinder", "concavity": "bore", "body": 1,
          "axis": [0, 0, 1], "axis_point": [2, 5, 0], "radius": 1,
          "centroid": [2, 5, 1], "owner_feature": "hole"},
         {"sid": "top", "surf": "plane", "normal": [0, 0, 1], "body": 1,
-         "centroid": [5, 5, 0], "owner_feature": "sheet"}])
+         "centroid": [5, 5, 0], "owner_feature": "sheet"},
+        {"sid": "bottom", "surf": "plane", "normal": [0, 0, -1], "body": 1,
+         "centroid": [5, 5, -2], "owner_feature": "sheet"}])
     call = sheet.cb.call
     def geometry(method, params):
         if method == "doc_adjacency":
-            return {"edges": [{"between_sids": ["bore", "top"]}]}
+            return {"edges": [{"between_sids": ["bore", sid]} for sid in order]}
         if method == "doc_face_wires":
             return {"plane_frame": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
                     "wires": [{"outer": True, "entity_ids": ["a", "b", "c", "d"]}],
@@ -87,3 +90,5 @@ def test_hole_to_edge_uses_outer_wire_not_inner_hole(evidence, monkeypatch):
     assert result["status"] == "warn"
     # 1.5 diameters from the hole's centre leave one diameter of material.
     assert result["regions"][0]["minimum_mm"] == pytest.approx(2)
+    # Both faces are equally near: the answer follows the model, not the hash seed.
+    assert result["regions"][0]["faces"] == ["bore", order[0]]

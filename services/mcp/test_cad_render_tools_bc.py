@@ -988,6 +988,30 @@ def test_three_way_section_changes_pitch_and_keeps_one_pattern_per_body(block, t
         assert (hatch == 102).mean() == pytest.approx(1 / 3 if style == 2 else 1 / 4, abs=0.01)
 
 
+@pytest.mark.parametrize("ghost", [True, False])
+def test_section_labels_avoid_the_removed_half_only_where_it_is_drawn(
+        block, monkeypatch, tmp_path, ghost):
+    doc, _ = block
+    plane = {"point": [0, 0, 0], "normal": [0, -1, 0]}
+    direction = (1, -1, 1)
+    png, frame, _ = cc._render_view_png(doc, direction, str(tmp_path / "cut.png"),
+                                       section=dict(plane, ghost=ghost), annotate=False)
+    seen = []
+    draw_tags = cc._draw_face_tags
+
+    def record(*args, **kwargs):
+        seen.append(args[10].copy())
+        return draw_tags(*args, **kwargs)
+
+    monkeypatch.setattr(cc, "_draw_face_tags", record)
+    _, info = cc._annotate_render(png, doc, direction, frame=frame, callouts=False, edges=False,
+                                  out_png=str(tmp_path / "tags.png"), face_tags={"max": 4})
+    assert info["available"], info["note"]
+    removed = cc._mesh_depth_buffer(cc._doc_mesh(doc), dict(
+        frame, section={"point": plane["point"], "normal": [0, 1, 0]}))[1] >= 0
+    assert seen[0][removed].all() == ghost
+
+
 def test_relief_edges_only_on_clean_axis_aligned_overviews(block, monkeypatch):
     doc, _ = block
     tools = _Tools()

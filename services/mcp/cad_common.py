@@ -8842,20 +8842,10 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 if label not in shown]
         if by_name and callouts and not face_tags:
             face_tags = {"max": 10, "min_px": int(0.0015 * W * H)}
-        if face_tags and FI is not None:
-            forbidden = keepout
-            if frame.get("section"):
-                opposite = dict(frame)
-                plane = frame["section"]
-                opposite["section"] = {
-                    "point": plane["point"], "normal": [-x for x in plane["normal"]]}
-                removed = _mesh_depth_buffer(mesh, opposite)
-                if removed is not None:
-                    ghost_mask = removed[1] >= 0
-                    forbidden = (ghost_mask if forbidden is None else forbidden | ghost_mask)
+        if face_tags and FI is not None:  # `keepout` has the ghost of a removed half, where drawn
             tag_spec = dict(face_tags, labels=sid_labels, names=names if by_name else None)
             info["tags"] = _draw_face_tags(draw, _annot_font(13), tag_faces, mesh, face_by_topo,
-                                           topo, tag_spec, W, H, taken, forbidden, occupied)
+                                           topo, tag_spec, W, H, taken, keepout, occupied)
 
         roster = _feature_roster(doc_id) if callouts and FI is not None and not mesh_only else []
         if callouts and component_colors and FI is not None and not roster:

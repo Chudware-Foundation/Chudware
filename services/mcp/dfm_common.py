@@ -358,12 +358,21 @@ class DfmContext:
             area = num(face.get("area_or_len")) or 0.0
             owner = face.get("owner_feature")
             siblings = related.setdefault((owner, face.get("body")), [])
+            x, y, z = point.tolist()
+
+            def off_axis(g: dict) -> float:  # cheap: a part can have thousands of equal holes
+                (px, py, pz), (ax, ay, az) = g["line"]
+                dx, dy, dz = x - px, y - py, z - pz
+                return max(abs(dy * az - dz * ay), abs(dz * ax - dx * az), abs(dx * ay - dy * ax))
+
             group = next((g for g in siblings if owner and abs(g["radius"] - radius) < 1e-6
+                          and off_axis(g) < 2e-5
                           and abs(abs(float(g["axis"] @ axis)) - 1) < 1e-9
                           and np.linalg.norm(np.cross(point - g["point"], g["axis"])) < 1e-5), None)
             if group is None:
                 group = {"owner": owner, "body": face.get("body"), "radius": radius, "axis": axis,
-                         "point": point, "faces": [], "spans": [], "area": 0.0}
+                         "point": point, "line": (point.tolist(), axis.tolist()),
+                         "faces": [], "spans": [], "area": 0.0}
                 groups.append(group)
                 siblings.append(group)
             elif float(group["axis"] @ axis) < 0:

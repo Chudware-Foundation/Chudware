@@ -665,12 +665,12 @@ def _hole_to_edge(ctx):
         raise DfmEvidenceError("face-wire measurement currently supports a single body")
     by_sid = {f.get("sid"): f for f in faces if f.get("sid")}
     graph = cb.call("doc_adjacency", {"doc_id": ctx.doc_id}) or {}
-    adjacent = {}
+    adjacent = {}  # in the model's order: of two equally near faces, every run names the same one
     for edge in graph.get("edges") or []:
         pair = edge.get("between_sids") or []
         if len(pair) == 2:
-            adjacent.setdefault(pair[0], set()).add(pair[1])
-            adjacent.setdefault(pair[1], set()).add(pair[0])
+            adjacent.setdefault(pair[0], {})[pair[1]] = None
+            adjacent.setdefault(pair[1], {})[pair[0]] = None
     bent = {sid for b in bends for sid in b.faces}
     bores = [f for f in faces if f.get("surf") == "cylinder" and f.get("concavity") == "bore" and f.get("sid") not in bent]
     if not bores:

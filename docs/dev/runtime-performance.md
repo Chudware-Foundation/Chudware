@@ -610,6 +610,10 @@ there. The results are identical.
 The rows are the same, also on random parts with walls, bridges and gaps that fail. What is left is mostly
 the wall measurement in the engine.
 
+Every DFM check groups the round faces of one hole by comparing them with the holes found so far. Most of
+those now drop out on plain numbers, before any array arithmetic. On a plate with 196 equal holes `dfm_check`
+for FDM takes 0.96 s instead of 1.64 s (best of three alternating runs), with the same groups on 300 random parts.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
@@ -648,9 +652,15 @@ same rows and the same images.
 
 For a single part, most of the time went into placing the face tags. Each tag looked for its spot by scanning
 the whole tile row by row in Python. It now looks only at the area of its own face, and finds the nearest free
-place in each direction without sorting them all: about 8 ms a tag instead of 18. `render_views` of a small
-bracket takes 1.9 s instead of 2.2 s, and of 30 components 4.5 s instead of 5.8 s (best of two alternating
-runs beside other work). All 19 images compared are the same pixel for pixel.
+place in each direction without sorting them all: about 8 ms a tag instead of 18. On an idle computer
+`render_views` of a small bracket takes 0.61 s instead of 0.72 s and `contact_sheet` 0.39 s instead of 0.50 s.
+For 30 components the gain is within the noise. All 19 images compared are the same pixel for pixel.
+
+A section picture also drew the removed half a second time in Python, to keep labels off its pale outline. The
+finished picture already shows where that outline is, so labels are kept clear of it without the second drawing.
+An assembly's section has no such outline, and its labels now use the free space there. On a plate with 196 holes
+`render_views` takes 1.8 s instead of 2.45 s and `contact_sheet` 1.3 s instead of 1.8 s (best of three
+alternating runs). Pictures of single parts are unchanged.
 
 ### Fastener and BOM checks of an assembly
 
