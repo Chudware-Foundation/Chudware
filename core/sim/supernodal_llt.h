@@ -82,6 +82,8 @@ public:
     // fronts of one tree level are eliminated together. Those that refactorize() needs again stay.
     // `times` > 1 answers for a matrix with a block of that many unknowns in place of each one here.
     uint64_t update_entries_peak(int times = 1) const;
+    // Bytes that negative_eigenvalues() takes beside the structure: it keeps no factor, only the block it works on.
+    uint64_t count_bytes() const;
     int supernodes() const { return static_cast<int>(sfirst_.size()) - 1; }
     // Predicted factorization work, sum over columns of (column count)^2: what the
     // ordering was chosen to minimize, and what a caller should budget time on.

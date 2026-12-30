@@ -64,7 +64,7 @@ struct FeaModalResult {
     // Whether it is proven that no mode is missing up to the last one given (SOLVER_VERIFICATION.md, P13). A mode that is
     // known to be missing is an error.
     bool all_counted = false;
-    bool searched_twice = false;  // with `little_memory` nothing is counted: a second search from other shapes found no more
+    bool searched_twice = false;  // with `little_memory`, where even a count does not fit: a second search from other shapes found no more
     int modes_below = -1;  // with `up_to_hz`: how many modes lie below it; -1 when that could not be counted
     bool mass_reached = false;  // with `mass_percent`: whether the modes given move that much
     int n_rigid_modes = 0;  // how many of them, at 0 Hz, are motions of the part as a whole that its supports let it make

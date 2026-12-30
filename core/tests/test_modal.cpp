@@ -526,7 +526,7 @@ int wrong_of_equal_arms(int cells, bool held, int arms, int modes, bool little_m
         const auto r = chudware::sim::fea_modal_solve(mesh.pts, mesh.tets, 70000.0, 0.3, 2.7, held ? mesh.fixed : std::vector<int>{},
                                                       n_modes, 10, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, 0.0, {}, false, {}, little_memory);
         REQUIRE_MESSAGE(r.ok, r.error);
-        CHECK((little_memory ? r.searched_twice : r.all_counted));
+        CHECK((r.all_counted && !r.searched_twice));
         return r.freqs_hz;
     };
     const std::vector<double> alone = solve(arm, held ? 8 : 14);
@@ -843,7 +843,7 @@ TEST_CASE("modal: a force along a beam raises or lowers its frequency exactly as
         CHECK(r.fixed_direction_hz.empty());
         const auto other = solve(pull, true);  // the same without a factor of the stiffness
         REQUIRE_MESSAGE(other.ok, other.error);
-        CHECK(other.searched_twice);
+        CHECK(other.all_counted);
         double worst = 0.0;
         for (int i = 0; i < 3; ++i) worst = std::max(worst, std::abs(other.freqs_hz[i] / r.freqs_hz[i] - 1.0));
         MESSAGE("without a factor: ", worst);
@@ -1730,8 +1730,8 @@ TEST_CASE("modal: the search without a factor finds the same modes") {
         REQUIRE_MESSAGE(other.ok, std::string(c.name), ": ", other.error);
         CHECK(direct.all_counted);
         CHECK_FALSE(direct.searched_twice);
-        CHECK_FALSE(other.all_counted);  // it proves no count, and says so
-        CHECK(other.searched_twice);
+        CHECK(other.all_counted);  // the count keeps no factor
+        CHECK_FALSE(other.searched_twice);
         CHECK(other.n_rigid_modes == direct.n_rigid_modes);
         REQUIRE(other.freqs_hz.size() == direct.freqs_hz.size());
         double worst = 0.0;

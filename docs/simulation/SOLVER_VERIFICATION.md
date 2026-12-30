@@ -388,11 +388,15 @@ of the part. It improves all modes asked for, and at least four more, together.
    true one, and a list can only be too high, by a mode that was passed over.
 2. For a shape `φ` with the residual `r = Kφ − ω²Mφ`, `rᵀK⁻¹r / ω²` is about the square of the relative error of `φ`, and that is the relative error of
    `ω²`. With the coarser model in place of `K⁻¹` the search goes on until this is below 10⁻¹⁴, or below 10⁻¹⁰ if rounding stops it.
-3. Without the elimination nothing counts the modes. So a second search, at right angles to those found, starts from other shapes. If it finds a
+3. A second search, at right angles to those found, starts from other shapes. If it finds a
    lower one, that mode takes its place in the list and the search is repeated.
+4. Then the modes are counted as above. The count needs only the signs of the pivots, so each part of the elimination is dropped as soon as it is used, and that takes
+   half to two thirds of the memory of the factor. If the count finds more modes than the list has, that many more are searched for beside those found.
 
-Step 3 is strong evidence but no proof. `all_modes_counted` is then false, and `modes_not_counted` says why. The direct solver, which counts, stays the first
-choice wherever it fits. Both agree to 3 parts in 10⁸ on held and free beams, on rollers, with a mass 350 times that of the part, with ν = 0.499, on a thin sheet
+If even the count does not fit, step 3 is strong evidence but no proof. `all_modes_counted` is then false, and `modes_not_counted` says why. To test step 4, a mode
+was taken out of the list before the count, the lowest, second, third, sixth or tenth: in 22 searches each it came back in its place. The direct solver stays the first
+choice wherever it fits. Two bolted plates with 89,256 nodes have the same six frequencies either way, in all digits shown, and with 179,223 nodes the search and its
+count took 7.6 GB. Both agree to 3 parts in 10⁸ on held and free beams, on rollers, with a mass 350 times that of the part, with ν = 0.499, on a thin sheet
 and on twenty equal arms ([C++] `modal: the search without a factor finds the same modes`,
 `modal: no mode is missing among many equal ones`), and a stiff block of 105,000 nodes on springs swings at the six frequencies of theory
 ([C++] `a block too large for the memory swings at the frequencies of theory too`). When a mode is

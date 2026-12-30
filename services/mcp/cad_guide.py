@@ -198,7 +198,7 @@ run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, inter
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
   warning mesh_too_coarse asks for smaller elements.
   all_modes_counted true means that no mode is missing up to the last one, equal ones of symmetric or repeated
-  parts included. False on a model too large for the memory: a second search found none missing, which is no proof.
+  parts included. False where even that count does not fit in memory: a second search found none missing, which is no proof.
   effective_mass.percent has one row per mode: the share of the mass that it moves when the supports
   shake along x, y, z or turn about them. up_to_hz=2000 finds every mode below 2000 Hz and the next one; modes_below is
   their number. For launch or seismic loads mass_percent=90 solves as many modes as it takes until sum_percent is 90 or

@@ -1334,6 +1334,12 @@ uint64_t SupernodalLLT::update_entries_peak(int times) const {
     return peak;
 }
 
+uint64_t SupernodalLLT::count_bytes() const {
+    int64_t block = 0;
+    for (int s = 0; s < supernodes(); ++s) block = std::max(block, lstart_[s + 1] - lstart_[s]);
+    return (update_entries_peak() + 2 * static_cast<uint64_t>(block)) * sizeof(double);  // the second for its signed copy
+}
+
 uint64_t SupernodalLLT::factor_bytes() const {
     const auto bytes = [](const auto& v) {
         return static_cast<uint64_t>(v.capacity()) * sizeof(v[0]);

@@ -473,6 +473,19 @@ double place_below(const Eigen::VectorXd& values, int count, double clear) {
     return values(first) - 0.5 * step(first);
 }
 
+// How many modes lie below `place`, -1 when that cannot be told. `pivots` is analyzed for the pattern of K and M. The count is
+// that of a matrix which differs from this one by rounding, so no mode of `values` may be that close.
+int modes_below(SupernodalLLT& pivots, const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M,
+                const Eigen::VectorXd& values, double place, double scale) {
+    prof::phases::PhaseScope counting("solve.count");
+    Eigen::SparseMatrix<double> shifted = K - place * M;
+    shifted.makeCompressed();
+    double growth = 0.0;
+    const int below = pivots.negative_eigenvalues(shifted, growth);
+    const double nearest = (values.array() - place).abs().minCoeff();
+    return 100.0 * std::numeric_limits<double>::epsilon() * growth * scale < nearest ? below : -1;
+}
+
 // Up to `wanted` of the lowest modes beside the known ones, by block Lanczos: it starts from as many vectors as there are
 // modes to find, so equal ones come together. Appends those that converged; false when none did.
 template <class Op>
@@ -590,28 +603,17 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     out.converged = out.values.size() >= std::min(count, n - 2);
     if (!out.converged || cancelled()) return out;
 
-    Eigen::SparseMatrix<double> shifted;
     SupernodalLLT own;
     SupernodalLLT* pivots = &own;
     if constexpr (std::is_same_v<Op, SupernodalShiftInvert>) {
         pivots = &op.pivots();
     } else {
-        shifted = K - sigma * M;
+        Eigen::SparseMatrix<double> shifted = K - sigma * M;
         shifted.makeCompressed();
         if (!own.analyze(shifted)) return out;
     }
     const double clear = 1e-12 * scale;
-    // How many modes lie below `place`, -1 when that cannot be told. The count is that of a matrix which differs from
-    // this one by rounding, so no mode may be that close.
-    const auto modes_below = [&](double place) {
-        prof::phases::PhaseScope counting("solve.count");
-        shifted = K - place * M;
-        shifted.makeCompressed();
-        double growth = 0.0;
-        const int below = pivots->negative_eigenvalues(shifted, growth);
-        const double nearest = (out.values.array() - place).abs().minCoeff();
-        return 100.0 * std::numeric_limits<double>::epsilon() * growth * scale < nearest ? below : -1;
-    };
+    const auto count_below = [&](double place) { return modes_below(*pivots, K, M, out.values, place, scale); };
     const auto found_below = [&](double place) { return static_cast<int>((out.values.array() < place).count()); };
     const auto keep = [&](int modes) {  // what is above the place of a count may have gaps
         out.counted = true;
@@ -625,7 +627,7 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     int below = -1;
     for (const double at : places_above(out.values, count, clear)) {
         if (cancelled()) return out;
-        if ((below = modes_below(at)) >= 0) {
+        if ((below = count_below(at)) >= 0) {
             place = at;
             break;
         }
@@ -636,7 +638,7 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
         if (cancelled()) return out;
         if (const double at = place_below(out.values, count, clear); at < lowest) {
             lowest = at;
-            const int under = modes_below(at);
+            const int under = count_below(at);
             if (under >= 0 && found_below(at) == under) return keep(count);
             if (under >= 0) place = at, below = under;
         }
@@ -1356,22 +1358,67 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     Eigen::VectorXd evals;
     Eigen::MatrixXd evecs;
     LowestModes found;
+    // Without a kept factor the modes can still be counted, where the passing memory of the elimination is free. Those that the
+    // search passed over are looked for beside the ones it found.
+    const auto count_modes = [&] {
+        Eigen::SparseMatrix<double> shifted = Kff - sigma * Mff;
+        shifted.makeCompressed();
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (cancelled()) return;
+            {
+                SupernodalLLT pivots;
+                std::string why;
+                if (!pivots.analyze(shifted)) return;
+                const std::uint64_t copy = static_cast<std::uint64_t>(shifted.nonZeros()) * (sizeof(double) + sizeof(int));
+                if (!chudware::governor::admit(pivots.count_bytes() + copy + chudware::governor::process_rss_bytes(), "count of the modes", why))
+                    return;
+                const double place = place_below(evals, static_cast<int>(evals.size()), 1e-12 * evscale);
+                const int below = modes_below(pivots, Kff, Mff, evals, place, evscale);
+                found.searched_twice = false;
+                if (below < 0) return;
+                found.missing = std::max(0, below - static_cast<int>((evals.array() < place).count()));
+                found.counted = found.missing == 0;
+            }
+            if (found.counted || attempt == 2) return;
+            const auto levels = coarser_model(shifted);
+            if (!levels) return;
+            prof::phases::PhaseScope searching("solve.search");
+            const BlockModes more = block_modes(Kff, Mff, found.missing, evecs, [&](const auto& r, auto& z) { levels->apply(shifted, r, z); }, threads, cancelled);
+            if (!more.converged) return;
+            Eigen::VectorXd values(evals.size() + more.values.size());
+            values << evals, more.values;
+            Eigen::MatrixXd shapes(evecs.rows(), values.size());
+            shapes << evecs, more.vectors;
+            std::vector<int> order(static_cast<std::size_t>(values.size()));
+            std::iota(order.begin(), order.end(), 0);
+            std::stable_sort(order.begin(), order.end(), [&](int i, int j) { return values(i) < values(j); });
+            evals = values(order);
+            evecs = shapes(Eigen::all, order);
+        }
+    };
     const auto eigensolve = [&] {
         if (little_memory) {
             found = {};
-            const Eigen::SparseMatrix<double> shifted = rigid.cols() > 0 ? Eigen::SparseMatrix<double>(Kff - sigma * Mff) : Eigen::SparseMatrix<double>();
-            const Eigen::SparseMatrix<double>& A = rigid.cols() > 0 ? shifted : Kff;
-            const auto levels = coarser_model(A);
             const int beside = k_solve - static_cast<int>(rigid.cols());
-            if (!levels) return false;
-            prof::phases::PhaseScope searching("solve.search");
-            const BlockModes modes = block_modes(Kff, Mff, beside, rigid, [&](const auto& r, auto& z) { levels->apply(A, r, z); }, threads, cancelled);
+            BlockModes modes;
+            {
+                const Eigen::SparseMatrix<double> shifted = rigid.cols() > 0 ? Eigen::SparseMatrix<double>(Kff - sigma * Mff) : Eigen::SparseMatrix<double>();
+                const Eigen::SparseMatrix<double>& A = rigid.cols() > 0 ? shifted : Kff;
+                const auto levels = coarser_model(A);
+                if (!levels) return false;
+                prof::phases::PhaseScope searching("solve.search");
+                modes = block_modes(Kff, Mff, beside, rigid, [&](const auto& r, auto& z) { levels->apply(A, r, z); }, threads, cancelled);
+            }
             found.converged = found.searched_twice = modes.converged;
             gives_way = modes.lowest < -1e-12 * evscale;
             evals.setZero(k_solve);
             evecs = rigid;
             evecs.conservativeResize(Eigen::NoChange, k_solve);
             if (modes.converged && beside > 0) evals.tail(beside) = modes.values, evecs.rightCols(beside) = modes.vectors;
+            try {
+                if (found.converged) count_modes();
+            } catch (const std::bad_alloc&) {  // the modes stand without their count
+            }
             return found.converged;
         }
         found = lowest_modes(Kff, Mff, k_solve, sigma, evscale, rigid, cancel_token);
