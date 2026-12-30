@@ -2299,6 +2299,25 @@ plates, 25 mm wide, with M5 bolts every 25 mm, on a computer with 22 threads, me
 | 5 mm, two bolts, bent | 99,277 | 158 s, 9.4 GB | 72 s, 1.5 GB | none in the digits shown |
 | 5 mm, three bolts | 163,180 | 153 s, 15.9 GB | 46 s, 2.0 GB | none in the digits shown |
 
+A solid part on its own is quicker this way too, so from 40,000 ten-node nodes it also uses the other solver first. After 500 steps without an answer
+the usual one takes over. In thin sheets the usual solver has little to do and stays the first choice: there are about 2 nodes per element in a sheet
+one element thick and 1.4 in a solid, and the two solvers break even near 1.75. The border is set at 1.7. On the same computer:
+
+| Part | Nodes | Usual solver | The other solver | Difference in stress and movement |
+|---|---|---|---|---|
+| Block 40 × 40 × 40 mm | 40,029 | 8.6 s, 2.1 GB | 3.3 s, 0.4 GB | none in the digits shown |
+| Block 50 × 50 × 50 mm | 86,761 | 30.7 s, 5.8 GB | 6.5 s, 0.7 GB | none in the digits shown |
+| Bar 200 × 40 × 40 mm | 292,826 | 151.7 s, 22.8 GB | 23.6 s, 2.4 GB | none in the digits shown |
+| Rubber block, Poisson's ratio 0.499 | 58,330 | 14.7 s, 3.5 GB | 11.6 s, 0.5 GB | none in the digits shown |
+| Rubber glued to steel, 40,000 times softer | 67,430 | 20.1 s, 4.9 GB | 7.0 s, 0.7 GB | none in the digits shown |
+| Block held by a very soft spring | 58,330 | 14.7 s, 3.5 GB | 5.0 s, 0.5 GB | 1 part in 10 million |
+| Sheet 300 × 200 × 1.5 mm | 172,894 | 15.7 s, 3.0 GB | 25.7 s, 0.9 GB | none in the digits shown |
+
+The usual solver keeps its work for the next load on the same part, the other one starts again. A second load on such a block used to take
+about a second and now takes as long as the first.
+
+**Checked by.** [C++] `large solids take the iterative solver, sheets the direct one, and both give the exact stretch`
+
 To run it again: `test_fea_contact -tc="ICCG*"`.
 
 ### Electromagnetics

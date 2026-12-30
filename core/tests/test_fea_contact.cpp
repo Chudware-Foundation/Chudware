@@ -3206,6 +3206,44 @@ TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment
     CHECK(direct.solver != "CG(two-level)");
 }
 
+// A solid part of 40,000 nodes and more goes to the iterative solver first, a sheet to the direct one. Pulled evenly between
+// rollers both have an exact answer: movement F L / (E A), stress F / A.
+TEST_CASE("large solids take the iterative solver, sheets the direct one, and both give the exact stretch") {
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", nullptr);
+    const auto pull = [](int across, int thick, double depth, const char* solver, double force) {
+        const double side = 60.0;
+        Mesh m;
+        add_box(m, across, across, thick, 0, 0, 0, side, side, depth);
+        m = quadratic(m, false);
+        REQUIRE(m.points.size() / 3 >= 40000);
+        const auto at = [&](int axis, double value) {
+            nlohmann::json out = nlohmann::json::array();
+            for (std::size_t i = 0; i < m.points.size(); i += 3)
+                if (std::abs(m.points[i + axis] - value) < 1e-9) out.push_back({m.points[i], m.points[i + 1], m.points[i + 2]});
+            return out;
+        };
+        nlohmann::json study{{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
+                             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}}};
+        for (int axis = 0; axis < 3; ++axis)
+            study["fixtures"].push_back({{"points", at(axis, 0.0)}, {"tol_mm", 1e-3}, {"dofs", nlohmann::json::array({axis})}});
+        study["loads"] = nlohmann::json::array({nlohmann::json{
+            {"faces", {{"points", at(0, side)}, {"tol_mm", 1e-3}, {"face_normal", {1, 0, 0}}}}, {"type", "force"}, {"vector", {force, 0, 0}}}});
+        const auto out = chudware::sim::fea_run_static(study);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        const bool iterative = out.dump().find("CG(two-level)") != std::string::npos;
+        CHECK(iterative == (std::string(solver) == "iterative"));
+        const double stress = force / (side * depth), poisson = kNu * stress / kE;
+        const double stretch = std::sqrt(std::pow(stress / kE * side, 2) + std::pow(poisson * side, 2) + std::pow(poisson * depth, 2));
+        CHECK(out["summary"]["max_von_mises_mpa"].get<double>() == doctest::Approx(stress).epsilon(1e-4));
+        CHECK(out["summary"]["max_disp_mm"].get<double>() == doctest::Approx(stretch).epsilon(1e-3));
+    };
+    pull(17, 17, 60.0, "iterative", 3.6e5);
+    pull(60, 1, 1.0, "direct", 6e3);
+    SolverEnvironment limit("CHUDWARE_FEA_ICCG_MAX_ITERATIONS", "3");
+    pull(17, 17, 60.0, "direct", 3.7e5);  // where the iterative one gives up
+}
+
 // The fallback is only worth taking where the iterative bound grows slower than the
 // direct factor: at the sizes the direct solver is refused for, ICCG must fit in a
 // fraction of it.

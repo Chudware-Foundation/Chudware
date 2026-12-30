@@ -62,6 +62,7 @@ namespace chudware::sim {
 
 namespace {
 thread_local bool t_iterative_scope = false;
+thread_local int t_iteration_limit = 10000;
 }  // namespace
 
 bool fea_static_uses_iccg() {
@@ -70,11 +71,16 @@ bool fea_static_uses_iccg() {
     return value && std::strcmp(value, "iccg") == 0;
 }
 
-FeaIterativeSolverScope::FeaIterativeSolverScope() : previous_(t_iterative_scope) {
+FeaIterativeSolverScope::FeaIterativeSolverScope(int iteration_limit)
+    : previous_(t_iterative_scope), previous_limit_(t_iteration_limit) {
     t_iterative_scope = true;
+    t_iteration_limit = iteration_limit;
 }
 
-FeaIterativeSolverScope::~FeaIterativeSolverScope() { t_iterative_scope = previous_; }
+FeaIterativeSolverScope::~FeaIterativeSolverScope() {
+    t_iterative_scope = previous_;
+    t_iteration_limit = previous_limit_;
+}
 
 
 namespace {
@@ -2158,7 +2164,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     const bool iterative = fea_static_uses_iccg();
     if (iterative) {
         res.solver = "ICCG(IncompleteCholesky,AMD)";
-        res.iterative.iteration_limit = 10000;
+        res.iterative.iteration_limit = t_iteration_limit;
         if (const char* value = std::getenv("CHUDWARE_FEA_ICCG_MAX_ITERATIONS")) {
             char* end = nullptr;
             const long limit = std::strtol(value, &end, 10);

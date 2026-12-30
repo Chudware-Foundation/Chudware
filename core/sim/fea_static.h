@@ -66,16 +66,18 @@ bool fea_static_uses_iccg();
 
 // While alive, fea_static_* calls made on this thread solve with ICCG as if
 // CHUDWARE_FEA_SOLVER=iccg were set: fea_run's fallback when the direct
-// factorization would not fit the memory budget.
+// factorization would not fit the memory budget. With a direct solver behind it, a lower
+// limit of steps per linear solve gives up early.
 class FeaIterativeSolverScope {
 public:
-    FeaIterativeSolverScope();
+    explicit FeaIterativeSolverScope(int iteration_limit = 10000);
     ~FeaIterativeSolverScope();
     FeaIterativeSolverScope(const FeaIterativeSolverScope&) = delete;
     FeaIterativeSolverScope& operator=(const FeaIterativeSolverScope&) = delete;
 
 private:
     bool previous_;
+    int previous_limit_;
 };
 
 // Storage bound of an ICCG solve on a mesh of this size, before any solver
