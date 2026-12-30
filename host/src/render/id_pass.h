@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "aicm_loader.h"
+#include "buffer_batch.h"
 #include "../renderer.h"
 
 namespace render {
@@ -184,6 +185,7 @@ private:
         return !hidden_.empty() && hidden_.count(body_id) != 0;
     }
     void destroy();
+    void clearDraws();
     void invalidateFrames();
     void clearHoverReads();
 
@@ -229,7 +231,7 @@ private:
         int count = 0;         // index count (faces) or vertex count (edges/verts)
         uint32_t body_id = 0;  // for the hidden-body skip
     };
-    unsigned int vboPos_ = 0, vboId_ = 0, ebo_ = 0;  // positions, encoded id per vertex, indices
+    BatchBuffer vboPos_, vboId_, ebo_;  // positions, encoded id per vertex, indices
     unsigned int thinVao_ = 0;
     std::vector<BodyDraw> faceDraws_;  // one per body (all face ranges batched, id per vertex)
     std::vector<BodyDraw> edgeDraws_;  // one per body (all edge polylines batched as a line list)

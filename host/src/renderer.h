@@ -16,6 +16,7 @@
 #include "vec_math.h"
 #include "mesh.h"
 #include "render/aicm_loader.h"
+#include "render/buffer_batch.h"
 #include "render/ref_datum_geom.h"   // render::RefDatum + the GL-free datum batch builder
 #include "result_ramp.h"
 
@@ -588,6 +589,13 @@ private:
         int count = 0;
     };
 
+    struct SharedBuffers {
+        render::BatchBuffer positions, normals, indices, edges;
+        void release() {
+            for (auto* b : {&positions, &normals, &indices, &edges}) b->release();
+        }
+    };
+
     // GPU buffers for one body.
     struct Sub {
         Lines outline, elements;      // follow the drawn (deformed) shape
@@ -597,8 +605,8 @@ private:
         unsigned int edgeVao = 0, vboEdge = 0;
         unsigned int vboScalar = 0;   // C19: per-vertex scalar attribute (location 2); 0 = none
         unsigned int vboDrag = 0, vboEdgeDrag = 0;   // live face drag weights (location 3); 0 = none
-        // Plain bodies uploaded together share their position, normal, index and edge buffers.
-        // The first of them holds the handles; the others only point into them.
+        // Plain bodies uploaded together point into these buffers; the first of them owns them.
+        std::unique_ptr<SharedBuffers> shared;
         size_t firstIndex = 0;
         int idxCount = 0, edgeVerts = 0;
         size_t vertexCount = 0;

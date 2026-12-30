@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "aicm_loader.h"
+#include "buffer_batch.h"
 #include "id_pass.h"
 #include "../renderer.h"
 
@@ -136,6 +137,7 @@ public:
 
 private:
     void destroy();
+    void clearDoc();
     void ensureCommonProgram();
     // Bind prog_ + upload the per-frame camera/clip uniforms shared by every draw path.
     void bindCommon(const Renderer::CameraXform& cam);
@@ -147,7 +149,7 @@ private:
         std::vector<int> faceCounts;
         std::vector<const void*> faceOffsets;
     };
-    unsigned int bodyVbo_ = 0, bodyEbo_ = 0;  // geometry of every body
+    BatchBuffer bodyVbo_, bodyEbo_;  // geometry of every body
     void appendFaceRange(const FaceBuf& face);
     void drawFaceRanges(const BodyBuf& body, const std::vector<int>& counts,
                         const std::vector<const void*>& offsets);

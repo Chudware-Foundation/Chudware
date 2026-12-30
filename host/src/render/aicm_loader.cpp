@@ -214,6 +214,10 @@ void prepareDerivedMesh(DocMesh& doc) {
         key.vector(b.pos); key.vector(b.nrm); key.vector(b.idx); key.vector(b.edgeLines);
         b.contentKey = key.value;
         b.contentKeyReady = true;
+        MeshContentKey pick;
+        pick.vector(b.faceIds); pick.vector(b.edgeIds);
+        pick.vector(b.vertexIds); pick.vector(b.vertexPoints);
+        b.pickKey = pick.value;
     }
     for (auto& field : doc.scalars) field.valueCount = field.values.size();
     for (auto* fields : {&doc.displacements, &doc.laterDisplacements})

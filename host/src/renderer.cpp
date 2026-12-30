@@ -1,5 +1,4 @@
 #include "renderer.h"
-#include "render/buffer_batch.h"
 #include "render/content_key.h"
 #include "render/result_shape.h"
 #include "render/scalar_probe.h"
@@ -1168,6 +1167,7 @@ void Renderer::freeSubVector(std::vector<Sub>& subs) {
         if (s.vboRest) glDeleteBuffers(1, &s.vboRest);
         if (s.vboDrag) glDeleteBuffers(1, &s.vboDrag);
         if (s.vboEdgeDrag) glDeleteBuffers(1, &s.vboEdgeDrag);
+        if (s.shared) s.shared->release();
     }
     subs.clear();
 }
@@ -1867,6 +1867,11 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
         if (changed) ++meshesRevision_;
         return;
     }
+    // The outgoing bodies' buffers are filled again below, so what did not change is not sent.
+    std::unique_ptr<SharedBuffers> shared;
+    for (auto& s : subs_)
+        if (s.shared) shared = std::move(s.shared);
+    if (!shared) shared = std::make_unique<SharedBuffers>();
     freeSubs();
     meshBytes_ = meshBufferBytes(parts);
     meshesKey_ = key;
@@ -1883,24 +1888,25 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
     const auto sharesBuffers = [](const PartMesh& p) {
         return p.disp.empty() && p.outline.empty() && p.elements.empty();
     };
-    Sub shared;  // the handles, until the first plain body takes them over
     {
         std::vector<render::BufferSlice> positions, normals, indices, edges;
         for (const auto& part : parts) {
             const auto m = uploadView(part);
             if (m.empty() || !sharesBuffers(part)) continue;
-            positions.push_back(render::bufferSlice(m.positions));
-            normals.push_back(render::bufferSlice(m.normals));
-            indices.push_back(render::bufferSlice(m.indices));
-            edges.push_back(render::bufferSlice(m.edgeLines));
+            const auto key = part.documentBody ? part.documentBody->contentKey
+                                               : std::array<uint64_t, 2>{};
+            positions.push_back(render::bufferSlice(m.positions, key, 0));
+            normals.push_back(render::bufferSlice(m.normals, key, 1));
+            indices.push_back(render::bufferSlice(m.indices, key, 2));
+            edges.push_back(render::bufferSlice(m.edgeLines, key, 3));
         }
-        shared.vboPos = render::uploadTogether(GL_ARRAY_BUFFER, positions);
-        shared.vboNrm = render::uploadTogether(GL_ARRAY_BUFFER, normals);
-        shared.ebo = render::uploadTogether(GL_ELEMENT_ARRAY_BUFFER, indices);
-        shared.vboEdge = render::uploadTogether(GL_ARRAY_BUFFER, edges);
+        shared->positions.upload(GL_ARRAY_BUFFER, positions);
+        shared->normals.upload(GL_ARRAY_BUFFER, normals);
+        shared->indices.upload(GL_ELEMENT_ARRAY_BUFFER, indices);
+        shared->edges.upload(GL_ARRAY_BUFFER, edges);
     }
-    const unsigned int sharedPos = shared.vboPos, sharedNrm = shared.vboNrm,
-                       sharedIdx = shared.ebo, sharedEdge = shared.vboEdge;
+    const unsigned int sharedPos = shared->positions.id, sharedNrm = shared->normals.id,
+                       sharedIdx = shared->indices.id, sharedEdge = shared->edges.id;
     size_t posAt = 0, nrmAt = 0, idxAt = 0, edgeAt = 0;  // elements already handed out
     for (size_t partIndex = 0; partIndex < parts.size(); ++partIndex) {
         const auto& part = parts[partIndex];
@@ -1989,10 +1995,7 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
             return reinterpret_cast<const void*>(first * sizeof(float));
         };
         if (sharing) {
-            std::swap(s.vboPos, shared.vboPos);
-            std::swap(s.vboNrm, shared.vboNrm);
-            std::swap(s.ebo, shared.ebo);
-            std::swap(s.vboEdge, shared.vboEdge);
+            s.shared = std::move(shared);  // the first plain body; none are left for the others
             s.firstIndex = idxAt;
         } else {
             glGenBuffers(1, &s.vboPos);
