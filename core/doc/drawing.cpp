@@ -8,6 +8,7 @@
 #include <future>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
 
 #include <BRep_Builder.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -43,6 +44,7 @@
 #include <HLRBRep_ShapeBounds.hxx>
 #include <HLRTopoBRep_Data.hxx>
 #include <HLRTopoBRep_OutLiner.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Handle.hxx>
 #include <TopAbs.hxx>
@@ -53,10 +55,13 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_TShape.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_XYZ.hxx>
 
 #include "doc/picks.h"
 #include "util/thread_pool.h"
@@ -378,8 +383,8 @@ json sid_at(const std::vector<std::string>& sids, int id) {
 }
 
 // The provenance record documented on project_view (drawing.h).
-json source_ref(bool is_edge, const BodyTrace& tr, int id, const SourceTopology* topo) {
-    json src = {{"kind", is_edge ? "edge" : "outline"}, {"body", tr.body},
+json source_ref(bool is_edge, int body, int id, const SourceTopology* topo) {
+    json src = {{"kind", is_edge ? "edge" : "outline"}, {"body", body},
                 {is_edge ? "edge_id" : "face_id", id}};
     if (!topo) return src;
     src["sid"] = sid_at(is_edge ? topo->edge_sids : topo->face_sids, id);
@@ -401,7 +406,7 @@ json cut_face_ref(const TopoDS_Shape& e, const BodyTrace& tr, const SourceTopolo
     if (e.IsNull() || !tr.cut_face.IsBound(e)) return json(nullptr);
     const int id = tr.faces.FindIndex(tr.cut_face.Find(e));
     if (id == 0) return json(nullptr);
-    json src = source_ref(false, tr, id, topo);
+    json src = source_ref(false, tr.body, id, topo);
     src["kind"] = "section";
     return src;
 }
@@ -412,16 +417,16 @@ json cut_face_ref(const TopoDS_Shape& e, const BodyTrace& tr, const SourceTopolo
 // source (an edge the section cut generated on its plane).
 json trace_edge(const TopoDS_Shape& e, const HLRTopoBRep_Data& tds, const BodyTrace& tr,
                 const SourceTopology* topo) {
-    if (const int id = traced_id(e, tr.edges, tr)) return source_ref(true, tr, id, topo);
+    if (const int id = traced_id(e, tr.edges, tr)) return source_ref(true, tr.body, id, topo);
     json cut = cut_face_ref(e, tr, topo);
     if (!cut.is_null()) return cut;
     const TopoDS_Shape old = tds.NewSOldS(e);
     if (old.IsNull() || old.IsSame(e)) return json(nullptr);
     if (old.ShapeType() == TopAbs_EDGE) {
-        if (const int id = traced_id(old, tr.edges, tr)) return source_ref(true, tr, id, topo);
+        if (const int id = traced_id(old, tr.edges, tr)) return source_ref(true, tr.body, id, topo);
         return cut_face_ref(old, tr, topo);
     } else if (old.ShapeType() == TopAbs_FACE) {
-        if (const int id = traced_id(old, tr.faces, tr)) return source_ref(false, tr, id, topo);
+        if (const int id = traced_id(old, tr.faces, tr)) return source_ref(false, tr.body, id, topo);
     }
     return json(nullptr);
 }
@@ -437,26 +442,126 @@ struct LoadedView {
     Handle(HLRBRep_Algo) algo;
     BRepTopAdaptor_MapOfShapeTool tools;  // the point tests of its faces
     bool outlined = true;                 // every shape has its outlines
+    std::vector<int> front;               // see find_fronts
+    std::vector<int> bodies;              // the body of each shape in `algo`
 };
 
-// The outlines of `shapes` seen along `ax`, ready for Update(). Call it on one thread at a time:
-// the contour search under Fill() keeps the bounds of the face it samples in plain globals
-// (Contap_HContTool). Nothing after it searches contours, unless a shape failed here.
-LoadedView load_outlines(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+// For each body, another of the same part that stands exactly in front of it along the line of
+// sight, or -1. The two draw the same lines, and the one behind neither shows where the other
+// does not nor hides anything the other leaves in sight, so its lines need no search of their
+// own. The kernel takes very long over the edges of such bodies, which all coincide.
+std::vector<int> find_fronts(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+    struct Row {
+        gp_Trsf place;
+        TopAbs_Orientation orientation;
+        int first;
+        double depth;
+    };
+    const gp_XYZ eye = ax.Direction().XYZ();
+    const auto in_line = [&](const gp_Trsf& a, const gp_Trsf& b) {
+        for (int r = 1; r <= 3; ++r)
+            for (int c = 1; c <= 3; ++c)
+                if (std::fabs(a.Value(r, c) - b.Value(r, c)) > 1e-10) return false;
+        const gp_XYZ apart = b.TranslationPart() - a.TranslationPart();
+        return (apart - eye * apart.Dot(eye)).Modulus() <= Precision::Confusion();
+    };
+    std::unordered_map<const TopoDS_TShape*, std::vector<int>> of_part;
+    std::vector<Row> rows;
+    std::vector<int> row(shapes.size(), -1), front(shapes.size(), -1);
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+        if (shapes[i].IsNull()) continue;
+        const gp_Trsf place = shapes[i].Location().Transformation();
+        const double depth = place.TranslationPart().Dot(eye);
+        std::vector<int>& same = of_part[shapes[i].TShape().get()];
+        for (const int k : same)
+            if (rows[k].orientation == shapes[i].Orientation() && in_line(rows[k].place, place)) {
+                row[i] = k;
+                break;
+            }
+        if (row[i] < 0) {
+            row[i] = static_cast<int>(rows.size());
+            same.push_back(row[i]);
+            rows.push_back({place, shapes[i].Orientation(), static_cast<int>(i), depth});
+        } else if (depth > rows[row[i]].depth) {
+            rows[row[i]].first = static_cast<int>(i);
+            rows[row[i]].depth = depth;
+        }
+    }
+    for (std::size_t i = 0; i < shapes.size(); ++i)
+        if (row[i] >= 0 && rows[row[i]].first != static_cast<int>(i)) front[i] = rows[row[i]].first;
+    return front;
+}
+
+// Whether the kernel finds the outlines of every face in closed form.
+bool closed_form_outlines(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+        switch (BRepAdaptor_Surface(TopoDS::Face(face.Current()), Standard_False).GetType()) {
+            case GeomAbs_Plane: case GeomAbs_Cylinder: case GeomAbs_Cone: case GeomAbs_Sphere: break;
+            default: return false;
+        }
+    }
+    return true;
+}
+
+// The outlines of one view of the shapes, while they are searched.
+struct OutlineSearch {
+    struct Outlined {
+        Handle(HLRTopoBRep_OutLiner) outliner;
+        BRepTopAdaptor_MapOfShapeTool tools;
+        bool tried = false, failed = false;
+    };
+    HLRAlgo_Projector projector;
+    std::vector<int> front;       // see find_fronts
+    std::vector<Outlined> found;  // of the bodies with nothing there
+
+    void fill(Outlined& o, BRepTopAdaptor_MapOfShapeTool& tools) const {
+        o.tried = true;
+        try {
+            o.outliner->Fill(projector, tools, 0);
+        } catch (const Standard_Failure&) {
+            o.failed = true;  // Update() tries once more, and leaves the shape out
+        }
+    }
+};
+
+// Starts the outlines of `shapes` seen along `ax`: on the pool, those of the shapes that have
+// them in closed form. The kernel's search on any other surface keeps the bounds of the face it
+// samples in plain globals (Contap_HContTool), so load_outlines finds those one at a time.
+OutlineSearch search_outlines(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+    OutlineSearch search{HLRAlgo_Projector(ax), find_fronts(shapes, ax),
+                         std::vector<OutlineSearch::Outlined>(shapes.size())};
+    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
+        if (search.front[i] >= 0) return;
+        OutlineSearch::Outlined& o = search.found[i];
+        o.outliner = new HLRTopoBRep_OutLiner(shapes[i]);
+        try {
+            if (!closed_form_outlines(shapes[i])) return;
+        } catch (const Standard_Failure&) {
+            return;
+        }
+        search.fill(o, o.tools);
+    });
+    return search;
+}
+
+// Finds the outlines still missing and makes the view ready for Update(). Call it on one thread
+// at a time. Update() would find the outlines itself, but keep the point tests out of reach.
+// Nothing after it searches contours, unless a shape failed here.
+LoadedView load_outlines(OutlineSearch search) {
     LoadedView view;
     view.algo = new HLRBRep_Algo();
-    const HLRAlgo_Projector projector(ax);
-    for (const auto& sh : shapes) {
-        // Update() would find the outlines itself, but keep the point tests out of reach.
-        Handle(HLRTopoBRep_OutLiner) outliner = new HLRTopoBRep_OutLiner(sh);
-        try {
-            outliner->Fill(projector, view.tools, 0);
-        } catch (const Standard_Failure&) {
-            view.outlined = false;  // Update() tries once more, and leaves the shape out
-        }
-        view.algo->Load(outliner);
+    for (std::size_t i = 0; i < search.found.size(); ++i) {
+        if (search.front[i] >= 0) continue;
+        OutlineSearch::Outlined& o = search.found[i];
+        if (!o.tried) search.fill(o, view.tools);
+        for (BRepTopAdaptor_MapOfShapeTool::Iterator tool(o.tools); tool.More(); tool.Next())
+            if (!view.tools.IsBound(tool.Key())) view.tools.Bind(tool.Key(), tool.Value());
+        if (o.failed) view.outlined = false;
+        view.algo->Load(o.outliner);
+        view.bodies.push_back(static_cast<int>(i));
     }
-    view.algo->Projector(projector);
+    view.front = std::move(search.front);
+    view.algo->Projector(search.projector);
     return view;
 }
 
@@ -523,11 +628,14 @@ void hide(LoadedView& view) {
     const Handle(HLRBRep_Data) ds = algo.DataStructure();
     if (ds.IsNull()) return;
     const int n = algo.NbShapes();
+    // The kernel keeps the shapes in a linked list, too slow to search for every pair below.
+    std::vector<HLRBRep_ShapeBounds*> shape(static_cast<std::size_t>(n) + 1);
+    for (int i = 1; i <= n; ++i) shape[i] = &algo.ShapeBounds(i);
     const std::vector<int> order = hiding_order(*ds);
     std::vector<int> owner(order.size(), 0);
     for (int i = 1; i <= n; ++i) {
         int v1, v2, e1, e2, f1, f2;
-        algo.ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
+        shape[i]->Bounds(v1, v2, e1, e2, f1, f2);
         for (int f = f1; f <= f2; ++f) owner[f] = i;
     }
     std::vector<std::vector<int>> hiding(static_cast<std::size_t>(n) + 1);  // faces, by shape
@@ -537,9 +645,9 @@ void hide(LoadedView& view) {
 
     const auto hide_behind = [&](int i, int j) {
         int v1, v2, e1, e2, f1, f2;
-        algo.ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
+        shape[i]->Bounds(v1, v2, e1, e2, f1, f2);
         if (e2 < e1) return;
-        ds->InitBoundSort(algo.ShapeBounds(i).MinMax(), e1, e2);
+        ds->InitBoundSort(shape[i]->MinMax(), e1, e2);
         HLRBRep_Hider hider(ds);
         for (const int f : hiding[j]) hider.Hide(f, view.tools);
     };
@@ -548,34 +656,79 @@ void hide(LoadedView& view) {
     for (int i = 1; i <= n; ++i) hide_behind(i, i);
     for (int i = 1; i <= n; ++i)
         for (int j = 1; j <= n; ++j)
-            if (i != j && may_hide(algo.ShapeBounds(i).MinMax(), algo.ShapeBounds(j).MinMax()))
+            if (i != j && may_hide(shape[i]->MinMax(), shape[j]->MinMax()))
                 hide_behind(i, j);
 }
 
-// The lines a finished HLR left, each with its source (traces[i] routes shape i back to its
-// source body).
-ViewLines collect_lines(const Handle(HLRBRep_Algo)& algo, const std::vector<BodyTrace>& traces,
+// Gives every body with another in front of it (find_fronts) that one's lines, as its own edges.
+// first[b] and last[b] are the data edges of body b.
+void add_lines_behind(ViewLines& out, const std::vector<int>& front, const std::vector<int>& first,
+                      const std::vector<int>& last, const std::vector<BodyTrace>& traces,
+                      const std::vector<SourceTopology>* topology) {
+    std::vector<std::vector<int>> behind(front.size());
+    std::vector<int> shift(front.size(), 0), owner(out.src.size(), 0);
+    for (std::size_t b = 0; b < front.size(); ++b)
+        for (int e = first[b]; e <= last[b]; ++e) owner[e] = static_cast<int>(b);
+    for (std::size_t b = 0; b < front.size(); ++b) {
+        const int f = front[b];
+        if (f < 0 || last[f] < first[f]) continue;
+        behind[f].push_back(static_cast<int>(b));
+        shift[b] = static_cast<int>(out.src.size()) - first[f];
+        const SourceTopology* topo = topology && b < topology->size() ? &(*topology)[b] : nullptr;
+        for (int e = first[f]; e <= last[f]; ++e) {
+            json src = out.src[e];
+            if (!src.is_null()) {
+                const bool is_edge = src.contains("edge_id");
+                const json kind = src["kind"];
+                src = source_ref(is_edge, traces[b].body,
+                                 src[is_edge ? "edge_id" : "face_id"].get<int>(), topo);
+                src["kind"] = kind;
+            }
+            out.src.push_back(std::move(src));
+            owner.push_back(static_cast<int>(b));
+        }
+    }
+    for (auto* pieces : {&out.sharp, &out.outline, &out.smooth, &out.hidden_sharp,
+                         &out.hidden_outline}) {
+        for (std::size_t k = 0, n = pieces->size(); k < n; ++k) {
+            const HlrPiece piece = (*pieces)[k];
+            for (const int b : behind[owner[piece.ie]])
+                pieces->push_back({piece.edge, piece.ie + shift[b]});
+        }
+        std::stable_sort(pieces->begin(), pieces->end(), [&](const HlrPiece& a, const HlrPiece& b) {
+            return owner[a.ie] < owner[b.ie];
+        });
+    }
+}
+
+// The lines a finished HLR left, each with its source (traces[b] routes body b back to its
+// source).
+ViewLines collect_lines(const LoadedView& view, const std::vector<BodyTrace>& traces,
                         const std::vector<SourceTopology>* topology) {
+    const Handle(HLRBRep_Algo)& algo = view.algo;
     ViewLines out;
     Handle(HLRBRep_Data) ds = algo->DataStructure();
     if (ds.IsNull()) return out;
 
     out.src.assign(static_cast<std::size_t>(ds->NbEdges()) + 1, json(nullptr));
-    const int nshapes = std::min(algo->NbShapes(), static_cast<int>(traces.size()));
+    std::vector<int> first(traces.size(), 1), last(traces.size(), 0);
+    const int nshapes = std::min(algo->NbShapes(), static_cast<int>(view.bodies.size()));
     for (int i = 1; i <= nshapes; ++i) {
+        const std::size_t body = static_cast<std::size_t>(view.bodies[i - 1]);
         int v1, v2, e1, e2, f1, f2;
         algo->ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
         const Handle(HLRTopoBRep_OutLiner)& outliner = algo->ShapeBounds(i).Shape();
         if (e2 < e1 || outliner.IsNull() || outliner->OutLinedShape().IsNull()) continue;
+        first[body] = e1;
+        last[body] = e2;
         // HLRBRep_ShapeToHLR::Load numbers a shape's data edges in exactly this map order,
         // offset by the shape's first edge index.
         TopTools_IndexedMapOfShape local;
         TopExp::MapShapes(outliner->OutLinedShape(), TopAbs_EDGE, local);
-        const SourceTopology* topo =
-            topology && i <= static_cast<int>(topology->size()) ? &(*topology)[i - 1] : nullptr;
+        const SourceTopology* topo = topology && body < topology->size() ? &(*topology)[body] : nullptr;
         for (int k = 1; k <= local.Extent() && e1 + k - 1 <= e2; ++k)
             out.src[static_cast<std::size_t>(e1 + k - 1)] =
-                trace_edge(local(k), outliner->DataStructure(), traces[i - 1], topo);
+                trace_edge(local(k), outliner->DataStructure(), traces[body], topo);
     }
 
     hlr_pieces(ds, 5, true, out.sharp);
@@ -583,6 +736,8 @@ ViewLines collect_lines(const Handle(HLRBRep_Algo)& algo, const std::vector<Body
     hlr_pieces(ds, 3, true, out.smooth);
     hlr_pieces(ds, 5, false, out.hidden_sharp);
     hlr_pieces(ds, 2, false, out.hidden_outline);
+    if (std::any_of(view.front.begin(), view.front.end(), [](int f) { return f >= 0; }))
+        add_lines_behind(out, view.front, first, last, traces, topology);
     return out;
 }
 
@@ -591,7 +746,7 @@ ViewLines finish_view(LoadedView& view, bool updated, const std::vector<BodyTrac
                       const std::vector<SourceTopology>* topology) {
     if (!updated) view.algo->Update();
     hide(view);
-    return collect_lines(view.algo, traces, topology);
+    return collect_lines(view, traces, topology);
 }
 
 // `lines` as sheet-mm polylines + analytic arcs, each carrying its source. Draws the sets
@@ -832,7 +987,7 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         HlrLayers layers;
         ViewLines own;
         if (!lines) {
-            LoadedView hlr = load_outlines(shapes, ax);
+            LoadedView hlr = load_outlines(search_outlines(shapes, ax));
             own = finish_view(hlr, false, traces_of(shapes), topology);
             lines = &own;
         }
@@ -872,9 +1027,10 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
-    // Each view is finished on a worker while the next one's outlines are searched here, a view
-    // at an angle first: most bodies overlap in it, so it takes longest. The tasks own what
-    // they use, so one that outlives a fault on this thread stays harmless.
+    // The outlines that can share the pool come first, for every view. Then each view is finished
+    // on a worker while the rest of the next one's outlines are searched here, a view at an angle
+    // first: most bodies overlap in it, so it takes longest. The tasks own what they use, so one
+    // that outlives a fault on this thread stays harmless.
     struct Work {
         std::vector<LoadedView> hlr;
         std::vector<BodyTrace> traces;
@@ -894,11 +1050,18 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
         const bool square = std::count(view_dir.begin(), view_dir.end(), 0.0) == 2;
         views.emplace(square ? views.end() : views.begin(), i, hlr_frame(view_dir, screen_x));
     }
+    std::vector<OutlineSearch> searches(orientations.size());
+    for (auto view = views.begin(); view != views.end();) {
+        try {
+            searches[view->first] = search_outlines(shapes, view->second);
+            ++view;
+        } catch (...) { view = views.erase(view); /* left out; project_view reports it */ }
+    }
     std::vector<std::future<void>> tasks;
     for (const auto& [i, ax] : views) {
         bool updated = false;
         try {
-            work->hlr[i] = load_outlines(shapes, ax);
+            work->hlr[i] = load_outlines(std::move(searches[i]));
             if (!work->hlr[i].outlined) {  // searches contours again, so not beside this loop
                 work->hlr[i].algo->Update();
                 updated = true;
@@ -1231,7 +1394,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        LoadedView hlr = load_outlines(cut_shapes, ax);
+        LoadedView hlr = load_outlines(search_outlines(cut_shapes, ax));
         draw_lines(finish_view(hlr, false, traces, topology), scale, position, lin_defl, ang_defl,
                    show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;

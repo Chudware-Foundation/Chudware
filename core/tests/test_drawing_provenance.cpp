@@ -27,6 +27,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <Bnd_Box.hxx>
@@ -35,12 +36,15 @@
 #include <HLRBRep_HLRToShape.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
 #include "doc/annot_draw.h"
 #include "doc/drawing.h"
@@ -220,6 +224,51 @@ TEST_CASE("a crowded view hides what the kernel's own hidden-line removal hides"
     CHECK(view["error"].is_null());
     CHECK(view["visible"].size() == visible);
     CHECK(view["hidden"].size() == hidden);
+}
+
+TEST_CASE("equal parts in line with the view draw the same lines, each as its own") {
+    TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, 20, 8).Shape();
+    for (const double x : {10.0, 30.0})
+        plate = BRepAlgoAPI_Cut(plate, BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(x, 10, -1), gp::DZ()), 3, 10).Shape()).Shape();
+    const auto at = [&](double x, double y, double z) {
+        gp_Trsf t;
+        t.SetTranslation(gp_Vec(x, y, z));
+        return plate.Moved(TopLoc_Location(t));
+    };
+    // The eye of the front view is at -y: body 3 is the first of the row 2, 3, 1, and body 4
+    // stands a little to the side. Body 5 hides the right half of them all.
+    const std::vector<TopoDS_Shape> shapes = {
+        at(0, 60, 0), at(0, 30, 0), at(0, 0, 0), at(0.5, 90, 0),
+        BRepPrimAPI_MakeBox(gp_Pnt(20, -20, -5), 40, 5, 20).Shape()};
+    const auto lines_of = [](const json& view, const char* layer, int body) {
+        std::vector<std::pair<int, json>> out;
+        const json& sources = view.at(std::string(layer) + "_src");
+        for (std::size_t i = 0; i < sources.size(); ++i)
+            if (sources[i].is_object() && sources[i].value("body", 0) == body)
+                out.emplace_back(sources[i].contains("edge_id") ? sources[i]["edge_id"].get<int>()
+                                                                : -sources[i]["face_id"].get<int>(),
+                                 view.at(layer)[i]);
+        return out;
+    };
+    const json row = doc::project_view(shapes, "front", 1.0, {0, 0}, true, "v");
+    REQUIRE(row.at("error").is_null());
+    const json first = doc::project_view({shapes[2], shapes[4]}, "front", 1.0, {0, 0}, true, "v");
+    for (const char* layer : {"visible", "hidden"}) {
+        CAPTURE(layer);
+        const auto alone = lines_of(first, layer, 1);
+        CHECK_FALSE(alone.empty());
+        for (const int body : {1, 2, 3}) CHECK(lines_of(row, layer, body) == alone);
+        CHECK(lines_of(row, layer, 4) != alone);
+    }
+    // Nothing of them shows through the body in front.
+    for (const int body : {1, 2, 3, 4})
+        for (const auto& [edge, line] : lines_of(row, "visible", body))
+            for (const json& point : line) CHECK(point[0].get<double>() <= 20.0 + 1e-6);
+
+    // From above no plate stands behind another, so each one hides only its own edges.
+    const json top = doc::project_view(shapes, "top", 1.0, {0, 0}, true, "v");
+    CHECK(lines_of(top, "visible", 1) != lines_of(top, "visible", 2));
 }
 
 TEST_CASE("drawing diameter follows its model edge and reports deletion as stale") {
