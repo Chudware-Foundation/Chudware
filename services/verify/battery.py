@@ -219,12 +219,15 @@ def _derive_measure_face_pair(doc_id: Optional[str]) -> Optional[tuple[Any, Any]
         ref = {"sid": sid}
         if body is not None:
             ref["body_id"] = body
-        usable.append((ref, (body, component), center, tuple(v / length for v in normal)))
+        usable.append((ref, (body, component), center, tuple(v / length for v in normal),
+                       json.dumps(ref, sort_keys=True)))
 
     best = None
     best_rank = None
-    for i, (a_ref, a_owner, a_center, a_normal) in enumerate(usable):
-        for b_ref, b_owner, b_center, b_normal in usable[i + 1:]:
+    for i, (a_ref, a_owner, a_center, a_normal, a_text) in enumerate(usable):
+        for b_ref, b_owner, b_center, b_normal, b_text in usable[i + 1:]:
+            if best_rank is not None and best_rank[0] and a_owner != b_owner:
+                continue  # cannot beat a pair on one body
             if sum(a * b for a, b in zip(a_normal, b_normal)) > -0.999:
                 continue
             span = abs(sum((b - a) * n for a, b, n in
@@ -233,10 +236,10 @@ def _derive_measure_face_pair(doc_id: Optional[str]) -> Optional[tuple[Any, Any]
                 continue
             # Prefer a span on one body/component, then the widest measured plane
             # separation. Stable refs break ties, independent of query ordering.
-            pair = tuple(sorted((a_ref, b_ref), key=lambda ref: json.dumps(ref, sort_keys=True)))
-            rank = (a_owner == b_owner, span, json.dumps(pair, sort_keys=True))
+            swap = b_text < a_text
+            rank = (a_owner == b_owner, span, (b_text, a_text) if swap else (a_text, b_text))
             if best_rank is None or rank > best_rank:
-                best, best_rank = pair, rank
+                best, best_rank = (b_ref, a_ref) if swap else (a_ref, b_ref), rank
     return best
 
 
