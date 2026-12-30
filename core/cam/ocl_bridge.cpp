@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <utility>
 
 #ifdef CHUDWARE_WITH_OCL
@@ -249,6 +250,7 @@ private:
     Lines push(const std::vector<const ocl::Triangle*>& reach, const ocl::Point& lo, const ocl::Point& hi,
                double sampling, bool along_x) const {
         const double from = along_x ? lo.y : lo.x, to = along_x ? hi.y : hi.x, r = cutter_.getRadius();
+        const double begin = along_x ? lo.x : lo.y, length = (along_x ? hi.x : hi.y) - begin;
         const int n = std::max(1, static_cast<int>((to - from) / sampling));
         Lines out;
         double at = from;
@@ -259,16 +261,19 @@ private:
         pool::shared().parallel_for((n + kTogether) / kTogether, [&](int part) {
             const int first = part * kTogether, last = std::min(first + kTogether - 1, n);
             struct Near {
-                double lo, hi;
+                double lo, hi;              // across the lines
+                double along_lo, along_hi;  // and along them, from their start
                 const ocl::Triangle* tri;
             };
             std::vector<Near> near;
             for (const ocl::Triangle* t : reach) {
                 const double a = along_x ? t->bb.minpt.y : t->bb.minpt.x;
                 const double b = along_x ? t->bb.maxpt.y : t->bb.maxpt.x;
-                if (a <= out.at[last] + r && b >= out.at[first] - r) near.push_back({a, b, t});
+                if (a <= out.at[last] + r && b >= out.at[first] - r) 
+                    near.push_back({a, b, (along_x ? t->bb.minpt.x : t->bb.minpt.y) - begin,
+                                    (along_x ? t->bb.maxpt.x : t->bb.maxpt.y) - begin, t});
             }
-            std::vector<std::pair<double, double>> touch;
+            std::vector<std::pair<double, double>> touch;  // where the cutter touches, apart from each other
             for (int k = first; k <= last; ++k) {
                 const double v = out.at[k];
                 const ocl::Fiber line = along_x ? ocl::Fiber({lo.x, v, lo.z}, {hi.x, v, lo.z})
@@ -276,15 +281,27 @@ private:
                 touch.clear();
                 for (const Near& t : near) {
                     if (t.lo > v + r || t.hi < v - r) continue;
+                    // The triangle can stop the cutter only this far along the line. Most of a
+                    // part above the tip lies where something else stops it already.
+                    const double off = std::max({t.lo - v, v - t.hi, 0.0});
+                    const double half = std::sqrt(std::max(0.0, r * r - off * off)) + 1e-6;
+                    const double t0 = (t.along_lo - half) / length, t1 = (t.along_hi + half) / length;
+                    if (std::any_of(touch.begin(), touch.end(),
+                                    [&](const auto& s) { return s.first <= t0 && t1 <= s.second; }))
+                        continue;
                     ocl::Interval i;
                     cutter_.pushCutter(line, i, *t.tri);
-                    if (!i.empty()) touch.push_back({i.lower, i.upper});
+                    if (i.empty()) continue;
+                    std::pair<double, double> grown{i.lower, i.upper};
+                    touch.erase(std::remove_if(touch.begin(), touch.end(), [&](const auto& s) {
+                        if (s.first > grown.second || s.second < grown.first) return false;
+                        grown = {std::min(grown.first, s.first), std::max(grown.second, s.second)};
+                        return true;
+                    }), touch.end());
+                    touch.push_back(grown);
                 }
                 std::sort(touch.begin(), touch.end());
-                for (size_t a = 0; a < touch.size();) {
-                    const double t0 = touch[a].first;
-                    double t1 = touch[a].second;
-                    for (++a; a < touch.size() && touch[a].first <= t1; ++a) t1 = std::max(t1, touch[a].second);
+                for (const auto& [t0, t1] : touch) {
                     const ocl::Point p = line.point(t0), q = line.point(t1);
                     const double a0 = along_x ? p.x : p.y, a1 = along_x ? q.x : q.y;
                     if (a0 < a1) out.on[k].push_back({a0, a1, {p, q}, 0});  // nothing crosses a point
@@ -421,7 +438,8 @@ struct OclSurface::Impl {
     const ocl::MillingCutter* cutter = nullptr;
     double lift = 0.0;  // the grown cutter's tip sits this far below the real tool's tip
     std::unique_ptr<DropGrid> grid;
-    std::unique_ptr<Waterliner> water;  // both built on first use
+    std::once_flag water_once;  // for the two below, built on first use
+    std::unique_ptr<Waterliner> water;
     std::unique_ptr<SolidTest> solid;
 
     template <class C, class... A>
@@ -592,10 +610,10 @@ std::vector<Vec3> OclSurface::drop_path(const Path2& path, double floor_z, doubl
 
 std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
     std::vector<Path2> out;
-    if (!impl_->water) {
+    std::call_once(impl_->water_once, [&] {
         impl_->water = std::make_unique<Waterliner>(impl_->surf, *impl_->cutter);
         impl_->solid = std::make_unique<SolidTest>(impl_->mesh);
-    }
+    });
     const auto before = [](const Vec2& a, const Vec2& b) {
         return a.x != b.x ? a.x < b.x : a.y < b.y;
     };

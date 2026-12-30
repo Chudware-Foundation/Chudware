@@ -14,6 +14,7 @@
 #include "cam/heightfield.h"
 #include "cam/ocl_bridge.h"
 #include "cam/op_common.h"
+#include "util/thread_pool.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -119,6 +120,17 @@ public:
         }
         return out;
     }
+    // Every path draped, side by side. A few long ones go one by one, each on all cores.
+    std::vector<std::vector<Vec3>> drape_all(const std::vector<Path2>& paths, bool closed = false) const {
+        std::vector<std::vector<Vec3>> out(paths.size());
+        const auto one = [&](int i) { out[i] = drape(paths[i], closed); };
+        const int n = static_cast<int>(paths.size());
+        if (n < 8)
+            for (int i = 0; i < n; ++i) one(i);
+        else
+            pool::shared().parallel_for(n, one);
+        return out;
+    }
 
 private:
     // A tool grown by stock_to_leave, dropped, then raised by it: the same allowance
@@ -152,10 +164,8 @@ void feed_points(PathBuilder& pb, const std::vector<Vec3>& pts) {
 }
 
 // Rapid to clearance, position XY over the first path point, plunge onto the
-// surface, drape the path, and retract. close_loop closes back to path[0].
-void cut_draped(PathBuilder& pb, const Path2& path, const DropSurface& surf,
-                bool close_loop = false) {
-    std::vector<Vec3> pts = surf.drape(path, close_loop);
+// surface, follow the draped points, and retract.
+void cut_draped(PathBuilder& pb, const std::vector<Vec3>& pts) {
     if (pts.empty()) return;
     pb.rapid_to_clearance();
     pb.rapid_xy({pts[0].x, pts[0].y});
@@ -226,6 +236,22 @@ void add_flat_levels(std::vector<double>& levels, const TriMesh& mesh, double to
     std::sort(levels.begin(), levels.end(), std::greater<double>());
 }
 
+struct Box {
+    Vec2 lo{1e300, 1e300}, hi{-1e300, -1e300};
+    bool meets(const Box& o) const {
+        return lo.x <= o.hi.x && o.lo.x <= hi.x && lo.y <= o.hi.y && o.lo.y <= hi.y;
+    }
+};
+
+Box box_of(const Region& r) {
+    Box b;
+    for (const Vec2& p : r.outer) {
+        b.lo = {std::min(b.lo.x, p.x), std::min(b.lo.y, p.y)};
+        b.hi = {std::max(b.hi.x, p.x), std::max(b.hi.y, p.y)};
+    }
+    return b;
+}
+
 // Z-level roughing: at every depth, clear the stock that is not part and not under it, as a
 // one-level 2D pocket cut by `clear` (gen_pocket2d or gen_adaptive2d).
 GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
@@ -245,27 +271,42 @@ GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
     const std::vector<Region> stock = geo::offset_region(outline, 2 * r);
 
     Operation layer = op;
+    layer.geometry = json::object();  // each level brings its own, not the mesh
     layer.stock_to_leave_axial = 0;   // already in the levels
     std::vector<Region> shadow;       // the part, seen from above, down to this depth
     double top = op.heights.top;
-    for (double z : levels) {
+    // Slices between the levels catch a bulge that no level passes through. A hair
+    // above each plane: a shelf exactly at the cutting depth is not in the way.
+    constexpr int kSlices = 4;
+    std::vector<std::vector<Region>> slices(part ? levels.size() * kSlices : 0);
+    pool::shared().parallel_for(static_cast<int>(slices.size()), [&](int i) {
+        const double z = levels[i / kSlices], above = i < kSlices ? op.heights.top : levels[i / kSlices - 1];
+        const double plane = above + (z - above) * (i % kSlices + 1) / kSlices + 1e-3;
+        slices[i] = slice_regions(waterline_sections(mesh, {plane}, op.tolerance).front());
+    });
+    std::vector<Operation> layers;           // each level as its own pocket
+    std::vector<std::vector<Region>> areas;  // and what is open there
+    for (size_t level = 0; level < levels.size(); ++level) {
+        const double z = levels[level];
         std::vector<Region> open;
         if (part) {
-            // Slices between the levels catch a bulge that no level passes through. A hair
-            // above each plane: a shelf exactly at the cutting depth is not in the way.
-            constexpr int kSlices = 4;
-            std::vector<double> planes;
-            for (int k = 1; k <= kSlices; ++k) planes.push_back(top + (z - top) * k / kSlices + 1e-3);
-            for (const auto& loops : waterline_sections(mesh, planes, op.tolerance))
-                shadow = geo::boolean_op(geo::ClipOp::Union, shadow, slice_regions(loops));
+            for (int k = 0; k < kSlices; ++k)
+                shadow = geo::boolean_op(geo::ClipOp::Union, shadow, slices[level * kSlices + k]);
             open = geo::boolean_op(geo::ClipOp::Difference, stock, shadow);
             // Skip what holds no more than the allowance (0.1 mm for a mesh's own error): that is air.
             std::vector<Region> metal;
             for (const Region& left : geo::boolean_op(geo::ClipOp::Difference, {outline}, shadow))
                 for (Region& core : geo::offset_region(left, -(op.stock_to_leave / 2 + 0.05)))
                     metal.push_back(std::move(core));
+            std::vector<Box> metal_box;
+            for (const Region& m : metal) metal_box.push_back(box_of(m));
             open.erase(std::remove_if(open.begin(), open.end(), [&](const Region& o) {
-                return geo::boolean_op(geo::ClipOp::Intersection, {o}, metal).empty();
+                const Box box = box_of(o);
+                for (size_t m = 0; m < metal.size(); ++m)
+                    if (box.meets(metal_box[m]) &&
+                        !geo::boolean_op(geo::ClipOp::Intersection, {o}, {metal[m]}).empty())
+                        return false;
+                return true;
             }), open.end());
         } else {
             open = slice_regions(waterline_sections(mesh, {z}, op.tolerance).front());
@@ -273,13 +314,19 @@ GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
         layer.heights.top = top;
         layer.heights.bottom = z;
         top = z;
+        layers.push_back(layer);
+        areas.push_back(std::move(open));
+    }
+    std::vector<GenResult> cuts(layers.size());
+    pool::shared().parallel_for(static_cast<int>(layers.size()), [&](int i) {
         json regions = json::array();
-        for (const Region& r : open)
-            if (!geo::machinable_region(r, ctx.tool.effective_radius(), op.stock_to_leave).empty())
-                regions.push_back(to_json(r));
-        if (regions.empty()) continue;
-        layer.geometry = json{{"regions", regions}};
-        GenResult cut = clear(layer, ctx);
+        for (const Region& a : areas[i])
+            if (!geo::machinable_region(a, r, op.stock_to_leave).empty()) regions.push_back(to_json(a));
+        if (regions.empty()) return;
+        layers[i].geometry = json{{"regions", regions}};
+        cuts[i] = clear(layers[i], ctx);
+    });
+    for (const GenResult& cut : cuts) {
         if (!cut.ok) return cut;
         for (const std::string& w : cut.warnings)
             if (std::find(res.warnings.begin(), res.warnings.end(), w) == res.warnings.end())
@@ -327,25 +374,28 @@ GenResult gen_parallel3d(const Operation& opIn, const OpContext& ctx) {
     PathBuilder pb = make_builder(op);
     pb.set_spindle((int)std::lround(op.rpm));
 
-    Vec2 last_pt = strokes.front().front();
-    bool first = true;
-    for (const Path2& st : strokes) {
-        if (st.empty()) continue;
-        std::vector<Vec3> pts = surf.drape(st);
-        Vec2 start = st.front();
-        double gap = std::hypot(start.x - last_pt.x, start.y - last_pt.y);
-        if (first || gap > stepover * 2.5) {
+    strokes.erase(std::remove_if(strokes.begin(), strokes.end(), [](const Path2& s) { return s.empty(); }),
+                  strokes.end());
+    // Each stroke and, where the next one starts close by, the link that leads to it.
+    std::vector<Path2> links(strokes.size());
+    for (size_t i = 1; i < strokes.size(); ++i) {
+        const Vec2 from = strokes[i - 1].back(), to = strokes[i].front();
+        if (std::hypot(to.x - from.x, to.y - from.y) <= stepover * 2.5) links[i] = {from, to};
+    }
+    const auto draped = surf.drape_all(strokes), linked = surf.drape_all(links);
+    for (size_t i = 0; i < strokes.size(); ++i) {
+        const std::vector<Vec3>& pts = draped[i];
+        const Vec2 start = strokes[i].front();
+        if (links[i].empty()) {
             // Full retract + reposition between non-adjacent strokes.
             pb.rapid_to_clearance();
             pb.rapid_xy(start);
             pb.plunge_to(pts[0].z);
-            first = false;
         } else {
             // Zigzag link: follow the surface across the stepover gap.
-            feed_points(pb, surf.drape({last_pt, start}));
+            feed_points(pb, linked[i]);
         }
         feed_points(pb, pts);
-        last_pt = st.back();
     }
     pb.rapid_to_clearance();
 
@@ -384,15 +434,23 @@ GenResult gen_contour3d(const Operation& opIn, const OpContext& ctx) {
     // than its flat-tool offset would put it).
     if (auto ocl = OclSurface::make(mesh, ctx.tool, std::max(0.0, op.stock_to_leave))) {
         double sampling = std::clamp(tool_r * 0.1, 0.05, 0.5);
-        for (double z : levels) {
-            std::vector<Path2> loops = ocl->waterline(z, sampling);
+        struct Loop { Path2 points; bool material_inside; };
+        std::vector<std::vector<Loop>> at(levels.size());
+        pool::shared().parallel_for(static_cast<int>(levels.size()), [&](int level) {
+            const std::vector<Path2> loops = ocl->waterline(levels[level], sampling);
             for (size_t i = 0; i < loops.size(); ++i) {
                 // Nested an even number of times: the loop goes around material.
                 int depth = 0;
                 for (size_t j = 0; j < loops.size(); ++j)
                     if (j != i && geo::loop_in_polygon(loops[i], loops[j])) ++depth;
-                bool material_inside = depth % 2 == 0;
-                Path2 oriented = geo::orient_for_cut(loops[i], material_inside, climb, op.spindle_dir);
+                const bool material_inside = depth % 2 == 0;
+                at[level].push_back({geo::orient_for_cut(loops[i], material_inside, climb, op.spindle_dir),
+                                     material_inside});
+            }
+        });
+        for (size_t level = 0; level < levels.size(); ++level) {
+            const double z = levels[level];
+            for (const auto& [oriented, material_inside] : at[level]) {
                 pb.cut_loop(oriented, z, geo::fit_lead(op.lead_in, oriented, material_inside),
                             geo::fit_lead(op.lead_out, oriented, material_inside),
                             geo::away_is_left(oriented, material_inside),
@@ -472,16 +530,18 @@ GenResult gen_scallop3d(const Operation& opIn, const OpContext& ctx) {
 
     // Offset the region boundary inward by stepover repeatedly until it
     // collapses, draping each closed loop onto the surface.
+    std::vector<Path2> loops;
     std::vector<Region> current = regs;
     while (!current.empty()) {
         for (auto& reg : current) {
             if (reg.outer.size() < 3) continue;
             Path2 loop = geo::resample_max_seg(geo::ensure_ccw(reg.outer), surf.step());
             if (loop.size() < 3) continue;
-            cut_draped(pb, loop, surf, /*close_loop=*/true);
+            loops.push_back(std::move(loop));
         }
         current = geo::offset_regions(current, -stepover);
     }
+    for (const auto& pts : surf.drape_all(loops, /*closed=*/true)) cut_draped(pb, pts);
 
     res.path = pb.take(ctx.tool.number, ctx.machine);
     res.path.op_id = op.id;
@@ -590,6 +650,7 @@ GenResult gen_radial3d(const Operation& opIn, const OpContext& ctx) {
     PathBuilder pb = make_builder(op);
     pb.set_spindle((int)std::lround(op.rpm));
 
+    std::vector<Path2> spokes;
     for (double theta = 0.0; theta < 2.0 * M_PI; theta += da) {
         double dx = std::cos(theta), dy = std::sin(theta);
         // The spoke from the centre to where it leaves the surface bounds.
@@ -600,7 +661,9 @@ GenResult gen_radial3d(const Operation& opIn, const OpContext& ctx) {
         if (dy > 1e-12) reach = std::min(reach, (hi.y - center.y) / dy);
         if (dy < -1e-12) reach = std::min(reach, (lo.y - center.y) / dy);
         if (reach <= 0.0 || !surf.inside(center.x, center.y)) continue;
-        std::vector<Vec3> pts = surf.drape({center, {center.x + reach * dx, center.y + reach * dy}});
+        spokes.push_back({center, {center.x + reach * dx, center.y + reach * dy}});
+    }
+    for (const std::vector<Vec3>& pts : surf.drape_all(spokes)) {
         bool in_cut = false;
         for (size_t k = 0; k < pts.size(); ++k) {
             const Vec3& p = pts[k];
@@ -671,7 +734,7 @@ GenResult gen_spiral_finish3d(const Operation& opIn, const OpContext& ctx) {
         double y  = center.y + spiral_r * std::sin(theta);
         if (surf.inside(x, y)) spiral.push_back({x, y});
     }
-    cut_draped(pb, spiral, surf);
+    cut_draped(pb, surf.drape(spiral));
 
     res.path = pb.take(ctx.tool.number, ctx.machine);
     res.path.op_id = op.id;
