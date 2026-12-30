@@ -1789,10 +1789,10 @@ TEST_CASE("modal: a mode that the first search cannot see is found by the second
     for (const bool forever : {false, true}) {
         bool hidden = true;
         int since = 0;
-        const auto precondition = [&](const Eigen::VectorXd& r, Eigen::VectorXd& z) {
-            if (++since > chudware::sim::block_modes_size(kModes) && !forever) hidden = false;
+        const auto precondition = [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) {
+            if ((since += static_cast<int>(r.cols())) > chudware::sim::block_modes_size(kModes) && !forever) hidden = false;
             z = inverse.solve(r);
-            if (hidden) z -= third * third.dot(z);
+            if (hidden) z -= third * (third.transpose() * z).eval();
         };
         const auto modes = chudware::sim::block_modes(K, M, kModes, Eigen::MatrixXd(n, 0), precondition, 1, [&] { since = 0; return false; });
         REQUIRE(modes.converged);
@@ -1800,7 +1800,7 @@ TEST_CASE("modal: a mode that the first search cannot see is found by the second
         for (int i = 0; i < kModes; ++i) CHECK(modes.values(i) == doctest::Approx(exact(forever && i > 1 ? i + 1 : i)).epsilon(1e-9));
     }
     int asked = 0;
-    const auto stopped = chudware::sim::block_modes(K, M, kModes, Eigen::MatrixXd(n, 0), [&](const Eigen::VectorXd& r, Eigen::VectorXd& z) { z = inverse.solve(r); },
+    const auto stopped = chudware::sim::block_modes(K, M, kModes, Eigen::MatrixXd(n, 0), [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { z = inverse.solve(r); },
                                                     1, [&] { return ++asked > 1; });
     CHECK_FALSE(stopped.converged);
 }

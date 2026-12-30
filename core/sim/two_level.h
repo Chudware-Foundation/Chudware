@@ -29,6 +29,7 @@ namespace chudware::sim {
 // y = A x for a symmetric matrix that stores both triangles.
 void symmetric_multiply(const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& x, Eigen::VectorXd& y,
                         int threads);
+void symmetric_multiply(const Eigen::SparseMatrix<double>& A, const Eigen::MatrixXd& X, Eigen::MatrixXd& Y, int threads);
 
 class TwoLevel {
 public:
@@ -57,6 +58,8 @@ public:
 
     // z = M^-1 r, with M symmetric and positive definite.
     void apply(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& r, Eigen::VectorXd& z);
+    // The same for every column of R, in much less time than one after the other.
+    void apply(const Eigen::SparseMatrix<double>& K, const Eigen::MatrixXd& R, Eigen::MatrixXd& Z);
 
 private:
     struct Parent { int row = -1; double weight = 0.0; };
@@ -66,7 +69,12 @@ private:
     int group_parents(const std::vector<double>& points, const std::vector<int>& elements,
                       std::size_t nodes_per_elem, const std::vector<int>& reduced, std::uint64_t entries);
     void coarse_matrix(const Eigen::SparseMatrix<double>& K, int threads);
+    // For C vectors at once, with their entries side by side.
+    template <int C>
+    void apply_to(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& r, Eigen::VectorXd& z);
+    template <int C>
     void block_inverse(const Eigen::VectorXd& r, Eigen::VectorXd& z) const;
+    template <int C>
     void smooth(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& r, Eigen::VectorXd& z);
 
     std::vector<Parents> parents_;                // per row of K
@@ -78,7 +86,8 @@ private:
     bool analyzed_ = false;
     double largest_ = 0.0;                        // eigenvalue of block^-1 K
     int threads_ = 1;
-    Eigen::VectorXd step_, rest_, scaled_, product_, below_, correction_;
+    Eigen::VectorXd step_, rest_, scaled_, product_, correction_, more_;
+    Eigen::MatrixXd below_;
 };
 
 }  // namespace chudware::sim

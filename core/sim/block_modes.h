@@ -16,13 +16,13 @@ struct BlockModes {
     int steps = 0;
 };
 
-// The `count` lowest modes beside the `known` ones, whose x' M x = 1. `precondition` gives z = P r with P symmetric,
+// The `count` lowest modes beside the `known` ones, whose x' M x = 1. `precondition` gives Z = P R with P symmetric,
 // positive definite and close to the inverse of K. K and M store both triangles, and K is positive definite beside
 // the known modes. Nothing here counts the modes, so once they are found a second search starts from other shapes. A mode it
 // finds among them takes its place there.
 BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count,
                        const Eigen::MatrixXd& known,
-                       const std::function<void(const Eigen::VectorXd&, Eigen::VectorXd&)>& precondition, int threads,
+                       const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition, int threads,
                        const std::function<bool()>& cancelled);
 
 int block_modes_size(int count);  // how many shapes are improved together

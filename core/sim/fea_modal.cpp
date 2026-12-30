@@ -9,6 +9,7 @@
 #include "sim/fea_eigen.h"
 #include "sim/fea_element.h"
 #include "sim/block_modes.h"
+#include "sim/mesh_matrix.h"
 #include "sim/two_level.h"
 
 #include "sim/solver_threads.h"
@@ -683,11 +684,7 @@ uint64_t fea_modal_storage_bytes(const std::vector<int>& elements, int nodes_per
     // what is attached, the stiffness of a load, the next shifted copy while it is made, and the vectors of the search.
     const double vectors = 3.0 * static_cast<double>(n_nodes) * sizeof(double) * (std::max(30, 3 * n_modes + 10) + 4.0 * n_modes);
     const double solve = (turns ? 2.0 : 1.0) * static_cast<double>(direct) + 1.25 * (3.0 * stiffness + vectors);
-    // Before that, every entry of every element, and the matrices made of them.
-    const double entries = static_cast<double>(elements.size()) / nodes_per_elem * nodes_per_elem * nodes_per_elem * 12.0;
-    const double assembly = 1.25 * (entries * sizeof(Eigen::Triplet<double>) + 3.0 * stiffness);
-    const double most = std::max(solve, assembly);
-    return most >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(most);
+    return solve >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(solve);
 }
 
 uint64_t fea_modal_search_storage_bytes(const std::vector<int>& elements, uint64_t n_nodes, int n_modes,
@@ -700,9 +697,7 @@ uint64_t fea_modal_search_storage_bytes(const std::vector<int>& elements, uint64
     // copy of the stiffness, and the shapes of the search with all that is made of them.
     const double vectors = 3.0 * static_cast<double>(n_nodes) * sizeof(double) * 24.0 * block_modes_size(n_modes);
     const double solve = static_cast<double>(levels) + 1.25 * (2.0 * stiffness + vectors);
-    const double entries = static_cast<double>(elements.size()) * 10.0 * 12.0;
-    const double most = std::max(solve, 1.25 * (entries * sizeof(Eigen::Triplet<double>) + 3.0 * stiffness));
-    return most >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(most);
+    return solve >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(solve);
 }
 
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
@@ -875,8 +870,15 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // functions — far more accurate in bending, which is the real cure for the square-section
     // split + low reading (Bug N-1).
     std::optional<prof::phases::PhaseScope> phase(std::in_place, "solve.assemble");
-    std::vector<Eigen::Triplet<double>> trips;
-    std::vector<Eigen::Triplet<double>> mtrips;
+    const int threads = chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(n_free < 60000 ? 4 : 8)).workers;
+    const int npe = nodes_per_elem;
+    std::vector<Eigen::Triplet<double>> trips, mtrips;  // what springs and attached masses add to the elements
+    Eigen::SparseMatrix<double> Kff, own_mass;          // the latter of the part, without the attached ones
+    const MeshMatrix mesh(tets, npe, reduced, n_free);
+    if (!mesh.every_axis(Kff) || !mesh.same_axis(own_mass)) {
+        res.error = "fea_modal: the mesh has more entries than an index can count. Use larger elements.";
+        return res;
+    }
     // Mass each free DOF feels when the whole body moves rigidly by one of six motions (the columns): along x, y and z,
     // and turning about them through `about`. The sums are over ALL nodes, fixed ones included, because a moving base
     // carries them. `whole_mass` is the mass matrix of those six motions.
@@ -903,98 +905,91 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             }
         }
     };
-    const int npe = nodes_per_elem;
-    trips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 900 : 144));
-    mtrips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 300 : 48));
-    if (npe == 4) {
-        for (int e = 0; e < n_tets; ++e) {
-            const auto& [C, density] = constants_of(e);
-            std::array<Eigen::Vector3d, 4> ep;
-            std::array<int, 4> tn;
-            for (int j = 0; j < 4; ++j) { tn[j] = tets[e * 4 + j]; ep[j] = node_pt(tn[j]); }
-            Eigen::Matrix<double, 6, 12> B;
-            double vol;
-            if (!tet4_B(ep, B, vol) || !std::isfinite(vol)) {
-                res.error = "fea_modal: degenerate element " + std::to_string(e);
-                return res;
+    // The elements are worked out side by side, a few thousand at a time, and added one after the other: the sums are the same
+    // however many threads there are.
+    const auto assemble = [&](auto of_node, const auto& matrices) {
+        constexpr int kNodes = decltype(of_node)::value;
+        struct Element {
+            Eigen::Matrix<double, 3 * kNodes, 3 * kNodes> stiffness;
+            Eigen::Matrix<double, kNodes, kNodes> mass;
+            const char* wrong = nullptr;
+        };
+        std::vector<Element> some(static_cast<std::size_t>(std::min(n_tets, 4096)));
+        for (int from = 0; from < n_tets; from += 4096) {
+            if (cancelled()) return false;
+            const int count = std::min(4096, n_tets - from);
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
+            for (int i = 0; i < count; ++i) {
+                Element& one = some[static_cast<std::size_t>(i)];
+                one.wrong = matrices(from + i, one.stiffness, one.mass);
             }
-            Eigen::Matrix<double, 12, 12> Ke = B.transpose() * C * B * vol;
-            int dof_map[12];
-            for (int j = 0; j < 4; ++j)
-                for (int k = 0; k < 3; ++k) dof_map[j * 3 + k] = tn[j] * 3 + k;
-            for (int a = 0; a < 12; ++a)
-                for (int b = 0; b < 12; ++b) entry(trips, held_k, dof_map[a], dof_map[b], Ke(a, b));
-            // Consistent mass: block(a,b) = rho*V/20 * (2 if a==b else 1) on each of the 3
-            // translational DOFs (the mass couples only same-direction DOFs).
-            const double m0 = density * vol / 20.0;
-            add_moved(tn.data(), m0 * (Eigen::Matrix4d::Ones() + Eigen::Matrix4d::Identity()));
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b) {
-                    const double coef = m0 * (a == b ? 2.0 : 1.0);
-                    for (int k = 0; k < 3; ++k) entry(mtrips, held_m, tn[a] * 3 + k, tn[b] * 3 + k, coef);
+            for (int i = 0; i < count; ++i) {
+                const Element& one = some[static_cast<std::size_t>(i)];
+                if (one.wrong) {
+                    res.error = "fea_modal: " + std::string(one.wrong) + " element " + std::to_string(from + i);
+                    return false;
                 }
-            if ((e & 255) == 0 && cancelled()) return cancel_result();
+                const int* nodes = &tets[static_cast<std::size_t>(from + i) * kNodes];
+                mesh.add_every_axis(Kff, nodes, one.stiffness);
+                mesh.add_same_axis(own_mass, nodes, one.mass);
+                add_moved(nodes, one.mass);
+                for (int a = 0; a < kNodes && n_held > 0; ++a)
+                    for (int k = 0; k < 3; ++k) {
+                        const int row = held_row[nodes[a] * 3 + k];
+                        if (row < 0) continue;
+                        for (int b = 0; b < kNodes; ++b) {
+                            for (int j = 0; j < 3; ++j)
+                                if (const int c = reduced[nodes[b] * 3 + j]; c >= 0) held_k.emplace_back(row, c, one.stiffness(3 * a + k, 3 * b + j));
+                            if (const int c = reduced[nodes[b] * 3 + k]; c >= 0) held_m.emplace_back(row, c, one.mass(a, b));
+                        }
+                    }
+            }
         }
-    } else {  // tet10
-        const TetGauss4 gauss;
-        for (int e = 0; e < n_tets; ++e) {
-            const auto& [C, density] = constants_of(e);
-            std::array<Eigen::Vector3d, 10> ep;
-            std::array<int, 10> tn;
-            for (int j = 0; j < 10; ++j) { tn[j] = tets[e * 10 + j]; ep[j] = node_pt(tn[j]); }
-            const double* nodes[10];
-            for (int j = 0; j < 10; ++j) nodes[j] = ep[j].data();
-            if (!tet10_jacobian_certified(nodes, 0.0)) {
-                res.error = "fea_modal: degenerate or inverted element " + std::to_string(e);
-                return res;
-            }
-            // Stiffness Ke (30x30): sum_g w_g * detJ_g * B_g^T C B_g.
-            Eigen::Matrix<double, 30, 30> Ke = Eigen::Matrix<double, 30, 30>::Zero();
-            bool ok = true;
-            double jacobian_sign = 0.0;
-            for (int g = 0; g < 4; ++g) {
-                Eigen::Matrix<double, 6, 30> B;
-                double detJ;
-                if (!tet10_B_at(ep, gauss.pt[g][0], gauss.pt[g][1],
-                                gauss.pt[g][2], B, detJ) ||
-                    !std::isfinite(detJ) ||
-                    (jacobian_sign != 0.0 &&
-                     jacobian_sign * detJ <= 0.0)) {
-                    ok = false;
-                    break;
-                }
-                jacobian_sign = detJ;
-                // |detJ|: the element connectivity may be negatively oriented (a CW tet);
-                // the physical volume is positive, so use the magnitude (mirrors fea_static).
-                Ke += (gauss.w[g] * std::abs(detJ)) * (B.transpose() * C * B);
-            }
-            if (!ok) {
-                res.error = "fea_modal: degenerate or inverted element " + std::to_string(e);
-                return res;
-            }
-            // Consistent mapped mass is integrated with a degree-7-exact Duffy
-            // rule. Its helper also rejects a non-finite, degenerate, or
-            // sign-changing Jacobian anywhere in that denser integration grid.
-            const Eigen::Matrix<double, 10, 10> Ms =
-                tet10_mass(density, ep);
-            if (!(Ms.trace() > 0.0) || !Ms.allFinite()) {
-                res.error = "fea_modal: invalid mass matrix for element " + std::to_string(e);
-                return res;
-            }
-            int dof_map[30];
-            for (int j = 0; j < 10; ++j)
-                for (int k = 0; k < 3; ++k) dof_map[j * 3 + k] = tn[j] * 3 + k;
-            for (int a = 0; a < 30; ++a)
-                for (int b = 0; b < 30; ++b) entry(trips, held_k, dof_map[a], dof_map[b], Ke(a, b));
-            add_moved(tn.data(), Ms);
-            for (int a = 0; a < 10; ++a)
-                for (int b = 0; b < 10; ++b) {
-                    const double coef = Ms(a, b);
-                    for (int k = 0; k < 3; ++k) entry(mtrips, held_m, tn[a] * 3 + k, tn[b] * 3 + k, coef);
-                }
-            if ((e & 255) == 0 && cancelled()) return cancel_result();
-        }
-    }
+        return true;
+    };
+    const bool assembled = npe == 4
+        ? assemble(std::integral_constant<int, 4>(), [&](int e, auto& Ke, auto& Ms) -> const char* {
+              const auto& [C, density] = constants_of(e);
+              std::array<Eigen::Vector3d, 4> ep;
+              for (int j = 0; j < 4; ++j) ep[j] = node_pt(tets[e * 4 + j]);
+              Eigen::Matrix<double, 6, 12> B;
+              double vol;
+              if (!tet4_B(ep, B, vol) || !std::isfinite(vol)) return "degenerate";
+              Ke = B.transpose() * C * B * vol;
+              // Consistent mass: rho V / 20, twice that of a node with itself.
+              Ms = density * vol / 20.0 * (Eigen::Matrix4d::Ones() + Eigen::Matrix4d::Identity());
+              return nullptr;
+          })
+        : assemble(std::integral_constant<int, 10>(), [&](int e, auto& Ke, auto& Ms) -> const char* {
+              static const TetGauss4 gauss;
+              const auto& [C, density] = constants_of(e);
+              std::array<Eigen::Vector3d, 10> ep;
+              const double* nodes[10];
+              for (int j = 0; j < 10; ++j) ep[j] = node_pt(tets[e * 10 + j]), nodes[j] = ep[j].data();
+              if (!tet10_jacobian_certified(nodes, 0.0)) return "degenerate or inverted";
+              // Stiffness: sum_g w_g * detJ_g * B_g^T C B_g.
+              Ke.setZero();
+              double jacobian_sign = 0.0;
+              for (int g = 0; g < 4; ++g) {
+                  Eigen::Matrix<double, 6, 30> B;
+                  double detJ;
+                  if (!tet10_B_at(ep, gauss.pt[g][0], gauss.pt[g][1], gauss.pt[g][2], B, detJ) || !std::isfinite(detJ) ||
+                      (jacobian_sign != 0.0 && jacobian_sign * detJ <= 0.0))
+                      return "degenerate or inverted";
+                  jacobian_sign = detJ;
+                  // |detJ|: the element connectivity may be negatively oriented (a CW tet);
+                  // the physical volume is positive, so use the magnitude (mirrors fea_static).
+                  Ke += (gauss.w[g] * std::abs(detJ)) * (B.transpose() * C * B);
+              }
+              // Consistent mapped mass is integrated with a degree-7-exact Duffy
+              // rule. Its helper also rejects a non-finite, degenerate, or
+              // sign-changing Jacobian anywhere in that denser integration grid.
+              Ms = tet10_mass(density, ep);
+              return Ms.trace() > 0.0 && Ms.allFinite() ? nullptr : "invalid mass matrix for";
+          });
+    if (!assembled) return cancelled() && res.error.empty() ? cancel_result() : res;
     for (const BondSpring& tie : ties)
         tie.stiffness([&](int row, int i, int column, int j, double k) {
             entry(trips, held_k, row * 3 + i, column * 3 + j, k);
@@ -1012,10 +1007,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     coriolis *= 2.0;
     if (turns) {
         // Fixtures hold all three directions of a node, so the free ones stay in threes.
-        Eigen::SparseMatrix<double> mass(n_free, n_free);
-        mass.setFromTriplets(mtrips.begin(), mtrips.end());
         for (int c = 0; c < n_free; c += 3)
-            for (Eigen::SparseMatrix<double>::InnerIterator it(mass, c); it; ++it)
+            for (Eigen::SparseMatrix<double>::InnerIterator it(own_mass, c); it; ++it)
                 if (it.row() % 3 == 0)
                     for (int a = 0; a < 3; ++a)
                         for (int b = 0; b < 3; ++b) {
@@ -1024,8 +1017,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                             if (coriolis(a, b) != 0.0) sideways.emplace_back(row, c + b, it.value() * coriolis(a, b));
                         }
     }
-    Eigen::SparseMatrix<double> own_mass(n_free, n_free);  // of the part, without the attached ones
-    own_mass.setFromTriplets(mtrips.begin(), mtrips.end());
     // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j, and its inertia J, which
     // turns with them as sum(W_i u_i), adds W_i^T J W_j. All of them together are G G^T.
     Eigen::MatrixXd carried_by = Eigen::MatrixXd::Zero(n_free, 6 * static_cast<Eigen::Index>(attached.size()));  // G
@@ -1069,15 +1060,15 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             }
         }
     }
-    Eigen::SparseMatrix<double> Kff(n_free, n_free);
-    Kff.setFromTriplets(trips.begin(), trips.end());
-    Kff.makeCompressed();
-    Eigen::SparseMatrix<double> Mff(n_free, n_free);
-    Mff.setFromTriplets(mtrips.begin(), mtrips.end());
-    Mff.makeCompressed();
-    // Together they are as large as the factor of a thin part, and it need not find room beside them.
-    std::vector<Eigen::Triplet<double>>().swap(trips);
-    std::vector<Eigen::Triplet<double>>().swap(mtrips);
+    Eigen::SparseMatrix<double> Mff = own_mass;
+    for (const auto& [entries, to] : {std::pair{&trips, &Kff}, {&mtrips, &Mff}}) {
+        if (entries->empty()) continue;
+        Eigen::SparseMatrix<double> more(n_free, n_free);
+        more.setFromTriplets(entries->begin(), entries->end());
+        *to += more;
+        to->makeCompressed();
+        std::vector<Eigen::Triplet<double>>().swap(*entries);
+    }
     if (Kff.nonZeros() == 0 || Mff.nonZeros() == 0) {
         res.error = "fea_modal: no valid element stiffness or mass";
         return res;
@@ -1209,7 +1200,6 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     double sigma = (rigid.cols() > 0 ? -1e-11 : -1e-12) * evscale;
 
     // A coarser model of the part stands in for the factor where that does not fit in memory. Null when it cannot.
-    const int threads = chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(n_free < 60000 ? 4 : 8)).workers;
     const auto coarser_model = [&](const Eigen::SparseMatrix<double>& A) {
         prof::phases::PhaseScope factoring("solve.factor");
         cap_solver_threads_for_host();
@@ -1273,7 +1263,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             for (int h = 0; h < n_held; ++h) res.held_load(h) -= load->nodal_forces[static_cast<std::size_t>(res.held_dofs[static_cast<std::size_t>(h)])];
         }
         std::vector<Eigen::Triplet<double>>& added = trips;
-        added.clear();
+        mesh.same_axis(by_load);
         const auto add = [&](int a, int i, int b, int j, double value) { entry(added, held_k, 3 * a + i, 3 * b + j, value); };
         for (int e = 0; e < n_tets; ++e) {
             if ((e & 255) == 0 && cancelled()) return cancel_result();
@@ -1292,10 +1282,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             }
             for (int a = 0; a < 10; ++a)
                 for (int b = 0; b < 10; ++b)
-                    for (int k = 0; k < 3; ++k) add(nodes[a], k, nodes[b], k, G(a, b));
+                    for (int k = 0; k < 3; ++k)
+                        if (reduced[3 * nodes[a] + k] < 0) add(nodes[a], k, nodes[b], k, G(a, b));
+            mesh.add_same_axis(by_load, nodes, G);
         }
         for (const LeverArm& arm : load->arms) arm.add_stiffness(points, add);
-        by_load.setFromTriplets(added.begin(), added.end());
+        Eigen::SparseMatrix<double> by_arms(n_free, n_free);
+        by_arms.setFromTriplets(added.begin(), added.end());
+        by_load += by_arms;
         if (!load->pressure.empty()) {
             added.clear();
             for (const FeaPressureFacet& facet : load->pressure) {
