@@ -9,7 +9,9 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +19,7 @@
 #include <mutex>
 #include <new>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <string>
 #include <unordered_map>
@@ -95,6 +98,52 @@ struct Cursor {
     }
 };
 
+uint64_t meshBytes(const BodyMesh& b) {
+    return (uint64_t(b.pos.size()) + b.nrm.size() + b.edge_pts.size()) * sizeof(float) +
+           uint64_t(b.idx.size()) * sizeof(uint32_t) + uint64_t(b.faces.size()) * sizeof(FaceRange) +
+           uint64_t(b.edges.size()) * sizeof(EdgeSegment) +
+           uint64_t(b.brep_verts.size()) * sizeof(BrepVertex);
+}
+
+// Runs work(i) for every body, on a few threads when there is enough geometry to pay for them.
+// An exception from any body is rethrown here once all threads are done.
+template <class Work>
+void forEachBody(size_t count, uint64_t bytes, const Work& work) {
+#ifndef __EMSCRIPTEN__
+    constexpr uint64_t kWorthThreads = 4u << 20;
+    const size_t threads = bytes < kWorthThreads ? 1 : std::min<size_t>(
+        {count, 4, std::max(1u, std::thread::hardware_concurrency())});
+    if (threads > 1) {
+        std::atomic<size_t> next{0};
+        std::exception_ptr failure;
+        std::mutex failureMutex;
+        const auto run = [&] {
+            try {
+                for (size_t i; (i = next.fetch_add(1)) < count;) work(i);
+            } catch (...) {
+                next = count;
+                std::lock_guard<std::mutex> lock(failureMutex);
+                if (!failure) failure = std::current_exception();
+            }
+        };
+        std::vector<std::thread> helpers;
+        helpers.reserve(threads - 1);
+        try {
+            while (helpers.size() < threads - 1) helpers.emplace_back(run);
+        } catch (...) {
+            // No more threads to be had: those that started and this one do the work.
+        }
+        run();
+        for (auto& helper : helpers) helper.join();
+        if (failure) std::rethrow_exception(failure);
+        return;
+    }
+#else
+    (void)bytes;
+#endif
+    for (size_t i = 0; i < count; ++i) work(i);
+}
+
 // Place a prototype mesh with the row-major 3x4 rigid transform of its INST. The same
 // arithmetic as the engine's geom::transform_body_rigid, so an instanced body equals the
 // world-space body the engine would otherwise have written.
@@ -119,15 +168,28 @@ void placeBody(BodyMesh& body, const double m[12]) {
 
 void prepareDerivedMesh(DocMesh& doc) {
     size_t faceCount = 0, edgeCount = 0;
+    uint64_t bytes = 0;
     for (const auto& b : doc.bodies) {
         faceCount += b.faces.size();
         edgeCount += b.edges.size();
+        bytes += meshBytes(b);
     }
+    // What each body adds to the document's lookup tables, merged in body order below.
+    struct Lookups {
+        std::vector<std::pair<uint64_t, std::array<float, 6>>> normals, boxes;
+        std::vector<std::pair<uint64_t, std::array<float, 3>>> centroids;
+    };
+    std::vector<Lookups> lookups(doc.bodies.size());
     doc.faceNormalCache.reserve(faceCount);
     doc.faceBBoxCache.reserve(faceCount);
     doc.edgeCentroidCache.reserve(edgeCount);
     doc.bodyBBoxCache.reserve(doc.bodies.size());
-    for (auto& b : doc.bodies) {
+    forEachBody(doc.bodies.size(), bytes, [&](size_t bodyIndex) {
+        BodyMesh& b = doc.bodies[bodyIndex];
+        Lookups& found = lookups[bodyIndex];
+        found.normals.reserve(b.faces.size());
+        found.boxes.reserve(b.faces.size());
+        found.centroids.reserve(b.edges.size());
         b.faceIds.assign(b.pos.size() / 3, 0u);
         Vec3 mn(1e30f, 1e30f, 1e30f), mx(-1e30f, -1e30f, -1e30f);
         for (size_t i = 0; i + 2 < b.pos.size(); i += 3) {
@@ -135,8 +197,6 @@ void prepareDerivedMesh(DocMesh& doc) {
             mn.y = std::min(mn.y, b.pos[i + 1]); mx.y = std::max(mx.y, b.pos[i + 1]);
             mn.z = std::min(mn.z, b.pos[i + 2]); mx.z = std::max(mx.z, b.pos[i + 2]);
         }
-        if (!b.pos.empty())
-            doc.bodyBBoxCache[b.body_id] = {mn.x, mn.y, mn.z, mx.x, mx.y, mx.z};
         for (const auto& fr : b.faces) {
             float nx = 0, ny = 0, nz = 0, cx = 0, cy = 0, cz = 0, totalArea = 0;
             float fmn[3] = {1e30f, 1e30f, 1e30f}, fmx[3] = {-1e30f, -1e30f, -1e30f};
@@ -171,11 +231,12 @@ void prepareDerivedMesh(DocMesh& doc) {
                 totalArea += area;
             }
             const uint64_t key = (uint64_t(b.body_id) << 32) | fr.face_id;
-            if (any) doc.faceBBoxCache[key] = {fmn[0], fmn[1], fmn[2], fmx[0], fmx[1], fmx[2]};
+            if (any)
+                found.boxes.push_back({key, {fmn[0], fmn[1], fmn[2], fmx[0], fmx[1], fmx[2]}});
             const float len = std::sqrt(nx*nx + ny*ny + nz*nz);
             if (len < 1e-12f) continue;
             if (totalArea > 1e-12f) { cx /= totalArea; cy /= totalArea; cz /= totalArea; }
-            doc.faceNormalCache[key] = {nx/len, ny/len, nz/len, cx, cy, cz};
+            found.normals.push_back({key, {nx/len, ny/len, nz/len, cx, cy, cz}});
         }
         size_t segments = 0;
         for (const auto& es : b.edges)
@@ -197,8 +258,8 @@ void prepareDerivedMesh(DocMesh& doc) {
                 }
             }
             if (es.pt_count)
-                doc.edgeCentroidCache[(uint64_t(b.body_id) << 32) | es.edge_id] =
-                    {float(cx/es.pt_count), float(cy/es.pt_count), float(cz/es.pt_count)};
+                found.centroids.push_back({(uint64_t(b.body_id) << 32) | es.edge_id,
+                    {float(cx/es.pt_count), float(cy/es.pt_count), float(cz/es.pt_count)}});
         }
         b.vertexPoints.reserve(b.brep_verts.size() * 3);
         b.vertexIds.reserve(b.brep_verts.size());
@@ -218,6 +279,15 @@ void prepareDerivedMesh(DocMesh& doc) {
         pick.vector(b.faceIds); pick.vector(b.edgeIds);
         pick.vector(b.vertexIds); pick.vector(b.vertexPoints);
         b.pickKey = pick.value;
+    });
+    for (size_t i = 0; i < doc.bodies.size(); ++i) {
+        const auto& b = doc.bodies[i];
+        if (!b.pos.empty())
+            doc.bodyBBoxCache[b.body_id] = {b.bbMin.x, b.bbMin.y, b.bbMin.z,
+                                            b.bbMax.x, b.bbMax.y, b.bbMax.z};
+        for (const auto& [key, value] : lookups[i].normals) doc.faceNormalCache[key] = value;
+        for (const auto& [key, value] : lookups[i].boxes) doc.faceBBoxCache[key] = value;
+        for (const auto& [key, value] : lookups[i].centroids) doc.edgeCentroidCache[key] = value;
     }
     for (auto& field : doc.scalars) field.valueCount = field.values.size();
     for (auto* fields : {&doc.displacements, &doc.laterDisplacements})
@@ -230,13 +300,6 @@ void prepareDerivedMesh(DocMesh& doc) {
 // Bytes the placed copies of prototype meshes may take together: an INST record is far smaller
 // than the mesh it repeats, so the file's own size bounds nothing.
 constexpr uint64_t kMaxInstancedBytes = uint64_t(4) << 30;
-
-static uint64_t meshBytes(const BodyMesh& b) {
-    return (uint64_t(b.pos.size()) + b.nrm.size() + b.edge_pts.size()) * sizeof(float) +
-           uint64_t(b.idx.size()) * sizeof(uint32_t) + uint64_t(b.faces.size()) * sizeof(FaceRange) +
-           uint64_t(b.edges.size()) * sizeof(EdgeSegment) +
-           uint64_t(b.brep_verts.size()) * sizeof(BrepVertex);
-}
 
 static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err,
                        bool thumbnail) try {
@@ -611,7 +674,8 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
         }
     }
 
-    for (const Placement& place : placements) {
+    forEachBody(placements.size(), instanced_bytes, [&](size_t i) {
+        const Placement& place = placements[i];
         BodyMesh& head = mesh.bodies[place.body];
         BodyMesh body = *place.source;
         body.body_id = head.body_id;
@@ -621,7 +685,7 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
         body.roughness = head.roughness;
         placeBody(body, place.m);
         head = std::move(body);
-    }
+    });
 
     std::unordered_map<uint32_t, BodyMesh*> appearance_bodies;
     if (!appearances.empty()) {
