@@ -3452,8 +3452,9 @@ TEST_CASE("bolts: the pressure at the hole is carried on to its edge, and what i
     const double stated = out["contact"]["pairs"][0]["peak_pressure_loss"].get<double>();
     MESSAGE("", 100.0 * off, " % low, said ", 100.0 * stated);
     CHECK(off > 0.0);
-    CHECK(off < 0.075);  // 9.4 % when the points right at the edge are read alone
-    CHECK(stated == doctest::Approx(off).epsilon(0.3));
+    CHECK(off < 0.055);  // 9.4 % when the points right at the edge are read alone, 6.8 % with a straight fit
+    CHECK(stated > off);
+    CHECK(stated < off + 0.03);
 }
 
 TEST_CASE("bolts: the stress under the head stays near the washer pressure, however fine the mesh") {
@@ -3530,6 +3531,22 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     yielding["plasticity"]["enabled"] = true;
     for (nlohmann::json* study : {&fixed, &sliding, &yielding}) chudware::sim::allow_more_seat_nodes(*study);
     CHECK(fixed.value("bolt_seat_nodes", 0.0) == chudware::sim::kSeatNodesStatic);
+    // Between thin plates the edges of the holes get elements of half the size, where the study asks for them.
+    CHECK(one.rim_points.empty());
+    const auto halved = [&](double joint) {
+        auto thin = std::vector(1, specs[0]);
+        thin[0].joints_mm = {joint};
+        return chudware::sim::finer_seats(thin, chudware::sim::kSeatElements, chudware::sim::kSeatNodesStatic, true);
+    };
+    const auto rims = halved(5.0);
+    CHECK(rims.rim_size_mm == doctest::Approx(0.5 * rims.size_mm));
+    REQUIRE_FALSE(rims.rim_points.empty());
+    for (std::size_t i = 0; i < rims.rim_points.size(); i += 3)
+        CHECK(std::hypot(rims.rim_points[i], rims.rim_points[i + 1]) == doctest::Approx(0.55 * specs[0].d));
+    auto thick = std::vector(1, specs[0]);
+    thick[0].nut = thick[0].head + 5.0 * specs[0].d * (thick[0].nut - thick[0].head).normalized();
+    thick[0].joints_mm = {2.5 * specs[0].d};
+    CHECK(chudware::sim::finer_seats(thick, chudware::sim::kSeatElements, chudware::sim::kSeatNodesStatic, true).rim_points.empty());
     CHECK_FALSE(sliding.contains("bolt_seat_nodes"));
     CHECK_FALSE(yielding.contains("bolt_seat_nodes"));
     const auto many = seats(40, false).second;

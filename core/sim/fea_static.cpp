@@ -5467,9 +5467,40 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 return {fitted, force / area, std::min(1.0, area_at.norm() / area / kHalfDisc),
                         spread.ldlt().solve(force_at - fitted * area_at).norm() / radius};
             };
-            // The few points right at a rim stand for hardly any area and scatter by several percent, so there the slope is
-            // fitted twice as wide and carried on to the rim.
+            // Ten-node elements carry a pressure that bends within a few of them, so a curved surface is fitted, over a zone
+            // wide enough to even out the scatter from point to point. Straight fits read a ball on a block 3 % low, or the
+            // rim of a bolt hole 1 to 2 % high by picking the highest of many scattered points.
+            const auto curved = [&](const Push& centre, double radius) -> std::optional<Reading> {
+                const Eigen::Vector3d u = centre.normal.normalized().unitOrthogonal(), v = centre.normal.normalized().cross(u);
+                using Terms = Eigen::Matrix<double, 6, 1>;  // 1, x, y, x^2, x y, y^2
+                Eigen::Matrix<double, 6, 6> spread = Eigen::Matrix<double, 6, 6>::Zero();
+                Terms force = Terms::Zero(), terms;
+                double pressed = 0.0;
+                for (auto it = std::lower_bound(points_in.begin(), points_in.end(), centre.at(0) - radius,
+                                                [](const Push& e, double x) { return e.at(0) < x; });
+                     it != points_in.end() && it->at(0) <= centre.at(0) + radius; ++it) {
+                    const Eigen::Vector3d away = (it->at - centre.at) / radius;
+                    const double weight = 1.0 - away.norm();
+                    if (weight <= 0.0) continue;
+                    const double x = away.dot(u), y = away.dot(v);
+                    terms << 1.0, x, y, x * x, x * y, y * y;
+                    force += weight * it->force * terms;
+                    spread += weight * it->area * terms * terms.transpose();
+                    if (it->force > 0.0) pressed += weight * it->area;
+                }
+                // Where the parts leave each other the pressure stops short, which no such surface follows.
+                if (pressed < 0.95 * spread(0, 0)) return std::nullopt;
+                // As above: what the points cannot tell stays zero.
+                spread.diagonal().tail<5>().array() += 1e-5 * spread(0, 0);
+                const Terms fit = spread.ldlt().solve(force);
+                return Reading{std::max(0.0, fit(0)), 0.0, pressure(centre, radius).one_sided, std::hypot(fit(1), fit(2)) / radius};
+            };
+            // Elsewhere, and in contacts of few elements, the slope serves. The points right at a rim stand for hardly any area
+            // and scatter by several percent, so they get theirs from twice the width.
             const auto read = [&](const Push& at) {
+                if (tet10 && at.h > 0.0)
+                    for (const double wide : {3.5, 3.0, 2.5, 2.0, 1.5})  // elements
+                        if (const auto found = curved(at, wide * at.h)) return *found;
                 const Reading near_by = pressure(at, kRadius * at.h);
                 return near_by.one_sided > 0.0 ? pressure(at, kRadius * (1.0 + near_by.one_sided) * at.h) : near_by;
             };
@@ -5480,15 +5511,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (here > g.max_contact_pressure_mpa) g.max_contact_pressure_mpa = here, top = &at;
             }
             // A round peak loses in proportion to the area averaged, so twice the area shows the loss. A rise towards a rim
-            // the elements smooth away: bolted discs and rings lacked what the pressure changes over 0.24 to 0.5 of an element.
+            // the elements smooth away: bolted discs lacked what the pressure changes over up to 0.37 of an element.
             if (top) {
-                constexpr double kSmoothed = 0.5;  // of the element
+                constexpr double kSmoothed = 0.4;  // of the element
                 const Reading close = pressure(*top, kRadius * top->h);
                 const double fall = close.average - pressure(*top, kRadius * std::sqrt(2.0) * top->h).average;
                 const double peak = g.max_contact_pressure_mpa, full = close.average + std::max(0.0, fall);
                 const double round = full > 0.0 ? std::max(0.0, 1.0 - peak / full) : 0.0;
-                const double rising = kSmoothed * top->h * read(*top).slope / peak;
-                g.peak_pressure_loss = std::min(1.0, (1.0 - close.one_sided) * round + close.one_sided * rising);
+                const Reading at_top = read(*top);
+                const double rising = kSmoothed * top->h * at_top.slope / peak;
+                g.peak_pressure_loss = std::min(1.0, (1.0 - at_top.one_sided) * round + at_top.one_sided * rising);
             }
         }
         if (frictional) {

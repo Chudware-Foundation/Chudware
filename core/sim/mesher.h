@@ -333,6 +333,9 @@ struct MeshLocalRefine {
   // Contact uses 3*size_mm: two fine layers plus one graded transition layer.
   double max_depth_mm = 0.0;
   std::string label;          // what asked for it, quoted in the mesh note
+  // Places inside that zone that get still smaller elements, by halving what is there. A wish, no contract.
+  std::vector<double> rim_points;
+  double rim_size_mm = 0.0;
 
   bool active() const { return size_mm > 0.0 && !points.empty(); }
 };

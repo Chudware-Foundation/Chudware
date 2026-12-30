@@ -231,7 +231,7 @@ bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& err
     return true;
 }
 
-MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across, double nodes) {
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across, double nodes, bool rims) {
     constexpr double kNodesPerCell = 125.0;
     MeshLocalRefine out;
     double area = 0.0, joints = 0.0, joint_radii = 0.0;
@@ -253,20 +253,29 @@ MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across, d
     out.label = "bolt seats";
     for (const BoltSpec& b : bolts) {
         const Eigen::Vector3d axis = (b.nut - b.head).normalized(), u = axis.unitOrthogonal(), v = axis.cross(u);
-        const auto rings = [&](const Eigen::Vector3d& centre, double upto) {
-            for (double radius = 0.5 * b.d; radius < upto; radius += out.size_mm) {
-                const int around = std::max(8, static_cast<int>(std::ceil(2.0 * kPi * radius / out.size_mm)));
-                for (int k = 0; k < around; ++k) {
-                    const double turn = 2.0 * kPi * k / around;
-                    const Eigen::Vector3d at = centre + radius * (std::cos(turn) * u + std::sin(turn) * v);
-                    out.points.insert(out.points.end(), {at.x(), at.y(), at.z()});
-                }
+        const auto ring = [&](const Eigen::Vector3d& centre, double radius, double size, std::vector<double>& points) {
+            const int around = std::max(8, static_cast<int>(std::ceil(2.0 * kPi * radius / size)));
+            for (int k = 0; k < around; ++k) {
+                const double turn = 2.0 * kPi * k / around;
+                const Eigen::Vector3d at = centre + radius * (std::cos(turn) * u + std::sin(turn) * v);
+                points.insert(points.end(), {at.x(), at.y(), at.z()});
             }
+        };
+        const auto rings = [&](const Eigen::Vector3d& centre, double upto) {
+            for (double radius = 0.5 * b.d; radius < upto; radius += out.size_mm) ring(centre, radius, out.size_mm, out.points);
         };
         rings(b.head, b.seat_radius + out.size_mm);
         if (!b.tapped) rings(b.nut, b.seat_radius + out.size_mm);
         if (room)
-            for (double depth : b.joints_mm) rings(b.head + depth * axis, 0.5 * b.d + 0.5 * out.size_mm);
+            for (double depth : b.joints_mm) {
+                rings(b.head + depth * axis, 0.5 * b.d + 0.5 * out.size_mm);
+                // Between plates thinner than two bolt diameters the pressure rises steeply towards the hole, and these elements
+                // smooth it away: 2 to 4 % low. With halves it is within 1 %. Between thicker ones they already are.
+                const double thinner = b.tapped ? depth : std::min(depth, (b.nut - b.head).norm() - depth);
+                if (!rims || thinner > 2.0 * b.d) continue;
+                out.rim_size_mm = 0.5 * out.size_mm;
+                ring(b.head + depth * axis, 0.55 * b.d, out.rim_size_mm, out.rim_points);
+            }
     }
     return out;
 }

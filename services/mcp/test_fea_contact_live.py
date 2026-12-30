@@ -1017,9 +1017,10 @@ def test_bolted_plates_swing_slower_than_glued_ones(tools):
     shaken = solve("run_fea_frequency_response", sweep_hz=[20, 2000], bolts=bolts)
     assert shaken["ok"], shaken
     # Where memory runs short, one of the two can get larger elements under the bolt than the other, and says so.
+    # Four elements there instead of six moved the first mode by 1.4 %.
     coarser = [[w for w in out["warnings"] if w.startswith("bolt_seats_coarse")] for out in (held, shaken)]
     alike = coarser[0] == coarser[1]
-    assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3 if alike else 1e-2), coarser
+    assert shaken["freqs_hz"][0] == pytest.approx(held["freqs_hz"][0], rel=1e-3 if alike else 2e-2), coarser
     assert not alike or shaken["joint"] == held["joint"]
     tight = shaken["shaking"]["sine"]["bolts"]
     assert tight["verdict"] == "pass", tight

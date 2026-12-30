@@ -5703,4 +5703,8 @@ With `base_motion.force`, `scatter.shaking` varies that force.
 are the same. At a rim the average read 3 to 7 % low. `peak_pressure_loss` allows for a peak at a rim, where the average falls short by more. Names and units are unchanged.
 
 At a rim the slope is now fitted over up to twice that width, because the few points right at the edge scatter by several percent. `peak_pressure_loss` is there
-what the pressure changes over half an element, no longer a multiple of what the average falls.
+what the pressure changes over 0.4 of an element, no longer a multiple of what the average falls.
+
+With ten-node elements the value now comes from a curved surface fitted over 3.5 elements (down to 1.5 near where the parts leave each other). Smaller contacts
+keep the slope. In static studies with bolts, without friction or yielding, joints with a plate thinner
+than two bolt diameters get elements of half the size at the edge of the hole. `bolt_rims: false` leaves them out, as fatigue studies do.

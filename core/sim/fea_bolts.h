@@ -53,7 +53,8 @@ constexpr double kSeatElements = 6.0;
 // The bolts share `nodes`. A study whose frequencies follow, or with friction or yielding, needs the direct solver, which
 // has no memory for more.
 constexpr double kSeatNodes = 100000.0, kSeatNodesStatic = 200000.0;
-MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements, double nodes = kSeatNodes);
+MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements, double nodes = kSeatNodes,
+                             bool rims = false);  // rims: still smaller ones at the edge of the holes between thin plates
 
 // The friction between bolted faces when the study gives none.
 inline constexpr double kBoltFriction = 0.15;

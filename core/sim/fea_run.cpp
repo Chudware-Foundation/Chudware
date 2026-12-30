@@ -1166,7 +1166,9 @@ std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions opt
   if (!finer && seat_elements > 0.0 && study.contains("bolts") && !(contact_interface_size_mm(study) > 0.0) &&
       chudware::sim::parse_bolts(study["bolts"], bolts, unreadable) && !bolts.empty()) {
     find_joints(step_path, bolts);
-    options.local_refine = chudware::sim::finer_seats(bolts, seat_elements, study.value("bolt_seat_nodes", chudware::sim::kSeatNodes));
+    const double nodes = study.value("bolt_seat_nodes", chudware::sim::kSeatNodes);
+    options.local_refine = chudware::sim::finer_seats(bolts, seat_elements, nodes,
+                                                      nodes >= chudware::sim::kSeatNodesStatic && study.value("bolt_rims", true));
   }
   auto mesh = mesh_step_cached(step_path, options);
   if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
@@ -10674,6 +10676,9 @@ inline uint64_t mesh_opts_key(const MeshOptions &options, uint64_t hash) {
                hash);
   hash = fnv1a(&options.local_refine.max_depth_mm,
                sizeof options.local_refine.max_depth_mm, hash);
+  hash = fnv1a(&options.local_refine.rim_size_mm, sizeof options.local_refine.rim_size_mm, hash);
+  if (!options.local_refine.rim_points.empty())
+    hash = fnv1a(options.local_refine.rim_points.data(), options.local_refine.rim_points.size() * sizeof(double), hash);
   if (!options.local_refine.points.empty())
     hash = fnv1a(options.local_refine.points.data(),
                  options.local_refine.points.size() * sizeof(double), hash);

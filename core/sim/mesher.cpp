@@ -3998,6 +3998,15 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   if (options.local_refine.active())
     report_progress("mesh_interface_band_refine", nodal.elements.size());
   deliver_local_contract(loaded, options, h, volume.conforming, nodal, contract);
+  if (options.local_refine.rim_size_mm > 0.0 && !options.local_refine.rim_points.empty()) {
+    MeshOptions rim = options;
+    rim.local_refine = {};
+    rim.local_refine.points = options.local_refine.rim_points;
+    rim.local_refine.size_mm = options.local_refine.rim_size_mm;
+    rim.local_refine.max_depth_mm = 1.5 * rim.local_refine.size_mm;
+    LocalContract wished;
+    deliver_local_contract(loaded, rim, options.local_refine.size_mm, volume.conforming, nodal, wished);
+  }
   if (options.local_refine.active())
     report_progress("mesh_interface_band_extract", nodal.elements.size());
   // Right-handed before anything reads the sign: the quadratic promotion

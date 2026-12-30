@@ -513,7 +513,7 @@ struct FeaContactGroup {
     double contact_area_mm2 = 0.0;
     double max_contact_pressure_mpa = 0.0;
     // About the share that the reported peak lacks. Inside a face: how it falls when averaged over twice the area. At its
-    // rim: what the pressure changes over half an element.
+    // rim: what the pressure changes over 0.4 of an element.
     double peak_pressure_loss = 0.0;
     double max_penetration_mm = 0.0;
     // Friction only (FeaContactReport::friction). `friction_force_n` is the resultant A puts on B,

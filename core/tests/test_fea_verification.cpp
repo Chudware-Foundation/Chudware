@@ -802,7 +802,7 @@ TEST_CASE("contact: pressure under a sphere approaches the Hertz solution") {
             CHECK(std::abs(highest / p0 - 0.620) < (npe == 10 ? 0.06 : 0.12));
             CHECK(std::sqrt(miss / seen) / p0 < (npe == 10 ? 0.07 : 0.22));
             // Elements at the rim are 0.19 to 0.63 of the contact radius here.
-            CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (npe == 10 ? 0.06 : 0.12));
+            CHECK(std::abs(rep.groups[0].max_contact_pressure_mpa / p0 - 1) < (npe == 10 ? 0.02 : 0.12));
             CHECK(std::abs(rep.groups[0].contact_area_mm2 / (kPi * a * a) - 1) < (npe == 10 ? 0.04 : 0.25));
             // The reported loss tells how far quadratic elements read low.
             if (npe == 10)

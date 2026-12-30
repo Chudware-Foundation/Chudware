@@ -395,6 +395,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 const double applied = factor == 0.0 ? 1e-6 * std::max(std::abs(lmin), std::abs(lmax)) : factor;
                 json at = at_load(study, applied), more;
                 at["stress_rate"] = true;
+                at["bolt_rims"] = false;  // they serve the pressure between the parts, which no life comes from
                 at["inside_cycle"] = factor != lmin && factor != lmax;
                 if (!states.empty()) {
                     at["stress_change_from"] = moved;
