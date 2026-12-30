@@ -7401,16 +7401,13 @@ def _apply_orientation_tint(arr, FI, mesh: dict) -> int:
     has, rgb, lam = _orientation_tints(mesh)
     if not has.any():
         return 0
-    vis = FI >= 0
-    fi = FI[vis]
-    sel = has[fi]
-    if not sel.any():
+    at = np.flatnonzero(np.append(has, False)[FI])  # the last entry is for the background, -1
+    if not at.size:
         return 0
-    ys, xs = np.nonzero(vis)
-    ys, xs, f = ys[sel], xs[sel], fi[sel]
-    arr[ys, xs] = np.minimum(255.0, (1.0 - _ORIENT_MIX) * arr[ys, xs]
-                             + _ORIENT_MIX * rgb[f] * lam[f][:, None])
-    return int(sel.sum())
+    pixels = arr.reshape(-1, 3)
+    hue = _ORIENT_MIX * rgb * lam[:, None]
+    pixels[at] = np.minimum(255.0, (1.0 - _ORIENT_MIX) * pixels[at] + hue[FI.ravel()[at]])
+    return int(at.size)
 
 
 _LABEL_CLEARANCE_PX = 3   # gap a label chip keeps from the model silhouette
@@ -7424,11 +7421,12 @@ def _label_keepout(src_rgb=None, FI=None, grow: int = _LABEL_CLEARANCE_PX, backg
     import numpy as np  # noqa: PLC0415
     mask = None
     if src_rgb is not None:
-        a = np.asarray(src_rgb, dtype=np.int16)
+        a = np.asarray(src_rgb)
         if background is None:
             border = np.concatenate((a[0], a[-1], a[:, 0], a[:, -1]))
             background = np.median(border, axis=0)
-        mask = (a != np.asarray(background, dtype=np.int16)).any(axis=2)
+        red, green, blue = (int(c) for c in background)
+        mask = (a[..., 0] != red) | (a[..., 1] != green) | (a[..., 2] != blue)
     if FI is not None:
         mask = (FI >= 0) if mask is None else (mask | (FI >= 0))
     if mask is None:
@@ -7458,20 +7456,21 @@ def _occupied_pixels(W, H, leaders=()):
 
 
 def _clear_positions(forbidden, blocked, bw, bh):
-    """Top-lefts of clear inclusive rectangles on a screen-sized grid. A summed
-    area table checks the entire chip, including its outline, in one lookup."""
+    """Top-lefts of clear inclusive rectangles on a screen-sized grid. Running
+    sums check the entire chip, including its outline, in one lookup."""
     import numpy as np  # noqa: PLC0415
     H, W = blocked.shape
     step = max(2, min(W, H) // 120)
     xs = np.arange(2, W - bw - 1, step)
-    ys = np.arange(2, H - bh - 1, step)[:, None]
-    sat = np.zeros((H + 1, W + 1), dtype=np.int32)
+    ys = np.arange(2, H - bh - 1, step)
     busy = blocked if forbidden is None else blocked | forbidden
-    np.cumsum(busy, axis=0, out=sat[1:, 1:])
-    np.cumsum(sat, axis=1, out=sat)
-    x1, y1 = xs + bw + 1, ys + bh + 1
-    iy, ix = np.nonzero(sat[y1, x1] - sat[ys, x1] - sat[y1, xs] + sat[ys, xs] == 0)
-    return xs[ix], ys[iy, 0]
+    # The busy pixels each chip covers in every row, then in all of its rows.
+    row = np.zeros((H, W + 1), dtype=np.int32)
+    np.cumsum(busy, axis=1, out=row[:, 1:])
+    total = np.zeros((H + 1, len(xs)), dtype=np.int32)
+    np.cumsum(row[:, xs + bw + 1] - row[:, xs], axis=0, out=total[1:])
+    iy, ix = np.nonzero(total[ys + bh + 1] == total[ys])
+    return xs[ix], ys[iy]
 
 
 def _blocked_pixels(occupied, taken):
@@ -7496,13 +7495,17 @@ def _label_route(anchor, bw, bh, forbidden, blocked, faces):
     dx = np.where(above_below, x + bw // 2, np.clip(ax, x, x + bw)) - ax
     dy = np.where(above_below, np.clip(ay, y, y + bh), y + bh // 2) - ay
     dist = np.hypot(dx, dy)
-    order = np.argsort(dist, kind="stable")
-    order = order[dist[order] >= 14]
-    if not order.size:
+    far = np.flatnonzero(dist >= 14)
+    if not far.size:
         return None
-    angles = np.rint(np.arctan2(dy[order], dx[order]) * 90 / np.pi)
-    _, first = np.unique(angles, return_index=True)
-    k = order[first]
+    # The nearest chip of every direction, the first one where several are as near.
+    angles = np.rint(np.arctan2(dy[far], dx[far]) * 90 / np.pi).astype(int) + 90
+    nearest = np.full(181, np.inf)
+    np.minimum.at(nearest, angles, dist[far])
+    ties = np.flatnonzero(dist[far] == nearest[angles])[::-1]
+    first = np.full(181, -1)
+    first[angles[ties]] = far[ties]
+    k = first[first >= 0]
     steps = np.maximum(abs(dx[k]), abs(dy[k]))[:, None]
     t = np.minimum(np.arange(steps.max() + 1) / steps, 1.)
     u = ax + np.rint(dx[k, None] * t).astype(int)
@@ -7510,6 +7513,7 @@ def _label_route(anchor, bw, bh, forbidden, blocked, faces):
     clear = ~blocked[v, u].any(axis=1)
     if not clear.any():
         return None
+    k, u, v = k[clear], u[clear], v[clear]
     cost = dist[k]
     if faces is not None:
         along = faces[v, u]
@@ -7519,7 +7523,7 @@ def _label_route(anchor, bw, bh, forbidden, blocked, faces):
         cost += 12 * (along[:, 1:] != along[:, :-1]).sum(axis=1)
     elif forbidden is not None:
         cost += forbidden[v, u].sum(axis=1)
-    i = k[np.argmin(np.where(clear, cost, np.inf))]
+    i = k[np.argmin(cost)]
     left, top = int(x[i]), int(y[i])
     # Leave a visible break before the chip border.
     scale = 1 - 3 / dist[i]
@@ -7569,8 +7573,21 @@ def _largest_cluster_anchor(mask, occupied, faces, taken) -> Optional[tuple]:
     import numpy as np  # noqa: PLC0415
     blocked = _blocked_pixels(occupied, taken)
     mask = mask & ~blocked
-    runs: list = []
-    parent: list = []
+    rows = np.flatnonzero(mask.any(axis=1))
+    if not rows.size:
+        return None
+    top, bottom = int(rows[0]), int(rows[-1]) + 1
+    columns = np.flatnonzero(mask[top:bottom].any(axis=0))
+    left, right = int(columns[0]), int(columns[-1]) + 1
+    box = np.zeros((bottom - top, right - left + 2), dtype=bool)
+    box[:, 1:-1] = mask[top:bottom, left:right]
+    edges = np.flatnonzero(box[:, 1:] != box[:, :-1])  # start, end, start, end ... of the runs
+    run_y, run_x0 = np.divmod(edges[::2], right - left + 1)
+    run_x1 = run_x0 + edges[1::2] - edges[::2] - 1
+    run_x0 += left
+    run_x1 += left
+    runs = list(zip(run_y.tolist(), run_x0.tolist(), run_x1.tolist()))
+    parent = list(range(len(runs)))
 
     def _find(i: int) -> int:
         while parent[i] != i:
@@ -7578,72 +7595,50 @@ def _largest_cluster_anchor(mask, occupied, faces, taken) -> Optional[tuple]:
             i = parent[i]
         return i
 
-    prev: list = []
-    for y in range(mask.shape[0]):
-        row = mask[y]
-        if not row.any():
-            prev = []
-            continue
-        d = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
-        cur = []
-        for x0, x1 in zip(np.flatnonzero(d == 1).tolist(), (np.flatnonzero(d == -1) - 1).tolist()):
-            i = len(runs)
-            runs.append((y, x0, x1))
-            parent.append(i)
-            for j in prev:
-                if runs[j][1] <= x1 and x0 <= runs[j][2]:
-                    a, b = _find(i), _find(j)
-                    if a != b:
-                        parent[max(a, b)] = min(a, b)
-            cur.append(i)
-        prev = cur
-    if not runs:
-        return None
-    groups: dict = {}
+    above = 0  # the first run that can still touch the current one from the row above
     for i, (y, x0, x1) in enumerate(runs):
-        n = x1 - x0 + 1
-        g = groups.setdefault(_find(i), [0, 0.0, 0.0, []])
-        g[0] += n
-        g[1] += n * (x0 + x1) * 0.5
-        g[2] += n * y
-        g[3].append((y, x0, x1))
-    n, sx, sy, members = max(groups.values(), key=lambda g: g[0])
-    cx, cy = sx / n, sy / n
-    y0 = min(m[0] for m in members)
-    y1 = max(m[0] for m in members)
-    xa = min(m[1] for m in members)
-    xb = max(m[2] for m in members)
-    reg = np.zeros((y1 - y0 + 1, xb - xa + 1), dtype=bool)
-    for y, x0, x1 in members:
-        reg[y - y0, x0 - xa:x1 - xa + 1] = True
-    depth = np.minimum(np.minimum(_run_length(reg, 1, False), _run_length(reg, 1, True)),
-                       np.minimum(_run_length(reg, 0, False), _run_length(reg, 0, True)))
+        while runs[above][0] < y - 1 or (runs[above][0] == y - 1 and runs[above][2] < x0):
+            above += 1
+        j = above
+        while runs[j][0] == y - 1 and runs[j][1] <= x1:
+            a, b = _find(i), _find(j)
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+            j += 1
+    root = np.array([_find(i) for i in range(len(runs))])
+    size = np.bincount(root, weights=run_x1 - run_x0 + 1)
+    mine = root == int(np.argmax(size))  # the region that starts first, where two are as large
+    run_y, run_x0, run_x1 = run_y[mine], run_x0[mine], run_x1[mine]
+    # Every pixel of the region, row by row.
+    length = run_x1 - run_x0 + 1
+    x0 = np.repeat(run_x0, length)
+    xs = x0 + np.arange(len(x0)) - np.repeat(np.cumsum(length) - length, length)
+    ys = np.repeat(run_y, length)
+    y0, xa, xb = int(run_y[0]), int(run_x0.min()), int(run_x1.max()) + 1
+    ys -= y0
+    reg = np.zeros((int(run_y[-1]) - y0 + 1, xb - xa), dtype=bool)
+    reg[ys, xs - xa] = True
+    cx, cy = int(xs.sum()) / len(xs), int(ys.sum()) / len(ys) + (y0 + top)
+    row = np.arange(len(reg), dtype=np.int32)[:, None]
+    over = np.maximum.accumulate(np.where(reg, np.int32(-1), row), axis=0)
+    under = np.minimum.accumulate(np.where(reg, np.int32(len(reg)), row)[::-1], axis=0)[::-1]
+    depth = np.minimum(np.minimum(xs - x0, np.repeat(run_x1, length) - xs) + 1,
+                       np.minimum(row - over, under - row)[ys, xs - xa])
     # Once the dot has ample room, prefer a short path out of the silhouette.
     # Distance to the four outermost pixels ignores enclosed holes as exits.
-    ys, xs = np.nonzero(depth >= min(10, depth.max()))
-    xs, ys = xs + xa, ys + y0
-    model = (faces >= 0) | blocked
-    horizontal = np.minimum(xs - model.argmax(1)[ys],
-                            model.shape[1] - 1 - xs - model[:, ::-1].argmax(1)[ys])
-    vertical = np.minimum(ys - model.argmax(0)[xs],
-                          model.shape[0] - 1 - ys - model[::-1].argmax(0)[xs])
+    roomy = depth >= min(10, int(depth.max()))
+    xs, ys = xs[roomy], ys[roomy]
+    top += y0
+    beside = (faces[top:top + len(reg)] >= 0) | blocked[top:top + len(reg)]
+    along = (faces[:, xa:xb] >= 0) | blocked[:, xa:xb]
+    horizontal = np.minimum(xs - beside.argmax(1)[ys],
+                            beside.shape[1] - 1 - xs - beside[:, ::-1].argmax(1)[ys])
+    ys += top
+    vertical = np.minimum(ys - along.argmax(0)[xs - xa],
+                          along.shape[0] - 1 - ys - along[::-1].argmax(0)[xs - xa])
     cost = np.minimum(horizontal, vertical) + 0.35 * np.hypot(xs - cx, ys - cy)
     k = int(np.argmin(cost))
     return int(xs[k]), int(ys[k])
-
-
-def _run_length(mask, axis: int, reverse: bool):
-    """Per True pixel, how many consecutive True pixels lead up to it (itself included) along
-    `axis`, scanning forward or in `reverse`; 0 on False pixels."""
-    import numpy as np  # noqa: PLC0415
-    m = np.flip(mask, axis=axis) if reverse else mask
-    n = m.shape[axis]
-    shape = [1, 1]
-    shape[axis] = n
-    idx = np.arange(n).reshape(shape)
-    last_off = np.maximum.accumulate(np.where(m, -1, idx), axis=axis)
-    run = np.where(m, idx - last_off, 0)
-    return np.flip(run, axis=axis) if reverse else run
 
 
 def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,

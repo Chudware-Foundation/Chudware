@@ -646,6 +646,12 @@ writing, passing and parsing them took longer than measuring them. `doc_view_met
 numbers to the file named by `out_path`. That takes another quarter off `contact_sheet` and `render_views`, with the
 same rows and the same images.
 
+For a single part, most of the time went into placing the face tags. Each tag looked for its spot by scanning
+the whole tile row by row in Python. It now looks only at the area of its own face, and finds the nearest free
+place in each direction without sorting them all: about 8 ms a tag instead of 18. `render_views` of a small
+bracket takes 1.9 s instead of 2.2 s, and of 30 components 4.5 s instead of 5.8 s (best of two alternating
+runs beside other work). All 19 images compared are the same pixel for pixel.
+
 ### Fastener and BOM checks of an assembly
 
 `fastener_check`, `tool_access_check` and `bom_consistency_check` read the round and flat faces of every
