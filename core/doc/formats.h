@@ -33,6 +33,9 @@
 
 #include <TopoDS_Shape.hxx>
 
+class DESTEP_Parameters;
+class STEPControl_Writer;
+
 namespace chudware::doc {
 
 // Detect the format code from a path's extension: "step"/"iges"/"brep"/"stl"/"obj"/
@@ -239,6 +242,16 @@ public:
 private:
     std::map<std::pair<const void*, int>, StepUnit> decided_;
 };
+
+// Whether a solid occurs more than once in `units`, under different Locations, and can be written
+// once: OCCT shares by TShape alone, so not when one occurs both forward and reversed.
+bool repeats_a_solid(const std::vector<TopoDS_Shape>& units);
+
+// Transfer `units` as a STEP assembly: each distinct solid once, each occurrence as a usage of it
+// with its own placement. `labels`, one per unit or none, name the occurrences (empty: no name).
+bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params,
+                            const std::vector<TopoDS_Shape>& units,
+                            const std::vector<std::string>& labels = {});
 
 // Serialize a shape to a base64-encoded OCCT BREP blob, and back. Used to BAKE imported
 // geometry directly into the .step+ container (document.json) so a saved assembly no
