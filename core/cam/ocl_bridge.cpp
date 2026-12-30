@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <thread>
+#include <utility>
 
 #ifdef CHUDWARE_WITH_OCL
 #include "ballcutter.hpp"
@@ -17,11 +17,12 @@
 #include "compositecutter.hpp"
 #include "conecutter.hpp"
 #include "cylcutter.hpp"
+#include "fiber.hpp"
+#include "interval.hpp"
 #include "numeric.hpp"
 #include "point.hpp"
 #include "stlsurf.hpp"
 #include "triangle.hpp"
-#include "waterline.hpp"
 #endif
 
 namespace chudware {
@@ -33,6 +34,58 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
+// OpenCAMLib ignores corners higher than a cutter's length. The shank stops the tool there too.
+constexpr double kShank = 1e6;
+
+// Where a cutter pushed along `f` meets the face of `t`: the point `normal_length` along the
+// face normal and `xy_length` along its horizontal direction from the cutter's axis, `height`
+// above the tip. Upstream's generalFacetPush asks whether that point lies in the triangle as
+// seen from above. A wall has no area there, so rounding decided, and the cutter stopped at
+// places the wall never reaches.
+bool face_push(double normal_length, double height, double xy_length, const ocl::Fiber& f,
+               ocl::Interval& i, const ocl::Triangle& t) {
+    ocl::Point n = t.upNormal();
+    if (n.zParallel()) return false;  // a level face cannot stop a level push
+    n.normalize();
+    ocl::Point level(n.x, n.y, 0);
+    level.xyNormalize();
+    const ocl::Point e1 = t.p[1] - t.p[0], e2 = t.p[2] - t.p[0];
+    const double d11 = e1.dot(e1), d12 = e1.dot(e2), d22 = e2.dot(e2), area = d11 * d22 - d12 * d12;
+    if (!(area > 0)) return false;
+    const double along = n.dot(f.dir);
+    if (std::fabs(along) < 1e-12) return false;
+    bool hit = false;
+    // A wall stops the cutter from both sides, any other face only from above.
+    for (const double side : {1.0, -1.0}) {
+        const ocl::Point from = f.p1 + ocl::Point(0, 0, height) - side * normal_length * n - side * xy_length * level;
+        const double s = n.dot(t.p[0] - from) / along;
+        ocl::CCPoint cc(from + s * f.dir);
+        const ocl::Point q = cc - t.p[0];
+        const double q1 = q.dot(e1), q2 = q.dot(e2);
+        const double u = (d22 * q1 - d12 * q2) / area, v = (d11 * q2 - d12 * q1) / area;
+        if (u > 0 && v > 0 && u + v < 1) {
+            cc.type = ocl::FACET;
+            i.update(s / (f.p2 - f.p1).norm(), cc);
+            hit = true;
+        }
+        if (n.z > 1e-9) break;
+    }
+    return hit;
+}
+
+// An upstream cutter with that push.
+template <class Cutter>
+class WallPush : public Cutter {
+public:
+    using Cutter::Cutter;
+    bool facetPush(const ocl::Fiber& f, ocl::Interval& i, const ocl::Triangle& t) const override {
+        return face_push(this->normal_length, this->center_height, this->xy_normal_length, f, i, t);
+    }
+};
+using CylCutter = WallPush<ocl::CylCutter>;
+using BallCutter = WallPush<ocl::BallCutter>;
+using BullCutter = WallPush<ocl::BullCutter>;
+
 // OpenCAMLib's ConeCutter::facetDrop (pinned commit 1a450b7, upstream issue #187) stops at
 // the tip contact and places the rim `length` instead of `center_height` above the tip, so
 // on a facet steeper than the cone it reports the tip touching and the cutter drops into
@@ -41,7 +94,31 @@ constexpr double kPi = 3.14159265358979323846;
 // vertices, push-cutter) to upstream.
 class ExactConeCutter : public ocl::ConeCutter {
 public:
-    ExactConeCutter(double d, double half_angle) : ocl::ConeCutter(d, half_angle) {}
+    // Upstream puts `length` where its drop onto a sloped edge needs the height of the cone,
+    // finds the contact in the wrong place and leaves the tip too low.
+    ExactConeCutter(double d, double half_angle) : ocl::ConeCutter(d, half_angle) { length = center_height; }
+    // As upstream, but the shank above the cone has no end.
+    bool vertexPush(const ocl::Fiber& f, ocl::Interval& i, const ocl::Triangle& t) const override {
+        bool hit = false;
+        for (const ocl::Point& p : t.p) {
+            if (p.z < f.p1.z) continue;
+            const ocl::Point on = p.xyClosestPoint(f.p1, f.p2);
+            const double q = (p - on).xyNorm(), w = width(p.z - f.p1.z);
+            if (q > w) continue;
+            const double reach = std::sqrt(w * w - q * q);
+            ocl::CCPoint cc(p, ocl::VERTEX);
+            ocl::Point ahead = on + reach * f.dir, behind = on - reach * f.dir;
+            i.updateUpper(f.tval(ahead), cc);
+            i.updateLower(f.tval(behind), cc);
+            hit = true;
+        }
+        return hit;
+    }
+    bool facetPush(const ocl::Fiber& f, ocl::Interval& i, const ocl::Triangle& t) const override {
+        const bool tip = face_push(0, 0, 0, f, i, t);
+        const bool rim = face_push(0, center_height, radius, f, i, t);
+        return tip || rim;
+    }
     bool facetDrop(ocl::CLPoint& cl, const ocl::Triangle& t) const override {
         ocl::Point n = t.upNormal();
         if (ocl::isZero_tol(n.z)) return false;  // vertical facet: edges and vertices only
@@ -62,31 +139,198 @@ public:
     }
 };
 
-// Whether (x, y, z) lies inside the closed mesh: crossings of a ray going up from it.
-bool inside_solid(const TriMesh& m, double x, double y, double z) {
-    // Off-grid nudge so the ray does not run exactly through a shared edge or vertex.
-    x += 1.234567e-7;
-    y += 2.345678e-7;
-    int crossings = 0;
-    for (const auto& t : m.tris) {
-        const Vec3& a = m.verts[t[0]];
-        const Vec3& b = m.verts[t[1]];
-        const Vec3& c = m.verts[t[2]];
-        const double d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-        if (std::fabs(d) < 1e-15) continue;  // vertical or degenerate: the ray grazes it
-        const double u = ((x - a.x) * (c.y - a.y) - (c.x - a.x) * (y - a.y)) / d;
-        const double v = ((b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y)) / d;
-        if (u < 0 || v < 0 || u + v > 1) continue;
-        if (a.z + u * (b.z - a.z) + v * (c.z - a.z) > z) ++crossings;
+// Tells whether a point lies inside a closed mesh, from the crossings of a ray going up from it.
+class SolidTest {
+public:
+    explicit SolidTest(const TriMesh& m) : mesh_(m) {
+        double hi = -1e300;
+        for (const Vec3& v : m.verts) {
+            lo_ = std::min(lo_, v.y);
+            hi = std::max(hi, v.y);
+        }
+        // Strips along X, each with the triangles that reach into it.
+        const int n = std::clamp(static_cast<int>(m.tris.size() / 16), 1, 1024);
+        width_ = std::max((hi - lo_) / n, 1e-9);
+        strips_.resize(n);
+        for (std::size_t k = 0; k < m.tris.size(); ++k) {
+            const auto [a, b] = std::minmax({m.verts[m.tris[k][0]].y, m.verts[m.tris[k][1]].y,
+                                             m.verts[m.tris[k][2]].y});
+            for (int s = strip(a - 1e-6), last = strip(b + 1e-6); s <= last; ++s) strips_[s].push_back(k);
+        }
     }
-    return crossings % 2 == 1;
-}
 
-double clamp_threads() {
-    // Leave one core for the GUI and the daemon's other work.
-    unsigned n = std::thread::hardware_concurrency();
-    return n > 1 ? n - 1 : 1;
-}
+    bool inside(double x, double y, double z) const {
+        // Off-grid nudge so the ray does not run exactly through a shared edge or vertex.
+        x += 1.234567e-7;
+        y += 2.345678e-7;
+        int crossings = 0;
+        for (const std::size_t k : strips_[strip(y)]) {
+            const auto& t = mesh_.tris[k];
+            const Vec3& a = mesh_.verts[t[0]];
+            const Vec3& b = mesh_.verts[t[1]];
+            const Vec3& c = mesh_.verts[t[2]];
+            const double d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+            if (std::fabs(d) < 1e-15) continue;  // vertical or degenerate: the ray grazes it
+            const double u = ((x - a.x) * (c.y - a.y) - (c.x - a.x) * (y - a.y)) / d;
+            const double v = ((b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y)) / d;
+            if (u < 0 || v < 0 || u + v > 1) continue;
+            if (a.z + u * (b.z - a.z) + v * (c.z - a.z) > z) ++crossings;
+        }
+        return crossings % 2 == 1;
+    }
+
+private:
+    int strip(double y) const {
+        return static_cast<int>(std::clamp((y - lo_) / width_, 0.0, strips_.size() - 1.0));
+    }
+
+    const TriMesh& mesh_;
+    double lo_ = 1e300, width_ = 1.0;
+    std::vector<std::vector<std::size_t>> strips_;
+};
+
+// The closed loops a cutter's tip follows at one height while it touches the part, as
+// ocl::Waterline finds them: push the cutter along a grid of lines in X and in Y, and each line
+// has stretches where the cutter would be in the part. The ends of those are the points of the
+// loops.
+//
+// Upstream joins them through a graph of every place where two stretches cross, over the whole
+// area of the part (run()); its lighter graph (run2()) reads past the end of its lists on some
+// parts. The graph is not needed: a loop goes from an end along its stretch to the first
+// crossing, turns right there and at every crossing after it, and the next end it meets is its
+// next point.
+class Waterliner {
+public:
+    Waterliner(const ocl::STLSurf& surf, const ocl::MillingCutter& cutter) : surf_(surf), cutter_(cutter) {
+        for (const ocl::Triangle& t : surf.tris) tris_.push_back(&t);
+    }
+
+    std::vector<std::vector<ocl::Point>> loops(double z, double sampling) const {
+        const double r = cutter_.getRadius();
+        const ocl::Point lo(surf_.bb.minpt.x - 2 * r, surf_.bb.minpt.y - 2 * r, z);
+        const ocl::Point hi(surf_.bb.maxpt.x + 2 * r, surf_.bb.maxpt.y + 2 * r, z);
+        // Everything above the tip counts, however high. Upstream looks only as far up as the
+        // cutter's length, which its composite cutters never set.
+        std::vector<const ocl::Triangle*> reach;
+        for (const ocl::Triangle* t : tris_)
+            if (t->bb.maxpt.z >= z) reach.push_back(t);
+        const Lines lines[2] = {push(reach, lo, hi, sampling, true), push(reach, lo, hi, sampling, false)};
+        std::vector<std::vector<ocl::Point>> out;
+        std::vector<char> seen[2] = {std::vector<char>(lines[0].count * 2, 0),
+                                     std::vector<char>(lines[1].count * 2, 0)};
+        for (int axis = 0; axis < 2; ++axis)
+            for (int k = 0; k < static_cast<int>(lines[axis].at.size()); ++k)
+                for (const Stretch& s : lines[axis].on[k])
+                    for (int up = 0; up < 2; ++up)
+                        if (!seen[axis][s.id * 2 + up]) out.push_back(trace(lines, seen, axis, k, &s, up));
+        return out;
+    }
+
+private:
+    struct Stretch {
+        double lo, hi;
+        ocl::Point ends[2];
+        std::size_t id;
+    };
+    struct Lines {
+        std::vector<double> at;                // where each line lies across its own direction
+        std::vector<std::vector<Stretch>> on;  // its stretches, in order along it
+        std::size_t count = 0;
+        // The stretch of line `k` that `v` lies in, or null.
+        const Stretch* find(int k, double v) const {
+            const auto& all = on[k];
+            auto it = std::lower_bound(all.begin(), all.end(), v,
+                                       [](const Stretch& s, double x) { return s.hi <= x; });
+            return it != all.end() && it->lo < v ? &*it : nullptr;
+        }
+    };
+
+    // Pushes the cutter along every line of one direction.
+    Lines push(const std::vector<const ocl::Triangle*>& reach, const ocl::Point& lo, const ocl::Point& hi,
+               double sampling, bool along_x) const {
+        const double from = along_x ? lo.y : lo.x, to = along_x ? hi.y : hi.x, r = cutter_.getRadius();
+        const int n = std::max(1, static_cast<int>((to - from) / sampling));
+        Lines out;
+        double at = from;
+        for (int k = 0; k <= n; ++k, at += (to - from) / n) out.at.push_back(at);
+        out.on.resize(out.at.size());
+        // A few neighbouring lines at a time, which share most of their triangles.
+        constexpr int kTogether = 8;
+        pool::shared().parallel_for((n + kTogether) / kTogether, [&](int part) {
+            const int first = part * kTogether, last = std::min(first + kTogether - 1, n);
+            struct Near {
+                double lo, hi;
+                const ocl::Triangle* tri;
+            };
+            std::vector<Near> near;
+            for (const ocl::Triangle* t : reach) {
+                const double a = along_x ? t->bb.minpt.y : t->bb.minpt.x;
+                const double b = along_x ? t->bb.maxpt.y : t->bb.maxpt.x;
+                if (a <= out.at[last] + r && b >= out.at[first] - r) near.push_back({a, b, t});
+            }
+            std::vector<std::pair<double, double>> touch;
+            for (int k = first; k <= last; ++k) {
+                const double v = out.at[k];
+                const ocl::Fiber line = along_x ? ocl::Fiber({lo.x, v, lo.z}, {hi.x, v, lo.z})
+                                                : ocl::Fiber({v, lo.y, lo.z}, {v, hi.y, lo.z});
+                touch.clear();
+                for (const Near& t : near) {
+                    if (t.lo > v + r || t.hi < v - r) continue;
+                    ocl::Interval i;
+                    cutter_.pushCutter(line, i, *t.tri);
+                    if (!i.empty()) touch.push_back({i.lower, i.upper});
+                }
+                std::sort(touch.begin(), touch.end());
+                for (size_t a = 0; a < touch.size();) {
+                    const double t0 = touch[a].first;
+                    double t1 = touch[a].second;
+                    for (++a; a < touch.size() && touch[a].first <= t1; ++a) t1 = std::max(t1, touch[a].second);
+                    const ocl::Point p = line.point(t0), q = line.point(t1);
+                    const double a0 = along_x ? p.x : p.y, a1 = along_x ? q.x : q.y;
+                    if (a0 < a1) out.on[k].push_back({a0, a1, {p, q}, 0});  // nothing crosses a point
+                }
+            }
+        });
+        for (auto& on : out.on)
+            for (Stretch& s : on) s.id = out.count++;
+        return out;
+    }
+
+    // The loop through one end (`up`: the upper one) of stretch `s` on line `k`.
+    static std::vector<ocl::Point> trace(const Lines (&lines)[2], std::vector<char> (&seen)[2],
+                                         int axis, int k, const Stretch* s, int up) {
+        std::vector<ocl::Point> loop;
+        while (!seen[axis][s->id * 2 + up]) {
+            seen[axis][s->id * 2 + up] = 1;
+            loop.push_back(s->ends[up]);
+            // Back along the stretch, from before the first line that crosses it.
+            const auto& across = lines[1 - axis].at;
+            int step = up ? -1 : 1;
+            int m = static_cast<int>(
+                up ? std::lower_bound(across.begin(), across.end(), s->hi) - across.begin()
+                   : std::upper_bound(across.begin(), across.end(), s->lo) - across.begin() - 1);
+            for (;;) {
+                const Lines& other = lines[1 - axis];
+                const Stretch* crossing = nullptr;
+                for (m += step; m >= 0 && m < static_cast<int>(other.at.size()) &&
+                                other.at[m] > s->lo && other.at[m] < s->hi; m += step)
+                    if ((crossing = other.find(m, lines[axis].at[k]))) break;
+                if (!crossing) break;
+                // Right turn: +x to -y to -x to +y.
+                if (axis == 0) step = -step;
+                axis = 1 - axis;
+                std::swap(k, m);
+                s = crossing;
+            }
+            up = step > 0;
+        }
+        return loop;
+    }
+
+    const ocl::STLSurf& surf_;
+    const ocl::MillingCutter& cutter_;
+    std::vector<const ocl::Triangle*> tris_;
+};
 
 // The triangles a cutter of radius `reach` can touch from each cell of an XY grid, highest
 // first, so a drop can stop at the first triangle that lies below the cutter.
@@ -177,7 +421,8 @@ struct OclSurface::Impl {
     const ocl::MillingCutter* cutter = nullptr;
     double lift = 0.0;  // the grown cutter's tip sits this far below the real tool's tip
     std::unique_ptr<DropGrid> grid;
-    std::unique_ptr<ocl::Waterline> water;  // built on first use: its two k-d trees cost
+    std::unique_ptr<Waterliner> water;  // both built on first use
+    std::unique_ptr<SolidTest> solid;
 
     template <class C, class... A>
     C* own(A&&... args) {
@@ -190,7 +435,7 @@ struct OclSurface::Impl {
     // widens to diameter d2 (OpenCAMLib's BallConeCutter layout, built from owned parts).
     const ocl::MillingCutter* ball_cone(double d1, double d2, double half) {
         auto* comp = own<ocl::CompositeCutter>();
-        auto* ball = own<ocl::BallCutter>(d1, 1.0);
+        auto* ball = own<BallCutter>(d1, kShank);
         auto* cone = own<ExactConeCutter>(d2, half);
         const double r1 = d1 * 0.5, r2 = d2 * 0.5;
         const double rcontact = r1 * std::cos(half);
@@ -212,26 +457,25 @@ std::unique_ptr<OclSurface> OclSurface::make(const TriMesh& mesh, const Tool& to
     const double s = std::max(0.0, stock_to_leave);
     const double d = tool.diameter, r = d * 0.5;
     const double cr = std::clamp(tool.corner_radius, 0.0, r);
-    const double len = std::max(tool.flute_length, d);
     switch (tool.type) {
         case ToolType::EndmillFlat: case ToolType::SlotMill: case ToolType::FaceMill:
-            impl->cutter = s > 0 ? (ocl::MillingCutter*)impl->own<ocl::BullCutter>(d + 2 * s, s, len)
-                                 : impl->own<ocl::CylCutter>(d, len);
+            impl->cutter = s > 0 ? (ocl::MillingCutter*)impl->own<BullCutter>(d + 2 * s, s, kShank)
+                                 : impl->own<CylCutter>(d, kShank);
             break;
         case ToolType::EndmillBall:
             if (tool.taper_angle > 0 && tool.taper_angle < 45 && tool.shank_diameter > d)
                 impl->cutter = impl->ball_cone(d + 2 * s, tool.shank_diameter + 2 * s,
                                                tool.taper_angle * kPi / 180.0);
             else
-                impl->cutter = impl->own<ocl::BallCutter>(d + 2 * s, len);
+                impl->cutter = impl->own<BallCutter>(d + 2 * s, kShank);
             break;
         case ToolType::EndmillBull:
             if (cr >= r - 1e-9)
-                impl->cutter = impl->own<ocl::BallCutter>(d + 2 * s, len);
+                impl->cutter = impl->own<BallCutter>(d + 2 * s, kShank);
             else if (cr + s <= 1e-9)
-                impl->cutter = impl->own<ocl::CylCutter>(d, len);
+                impl->cutter = impl->own<CylCutter>(d, kShank);
             else
-                impl->cutter = impl->own<ocl::BullCutter>(d + 2 * s, cr + s, len);
+                impl->cutter = impl->own<BullCutter>(d + 2 * s, cr + s, kShank);
             break;
         case ToolType::VBit: case ToolType::ChamferMill: case ToolType::SpotDrill:
         case ToolType::CenterDrill: {
@@ -349,19 +593,13 @@ std::vector<Vec3> OclSurface::drop_path(const Path2& path, double floor_z, doubl
 std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
     std::vector<Path2> out;
     if (!impl_->water) {
-        impl_->water = std::make_unique<ocl::Waterline>();
-        impl_->water->setCutter(impl_->cutter);
-        impl_->water->setSTL(impl_->surf);
-        impl_->water->setThreads((unsigned)clamp_threads());
+        impl_->water = std::make_unique<Waterliner>(impl_->surf, *impl_->cutter);
+        impl_->solid = std::make_unique<SolidTest>(impl_->mesh);
     }
-    impl_->water->reset();
-    impl_->water->setSampling(std::max(sampling, 1e-3));
-    impl_->water->setZ(z - impl_->lift);
-    impl_->water->run();
     const auto before = [](const Vec2& a, const Vec2& b) {
         return a.x != b.x ? a.x < b.x : a.y < b.y;
     };
-    for (const auto& loop : impl_->water->getLoops()) {
+    for (const auto& loop : impl_->water->loops(z - impl_->lift, std::max(sampling, 1e-3))) {
         Path2 p;
         p.reserve(loop.size());
         for (const auto& q : loop) {
@@ -371,8 +609,7 @@ std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
         while (p.size() > 1 && std::hypot(p.front().x - p.back().x, p.front().y - p.back().y) < 1e-9)
             p.pop_back();
         if (p.size() < 3) continue;
-        // OpenCAMLib keeps its points ordered by memory address, so where a loop starts and
-        // which loop comes first change from run to run. The same part must cut the same way.
+        // Every loop starts at its lowest point in X, and the loops come in that order.
         size_t first = 0;
         for (size_t i = 1; i < p.size(); ++i)
             if (before(p[i], p[first])) first = i;
@@ -382,7 +619,6 @@ std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
     std::sort(out.begin(), out.end(), [&](const Path2& a, const Path2& b) {
         return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), before);
     });
-    impl_->water->reset();
     // OpenCAMLib works on surfaces, not solids: inside a closed part the tool also
     // "fits", and those loops come back too. A loop is real when the space on its free
     // side (outside a loop nested an even number of times, inside an odd one) is not
@@ -406,7 +642,7 @@ std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
             const double eps = std::min(1e-3, len * 0.25);
             const double fx = (a.x + b.x) * 0.5 - side * eps * (b.y - a.y) / len;
             const double fy = (a.y + b.y) * 0.5 + side * eps * (b.x - a.x) / len;
-            ++(inside_solid(impl_->mesh, fx, fy, z) ? inside : free);
+            ++(impl_->solid->inside(fx, fy, z) ? inside : free);
         }
         if (free == kMajority) real.push_back(p);
     }
