@@ -614,6 +614,10 @@ Every DFM check groups the round faces of one hole by comparing them with the ho
 those now drop out on plain numbers, before any array arithmetic. On a plate with 196 equal holes `dfm_check`
 for FDM takes 0.96 s instead of 1.64 s (best of three alternating runs), with the same groups on 300 random parts.
 
+A check tries each proposed fix on a copy of the part. It saved the unchanged part again for every trial, up to
+five times. All trials now open the same saved copy until the part changes. On a plate with 196 holes, four
+bosses and rounded edges that takes about 1.2 s off a `dfm_check` of 7 to 11 s, with the same answers.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other

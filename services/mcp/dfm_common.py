@@ -32,6 +32,7 @@ import contextlib
 import math
 import os
 import tempfile
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
 
@@ -449,6 +450,11 @@ class DfmContext:
 
 # ----------------------------------------------------------------------------- shadow clone
 
+def _unlink(path: str) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
 class ShadowSource:
     """A saved snapshot of the live document from which throw-away clones are opened.
 
@@ -459,11 +465,13 @@ class ShadowSource:
     def __init__(self, doc_id: str):
         self.doc_id = doc_id
         self._path: Optional[str] = None
+        self._remove: Callable[[], Any] = lambda: None
 
     def __enter__(self) -> "ShadowSource":
         fd, path = tempfile.mkstemp(prefix="chudware_dfm_", suffix=".step+")
         os.close(fd)
         self._path = path
+        self._remove = weakref.finalize(self, _unlink, path)  # also when nobody calls __exit__
         try:
             cb.call("doc_save", {"doc_id": self.doc_id, "path": path, "preserve_path": True})
         except Exception:
@@ -472,10 +480,8 @@ class ShadowSource:
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        if self._path:
-            with contextlib.suppress(OSError):
-                os.unlink(self._path)
-            self._path = None
+        self._remove()
+        self._path = None
 
     @contextlib.contextmanager
     def clone(self) -> Iterator[str]:

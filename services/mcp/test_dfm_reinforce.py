@@ -1,4 +1,6 @@
 """Reinforcement proposals preserve the source and are remeasured on a shadow."""
+import os
+
 import pytest
 
 from services.mcp import core_bridge as cb
@@ -84,7 +86,7 @@ def test_row_fixes_require_build_and_same_check_remeasurement(monkeypatch, build
         assert fresh.options["verify_fixes"] is False
         assert fresh._cache == {}
         return {"check": "wall", "status": "fail" if fresh.doc_id == "original" else after_status}
-    def verify(doc, ops, measure, source):
+    def verify(doc, ops, measure, source, saved):
         assert doc == "original"
         assert ops == [{"op": "edit_feature", "id": "f1"}]
         return {"builds": builds, "before": measure("original"), "after": measure("clone"),
@@ -103,8 +105,12 @@ def test_fix_trials_measure_the_source_once_and_stop_at_their_time_limit(monkeyp
     answers = {"eval_mass": {"volume_mm3": 10.0},
                "doc_open": {"doc_id": "clone"},
                "doc_apply_ops": {"rebuild": {"feature_status": [{"id": "f1", "ok": True}]}}}
-    monkeypatch.setattr(dfm_fix_verify.cb, "call", lambda method, params=None: (
-        {"revision": revision[0]} if method == "doc_tree" else answers.get(method, {})))
+    copies = []
+    def call(method, params=None):
+        if method == "doc_save":
+            copies.append(params["path"])
+        return {"revision": revision[0]} if method == "doc_tree" else answers.get(method, {})
+    monkeypatch.setattr(dfm_fix_verify.cb, "call", call)
     measured = []
     def measure(doc):
         measured.append(doc)
@@ -115,9 +121,14 @@ def test_fix_trials_measure_the_source_once_and_stop_at_their_time_limit(monkeyp
     assert first["builds"] is second["builds"] is True
     assert measured == ["original", "clone", "clone"]
     assert second["before"] == first["before"] == 1
+    trials.verify([{"op": "y"}])  # another check of the same document
+    assert len(copies) == 1 and os.path.exists(copies[0])
     revision[0] = 5
     trials.verify([{"op": "z"}], measure, "wall")
     assert measured[-2:] == ["original", "clone"]
+    assert len(copies) == 2 and not os.path.exists(copies[0])
+    del trials
+    assert not os.path.exists(copies[1])
 
     spent = dfm_fix_verify.FixTrials("original", seconds=0.0)
     late = spent.verify([{"op": "x"}], measure, "wall")

@@ -107,8 +107,9 @@ def _verified_corner(ctx, op, point, minimum, target):
     from services.mcp.dfm_fix_verify import verify_fix_ops
 
     def measure(doc_id):
-        clone = DfmContext(doc_id, ctx.process, ctx.profile, ctx.direction,
-                           ctx.direction_source, options=ctx.options)
+        clone = ctx if doc_id == ctx.doc_id else DfmContext(
+            doc_id, ctx.process, ctx.profile, ctx.direction,
+            ctx.direction_source, options=ctx.options)
         data = _edge_data(clone)
         candidates = []
         for blend in data.get("concave_blends", []):
@@ -123,7 +124,7 @@ def _verified_corner(ctx, op, point, minimum, target):
                                        "face_sid": blend.get("face_sid")})
         return candidates
 
-    evidence = verify_fix_ops(ctx.doc_id, [op], measure)
+    evidence = verify_fix_ops(ctx.doc_id, [op], measure, saved=ctx.fix_trials().saved)
     before = evidence.get("before") or []
     after = evidence.get("after") or []
     measured = max((x["radius_mm"] for x in after), default=0)

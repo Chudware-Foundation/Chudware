@@ -13,13 +13,14 @@ FIX_TRIALS_S = 60.0
 
 class FixTrials:
     """The fix trials of one check on one document. They share a time limit, and the
-    unchanged document is measured once per check rather than once per trial."""
+    unchanged document is saved once, and measured once per check, rather than per trial."""
 
     def __init__(self, doc_id, seconds=FIX_TRIALS_S):
         self.doc_id = doc_id
         self._seconds = seconds
         self._spent = 0.0
         self._source = {}
+        self.saved = {}
 
     def verify(self, ops, measure=None, key=None):
         """``verify_fix_ops``; ``key`` names what ``measure`` measures on the source."""
@@ -29,7 +30,8 @@ class FixTrials:
                            "dfm_check(checks=[...]) to try it.")
         started = time.monotonic()
         try:
-            return verify_fix_ops(self.doc_id, ops, measure, self._source.setdefault(key, {}))
+            return verify_fix_ops(self.doc_id, ops, measure, self._source.setdefault(key, {}),
+                                  self.saved)
         finally:
             self._spent += time.monotonic() - started
 
@@ -41,16 +43,28 @@ def _result(error=None):
                              "assembly_interference": "not_evaluated"}, "error": error}
 
 
-def verify_fix_ops(doc_id, ops, measure=None, source=None):
+def _saved_copy(doc_id, revision, saved):
+    """The ``ShadowSource`` of this revision, kept in ``saved`` for the next trial. The file
+    goes when ``saved`` does, or as soon as the document changes."""
+    if saved.get("revision") != revision:
+        saved.clear()
+        shadow = ShadowSource(doc_id).__enter__()
+        saved.update(revision=revision, shadow=shadow)
+    return saved["shadow"]
+
+
+def verify_fix_ops(doc_id, ops, measure=None, source=None, saved=None):
     """Build ops in a shadow clone and optionally measure both documents.
 
     ``measure`` is a callable accepting a document ID and returning JSON evidence.
     A successful build alone is not proof of an intended geometric effect; callers
     must compare before and after when claiming an effect was verified.
-    ``source`` keeps the source's measurements for later trials at the same revision.
+    ``source`` keeps the source's measurements, and ``saved`` the copy that clones are
+    opened from, for later trials at the same revision.
     """
     result = _result()
     source = {} if source is None else source
+    saved = {} if saved is None else saved
     try:
         revision = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("revision")
         if revision is None:
@@ -66,29 +80,28 @@ def verify_fix_ops(doc_id, ops, measure=None, source=None):
             source["revision"] = revision
         result["before"] = source.get("measured")
         before_volume = source["volume"]
-        with ShadowSource(doc_id) as shadow:
-            with shadow.clone() as clone:
-                response = cb.call("doc_apply_ops", {"doc_id": clone, "ops": ops, "with_tess": False}) or {}
-                rebuild = response.get("rebuild") or {}
-                statuses = rebuild.get("feature_status") or []
-                failed = [s for s in statuses if isinstance(s, dict)
-                          and (s.get("ok") is False or s.get("rolled_back") is True)]
-                result["side_effects"]["failed_features"] = failed
-                result["side_effects"]["feature_status"] = statuses
-                if (response.get("ok") is False or response.get("rejected_tree")
-                        or rebuild.get("ok") is False or failed or not statuses):
-                    result["builds"] = False
-                    result["error"] = response.get("error") or "Clone rebuild failed or returned no feature status"
-                else:
-                    result["builds"] = True
-                    if measure is not None:
-                        result["after"] = measure(clone)
-                    try:
-                        after_volume = num((cb.call("eval_mass", {"doc_id": clone}) or {}).get("volume_mm3"))
-                        if before_volume is not None and after_volume is not None:
-                            result["side_effects"]["volume_delta_mm3"] = after_volume - before_volume
-                    except Exception:  # noqa: BLE001 -- volume is optional evidence
-                        pass
+        with _saved_copy(doc_id, revision, saved).clone() as clone:
+            response = cb.call("doc_apply_ops", {"doc_id": clone, "ops": ops, "with_tess": False}) or {}
+            rebuild = response.get("rebuild") or {}
+            statuses = rebuild.get("feature_status") or []
+            failed = [s for s in statuses if isinstance(s, dict)
+                      and (s.get("ok") is False or s.get("rolled_back") is True)]
+            result["side_effects"]["failed_features"] = failed
+            result["side_effects"]["feature_status"] = statuses
+            if (response.get("ok") is False or response.get("rejected_tree")
+                    or rebuild.get("ok") is False or failed or not statuses):
+                result["builds"] = False
+                result["error"] = response.get("error") or "Clone rebuild failed or returned no feature status"
+            else:
+                result["builds"] = True
+                if measure is not None:
+                    result["after"] = measure(clone)
+                try:
+                    after_volume = num((cb.call("eval_mass", {"doc_id": clone}) or {}).get("volume_mm3"))
+                    if before_volume is not None and after_volume is not None:
+                        result["side_effects"]["volume_delta_mm3"] = after_volume - before_volume
+                except Exception:  # noqa: BLE001 -- volume is optional evidence
+                    pass
         current = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("revision")
         if current != revision:
             result["builds"] = None
