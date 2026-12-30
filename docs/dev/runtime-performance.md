@@ -493,9 +493,10 @@ crossings remember earlier questions, so line ends then depend on the grouping. 
 
 ### Making a drawing of a large assembly
 
-`drawing_make` works out its views together. The outline search must stay on one thread, but the rest of
-a view need not wait for the search in the others: `hide_lines` hands each view to a worker as soon as
-its outlines are known, and starts with the isometric one, which takes longest. Two things ran more often
+`drawing_make` works out its views together. The outline search of a face that is not a plane, cylinder,
+cone or sphere must stay on one thread, but the rest of a view need not wait for the search in the
+others: `hide_lines` hands each view to a worker as soon as its outlines are known, and starts with the
+isometric one, which takes longest. Two things ran more often
 than needed. Each of about 14 steps looked at all part files on disk; `AssemblyCheckedOnce` makes one
 look do for a call. And balloons projected the parts in every view, although the first view that shows
 all items gets them all.
@@ -507,6 +508,11 @@ Seconds for `make_drawing` with four views on a Windows laptop, best of five alt
 | 240 components, 12 distinct parts | 6.4 | 4.4 | 0.82 | 0.35 |
 | 74 components, a bolted stack | 1.9 | 1.9 | 0.19 | 0.09 |
 | Plate with 196 holes | 0.67 | 0.57 | 0.24 | 0.24 |
+
+Later, parts with only planes, cylinders, cones and spheres got their outlines on several threads, and
+`hide` stopped looking each part up in the kernel's linked list for every pair of parts. The first
+drawing of 1,000 components went from 28.2 to 18.3 seconds, best of two alternating runs beside other
+work, with the same lines.
 
 The drawings are the same to the last bit, also for 248 random parts and assemblies with balloons,
 sections and part files that change between two drawings. Hiding the lines of the isometric view is most

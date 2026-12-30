@@ -439,24 +439,69 @@ struct LoadedView {
     bool outlined = true;                 // every shape has its outlines
 };
 
-// The outlines of `shapes` seen along `ax`, ready for Update(). Call it on one thread at a time:
-// the contour search under Fill() keeps the bounds of the face it samples in plain globals
-// (Contap_HContTool). Nothing after it searches contours, unless a shape failed here.
-LoadedView load_outlines(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+// Whether the kernel finds the outlines of every face in closed form.
+bool closed_form_outlines(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+        switch (BRepAdaptor_Surface(TopoDS::Face(face.Current()), Standard_False).GetType()) {
+            case GeomAbs_Plane: case GeomAbs_Cylinder: case GeomAbs_Cone: case GeomAbs_Sphere: break;
+            default: return false;
+        }
+    }
+    return true;
+}
+
+// The outlines of one view of the shapes, while they are searched.
+struct OutlineSearch {
+    struct Outlined {
+        Handle(HLRTopoBRep_OutLiner) outliner;
+        BRepTopAdaptor_MapOfShapeTool tools;
+        bool tried = false, failed = false;
+    };
+    HLRAlgo_Projector projector;
+    std::vector<Outlined> found;
+
+    void fill(Outlined& o, BRepTopAdaptor_MapOfShapeTool& tools) const {
+        o.tried = true;
+        try {
+            o.outliner->Fill(projector, tools, 0);
+        } catch (const Standard_Failure&) {
+            o.failed = true;  // Update() tries once more, and leaves the shape out
+        }
+    }
+};
+
+// Starts the outlines of `shapes` seen along `ax`: on the pool, those of the shapes that have
+// them in closed form. The kernel's search on any other surface keeps the bounds of the face it
+// samples in plain globals (Contap_HContTool), so load_outlines finds those one at a time.
+OutlineSearch search_outlines(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+    OutlineSearch search{HLRAlgo_Projector(ax), std::vector<OutlineSearch::Outlined>(shapes.size())};
+    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
+        OutlineSearch::Outlined& o = search.found[i];
+        o.outliner = new HLRTopoBRep_OutLiner(shapes[i]);
+        try {
+            if (!closed_form_outlines(shapes[i])) return;
+        } catch (const Standard_Failure&) {
+            return;
+        }
+        search.fill(o, o.tools);
+    });
+    return search;
+}
+
+// Finds the outlines still missing and makes the view ready for Update(). Call it on one thread
+// at a time. Update() would find the outlines itself, but keep the point tests out of reach.
+// Nothing after it searches contours, unless a shape failed here.
+LoadedView load_outlines(OutlineSearch search) {
     LoadedView view;
     view.algo = new HLRBRep_Algo();
-    const HLRAlgo_Projector projector(ax);
-    for (const auto& sh : shapes) {
-        // Update() would find the outlines itself, but keep the point tests out of reach.
-        Handle(HLRTopoBRep_OutLiner) outliner = new HLRTopoBRep_OutLiner(sh);
-        try {
-            outliner->Fill(projector, view.tools, 0);
-        } catch (const Standard_Failure&) {
-            view.outlined = false;  // Update() tries once more, and leaves the shape out
-        }
-        view.algo->Load(outliner);
+    for (OutlineSearch::Outlined& o : search.found) {
+        if (!o.tried) search.fill(o, view.tools);
+        for (BRepTopAdaptor_MapOfShapeTool::Iterator tool(o.tools); tool.More(); tool.Next())
+            if (!view.tools.IsBound(tool.Key())) view.tools.Bind(tool.Key(), tool.Value());
+        if (o.failed) view.outlined = false;
+        view.algo->Load(o.outliner);
     }
-    view.algo->Projector(projector);
+    view.algo->Projector(search.projector);
     return view;
 }
 
@@ -523,11 +568,14 @@ void hide(LoadedView& view) {
     const Handle(HLRBRep_Data) ds = algo.DataStructure();
     if (ds.IsNull()) return;
     const int n = algo.NbShapes();
+    // The kernel keeps the shapes in a linked list, too slow to search for every pair below.
+    std::vector<HLRBRep_ShapeBounds*> shape(static_cast<std::size_t>(n) + 1);
+    for (int i = 1; i <= n; ++i) shape[i] = &algo.ShapeBounds(i);
     const std::vector<int> order = hiding_order(*ds);
     std::vector<int> owner(order.size(), 0);
     for (int i = 1; i <= n; ++i) {
         int v1, v2, e1, e2, f1, f2;
-        algo.ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
+        shape[i]->Bounds(v1, v2, e1, e2, f1, f2);
         for (int f = f1; f <= f2; ++f) owner[f] = i;
     }
     std::vector<std::vector<int>> hiding(static_cast<std::size_t>(n) + 1);  // faces, by shape
@@ -537,9 +585,9 @@ void hide(LoadedView& view) {
 
     const auto hide_behind = [&](int i, int j) {
         int v1, v2, e1, e2, f1, f2;
-        algo.ShapeBounds(i).Bounds(v1, v2, e1, e2, f1, f2);
+        shape[i]->Bounds(v1, v2, e1, e2, f1, f2);
         if (e2 < e1) return;
-        ds->InitBoundSort(algo.ShapeBounds(i).MinMax(), e1, e2);
+        ds->InitBoundSort(shape[i]->MinMax(), e1, e2);
         HLRBRep_Hider hider(ds);
         for (const int f : hiding[j]) hider.Hide(f, view.tools);
     };
@@ -548,7 +596,7 @@ void hide(LoadedView& view) {
     for (int i = 1; i <= n; ++i) hide_behind(i, i);
     for (int i = 1; i <= n; ++i)
         for (int j = 1; j <= n; ++j)
-            if (i != j && may_hide(algo.ShapeBounds(i).MinMax(), algo.ShapeBounds(j).MinMax()))
+            if (i != j && may_hide(shape[i]->MinMax(), shape[j]->MinMax()))
                 hide_behind(i, j);
 }
 
@@ -832,7 +880,7 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         HlrLayers layers;
         ViewLines own;
         if (!lines) {
-            LoadedView hlr = load_outlines(shapes, ax);
+            LoadedView hlr = load_outlines(search_outlines(shapes, ax));
             own = finish_view(hlr, false, traces_of(shapes), topology);
             lines = &own;
         }
@@ -872,9 +920,10 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
     const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
     const std::vector<SourceTopology>* topology) {
-    // Each view is finished on a worker while the next one's outlines are searched here, a view
-    // at an angle first: most bodies overlap in it, so it takes longest. The tasks own what
-    // they use, so one that outlives a fault on this thread stays harmless.
+    // The outlines that can share the pool come first, for every view. Then each view is finished
+    // on a worker while the rest of the next one's outlines are searched here, a view at an angle
+    // first: most bodies overlap in it, so it takes longest. The tasks own what they use, so one
+    // that outlives a fault on this thread stays harmless.
     struct Work {
         std::vector<LoadedView> hlr;
         std::vector<BodyTrace> traces;
@@ -894,11 +943,18 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
         const bool square = std::count(view_dir.begin(), view_dir.end(), 0.0) == 2;
         views.emplace(square ? views.end() : views.begin(), i, hlr_frame(view_dir, screen_x));
     }
+    std::vector<OutlineSearch> searches(orientations.size());
+    for (auto view = views.begin(); view != views.end();) {
+        try {
+            searches[view->first] = search_outlines(shapes, view->second);
+            ++view;
+        } catch (...) { view = views.erase(view); /* left out; project_view reports it */ }
+    }
     std::vector<std::future<void>> tasks;
     for (const auto& [i, ax] : views) {
         bool updated = false;
         try {
-            work->hlr[i] = load_outlines(shapes, ax);
+            work->hlr[i] = load_outlines(std::move(searches[i]));
             if (!work->hlr[i].outlined) {  // searches contours again, so not beside this loop
                 work->hlr[i].algo->Update();
                 updated = true;
@@ -1231,7 +1287,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        LoadedView hlr = load_outlines(cut_shapes, ax);
+        LoadedView hlr = load_outlines(search_outlines(cut_shapes, ax));
         draw_lines(finish_view(hlr, false, traces, topology), scale, position, lin_defl, ang_defl,
                    show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
