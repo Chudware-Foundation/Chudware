@@ -367,7 +367,9 @@ requested_spacing_mm, budget_limited, n_vertices, n_unmeasured, wall_separation_
 at, opposite_at, wall_direction, centroid, bbox:{min,max}, area_mm2, face_ids, kind,
 opposing_cos}]` (thinnest first, ≤ 24) · `mesh_wall_thickness {vertices:[3N], triangles:[3M],
 points:[3Q], normals:[3Q], resolution?}` → `{ok, thickness:[Q|null], opposing_cos:[Q|null],
-wall_direction:[Q × [x,y,z]|null], spacing_mm, n_blockers}` (same measurement at caller samples of a raw mesh) ·
+wall_direction:[Q × [x,y,z]|null], spacing_mm, n_blockers}` (same measurement at caller samples of a raw mesh; a large mesh goes in a file instead of the four
+arrays: `data_path` + `counts:[N, M, Q]`, little-endian and in this order: float32 vertices, uint32
+triangles, float32 points, float32 normals) ·
 `doc_render_view` / `doc_render_contact_sheet` view objects accept `thickness:{min_wall_mm,
 max_mm? (3×min), resolution?}` → bodies drawn in their thickness colours (≤ min_wall red, ramp to
 blue at max_mm, unmeasured grey), reply echoes `thickness:{min_wall_mm, max_mm,

@@ -1,15 +1,14 @@
-// Inscribed-sphere wall thickness. See wall_thickness.h for the measurement definition.
 #include "geom/wall_thickness.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <mutex>
 #include <numeric>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "util/thread_pool.h"
@@ -44,7 +43,8 @@ public:
         while (n / leaves > kLeaf) leaves *= 2;
         if (n > kLeaf * leaves) leaves += n - kLeaf * leaves;
         nodes_.reserve(2 * leaves - 1);
-        build(0, n);
+        if (n < kParallel) build(nodes_, shells_, 0, n);
+        else build_parallel(n);
     }
 
     double root_distance2(const double q[3]) const {
@@ -81,6 +81,7 @@ public:
 
 private:
     static constexpr uint32_t kLeaf = 12;
+    static constexpr uint32_t kParallel = 1u << 18;
     struct Node {
         float lo[3 + Attr], hi[3 + Attr];
         // Only leaves use begin in a normal tree. Keep its nodes at 64 bytes.
@@ -111,7 +112,7 @@ private:
     };
     std::vector<Shell> shells_;
 
-    uint32_t shell_bound(const Node& node, uint32_t b, uint32_t e) {
+    uint32_t shell_bound(std::vector<Shell>& shells, const Node& node, uint32_t b, uint32_t e) {
         // Fit only a few intermediate levels and skip flat and axial patches.
         if (e - b < 8 * kLeaf || e - b > 256 * kLeaf) return 0;
         for (int k = 0; k < 6; ++k)
@@ -156,8 +157,8 @@ private:
             if (shell.radius2 < farthest * 0.98) return 0;
         }
         if (!(shell.radius2 > 0 && std::isfinite(farthest))) return 0;
-        shells_.push_back(shell);
-        return static_cast<uint32_t>(shells_.size());
+        shells.push_back(shell);
+        return static_cast<uint32_t>(shells.size());
     }
 
     // Local patches of a thin shell can contain both skins. Separate opposing
@@ -186,7 +187,7 @@ private:
         return static_cast<uint32_t>(at - perm_.begin());
     }
 
-    int32_t build(uint32_t b, uint32_t e) {
+    Node bounds(uint32_t b, uint32_t e) const {
         Node node;
         node.begin = b;
         node.end = e;
@@ -200,36 +201,99 @@ private:
                 node.lo[k] = std::min(node.lo[k], v);
                 node.hi[k] = std::max(node.hi[k], v);
             }
-        const auto id = static_cast<int32_t>(nodes_.size());
-        nodes_.push_back(node);
+        return node;
+    }
+
+    uint32_t split_median(const Node& node, uint32_t b, uint32_t e) {
+        int axis = 0;
+        for (int k = 1; k < 3; ++k)
+            if (node.hi[k] - node.lo[k] > node.hi[axis] - node.lo[axis]) axis = k;
+        const uint32_t mid = b + (e - b) / 2;
+        std::nth_element(perm_.begin() + b, perm_.begin() + mid, perm_.begin() + e,
+                         [&](uint32_t x, uint32_t y) {
+                             return pts_[3 * static_cast<std::size_t>(x) + axis] <
+                                    pts_[3 * static_cast<std::size_t>(y) + axis];
+                         });
+        return mid;
+    }
+
+    static void join(std::vector<Node>& nodes, int32_t id, int32_t l, int32_t r) {
+        Node& parent = nodes[static_cast<std::size_t>(id)];
+        parent.left = l;
+        parent.right = r;
+        const Node& left = nodes[static_cast<std::size_t>(l)];
+        const Node& right = nodes[static_cast<std::size_t>(r)];
+        for (int k = 3; k < 3 + Attr; ++k) {
+            parent.lo[k] = std::min(left.lo[k], right.lo[k]);
+            parent.hi[k] = std::max(left.hi[k], right.hi[k]);
+        }
+    }
+
+    // The tree build() makes, node for node: the top levels are split level by level,
+    // then every subtree below them is built on its own and appended in order. The top
+    // nodes are too large for separate_skins and shell_bound.
+    void build_parallel(uint32_t n) {
+        constexpr int kLevels = 5, kTop = (1 << kLevels) - 1, kParts = 1 << kLevels;
+        static_assert((kParallel >> kLevels) > 256 * kLeaf);
+        Node top[kTop];
+        uint32_t begin[kTop + kParts], end[kTop + kParts];
+        begin[0] = 0;
+        end[0] = n;
+        for (int level = 0; level < kLevels; ++level)
+            chudware::pool::shared().parallel_for(1 << level, [&](int i) {
+                const int at = (1 << level) - 1 + i;
+                top[at] = bounds(begin[at], end[at]);
+                const uint32_t mid = split_median(top[at], begin[at], end[at]);
+                begin[2 * at + 1] = begin[at];
+                end[2 * at + 1] = begin[2 * at + 2] = mid;
+                end[2 * at + 2] = end[at];
+            });
+        std::vector<Node> nodes[kParts];
+        std::vector<Shell> shells[kParts];
+        chudware::pool::shared().parallel_for(kParts, [&](int i) {
+            build(nodes[i], shells[i], begin[kTop + i], end[kTop + i]);
+        });
+        const auto append = [&](const auto& self, int at) -> int32_t {
+            const auto id = static_cast<int32_t>(nodes_.size());
+            if (at < kTop) {
+                nodes_.push_back(top[at]);
+                const int32_t l = self(self, 2 * at + 1);
+                const int32_t r = self(self, 2 * at + 2);
+                join(nodes_, id, l, r);
+                if (Attr == 3) nodes_[static_cast<std::size_t>(id)].shell = 0;
+                return id;
+            }
+            const auto shell_base = static_cast<uint32_t>(shells_.size());
+            for (Node node : nodes[at - kTop]) {
+                if (node.left >= 0) {
+                    node.left += id;
+                    node.right += id;
+                    if (Attr == 3 && node.shell) node.shell += shell_base;
+                }
+                nodes_.push_back(node);
+            }
+            shells_.insert(shells_.end(), shells[at - kTop].begin(), shells[at - kTop].end());
+            return id;
+        };
+        append(append, 0);
+    }
+
+    int32_t build(std::vector<Node>& nodes, std::vector<Shell>& shells, uint32_t b, uint32_t e) {
+        const auto id = static_cast<int32_t>(nodes.size());
+        nodes.push_back(bounds(b, e));
         if (e - b > kLeaf) {
-            int axis = 0;
-            for (int k = 1; k < 3; ++k)
-                if (node.hi[k] - node.lo[k] > node.hi[axis] - node.lo[axis]) axis = k;
             uint32_t mid = b;
             if constexpr (Attr == 3) mid = separate_skins(b, e);
-            if (mid == b) {
-                mid = b + (e - b) / 2;
-                std::nth_element(perm_.begin() + b, perm_.begin() + mid, perm_.begin() + e,
-                                 [&](uint32_t x, uint32_t y) {
-                                     return pts_[3 * static_cast<std::size_t>(x) + axis] <
-                                            pts_[3 * static_cast<std::size_t>(y) + axis];
-                                 });
+            if (mid == b) mid = split_median(nodes.back(), b, e);
+            const int32_t l = build(nodes, shells, b, mid);
+            const int32_t r = build(nodes, shells, mid, e);
+            join(nodes, id, l, r);
+            if constexpr (Attr == 3) {
+                Node& parent = nodes[static_cast<std::size_t>(id)];
+                parent.shell = shell_bound(shells, parent, b, e);
             }
-            const int32_t l = build(b, mid);
-            const int32_t r = build(mid, e);
-            Node& parent = nodes_[static_cast<std::size_t>(id)];
-            parent.left = l;
-            parent.right = r;
-            const Node& left = nodes_[static_cast<std::size_t>(l)];
-            const Node& right = nodes_[static_cast<std::size_t>(r)];
-            for (int k = 3; k < 3 + Attr; ++k) {
-                parent.lo[k] = std::min(left.lo[k], right.lo[k]);
-                parent.hi[k] = std::max(left.hi[k], right.hi[k]);
-            }
-            if constexpr (Attr == 3) parent.shell = shell_bound(parent, b, e);
         } else {
-            Node& leaf = nodes_[static_cast<std::size_t>(id)];
+            Node& leaf = nodes[static_cast<std::size_t>(id)];
             for (uint32_t i = b; i < e; ++i)
                 for (int k = 0; k < Attr; ++k) {
                     const float v = attrs_[Attr * static_cast<std::size_t>(perm_[i]) + k];
@@ -538,6 +602,17 @@ double edge_length2(const float* a, const float* b) {
     return sum;
 }
 
+std::vector<double> longest_edges2(const ThicknessMesh& mesh) {
+    std::vector<double> out(mesh.n_tris());
+    for (std::size_t t = 0; t < out.size(); ++t) {
+        const auto* v = &mesh.idx[3 * t];
+        for (int k = 0; k < 3; ++k)
+            out[t] = std::max(out[t], edge_length2(&mesh.pos[3 * v[k]],
+                                                   &mesh.pos[3 * v[(k + 1) % 3]]));
+    }
+    return out;
+}
+
 int split_edge(const float* a, const float* b, const float* c, double h2) {
     const double ab = edge_length2(a, b), bc = edge_length2(b, c), ca = edge_length2(c, a);
     if (ab <= h2 && bc <= h2 && ca <= h2) return -1;
@@ -574,56 +649,102 @@ Sample lifted_midpoint(const Sample& a, const Sample& b) {
     return m;
 }
 
+// A set of edge keys with room for a known number of them.
+class EdgeSet {
+public:
+    explicit EdgeSet(std::size_t capacity) {
+        while ((std::size_t{1} << bits_) < 2 * capacity) ++bits_;
+        slots_.assign(std::size_t{1} << bits_, kEmpty);
+    }
+    // True when the key was not in the set yet.
+    bool insert(uint64_t key) {
+        std::size_t at = static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> (64 - bits_));
+        while (slots_[at] != kEmpty) {
+            if (slots_[at] == key) return false;
+            at = (at + 1) & (slots_.size() - 1);
+        }
+        slots_[at] = key;
+        return true;
+    }
+
+private:
+    static constexpr uint64_t kEmpty = ~uint64_t{0};  // no edge joins a vertex to itself
+    int bits_ = 4;
+    std::vector<uint64_t> slots_;
+};
+
 // Count a trial subdivision depth first without retaining its generated mesh.
 // Each shared edge has a single owner. Its halves inherit ownership, and only
-// one of the two children owns their new common edge.
-std::size_t count_refined(const ThicknessMesh& mesh, double h, std::size_t limit) {
-    std::size_t count = mesh.n_verts();
-    if (!(h > 0) || count >= limit) return count;
+// one of the two children owns their new common edge. Once the owners are known
+// the triangles count independently, so they are counted at the same time.
+std::size_t count_refined(const ThicknessMesh& mesh, const std::vector<double>& longest2,
+                          double h, std::size_t limit) {
+    if (!(h > 0) || mesh.n_verts() >= limit) return mesh.n_verts();
     const double h2 = h * h;
     const double max_span = h * static_cast<double>(limit);
-    std::unordered_set<uint64_t> seen;
-    std::size_t visits = 0;
-    const auto visit = [&](auto&& self, const Sample& x, const Sample& y, const Sample& z,
-                           bool xy, bool yz, bool zx, int depth) -> void {
-        if (count >= limit || depth == 256) return;
-        // Also bound work for degenerate or non-manifold faces that share a
-        // long edge without owning its many subdivisions.
-        if (++visits > 4 * limit) {
-            count = limit;
-            return;
-        }
-        const int k = split_edge(x.p, y.p, z.p, h2);
-        if (k < 0) return;
-        const Sample* v[] = {&x, &y, &z};
-        const bool own[] = {xy, yz, zx};
-        const int j = (k + 1) % 3, l = (k + 2) % 3;
-        if (own[k]) ++count;
-        const auto mid = lifted_midpoint(*v[k], *v[j]);
-        self(self, *v[k], mid, *v[l], own[k], true, own[l], depth + 1);
-        self(self, mid, *v[j], *v[l], own[k], own[j], false, depth + 1);
+    struct Trial {
+        uint32_t triangle;
+        bool own[3];
     };
-    for (std::size_t i = 0; i < mesh.n_tris() && count < limit; ++i) {
-        const auto* v = &mesh.idx[3 * i];
+    std::vector<Trial> trials;
+    std::size_t long_triangles = 0;
+    for (const double d2 : longest2) {
         // Even a straight chain of 'limit' segments could not span this edge.
         // Skip the recursive trial for extreme aspect ratios or tiny spacings.
-        for (int k = 0; k < 3; ++k)
-            if (edge_length2(&mesh.pos[3 * v[k]], &mesh.pos[3 * v[(k + 1) % 3]]) >
-                max_span * max_span)
-                return limit;
-        const auto owner = [&](uint32_t a, uint32_t b) {
-            return edge_length2(&mesh.pos[3 * a], &mesh.pos[3 * b]) > h2 &&
-                   seen.insert(edge_key(a, b)).second;
-        };
-        const auto a = sample(mesh, v[0]), b = sample(mesh, v[1]), c = sample(mesh, v[2]);
-        const bool ab = owner(v[0], v[1]), bc = owner(v[1], v[2]), ca = owner(v[2], v[0]);
-        visit(visit, a, b, c, ab, bc, ca, 0);
+        if (d2 > max_span * max_span) return limit;
+        long_triangles += d2 > h2;
     }
-    return count;
+    trials.reserve(long_triangles);
+    EdgeSet seen(3 * long_triangles);
+    for (std::size_t i = 0; i < mesh.n_tris(); ++i) {
+        if (longest2[i] <= h2) continue;
+        const auto* v = &mesh.idx[3 * i];
+        Trial trial{static_cast<uint32_t>(i), {}};
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t a = v[k], b = v[(k + 1) % 3];
+            trial.own[k] = edge_length2(&mesh.pos[3 * a], &mesh.pos[3 * b]) > h2 &&
+                           seen.insert(edge_key(a, b));
+        }
+        trials.push_back(trial);
+    }
+    std::atomic<std::size_t> count{mesh.n_verts()}, visits{0};
+    // Also bound work for degenerate or non-manifold faces that share a
+    // long edge without owning its many subdivisions.
+    const auto spent = [&] { return count.load() >= limit || visits.load() > 4 * limit; };
+    constexpr std::size_t kChunk = 16;
+    chudware::pool::shared().parallel_for(
+        static_cast<int>((trials.size() + kChunk - 1) / kChunk), [&](int chunk) {
+            const std::size_t first = static_cast<std::size_t>(chunk) * kChunk;
+            const std::size_t last = std::min(trials.size(), first + kChunk);
+            for (std::size_t t = first; t < last; ++t) {
+                if (spent()) return;
+                std::size_t added = 0, visited = 0;
+                const auto visit = [&](auto&& self, const Sample& x, const Sample& y,
+                                       const Sample& z, bool xy, bool yz, bool zx,
+                                       int depth) -> void {
+                    if (added >= limit || visited > 4 * limit || depth == 256) return;
+                    ++visited;
+                    const int k = split_edge(x.p, y.p, z.p, h2);
+                    if (k < 0) return;
+                    const Sample* v[] = {&x, &y, &z};
+                    const bool own[] = {xy, yz, zx};
+                    const int j = (k + 1) % 3, l = (k + 2) % 3;
+                    if (own[k]) ++added;
+                    const auto mid = lifted_midpoint(*v[k], *v[j]);
+                    self(self, *v[k], mid, *v[l], own[k], true, own[l], depth + 1);
+                    self(self, mid, *v[j], *v[l], own[k], own[j], false, depth + 1);
+                };
+                const auto* v = &mesh.idx[3 * static_cast<std::size_t>(trials[t].triangle)];
+                const bool* own = trials[t].own;
+                visit(visit, sample(mesh, v[0]), sample(mesh, v[1]), sample(mesh, v[2]),
+                      own[0], own[1], own[2], 0);
+                count += added;
+                visits += visited;
+            }
+        });
+    return spent() ? limit : count.load();
 }
 
-// Keep a hard guard on the actual allocations as well. Degenerate input can
-// violate the edge-sharing assumptions made by the trial count.
 ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::size_t max_vertices) {
     ThicknessMesh out;
     out.pos = mesh.pos;
@@ -631,6 +752,7 @@ ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::siz
     struct Tri {
         uint32_t v[3];
         uint32_t group;
+        bool settled = false;  // short enough: no later pass splits it
     };
     std::vector<Tri> tris(mesh.n_tris());
     for (std::size_t t = 0; t < tris.size(); ++t)
@@ -666,10 +788,15 @@ ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::siz
             next.reserve(std::min(max_tris, tris.size() + tris.size() / 2));
             std::size_t remaining_splits = max_tris - tris.size();
             for (const Tri& t : tris) {
+                if (t.settled) {
+                    next.push_back(t);
+                    continue;
+                }
                 const int k = split_edge(&out.pos[3 * t.v[0]], &out.pos[3 * t.v[1]],
                                          &out.pos[3 * t.v[2]], h2);
                 if (k < 0) {
                     next.push_back(t);
+                    next.back().settled = true;
                     continue;
                 }
                 if (!remaining_splits) return {};
@@ -712,8 +839,9 @@ ThicknessMesh refine_to_budget(ThicknessMesh base, double requested, double& h) 
     const double keep = std::max((auto_spacing ? 1.5 : 1.0) * target,
                                  1.05 * static_cast<double>(base.n_verts()));
     const auto limit = std::max(2 * kMaxSamples, base.n_verts() + base.n_verts() / 20);
+    const std::vector<double> longest2 = longest_edges2(base);
     for (int attempt = 0; attempt <= 4; ++attempt) {
-        auto count = count_refined(base, h, 16 * kMaxSamples);
+        auto count = count_refined(base, longest2, h, 16 * kMaxSamples);
         if (count == base.n_verts()) return base;
         if (count <= limit && (static_cast<double>(count) <= keep || attempt == 4)) {
             auto mesh = refine_limited(base, h, limit);
@@ -729,14 +857,7 @@ ThicknessMesh refine_to_budget(ThicknessMesh base, double requested, double& h) 
 
     // An extreme request may still exceed the hard limit after the retries.
     // Return the input tessellation and report the spacing it actually supports.
-    double longest2 = 0.0;
-    for (std::size_t t = 0; t < base.n_tris(); ++t) {
-        const auto* v = &base.idx[3 * t];
-        for (int k = 0; k < 3; ++k)
-            longest2 = std::max(longest2, edge_length2(&base.pos[3 * v[k]],
-                                                       &base.pos[3 * v[(k + 1) % 3]]));
-    }
-    h = std::sqrt(longest2);
+    h = longest2.empty() ? 0.0 : std::sqrt(*std::max_element(longest2.begin(), longest2.end()));
     return base;
 }
 

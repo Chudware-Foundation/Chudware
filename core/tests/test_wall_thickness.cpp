@@ -313,3 +313,27 @@ TEST_CASE("queries away from the blockers measure the same wall") {
     // A side-face query reads the long span: coverage runs among queries only.
     CHECK(r.thickness[1] == doctest::Approx(30.0).epsilon(5e-4));
 }
+
+TEST_CASE("a blocker set large enough to be indexed in parallel finds the sample straight across") {
+    // Two skins of 600 x 600 samples, 2 mm apart, with one bump of 0.5 mm.
+    constexpr int kSide = 600;
+    std::vector<float> pos, nrm;
+    for (int skin = 0; skin < 2; ++skin)
+        for (int i = 0; i < kSide; ++i)
+            for (int j = 0; j < kSide; ++j) {
+                const float dent = skin == 0 && i == 401 && j == 77 ? 0.5f : 0.0f;
+                pos.insert(pos.end(), {float(i), float(j), 2.0f * skin + dent});
+                nrm.insert(nrm.end(), {0.0f, 0.0f, skin ? 1.0f : -1.0f});
+            }
+    std::vector<float> query, up;
+    for (const auto& [i, j] : {std::pair{0, 0}, {599, 599}, {300, 299}, {17, 583}, {401, 77}}) {
+        query.insert(query.end(), {float(i), float(j), 2.0f});
+        up.insert(up.end(), {0.0f, 0.0f, 1.0f});
+    }
+    const auto r = chudware::geom::measure_wall_thickness(pos, nrm, query, up, {});
+    CHECK((r.thickness == std::vector<float>{2, 2, 2, 2, 1.5f}));
+    for (std::size_t q = 0; q < 5; ++q) {
+        CHECK(r.opposite[3 * q] == query[3 * q]);
+        CHECK(r.opposite[3 * q + 1] == query[3 * q + 1]);
+    }
+}
