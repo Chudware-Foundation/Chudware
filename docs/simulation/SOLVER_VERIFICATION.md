@@ -849,7 +849,8 @@ push on in lumps, and the stress right under a round contact could read twice to
 
 **Reported pressure** is force ÷ area. The push at one point carries the mesh's own ripple, so the peak is
 averaged over 0.75 of an element size around the point, the nearer the more, with a slope fitted to it. At the rim of a face
-the points all lie to one side, and without the slope the rim got the lower pressure of what lies inside. It is never reported below the
+the points all lie to one side, and without the slope the rim got the lower pressure of what lies inside. The few points right at the rim
+scatter by several percent, so there the slope is fitted over twice that width. It is never reported below the
 contact force ÷ the area in contact. Section 4 compares it with Hertz's exact solution for a sphere.
 
 **When only a few points touch.** A loose pin tilts until its ends bite at two or three points of the mesh. That is
@@ -918,6 +919,7 @@ pushed straight along a flat face that is side load ÷ `μN`. The slip safety fa
 
 **Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
 [C++] `contact: the highest pressure at the rim of a face is read at the rim, not averaged with what lies inside`
+[C++] `bolts: the pressure at the hole is carried on to its edge, and what it still lacks is stated`
 [C++] `contact: a ring turns on its pin unless the load passes through the pin`
 [C++] `contact: a pin that tilts in its bore moves by the play, however few points touch`
 [C++] `contact: a pin of flat facets that touches at a few points is refused`
@@ -1125,7 +1127,7 @@ stress of `1.30 p₀` on unlike tet10 meshes, and the peak pressure was 10 to 14
 
 A contact that is small for the mesh reads lower, so the result says by how much. It averages the peak over
 twice the area as well: on a round contact the fall is about what the peak itself lacks
-(`peak_pressure_loss`). A peak at the rim of a face lacks 2.4 times what that average falls, and the number allows for it. Above 5 % the result carries the warning `contact_pressure_coarse` with an element
+(`peak_pressure_loss`). Towards the rim of a face the pressure can rise steeply, and the elements smooth that away. There the number is what the pressure changes over half an element: bolted discs and rings lacked what it changes over 0.24 to 0.5. Where the pressure rises in a straight line across the whole face, as in bending, hardly anything is missing and the number is far too high. Above 5 % the result carries the warning `contact_pressure_coarse` with an element
 size to try. The same dome as a CAD part, through the mesher and the tool, contact radius 2 mm, exact peak
 1399 MPa, exact area 12.57 mm²:
 
@@ -1149,8 +1151,9 @@ highest at one side:
 
 | Elements across | 3 | 4 | 6 |
 |---|---|---|---|
-| Highest pressure, now | 1.5 % low | 1.1 % low | 0.7 % low |
-| Before, as an average only | 7.0 % low | 5.0 % low | 3.2 % low |
+| Highest pressure, now | 0.3 % low | 0.3 % low | 0.2 % low |
+| With the slope from the points right at the rim | 1.5 % low | 1.1 % low | 0.7 % low |
+| As an average only | 7.0 % low | 5.0 % low | 3.2 % low |
 
 A quarter of the dome between two symmetry planes has its highest stress at `0.634 p₀` with 0.8 mm elements and
 `0.632 p₀` with 0.5 mm. Before it read `1.45 p₀` and `0.76 p₀`.
@@ -1614,11 +1617,23 @@ the edge of its seat. On the same joint, with both plates drilled:
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 200,000
 nodes in a static or fatigue study, and of 100,000 in the others and with friction or yielding. With several bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
 Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as four elements are left under each head: up to
-eight M5 bolts with one joint each, or four with the smaller budget. Thin parts press hardest there. Without them the pressure between two discs of 5 mm reads 7 % low at the hole, and with more bolts it still does.
-With four and five elements under the head and these around the hole it reads 6 and 4 % low, and the highest stress changes by 2 %. Two plates of 5 mm under three bolts read 118 MPa
-at the hole without them and 122.5 MPa with them, where the discs have 126. Under five bolts it was 117.9 MPa with the smaller budget and is 123.8 MPa now,
-in two minutes with 3.2 GB (257,018 nodes). Under eight it is 121.2 MPa, in two and a half minutes with 4.3 GB. The stated `peak_pressure_loss` was 2 to 4 % in these cases, so it does not show all of it:
-the elements smooth the pressure themselves, and that no average of their forces can tell.
+eight M5 bolts with one joint each, or four with the smaller budget. Thin parts press hardest there. The highest pressure at the hole between two discs of 5 mm under
+one M5 bolt, where the exact value is 126 MPa, and what the result says is missing (`peak_pressure_loss`):
+
+| Elements under the head | Highest pressure | Too low by | Stated |
+|---|---|---|---|
+| no finer ones | 105.1 MPa | 16.6 % | 14.1 % |
+| 2 | 121.4 MPa | 3.6 % | 8.1 % |
+| 3 | 120.2 MPa | 4.6 % | 7.0 % |
+| 4 | 119.3 MPa | 5.3 % | 3.8 % |
+| 5 | 120.7 MPa | 4.2 % | 2.8 % |
+| 6, as solved | 123.0 MPa | 2.4 % | 3.2 % |
+| 8 | 124.0 MPa | 1.6 % | 1.5 % |
+
+So the stated share is a good guide, not a bound: at four and five elements it is about 1.5 % of the pressure too small. Two plates of 5 mm read 124.2 MPa under
+three and under five bolts, stated 3 %, and 121.7 MPa under eight, stated 5 %. Five take two minutes and 3.2 GB (257,018 nodes), eight two and a half and 4.3 GB.
+Between discs of 12 mm, exact 32.8 MPa, the pressure was within 1 % from two elements on. With no finer elements it was 12 % low there and the result said 0.4 %:
+one element is then as wide as the ring that presses, and nothing in the solution shows it.
 
 Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.
 
@@ -2283,6 +2298,25 @@ plates, 25 mm wide, with M5 bolts every 25 mm, on a computer with 22 threads, me
 | 5 mm, one bolt, bent | 60,329 | 45 s, 5.7 GB | 34 s, 0.9 GB | none in the digits shown |
 | 5 mm, two bolts, bent | 99,277 | 158 s, 9.4 GB | 72 s, 1.5 GB | none in the digits shown |
 | 5 mm, three bolts | 163,180 | 153 s, 15.9 GB | 46 s, 2.0 GB | none in the digits shown |
+
+A solid part on its own is quicker this way too, so from 40,000 ten-node nodes it also uses the other solver first. After 500 steps without an answer
+the usual one takes over. In thin sheets the usual solver has little to do and stays the first choice: there are about 2 nodes per element in a sheet
+one element thick and 1.4 in a solid, and the two solvers break even near 1.75. The border is set at 1.7. On the same computer:
+
+| Part | Nodes | Usual solver | The other solver | Difference in stress and movement |
+|---|---|---|---|---|
+| Block 40 × 40 × 40 mm | 40,029 | 8.6 s, 2.1 GB | 3.3 s, 0.4 GB | none in the digits shown |
+| Block 50 × 50 × 50 mm | 86,761 | 30.7 s, 5.8 GB | 6.5 s, 0.7 GB | none in the digits shown |
+| Bar 200 × 40 × 40 mm | 292,826 | 151.7 s, 22.8 GB | 23.6 s, 2.4 GB | none in the digits shown |
+| Rubber block, Poisson's ratio 0.499 | 58,330 | 14.7 s, 3.5 GB | 11.6 s, 0.5 GB | none in the digits shown |
+| Rubber glued to steel, 40,000 times softer | 67,430 | 20.1 s, 4.9 GB | 7.0 s, 0.7 GB | none in the digits shown |
+| Block held by a very soft spring | 58,330 | 14.7 s, 3.5 GB | 5.0 s, 0.5 GB | 1 part in 10 million |
+| Sheet 300 × 200 × 1.5 mm | 172,894 | 15.7 s, 3.0 GB | 25.7 s, 0.9 GB | none in the digits shown |
+
+The usual solver keeps its work for the next load on the same part, the other one starts again. A second load on such a block used to take
+about a second and now takes as long as the first.
+
+**Checked by.** [C++] `large solids take the iterative solver, sheets the direct one, and both give the exact stretch`
 
 To run it again: `test_fea_contact -tc="ICCG*"`.
 

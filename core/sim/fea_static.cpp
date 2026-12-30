@@ -62,6 +62,7 @@ namespace chudware::sim {
 
 namespace {
 thread_local bool t_iterative_scope = false;
+thread_local int t_iteration_limit = 10000;
 }  // namespace
 
 bool fea_static_uses_iccg() {
@@ -70,11 +71,16 @@ bool fea_static_uses_iccg() {
     return value && std::strcmp(value, "iccg") == 0;
 }
 
-FeaIterativeSolverScope::FeaIterativeSolverScope() : previous_(t_iterative_scope) {
+FeaIterativeSolverScope::FeaIterativeSolverScope(int iteration_limit)
+    : previous_(t_iterative_scope), previous_limit_(t_iteration_limit) {
     t_iterative_scope = true;
+    t_iteration_limit = iteration_limit;
 }
 
-FeaIterativeSolverScope::~FeaIterativeSolverScope() { t_iterative_scope = previous_; }
+FeaIterativeSolverScope::~FeaIterativeSolverScope() {
+    t_iterative_scope = previous_;
+    t_iteration_limit = previous_limit_;
+}
 
 
 namespace {
@@ -2158,7 +2164,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     const bool iterative = fea_static_uses_iccg();
     if (iterative) {
         res.solver = "ICCG(IncompleteCholesky,AMD)";
-        res.iterative.iteration_limit = 10000;
+        res.iterative.iteration_limit = t_iteration_limit;
         if (const char* value = std::getenv("CHUDWARE_FEA_ICCG_MAX_ITERATIONS")) {
             char* end = nullptr;
             const long limit = std::strtol(value, &end, 10);
@@ -5429,11 +5435,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             constexpr double kRadius = 0.75;  // of the element
             struct Reading {
                 double fitted = 0.0, average = 0.0, one_sided = 0.0;  // the last: 0 inside a face, 1 at its rim
+                double slope = 0.0;                                   // MPa per mm
             };
             const auto pressure = [&](const Push& centre, double radius) -> Reading {
                 if (!(radius > 0.0)) {  // hand-built springs carry no element size
                     const double at_point = centre.area > 0.0 ? centre.force / centre.area : 0.0;
-                    return {at_point, at_point, 0.0};
+                    return {at_point, at_point};
                 }
                 double force = 0.0, area = 0.0;
                 Eigen::Vector3d force_at = Eigen::Vector3d::Zero(), area_at = Eigen::Vector3d::Zero();
@@ -5456,23 +5463,32 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 spread += 1e-3 * area * Eigen::Matrix3d::Identity();
                 const Eigen::Vector3d lean = spread.ldlt().solve(area_at);
                 constexpr double kHalfDisc = 1.0 / M_PI;  // how far off its middle the weight of half a disc lies
-                return {std::max(0.0, (force - lean.dot(force_at)) / (area - lean.dot(area_at))), force / area,
-                        std::min(1.0, area_at.norm() / area / kHalfDisc)};
+                const double fitted = std::max(0.0, (force - lean.dot(force_at)) / (area - lean.dot(area_at)));
+                return {fitted, force / area, std::min(1.0, area_at.norm() / area / kHalfDisc),
+                        spread.ldlt().solve(force_at - fitted * area_at).norm() / radius};
+            };
+            // The few points right at a rim stand for hardly any area and scatter by several percent, so there the slope is
+            // fitted twice as wide and carried on to the rim.
+            const auto read = [&](const Push& at) {
+                const Reading near_by = pressure(at, kRadius * at.h);
+                return near_by.one_sided > 0.0 ? pressure(at, kRadius * (1.0 + near_by.one_sided) * at.h) : near_by;
             };
             const Push* top = nullptr;
             for (const Push& at : points_in) {
                 if (!(at.force > 0.0)) continue;
-                const double here = pressure(at, kRadius * at.h).fitted;
+                const double here = read(at).fitted;
                 if (here > g.max_contact_pressure_mpa) g.max_contact_pressure_mpa = here, top = &at;
             }
-            // A round peak loses in proportion to the area averaged, so twice the area shows the loss. A peak at a rim
-            // loses in proportion to the radius, 1 / (sqrt(2) - 1) times what that shows. The fit takes back only a part
-            // of it: the elements themselves smooth the pressure too.
+            // A round peak loses in proportion to the area averaged, so twice the area shows the loss. A rise towards a rim
+            // the elements smooth away: bolted discs and rings lacked what the pressure changes over 0.24 to 0.5 of an element.
             if (top) {
+                constexpr double kSmoothed = 0.5;  // of the element
                 const Reading close = pressure(*top, kRadius * top->h);
                 const double fall = close.average - pressure(*top, kRadius * std::sqrt(2.0) * top->h).average;
-                const double full = close.average + (1.0 + std::sqrt(2.0) * close.one_sided) * std::max(0.0, fall);
-                g.peak_pressure_loss = full > 0.0 ? std::max(0.0, 1.0 - g.max_contact_pressure_mpa / full) : 0.0;
+                const double peak = g.max_contact_pressure_mpa, full = close.average + std::max(0.0, fall);
+                const double round = full > 0.0 ? std::max(0.0, 1.0 - peak / full) : 0.0;
+                const double rising = kSmoothed * top->h * read(*top).slope / peak;
+                g.peak_pressure_loss = std::min(1.0, (1.0 - close.one_sided) * round + close.one_sided * rising);
             }
         }
         if (frictional) {

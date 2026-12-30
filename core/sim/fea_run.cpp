@@ -6408,7 +6408,12 @@ static nlohmann::json fea_run_static_impl(
     // Contact factors its matrix again in every round. Two plates with three bolts, 163,180 nodes, took 153 s and 15.9 GB so,
     // and 46 s and 2.0 GB with the iterative solver, with the same results. At 24,552 nodes the two are equally quick.
     // Friction asks for many solutions with one matrix, which a factor gives almost for nothing.
-    if ((contact_enabled || !bolts.empty()) && !iterative_fallback && !plastic_enabled && !contact_friction.any() && nodes_per_elem == 10 &&
+    // A part on its own needs one factor. In a solid one that is still the slower way: a bar of 292,826 nodes took 152 s and
+    // 22.8 GB so, and 37 s and 2.4 GB with the iterative solver. In a thin sheet the factor stays small and wins, 18 s to 26 s.
+    // Nodes per element tell the two apart: 1.4 in a solid, 2 in a sheet one element thick. They break even near 1.7.
+    constexpr double kSolid = 1.7;
+    const bool solid = static_cast<double>(points.size() / 3) < kSolid * static_cast<double>(tets.size() / 10);
+    if ((contact_enabled || !bolts.empty() || solid) && !iterative_fallback && !plastic_enabled && !contact_friction.any() && nodes_per_elem == 10 &&
         points.size() / 3 >= 40000 && !std::getenv("CHUDWARE_FEA_SOLVER")) {
         const uint64_t n_nodes_est = points.size() / 3;
         const uint64_t storage =
@@ -6561,7 +6566,7 @@ static nlohmann::json fea_run_static_impl(
     };
     FeaStaticResult r;
     if (iterative_first) {
-        const chudware::sim::FeaIterativeSolverScope quicker;
+        const chudware::sim::FeaIterativeSolverScope quicker(500);  // it takes 15 to 40 steps as a rule
         r = solve();
     }
     if (!iterative_first || (!r.ok && !job.cancelled())) {

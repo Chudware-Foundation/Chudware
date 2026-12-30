@@ -2247,7 +2247,7 @@ TEST_CASE("contact: the highest pressure at the rim of a face is read at the rim
         REQUIRE(report.groups.size() == 1);
         const double off = report.groups[0].max_contact_pressure_mpa / exact - 1.0;
         MESSAGE("elements across ", across, ": ", 100.0 * off, " % off, said ", 100.0 * report.groups[0].peak_pressure_loss, " % low");
-        CHECK(std::abs(off) < 0.03);
+        CHECK(std::abs(off) < 0.005);  // 1.5 % when the points right at the rim are read alone
     }
 }
 
@@ -3206,6 +3206,44 @@ TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment
     CHECK(direct.solver != "CG(two-level)");
 }
 
+// A solid part of 40,000 nodes and more goes to the iterative solver first, a sheet to the direct one. Pulled evenly between
+// rollers both have an exact answer: movement F L / (E A), stress F / A.
+TEST_CASE("large solids take the iterative solver, sheets the direct one, and both give the exact stretch") {
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", nullptr);
+    const auto pull = [](int across, int thick, double depth, const char* solver, double force) {
+        const double side = 60.0;
+        Mesh m;
+        add_box(m, across, across, thick, 0, 0, 0, side, side, depth);
+        m = quadratic(m, false);
+        REQUIRE(m.points.size() / 3 >= 40000);
+        const auto at = [&](int axis, double value) {
+            nlohmann::json out = nlohmann::json::array();
+            for (std::size_t i = 0; i < m.points.size(); i += 3)
+                if (std::abs(m.points[i + axis] - value) < 1e-9) out.push_back({m.points[i], m.points[i + 1], m.points[i + 2]});
+            return out;
+        };
+        nlohmann::json study{{"points", m.points}, {"tets", m.tets}, {"nodes_per_elem", 10},
+                             {"material", {{"E_mpa", kE}, {"nu", kNu}, {"yield_mpa", kYield}}}};
+        for (int axis = 0; axis < 3; ++axis)
+            study["fixtures"].push_back({{"points", at(axis, 0.0)}, {"tol_mm", 1e-3}, {"dofs", nlohmann::json::array({axis})}});
+        study["loads"] = nlohmann::json::array({nlohmann::json{
+            {"faces", {{"points", at(0, side)}, {"tol_mm", 1e-3}, {"face_normal", {1, 0, 0}}}}, {"type", "force"}, {"vector", {force, 0, 0}}}});
+        const auto out = chudware::sim::fea_run_static(study);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        const bool iterative = out.dump().find("CG(two-level)") != std::string::npos;
+        CHECK(iterative == (std::string(solver) == "iterative"));
+        const double stress = force / (side * depth), poisson = kNu * stress / kE;
+        const double stretch = std::sqrt(std::pow(stress / kE * side, 2) + std::pow(poisson * side, 2) + std::pow(poisson * depth, 2));
+        CHECK(out["summary"]["max_von_mises_mpa"].get<double>() == doctest::Approx(stress).epsilon(1e-4));
+        CHECK(out["summary"]["max_disp_mm"].get<double>() == doctest::Approx(stretch).epsilon(1e-3));
+    };
+    pull(17, 17, 60.0, "iterative", 3.6e5);
+    pull(60, 1, 1.0, "direct", 6e3);
+    SolverEnvironment limit("CHUDWARE_FEA_ICCG_MAX_ITERATIONS", "3");
+    pull(17, 17, 60.0, "direct", 3.7e5);  // where the iterative one gives up
+}
+
 // The fallback is only worth taking where the iterative bound grows slower than the
 // direct factor: at the sizes the direct solver is refused for, ICCG must fit in a
 // fraction of it.
@@ -3392,6 +3430,30 @@ TEST_CASE("bolts: tightening alone puts the preload in the bolt and in the joint
     CHECK(out["bolts"]["not_checked"].size() == 5);
     // Bolt force over the washer's ring, 20 mm washer on an 11 mm hole at most.
     CHECK(bolt["head_pressure_mpa"].get<double>() > bolt["bolt_force_n"].get<double>() / (3.1416 / 4 * (20 * 20 - 11 * 11)));
+}
+
+// Two rings under one bolt on a very soft foot. The exact peak is that of benchmarks/machine_elements/bolted_discs.py.
+TEST_CASE("bolts: the pressure at the hole is carried on to its edge, and what it still lacks is stated") {
+    const double thickness = 10.0, exact = 90.6;
+    BoltedRings rings(32, 10, false, true, thickness);
+    Mesh m;
+    add_tube(m, 5, 32, 3, 5.5, 20.0, 0.0, thickness, 0.0, 0.0);
+    add_tube(m, 5, 32, 3, 5.5, 20.0, thickness, thickness, 0.0, 0.0);
+    m = quadratic(m, true);
+    rings.study["points"] = m.points;
+    rings.study["tets"] = m.tets;
+    nlohmann::json foot = nlohmann::json::array();
+    for (int i : nodes_at_z(m, 0.0)) foot.push_back({m.points[i * 3], m.points[i * 3 + 1], 0.0});
+    rings.study["fixtures"] = nlohmann::json::array({nlohmann::json{{"points", foot}, {"tol_mm", 0.001}, {"stiffness_n_mm", 100}}});
+    const auto out = rings.run(0, 0);
+    INFO(out.value("error", std::string()));
+    REQUIRE(out["ok"] == true);
+    const double off = 1.0 - out["contact"]["pairs"][0]["max_contact_pressure_mpa"].get<double>() / exact;
+    const double stated = out["contact"]["pairs"][0]["peak_pressure_loss"].get<double>();
+    MESSAGE("", 100.0 * off, " % low, said ", 100.0 * stated);
+    CHECK(off > 0.0);
+    CHECK(off < 0.075);  // 9.4 % when the points right at the edge are read alone
+    CHECK(stated == doctest::Approx(off).epsilon(0.3));
 }
 
 TEST_CASE("bolts: the stress under the head stays near the washer pressure, however fine the mesh") {

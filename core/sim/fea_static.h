@@ -66,16 +66,18 @@ bool fea_static_uses_iccg();
 
 // While alive, fea_static_* calls made on this thread solve with ICCG as if
 // CHUDWARE_FEA_SOLVER=iccg were set: fea_run's fallback when the direct
-// factorization would not fit the memory budget.
+// factorization would not fit the memory budget. With a direct solver behind it, a lower
+// limit of steps per linear solve gives up early.
 class FeaIterativeSolverScope {
 public:
-    FeaIterativeSolverScope();
+    explicit FeaIterativeSolverScope(int iteration_limit = 10000);
     ~FeaIterativeSolverScope();
     FeaIterativeSolverScope(const FeaIterativeSolverScope&) = delete;
     FeaIterativeSolverScope& operator=(const FeaIterativeSolverScope&) = delete;
 
 private:
     bool previous_;
+    int previous_limit_;
 };
 
 // Storage bound of an ICCG solve on a mesh of this size, before any solver
@@ -510,8 +512,8 @@ struct FeaContactGroup {
     double contact_force_n = 0.0;
     double contact_area_mm2 = 0.0;
     double max_contact_pressure_mpa = 0.0;
-    // About the share that the reported peak lacks: how it falls when averaged over twice the area, scaled for a peak
-    // inside a face or at its rim.
+    // About the share that the reported peak lacks. Inside a face: how it falls when averaged over twice the area. At its
+    // rim: what the pressure changes over half an element.
     double peak_pressure_loss = 0.0;
     double max_penetration_mm = 0.0;
     // Friction only (FeaContactReport::friction). `friction_force_n` is the resultant A puts on B,
