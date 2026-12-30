@@ -5,6 +5,8 @@ import time
 import numpy as np
 import pytest
 import trimesh
+from services.mcp import core_bridge
+
 from . import FaceInfo, PrintMesh, PrintParams, analyze_printability, frame_for_build_dir, load_mesh_file
 from . import checks as dfam_checks
 from .geometry import BuildGeometry
@@ -114,11 +116,11 @@ def test_thin_rib_top_uses_width_instead_of_normal_ray_height():
 def test_min_wall_mocked_unmeasured_is_not_an_adequate_wall(monkeypatch):
     def measure(method, params):
         assert method == "mesh_wall_thickness"
-        count = len(params["points"]) // 3
+        count = params["counts"][2]
         return {"ok": True, "thickness": [None] * count, "opposing_cos": [None] * count,
                 "wall_direction": [None] * count, "spacing_mm": .2, "n_blockers": 30}
 
-    monkeypatch.setattr(dfam_checks.core_bridge, "call", measure)
+    monkeypatch.setattr(core_bridge, "call", measure)
     result = check(mesh_of(box((20, 20, 20))), "min_wall")
     assert result["status"] == "not_evaluated"
     assert result["ok"] is None
@@ -139,7 +141,7 @@ def test_min_wall_mocked_null_samples_do_not_become_thin_regions(monkeypatch):
     tids = np.flatnonzero(np.abs(geom.normals[:, 2]) < .5)[:2]
     samples = (geom.centroids[tids], geom.normals[tids], tids, np.array([7., 3.]))
     monkeypatch.setattr(dfam_checks, "surface_samples", lambda _: samples)
-    monkeypatch.setattr(dfam_checks.core_bridge, "call", lambda *_: {
+    monkeypatch.setattr(core_bridge, "call", lambda *_: {
         "ok": True, "thickness": [None, .6], "opposing_cos": [None, -1.],
         "wall_direction": [None, (-samples[1][1]).tolist()], "spacing_mm": .2, "n_blockers": 30})
     result = check(mesh, "min_wall")
@@ -174,7 +176,7 @@ def test_min_wall_mocked_print_semantics(monkeypatch, thickness, opposing, horiz
                          (np.abs(geom.normals[:, 2]) < .5))[:1]
     samples = (geom.centroids[tids], geom.normals[tids], tids, np.array([5.]))
     monkeypatch.setattr(dfam_checks, "surface_samples", lambda _: samples)
-    monkeypatch.setattr(dfam_checks.core_bridge, "call", lambda *_: {
+    monkeypatch.setattr(core_bridge, "call", lambda *_: {
         "ok": True, "thickness": [thickness], "opposing_cos": [opposing],
         "wall_direction": [(-samples[1][0]).tolist()], "spacing_mm": .1, "n_blockers": 100})
     result = check(mesh, "min_wall", params)
@@ -203,7 +205,7 @@ def test_min_wall_mocked_engine_failure_propagates_without_fallback(monkeypatch)
         calls.append(method)
         raise RuntimeError("native thickness unavailable")
 
-    monkeypatch.setattr(dfam_checks.core_bridge, "call", unavailable)
+    monkeypatch.setattr(core_bridge, "call", unavailable)
     with pytest.raises(RuntimeError, match="native thickness unavailable"):
         check(mesh_of(box((20, 20, 20))), "min_wall")
     assert calls == ["mesh_wall_thickness"]

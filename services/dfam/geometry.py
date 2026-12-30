@@ -14,10 +14,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import cached_property
 import math
+import os
+import tempfile
 import numpy as np
 from numpy.typing import ArrayLike
-from .mesh import PrintMesh
 
+from services.mcp import core_bridge
+
+from .mesh import PrintMesh
 from .params import frame_for_build_dir
 
 _PAIR_LIMIT = 131072
@@ -250,6 +254,21 @@ def voxelize(geom: BuildGeometry, cell: float | None = None, max_cells: int = 30
     solid[:, 0, :] = solid[:, -1, :] = False
     solid[:, :, 0] = solid[:, :, -1] = False
     return Voxels(solid, cell, origin)
+
+
+def wall_thickness(vertices, triangles, points, normals) -> dict:
+    """The engine's inscribed-sphere wall measurement at `points` of a raw mesh.
+
+    The mesh goes over in a file: as JSON, a large assembly takes longer to pass than to measure."""
+    fd, path = tempfile.mkstemp(suffix=".mesh", prefix="chudware_dfam_")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            for values, dtype in ((vertices, "<f4"), (triangles, "<u4"), (points, "<f4"), (normals, "<f4")):
+                f.write(np.ascontiguousarray(values, dtype=dtype).tobytes())
+        return core_bridge.call("mesh_wall_thickness", {
+            "data_path": path, "counts": [len(vertices), len(triangles), len(points)]})
+    finally:
+        os.remove(path)
 
 
 def fit_cylinder(points: ArrayLike, normals: ArrayLike) -> dict | None:

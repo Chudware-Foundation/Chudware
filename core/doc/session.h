@@ -713,7 +713,7 @@ nlohmann::json doc_eval_local_thickness(const std::string& doc_id, const nlohman
 
 // mesh_wall_thickness: the same measurement at caller-supplied query samples ({points,
 // normals}) of a raw triangle mesh ({vertices, triangles}, optional `resolution`) — the
-// DFAM min_wall check. Returns {ok, thickness[], opposing_cos[], wall_direction[], spacing_mm,
+// DFAM min_wall check. {data_path, counts} hands the four arrays over in a binary file. Returns {ok, thickness[], opposing_cos[], wall_direction[], spacing_mm,
 // n_blockers}.
 nlohmann::json doc_mesh_wall_thickness(const nlohmann::json& params);
 

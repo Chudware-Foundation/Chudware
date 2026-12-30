@@ -2109,6 +2109,29 @@ TEST_CASE("raw wall samples preserve the requested spacing and reject overflowin
     CHECK(result.at("spacing_mm") == 2.0);
     CHECK(result.at("n_blockers") == 6);
     CHECK(result.at("thickness") == json::array({2.0, 2.0}));
+
+    // The same arrays in a file.
+    const auto file = std::filesystem::temp_directory_path() / "chudware_wall_samples.mesh";
+    {
+        std::ofstream out(file, std::ios::binary);
+        const auto put = [&](const auto& values) {
+            out.write(reinterpret_cast<const char*>(values.data()),
+                      static_cast<std::streamsize>(values.size() * sizeof(values[0])));
+        };
+        put(inputs["vertices"].get<std::vector<float>>());
+        put(inputs["triangles"].get<std::vector<uint32_t>>());
+        put(inputs["points"].get<std::vector<float>>());
+        put(inputs["normals"].get<std::vector<float>>());
+    }
+    json packed = {{"data_path", file.string()}, {"counts", {6, 2, 2}}, {"resolution", 2.0}};
+    CHECK(doc_mesh_wall_thickness(packed) == result);
+    packed["counts"] = {6, 2, 3};
+    CHECK_THROWS_AS(doc_mesh_wall_thickness(packed), OpError);
+    std::filesystem::remove(file);
+
+    inputs["triangles"][0] = -1;
+    CHECK_THROWS_AS(doc_mesh_wall_thickness(inputs), OpError);
+    inputs["triangles"][0] = 0;
     inputs["vertices"][0] = 1e100;
     CHECK_THROWS_AS(doc_mesh_wall_thickness(inputs), OpError);
 }
