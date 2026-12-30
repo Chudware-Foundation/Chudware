@@ -814,7 +814,9 @@ def internal_voids(ctx: CheckContext) -> dict:
     slices = ndimage.find_objects(bodies)
     peel, data = ctx.peel, support_data(ctx)
     support_ids = np.flatnonzero(data["needed"])
-    xy = peel.xy_for_cells(peel.cells[support_ids])
+    xy, z = peel.xy_for_cells(peel.cells[support_ids]), peel.z[support_ids]
+    order = np.argsort(xy[:,0])  # so that each body only looks at the columns in its own strip
+    xy, z = xy[order], z[order]
     for label, bounds in enumerate(slices, 1):
         if bounds is None or p.process in ("sls", "mjf"):
             continue
@@ -827,9 +829,10 @@ def internal_voids(ctx: CheckContext) -> dict:
         points = vox.centers(indexes)
         low = points.min(axis=0)
         high = points.max(axis=0)
-        supported = ((xy[:,0] >= low[0]-vox.cell) & (xy[:,0] <= high[0]+vox.cell) &
-                     (xy[:,1] >= low[1]-vox.cell) & (xy[:,1] <= high[1]+vox.cell) &
-                     (peel.z[support_ids] <= lowest+2*vox.cell)).any()
+        strip = slice(np.searchsorted(xy[:,0], low[0]-vox.cell, side="left"),
+                      np.searchsorted(xy[:,0], high[0]+vox.cell, side="right"))
+        supported = ((xy[strip,1] >= low[1]-vox.cell) & (xy[strip,1] <= high[1]+vox.cell) &
+                     (z[strip] <= lowest+2*vox.cell)).any()
         if not supported:
             tids = np.flatnonzero(np.all(g.centroids >= low-vox.cell, axis=1) &
                                   np.all(g.centroids <= high+vox.cell, axis=1))
