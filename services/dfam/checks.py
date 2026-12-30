@@ -813,6 +813,8 @@ def internal_voids(ctx: CheckContext) -> dict:
     floating = []
     slices = ndimage.find_objects(bodies)
     peel, data = ctx.peel, support_data(ctx)
+    support_ids = np.flatnonzero(data["needed"])
+    xy = peel.xy_for_cells(peel.cells[support_ids])
     for label, bounds in enumerate(slices, 1):
         if bounds is None or p.process in ("sls", "mjf"):
             continue
@@ -825,8 +827,6 @@ def internal_voids(ctx: CheckContext) -> dict:
         points = vox.centers(indexes)
         low = points.min(axis=0)
         high = points.max(axis=0)
-        support_ids = np.flatnonzero(data["needed"])
-        xy = peel.xy_for_cells(peel.cells[support_ids])
         supported = ((xy[:,0] >= low[0]-vox.cell) & (xy[:,0] <= high[0]+vox.cell) &
                      (xy[:,1] >= low[1]-vox.cell) & (xy[:,1] <= high[1]+vox.cell) &
                      (peel.z[support_ids] <= lowest+2*vox.cell)).any()
