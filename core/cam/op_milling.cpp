@@ -159,6 +159,7 @@ GenResult gen_contour2d(const Operation& opIn, const OpContext& ctx) {
     const bool climb = op.direction == CutDirection::Climb;
 
     struct CutLoop { Path2 pts; bool material_inside; };
+    int too_small = 0;  // holes the tool does not fit into
     for (const Region& shape : shapes) {
         if (shape.outer.size() < 2) continue;
         Region reg{geo::ensure_ccw(shape.outer), {}};
@@ -178,6 +179,9 @@ GenResult gen_contour2d(const Operation& opIn, const OpContext& ctx) {
                 for (auto& h : o.holes) cut_loops.push_back({h, !region_is_material});
             }
             if (cut_loops.empty()) { res.warnings.push_back("contour: offset collapsed a loop"); continue; }
+            if (region_is_material)
+                for (const Path2& h : reg.holes)
+                    if (geo::offset_region(Region{geo::ensure_ccw(h), {}}, -off).empty()) ++too_small;
         }
         for (const CutLoop& cl : cut_loops) {
             if (cl.pts.size() < 2) continue;
@@ -198,6 +202,10 @@ GenResult gen_contour2d(const Operation& opIn, const OpContext& ctx) {
                 pb.cut_loop(oriented, levels.back(), lin, lout, away_left, 0, 0, 0, op.heights.top);
         }
     }
+    if (too_small > 0)
+        res.warnings.push_back("contour: " + std::to_string(too_small) +
+                               (too_small == 1 ? " hole is" : " holes are") +
+                               " too small for the tool and not cut; drill them or use a smaller tool");
     res.path = pb.take(ctx.tool.number, ctx.machine);
     res.path.op_id = op.id;
     return res;

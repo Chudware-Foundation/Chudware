@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <random>
 
 #include "cam/geometry.h"
 #include "cam/heightfield.h"
@@ -323,6 +324,87 @@ TEST_CASE("ocl: contour3d waterline loops are exact where a mesh section gouges"
     CHECK(section_gouge > 0.5);
 }
 
+TEST_CASE("ocl: a ball mill touches the part at every point of a waterline") {
+    if (!OclSurface::available()) return;
+    // Random piles of overlapping spheroids. The mill is a ball with a shank going up from it,
+    // so it touches the part where the ray up from the ball's centre passes `r` from the mesh.
+    std::mt19937 rng(5);
+    auto pick = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+    int points = 0;
+    double worst = 0;
+    for (int n = 0; n < 60; ++n) {
+        TriMesh m;
+        for (int k = 0, parts = 1 + n % 5; k < parts; ++k) {
+            const TriMesh one = sphere_mesh(pick(1, 9), 6 + n % 13, 4 + n % 7);
+            const Vec3 at{pick(-15, 15), pick(-15, 15), 0};
+            const double sx = pick(0.4, 2), sz = pick(0.3, 2);
+            const int base = static_cast<int>(m.verts.size());
+            for (const Vec3& v : one.verts) m.verts.push_back({v.x * sx + at.x, v.y + at.y, v.z * sz});
+            for (const auto& t : one.tris) m.tris.push_back({t[0] + base, t[1] + base, t[2] + base});
+        }
+        const Tool tool = ball_ctx(pick(1, 6)).tool;
+        const double z = pick(-8, 8), r = tool.diameter * 0.5;
+        for (const Path2& loop : OclSurface::make(m, tool)->waterline(z, pick(0.2, 1)))
+            for (size_t i = 0; i < loop.size(); i += 1 + loop.size() / 12) {
+                const Vec3 centre{loop[i].x, loop[i].y, z + r};
+                double nearest = 1e300;
+                for (const auto& t : m.tris) {
+                    const Vec3 &a = m.verts[t[0]], &b = m.verts[t[1]], &c = m.verts[t[2]];
+                    auto from = [&](double up) {
+                        return point_triangle({centre.x, centre.y, centre.z + up}, a, b, c);
+                    };
+                    double lo = 0, hi = std::max(0.0, std::max({a.z, b.z, c.z}) - centre.z);
+                    while (hi - lo > 1e-9) {
+                        const double p = lo + (hi - lo) * 0.382, q = lo + (hi - lo) * 0.618;
+                        (from(p) < from(q) ? hi : lo) = from(p) < from(q) ? q : p;
+                    }
+                    nearest = std::min(nearest, from(lo));
+                }
+                ++points;
+                worst = std::max(worst, std::fabs(nearest - r));
+            }
+    }
+    CHECK(points > 500);
+    CHECK(worst < 1e-6);
+}
+
+TEST_CASE("ocl: a waterline keeps clear of what is higher than the flutes") {
+    if (!OclSurface::available()) return;
+    // A post of radius 5 under a head of radius 12 whose rim starts 10 mm up.
+    TriMesh m;
+    const int n = 72;
+    const std::vector<Vec2> profile{{0, 0}, {5, 0}, {5, 10}, {12, 10}, {12, 20}, {0, 20}};  // radius, height
+    for (const Vec2& p : profile)
+        for (int i = 0; i < n; ++i)
+            m.verts.push_back({p.x * std::cos(2 * kPi * i / n), p.x * std::sin(2 * kPi * i / n), p.y});
+    for (int j = 0; j + 1 < static_cast<int>(profile.size()); ++j)
+        for (int i = 0; i < n; ++i) {
+            const int a = j * n + i, b = j * n + (i + 1) % n;
+            m.tris.push_back({a, b, b + n});
+            m.tris.push_back({a, b + n, a + n});
+        }
+    Tool tool;
+    tool.diameter = 6;
+    tool.flute_length = 6;
+    tool.tip_angle = 90;
+    tool.corner_radius = 1;
+    for (ToolType type : {ToolType::EndmillFlat, ToolType::EndmillBull, ToolType::EndmillBall, ToolType::VBit})
+        for (double stock : {0.0, 0.5}) {
+            tool.type = type;
+            CAPTURE(static_cast<int>(type));
+            CAPTURE(stock);
+            const auto surf = OclSurface::make(m, tool, stock);
+            REQUIRE(surf);
+            const auto loops = surf->waterline(2, 0.3);
+            REQUIRE(loops.size() == 1);
+            for (const Vec2& p : loops[0]) {
+                const double rho = std::hypot(p.x, p.y);
+                CHECK(rho >= 12 * std::cos(kPi / n) + 3 + stock - 1e-6);
+                CHECK(rho <= 12 + 3 + stock + 1e-6);
+            }
+        }
+}
+
 TEST_CASE("ocl: waterline loops start at the same point and come in the same order every time") {
     if (!OclSurface::available()) return;
     TriMesh posts;
@@ -408,6 +490,44 @@ TEST_CASE("ocl: a V-bit never drops into a facet steeper than its cone (upstream
         double tip = k * xy[i].x;            // where a tip contact would put it
         CHECK(z[i] == doctest::Approx(rim).epsilon(1e-9));
         CHECK(z[i] > tip + 1);
+    }
+}
+
+TEST_CASE("ocl: a V-bit and a tapered ball rest on a sloped edge without cutting into it") {
+    if (!OclSurface::available()) return;
+    // A roof with steep sides whose ridge climbs along +X, so the tools touch only the ridge.
+    for (double m : {0.2, 0.5, 0.9}) {
+        CAPTURE(m);
+        auto ridge = [&](double x) { return m * x; };
+        TriMesh roof;
+        roof.verts = {{-40, 0, ridge(-40)}, {40, 0, ridge(40)}, {-40, 1, -200}, {40, 1, -200}, {-40, -1, -200}, {40, -1, -200}};
+        roof.tris = {{0, 1, 3}, {0, 3, 2}, {0, 4, 5}, {0, 5, 1}};
+        Tool vbit;
+        vbit.type = ToolType::VBit;
+        vbit.diameter = 10;
+        vbit.tip_angle = 90;
+        Tool ball;
+        ball.type = ToolType::EndmillBall;
+        ball.diameter = 2;
+        ball.taper_angle = 20;
+        ball.shank_diameter = 12;
+        const double half = ball.taper_angle * kPi / 180;
+        auto vbit_height = [](double r) { return r; };
+        auto ball_height = [&](double r) {  // a ball of radius 1 running into its cone
+            return r <= std::cos(half) ? 1 - std::sqrt(1 - r * r)
+                                       : 1 - std::sin(half) + (r - std::cos(half)) / std::tan(half);
+        };
+        for (const Vec2& at : {Vec2{0, 0.5}, Vec2{3, -2}, Vec2{-4, 3.5}}) {
+            // The tip height at which the tool just touches the ridge.
+            double v = -1e300, b = -1e300;
+            for (int i = -60000; i <= 60000; ++i) {
+                const double dx = i * 1e-4, r = std::hypot(dx, at.y);
+                if (r <= 5) v = std::max(v, ridge(at.x + dx) - vbit_height(r));
+                if (r <= 6) b = std::max(b, ridge(at.x + dx) - ball_height(r));
+            }
+            CHECK(OclSurface::make(roof, vbit)->drop({at}, -1000)[0] == doctest::Approx(v).epsilon(1e-6));
+            CHECK(OclSurface::make(roof, ball)->drop({at}, -1000)[0] == doctest::Approx(b).epsilon(1e-6));
+        }
     }
 }
 
