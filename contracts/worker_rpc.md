@@ -5375,7 +5375,7 @@ tools of many screws can be checked in one request.
 
 - `all_modes_counted`: true when it is proven that no mode is missing up to the last one. When rounding prevents the proof it is
   false and the warning `modes_not_counted:` comes. Since 2026-12-30 it is also false, with the same warning, when the direct solver does not
-  fit in memory and an iterative one gives the frequencies; such a study was refused, or solved on a coarser mesh, before. A list with a known gap is refused: `N of the lowest modes could not be found`.
+  fit in memory and an iterative one gives the frequencies; such a study was refused, or solved on a coarser mesh, before. This covers steady loads and heat, but not a part that turns. A list with a known gap is refused: `N of the lowest modes could not be found`.
 - `n_rigid_modes`: how many of the first modes are rigid motions, 0 with supports and 6 for each loose piece without. Their
   frequency is exactly 0. More than one piece gives the warning `loose_bodies:`. Callers used to take everything below 0.5 Hz for a
   rigid motion; a slower vibration is one too.

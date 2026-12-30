@@ -56,6 +56,9 @@ public:
     bool update(const Eigen::SparseMatrix<double>& K, int threads,
                 const std::function<bool(std::uint64_t)>& admit);
 
+    // True when `update` failed because the coarser model gives way, which proves that K is not positive definite.
+    bool gives_way() const { return gives_way_; }
+
     // z = M^-1 r, with M symmetric and positive definite.
     void apply(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& r, Eigen::VectorXd& z);
     // The same for every column of R, in much less time than one after the other.
@@ -83,7 +86,7 @@ private:
     std::vector<std::array<double, 9>> block_;    // inverse diagonal block per node
     Eigen::SparseMatrix<double> coarse_;          // lower triangle
     SupernodalLLT factor_;
-    bool analyzed_ = false;
+    bool analyzed_ = false, gives_way_ = false;
     double largest_ = 0.0;                        // eigenvalue of block^-1 K
     int threads_ = 1;
     Eigen::VectorXd step_, rest_, scaled_, product_, correction_, more_;

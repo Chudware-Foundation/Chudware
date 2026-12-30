@@ -323,7 +323,8 @@ bool TwoLevel::update(const Eigen::SparseMatrix<double>& K, int threads,
         if (!admit((factor_.factor_entries() + factor_.update_entries_peak()) * sizeof(double))) return false;
         analyzed_ = true;
     }
-    if (!factor_.factorize(coarse_, threads_)) return false;
+    gives_way_ = !factor_.factorize(coarse_, threads_);
+    if (gives_way_) return false;
 
     const int blocks = static_cast<int>(block_start_.size()) - 1;
     block_.resize(static_cast<std::size_t>(blocks));

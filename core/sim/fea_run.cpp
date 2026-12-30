@@ -8429,7 +8429,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         if (storage == 0 || storage > UINT64_MAX - resident) return why;
         if (chudware::governor::admit(storage + resident, "modal FEA solve", why)) return std::string();
         // Without the factor the modes cannot be counted, so that is the second choice.
-        if (!loaded && per_elem == 10)
+        if (body_loads.rpm == 0.0 && per_elem == 10)
             if (const uint64_t search = chudware::sim::fea_modal_search_storage_bytes(elements, nodes, modes, joined);
                 search > 0 && search <= UINT64_MAX - resident) {
                 std::string ignored;

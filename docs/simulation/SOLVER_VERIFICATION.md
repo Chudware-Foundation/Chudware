@@ -396,9 +396,16 @@ choice wherever it fits. Both agree to 3 parts in 10⁸ on held and free beams, 
 and on twenty equal arms ([C++] `modal: the search without a factor finds the same modes`,
 `modal: no mode is missing among many equal ones`), and a stiff block of 105,000 nodes on springs swings at the six frequencies of theory
 ([C++] `a block too large for the memory swings at the frequencies of theory too`). When a mode is
-hidden from the first search, the second one finds it ([C++] `modal: a mode that the first search cannot see is found by the second`). A solid block of
-402,900 unknowns took 31 s and 3.4 GB this way, and 148 s and 11.8 GB with the direct solver. Parts that carry a load or turn, and four-node elements,
+hidden from the first search, the second one finds it ([C++] `modal: a mode that the first search cannot see is found by the second`). A steady load only changes `K`,
+so a loaded part takes the same path: from 2.2 times `EI/L²` in compression to 40 in tension both ways agree
+([C++] `modal: a force along a beam raises or lowers its frequency exactly as the theory says`). A shape with `φᵀKφ < 0` proves that the part buckles under its load, and it is then refused.
+A solid block of
+402,900 unknowns took 31 s and 3.4 GB this way, and 148 s and 11.8 GB with the direct solver. Parts that turn, and four-node elements,
 always need the direct solver.
+
+The movement `u` under a steady load `f` is accepted when `rᵀK⁻¹r / fᵀu`, with `r = f − Ku`, is below 10⁻⁸: its error, measured by its energy, is then below
+0.01 %. The size of `r` alone is no measure. A sheet of 200 x 150 x 1 mm moves so far under so little force that rounding leaves more than 10⁻⁶ of `f`, although `u` is right
+to 6·10⁻⁸. On 400 x 300 x 1 mm the error is 2·10⁻⁶, and on 600 x 400 x 0.5 mm it is 4·10⁻⁵.
 
 **Every mode up to a frequency.** The same count answers "what lies below 2000 Hz?" before any mode is known. With `up_to_hz` the solver
 counts the modes below it, `n`, and then finds the `n + 1` lowest ones, whose list is proven as above. The last one lies above `up_to_hz`,

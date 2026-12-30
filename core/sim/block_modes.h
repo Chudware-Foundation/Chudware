@@ -14,6 +14,7 @@ struct BlockModes {
     Eigen::MatrixXd vectors;  // x' M x = 1
     bool converged = false;
     int steps = 0;
+    double lowest = 0.0;  // the lowest value seen. One that is clearly negative proves that K is not positive definite
 };
 
 // The `count` lowest modes beside the `known` ones, whose x' M x = 1. `precondition` gives Z = P R with P symmetric,
@@ -27,7 +28,12 @@ BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const Eigen::Sparse
 
 int block_modes_size(int count);  // how many shapes are improved together
 
-// Solves K x = b by conjugate gradients with the same `precondition`. False when it stalls above 1e-9 of b.
+// The largest relative error allowed in a movement under steady loads. Rounding makes 2e-6 on a steel sheet
+// of 400 x 300 x 1 mm held at one side and 4e-5 on one of 600 x 400 x 0.5 mm, where the mesh is off by far more.
+constexpr double kSteadyError = 1e-4;
+
+// Solves K x = b by conjugate gradients with the same `precondition`. False when the error stays above
+// kSteadyError.
 bool steady_shape(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& b,
                   const std::function<void(const Eigen::VectorXd&, Eigen::VectorXd&)>& precondition, int threads,
                   const std::function<bool()>& cancelled, Eigen::Ref<Eigen::VectorXd> x);

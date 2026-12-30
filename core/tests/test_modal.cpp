@@ -821,11 +821,11 @@ TEST_CASE("modal: a force along a beam raises or lowers its frequency exactly as
             if (end) for (int v = 3; v < 6; ++v) area[m.tets[e + face[v]]] += wide * thick / (2.0 * 3 * 2 * 3);
         }
     }
-    const auto solve = [&](double pull) {
+    const auto solve = [&](double pull, bool little_memory = false) {
         chudware::sim::SteadyLoad load;
         load.nodal_forces.assign(m.pts.size(), 0.0);
         for (std::size_t i = 0; i < area.size(); ++i) load.nodal_forces[3 * i] = pull * E * inertia / (L * L) * area[i] / (wide * thick);
-        return chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, m.fixed, 3, 10, {}, {}, {}, {}, {}, load);
+        return chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, m.fixed, 3, 10, {}, {}, {}, {}, {}, load, {}, 0.0, {}, 0.0, {}, false, {}, little_memory);
     };
     const auto plain = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, m.fixed, 3, 10);
     const auto none = solve(0.0);
@@ -841,10 +841,21 @@ TEST_CASE("modal: a force along a beam raises or lowers its frequency exactly as
         CHECK(square == doctest::Approx(exact).epsilon(pull < -2 ? 0.03 : 0.01));
         CHECK((r.mesh_error[0] > plain.mesh_error[0]) == (pull < 0));
         CHECK(r.fixed_direction_hz.empty());
+        const auto other = solve(pull, true);  // the same without a factor of the stiffness
+        REQUIRE_MESSAGE(other.ok, other.error);
+        CHECK(other.searched_twice);
+        double worst = 0.0;
+        for (int i = 0; i < 3; ++i) worst = std::max(worst, std::abs(other.freqs_hz[i] / r.freqs_hz[i] - 1.0));
+        MESSAGE("without a factor: ", worst);
+        CHECK(worst < 1e-7);
+        CHECK(other.mesh_error[0] == doctest::Approx(r.mesh_error[0]).epsilon(1e-4));
     }
-    const auto gone = solve(-2.6);
-    CHECK_FALSE(gone.ok);
-    CHECK(gone.error.find("buckles under this load") != std::string::npos);
+    for (const double push : {-2.48, -2.6, -30.0, -1000.0})  // a hair beyond buckling, which the theory puts at -2.467, and far beyond
+        for (const bool little_memory : {false, true}) {
+            const auto gone = solve(push, little_memory);
+            CHECK_FALSE(gone.ok);
+            CHECK_MESSAGE(gone.error.find("buckles under this load") != std::string::npos, gone.error);
+        }
 
     const auto free = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.3, 7.85, {}, 3, 10, {}, {}, {}, {}, {},
                                                     chudware::sim::SteadyLoad{std::vector<double>(m.pts.size(), 0.0)});
@@ -1762,7 +1773,18 @@ TEST_CASE("modal: the search without a factor finds the same modes") {
     close(one.more_steady_shapes.at(0), same.more_steady_shapes.at(0));
     close(force.steady_shape, before.steady_shape);
 
-    // It is for ten-node elements without a load.
+    // A sheet so thin that rounding alone leaves more force than its movement is judged by.
+    const Mesh10 leaf = to_tet10(beam_mesh_rect(200.0, 150.0, 1.0, 40, 30, 1));
+    const auto shaken = [&](bool little_memory) {
+        return chudware::sim::fea_modal_solve(leaf.pts, leaf.tets, 2e5, 0.3, 7.85, leaf.fixed, 2, 10, {}, {}, {}, {}, Eigen::Vector3d(0, 0, 1),
+                                              {}, {}, 0.0, {}, 0.0, {}, false, {}, little_memory);
+    };
+    const FeaModalResult soft = shaken(true), stiff = shaken(false);
+    REQUIRE_MESSAGE(soft.ok, soft.error);
+    REQUIRE_MESSAGE(stiff.ok, stiff.error);
+    close(soft.steady_shape, stiff.steady_shape);
+
+    // It is for ten-node elements.
     const Mesh linear = beam_mesh(60.0, 6.0, 10, 2, 2);
     CHECK_FALSE(chudware::sim::fea_modal_solve(linear.pts, linear.tets, 70000.0, 0.3, 2.7, linear.fixed, 4, 4, {}, {}, {}, {}, {}, {}, {}, 0.0, {}, 0.0, {},
                                                false, {}, true).ok);

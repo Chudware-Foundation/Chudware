@@ -136,6 +136,8 @@ BlockModes search(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatri
     }
     Eigen::VectorXd values;
     X.turn(ritz(X, values), threads);
+    out.lowest = values(0);
+    if (!(values(0) > 0.0)) return out;
     constexpr int kSteps = 400;
     constexpr double kRounding = 1e-10;  // when rounding stops the search below this, it is done as well
     double best = std::numeric_limits<double>::infinity();
@@ -175,6 +177,7 @@ BlockModes search(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatri
         small.bottomLeftCorner(more, had) = small.topRightCorner(had, more).transpose();
         small.bottomRightCorner(more, more) = inner(add.x, add.kx, threads);
         const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> parts(0.5 * (small + small.transpose()));
+        if (parts.info() == Eigen::Success) out.lowest = parts.eigenvalues()(0);
         if (parts.info() != Eigen::Success || !(parts.eigenvalues()(0) > 0.0) || !parts.eigenvalues().allFinite()) return out;
         values = parts.eigenvalues().head(had);
         Shapes change = add;
@@ -211,10 +214,12 @@ BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const Eigen::Sparse
         const double last = out.values(count - 1) * (1.0 - 1e-6);
         BlockModes other = search(K, M, 1, 1e-6, all, precondition, threads, cancelled, random);
         out.steps += other.steps;
+        out.lowest = std::min(out.lowest, other.lowest);
         if (!other.converged) break;
         if (other.values(0) >= last) return out;
         other = search(K, M, 1, 1e-14, all, precondition, threads, cancelled, random);
         out.steps += other.steps;
+        out.lowest = std::min(out.lowest, other.lowest);
         if (!other.converged) break;
         Eigen::Index at = 0;  // it takes its place, and the highest one drops out
         while (at < count && out.values(at) <= other.values(0)) ++at;
@@ -234,12 +239,13 @@ bool steady_shape(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& b
                   const std::function<void(const Eigen::VectorXd&, Eigen::VectorXd&)>& precondition, int threads,
                   const std::function<bool()>& cancelled, Eigen::Ref<Eigen::VectorXd> x) {
     x.setZero();
-    const double size = b.norm();
-    if (size == 0.0) return true;
+    if (b.squaredNorm() == 0.0) return true;
+    // r' P r / x' b is about the square of the relative error of x, measured by its energy. The force that is left is no measure:
+    // on a thin sheet, which moves far under little force, rounding alone leaves more of it than an exact solution may.
     Eigen::VectorXd r = b, z(b.size()), p, kp(b.size());
     precondition(r, z);
     p = z;
-    double rz = r.dot(z), best = 1.0;
+    double rz = r.dot(z), best = std::numeric_limits<double>::infinity();
     for (int step = 0, since = 0; step < 2000 && since < 100; ++step, ++since) {
         if (cancelled()) return false;
         symmetric_multiply(K, p, kp, threads);
@@ -247,16 +253,17 @@ bool steady_shape(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& b
         if (!(bend > 0.0) || !std::isfinite(bend)) return false;
         x += rz / bend * p;
         r -= rz / bend * kp;
-        const double left = r.norm() / size;
-        if (left < 0.5 * best) best = left, since = 0;
-        if (left < 1e-12) break;
         precondition(r, z);
-        const double next = r.dot(z);
+        const double next = r.dot(z), off = next / x.dot(b);
+        if (off < 0.25 * best) best = off, since = 0;
+        if (off < 1e-24) break;
         p = z + next / rz * p;
         rz = next;
     }
     symmetric_multiply(K, x, kp, threads);
-    return (kp - b).norm() <= 1e-9 * size;
+    r = b - kp;
+    precondition(r, z);
+    return r.dot(z) <= kSteadyError * kSteadyError * x.dot(b);
 }
 
 }  // namespace chudware::sim

@@ -845,7 +845,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     int n_free = 0;
     for (int d = 0; d < n_dof; ++d)
         if (!fixed[d]) reduced[d] = n_free++;
-    if (little_memory && (load || nodes_per_elem != 10)) { res.error = "fea_modal: a part that carries a load needs the direct solver"; return res; }
+    if (little_memory && (turns || nodes_per_elem != 10)) { res.error = "fea_modal: a part that turns, or four-node elements, need the direct solver"; return res; }
     if (n_free < 3) { res.error = "fea_modal: too few free DOFs"; return res; }
     // The rows of what is held give the force of the supports: (K - w^2 M) phi there.
     std::vector<int> held_row(n_dof, -1);
@@ -1200,6 +1200,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     double sigma = (rigid.cols() > 0 ? -1e-11 : -1e-12) * evscale;
 
     // A coarser model of the part stands in for the factor where that does not fit in memory. Null when it cannot.
+    bool gives_way = false;  // under its load, as a shape that takes no force shows
     const auto coarser_model = [&](const Eigen::SparseMatrix<double>& A) {
         prof::phases::PhaseScope factoring("solve.factor");
         cap_solver_threads_for_host();
@@ -1211,6 +1212,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 return chudware::governor::admit(bytes + chudware::governor::process_rss_bytes(), "coarser model of the part", why);
             };
             if (levels->update(A, threads, fits)) return levels;
+            if ((gives_way = levels->gives_way())) break;
         }
         levels.reset();
         return levels;
@@ -1227,14 +1229,26 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             if (!levels) u.resize(0, 1);
             return u;
         }
+        // Judged by the energy of the error, as in `steady_shape`: on a thin sheet rounding alone leaves more than 1e-6 of the force.
+        const auto solves = [&](const auto& in_place) {
+            u = force;
+            if (!in_place(u) || !u.allFinite()) return false;
+            const Eigen::MatrixXd left = force - Kff * u;
+            Eigen::MatrixXd off = left;
+            if (!in_place(off) || !off.allFinite()) return false;
+            for (Eigen::Index c = 0; c < u.cols(); ++c)
+                if (!(std::abs(left.col(c).dot(off.col(c))) <= kSteadyError * kSteadyError * std::abs(force.col(c).dot(u.col(c))))) return false;
+            return true;
+        };
         SupernodalLLT factor;
-        bool solved = factor.analyze(Kff) && factor.factorize(Kff);
-        for (Eigen::Index c = 0; solved && c < u.cols(); ++c) solved = factor.solve_in_place(u.col(c).data());
-        if (!solved || !u.allFinite()) {
-            const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
-            if (ldlt.info() == Eigen::Success) u = ldlt.solve(force);
-        }
-        if (!u.allFinite() || (Kff * u - force).colwise().norm().cwiseQuotient(force.colwise().norm().cwiseMax(1e-300)).maxCoeff() > 1e-6) u.resize(0, 1);
+        if (factor.analyze(Kff) && factor.factorize(Kff) && solves([&](Eigen::MatrixXd& x) {
+                for (Eigen::Index c = 0; c < x.cols(); ++c)
+                    if (!factor.solve_in_place(x.col(c).data())) return false;
+                return true;
+            }))
+            return u;
+        const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
+        if (ldlt.info() != Eigen::Success || !solves([&](Eigen::MatrixXd& x) { x = ldlt.solve(x).eval(); return true; })) u.resize(0, 1);
         return u;
     };
     const auto scatter = [&](const Eigen::VectorXd& u) {
@@ -1345,6 +1359,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             prof::phases::PhaseScope searching("solve.search");
             const BlockModes modes = block_modes(Kff, Mff, beside, rigid, [&](const auto& r, auto& z) { levels->apply(A, r, z); }, threads, cancelled);
             found.converged = found.searched_twice = modes.converged;
+            gives_way = modes.lowest < -1e-12 * evscale;
             evals.setZero(k_solve);
             evecs = rigid;
             evecs.conservativeResize(Eigen::NoChange, k_solve);
@@ -1358,8 +1373,11 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     };
     bool solved = eigensolve();
     if (!solved && load && !cancelled()) {
-        const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(Kff);
-        res.error = pivots.info() == Eigen::Success && (pivots.vectorD().array() <= 0.0).any()
+        if (!little_memory) {
+            const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> pivots(Kff);
+            gives_way = pivots.info() == Eigen::Success && (pivots.vectorD().array() <= 0.0).any();
+        }
+        res.error = gives_way
             ? turns ? "fea_modal: the part turns at or above its first critical speed, or buckles under its load. Its "
                       "frequencies are only solved below that."
                     : "fea_modal: the part buckles under this load, so it has no frequencies about its rest position. "
