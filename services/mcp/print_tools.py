@@ -128,12 +128,14 @@ def load_target(doc_id: Optional[str], path: Optional[str]):
     return load_doc(_doc(doc_id))
 
 
-def load_doc(d: str):
-    """(PrintMesh, label, source) for an already-resolved document id."""
+def load_doc(d: str, matches: Optional[list] = None):
+    """(PrintMesh, label, source) for an already-resolved document id. ``matches``: its faces
+    as ``doc_query`` reports them, when the caller already has them."""
     from services.dfam import PrintMesh  # noqa: PLC0415
 
-    matches = (cb.call("doc_query", {"doc_id": d, "query": {"of": "face"}}) or {}).get(
-        "matches") or []
+    if matches is None:
+        matches = (cb.call("doc_query", {"doc_id": d, "query": {"of": "face"}}) or {}).get(
+            "matches") or []
     mesh = _doc_mesh(d)
     if mesh is None:
         raise ValueError(f"document {d} has no current tessellation (empty or failed rebuild)")

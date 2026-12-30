@@ -1699,7 +1699,8 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
   that ends beside sheet it does not bend, or beside another bend, fails bend_relief: the row
   gives the place and size of the notch to cut. cam_bend_plan then checks tooling and force.
   dfm_check rows come sorted by urgency. not_evaluated rows say what to pass or set and keep
-  dfm_pass null; not_applicable rows have nothing to check. Holes are measured on the part,
+  dfm_pass null; not_applicable rows have nothing to check. Check the parts of an assembly one
+  by one: on the assembly itself, thin regions and fixes are left out. Holes are measured on the part,
   so imported and cut holes count. Open concave fillet patches are not complete holes; split
   cylindrical bore faces can represent one hole. A simple custom bore is not a thread: specify actual thread
   style/designation and manufacturing strategy where applicable.

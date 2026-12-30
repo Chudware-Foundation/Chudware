@@ -308,6 +308,12 @@ class DfmContext:
         by_sid = self._memo("faces_by_sid", lambda: {str(f.get("sid")): f for f in self.faces()})
         return by_sid.get(str(sid))
 
+    def components(self) -> dict[int, str]:
+        """The component that each body of an assembly belongs to; empty for a part."""
+        return self._memo("components", lambda: {
+            f["body"]: str(f.get("component_name") or f["component"])
+            for f in self.faces() if f.get("component") and f.get("body") is not None})
+
     def material_key(self) -> str:
         """The part's material: the caller's ``material``, else the one applied to the part.
         The placeholder a new part starts with is nobody's choice."""
@@ -387,7 +393,7 @@ class DfmContext:
         (vertices, triangles, tri_face, faces[FaceInfo(sid, body, surf_type, owner_feature)])."""
         def make():
             from services.mcp import print_tools as pt  # noqa: PLC0415
-            return pt.load_doc(self.doc_id)[0]
+            return pt.load_doc(self.doc_id, self.faces())[0]
         return self._memo("mesh", make)
 
     def edge_analysis(self, min_dihedral_dev_deg: float = 5.0, body: Optional[int] = None,
