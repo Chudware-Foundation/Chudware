@@ -77,6 +77,70 @@ def _clearance_errors(board: dict) -> list[dict]:
     return [v for v in drc.run_drc(board) if v.get("severity") == "error"]
 
 
+class _Guard:
+    """Whether changing a few tracks adds an error. A track's errors involve only itself, the
+    board edge and copper within the largest clearance, so only that part is checked."""
+
+    def __init__(self, board: dict) -> None:
+        self.board = board
+        self.reach = drc.max_clearance(board) + 1e-6
+        n_cu = int(board.get("stackup", {}).get("copper_layers", 2))
+        self.pads = []  # (box, index of the footprint, pad); pads and vias never change here
+        for i, fp in enumerate(board.get("footprints", [])):
+            for pad in fp.get("pads", []):
+                shape = drc._pad_shape(fp, pad, n_cu)
+                if shape is not None:
+                    self.pads.append((drc.shape_box(shape), i, pad))
+        self.boxes: dict[int, tuple] = {}  # by id of the track, which is held so the id stays its own
+        self.vias = [(drc.shape_box(drc._via_shape(v, n_cu)), v) for v in board.get("vias", [])]
+
+    def new_errors(self, before: list[dict], after: list[dict]) -> bool:
+        """``before`` and ``after`` are the changed tracks, in the old and the new state."""
+        r = self.reach
+        areas = []
+        for t in before + after:
+            box = self._track_box(t)
+            if box:
+                areas.append((box[0] - r, box[1] - r, box[2] + r, box[3] + r))
+
+        def near(box):
+            return box is not None and any(
+                box[0] <= x1 and box[2] >= x0 and box[1] <= y1 and box[3] >= y0
+                for x0, y0, x1, y1 in areas)
+
+        changed = {id(t) for t in before + after}
+        around = [t for t in self.board["tracks"]
+                  if id(t) not in changed and near(self._track_box(t))]
+        pads: dict[int, list] = {}
+        for box, i, pad in self.pads:
+            if near(box):
+                pads.setdefault(i, []).append(pad)
+        part = dict(self.board)
+        part["footprints"] = [{**self.board["footprints"][i], "pads": p} for i, p in pads.items()]
+        part["vias"] = [v for box, v in self.vias if near(box)]
+
+        def errors(tracks):
+            part["tracks"] = around + tracks
+            return {_viol_key(v) for v in _clearance_errors(part)}
+
+        return bool(errors(after) - errors(before))
+
+    def _track_box(self, t: dict):
+        """Bounds of a track. A changed track is always a new dict, so they are worked out once."""
+        known = self.boxes.get(id(t))
+        if known is None:
+            known = self.boxes[id(t)] = (t, self._measure(t))
+        return known[1]
+
+    @staticmethod
+    def _measure(t: dict):
+        if t.get("kind", "segment") != "segment":
+            return None  # arcs are not measured
+        (ax, ay), (bx, by) = _pt(t.get("p1", [0, 0])), _pt(t.get("p2", [0, 0]))
+        m = float(t.get("width", 0.0)) / 2.0
+        return (min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m)
+
+
 def _next_track_id(board: dict) -> str:
     return schema.next_id(board, "t")
 
@@ -170,15 +234,16 @@ def optimize_traces(doc: dict, opts: dict | None = None) -> dict:
     if organic:
         opts["eligible"] = _organic_nets(board, opts, report)
 
+    guard = _Guard(board)
     # Impedance first so later corner radii use the final widths.
     if not opts.get("skip_impedance", False):
-        _pass_impedance(board, opts, report)
+        _pass_impedance(board, opts, report, guard)
 
     if not opts.get("skip_corners", False):
-        _pass_corner_rounding(board, opts, report)
+        _pass_corner_rounding(board, opts, report, guard)
 
     if not organic and not opts.get("skip_teardrops", False):
-        _pass_teardrops(board, opts, report)
+        _pass_teardrops(board, opts, report, guard)
 
     if organic:
         # Re-sample the actual arcs and return paths, after all geometry has changed.
@@ -259,7 +324,7 @@ def _organic_nets(board: dict, opts: dict, report: dict) -> set[str]:
     return selected - protected
 
 
-def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
+def _pass_impedance(board: dict, opts: dict, report: dict, guard: _Guard) -> None:
     tol = float(opts.get("z0_tolerance", _DEFAULT_Z0_TOL))
     targets = _target_map(board, opts)
     if not targets:
@@ -303,9 +368,7 @@ def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
         # Solve on the cross-section most of the net runs over.
         main = max(cur["segments"], key=lambda g: g["length_mm"])
         index = _Board(board)
-        points = next(p for p in (_points(t)[0] for t in tracks if t.get("layer") == main["layer"])
-                      if len(p))
-        section = index.section(main["layer"], index.references(main["layer"], points))
+        section = _main_section(index, tracks, main["layer"])
         section["coplanar"] = tuple(g or 0.0 for g in main["ground_gap_mm"])
         try:
             new_w = solve_se_width(
@@ -325,14 +388,10 @@ def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
             report["z0"][net]["tuned"] = False
             continue
 
-        before_tracks = copy.deepcopy(board.get("tracks", []))
-        before_errs = { _viol_key(v) for v in _clearance_errors(board) }
-        for t in board.get("tracks", []):
-            if t.get("net") == net:
-                t["width"] = new_w
-        after_errs = { _viol_key(v) for v in _clearance_errors(board) }
-        new_errs = after_errs - before_errs
-        if new_errs:
+        before_tracks = board["tracks"]
+        board["tracks"] = [{**t, "width": new_w} if t.get("net") == net else t
+                           for t in before_tracks]
+        if guard.new_errors(tracks, [t for t in board["tracks"] if t.get("net") == net]):
             board["tracks"] = before_tracks
             report["reverted"] += 1
             report["skipped"].append(f"impedance:{net}:drc_revert")
@@ -356,6 +415,23 @@ def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
         report["nets_tuned"] += 1
 
 
+def _main_section(index: _Board, tracks: list[dict], layer: str) -> dict:
+    """The cross-section under the first track on ``layer`` that has a reference plane: a net
+    may start where there is none."""
+    problem = None
+    for t in tracks:
+        if t.get("layer") != layer:
+            continue
+        points = _points(t)[0]
+        try:
+            refs = index.references(layer, points) if len(points) else None
+            if refs:
+                return index.section(layer, refs)
+        except ValueError as exc:
+            problem = exc
+    raise problem or ValueError(f"no reference plane on {layer}")
+
+
 def _viol_key(v: dict) -> tuple:
     return (v.get("rule"), tuple(v.get("items") or []), v.get("message"))
 
@@ -363,7 +439,7 @@ def _viol_key(v: dict) -> tuple:
 # --------------------------------------------------------------------------- corner rounding
 
 
-def _pass_corner_rounding(board: dict, opts: dict, report: dict) -> None:
+def _pass_corner_rounding(board: dict, opts: dict, report: dict, guard: _Guard) -> None:
     organic = opts.get("organic")
     # Every organic bend consumes at most 45% of either leg. Plan once so both
     # ends of a short diagonal get the same budget, independent of traversal order.
@@ -374,8 +450,7 @@ def _pass_corner_rounding(board: dict, opts: dict, report: dict) -> None:
                 obstacles.extend(_arc_capsules(track))
     edges = drc._outline_segments(board) if organic else []
     shortened = {}
-    corners = _corners(board, opts)
-    for joint in (corners if organic else corners[:64]):
+    for joint in _corners(board, opts):
         tracks = board["tracks"]
         i, j = joint["i"], joint["j"]
         ti, tj = tracks[i], tracks[j]
@@ -390,12 +465,11 @@ def _pass_corner_rounding(board: dict, opts: dict, report: dict) -> None:
             if any(_dist(*_seg_endpoints(t)) <= joint["trim"] + _MIN_LEG_FOR_FILLET
                    for t in (ti, tj)):
                 continue
-            before = {_viol_key(v) for v in _clearance_errors(board)}
         tracks[i] = {**ti, joint["ei"]: arc["p1"]}
         tracks[j] = {**tj, joint["ej"]: arc["p2"]}
         arc["id"] = _next_track_id(board)
         tracks.append(arc)
-        if not organic and {_viol_key(v) for v in _clearance_errors(board)} - before:
+        if not organic and guard.new_errors([ti, tj], [tracks[i], tracks[j], arc]):
             tracks.pop()
             tracks[i], tracks[j] = ti, tj
             report["reverted"] += 1
@@ -617,11 +691,13 @@ def _pad_terminals(board: dict) -> list[dict]:
     return out
 
 
-def _pass_teardrops(board: dict, opts: dict, report: dict) -> None:
+def _pass_teardrops(board: dict, opts: dict, report: dict, guard: _Guard) -> None:
     len_mult = float(opts.get("teardrop_length_mult", _DEFAULT_TEARDROP_LEN_MULT))
     w_mult = float(opts.get("teardrop_width_mult", _DEFAULT_TEARDROP_WIDTH_MULT))
 
-    terminals = _pad_terminals(board)
+    terminals: dict[str, list[dict]] = {}  # by net
+    for term in _pad_terminals(board):
+        terminals.setdefault(term["net"], []).append(term)
     # Existing teardrop stubs — skip those pad+layer combos (idempotent).
     existing: set[tuple] = set()
     for t in board.get("tracks", []):
@@ -636,7 +712,7 @@ def _pass_teardrops(board: dict, opts: dict, report: dict) -> None:
     # Collect candidate (terminal, track, end) junctions.
     candidates: list[dict] = []
     tracks = board.get("tracks", [])
-    for ti, t in enumerate(tracks):
+    for t in tracks:
         if t.get("kind", "segment") != "segment":
             continue
         if _is_teardrop(t):
@@ -647,9 +723,7 @@ def _pass_teardrops(board: dict, opts: dict, report: dict) -> None:
         net = t.get("net")
         layer = t.get("layer")
         for end_name, p in (("p1", ep[0]), ("p2", ep[1])):
-            for term in terminals:
-                if term["net"] != net:
-                    continue
+            for term in terminals.get(net, ()):
                 if layer not in term["layers"]:
                     continue
                 if not _near(p, term["at"], eps=max(_END_EPS, 0.05)):
@@ -663,7 +737,7 @@ def _pass_teardrops(board: dict, opts: dict, report: dict) -> None:
                 if key in existing:
                     continue
                 candidates.append({
-                    "ti": ti, "end": end_name, "term": term, "p": p, "u": u,
+                    "track": t, "end": end_name, "term": term, "p": p, "u": u,
                     "width": float(t.get("width", 0.25)),
                     "net": net, "layer": layer, "key": key,
                     "track_id": t.get("id"),
@@ -681,22 +755,20 @@ def _pass_teardrops(board: dict, opts: dict, report: dict) -> None:
         uniq.append(c)
 
     for c in uniq:
-        if _add_teardrop(board, c, len_mult, w_mult, report):
+        if _add_teardrop(board, c, len_mult, w_mult, report, guard):
             report["teardrops"] += 1
             existing.add(c["key"])
 
 
 def _add_teardrop(board: dict, c: dict, len_mult: float, w_mult: float,
-                  report: dict) -> bool:
+                  report: dict, guard: _Guard) -> bool:
     """Add a short widening segment at a pad/via junction. DRC-guarded."""
     term = c["term"]
     pad_r = 0.5 * max(term["size"][0], term["size"][1])
     track_w = float(c["width"])
     length = max(len_mult * track_w, 0.5 * pad_r, 0.2)
     # Don't overshoot a short track: cap at half the track length.
-    tracks = board["tracks"]
-    t = tracks[c["ti"]]
-    ep = _seg_endpoints(t)
+    ep = _seg_endpoints(c["track"])
     if ep is None:
         return False
     track_len = _dist(ep[0], ep[1])
@@ -714,9 +786,7 @@ def _add_teardrop(board: dict, c: dict, len_mult: float, w_mult: float,
     p1 = (p0[0], p0[1])
     p2 = (p0[0] + u[0] * length, p0[1] + u[1] * length)
 
-    before = copy.deepcopy(board["tracks"])
-    before_errs = { _viol_key(v) for v in _clearance_errors(board) }
-
+    before = board["tracks"]
     tid = _next_track_id(board)
     tear = {
         "id": tid,
@@ -732,8 +802,7 @@ def _add_teardrop(board: dict, c: dict, len_mult: float, w_mult: float,
     board["tracks"] = list(board["tracks"]) + [tear]
     board["tracks"].sort(key=lambda t: str(t.get("id", "")))
 
-    after_errs = { _viol_key(v) for v in _clearance_errors(board) }
-    if after_errs - before_errs:
+    if guard.new_errors([], [tear]):
         board["tracks"] = before
         report["reverted"] += 1
         return False
