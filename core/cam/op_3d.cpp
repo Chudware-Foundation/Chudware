@@ -120,6 +120,17 @@ public:
         }
         return out;
     }
+    // Every path draped, side by side. A few long ones go one by one, each on all cores.
+    std::vector<std::vector<Vec3>> drape_all(const std::vector<Path2>& paths, bool closed = false) const {
+        std::vector<std::vector<Vec3>> out(paths.size());
+        const auto one = [&](int i) { out[i] = drape(paths[i], closed); };
+        const int n = static_cast<int>(paths.size());
+        if (n < 8)
+            for (int i = 0; i < n; ++i) one(i);
+        else
+            pool::shared().parallel_for(n, one);
+        return out;
+    }
 
 private:
     // A tool grown by stock_to_leave, dropped, then raised by it: the same allowance
@@ -153,10 +164,8 @@ void feed_points(PathBuilder& pb, const std::vector<Vec3>& pts) {
 }
 
 // Rapid to clearance, position XY over the first path point, plunge onto the
-// surface, drape the path, and retract. close_loop closes back to path[0].
-void cut_draped(PathBuilder& pb, const Path2& path, const DropSurface& surf,
-                bool close_loop = false) {
-    std::vector<Vec3> pts = surf.drape(path, close_loop);
+// surface, follow the draped points, and retract.
+void cut_draped(PathBuilder& pb, const std::vector<Vec3>& pts) {
     if (pts.empty()) return;
     pb.rapid_to_clearance();
     pb.rapid_xy({pts[0].x, pts[0].y});
@@ -365,25 +374,28 @@ GenResult gen_parallel3d(const Operation& opIn, const OpContext& ctx) {
     PathBuilder pb = make_builder(op);
     pb.set_spindle((int)std::lround(op.rpm));
 
-    Vec2 last_pt = strokes.front().front();
-    bool first = true;
-    for (const Path2& st : strokes) {
-        if (st.empty()) continue;
-        std::vector<Vec3> pts = surf.drape(st);
-        Vec2 start = st.front();
-        double gap = std::hypot(start.x - last_pt.x, start.y - last_pt.y);
-        if (first || gap > stepover * 2.5) {
+    strokes.erase(std::remove_if(strokes.begin(), strokes.end(), [](const Path2& s) { return s.empty(); }),
+                  strokes.end());
+    // Each stroke and, where the next one starts close by, the link that leads to it.
+    std::vector<Path2> links(strokes.size());
+    for (size_t i = 1; i < strokes.size(); ++i) {
+        const Vec2 from = strokes[i - 1].back(), to = strokes[i].front();
+        if (std::hypot(to.x - from.x, to.y - from.y) <= stepover * 2.5) links[i] = {from, to};
+    }
+    const auto draped = surf.drape_all(strokes), linked = surf.drape_all(links);
+    for (size_t i = 0; i < strokes.size(); ++i) {
+        const std::vector<Vec3>& pts = draped[i];
+        const Vec2 start = strokes[i].front();
+        if (links[i].empty()) {
             // Full retract + reposition between non-adjacent strokes.
             pb.rapid_to_clearance();
             pb.rapid_xy(start);
             pb.plunge_to(pts[0].z);
-            first = false;
         } else {
             // Zigzag link: follow the surface across the stepover gap.
-            feed_points(pb, surf.drape({last_pt, start}));
+            feed_points(pb, linked[i]);
         }
         feed_points(pb, pts);
-        last_pt = st.back();
     }
     pb.rapid_to_clearance();
 
@@ -518,16 +530,18 @@ GenResult gen_scallop3d(const Operation& opIn, const OpContext& ctx) {
 
     // Offset the region boundary inward by stepover repeatedly until it
     // collapses, draping each closed loop onto the surface.
+    std::vector<Path2> loops;
     std::vector<Region> current = regs;
     while (!current.empty()) {
         for (auto& reg : current) {
             if (reg.outer.size() < 3) continue;
             Path2 loop = geo::resample_max_seg(geo::ensure_ccw(reg.outer), surf.step());
             if (loop.size() < 3) continue;
-            cut_draped(pb, loop, surf, /*close_loop=*/true);
+            loops.push_back(std::move(loop));
         }
         current = geo::offset_regions(current, -stepover);
     }
+    for (const auto& pts : surf.drape_all(loops, /*closed=*/true)) cut_draped(pb, pts);
 
     res.path = pb.take(ctx.tool.number, ctx.machine);
     res.path.op_id = op.id;
@@ -636,6 +650,7 @@ GenResult gen_radial3d(const Operation& opIn, const OpContext& ctx) {
     PathBuilder pb = make_builder(op);
     pb.set_spindle((int)std::lround(op.rpm));
 
+    std::vector<Path2> spokes;
     for (double theta = 0.0; theta < 2.0 * M_PI; theta += da) {
         double dx = std::cos(theta), dy = std::sin(theta);
         // The spoke from the centre to where it leaves the surface bounds.
@@ -646,7 +661,9 @@ GenResult gen_radial3d(const Operation& opIn, const OpContext& ctx) {
         if (dy > 1e-12) reach = std::min(reach, (hi.y - center.y) / dy);
         if (dy < -1e-12) reach = std::min(reach, (lo.y - center.y) / dy);
         if (reach <= 0.0 || !surf.inside(center.x, center.y)) continue;
-        std::vector<Vec3> pts = surf.drape({center, {center.x + reach * dx, center.y + reach * dy}});
+        spokes.push_back({center, {center.x + reach * dx, center.y + reach * dy}});
+    }
+    for (const std::vector<Vec3>& pts : surf.drape_all(spokes)) {
         bool in_cut = false;
         for (size_t k = 0; k < pts.size(); ++k) {
             const Vec3& p = pts[k];
@@ -717,7 +734,7 @@ GenResult gen_spiral_finish3d(const Operation& opIn, const OpContext& ctx) {
         double y  = center.y + spiral_r * std::sin(theta);
         if (surf.inside(x, y)) spiral.push_back({x, y});
     }
-    cut_draped(pb, spiral, surf);
+    cut_draped(pb, surf.drape(spiral));
 
     res.path = pb.take(ctx.tool.number, ctx.machine);
     res.path.op_id = op.id;
