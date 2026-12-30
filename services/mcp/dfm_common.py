@@ -341,6 +341,7 @@ class DfmContext:
         starts = np.searchsorted(mesh.tri_face[order], np.arange(len(mesh.faces) + 1))
         index = {(info.body, info.sid): i for i, info in enumerate(mesh.faces)}
         groups: list[dict] = []
+        related: dict[tuple, list[dict]] = {}  # the groups of one feature on one body
         for face in found:
             radius, point = num(face.get("radius")), face.get("axis_point")
             i = index.get((face.get("body") or 1, face.get("sid")))
@@ -350,13 +351,15 @@ class DfmContext:
             along = mesh.vertices[mesh.triangles[order[starts[i]:starts[i + 1]]].reshape(-1)] @ axis
             area = num(face.get("area_or_len")) or 0.0
             owner = face.get("owner_feature")
-            group = next((g for g in groups if owner and g["owner"] == owner and g["body"] == face.get("body")
-                          and abs(g["radius"] - radius) < 1e-6 and abs(abs(float(g["axis"] @ axis)) - 1) < 1e-9
+            siblings = related.setdefault((owner, face.get("body")), [])
+            group = next((g for g in siblings if owner and abs(g["radius"] - radius) < 1e-6
+                          and abs(abs(float(g["axis"] @ axis)) - 1) < 1e-9
                           and np.linalg.norm(np.cross(point - g["point"], g["axis"])) < 1e-5), None)
             if group is None:
                 group = {"owner": owner, "body": face.get("body"), "radius": radius, "axis": axis,
                          "point": point, "faces": [], "spans": [], "area": 0.0}
                 groups.append(group)
+                siblings.append(group)
             elif float(group["axis"] @ axis) < 0:
                 along = -along
             group["faces"].append(face)

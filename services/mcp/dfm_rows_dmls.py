@@ -43,12 +43,14 @@ def _material(ctx) -> dict:
 def _pins(ctx) -> dict:
     limit = ctx.rule("min_pin_mm")
     mesh = ctx.mesh()
+    order = np.argsort(mesh.tri_face, kind="stable")
+    starts = np.searchsorted(mesh.tri_face[order], np.arange(len(mesh.faces) + 1))
     pins: dict = {}
     for index, info in enumerate(mesh.faces):
         face = ctx.face(info.sid) or {}
         if face.get("surf") != "cylinder" or face.get("concavity") != "boss":
             continue
-        corners = mesh.vertices[mesh.triangles[mesh.tri_face == index]]
+        corners = mesh.vertices[mesh.triangles[order[starts[index]:starts[index + 1]]]]
         cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         double_area = np.linalg.norm(cross, axis=1)
         corners, cross, double_area = (x[double_area > 0] for x in (corners, cross, double_area))
