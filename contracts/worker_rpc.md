@@ -5708,3 +5708,10 @@ what the pressure changes over 0.4 of an element, no longer a multiple of what t
 With ten-node elements the value now comes from a curved surface fitted over 3.5 elements (down to 1.5 near where the parts leave each other). Smaller contacts
 keep the slope. In static studies with bolts, without friction or yielding, joints with a plate thinner
 than two bolt diameters get elements of half the size at the edge of the hole. `bolt_rims: false` leaves them out, as fatigue studies do.
+
+## Only the tightest clearances (2026-12-30, additive)
+
+`eval_interference` takes `clearance_rows?: integer ≥ 1`. `clearances[]` then has that many of the tightest pairs, in pair order, besides every touching pair and every
+pair under or at `min_clearance_mm`. Pairs whose boxes are further apart than those rows are clear without being measured: they count in `pairs_checked` and have no row.
+Overlaps, contacts and failures stay complete, and the summary is the same. The reply always has `clearances_total`, the number of clearances with or without a row.
+Without the parameter every pair is measured and listed, as before.

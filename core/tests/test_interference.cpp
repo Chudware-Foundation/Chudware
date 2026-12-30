@@ -17,6 +17,7 @@
 
 #include <string>
 #include <algorithm>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -770,6 +771,71 @@ TEST_CASE("eval_interference: a repeated check recomputes only the pairs that ch
     CHECK(check(id).second == 6);
     chudware::doc::doc_close(id);
     chudware::doc::doc_close(fresh_id);
+}
+
+TEST_CASE("eval_interference: only the tightest clearances are listed when asked") {
+    // Balls and boxes in uneven rows: overlapping, touching, close and far pairs, and boxes
+    // whose distance is well below that of the shapes in them.
+    json ops = json::array();
+    for (int i = 0; i < 24; ++i) {
+        const double x = (i % 6) * 14.0 + (i % 5) * 0.7, y = (i / 6) * 13.0 + (i % 3) * 0.9;
+        const std::string name = "S" + std::to_string(i);
+        const json keep{{"merge", false}};
+        ops.push_back(i % 2 ? box(name.c_str(), 10, 10, 10, {x, y, 0}, keep)
+                            : prim("sphere", name.c_str(), {{"radius", 6.0}, {"at", {x, y, 5.0}}, {"merge", false}}));
+    }
+    ops.push_back(box("Touching", 10, 10, 10, {14.7, 0.9, 10}, json{{"merge", false}}));
+    ops.push_back(box("Inside", 4, 4, 4, {15.7, 1.9, 3}, json{{"merge", false}}));
+    Built b = build("Tightest", ops);
+    json params = json::object();
+    SUBCASE("exact") {}
+    SUBCASE("coincident") { params["include_coincident"] = true; }
+    SUBCASE("minimum clearance") { params["min_clearance_mm"] = 6.0; }
+    SUBCASE("quick") { params["quick"] = true; }
+    SUBCASE("threshold") { params["clearance_mode"] = "threshold"; }
+    SUBCASE("threshold minimum") {
+        params["clearance_mode"] = "threshold";
+        params["min_clearance_mm"] = 6.0;
+    }
+    params["include_overlap_mesh"] = false;
+    json full = doc_eval_interference(b.id, params);
+    REQUIRE(full.at("complete") == true);
+    REQUIRE(full.at("pairs_total") == 325);
+    REQUIRE(!full.at("interferences").empty());
+    CHECK(full.at("clearances_total") == full.at("clearances").size());
+    const double always = std::max(1e-6, params.value("min_clearance_mm", 0.0) + 1e-6);
+    const auto gap = [](const json& row) {
+        return row.value("distance", row.value("distance_lower_bound_mm",
+                                               std::numeric_limits<double>::infinity()));
+    };
+    for (const int rows : {1, 9, 60, 1000}) {
+        CAPTURE(rows);
+        std::vector<std::pair<double, std::size_t>> order;
+        std::set<std::size_t> listed;
+        for (std::size_t k = 0; k < full["clearances"].size(); ++k) {
+            const double value = gap(full["clearances"][k]);
+            if (value > always) order.emplace_back(value, k);
+            else listed.insert(k);
+        }
+        std::sort(order.begin(), order.end());
+        for (std::size_t k = 0; k < order.size() && k < static_cast<std::size_t>(rows); ++k)
+            listed.insert(order[k].second);
+        json expected = full;
+        expected["clearances"] = json::array();
+        for (const std::size_t k : listed) expected["clearances"].push_back(full["clearances"][k]);
+        // A document of its own, so that nothing is remembered from the full check.
+        Built other = build("TightestLimited", ops);
+        json asked = params;
+        asked["clearance_rows"] = rows;
+        json report = doc_eval_interference(other.id, asked);
+        report.erase("pairs_reused");
+        expected.erase("pairs_reused");
+        CHECK(report == expected);
+    }
+    for (const json& bad : {json(0), json(-3), json(2.5), json("9")}) {
+        params["clearance_rows"] = bad;
+        CHECK_THROWS(doc_eval_interference(b.id, params));
+    }
 }
 
 TEST_CASE("eval_interference: a repeated check reuses parts at a rounded placement") {
