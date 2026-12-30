@@ -36,6 +36,8 @@ std::shared_ptr<const MeshOut> mesh_of_study(const nlohmann::json& study, const 
 // none of their own, and warns. `study` keeps the choice (`bolt_seat_elements`), so mesh_of_study still gives its mesh.
 nlohmann::json solve_with_seats_that_fit(nlohmann::json& study,
                                          const std::function<nlohmann::json(const nlohmann::json&)>& solve);
+// Lets the bolts of a static study have more nodes, where the solver that needs little memory can take it. In `study` too.
+void allow_more_seat_nodes(nlohmann::json& study);
 // 2 (quadratic) unless the study asks for linear elements.
 int mesh_order_of(const nlohmann::json& study);
 // Shared mesh-only and solved-study governor evidence (RSS is pre-assembly).

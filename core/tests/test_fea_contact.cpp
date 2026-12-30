@@ -3459,6 +3459,17 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     const auto five = chudware::sim::finer_seats(std::vector(5, specs[0]));
     CHECK(joint(five) == 0.0);
     CHECK(five.size_mm < chudware::sim::finer_seats(std::vector(4, specs[0])).size_mm);
+    // A static study can have twice the nodes: up to eight such bolts keep the finer elements around the hole.
+    for (int count : {3, 5, 8, 9})
+        CHECK((joint(chudware::sim::finer_seats(std::vector(static_cast<std::size_t>(count), specs[0]), chudware::sim::kSeatElements,
+                                                chudware::sim::kSeatNodesStatic)) > 0.0) == (count < 9));
+    nlohmann::json fixed{{"bolts", bolt}}, sliding = fixed, yielding = fixed;
+    sliding["contact"]["friction"] = 0.2;
+    yielding["plasticity"]["enabled"] = true;
+    for (nlohmann::json* study : {&fixed, &sliding, &yielding}) chudware::sim::allow_more_seat_nodes(*study);
+    CHECK(fixed.value("bolt_seat_nodes", 0.0) == chudware::sim::kSeatNodesStatic);
+    CHECK_FALSE(sliding.contains("bolt_seat_nodes"));
+    CHECK_FALSE(yielding.contains("bolt_seat_nodes"));
     const auto many = seats(40, false).second;
     CHECK(many.size_mm > 1.5 * one.size_mm);
     CHECK(125.0 * 40 * 2 * M_PI * radius * radius / (many.size_mm * many.size_mm) == doctest::Approx(100000.0));
