@@ -1720,8 +1720,10 @@ def test_sigterm_mid_turn_ends_the_turn_and_the_daemon(
 
     deadline = time.monotonic() + 20.0
     while Path(f"/proc/{daemon_pid}").exists():
-        status = Path(f"/proc/{daemon_pid}/stat").read_text().split()[2] if Path(
-            f"/proc/{daemon_pid}/stat").exists() else "X"
+        try:
+            status = Path(f"/proc/{daemon_pid}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):  # it ended between the two looks
+            break
         if status == "Z":
             break
         assert time.monotonic() < deadline, "hostd wedged behind the in-flight turn"

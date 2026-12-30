@@ -1514,8 +1514,30 @@ is against the finest mesh tried, 2 or 3 mm:
 
 On the coarse meshes the stated error was between 0.4 and 4 times the real one, and largest against it where a
 bar twists with one element across. On the bracket's default mesh it was up to 7 times the real one, which is then
-below 0.3 %. No default mesh reached the 3 % where the warning starts. Every mesh with a mode really more than 3 % too high was
+below 0.3 %. None of these parts reached on its default mesh the 3 % where the warning starts. Every mesh with a mode really more than 3 % too high was
 warned about, but the mode that the warning names need not be the first such one.
+
+**Sharp inner corners.** Where two walls meet in a sharp inner corner, the stress has no limit, and what the elements miss there falls only about as fast as they
+shrink: half the size, half the error, for eight times the elements. In parts of thin walls that was most of the error. A sheet of 200 × 150 × 1 mm without such a corner
+read 0.04 % too high, an open box 1.5 % or more. So frequency and buckling studies halve the elements beside such edges until they are four times
+smaller. Their number goes with the length of the edges, so this costs up to five times the nodes. It stops earlier at 100,000 elements (or twice those before), or
+where the memory asks for fewer. Aluminium parts held at one face, six modes, default mesh:
+
+| Part | Before: nodes, stated | Now: nodes, stated | The frequencies fell by |
+|---|---|---|---|
+| Bracket with two holes, 4 mm | 20,506, up to 1.4 % | 34,376, up to 0.4 % | 0.0 to 0.5 % |
+| Clevis, 5 mm | 17,617, up to 2.8 % | 54,371, up to 0.7 % | 0.3 to 0.9 % |
+| Plate with three ribs, 3 mm | 91,105, up to 1.1 % | 172,453, up to 0.3 % | 0.0 to 0.3 % |
+| Open box with a post and holes, 2.5 mm | 27,462, up to 4.1 % | 127,998, up to 1.0 % | 0.4 to 1.6 % |
+| Open box, 3 mm | 100,675, up to 1.6 % | 141,277, up to 0.6 % | 0.3 to 0.5 % |
+
+For comparison, the clevis with 56,381 nodes of one size all over still states 1.6 %. Elements eight times smaller lower the box with the post by another
+0.04 to 0.17 %. The buckling load of that box, pushed at its rim, fell by 1.6 % (stated 5.1 %, now 1.4 %), and that of the clevis by 0.8 % (2.7 %, now 0.6 %). A real
+corner has a small radius. Draw it where it matters: the study then has the right stress there too.
+
+Parts made of flat walls at right angles get a grid that keeps two layers in each wall. It is now used up to walls of two element sizes. Before, a finer setting
+could push the elements just below the wall, and one layer took the place of two: at fineness 0.9 the open box read 1.2 % higher than on the default mesh.
+([C++] `frequencies of a part with inner corners are right on the default mesh`, `a finer setting never takes a layer from the walls of a box`)
 
 Linear elements read frequencies 2 to 145 % too high on their default mesh, most on the thin plate. The result says so, and the app
 does not solve a vibration response with them.

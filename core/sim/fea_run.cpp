@@ -2112,6 +2112,7 @@ MeshOptions mesh_options_from_study(const json& study) {
     options.max_size_mm = study.value("max_size_mm", 0.0);
     options.learned_advisor = study.value("learned_advisor", false);
     options.advisor_max_dof = study.value("advisor_max_dof", uint32_t{0});
+    options.inner_corner_ratio = options.order == 2 ? study.value("inner_corner_ratio", 0.0) : 0.0;
     options.declared_interfaces = declares_body_interfaces(study);
     {
         const bool touching = study.contains("contact") && study["contact"].is_object() && study["contact"].value("enabled", true);
@@ -8215,7 +8216,18 @@ static std::vector<double> same_motion_hz(const FeaModalResult& of, const FeaMod
     return out;
 }
 
+// The frequencies and the buckling load come from the stiffness of the whole part, which elements beside sharp inner corners
+// read too high (mesher.cpp, refine_inner_corners).
+json with_finer_corners(json study) {
+    study["inner_corner_ratio"] = 4.0;
+    return study;
+}
+bool lacks_finer_corners(const json& study) {
+    return study.is_object() && study.contains("step_path") && !study.contains("inner_corner_ratio");
+}
+
 nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
+    if (lacks_finer_corners(study)) return fea_run_modal(with_finer_corners(study), n_modes);
     try {
         SimJobScope job(study);
     if (!study.is_object())
@@ -9078,6 +9090,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
 
 nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                                double max_load_factor) {
+    if (lacks_finer_corners(study)) return fea_run_buckling(with_finer_corners(study), n_modes, max_load_factor);
     json out{{"ok", false},
              {"solver", "engine"},
              {"modes", json::array()},
@@ -10662,6 +10675,7 @@ inline uint64_t mesh_opts_key(const MeshOptions &options, uint64_t hash) {
   hash = fnv1a(&options.learned_advisor, sizeof options.learned_advisor, hash);
   hash = fnv1a(&options.advisor_max_dof, sizeof options.advisor_max_dof, hash);
   hash = fnv1a(&options.iterative_solver, sizeof options.iterative_solver, hash);
+  hash = fnv1a(&options.inner_corner_ratio, sizeof options.inner_corner_ratio, hash);
   // Whether the study declared its interfaces changes the MESH itself
   // (overlapping solids fused into one body versus kept separate), so it is
   // part of the key: serving the fused mesh to a contact study would hand it a

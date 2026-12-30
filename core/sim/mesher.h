@@ -362,6 +362,8 @@ struct MeshOptions {
   std::size_t bodies = 1;  // of the study, which share the elements that a plain plate may have
   double sheet_mm = 0.0;  // of the one body being meshed: sizes it instead of its thinnest side
   MeshLocalRefine local_refine;
+  // Above 1: the elements beside sharp inner corners become up to this many times smaller, as far as their number allows.
+  double inner_corner_ratio = 0.0;
   // Measurements from preceding legs of the same geometry/order ladder.
   std::vector<MeshGovernorProbe> governor_probes;
   // Keep mesh allocation ceilings, but defer solver admission to the actual

@@ -40,6 +40,8 @@
 //    The forces of the clamp count there too; before, the end of a clamped tube read up to 13 % too low.
 //    A bolt near a clamp no longer raises the stress there; before, it could read about 80 % too high.
 //    The mesh is finer under the heads and nuts of bolts; before, the stress beside them read about 5 % too low.
+//    Frequencies and buckling loads get finer elements beside sharp inner corners; before, those of parts with thin walls
+//    could read 1.6 % too high.
 #pragma once
 
 namespace chudware::sim {

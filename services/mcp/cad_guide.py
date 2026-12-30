@@ -196,7 +196,7 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
 run_fea_modal(fixtures, material, n_modes, up_to_hz, mass_percent, masses, interfaces, bolts, welds, loads, body_loads) — natural frequencies (Hz) of the held part.
   A mode shape is relative, never a displacement in mm: its plot is scaled so the point that moves most is 1.
   A coarse mesh reads too high: mesh_error_percent estimates by how much for each mode, and above 3 % the
-  warning mesh_too_coarse asks for smaller elements.
+  warning mesh_too_coarse asks for smaller elements. Those beside sharp inner corners are made smaller by themselves.
   all_modes_counted true means that no mode is missing up to the last one, equal ones of symmetric or repeated
   parts included. False where even that count does not fit in memory: a second search found none missing, which is no proof.
   effective_mass.percent has one row per mode: the share of the mass that it moves when the supports

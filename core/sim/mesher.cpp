@@ -3770,7 +3770,7 @@ bool mesh_thin_steps(const LoadedModel &loaded, double h, int order,
 
   const double pitch = h / std::sqrt(3.0);
   auto divisions = [pitch](double span) { return std::max(2.0, std::ceil(span / pitch)); };
-  bool thin = false;
+  bool thin = false;  // the graded fill would put less than two elements across some wall
   size_t blocks = 1;
   double count[3] = {};
   for (int d = 0; d < 3; ++d) {
@@ -3785,7 +3785,7 @@ bool mesh_thin_steps(const LoadedModel &loaded, double h, int order,
     for (size_t i = 1; i < p.size(); ++i) {
       const double span = p[i] - p[i - 1];
       if (span < pitch / 3) return false;
-      if (p.size() > 2 && span < h) thin = true;
+      if (p.size() > 2 && span < 2.0 * h) thin = true;
       count[d] += divisions(span);
     }
   }
@@ -3911,6 +3911,82 @@ void stop_if_cancelled() {
     throw MeshCancelled{};
 }
 
+// Where walls meet in a sharp inner corner the stress has no limit, and what elements miss there falls only about as fast as
+// they shrink. In a part of thin walls that is most of the error of a frequency or a buckling load. So the elements beside
+// such edges are halved until they are `options.inner_corner_ratio` times smaller than the rest, and widen with the distance.
+// Their number goes with the length of the edges, so this costs far less than smaller elements all over.
+void refine_inner_corners(const LoadedModel &loaded, const MeshOptions &options, double h,
+                          const pm::pipeline::ResolvedMeshSize &limits, pm::fea::NodalMesh &mesh, std::string &note) {
+  if (!(options.inner_corner_ratio > 1.0) || !loaded.model.cad || !loaded.model.cad->shape_handle()) return;
+  std::vector<std::array<Eigen::Vector3d, 2>> lines;
+  for (const InnerEdge &edge : sharp_inner_edges(*static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle()), h))
+    for (std::size_t i = 1; i < edge.points.size(); ++i)
+      lines.push_back({Eigen::Vector3d::Map(edge.points[i - 1].data()), Eigen::Vector3d::Map(edge.points[i].data())});
+  if (lines.empty()) return;
+  const auto distance = [&](const Eigen::Vector3d &p) {
+    double least = std::numeric_limits<double>::infinity();
+    for (const auto &[a, b] : lines) {
+      const Eigen::Vector3d along = b - a;
+      const double at = std::clamp((p - a).dot(along) / std::max(along.squaredNorm(), 1e-300), 0.0, 1.0);
+      least = std::min(least, (p - a - at * along).squaredNorm());
+    }
+    return std::sqrt(least);
+  };
+  std::vector<Tet> cells;
+  cells.reserve(mesh.elements.size());
+  for (const auto &cell : mesh.elements) {
+    if (cell.type != pm::fea::ElementType::kTet4 || cell.nodes.size() != 4) return;
+    cells.push_back({cell.nodes[0], cell.nodes[1], cell.nodes[2], cell.nodes[3]});
+  }
+  const auto worst_shape = [](const std::vector<Eigen::Vector3d> &p, const auto &tets) {
+    double worst = 1.0;
+    for (const auto &t : tets) worst = std::min(worst, pm::mesh::validity::tet_shape_quality(p[t[0]], p[t[1]], p[t[2]], p[t[3]]));
+    return worst;
+  };
+  constexpr std::size_t kMost = 100000;  // elements, unless twice as many as before are more
+  std::size_t most = std::min<std::size_t>(std::max(kMost, 2 * cells.size()), limits.element_ceiling);
+  if (loaded.band.element_limit > 0) most = std::min<std::size_t>(most, loaded.band.element_limit);
+  const double sound = std::min<double>(kWaveDegenerateFloor, worst_shape(mesh.nodes, cells));
+  std::vector<Eigen::Vector3d> nodes = mesh.nodes;
+  std::vector<double> away;
+  double reached = 1.0;
+  for (double ratio = std::min(2.0, options.inner_corner_ratio); reached < options.inner_corner_ratio;
+       ratio = std::min(ratio + 1.0, options.inner_corner_ratio)) {
+    bool done = false;
+    for (int round = 0; round < 30; ++round) {
+      stop_if_cancelled();
+      for (std::size_t i = away.size(); i < nodes.size(); ++i) away.push_back(distance(nodes[i]));
+      std::vector<std::size_t> marks;
+      for (std::size_t c = 0; c < cells.size(); ++c) {
+        double longest = 0.0, off = std::numeric_limits<double>::infinity();
+        for (int i = 0; i < 4; ++i) {
+          off = std::min(off, away[cells[c][i]]);
+          for (int j = 0; j < i; ++j) longest = std::max(longest, (nodes[cells[c][i]] - nodes[cells[c][j]]).norm());
+        }
+        if (longest > 1.5 * (h / ratio + off)) marks.push_back(c);
+      }
+      if ((done = marks.empty())) break;
+      if (cells.size() + marks.size() > most) break;
+      auto split = pm::mesh::local_refine_tets(nodes, std::vector<Tet>(cells), marks, nullptr, &loaded.model.surface, nullptr,
+                                               kMaxProjectionSagFraction);
+      if (split.tets.size() <= cells.size() || split.tets.size() > most || worst_shape(split.nodes, split.tets) < sound) break;
+      nodes = std::move(split.nodes);
+      cells.assign(split.tets.begin(), split.tets.end());
+    }
+    if (!done) break;
+    reached = ratio;
+    mesh.nodes = nodes;
+    mesh.elements.clear();
+    mesh.elements.reserve(cells.size());
+    for (const auto &t : cells) mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
+  }
+  if (reached > 1.0) {
+    char text[120];
+    std::snprintf(text, sizeof text, "elements %.3g times smaller beside sharp inner corners", reached);
+    append_note(note, text);
+  }
+}
+
 // Fill at coarse element size `h`, optionally under a spatial size field h(x),
 // promote to tet10 when asked, and normalize into MeshOut. `feature_refine` is
 // an explicit caller decision rather than a re-derivation of the fineness gate,
@@ -4009,6 +4085,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   }
   if (options.local_refine.active())
     report_progress("mesh_interface_band_extract", nodal.elements.size());
+  refine_inner_corners(loaded, options, h, resolved, nodal, out.note);
   // Right-handed before anything reads the sign: the quadratic promotion
   // refuses a left-handed cell, and the fill emits a few on sharp edges.
   out.reoriented_elems = orient_tets_right_handed(nodal);

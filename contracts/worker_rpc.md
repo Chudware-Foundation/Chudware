@@ -5723,3 +5723,9 @@ Without the parameter every pair is measured and listed, as before.
 memory" in the error. The engine keeps its documents and takes the next call. A lack of memory is never reported as a part that buckles, gives way or does not
 converge. With bolts the study is first solved again with fewer elements under their heads, as after a refusal by the forecast. Every other method answers such a
 failure with an error that ends in the same words.
+
+## Smaller elements beside sharp inner corners (append-only, 2026-12-30)
+
+`sim_run_modal` and `sim_run_buckling` of a STEP part with ten-node elements make the elements beside sharp inner corners up to four times smaller, so they have more
+nodes than a mesh made without a study. `inner_corner_ratio?: number` in the study asks for another ratio, and 0 leaves them as they are. The other studies take the same key
+and do nothing without it. The mesh note says which ratio was reached: it ends earlier at 100,000 elements or where memory asks for fewer.

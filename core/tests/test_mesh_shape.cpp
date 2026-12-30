@@ -531,6 +531,56 @@ TEST_CASE("three walls that meet in an inner corner keep it") {
     }
 }
 
+// What elements miss at a sharp inner corner falls only as fast as they shrink. Smaller ones there bring the frequencies of an
+// angle on the default mesh close to those of a much finer one.
+TEST_CASE("frequencies of a part with inner corners are right on the default mesh") {
+    const TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, 20, 3).Shape(), wall = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 3, 20, 30).Shape(),
+                       hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(25, 10, -1), gp_Dir(0, 0, 1)), 3, 5).Shape();
+    const Part angle(BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(plate, wall).Shape(), hole).Shape(), "angle");
+    json end = json::array();  // close enough together to hold every node of that face, whatever the mesh
+    for (int y = 0; y <= 40; ++y)
+        for (int z = 0; z <= 6; ++z) end.push_back({40.0, 0.5 * y, 0.5 * z});
+    json study{{"step_path", angle.step}, {"mesh_order", 2}, {"material", {{"E_mpa", 70000.0}, {"nu", 0.33}, {"density_g_cm3", 2.7}}},
+               {"fixtures", json::array({{{"points", end}, {"tol_mm", 0.4}}})}};
+    const auto solve = [&](double ratio, double size_mm) {
+        json asked = study;
+        if (ratio >= 0.0) asked["inner_corner_ratio"] = ratio;
+        if (size_mm > 0.0) asked["target_size_mm"] = size_mm;
+        const json out = fea_run_modal(asked, 4);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        MESSAGE("nodes ", out["mesh_quality"]["n_nodes"].dump(), " Hz ", out["freqs_hz"].dump(), " stated % ", out["mesh_error_percent"].dump());
+        return out;
+    };
+    const json usual = solve(-1.0, 0.0), plain = solve(0.0, 0.0), fine = solve(6.0, 1.0);
+    CHECK(usual["mesh_quality"]["n_nodes"] < 3 * plain["mesh_quality"]["n_nodes"].get<int>());
+    double most = 0.0, most_plain = 0.0;
+    for (int m = 0; m < 4; ++m) {
+        const double exact = fine["freqs_hz"][m];
+        most = std::max(most, usual["freqs_hz"][m].get<double>() / exact - 1.0);
+        most_plain = std::max(most_plain, plain["freqs_hz"][m].get<double>() / exact - 1.0);
+        CHECK(usual["mesh_error_percent"][m].get<double>() < 1.0);
+    }
+    MESSAGE("too high by ", 100.0 * most, " %, without the smaller elements ", 100.0 * most_plain, " %");
+    CHECK(most < 0.003);
+    CHECK(most < 0.5 * most_plain);
+}
+
+// Asked for finer elements, the mesher once put one layer in walls that had two on a coarser setting.
+TEST_CASE("a finer setting never takes a layer from the walls of a box") {
+    const Part box(BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 100, 70, 40).Shape(), BRepPrimAPI_MakeBox(gp_Pnt(3, 3, 3), 94, 64, 40).Shape()).Shape(), "open_box");
+    int before = 0;
+    for (const double fineness : {0.5, 0.6, 0.7, 0.8, 0.9, 1.0}) {
+        MeshOptions options;
+        options.fineness = fineness;
+        options.order = 2;
+        const MeshOut mesh = mesh_step(box.step, options);
+        REQUIRE_MESSAGE(mesh.ok, mesh.error);
+        INFO("fineness ", fineness, ": ", mesh.n_elems, " elements, ", before, " before");
+        CHECK(mesh.n_elems >= before);
+        before = mesh.n_elems;
+    }
+}
+
 TEST_CASE("a fillet that fades out and a rounded pipe joint keep the edges of the part") {
     const auto along = [](const TopoDS_Shape& shape, const auto& wanted) {
         for (TopExp_Explorer it(shape, TopAbs_EDGE); it.More(); it.Next())
