@@ -1,4 +1,5 @@
 #include "aicm_loader.h"
+#include "content_key.h"
 
 #include "util/aicm_handoff.h"
 
@@ -209,6 +210,10 @@ void prepareDerivedMesh(DocMesh& doc) {
             b.bbMin = mn;
             b.bbMax = mx;
         }
+        MeshContentKey key;
+        key.vector(b.pos); key.vector(b.nrm); key.vector(b.idx); key.vector(b.edgeLines);
+        b.contentKey = key.value;
+        b.contentKeyReady = true;
     }
     for (auto& field : doc.scalars) field.valueCount = field.values.size();
     for (auto* fields : {&doc.displacements, &doc.laterDisplacements})

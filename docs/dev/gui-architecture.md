@@ -522,6 +522,7 @@ source geometry changes; a tab switch must not restore an older mesh or tree.
 | `host/src/ui/viewport_panel.cpp/.h` | Input, gizmo, selection UX, per-frame 3D draw |
 | `host/src/renderer.cpp/.h` | OpenGL renderer: orbit camera, mesh render, shaders, transparent thumbnail path |
 | `host/src/render/id_pass.cpp/.h` | ID-pass picking: face/edge IDs to an offscreen buffer, read back under the cursor |
+| `host/src/render/buffer_batch.h` | Uploads the geometry of all bodies into shared buffers; one buffer set per body froze the window for 110 to 140 ms on 240 parts |
 | `host/src/render/overlays.cpp/.h` | Native GL overlays: selection washes, simulation indicators, CAM path batches |
 | `host/src/ui/sim/sim_scene.h/.cpp` | Viewport-to-simulation scene dispatcher (`ui::simscene`) |
 | `host/src/render/splat_renderer.cpp/.h`, `re_points.cpp` | Gaussian splat and point-cloud rendering |

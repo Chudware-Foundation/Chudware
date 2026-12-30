@@ -597,6 +597,9 @@ private:
         unsigned int edgeVao = 0, vboEdge = 0;
         unsigned int vboScalar = 0;   // C19: per-vertex scalar attribute (location 2); 0 = none
         unsigned int vboDrag = 0, vboEdgeDrag = 0;   // live face drag weights (location 3); 0 = none
+        // Plain bodies uploaded together share their position, normal, index and edge buffers.
+        // The first of them holds the handles; the others only point into them.
+        size_t firstIndex = 0;
         int idxCount = 0, edgeVerts = 0;
         size_t vertexCount = 0;
         uint32_t body_id = 0;                 // AICM body id (for per-feature preview isolation)

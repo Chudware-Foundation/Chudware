@@ -1,5 +1,6 @@
 #include "overlays.h"
 
+#include "buffer_batch.h"
 #include "gl_compat.h"
 #include "ui/viewport/glsl_compat.h"
 
@@ -149,9 +150,10 @@ void Overlays::destroy() {
     clearGeometryBuffers();
     for (auto& body : bodies_) {
         if (body.vao) glDeleteVertexArrays(1, &body.vao);
-        if (body.vbo) glDeleteBuffers(1, &body.vbo);
-        if (body.ebo) glDeleteBuffers(1, &body.ebo);
     }
+    if (bodyVbo_) glDeleteBuffers(1, &bodyVbo_);
+    if (bodyEbo_) glDeleteBuffers(1, &bodyEbo_);
+    bodyVbo_ = bodyEbo_ = 0;
     bodies_.clear();
     bodyIndices_.clear();
     faces_.clear();
@@ -232,6 +234,13 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
     faceBatchCounts_.reserve(faceCount);
     faceBatchOffsets_.reserve(faceCount);
 
+    // Each body's vertices followed by its edge lines; the indices are relative to its vertices.
+    std::vector<BufferSlice> geometry, indices;
+    std::vector<std::vector<float>> flattened;
+    std::vector<size_t> bodyStart;  // byte offset of each body in the shared vertex buffer
+    size_t geometryBytes = 0, indexCount = 0;
+    flattened.reserve(doc.bodies.size());
+
     for (const auto& b : doc.bodies) {
         if (b.pos.empty()) continue;
         const size_t bodyIndex = bodies_.size();
@@ -243,8 +252,8 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
 
         // Parsed documents already carry the flattened edge lines from the loader thread.
         // Keep the same flattening for CPU-created documents without derived data.
-        std::vector<float> fallbackLines;
         if (!doc.derivedReady) {
+            std::vector<float>& fallbackLines = flattened.emplace_back();
             size_t lineFloats = 0;
             for (const auto& es : b.edges)
                 if (es.pt_count >= 2) lineFloats += (size_t)(es.pt_count - 1) * 6;
@@ -258,28 +267,16 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
                 }
             }
         }
-        const auto& lines = doc.derivedReady ? b.edgeLines : fallbackLines;
-        glGenVertexArrays(1, &body.vao);
-        glGenBuffers(1, &body.vbo);
-        glGenBuffers(1, &body.ebo);
-        glBindVertexArray(body.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, body.vbo);
-        glBufferData(GL_ARRAY_BUFFER, (b.pos.size() + lines.size()) * sizeof(float),
-                     nullptr, GL_STATIC_DRAW);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, b.pos.size() * sizeof(float), b.pos.data());
-        if (!lines.empty())
-            glBufferSubData(GL_ARRAY_BUFFER, b.pos.size() * sizeof(float),
-                            lines.size() * sizeof(float), lines.data());
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, body.ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, b.idx.size() * sizeof(uint32_t), b.idx.data(),
-                     GL_STATIC_DRAW);
-        glBindVertexArray(0);
+        const auto& lines = doc.derivedReady ? b.edgeLines : flattened.back();
+        bodyStart.push_back(geometryBytes);
+        geometry.push_back(bufferSlice(b.pos));
+        geometry.push_back(bufferSlice(lines));
+        geometryBytes += (b.pos.size() + lines.size()) * sizeof(float);
+        indices.push_back(bufferSlice(b.idx));
 
         for (const auto& fr : b.faces) {
             if (fr.tri_count == 0) continue;
-            const size_t firstIndex = (size_t)fr.first_tri * 3;
+            const size_t firstIndex = indexCount + (size_t)fr.first_tri * 3;
             const int count = (int)fr.tri_count * 3;
             faces_[key(b.body_id, fr.face_id)] = FaceBuf{bodyIndex, firstIndex, count};
             const uintptr_t offset = (uintptr_t)firstIndex * sizeof(uint32_t);
@@ -302,7 +299,20 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
         }
         for (const auto& v : b.brep_verts)
             verts_[key(b.body_id, v.vertex_id)] = {v.xyz[0], v.xyz[1], v.xyz[2]};
+        indexCount += b.idx.size();
     }
+    bodyVbo_ = uploadTogether(GL_ARRAY_BUFFER, geometry);
+    bodyEbo_ = uploadTogether(GL_ELEMENT_ARRAY_BUFFER, indices);
+    for (size_t i = 0; i < bodies_.size(); ++i) {
+        glGenVertexArrays(1, &bodies_[i].vao);
+        glBindVertexArray(bodies_[i].vao);
+        glBindBuffer(GL_ARRAY_BUFFER, bodyVbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
+                              reinterpret_cast<const void*>(bodyStart[i]));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bodyEbo_);
+    }
+    glBindVertexArray(0);
     return true;
 }
 
