@@ -706,6 +706,15 @@ three about fifteen times slower. For 1,000 components with 3.1 million triangle
 instead of 11.5 s on an idle laptop. Forty-four answers in five directions, for plastic and metal, are the same, and so
 are the rays through 1,800 random meshes with slivers and nearly vertical edges.
 
+### Print orientation of a large assembly
+
+`optimize_print_orientation`, which `slice_part` also uses, tries up to about 40 build directions. For each one it
+sorted all points of the mesh to find the outline of the footprint. Points clearly inside the polygon of the
+farthest ones are now left out first (`_outline`), and up to four directions are measured at a time. For 200
+components with 612,000 triangles the search takes 2.4 s instead of 15.7 s, for a plate with 192 holes 0.25 s instead
+of 0.6 s. With four threads it needs about 0.5 GB more memory; meshes of more than a million triangles get fewer.
+The rankings of 306 random meshes with different beds, goals and load directions have the same digits as before.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other

@@ -10,6 +10,9 @@ smaller is better. No check/analyze module or engine service is called here.
 from __future__ import annotations
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
 from numpy.typing import ArrayLike
@@ -22,8 +25,38 @@ from .params import PrintParams, frame_for_build_dir
 _BED_TOL = 0.05
 
 
-def _xy_hull(points):
-    xy = np.unique(np.asarray(points)[:, :2], axis=0)
+def _outline(points):
+    """The XY of the points that can lie on their convex hull or be the farthest in any direction.
+
+    Leaves out the points that are clearly inside the polygon of the farthest ones in 32
+    directions, so what is worked out from the rest has the same digits as from all of them."""
+    xy = np.ascontiguousarray(np.asarray(points)[:, :2])
+    if len(xy) < 1000:
+        return xy
+    angles = np.arange(32) * (math.pi / 16)
+    directions = np.stack((np.cos(angles), np.sin(angles)))
+    blocks = [xy[i:i + 8192] for i in range(0, len(xy), 8192)]  # a block's products stay in cache
+    best = np.full(32, -np.inf)
+    corners = np.empty((32, 2))
+    for block in blocks:
+        reach = directions.T @ block.T
+        at = reach.argmax(axis=1)
+        top = reach[np.arange(32), at]
+        higher = top > best
+        best[higher], corners[higher] = top[higher], block[at[higher]]
+    edges = np.roll(corners, -1, axis=0) - corners
+    lengths = np.hypot(edges[:, 0], edges[:, 1])
+    corners, edges, lengths = (values[lengths > 0] for values in (corners, edges, lengths))
+    if len(corners) < 3:
+        return xy
+    outward = np.stack((edges[:, 1], -edges[:, 0])) / lengths
+    limits = (outward.T * corners).sum(axis=1) - 1e-7 * max(1., float(np.abs(corners).max()))
+    return np.concatenate([block[((outward.T @ block.T) - limits[:, None]).max(axis=0) >= 0]
+                           for block in blocks])
+
+
+def _xy_hull(outline):
+    xy = np.unique(outline, axis=0)
     if len(xy) < 3:
         return xy
     try:
@@ -57,7 +90,7 @@ def _roots(a, b, limit, lo, hi):
     return roots
 
 
-def best_bed_yaw(geom: BuildGeometry, params: PrintParams) -> tuple[float, list[float], bool]:
+def best_bed_yaw(geom: BuildGeometry, params: PrintParams, outline=None) -> tuple[float, list[float], bool]:
     """Return additional yaw, exact XY footprint, and XYZ bed-fit flag.
 
     Hull-edge yaws minimize bounding-box area, but that does not imply bed fit:
@@ -67,7 +100,7 @@ def best_bed_yaw(geom: BuildGeometry, params: PrintParams) -> tuple[float, list[
     This searches feasible yaw continuously, not just a coarse angular grid.
     With no bed specified, fits is True and the minimum-area yaw is returned.
     """
-    hull = _xy_hull(geom.vertices)
+    hull = _xy_hull(_outline(geom.vertices) if outline is None else outline)
     edges = np.roll(hull, -1, axis=0) - hull
     nonzero = np.linalg.norm(edges, axis=1) > 1e-12
     edge_angles = np.arctan2(edges[nonzero, 1], edges[nonzero, 0])
@@ -96,7 +129,7 @@ def best_bed_yaw(geom: BuildGeometry, params: PrintParams) -> tuple[float, list[
         ratio = np.zeros(len(angles))
     else:
         fits = ((extents <= np.asarray(bed[:2]) + 1e-7).all(axis=1)
-                & (np.ptp(geom.vertices[:, 2]) <= bed[2] + 1e-7))
+                & (geom.size[2] <= bed[2] + 1e-7))
         ratio = np.max(extents / np.asarray(bed[:2]), axis=1)
     # Round tie keys only, leaving dimensions and yaw exact for downstream use.
     if fits.any():
@@ -115,7 +148,7 @@ def _support_metrics(geom, params):
     heights = geom.centroids[ids, 2].copy()
     active = np.ones(len(ids), dtype=bool)
     if len(ids):
-        footprint = np.ptp(geom.vertices[:, :2], axis=0)
+        footprint = geom.size[:2]
         # Small enough for every candidate to remain cheap on a 50k-triangle mesh.
         pitch = max(1., math.sqrt(float(np.prod(footprint)) / 4096.))
         peel = depth_peel(geom, cell=pitch, max_cells=60000)
@@ -147,7 +180,7 @@ def _support_metrics(geom, params):
 
 def _metrics(geom, params):
     support, overhang, contact, bed, supported = _support_metrics(geom, params)
-    dims = np.ptp(geom.vertices, axis=0)
+    dims = geom.size
     volume = abs(float(geom.triple_products.sum() / 6))
     surface = float(geom.areas.sum())
     # Bounding shell approximation, capped at solid volume; same deterministic
@@ -293,21 +326,22 @@ def optimize_orientation(mesh: PrintMesh, params: PrintParams, *, top_k: int = 5
     if goal == 'strength' and strength is None:
         raise ValueError('strength goal requires strength_dir')
     requested = set(preserve_faces)
-    rows = []
-    for direction, source in _candidates(mesh):
+    def measured(candidate):
+        direction, source = candidate
         geom = BuildGeometry(mesh, direction)
-        yaw, _, _ = best_bed_yaw(geom, params)
+        outline = _outline(geom.vertices)
+        yaw, _, _ = best_bed_yaw(geom, params, outline)
         # A boundary solution may cease fitting when the public yaw is rounded.
         # Select the nearest representable yaw that still fits, and measure the
         # footprint for that reported frame rather than for the unrounded root.
         yaws = np.array([round(yaw, 3), round(yaw, 3) - .001, round(yaw, 3) + .001])
-        footprints = _extent_at(geom.vertices[:, :2], np.radians(yaws))
+        footprints = _extent_at(outline, np.radians(yaws))
         if params.bed_size_mm is None:
             fit_flags = np.ones(3, dtype=bool)
         else:
             bed_dims = np.asarray(params.bed_size_mm)
             fit_flags = ((footprints <= bed_dims[:2] + 1e-7).all(axis=1)
-                         & (np.ptp(geom.vertices[:, 2]) <= bed_dims[2] + 1e-7))
+                         & (geom.size[2] <= bed_dims[2] + 1e-7))
         chosen = int(np.flatnonzero(fit_flags)[0]) if fit_flags.any() else 0
         yaw, footprint, fits = float(yaws[chosen]), footprints[chosen].tolist(), bool(fit_flags[chosen])
         metrics, bed, support = _metrics(geom, params)
@@ -320,9 +354,14 @@ def optimize_orientation(mesh: PrintMesh, params: PrintParams, *, top_k: int = 5
         metrics['preserved_faces_affected'] = len(bed_sids | support_sids)
         metrics['preserved_face_sids'] = sorted(bed_sids | support_sids)
         metrics['strength_out_of_plane'] = abs(float(direction @ strength)) if strength is not None else 0.
-        rows.append({'build_dir': direction.tolist(), 'yaw_deg': yaw,
-                     'rotation': frame_for_build_dir(direction, yaw).tolist(),
-                     'source': source, 'metrics': metrics})
+        return {'build_dir': direction.tolist(), 'yaw_deg': yaw,
+                'rotation': frame_for_build_dir(direction, yaw).tolist(),
+                'source': source, 'metrics': metrics}
+
+    # A candidate needs several hundred bytes per triangle, so a huge mesh gets fewer threads.
+    workers = max(1, min(4, os.cpu_count() or 1, 4_000_000 // len(mesh.triangles)))
+    with ThreadPoolExecutor(workers) as pool:
+        rows = list(pool.map(measured, _candidates(mesh)))
     scores = _scores(rows, goal, strength is not None)
     for i, row in enumerate(rows):
         row['score'] = float(scores[i] + (10. if not row['metrics']['fits_bed'] else 0.))
