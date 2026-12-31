@@ -6,6 +6,7 @@
 // plm_state.cpp) and mutates via async st.rpc; on a successful mutation it bumps
 // the generation so caches refetch.
 #include "plm_hub.h"
+#include "plm_ui.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -313,33 +314,51 @@ bool plmGlassButton(const char* id, const char* label, const char* icon, bool ac
 
 namespace {
 
-struct KindFilter { const char* label; const char* match; };  // match "" = all
-static const KindFilter kFilters[] = {
-    {"All", ""}, {"Design", "design"}, {"Documents", "docs"}, {"Code", "code"},
-};
+// The type filter. Documents is everything that is neither a design nor code, so no file is
+// ever hidden from all three.
+enum FilesFilter { kFilesAll, kFilesDesigns, kFilesDocuments, kFilesCode };
+// Column order of the list, and the order the Sort menu of the picture view offers.
+enum FilesSort { kSortName, kSortType, kSortStatus, kSortChanged };
 
 bool passesFilter(const PlmItemRow& it, int f) {
-    if (f == 0) return true;
-    if (f == 1) return it.kind == "part" || it.kind == "assembly" ||
-                       it.kind == "drawing" || it.kind == "ecad" || it.kind == "cam";
-    if (f == 2) return it.kind == "requirements" ||
-                       (it.kind == "deliverable" && it.docType != "software" &&
-                        it.docType != "linked_repo");
-    if (f == 3) return it.docType == "software" || it.docType == "linked_repo";
+    const bool design = it.kind == "part" || it.kind == "assembly" || it.kind == "drawing" ||
+                        it.kind == "ecad" || it.kind == "cam";
+    const bool code = it.docType == "software" || it.docType == "linked_repo";
+    if (f == kFilesDesigns) return design;
+    if (f == kFilesCode) return code;
+    if (f == kFilesDocuments) return !design && !code;
     return true;
+}
+
+std::string lowered(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    return s;
+}
+
+// "Changed", "New" or "Missing" against the last recorded version; "" when nothing differs.
+const char* changeText(const PlmItemRow& it) {
+    if (it.change == "D") return "Missing";
+    if (it.change == "A" || it.change == "U") return "New";
+    return it.dirty || it.change == "M" ? "Changed" : "";
+}
+
+std::string folderOf(const std::string& path) {
+    const size_t cut = path.find_last_of('/');
+    return cut == std::string::npos ? std::string() : path.substr(0, cut);
 }
 
 void doTrack(AppState& st) {
     auto& H = g_plmHub;
     if (H.busy || !H.trackPath[0]) return;
-    H.busy = true; H.actionErr.clear();
+    H.busy = true;
     nlohmann::json p = pathParam(st);
     p["file_path"] = H.trackPath;
+    H.trackPath[0] = '\0';
     st.rpc.call("plm_item_add", p, [&st](const core::RpcResult& r) {
         auto& H = g_plmHub;
         H.busy = false;
-        if (!plmOk(r, H.actionErr)) { st.toast(ui::ToastLevel::Error, H.actionErr); return; }
-        H.trackPath[0] = '\0';
+        std::string hint;
+        if (!plmOk(r, hint)) { st.toast(ui::ToastLevel::Error, hint); return; }
         st.toast(ui::ToastLevel::Success, "Tracking new file");
         plmInvalidate();
     });
@@ -348,7 +367,7 @@ void doTrack(AppState& st) {
 void doLink(AppState& st) {
     auto& H = g_plmHub;
     if (H.busy || !H.linkUrl[0]) return;
-    H.busy = true; H.actionErr.clear();
+    H.busy = true;
     nlohmann::json p = pathParam(st);
     p["url"] = H.linkUrl;
     p["name"] = H.linkName[0] ? H.linkName : "Linked repo";
@@ -356,9 +375,10 @@ void doLink(AppState& st) {
     st.rpc.call("plm_link_repo", p, [&st](const core::RpcResult& r) {
         auto& H = g_plmHub;
         H.busy = false;
-        if (!plmOk(r, H.actionErr)) { st.toast(ui::ToastLevel::Error, H.actionErr); return; }
+        std::string hint;
+        if (!plmOk(r, hint)) { st.toast(ui::ToastLevel::Error, hint); return; }
         H.linkUrl[0] = '\0'; H.linkName[0] = '\0'; H.linkCheckout[0] = '\0';
-        st.toast(ui::ToastLevel::Success, "Linked GitHub repo");
+        st.toast(ui::ToastLevel::Success, "Linked code repository");
         plmInvalidate();
     });
 }
@@ -380,25 +400,6 @@ void storeProjectRelative(AppState& st, std::string abs, char* dst, size_t dstSz
     }
 }
 
-void browseTrackFile(AppState& st) {
-    storeProjectRelative(st, ui::openFileDialog(
-        "All files (*.*)\0*.*\0Documents (*.pdf *.docx *.xlsx)\0*.pdf;*.docx;*.xlsx\0"),
-        g_plmHub.trackPath, sizeof(g_plmHub.trackPath));
-}
-
-void browseTrackFolder(AppState& st) {
-    storeProjectRelative(st, ui::openFolderDialog(),
-                         g_plmHub.trackPath, sizeof(g_plmHub.trackPath));
-}
-
-// The linked-repo checkout is an arbitrary local folder (not project-relative) —
-// store it verbatim.
-void browseCheckoutFolder(AppState&) {
-    std::string abs = ui::openFolderDialog();
-    if (!abs.empty())
-        std::snprintf(g_plmHub.linkCheckout, sizeof(g_plmHub.linkCheckout), "%s", abs.c_str());
-}
-
 void doUntrack(AppState& st, const std::string& itemId) {
     auto& H = g_plmHub;
     if (H.busy) return;
@@ -409,279 +410,535 @@ void doUntrack(AppState& st, const std::string& itemId) {
         auto& H = g_plmHub;
         H.busy = false;
         std::string h; if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
+        H.selectedItem.clear();
         st.toast(ui::ToastLevel::Info, "Stopped tracking");
         plmInvalidate();
     });
 }
 
-
-// The where-used explorer: a cached band under the Files list answering "who uses
-// this item?" with the DIRECT consumers plm_where_used derives from the project's
-// own documents — nothing inferred, no invented relationships. Rows are drillable
-// (ask the same question of a consumer) and openable when they carry a real path.
-void drawWhereUsedExplorer(AppState& st, float bandH) {
+void showItemHistory(const std::string& itemId) {
     auto& H = g_plmHub;
-    const float S = ui::uiScale;
-    plmEnsureWhereUsed(st);
-
-    // Selected item's display title (fall back to the raw id if its row is gone).
-    std::string title = H.wuTarget;
-    for (const auto& it : H.items)
-        if (it.itemId == H.wuTarget) { title = it.path; break; }
-
-    ui::pushGlassChildStyle(9.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * S, 8 * S));
-    ImGui::BeginChild("##wu_panel", ImVec2(0, bandH), ImGuiChildFlags_Borders);
-    ImGui::PopStyleVar();
-
-    plmSectionHeader("Where used", "mesh");
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    dimText("%s", title.c_str());
-    const float closeW = 52 * S;
-    ImGui::SameLine(ImGui::GetContentRegionMax().x - closeW);
-    const bool close = ImGui::SmallButton("Close");
-    ImGui::Separator();
-
-    if (H.wuLoading && (H.wuFor != H.wuTarget || H.wuRows.empty())) {
-        plmSpinner("Finding consumers");
-    } else if (!H.wuErr.empty()) {
-        plmError(H.wuErr);
-    } else if (H.wuRows.empty()) {
-        (void)ui::kit::emptyState("mesh", "Not used anywhere else",
-            "No assembly, drawing or CAM job in this project references it.");
-    } else {
-        ImGui::BeginChild("##wu_rows", ImVec2(0, 0), ImGuiChildFlags_None);
-        for (const auto& c : H.wuRows) {
-            ImGui::PushID(c.itemId.c_str());
-            plmCardBegin("##wu_row", false, 8.0f, 4.0f, palette.accent, 0.12f);
-            plmDocTypeTag("", c.kind);
-            ImGui::SameLine();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextWrapped("%s", !c.path.empty() ? c.path.c_str()
-                                                     : c.itemId.c_str());
-            ImGui::SameLine();
-            char via[32];
-            if (c.via == "source")
-                std::snprintf(via, sizeof(via), "source");
-            else if (c.count > 1)
-                std::snprintf(via, sizeof(via), "component x%d", c.count);
-            else
-                std::snprintf(via, sizeof(via), "component");
-            ui::kit::chip(via, ui::kit::Tone::Neutral);
-            if (!c.partNumber.empty()) dimText("%s", c.partNumber.c_str());
-            plmActionRowBegin();
-            if (ImGui::SmallButton("Where used")) {   // drill one level upward
-                H.wuTarget = c.itemId;
-                H.wuErr.clear();
-            }
-            if (!c.path.empty()) {
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Open")) {
-                    std::string abs = st.plmProjectPath();
-                    if (!abs.empty() && abs.back() != '/' && abs.back() != '\\')
-                        abs += '/';
-                    abs += c.path;
-                    for (char& ch : abs) if (ch == '\\') ch = '/';
-                    st.requestOpenPath = abs;
-                }
-            }
-            plmActionRowEnd();
-            plmCardEnd();
-            ImGui::PopID();
-        }
-        ImGui::EndChild();
-    }
-    ImGui::EndChild();
-    ui::popGlassChildStyle();
-    if (close) H.wuTarget.clear();
+    H.histItemFilter = itemId;
+    H.histAuthorFilter.clear();
+    H.histScope = H.histActor = 0;
+    H.histGen = -1;
+    H.selectedEntry.clear();
+    H.page = PlmPage::History;
 }
-}  // namespace
 
-void drawFilesTab(AppState& st) {
+// "Add files": the one primary button, with the three ways to add something behind it.
+void drawAddMenu(AppState& st, float w) {
     auto& H = g_plmHub;
-    const float S = ui::uiScale;
-    plmEnsureItems(st);
-
-    dimText("Choose a file to open it, view its history or see where it is used.");
-    if (kit::secondaryButton("Add file...")) browseTrackFile(st);
-    ImGui::SameLine();
-    if (kit::secondaryButton("Add folder...")) browseTrackFolder(st);
-    if (H.trackPath[0]) {
-        ImGui::TextWrapped("%s", H.trackPath);
-        if (kit::primaryButton("Start tracking", !H.busy)) doTrack(st);
-        ImGui::SameLine();
-        if (kit::secondaryButton("Cancel")) H.trackPath[0] = '\0';
+    if (kit::primaryButton("Add files", !H.busy, "Working on the last change", ImVec2(w, 0)))
+        ImGui::OpenPopup("##add_menu");
+    bool openLink = false;
+    ui::pushContextMenuStyle();
+    if (ImGui::BeginPopup("##add_menu")) {
+        if (ImGui::MenuItem("Add file...")) {
+            storeProjectRelative(st, ui::openFileDialog(
+                "All files (*.*)\0*.*\0Documents (*.pdf *.docx *.xlsx)\0*.pdf;*.docx;*.xlsx\0"),
+                H.trackPath, sizeof(H.trackPath));
+            doTrack(st);
+        }
+        if (ImGui::MenuItem("Add folder...")) {
+            storeProjectRelative(st, ui::openFolderDialog(), H.trackPath, sizeof(H.trackPath));
+            doTrack(st);
+        }
+        openLink = ImGui::MenuItem("Link a code repository...");
+        ImGui::EndPopup();
     }
-    if (ui::kit::disclosure("Link a code repository")) {
-        dimText("Track issues from a Git repository. Its code stays under separate version control.");
-        ImGui::SetNextItemWidth(-1);
+    ui::popContextMenuStyle();
+    if (openLink) ImGui::OpenPopup("##link_repo");
+    if (ImGui::BeginPopup("##link_repo")) {
+        const float formW = metrics::px(340);
+        ImGui::PushFont(H.titleFont);
+        ImGui::TextUnformatted("Link a code repository");
+        ImGui::PopFont();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + formW);
+        dimText("Its code stays where it is. The project remembers which version belongs to it.");
+        ImGui::PopTextWrapPos();
+        kit::gapRow();
+        ImGui::SetNextItemWidth(formW);
         ImGui::InputTextWithHint("##linkurl", "https://github.com/owner/repo",
                                  H.linkUrl, sizeof(H.linkUrl));
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##linkname", "Display name (optional)",
-                                 H.linkName, sizeof(H.linkName));
-        if (kit::secondaryButton("Choose local copy...")) browseCheckoutFolder(st);
-        if (H.linkCheckout[0]) dimText("%s", H.linkCheckout);
-        if (kit::primaryButton("Link repository", H.linkUrl[0] && !H.busy)) doLink(st);
-    }
-    plmError(H.actionErr);
-
-    // filter pills + sort dropdown
-    ImGui::Dummy(ImVec2(0, 6 * S));
-    for (int i = 0; i < (int)(sizeof(kFilters) / sizeof(kFilters[0])); ++i) {
-        if (i) ImGui::SameLine();
-        bool sel = (H.kindFilter == i);
-        ImGui::PushStyleColor(ImGuiCol_Button, sel
-            ? ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 0.30f)
-            : ImVec4(palette.button[0], palette.button[1], palette.button[2], 0.5f));
-        if (ImGui::SmallButton(kFilters[i].label)) H.kindFilter = i;
-        ImGui::PopStyleColor();
-    }
-    // Sort control, pinned to the right of the filter row.
-    static const char* kSort[] = {
-        "Name (A-Z)", "Type", "Revision", "Status", "Changed first",
-    };
-    ui::kit::fieldEnum("##sort", "Sort", &H.sortMode, kSort, IM_ARRAYSIZE(kSort),
-                      ui::kit::FieldOpts().withEnumStyle(ui::kit::EnumStyle::Combo));
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Only the item list scrolls; the header + track/link + filter row above stay
-    // pinned at the top of the panel. An open where-used explorer takes a band at
-    // the bottom; the list gives up that height.
-    const float wuBandH = !H.wuTarget.empty()
-        ? std::max(150.0f * S, ImGui::GetContentRegionAvail().y * 0.38f) : 0.0f;
-    auto endList = [&]() {
-        ImGui::EndChild();
-        if (wuBandH > 0.0f) drawWhereUsedExplorer(st, wuBandH);
-    };
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::BeginChild("##files_list",
-                      ImVec2(0, wuBandH > 0.0f ? -(wuBandH + 6 * S) : 0.0f),
-                      ImGuiChildFlags_None);
-    ImGui::PopStyleVar();
-    if (H.itemsLoading && H.items.empty()) { plmSpinner("Loading"); endList(); return; }
-    if (!H.itemsErr.empty()) { plmError(H.itemsErr); endList(); return; }
-
-    // Rebuild only when rows or controls change, not on every rendered frame.
-    if (H.filesViewRevision != H.itemsRevision ||
-        H.filesViewFilter != H.kindFilter || H.filesViewSort != H.sortMode) {
-        auto& view = H.filesView;
-        view.clear();
-        view.reserve(H.items.size());
-        for (size_t i = 0; i < H.items.size(); ++i)
-            if (passesFilter(H.items[i], H.kindFilter)) view.push_back(i);
-        std::stable_sort(view.begin(), view.end(), [&](size_t ai, size_t bi) {
-            const auto& a = H.items[ai];
-            const auto& b = H.items[bi];
-            switch (H.sortMode) {
-                case 1: return a.kind + a.docType < b.kind + b.docType;
-                case 2: {  // revision, highest first
-                    const std::string& ra = !a.rev.empty() ? a.rev : a.workingRev;
-                    const std::string& rb = !b.rev.empty() ? b.rev : b.workingRev;
-                    return ra > rb;
-                }
-                case 3: return a.lifecycle < b.lifecycle;
-                case 4: return a.dirty > b.dirty;
-                default: return a.path < b.path;
-            }
-        });
-        H.filesViewRevision = H.itemsRevision;
-        H.filesViewFilter = H.kindFilter;
-        H.filesViewSort = H.sortMode;
-    }
-
-    int shown = 0;
-    for (size_t index : H.filesView) {
-        const auto& it = H.items[index];
-        ++shown;
-        ImGui::PushID(it.itemId.c_str());
-        bool sel = (H.selectedItem == it.itemId);
-        const float* ftint = it.dirty ? palette.statusWarn
-                           : (it.lifecycle == "Released" ? palette.statusOk : palette.accent);
-        plmCardBegin("##fitem", sel, 8.0f, 4.0f, ftint, 0.13f);
-
-        // one padded row: [TAG] path .......... rev · lifecycle  ●
-        // The badge is measured (same text plmLifecycleBadge prints) and pinned right; the
-        // path is elided to the space left of it so a long path never runs under the badge.
-        const std::string& badgeRev = !it.rev.empty() ? it.rev : it.workingRev;
-        const std::string badgeText =
-            badgeRev.empty() ? it.lifecycle : badgeRev + " \xc2\xb7 " + it.lifecycle;
-        const float dotW = it.dirty ? ImGui::GetStyle().ItemSpacing.x + 8.0f * S : 0.0f;
-        const float badgeW = ImGui::CalcTextSize(badgeText.c_str()).x + dotW;
-        const float badgeGap = 12.0f * S;
-        plmDocTypeTag(it.docType, it.kind);
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        const float pathX = ImGui::GetCursorPosX();
-        const float rightX = ImGui::GetContentRegionMax().x;
-        const float pinX = rightX - badgeW;
-        // Below a readable path width the badge drops to its own line instead.
-        const bool badgeInline = pinX - badgeGap - pathX >= 96.0f * S;
-        const float pathMaxW = badgeInline ? pinX - badgeGap - pathX : rightX - pathX;
-        const std::string pathShown = ui::kit::elide(it.path.c_str(), pathMaxW);
-        ImGui::TextUnformatted(pathShown.c_str());
-        if (pathShown != it.path) ui::kit::itemTooltip(it.path.c_str());
-
-        if (badgeInline) ImGui::SameLine(pinX);
-        plmLifecycleBadge(it.lifecycle, badgeRev);
-        if (it.dirty) {
-            // filled dot via the draw-list — the ● glyph isn't in the font atlas.
-            ImGui::SameLine();
-            const float r = 4.0f * S;
-            ImVec2 o = ImGui::GetCursorScreenPos();
-            ImGui::Dummy(ImVec2(r * 2, ImGui::GetTextLineHeight()));
-            ImGui::GetWindowDrawList()->AddCircleFilled(
-                ImVec2(o.x + r, o.y + ImGui::GetTextLineHeight() * 0.5f), r,
-                ImGui::GetColorU32(ImVec4(palette.statusWarn[0], palette.statusWarn[1],
-                                          palette.statusWarn[2], 1.0f)), 16);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Changes since the last recorded version");
+        ImGui::SetNextItemWidth(formW);
+        ImGui::InputTextWithHint("##linkname", "Name (optional)", H.linkName, sizeof(H.linkName));
+        // The local copy is any folder on this computer, so it is stored as picked.
+        if (kit::secondaryButton("Choose local copy...")) {
+            const std::string abs = ui::openFolderDialog();
+            if (!abs.empty())
+                std::snprintf(H.linkCheckout, sizeof(H.linkCheckout), "%s", abs.c_str());
         }
-
-        if (sel) {
-            ImGui::Spacing();
-            dimText("%s  \xc2\xb7  %s%s", it.kind.c_str(),
-                    it.docType.empty() ? "design document" : it.docType.c_str(),
-                    it.partNumber.empty() ? "" : ("  \xc2\xb7  " + it.partNumber).c_str());
-            if (ImGui::SmallButton("Where used")) {
-                H.wuTarget = it.itemId;   // opens the cached explorer band below
-                H.wuErr.clear();
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Open")) {
-                std::string abs = st.plmProjectPath();
-                if (!abs.empty() && abs.back() != '/' && abs.back() != '\\')
-                    abs += '/';
-                abs += it.path;
-                for (char& c : abs) if (c == '\\') c = '/';
-                st.requestOpenPath = abs;
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("View history")) {
-                H.histItemFilter = it.itemId;
-                H.histAuthorFilter.clear();
-                H.histScope = H.histActor = 0;
-                H.histGen = -1;
-                H.selectedEntry.clear();
-                H.page = PlmPage::History;
-            }
-            if (plmConfirmAction("untrack", "Stop tracking...",
-                "Stop recording changes to this file? The file stays on disk.", "Stop tracking"))
-                doUntrack(st, it.itemId);
+        if (H.linkCheckout[0]) kit::dimText(kit::elide(H.linkCheckout, formW).c_str());
+        kit::gapRow();
+        if (kit::primaryButton("Link repository", H.linkUrl[0] && !H.busy,
+                               "Enter the repository's address first")) {
+            doLink(st);
+            ImGui::CloseCurrentPopup();
         }
-        if (plmCardEnd()) H.selectedItem = sel ? "" : it.itemId;
-        ImGui::PopID();
+        ImGui::EndPopup();
     }
-    if (shown == 0)
-        plmEmptyState("(#)", "No files here yet",
-                      "Choose Add file or Add folder to start tracking.");
-    endList();
 }
 
+// Search, type, List or Pictures, and Add files, on one row while it fits.
+void drawFilesToolbar(AppState& st) {
+    auto& H = g_plmHub;
+    static const char* const kTypes[] = {"All", "Designs", "Documents", "Code"};
+    static const char* const kViews[] = {"List", "Pictures"};
+    static const char* const kSorts[] = {"Name", "Type", "Status", "Changed first"};
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const auto segW = [](const char* widest, int n) {
+        return (ImGui::CalcTextSize(widest).x + kit::padX() * 2.0f) * (float)n;
+    };
+    const float typesW = segW("Documents", 4), viewsW = segW("Pictures", 2);
+    const float sortW = H.filesPictures ? metrics::px(130) : 0.0f;
+    const float addW = ImGui::CalcTextSize("Add files").x + kit::padX() * 2.0f + metrics::px(12);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float rest = typesW + viewsW + gap * 2.0f + (sortW > 0.0f ? sortW + gap : 0.0f);
+    const bool oneRow = avail - rest - addW - gap >= metrics::px(140);
+
+    ImGui::SetNextItemWidth(avail - addW - gap - (oneRow ? rest : 0.0f));
+    ImGui::InputTextWithHint("##find_file", "Search files", H.filesQuery, sizeof(H.filesQuery));
+    const auto filters = [&] {
+        if (oneRow || avail >= rest) kit::segmented("types", kTypes, 4, &H.kindFilter, typesW);
+        else kit::enumCombo("types", &H.kindFilter, kTypes, 4, metrics::px(130));
+        ImGui::SameLine();
+        int view = H.filesPictures ? 1 : 0;
+        if (kit::segmented("view", kViews, 2, &view, viewsW)) H.filesPictures = view == 1;
+        if (sortW > 0.0f) {
+            ImGui::SameLine();
+            if (kit::enumCombo("sort", &H.sortMode, kSorts, 4, sortW)) H.filesSortDesc = false;
+        }
+    };
+    ImGui::SameLine();
+    if (oneRow) { filters(); ImGui::SameLine(); }
+    drawAddMenu(st, addW);
+    if (!oneRow) filters();
+}
+
+// Designs lying in the folder that the project does not record yet.
+void drawUntracked(AppState& st) {
+    auto& H = g_plmHub;
+    if (H.untracked.empty()) return;
+    const std::string label = plmCount((int)H.untracked.size(), "design in this folder is",
+                                       "designs in this folder are") +
+                              " not tracked yet###untracked";
+    if (!kit::disclosure(label.c_str())) return;
+    const float rowH = ImGui::GetFrameHeightWithSpacing();
+    const float h = rowH * std::min<float>((float)H.untracked.size(), 4.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##untracked", ImVec2(0, h));
+    ImGui::PopStyleColor();
+    const float btnW = ImGui::CalcTextSize("Track").x + kit::padX() * 2.0f + metrics::px(4);
+    ImGuiListClipper clip;
+    clip.Begin((int)H.untracked.size(), rowH);
+    while (clip.Step())
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const std::string& path = H.untracked[(size_t)i].path;
+            ImGui::PushID(path.c_str());
+            const float w = ImGui::GetContentRegionAvail().x;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(
+                kit::elide(path.c_str(), w - btnW - metrics::px(16)).c_str());
+            ImGui::SameLine(w - btnW);
+            if (kit::secondaryButton("Track", !H.busy, nullptr, ImVec2(btnW, 0))) {
+                std::snprintf(H.trackPath, sizeof(H.trackPath), "%s", path.c_str());
+                doTrack(st);
+            }
+            ImGui::PopID();
+        }
+    ImGui::EndChild();
+    kit::gapRow();
+}
+
+// Set when the selection came from somewhere other than its own row, so the row may be out of
+// sight; the list or picture grid that draws next brings it into view.
+bool s_showSelected = false;
+
+void showSelected(float rowH, int perRow) {
+    if (!s_showSelected) return;
+    s_showSelected = false;
+    auto& H = g_plmHub;
+    for (size_t i = 0; i < H.filesView.size(); ++i)
+        if (H.items[H.filesView[i]].itemId == H.selectedItem) {
+            const float y = (float)((int)i / perRow) * rowH, room = ImGui::GetWindowHeight();
+            if (y < ImGui::GetScrollY() || y + rowH * 2.0f > ImGui::GetScrollY() + room)
+                ImGui::SetScrollY(std::max(0.0f, y - (room - rowH) * 0.5f));
+        }
+}
+
+// Rebuild the filtered, sorted view only when the rows or a control changed.
+void refreshFilesView() {
+    auto& H = g_plmHub;
+    const std::string query = lowered(H.filesQuery);
+    if (H.filesViewRevision == H.itemsRevision && H.filesViewFilter == H.kindFilter &&
+        H.filesViewSort == H.sortMode && H.filesViewDesc == H.filesSortDesc &&
+        H.filesViewQuery == query)
+        return;
+    auto& view = H.filesView;
+    view.clear();
+    for (size_t i = 0; i < H.items.size(); ++i) {
+        const PlmItemRow& it = H.items[i];
+        if (!passesFilter(it, H.kindFilter)) continue;
+        if (!query.empty() && lowered(it.path).find(query) == std::string::npos &&
+            lowered(it.partNumber).find(query) == std::string::npos &&
+            lowered(plmKindName(it.docType, it.kind)).find(query) == std::string::npos)
+            continue;
+        view.push_back(i);
+    }
+    std::vector<std::string> names(H.items.size()), keys(H.items.size());
+    for (size_t i : view) {
+        const PlmItemRow& it = H.items[i];
+        names[i] = lowered(plmItemName(it.path));
+        if (H.sortMode == kSortType) keys[i] = plmKindName(it.docType, it.kind);
+        else if (H.sortMode == kSortStatus) keys[i] = plmStatusText(it);
+        else if (H.sortMode == kSortChanged) keys[i] = changeText(it)[0] ? "0" : "1";
+    }
+    std::stable_sort(view.begin(), view.end(), [&](size_t a, size_t b) {
+        if (keys[a] != keys[b]) return H.filesSortDesc ? keys[b] < keys[a] : keys[a] < keys[b];
+        // Rows that tie keep their names in reading order, whichever way the column runs.
+        const bool flip = H.filesSortDesc && H.sortMode == kSortName;
+        return flip ? names[b] < names[a] : names[a] < names[b];
+    });
+    H.filesViewRevision = H.itemsRevision;
+    H.filesViewFilter = H.kindFilter;
+    H.filesViewSort = H.sortMode;
+    H.filesViewDesc = H.filesSortDesc;
+    H.filesViewQuery = query;
+}
+
+// A dot and a word, so the state never rests on color alone.
+void changeMarker(ImDrawList* dl, ImVec2 pos, const PlmItemRow& it, float maxW) {
+    const char* text = changeText(it);
+    if (!text[0]) return;
+    const float r = metrics::px(4), lineH = ImGui::GetTextLineHeight();
+    const float* role = it.change == "D" ? palette.statusErr : palette.statusWarn;
+    dl->AddCircleFilled(ImVec2(pos.x + r, pos.y + lineH * 0.5f), r, Palette::toU32(role));
+    const float tx = r * 2.0f + metrics::px(6);
+    plmTextAt(dl, nullptr, ImVec2(pos.x + tx, pos.y), Palette::toU32(palette.text), text,
+              maxW - tx);
+}
+
+// A column title that sorts: click once to sort by it, again to turn the order round.
+void sortHeader(const char* label, int mode) {
+    auto& H = g_plmHub;
+    ImGui::TableNextColumn();
+    const float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetTextLineHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton(label, ImVec2(std::max(w, metrics::px(1)), h))) {
+        H.filesSortDesc = H.sortMode == mode && !H.filesSortDesc;
+        H.sortMode = mode;
+    }
+    const bool active = H.sortMode == mode;
+    const ImU32 ink = Palette::toU32(active || ImGui::IsItemHovered() ? palette.text
+                                                                      : palette.textDim);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float arrow = metrics::px(16);
+    plmTextAt(dl, nullptr, p, ink, label, w - arrow);
+    if (active)
+        ui::chevron(dl, ImVec2(p.x + std::min(ImGui::CalcTextSize(label).x, w - arrow) +
+                               metrics::px(11), p.y + h * 0.5f),
+                    metrics::px(3.5f), H.filesSortDesc ? IM_PI * 1.5f : IM_PI * 0.5f, ink);
+}
+
+void drawFilesList(AppState& st, bool wide) {
+    auto& H = g_plmHub;
+    const int cols = wide ? 4 : 2;
+    const float rowH = metrics::px(52), lineH = ImGui::GetTextLineHeight();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));   // the box is behind it
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(metrics::px(8), metrics::px(4)));
+    const bool open = ImGui::BeginTable("##files", cols,
+        ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp);
+    if (open) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 2.6f);
+        if (wide) ImGui::TableSetupColumn("type", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+        ImGui::TableSetupColumn("status", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+        if (wide) ImGui::TableSetupColumn("changes", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+        ImGui::TableNextRow();
+        sortHeader("Name", kSortName);
+        if (wide) sortHeader("Type", kSortType);
+        sortHeader("Status", kSortStatus);
+        if (wide) sortHeader("Changes", kSortChanged);
+
+        showSelected(rowH, 1);
+        ImGuiListClipper clip;
+        clip.Begin((int)H.filesView.size(), rowH);
+        while (clip.Step())
+            for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) {
+                const PlmItemRow& it = H.items[H.filesView[(size_t)r]];
+                const bool sel = H.selectedItem == it.itemId;
+                ImGui::PushID(it.itemId.c_str());
+                ImGui::TableNextRow(0, rowH);
+                ImGui::TableNextColumn();
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float nameR = p.x + ImGui::GetContentRegionAvail().x;
+                // The row paints its own state below; the Selectable is only its hit area.
+                for (ImGuiCol c : {ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive})
+                    ImGui::PushStyleColor(c, ImVec4(0, 0, 0, 0));
+                const float hitH = rowH - metrics::px(8);
+                if (ImGui::Selectable("##row", sel, ImGuiSelectableFlags_SpanAllColumns |
+                                      ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, hitH))) {
+                    H.selectedItem = it.itemId;
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                        plmOpenItem(st, it.path, it.kind);
+                }
+                ImGui::PopStyleColor(3);
+                const bool hov = ImGui::IsItemHovered();
+                if (sel || hov) {
+                    float wash[4];
+                    Palette::withAlpha(palette.accent, wash, sel ? 0.16f : 0.06f);
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, Palette::toU32(wash));
+                }
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const float picW = metrics::px(56);
+                plmDrawThumb(st, dl, it.path, it.docType, it.kind, p,
+                             ImVec2(p.x + picW, p.y + hitH));
+                const float tx = p.x + picW + metrics::px(12), top = p.y + (hitH - lineH) * 0.5f;
+                const float two = p.y + (hitH - lineH * 2.0f) * 0.5f;
+                std::string sub = folderOf(it.path);
+                if (!wide) sub = plmKindName(it.docType, it.kind);
+                const std::string name = plmItemName(it.path);
+                const bool cut = plmTextAt(dl, st.fonts.medium, ImVec2(tx, sub.empty() ? top : two),
+                    Palette::toU32(palette.text), name.empty() ? it.itemId : name, nameR - tx);
+                if (!sub.empty())
+                    plmTextAt(dl, nullptr, ImVec2(tx, two + lineH), Palette::toU32(palette.textDim),
+                              sub, nameR - tx);
+                if (cut && hov) ImGui::SetTooltip("%s", it.path.c_str());
+
+                if (wide) {
+                    ImGui::TableNextColumn();
+                    const ImVec2 c = ImGui::GetCursorScreenPos();
+                    plmTextAt(dl, nullptr, ImVec2(c.x, top), Palette::toU32(palette.textDim),
+                              plmKindName(it.docType, it.kind), ImGui::GetContentRegionAvail().x);
+                }
+                ImGui::TableNextColumn();
+                const ImVec2 s = ImGui::GetCursorScreenPos();
+                const float sw = ImGui::GetContentRegionAvail().x;
+                const bool both = !wide && changeText(it)[0];
+                plmTextAt(dl, nullptr, ImVec2(s.x, both ? two : top),
+                          kit::toneU32(plmStatusTone(it)), plmStatusText(it), sw);
+                if (both) changeMarker(dl, ImVec2(s.x, two + lineH), it, sw);
+                if (wide) {
+                    ImGui::TableNextColumn();
+                    const ImVec2 m = ImGui::GetCursorScreenPos();
+                    changeMarker(dl, ImVec2(m.x, top), it, ImGui::GetContentRegionAvail().x);
+                }
+                ImGui::PopID();
+            }
+        ImGui::EndTable();
+    }
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void drawFilesPictures(AppState& st) {
+    auto& H = g_plmHub;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##pictures", ImVec2(0, 0));
+    ImGui::PopStyleColor();
+    const float gap = metrics::px(12), pad = metrics::px(6);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const int cols = std::max(1, (int)((avail + gap) / (metrics::px(164) + gap)));
+    const float w = (avail - gap * (float)(cols - 1)) / (float)cols;
+    const float lineH = ImGui::GetTextLineHeight(), picH = (w - pad * 2.0f) * 0.72f;
+    const float h = pad * 2.0f + picH + metrics::px(6) + lineH * 2.0f;
+    const int rows = ((int)H.filesView.size() + cols - 1) / cols;
+    showSelected(h + gap, cols);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
+    ImGuiListClipper clip;
+    clip.Begin(rows, h + gap);
+    while (clip.Step())
+        for (int i = clip.DisplayStart * cols;
+             i < std::min(clip.DisplayEnd * cols, (int)H.filesView.size()); ++i) {
+            const PlmItemRow& it = H.items[H.filesView[(size_t)i]];
+            const bool sel = H.selectedItem == it.itemId;
+            if (i % cols) ImGui::SameLine();
+            ImGui::PushID(it.itemId.c_str());
+            const ImVec2 mn = ImGui::GetCursorScreenPos(), mx(mn.x + w, mn.y + h);
+            if (ImGui::InvisibleButton("##tile", ImVec2(w, h))) H.selectedItem = it.itemId;
+            const bool hov = ImGui::IsItemHovered();
+            if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                plmOpenItem(st, it.path, it.kind);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (sel || hov) {
+                float wash[4];
+                Palette::withAlpha(palette.accent, wash, sel ? 0.16f : 0.06f);
+                dl->AddRectFilled(mn, mx, Palette::toU32(wash), kit::rowRound());
+            }
+            const ImVec2 pic(mn.x + pad, mn.y + pad);
+            plmDrawThumb(st, dl, it.path, it.docType, it.kind, pic,
+                         ImVec2(mx.x - pad, pic.y + picH));
+            float y = pic.y + picH + metrics::px(6);
+            const float textW = w - pad * 2.0f;
+            const bool cut = plmTextAt(dl, st.fonts.medium, ImVec2(pic.x, y),
+                                       Palette::toU32(palette.text), plmItemName(it.path), textW);
+            y += lineH;
+            if (changeText(it)[0]) changeMarker(dl, ImVec2(pic.x, y), it, textW);
+            else plmTextAt(dl, nullptr, ImVec2(pic.x, y), Palette::toU32(palette.textDim),
+                           plmKindName(it.docType, it.kind), textW);
+            if (cut && hov) ImGui::SetTooltip("%s", it.path.c_str());
+            ImGui::PopID();
+        }
+    ImGui::PopStyleVar();
+    ImGui::EndChild();
+}
+
+// The assemblies, drawings and toolpaths that use the selected file. Clicking one selects it.
+void drawUsedIn(AppState& st, const PlmItemRow& it) {
+    auto& H = g_plmHub;
+    if (H.wuTarget != it.itemId) { H.wuTarget = it.itemId; H.wuErr.clear(); }
+    plmEnsureWhereUsed(st);
+    ImGui::PushFont(st.fonts.medium);
+    ImGui::TextUnformatted("Used in");
+    ImGui::PopFont();
+    if (H.wuFor != it.itemId || (H.wuLoading && H.wuRows.empty())) {
+        kit::spinner("Looking");
+        return;
+    }
+    if (!H.wuErr.empty()) { plmError(H.wuErr); return; }
+    if (H.wuRows.empty()) { dimText("Nothing else in this project uses it."); return; }
+    std::string pick;
+    for (const auto& c : H.wuRows) {
+        kit::RowStyle row;
+        row.icon = plmKindIcon("", c.kind);
+        const std::string name = c.path.empty() ? c.itemId : plmItemName(c.path);
+        const std::string times = c.count > 1 ? "x" + std::to_string(c.count) : std::string();
+        row.meta = times.c_str();
+        ImGui::PushID(c.itemId.c_str());
+        if (kit::row("##consumer", name.c_str(), row)) pick = c.itemId;
+        ImGui::PopID();
+    }
+    if (!pick.empty()) { H.selectedItem = pick; s_showSelected = true; }
+}
+
+void drawFileDetails(AppState& st, const PlmItemRow& it, bool beside) {
+    auto& H = g_plmHub;
+    const float avail = ImGui::GetContentRegionAvail().x, gap = metrics::px(12);
+    const float picW = beside ? avail : std::min(metrics::px(170), avail * 0.4f);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 picEnd(p.x + picW, p.y + picW * (beside ? 0.68f : 0.8f));
+    plmDrawThumb(st, ImGui::GetWindowDrawList(), it.path, it.docType, it.kind, p, picEnd);
+    ImGui::Dummy(ImVec2(picW, picEnd.y - p.y));
+    if (!beside) ImGui::SameLine(0.0f, gap);
+
+    ImGui::BeginGroup();
+    const float w = beside ? avail : avail - picW - gap;
+    const float close = metrics::px(24);
+    const ImVec2 head = ImGui::GetCursorScreenPos();
+    ImGui::PushFont(st.fonts.h2);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(
+        kit::elide(plmItemName(it.path).c_str(), w - close - metrics::px(4)).c_str());
+    ImGui::PopFont();
+    kit::itemTooltip(it.path.c_str());
+    ImGui::SameLine();
+    ImGui::SetCursorScreenPos(ImVec2(head.x + w - close, head.y));
+    if (kit::iconButton("close", "cancel_x", "Close details", true, kit::Tone::Neutral, close))
+        H.selectedItem.clear();
+
+    const float half = (w - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    const ImVec2 btn(half, 0);
+    if (kit::primaryButton("Open", !it.path.empty(), "This entry has no file", btn))
+        plmOpenItem(st, it.path, it.kind);
+    ImGui::SameLine();
+    if (kit::secondaryButton("Show in folder", !it.path.empty(), "This entry has no file", btn))
+        ui::revealInFileManager(plmAbsPath(st, it.path));
+    if (kit::secondaryButton("History", true, nullptr, btn)) showItemHistory(it.itemId);
+    kit::itemTooltip("Every recorded version of this file");
+    ImGui::SameLine();
+    if (kit::secondaryButton("Release...", true, nullptr, btn)) H.page = PlmPage::Releases;
+    kit::itemTooltip("Mark this design as finished on the Releases page");
+    ImGui::EndGroup();
+    ImGui::Dummy(ImVec2(0, metrics::px(4)));
+
+    kit::keyValueRow("Type", plmKindName(it.docType, it.kind));
+    kit::keyValueRow("Status", plmStatusText(it).c_str(), plmStatusTone(it));
+    if (changeText(it)[0])
+        kit::keyValueRow("Changes", it.change == "D" ? "File is missing from the folder"
+                                                     : "Not in a recorded version yet",
+                         it.change == "D" ? kit::Tone::Err : kit::Tone::Warn);
+    if (!it.partNumber.empty())
+        kit::keyValueRow("Part number", it.partNumber.c_str(), kit::Tone::Neutral, true);
+    kit::keyValueRow("File", it.path.c_str(), kit::Tone::Neutral, true);
+    ImGui::Dummy(ImVec2(0, metrics::px(4)));
+    drawUsedIn(st, it);
+    ImGui::Dummy(ImVec2(0, metrics::px(4)));
+    if (plmConfirmAction("untrack", "Stop tracking...",
+            "Stop recording changes to this file? The file stays on disk and its earlier "
+            "versions stay in History.", "Stop tracking"))
+        doUntrack(st, it.itemId);
+}
+
+std::string s_selectPath;   // plmSelectItem: applied once the file list has landed
+
+}  // namespace
+
+void plmSelectItem(const char* relPath) { s_selectPath = relPath ? relPath : ""; }
+
 void plmDrawFilesPage(AppState& st) {
-    plmCopyText("##project_path", st.plmProjectPath(), palette.textDim);
-    drawFilesTab(st);
+    auto& H = g_plmHub;
+    plmEnsureItems(st);
+    if (H.itemsProjectDir != st.plmProjectPath()) { plmSpinner("Reading files"); return; }
+    if (!H.itemsErr.empty()) { plmError(H.itemsErr); return; }
+    if (!s_selectPath.empty()) {
+        for (const auto& it : H.items)
+            if (it.path == s_selectPath) { H.selectedItem = it.itemId; s_showSelected = true; }
+        s_selectPath.clear();
+    }
+
+    drawFilesToolbar(st);
+    if (H.busy) kit::spinner("Updating");
+    drawUntracked(st);
+    refreshFilesView();
+    ImGui::Dummy(ImVec2(0, metrics::px(2)));
+
+    // A copy: an action inside the panel may clear the selection or replace the rows.
+    PlmItemRow picked;
+    for (const auto& it : H.items)
+        if (it.itemId == H.selectedItem) { picked = it; break; }
+    const bool details = !picked.itemId.empty();
+    const ImVec2 room = ImGui::GetContentRegionAvail();
+    const bool beside = room.x >= metrics::px(720);
+    const float gap = metrics::px(12), sideW = metrics::px(304);
+    const float belowH = std::max(metrics::px(190), room.y * 0.46f);
+    const ImVec2 listSize(details && beside ? room.x - sideW - gap : room.x,
+                          details && !beside ? room.y - belowH - gap : room.y);
+
+    ui::pushGlassChildStyle(10.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(metrics::px(8), metrics::px(8)));
+    ImGui::BeginChild("##files_box", listSize, ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (H.items.empty()) {
+        ImGui::Dummy(ImVec2(0, room.y * 0.2f));
+        kit::emptyState("body_folder", "No files here yet",
+                        "Save a design in this project, or use Add files to bring in what you have.");
+    } else if (H.filesView.empty()) {
+        ImGui::Dummy(ImVec2(0, room.y * 0.2f));
+        const bool searching = H.filesQuery[0] != '\0';
+        if (kit::emptyState("body_folder", searching ? "No file matches your search"
+                                                     : "No files of this type",
+                            searching ? "Try part of the name, a type such as assembly, or a "
+                                        "part number."
+                                      : "This project has other files.", "Show all files")) {
+            H.filesQuery[0] = '\0';
+            H.kindFilter = kFilesAll;
+        }
+    } else if (H.filesPictures) {
+        drawFilesPictures(st);
+    } else {
+        drawFilesList(st, listSize.x >= metrics::px(600));
+    }
+    ImGui::EndChild();
+    if (details) {
+        if (beside) ImGui::SameLine(0.0f, gap);
+        else ImGui::SetCursorPosY(ImGui::GetCursorPosY() + gap - ImGui::GetStyle().ItemSpacing.y);
+        ImGui::BeginChild("##file_details", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        drawFileDetails(st, picked, beside);
+        ImGui::EndChild();
+    }
+    ImGui::PopStyleVar();
+    ui::popGlassChildStyle();
 }
 
 // ---- History ------------------------------------------------------------------

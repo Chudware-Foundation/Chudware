@@ -219,10 +219,15 @@ struct PlmHubState {
     unsigned long long itemsRevision = 0; // changes only when the row vector is replaced
     unsigned long long filesViewRevision = 0;
     int filesViewFilter = -1, filesViewSort = -1;
+    bool filesViewDesc = false;
+    std::string filesViewQuery;
     std::vector<size_t> filesView;        // filtered/sorted indices, never dangling pointers
     std::string selectedItem;
-    int         kindFilter = 0;           // 0 = all; else index into a filter list
-    int         sortMode   = 0;           // Files sort: 0 name,1 type,2 rev,3 status,4 unsaved
+    int         kindFilter = 0;           // 0 all | 1 designs | 2 documents | 3 code
+    int         sortMode   = 0;           // Files sort: 0 name | 1 type | 2 status | 3 changed
+    bool        filesSortDesc = false;
+    bool        filesPictures = false;    // Files view: list, or a grid of pictures
+    char        filesQuery[128] = {};
 
     // history (History page)
     int         histGen = -1; bool histLoading = false; std::string histErr;
@@ -235,7 +240,7 @@ struct PlmHubState {
     std::string selectedEntry;
 
     // where-used explorer (Files page) — cached consumers of one item
-    std::string wuTarget;                 // item whose consumers are shown ("" = closed)
+    std::string wuTarget;                 // item whose consumers are shown ("" = none)
     std::string wuFor;                    // item the cache was actually fetched for
     int         wuGen = -1; bool wuLoading = false; std::string wuErr;
     std::vector<PlmWhereUsedRow> wuRows;
