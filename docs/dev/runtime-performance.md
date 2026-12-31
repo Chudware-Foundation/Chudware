@@ -595,6 +595,16 @@ The sections of 90 random parts and 20 random assemblies are the same to the las
 at any angle, half sections and cuts of limited depth among them, when moved and rescaled. Only equal parts
 in line with the view differ: the one behind now lists the lines of the one in front, as in other views.
 
+A section placed by a cut line has its plane worked out from the line on the sheet. Moving or rescaling the
+view it was cut from moves the line along, and the plane came back with another rounding error, so all parts
+were cut and hidden again. The kept cut now goes to the new plane, and the section is drawn at the plane of
+the cut. On a drawing of 1,000 components with two such sections, reading the sheet after rescaling the front
+view takes 0.11 s instead of 1.5 s on a Linux desktop. Sections given by a plane in the model never had this.
+
+It also stops a section from changing when only its parent is rescaled. In 1,152 readings of random sections
+after a rescale, 808 had changed before, most in the last digits, but some lines on tilted parts were cut up
+differently. Now all stay the same to the last bit.
+
 ### Copilot tools on a drawing of a large assembly
 
 Each drawing tool reads the sheet back one to three times to report where a view landed, and nearly all
