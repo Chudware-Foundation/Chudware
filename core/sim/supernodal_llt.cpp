@@ -614,6 +614,7 @@ struct SupernodalLLT::Inertia {
     std::vector<double> diagonal;  // |a_ii| in elimination order
     std::atomic<int> negative{0};
     std::vector<double> growth;    // of each supernode
+    std::vector<double> border_growth;
 };
 
 SupernodalLLT::~SupernodalLLT() { reset(); }
@@ -639,14 +640,15 @@ void SupernodalLLT::reset() {
     std::free(lx_);
     lx_ = nullptr;
     lx_size_ = 0;
-    n_ = nn_ = 0;
+    n_ = nn_ = border_ = 0;
     b_ = 1;
     factored_ = false;
 }
 
-bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing) {
+bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing, int border) {
     reset();
     if (A.rows() != A.cols() || A.rows() == 0 || !A.isCompressed()) return false;
+    if (border < 0 || border >= A.rows() || (border > 0 && !changing.empty())) return false;
     const int n = static_cast<int>(A.cols());
     const int* ap = A.outerIndexPtr();
     const int* ai = A.innerIndexPtr();
@@ -656,12 +658,27 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
         const int b = node_graph(n, ap, ai, gp, gi);
         if (b == 0) return false;
         const int nn = n / b;
+        const int inner = nn - (border + b - 1) / b;
+        if (inner < 1) return false;
+        std::vector<int> inner_p, inner_i;  // the graph without the border
+        if (inner < nn) {
+            inner_p.assign(1, 0);
+            for (int c = 0; c < inner; ++c) {
+                for (int p = gp[c]; p < gp[c + 1] && gi[p] < inner; ++p) inner_i.push_back(gi[p]);
+                inner_p.push_back(static_cast<int>(inner_i.size()));
+            }
+        }
+        const auto ordered = [&](const auto& ordering) {
+            std::vector<int> all = inner < nn ? ordering(inner, inner_p, inner_i) : ordering(nn, gp, gi);
+            for (int node = inner; node < nn && !all.empty(); ++node) all.push_back(node);
+            return all;
+        };
 
         // Fill-reducing ordering. order[k] = original node eliminated k-th. Minimum
         // degree is the better local heuristic and nested dissection the better
         // global one; which wins depends on the shape of the part, so on a mesh
         // large enough to matter both are costed symbolically and the cheaper kept.
-        std::vector<int> order = amd_order(nn, gp, gi);
+        std::vector<int> order = ordered(amd_order);
         if (order.empty()) return false;
         std::vector<int> inv(nn), up_p, up_i, parent, count;
         const auto symbolic = [&]() {
@@ -700,7 +717,7 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
         try_split();
         if (nn >= kDissectionMinNodes) {
             std::vector<int> amd = order;
-            order = dissection_order(nn, gp, gi);
+            order = ordered(dissection_order);
             const double dissected = symbolic();
             try_split();
             if (dissected >= work) {
@@ -936,6 +953,7 @@ bool SupernodalLLT::analyze(const Eigen::SparseMatrix<double>& A, const std::vec
         n_ = n;
         b_ = b;
         nn_ = nn;
+        border_ = border;
         pattern_nnz_ = A.nonZeros();
         lx_size_ = lstart_[ns];
         return true;
@@ -1077,10 +1095,12 @@ bool SupernodalLLT::process_front(int s, const double* ax, int inner_threads, In
         Eigen::VectorXd squares = Eigen::VectorXd::Zero(f);
         for (int j = 0; j < k; ++j) squares.tail(f - j) += front.col(j).tail(f - j).cwiseAbs2();
         double& growth = inertia->growth[static_cast<std::size_t>(s)];
+        double& border_growth = inertia->border_growth[static_cast<std::size_t>(s)];
         for (int i = 0; i < f; ++i) {
             const int node = i < k ? sfirst_[s] + i / b : rows_[rstart_[s] + (i - k) / b];
             const double part = squares(i) / inertia->diagonal[static_cast<std::size_t>(node) * b + i % b];
-            if (!(part <= growth)) growth = part;
+            double& most = part <= 0.0 ? border_growth : growth;  // a row of the border has its entry with a minus
+            if (!(std::abs(part) <= most)) most = std::abs(part);
         }
     }
     return true;
@@ -1101,20 +1121,27 @@ bool SupernodalLLT::refactorize(const Eigen::SparseMatrix<double>& A, int thread
     return factored_;
 }
 
-int SupernodalLLT::negative_eigenvalues(const Eigen::SparseMatrix<double>& A, double& growth, int threads) {
+int SupernodalLLT::negative_eigenvalues(const Eigen::SparseMatrix<double>& A, double& growth, int threads, double* border_growth) {
     growth = std::numeric_limits<double>::infinity();
+    if (border_growth) *border_growth = growth;
     if (n_ == 0 || A.rows() != n_ || std::find(changes_.begin(), changes_.end(), char{1}) != changes_.end()) return -1;
     try {
         Inertia inertia;
         inertia.diagonal.resize(static_cast<std::size_t>(n_));
         inertia.growth.assign(static_cast<std::size_t>(supernodes()), 0.0);
+        inertia.border_growth = inertia.growth;
         const Eigen::VectorXd diagonal = A.diagonal();
         for (int i = 0; i < n_; ++i)
-            inertia.diagonal[static_cast<std::size_t>(inv_[i / b_]) * b_ + i % b_] = std::abs(diagonal(i));
+            inertia.diagonal[static_cast<std::size_t>(inv_[i / b_]) * b_ + i % b_] = i < n_ - border_ ? std::abs(diagonal(i)) : -std::abs(diagonal(i));
         if (!eliminate(A, threads, false, &inertia)) return -1;
-        growth = 0.0;
-        for (const double part : inertia.growth)
-            if (!(part <= growth)) growth = part;
+        const auto most = [](const std::vector<double>& parts) {
+            double all = 0.0;
+            for (const double part : parts)
+                if (!(part <= all)) all = part;
+            return all;
+        };
+        growth = most(inertia.growth);
+        if (border_growth) *border_growth = most(inertia.border_growth);
         return inertia.negative.load();
     } catch (const std::bad_alloc&) {
         throw;

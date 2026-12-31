@@ -5747,3 +5747,8 @@ sum over these nodes. `node` is the nearest one of that element. A point is refu
 `sim_run_modal` takes `shapes_path?: string` beside `study`. Without it nothing changes. With a path, which ends in `.shapes`, `mode_shapes`, `steady_shape` and each of `more_steady_shapes` go into
 that file one after the other as little-endian doubles, and the reply has `shapes_path` in their place. With "" they are left out. `quarter_shapes` is left out in both cases. `sim_freq_response` takes
 `shapes_path` in place of the three, reads the file once and removes it. All shapes of a part with 200,000 nodes and 20 modes are over 200 MB of text; a request holds 64 MiB.
+
+## An attached mass pushes on its whole face (append-only, 2026-12-31)
+
+`sim_run_modal` ties each of `masses` to every node of its faces, no longer to 250 of them, except in a part that turns. The requests and replies stay as they are. The stress near such a face
+no longer depends on which nodes were taken.

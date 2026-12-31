@@ -40,8 +40,9 @@ public:
     //
     // `changing` lists the unknowns between which values will change from one factorization
     // to the next: the contact faces of a study. They are eliminated last where that pays, so
-    // that refactorize() can keep everything below them.
-    bool analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing = {});
+    // that refactorize() can keep everything below them. The last `border` unknowns, which may be joined with thousands of
+    // others, are left out of the ordering and go last. Not together with `changing`.
+    bool analyze(const Eigen::SparseMatrix<double>& A, const std::vector<int>& changing = {}, int border = 0);
 
     // Numeric factorization of a matrix with the analyzed pattern. `threads` <= 0
     // uses the OpenMP default. False on a non-positive or non-finite pivot or a
@@ -60,7 +61,8 @@ public:
     // one of factorize() as it is. There is no pivoting: `growth` is the largest sum of the squares of a row of
     // L |D|^1/2 over its diagonal entry. It is 1 at most for a positive definite matrix, and the count is that of a
     // matrix that differs from A by rounding times `growth`. -1 when there is no answer, and with `changing` unknowns.
-    int negative_eigenvalues(const Eigen::SparseMatrix<double>& A, double& growth, int threads = 0);
+    // `border_growth` is that of the rows of the `border`, which `growth` leaves out.
+    int negative_eigenvalues(const Eigen::SparseMatrix<double>& A, double& growth, int threads = 0, double* border_growth = nullptr);
 
     // Solve A x = b in place (x holds b on entry). Requires a successful factorize().
     bool solve_in_place(double* x) const;
@@ -114,6 +116,7 @@ private:
     int n_ = 0;       // scalar unknowns
     int b_ = 1;       // unknowns per graph node (3 when A is made of 3x3 blocks)
     int nn_ = 0;      // graph nodes, n_ / b_
+    int border_ = 0;  // unknowns at the end that were left out of the ordering
     int64_t pattern_nnz_ = 0;
 
     std::vector<int> inv_;          // original node -> elimination position

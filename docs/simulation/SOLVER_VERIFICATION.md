@@ -536,6 +536,17 @@ under random shaking within 0.3 %.
 9. The whole stress and what swings of it can be highest at different frequencies, so each safety factor is the lowest over
    the whole sweep. ∎
 
+**A mass on the part.** A unit of mass `m` and inertia `J` follows the mean movement `T u` and the mean turn `W u` of its face.
+1. It adds `m TᵀT + WᵀJW` to the mass matrix, in all `G Gᵀ` with six columns in `G` for each unit. So `M = M₀ + G Gᵀ`, `M₀` of the part alone.
+2. As a sparse matrix that would join every node of the face with every other. The solver keeps `G` apart, so that the whole face counts:
+   `M x = M₀ x + G (Gᵀ x)`, and `(K − σM)⁻¹ = A⁻¹ + σ A⁻¹G (1 − σ GᵀA⁻¹G)⁻¹ GᵀA⁻¹` with `A = K − σM₀` (Woodbury).
+3. For the count, `K − pM` with `p > 0` is what is left of `[[K − pM₀, √p G], [√p Gᵀ, 1]]` when its last unknowns are eliminated. By
+   Sylvester's law both have as many negative eigenvalues. ∎
+
+Up to version 0.4.2 the unit hung on 250 nodes of its face. Between them the metal gave way, and where the mesh is fine each of them would leave a spot
+of high stress. With 50 kg on a steel cube of 60 mm, held below, and 102,000 nodes the twist read 2325 Hz, not 2487, and shaking stressed the cube with
+23 MPa, not 0.9. In a part that turns it still hangs on 250 nodes, because the unit counts there in two more matrices.
+
 **A force on the part.** A motor, an unbalanced wheel or a shaker pushes the part itself while its supports rest (`base_motion.force`).
 1. For a force `F e^{iωt}`, `M u″ + C u′ + K u = F e^{iωt}`, and with `u = Σ φ_i q_i` each `q_i` has `q_i = φ_iᵀF H_i / (m_i ω_i²)`,
    `m_i = φ_iᵀM φ_i`. That is step 1 of the stress above with `−φ_iᵀF / m_i` in place of `Γ_i g`.
@@ -656,6 +667,8 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
 [C++] `a mass on a wide face swings as if every node of the face carried it`
+[C++] `a shaken unit pushes on the whole of its face, not on a sample of its nodes`
+[C++] `the count with a border is that of the matrix with the masses which it stands for`
 [C++] `modal: a block that is stiffer in some directions vibrates exactly as the theory says`
 [C++] `modal: a part cut at an angle to its fibres is as stiff as the theory says`
 [C++] `modal: turning a part together with the directions of its material changes nothing`

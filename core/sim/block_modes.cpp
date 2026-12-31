@@ -72,16 +72,17 @@ struct Shapes {
 };
 
 // `tolerance` is the square of the relative error of a shape, which is that of the frequency.
-BlockModes search(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count, double tolerance,
+BlockModes search(const Eigen::SparseMatrix<double>& K, const MassMatrix& M, int count, double tolerance,
                   const Eigen::MatrixXd& known, const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition,
                   int threads, const std::function<bool()>& cancelled, std::mt19937& random) {
     BlockModes out;
     const Eigen::Index n = K.rows();
     const Eigen::Index size = std::min<Eigen::Index>(block_modes_size(count), (n - known.cols()) / 3);
     if (size < count) return out;
-    const auto times = [&](const Eigen::SparseMatrix<double>& A, const Eigen::MatrixXd& x) {
+    const auto times = [&](const MassMatrix& A, const Eigen::MatrixXd& x) {
         Eigen::MatrixXd y;
-        symmetric_multiply(A, x, y, threads);
+        symmetric_multiply(A.own, x, y, threads);
+        A.add_carried(x, y);
         return y;
     };
     const Eigen::MatrixXd known_mx = times(M, known);
@@ -197,7 +198,7 @@ BlockModes search(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatri
 
 int block_modes_size(int count) { return count + std::max(4, count / 3); }
 
-BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count,
+BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const MassMatrix& M, int count,
                        const Eigen::MatrixXd& known,
                        const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition, int threads,
                        const std::function<bool()>& cancelled) {

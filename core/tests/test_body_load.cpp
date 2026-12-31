@@ -163,8 +163,8 @@ TEST_CASE("an attached mass pulls like the same force at its centre of gravity")
 }
 
 TEST_CASE("a mass on a wide face swings as if every node of the face carried it") {
-    // A frequency study couples 250 nodes of a face with each other, spread over it. The answer with all of them is exact.
-    // Between the 250 the plate gives way a little, on two meshes by up to 0.3 % of a frequency. By their number in the mesh it was 1.3 %.
+    // Up to 0.4.2 a frequency study tied the mass to 250 nodes of the face, by their number in the mesh: 1.3 % off. Spread evenly
+    // they left up to 0.3 %, because the plate gives way between them.
     const Box plate{0, 0, 0, 120, 120, 8};
     json s = study({plate}, 6.0, 0.3);
     json end = face(plate, 0, 0.0), wide = face(plate, 2, 8.0);
@@ -209,7 +209,7 @@ TEST_CASE("a mass on a wide face swings as if every node of the face carried it"
     REQUIRE_MESSAGE(all.ok, all.error);
     for (std::size_t m = 0; m < 4; ++m) {
         CAPTURE(m);
-        CHECK(out["freqs_hz"][m].get<double>() == doctest::Approx(all.freqs_hz[m]).epsilon(0.005));
+        CHECK(out["freqs_hz"][m].get<double>() == doctest::Approx(all.freqs_hz[m]).epsilon(1e-7));
     }
 }
 
@@ -631,6 +631,54 @@ TEST_CASE("the size of an attached unit counts for the frequencies, not for its 
     s.erase("gravity_g");
     s["rotation"] = {{"axis", {1, 0, 0}}, {"rpm", 100}};
     CHECK(fea_run_modal(s, 2).value("error", "").find("does not count in a part that turns") != std::string::npos);
+}
+
+TEST_CASE("a shaken unit pushes on the whole of its face, not on a sample of its nodes") {
+    // Without sideways contraction a bar that swings lengthwise moves alike all over each cross-section.
+    const Box bar{0, 0, 0, 40, 30, 30};
+    json s = study({bar}, 3.0, 0.0);
+    json held = face(bar, 0, 0.0), end = face(bar, 0, 40.0);
+    held["tol_mm"] = end["tol_mm"] = 2.5;  // every node of both, for its points stand further apart than the nodes
+    s["fixtures"].push_back(held);
+    s["masses"] = json::array({{{"faces", end}, {"mass_g", 50000.0}}});
+    s["gravity_g"] = {0, 0, -1};
+    s["return_mesh"] = true;
+    const json mesh = solved(s)["mesh"];
+    for (const char* key : {"gravity_g", "return_mesh", "step_path", "target_size_mm", "mesh_order"}) s.erase(key);
+    s.update(mesh);
+    const auto points = mesh["points"].get<std::vector<double>>();
+    for (const bool shaken : {false, true}) {
+        CAPTURE(shaken);
+        json one = s;
+        if (shaken) one["base_motion"] = {{"direction", {1, 0, 0}}, {"accel_g", 1.0}, {"sweep_hz", {5.0}}};
+        else one["up_to_hz"] = 4000.0;
+        const json out = fea_run_modal(one, 4);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+        CHECK(out["all_modes_counted"] == true);
+        const auto shapes = out["mode_shapes"].get<std::vector<double>>();
+        const double own = 40 * 900 * kRho * 1e-3;
+        // Two bends come first. With w^2 = k / (M + m / 3) the bar itself counts for a third.
+        const double hz = std::sqrt(kE * 900 / 40 / ((50000 + own / 3) * 1e-6)) / (2 * std::acos(-1.0));
+        CHECK(out["freqs_hz"][2].get<double>() == doctest::Approx(hz).epsilon(1e-4));
+        double low = 1e9, high = -1e9;
+        std::size_t on_end = 0;
+        for (std::size_t n = 0; 3 * n < points.size(); ++n) {
+            if (std::abs(points[3 * n] - 40) > 1e-6) continue;
+            const double x = std::abs(shapes[2 * points.size() + 3 * n]);
+            low = std::min(low, x), high = std::max(high, x), ++on_end;
+        }
+        CHECK(on_end > 400);
+        CHECK(high == doctest::Approx(1.0).epsilon(1e-6));
+        CHECK(low == doctest::Approx(1.0).epsilon(1e-5));
+        if (!shaken) continue;
+        const json& steady = out["steady_shape"];
+        if (steady.is_array()) {
+            const auto still = steady.get<std::vector<double>>();
+            for (std::size_t n = 0; 3 * n < points.size(); ++n)
+                if (std::abs(points[3 * n] - 40) < 1e-6)
+                    CHECK(std::abs(still[3 * n]) == doctest::Approx((50000 + own / 2) * 1e-6 * kG * 40 / (kE * 900)).epsilon(1e-4));
+        }
+    }
 }
 
 TEST_CASE("a column buckles under its own weight where Greenhill says") {

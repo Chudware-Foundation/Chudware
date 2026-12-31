@@ -9,6 +9,7 @@
 #include "sim/fea_eigen.h"
 #include "sim/fea_element.h"
 #include "sim/block_modes.h"
+#include "sim/mass_matrix.h"
 #include "sim/mesh_matrix.h"
 #include "sim/two_level.h"
 
@@ -56,7 +57,7 @@ constexpr double kPi = 3.14159265358979323846;
 class SymmetricProduct {
 public:
     using Scalar = double;
-    explicit SymmetricProduct(const Eigen::SparseMatrix<double>& A) : A_(A) {}
+    explicit SymmetricProduct(const MassMatrix& M) : M_(M), A_(M.own) {}
     Eigen::Index rows() const { return A_.rows(); }
     Eigen::Index cols() const { return A_.cols(); }
     void perform_op(const double* in, double* out) const {
@@ -69,9 +70,12 @@ public:
             for (Eigen::SparseMatrix<double>::InnerIterator it(A_, i); it; ++it) sum += it.value() * in[it.row()];
             out[i] = sum;
         }
+        Eigen::Map<Eigen::VectorXd> y(out, n);
+        M_.add_carried(Eigen::Map<const Eigen::VectorXd>(in, n), y);
     }
 
 private:
+    const MassMatrix& M_;
     const Eigen::SparseMatrix<double>& A_;
 };
 
@@ -119,25 +123,29 @@ private:
 #endif
 
 // The same shift-invert op on the in-tree supernodal LLT, for a build without
-// SuiteSparse. Throws on a factorization failure so the caller falls back to LDLT.
+// SuiteSparse. Throws on a factorization failure so the caller falls back to LDLT. It inverts K - sigma*M.own, in the
+// pattern that counts the modes with what M carries.
 class SupernodalShiftInvert {
 public:
     using Scalar = double;
-    SupernodalShiftInvert(const Eigen::SparseMatrix<double>& K,
-                          const Eigen::SparseMatrix<double>& M)
-        : K_(K), M_(M) {}
+    SupernodalShiftInvert(const Eigen::SparseMatrix<double>& K, const MassMatrix& M)
+        : K_(K), M_(M), room_(M.border() > 0 ? K.rows() + M.border() : 0) {}
     Eigen::Index rows() const { return K_.rows(); }
     Eigen::Index cols() const { return K_.cols(); }
     void set_shift(const double& sigma) {
         Eigen::SparseMatrix<double> A = K_;
-        if (sigma != 0.0) A = K_ - sigma * M_;
+        if (sigma != 0.0) A = K_ - sigma * M_.own;
         A.makeCompressed();
-        if (!llt_.analyze(A) || !llt_.factorize(A))
+        if (M_.carried) A = M_.with_border(A, sigma, true);
+        if (!llt_.analyze(A, {}, M_.border()) || !llt_.factorize(A))
             throw std::runtime_error("supernodal LLT of (K - sigma*M) failed");
     }
     void perform_op(const double* x_in, double* y_out) const {
-        std::copy_n(x_in, K_.rows(), y_out);
-        llt_.solve_in_place(y_out);
+        double* x = room_.size() > 0 ? room_.data() : y_out;
+        std::copy_n(x_in, K_.rows(), x);
+        if (room_.size() > 0) room_.tail(M_.border()).setZero();
+        llt_.solve_in_place(x);
+        if (room_.size() > 0) std::copy_n(x, K_.rows(), y_out);
     }
     void prepare_cholesky() {}
     void lower_triangular_solve(const double* input, double* output) const {
@@ -150,7 +158,8 @@ public:
 
 private:
     const Eigen::SparseMatrix<double>& K_;
-    const Eigen::SparseMatrix<double>& M_;
+    const MassMatrix M_;
+    mutable Eigen::VectorXd room_;
     SupernodalLLT llt_;
 };
 
@@ -434,6 +443,31 @@ struct LowestModes {
     int missing = 0;          // how many are known to lie among them that could not be found
 };
 
+// (K - sigma M)^-1 from that of K - sigma M.own, by Woodbury's identity.
+template <class Op>
+struct WithCarried {
+    using Scalar = double;
+    const Op& op;
+    const MassMatrix& M;
+    Eigen::MatrixXd by_them, back;
+    WithCarried(const Op& own, const MassMatrix& mass, double sigma) : op(own), M(mass) {
+        if (!M.carried) return;
+        by_them.resize(rows(), M.border());
+        for (Eigen::Index c = 0; c < by_them.cols(); ++c) op.perform_op(M.carried->col(c).data(), by_them.col(c).data());
+        const Eigen::MatrixXd one = Eigen::MatrixXd::Identity(M.border(), M.border());
+        back = sigma * (one - sigma * (M.carried->transpose() * by_them)).partialPivLu().solve(one);
+    }
+    Eigen::Index rows() const { return op.rows(); }
+    Eigen::Index cols() const { return op.cols(); }
+    void perform_op(const double* in, double* out) const {
+        op.perform_op(in, out);
+        if (!M.carried) return;
+        Eigen::Map<Eigen::VectorXd> y(out, rows());
+        const Eigen::VectorXd moved = back * (M.carried->transpose() * y);
+        y.noalias() += by_them * moved;
+    }
+};
+
 // The inverse, factored once for every search, without the modes that are known already.
 template <class Op>
 struct WithoutKnown {
@@ -473,25 +507,38 @@ double place_below(const Eigen::VectorXd& values, int count, double clear) {
     return values(first) - 0.5 * step(first);
 }
 
-// How many modes lie below `place`, -1 when that cannot be told. `pivots` is analyzed for the pattern of K and M. The count is
-// that of a matrix which differs from this one by rounding, so no mode of `values` may be that close.
-int modes_below(SupernodalLLT& pivots, const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M,
+// K - place M with a border for what M carries (MassMatrix::with_border).
+Eigen::SparseMatrix<double> shifted_by(const Eigen::SparseMatrix<double>& K, const MassMatrix& M, double place) {
+    Eigen::SparseMatrix<double> shifted = K - place * M.own;
+    shifted.makeCompressed();
+    return M.carried ? M.with_border(shifted, place) : shifted;
+}
+
+// How many modes lie below `place`, -1 when that cannot be told. `pivots` is analyzed for the pattern of `shifted_by`. The
+// count is that of a matrix which differs from this one by rounding, and `off` is how far that can move a mode.
+int count_below(SupernodalLLT& pivots, const Eigen::SparseMatrix<double>& K, const MassMatrix& M, double place, double scale, double& off) {
+    double growth = 0.0, border_growth = 0.0;
+    const int negative = pivots.negative_eigenvalues(shifted_by(K, M, place), growth, 0, &border_growth);
+    // Rounding in the border changes the carried masses by that part of them, and so moves a mode by no larger a part.
+    off = 100.0 * std::numeric_limits<double>::epsilon() * (growth * scale + (M.carried ? border_growth * std::abs(place) : 0.0));
+    return negative < 0 ? -1 : negative - (place < 0.0 ? M.border() : 0);
+}
+
+// The same, and -1 too when one of the modes `values` is that close.
+int modes_below(SupernodalLLT& pivots, const Eigen::SparseMatrix<double>& K, const MassMatrix& M,
                 const Eigen::VectorXd& values, double place, double scale) {
     prof::phases::PhaseScope counting("solve.count");
-    Eigen::SparseMatrix<double> shifted = K - place * M;
-    shifted.makeCompressed();
-    double growth = 0.0;
-    const int below = pivots.negative_eigenvalues(shifted, growth);
-    const double nearest = (values.array() - place).abs().minCoeff();
-    return 100.0 * std::numeric_limits<double>::epsilon() * growth * scale < nearest ? below : -1;
+    double off = 0.0;
+    const int below = count_below(pivots, K, M, place, scale, off);
+    return off < (values.array() - place).abs().minCoeff() ? below : -1;
 }
 
 // Up to `wanted` of the lowest modes beside the known ones, by block Lanczos: it starts from as many vectors as there are
 // modes to find, so equal ones come together. Appends those that converged; false when none did.
 template <class Op>
-bool search_rest(const Op& op, const Eigen::SparseMatrix<double>& M, double sigma, int wanted, std::mt19937& random,
+bool search_rest(const Op& op, const MassMatrix& M, double sigma, int wanted, std::mt19937& random,
                  LowestModes& modes, const std::function<bool()>& cancelled) {
-    const Eigen::Index n = M.rows(), had = modes.values.size();
+    const Eigen::Index n = M.own.rows(), had = modes.values.size();
     const Eigen::Index size = std::min<Eigen::Index>(wanted, n - had);
     if (size < 1) return false;
     const Eigen::MatrixXd known = modes.vectors, weighted = M * known;
@@ -563,7 +610,7 @@ bool search_rest(const Op& op, const Eigen::SparseMatrix<double>& M, double sigm
 // go on to higher modes as if they were the next. So the modes below a place in between are counted, by the signs of
 // the pivots of K - place M, and the search is repeated without the known ones until none is missing (P13).
 template <class Op>
-LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count,
+LowestModes search_modes(Op& own_op, const Eigen::SparseMatrix<double>& K, const MassMatrix& M, int count,
                          double sigma, double scale, const Eigen::MatrixXd& rigid, const SimCancelToken& cancel) {
     LowestModes out;
     out.values.setZero(rigid.cols());
@@ -574,15 +621,16 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     std::mt19937 random(1);
     {
         prof::phases::PhaseScope factoring("solve.factor");
-        op.set_shift(sigma);
+        own_op.set_shift(sigma);
     }
+    const WithCarried<Op> op(own_op, M, sigma);
     const auto search = [&](int wanted) {
         prof::phases::PhaseScope searching("solve.search");
         const int known = static_cast<int>(rigid.cols());
         wanted = std::min(wanted, n - known - 2);
         if (wanted < 1) return false;
-        WithoutKnown<Op> rest{op, rigid, M * rigid};
-        Spectra::SymGEigsShiftSolver<WithoutKnown<Op>, SymmetricProduct, Spectra::GEigsMode::ShiftInvert>
+        WithoutKnown<WithCarried<Op>> rest{op, rigid, M * rigid};
+        Spectra::SymGEigsShiftSolver<WithoutKnown<WithCarried<Op>>, SymmetricProduct, Spectra::GEigsMode::ShiftInvert>
             eigs(rest, metric, wanted, std::min(n - known, std::max(3 * wanted + 1, 30)), sigma);
         Eigen::VectorXd start(n);
         for (double& x : start) x = static_cast<double>(random()) / 4294967295.0 - 0.5;
@@ -606,11 +654,9 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     SupernodalLLT own;
     SupernodalLLT* pivots = &own;
     if constexpr (std::is_same_v<Op, SupernodalShiftInvert>) {
-        pivots = &op.pivots();
-    } else {
-        Eigen::SparseMatrix<double> shifted = K - sigma * M;
-        shifted.makeCompressed();
-        if (!own.analyze(shifted)) return out;
+        pivots = &own_op.pivots();
+    } else if (!own.analyze(shifted_by(K, M, sigma), {}, M.border())) {
+        return out;
     }
     const double clear = 1e-12 * scale;
     const auto count_below = [&](double place) { return modes_below(*pivots, K, M, out.values, place, scale); };
@@ -650,12 +696,12 @@ LowestModes search_modes(Op& op, const Eigen::SparseMatrix<double>& K, const Eig
     }
 }
 
-LowestModes lowest_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count, double sigma,
+LowestModes lowest_modes(const Eigen::SparseMatrix<double>& K, const MassMatrix& M, int count, double sigma,
                          double scale, const Eigen::MatrixXd& rigid, const SimCancelToken& cancel) {
     cap_solver_threads_for_host();
 #ifdef CHUDWARE_WITH_CHOLMOD
     try {
-        CholmodShiftInvert op(K, M);
+        CholmodShiftInvert op(K, M.own);
         return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
     } catch (const std::bad_alloc&) {
         throw;
@@ -669,7 +715,7 @@ LowestModes lowest_modes(const Eigen::SparseMatrix<double>& K, const Eigen::Spar
     } catch (const std::exception&) {}
 #endif
     try {
-        LdltShiftInvert op(K, M);
+        LdltShiftInvert op(K, M.own);
         return search_modes(op, K, M, count, sigma, scale, rigid, cancel);
     } catch (const std::bad_alloc&) {
         throw;
@@ -882,7 +928,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     std::optional<prof::phases::PhaseScope> phase(std::in_place, "solve.assemble");
     const int threads = chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(n_free < 60000 ? 4 : 8)).workers;
     const int npe = nodes_per_elem;
-    std::vector<Eigen::Triplet<double>> trips, mtrips;  // what springs and attached masses add to the elements
+    std::vector<Eigen::Triplet<double>> trips, mtrips;  // what springs, and in a part that turns attached masses, add to the elements
     Eigen::SparseMatrix<double> Kff, own_mass;          // the latter of the part, without the attached ones
     const MeshMatrix mesh(tets, npe, reduced, n_free);
     if (!mesh.every_axis(Kff) || !mesh.same_axis(own_mass)) {
@@ -1030,8 +1076,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j, and its inertia J, which
     // turns with them as sum(W_i u_i), adds W_i^T J W_j. All of them together are G G^T.
     Eigen::MatrixXd carried_by = Eigen::MatrixXd::Zero(n_free, 6 * static_cast<Eigen::Index>(attached.size()));  // G
+    Eigen::MatrixXd carried_by_held = Eigen::MatrixXd::Zero(n_held, carried_by.cols());
     for (const FeaAttachedMass& mass : attached) {
         auto its_part = carried_by.middleCols<6>(6 * (&mass - attached.data()));
+        auto its_held_part = carried_by_held.middleCols<6>(6 * (&mass - attached.data()));
         const Eigen::Matrix3d inertia = mass.inertia.asDiagonal();
         std::vector<Eigen::Matrix3d> follow, turn;
         for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i) {
@@ -1048,30 +1096,32 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 const int dof = mass.tie.nodes[i] * 3 + a, ra = reduced[dof];
                 Eigen::Matrix<double, 1, 6> feels = mass.mass_g * follow[i].col(a).transpose() * motion;
                 feels.tail<3>() += turn[i].col(a).transpose() * inertia;
-                if (ra >= 0) {
-                    moved_mass.row(ra) += feels;
-                    its_part.row(ra).head<3>() += std::sqrt(mass.mass_g) * follow[i].col(a).transpose();
-                    its_part.row(ra).tail<3>() += turn[i].col(a).cwiseProduct(mass.inertia.cwiseSqrt()).transpose();
-                }
-                if (held_row[dof] >= 0) held_moved.row(held_row[dof]) += feels.head<3>();
+                Eigen::Matrix<double, 1, 6> part;
+                part << std::sqrt(mass.mass_g) * follow[i].col(a).transpose(),
+                    turn[i].col(a).cwiseProduct(mass.inertia.cwiseSqrt()).transpose();
+                if (ra >= 0) moved_mass.row(ra) += feels, its_part.row(ra) += part;
+                if (held_row[dof] >= 0) held_moved.row(held_row[dof]) += feels.head<3>(), its_held_part.row(held_row[dof]) += part;
             }
-            for (std::size_t j = 0; j < follow.size(); ++j) {
+            for (std::size_t j = 0; turns && j < follow.size(); ++j) {
                 const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j] + turn[i].transpose() * inertia * turn[j];
                 const Eigen::Matrix3d out = -mass.mass_g * follow[i].transpose() * across * follow[j];
                 const Eigen::Matrix3d side = mass.mass_g * follow[i].transpose() * coriolis * follow[j];
                 for (int a = 0; a < 3; ++a)
                     for (int b = 0; b < 3; ++b) {
-                        entry(mtrips, held_m, mass.tie.nodes[i] * 3 + a, mass.tie.nodes[j] * 3 + b, block(a, b));
                         const int ra = reduced[mass.tie.nodes[i] * 3 + a];
                         const int rb = reduced[mass.tie.nodes[j] * 3 + b];
                         if (ra < 0 || rb < 0) continue;
-                        if (turns) outward.emplace_back(ra, rb, out(a, b)), sideways.emplace_back(ra, rb, side(a, b));
+                        mtrips.emplace_back(ra, rb, block(a, b));
+                        outward.emplace_back(ra, rb, out(a, b));
+                        sideways.emplace_back(ra, rb, side(a, b));
                     }
             }
         }
     }
-    Eigen::SparseMatrix<double> Mff = own_mass;
-    for (const auto& [entries, to] : {std::pair{&trips, &Kff}, {&mtrips, &Mff}}) {
+    Eigen::SparseMatrix<double> turning_mass;
+    if (turns) turning_mass = own_mass;
+    const MassMatrix Mff(turns ? turning_mass : own_mass, turns ? nullptr : &carried_by);
+    for (const auto& [entries, to] : {std::pair{&trips, &Kff}, {&mtrips, &turning_mass}}) {
         if (entries->empty()) continue;
         Eigen::SparseMatrix<double> more(n_free, n_free);
         more.setFromTriplets(entries->begin(), entries->end());
@@ -1079,7 +1129,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         to->makeCompressed();
         std::vector<Eigen::Triplet<double>>().swap(*entries);
     }
-    if (Kff.nonZeros() == 0 || Mff.nonZeros() == 0) {
+    if (Kff.nonZeros() == 0 || Mff.own.nonZeros() == 0) {
         res.error = "fea_modal: no valid element stiffness or mass";
         return res;
     }
@@ -1113,7 +1163,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     if (k_req < 1) k_req = 1;
 
     double kdiag = 0.0, mdiag = 0.0;
-    for (int i = 0; i < n_free; ++i) { kdiag += Kff.coeff(i, i); mdiag += Mff.coeff(i, i); }
+    for (int i = 0; i < n_free; ++i) { kdiag += Kff.coeff(i, i); mdiag += Mff.own.coeff(i, i); }
+    if (Mff.carried) mdiag += Mff.carried->squaredNorm();
     const double evscale = (mdiag > 0.0) ? kdiag / mdiag : 1.0;
     if (!std::isfinite(kdiag) || !std::isfinite(mdiag) || !(kdiag > 0.0) ||
         !(mdiag > 0.0) || !std::isfinite(evscale) || !(evscale > 0.0)) {
@@ -1340,14 +1391,12 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     if (up_to_hz > 0.0 && !little_memory) {
         // The signs of the pivots of K - w^2 M say how many modes lie below w. A mode at w itself may fall on either side.
         const double w = 1e-3 * 2.0 * kPi * up_to_hz;
-        double growth = 0.0;
+        double growth = 0.0;  // where the count holds is not asked here
         if (turns) {
-            res.modes_below = spin_modes_below(Kff, Mff, C, w, growth);
+            res.modes_below = spin_modes_below(Kff, Mff.own, C, w, growth);
         } else {
-            Eigen::SparseMatrix<double> shifted = Kff - w * w * Mff;
-            shifted.makeCompressed();
             SupernodalLLT pivots;
-            if (pivots.analyze(shifted)) res.modes_below = pivots.negative_eigenvalues(shifted, growth);
+            if (pivots.analyze(shifted_by(Kff, Mff, w * w), {}, Mff.border())) res.modes_below = count_below(pivots, Kff, Mff, w * w, evscale, growth);
         }
         if (cancelled()) return cancel_result();
         k_req = std::min(std::max(k_req, std::min(res.modes_below + 1, most)), n_free - 2);
@@ -1361,14 +1410,14 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // Without a kept factor the modes can still be counted, where the passing memory of the elimination is free. Those that the
     // search passed over are looked for beside the ones it found.
     const auto count_modes = [&] {
-        Eigen::SparseMatrix<double> shifted = Kff - sigma * Mff;
+        Eigen::SparseMatrix<double> shifted = Kff - sigma * Mff.own;
         shifted.makeCompressed();
         for (int attempt = 0; attempt < 3; ++attempt) {
             if (cancelled()) return;
             {
                 SupernodalLLT pivots;
                 std::string why;
-                if (!pivots.analyze(shifted)) return;
+                if (!pivots.analyze(shifted_by(Kff, Mff, sigma), {}, Mff.border())) return;
                 const std::uint64_t copy = static_cast<std::uint64_t>(shifted.nonZeros()) * (sizeof(double) + sizeof(int));
                 if (!chudware::governor::admit(pivots.count_bytes() + copy + chudware::governor::process_rss_bytes(), "count of the modes", why))
                     return;
@@ -1402,7 +1451,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             const int beside = k_solve - static_cast<int>(rigid.cols());
             BlockModes modes;
             {
-                const Eigen::SparseMatrix<double> shifted = rigid.cols() > 0 ? Eigen::SparseMatrix<double>(Kff - sigma * Mff) : Eigen::SparseMatrix<double>();
+                const Eigen::SparseMatrix<double> shifted = rigid.cols() > 0 ? Eigen::SparseMatrix<double>(Kff - sigma * Mff.own) : Eigen::SparseMatrix<double>();
                 const Eigen::SparseMatrix<double>& A = rigid.cols() > 0 ? shifted : Kff;
                 const auto levels = coarser_model(A);
                 if (!levels) return false;
@@ -1548,7 +1597,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         // One more than asked for shows where the next one is. A mode that these shapes leave out is looked for once more
         // from twice as many.
         for (int attempt = 0; attempt < 2; ++attempt) {
-            spun = spin_modes(Kff, Mff, C, evecs, std::min<int>(k + 1, static_cast<int>(evecs.cols())), cancel_token);
+            spun = spin_modes(Kff, Mff.own, C, evecs, std::min<int>(k + 1, static_cast<int>(evecs.cols())), cancel_token);
             if (cancelled()) return cancel_result();
             if (!spun.ok) {
                 res.error = "fea_modal: the frequencies of the turning part did not converge";
@@ -1562,7 +1611,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             res.all_counted = false;
             for (const double place : places) {
                 double growth = 0.0;
-                const int below = place > 0.0 ? spin_modes_below(Kff, Mff, C, std::sqrt(place), growth) : 0;
+                const int below = place > 0.0 ? spin_modes_below(Kff, Mff.own, C, std::sqrt(place), growth) : 0;
                 if (cancelled()) return cancel_result();
                 const double nearest = (squares.array() - place).abs().minCoeff();
                 if (below < 0 || !(100.0 * std::numeric_limits<double>::epsilon() * growth * evscale < nearest)) continue;
@@ -1634,7 +1683,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 res.quarter_shapes.push_back(reduced[d] >= 0 ? spun.quarter(reduced[d], src) * inv : 0.0);
             continue;
         }
-        if (n_held > 0) res.held_force.col(m + 1) = inv * (Khf * evecs.col(src) - evals(src) * (Mhf * evecs.col(src)));
+        if (n_held > 0)
+            res.held_force.col(m + 1) = inv * (Khf * evecs.col(src) - evals(src) * (Mhf * evecs.col(src) +
+                                                                                    carried_by_held * (carried_by.transpose() * evecs.col(src))));
         // Dividing by the unscaled modal mass and by inv expresses it for the scaled shape.
         const double modal_mass = evecs.col(src).dot(Mff * evecs.col(src));
         const Eigen::Matrix<double, 6, 1> carried = moved_mass.transpose() * evecs.col(src);

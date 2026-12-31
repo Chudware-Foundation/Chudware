@@ -22,6 +22,7 @@
 #include <omp.h>
 #endif
 
+#include "sim/mass_matrix.h"
 #include "sim/supernodal_llt.h"
 
 using chudware::sim::SupernodalLLT;
@@ -414,6 +415,49 @@ TEST_CASE("the negative eigenvalues of an indefinite matrix are counted exactly"
     double growth = 0.0;
     REQUIRE(llt.analyze(zero));
     CHECK(llt.negative_eigenvalues(zero, growth) == -1);
+}
+
+TEST_CASE("the count with a border is that of the matrix with the masses which it stands for") {
+    // Two units, one on every node and one on a few, as six columns each.
+    for (const int b : {1, 3}) {
+        const SpMat K = b == 1 ? tet10_box(6, 5, 4, 1, 3u) : tet10_box(4, 3, 3, 3, 5u);
+        const int n = static_cast<int>(K.rows());
+        SpMat own(n, n);
+        own.setIdentity();
+        std::mt19937 rng(9);
+        std::normal_distribution<double> nd;
+        Eigen::MatrixXd carried = Eigen::MatrixXd::Zero(n, 12);
+        for (int r = 0; r < n; ++r)
+            for (int c = 0; c < (r / 3 < 20 ? 12 : 6); ++c) carried(r, c) = (c < 6 ? 0.3 : 5.0) * nd(rng);
+        const chudware::sim::MassMatrix M(own, &carried);
+        const Eigen::MatrixXd whole = Eigen::MatrixXd(own) + carried * carried.transpose();
+        CHECK((M * Eigen::MatrixXd::Identity(n, n) - whole).norm() < 1e-12 * whole.norm());
+        const Eigen::VectorXd all = Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd>(Eigen::MatrixXd(K), whole, Eigen::EigenvaluesOnly).eigenvalues();
+        const auto shifted = [&](double place) {
+            SpMat A = K - place * own;
+            A.makeCompressed();
+            return A;
+        };
+        SupernodalLLT llt;
+        REQUIRE(llt.analyze(M.with_border(shifted(-1.0), -1.0, true), {}, M.border()));
+        for (const int below : {0, 1, 2, 5, 11, 12, 13, 40, n / 2, n}) {
+            const double place = below == 0 ? 0.5 * all(0) : below == n ? 1.1 * all(n - 1) : 0.5 * (all(below - 1) + all(below));
+            double growth = 0.0, border_growth = 0.0;
+            CHECK(llt.negative_eigenvalues(M.with_border(shifted(place), place), growth, 0, &border_growth) == below);
+            CHECK(growth > 0.0);
+            CHECK(border_growth > 0.0);
+        }
+        double growth = 0.0;  // a place below zero adds one for each column
+        CHECK(llt.negative_eigenvalues(M.with_border(shifted(-2.0), -2.0), growth) == 12);
+        CHECK(growth <= 1.0 + 1e-12);
+        // Apart from the border it is the factor of the part alone.
+        REQUIRE(llt.factorize(M.with_border(shifted(-1.0), -1.0, true)));
+        Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n + 12);
+        rhs.head(n).setOnes();
+        CHECK(rel(supernodal_solve(llt, rhs).head(n), reference_solve(shifted(-1.0), rhs.head(n))) < 1e-10);
+        CHECK_FALSE(llt.analyze(K, {0}, 3));
+        CHECK_FALSE(llt.analyze(K, {}, n));
+    }
 }
 
 TEST_CASE("unsupported inputs are rejected up front") {

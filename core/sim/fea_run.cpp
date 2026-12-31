@@ -8547,7 +8547,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     const std::vector<int>& fixed_nodes = supports.fixed_nodes;
 
     std::vector<FeaAttachedMass> attached;
-    if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, 250, attached); !bad.empty())
+    if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, body_loads.rpm != 0.0 ? 250 : points.size(), attached); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
 
     std::optional<SteadyLoad> steady_load;
@@ -8736,7 +8736,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 for (const auto& [dof, weight] : joint.row) nodes.push_back(dof / 3);
                 together(nodes);
             }
-            for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
+            if (body_loads.rpm != 0.0)
+                for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
             return coupled;
         }); !why.empty())
         return json{{"ok", false}, {"error", why}};

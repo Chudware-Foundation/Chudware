@@ -7,6 +7,8 @@
 
 #include <Eigen/SparseCore>
 
+#include "sim/mass_matrix.h"
+
 namespace chudware::sim {
 
 struct BlockModes {
@@ -21,7 +23,7 @@ struct BlockModes {
 // positive definite and close to the inverse of K. K and M store both triangles, and K is positive definite beside
 // the known modes. Nothing here counts the modes, so once they are found a second search starts from other shapes. A mode it
 // finds among them takes its place there.
-BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const Eigen::SparseMatrix<double>& M, int count,
+BlockModes block_modes(const Eigen::SparseMatrix<double>& K, const MassMatrix& M, int count,
                        const Eigen::MatrixXd& known,
                        const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition, int threads,
                        const std::function<bool()>& cancelled);
