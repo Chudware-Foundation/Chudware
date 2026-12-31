@@ -5066,7 +5066,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     else if (pg && std::strcmp(pg, "files") == 0)
       ui::plmSelectFilesPage();
     else if (pg && std::strcmp(pg, "graph") == 0)
+    {
       ui::plmSelectGraphPage();
+      // CHUDWARE_PLM_GRAPH_SELECT=<name> photographs one file's details and connections.
+      if (const char *sel = std::getenv("CHUDWARE_PLM_GRAPH_SELECT")) ui::plmGraphFocus(sel);
+    }
     else if (pg && std::strcmp(pg, "compare") == 0)
       ui::plmSelectComparePage();
     else if (pg && std::strcmp(pg, "versions") == 0)
@@ -9736,8 +9740,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // open, then give the popup a few frames to draw before capturing.
     if (st.wantSimDisc)
       shotFrame = st.simDiscShotDone ? 30 : 99999;
-    // PLM shot. The graph page needs its cad_graph_get payload plus ~2s (120
-    // frames) for the force layout to settle; every OTHER page just needs its
+    // PLM shot. The product map waits for its data and pictures; every OTHER page just needs its
     // async fetches to land. This used to key on the WORKSPACE alone, so any
     // non-graph page sat at 99999 forever waiting for a graph that never loads
     // — the capture never happened. (It went unnoticed because startup doc
