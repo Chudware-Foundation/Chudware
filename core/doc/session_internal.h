@@ -581,6 +581,7 @@ void schedule_cache_verification(Session& live);
 
 // View rendering and thickness studies
 void release_thickness_studies(const std::string& doc_id);
+void release_placed_meshes(const std::string& doc_id);
 
 }  // namespace chudware::doc::session_detail
 #if defined(__GNUC__) && !defined(_WIN32)

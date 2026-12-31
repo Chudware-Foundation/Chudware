@@ -680,11 +680,27 @@ writing, passing and parsing them took longer than measuring them. `doc_view_met
 numbers to the file named by `out_path`. That takes another quarter off `contact_sheet` and `render_views`, with the
 same rows and the same images.
 
+Every tile and every measurement also needs the mesh of each component at its place in the assembly, and used to
+compute all of them again. The placed meshes of the assembly drawn last are now kept until another assembly is drawn,
+the document is closed, or the assembly, its explode view or its display quality has changed at the next drawing. A
+tile of 1,000 components takes 0.18 s instead of 0.24 s, with the same images and the same measurements.
+
 For a single part, most of the time went into placing the face tags. Each tag looked for its spot by scanning
 the whole tile row by row in Python. It now looks only at the area of its own face, and finds the nearest free
 place in each direction without sorting them all: about 8 ms a tag instead of 18. On an idle computer
 `render_views` of a small bracket takes 0.61 s instead of 0.72 s and `contact_sheet` 0.39 s instead of 0.50 s.
 For 30 components the gain is within the noise. All 19 images compared are the same pixel for pixel.
+
+A picture of one face is a close-up, and edges of other parts pass the camera there. On the screen such an edge is
+millions of pixels long, and hidden lines were tested every two pixels along all of it: 98 million points, several
+gigabytes, for the five lines of one tile. Only the steps inside the picture are made now, at the same places, so the
+lines cannot differ: 38,300 lines from 8,400 random sets of edges are the same. In an assembly of 60 components, on a
+busy laptop, `render_views` of the slowest of four faces takes 2-3 s instead of 25 s, and of the others a third to a
+half of the time.
+
+The planner also repeated work. Adding cut views converted the table of all faces and edges again, each round of the
+choice compared the same pairs of views again, and every tile rebuilt the index of the faces. The 24 images and the
+captions of 28 calls, on four documents, are the same with all of this.
 
 A section picture also drew the removed half a second time in Python, to keep labels off its pale outline. The
 finished picture already shows where that outline is, so labels are kept clear of it without the second drawing.
