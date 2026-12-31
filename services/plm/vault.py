@@ -668,7 +668,8 @@ class Vault:
             out = items_mod.start_new_rev(m, item_id)
         except items_mod.ItemRuleError as e:
             raise VaultError(e.reason, e.hint)
-        self._commit_manifest_change(m)
+        self._commit_manifest_change(
+            m, message=f'Started rev {out["working_rev"]} of {Path(out["item"]["path"]).stem}')
         return {"item": items_mod.item_view(out["item"]),
                 "working_rev": out["working_rev"]}
 
@@ -970,7 +971,8 @@ class Vault:
             scope=scope)
         return self._bind.commit_tree(files, emeta)
 
-    def _commit_manifest_change(self, m: dict[str, Any], *, remote_repair: bool = False) -> str:
+    def _commit_manifest_change(self, m: dict[str, Any], *, message: str = "",
+                                remote_repair: bool = False) -> str:
         """Record a manifest change; only explicit remote replacement may repair.
 
         Unreplaced unsafe profiles are stored disabled, with no destination.
@@ -982,10 +984,10 @@ class Vault:
             for profile in m["remotes"]:
                 if profile.pop("credential_repair_required", False):
                     profile["url"] = None
-        files = self._explode_project_into_shadow(m, kind=hist.KIND_AUTO, message="")
+        files = self._explode_project_into_shadow(m, kind=hist.KIND_AUTO, message=message)
         author = _user_author()
         emeta = gitbind.EntryMeta(
-            kind=hist.KIND_AUTO, message="",
+            kind=hist.KIND_AUTO, message=message,
             author_name=author["display"], author_email=f'{author["id"]}@aicad.local',
         )
         commit = self._bind.commit_tree(files, emeta)

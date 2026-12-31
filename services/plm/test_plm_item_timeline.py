@@ -282,6 +282,28 @@ def test_item_timeline_and_version_graph_keep_their_answers(tmp_path):
         v.close()
 
 
+def test_rpc_replies_carry_entry_changes_and_item_releases(tmp_path):
+    from services.plm import worker_rpc
+    v, (a, first), _ = _release_project(tmp_path)
+    created = v.history(item_id=a)[-1]["commit"]
+    v.close()
+    reply = worker_rpc._plm_history({"path": str(tmp_path), "commit": created}, None)
+    assert [c["path"] for c in reply["entries"][0]["changes"]] == ["A.step+", "B.step+"]
+    rows = worker_rpc._plm_item_list({"path": str(tmp_path)}, None)["items"]
+    released = {r["item_id"]: r["releases"] for r in rows}[a]
+    assert [(r["rev"], r["commit"], r["lifecycle"]) for r in released] == [
+        ("A", first["release_commit"], "Released")]
+
+
+def test_starting_the_next_revision_says_so(tmp_path):
+    v, (a, _), _ = _release_project(tmp_path)
+    try:
+        v.start_new_rev(a)
+        assert v.history(limit=1)[0]["message"] == "Started rev B of A"
+    finally:
+        v.close()
+
+
 def test_release_pin_without_its_marker_is_still_folded(tmp_path, monkeypatch):
     # Older vaults wrote the second commit with no pin trailer.
     monkeypatch.setattr(hist, "PIN_TRAILER", "unmarked:")
