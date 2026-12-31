@@ -534,6 +534,22 @@ The drawings are the same to the last bit, also for 248 random parts and assembl
 sections and part files that change between two drawings. Hiding the lines of the isometric view is most
 of what is left. It cannot be split over threads: see the section above.
 
+The kernel prepares every face of a part in front before it looks which edges of the part behind the face
+can hide. In a crowded view that is mostly for nothing: the edges are elsewhere, or hidden already. `hide`
+now looks at the edges first and leaves such faces out, 33,000 of 44,000 in the isometric view of 1,000
+components. Hiding the lines of that view takes 6.3 seconds instead of 22.9 on one thread. The first
+drawing, on a Windows laptop busy with other work, best of two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 6 components | 0.62 s | 0.27 s |
+| 60 components | 3.4 s | 1.8 s |
+| 240 components | 13.0 s | 4.6 s |
+| 1,000 components | 33.0 s | 15.4 s |
+
+The 330 views and sections of 30 random assemblies with tilted parts are the same to the last byte, and so
+are those of 90 random parts.
+
 ### Exporting a drawing of a large assembly
 
 Before it wrote anything, an export looked for stale annotations through `json::value()`, which copied
