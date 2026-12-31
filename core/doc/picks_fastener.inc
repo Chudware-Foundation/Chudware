@@ -7,26 +7,12 @@ bool fastener_coaxial(const gp_Ax1& a, const gp_Ax1& b, double tol) {
     return a.Direction().IsParallel(b.Direction(), 1e-8) &&
            gp_Lin(a).Distance(b.Location()) <= tol;
 }
-// How a neighbour names a face of the body. Measuring one takes a pass over the body, and all
-// bores of a plate end in the same two faces.
-class FaceNames {
-public:
-    explicit FaceNames(const TopoDS_Shape& shape) : shape_(shape) {}
-    const GeometryJson& of(int id) {
-        auto [known, fresh] = names_.try_emplace(id);
-        if (fresh) {
-            const auto sel = make_pick_selector(shape_, "face", id, std::nullopt);
-            known->second = {{"topo", id}, {"sid", sel.value("sid", std::string())},
-                             {"type", sel.value("surf", GeometryJson(nullptr))}};
-        }
-        return known->second;
-    }
-
-private:
-    const TopoDS_Shape& shape_;
-    std::map<int, GeometryJson> names_;
-};
-GeometryJson fastener_neighbors(FaceNames& names, const TopTools_IndexedMapOfShape& faces,
+// How a neighbour names a face of the body.
+GeometryJson face_name(const QueryGeometry& measured, int id) {
+    const QCand& c = measured.cands[id - 1];
+    return {{"topo", id}, {"sid", candidate_sid(c, "face")}, {"type", c.surf}};
+}
+GeometryJson fastener_neighbors(const QueryGeometry& measured, const TopTools_IndexedMapOfShape& faces,
         const TopTools_IndexedDataMapOfShapeListOfShape& incidence, const TopoDS_Face& face,
         const TopoDS_Edge& edge, bool& complete) {
     GeometryJson out = GeometryJson::array();
@@ -37,12 +23,12 @@ GeometryJson fastener_neighbors(FaceNames& names, const TopTools_IndexedMapOfSha
         int id = faces.FindIndex(it.Value());
         if (!id || !seen.insert(id).second) continue;
         if (out.size() == 64) { complete = false; break; }
-        out.push_back(names.of(id));
+        out.push_back(face_name(measured, id));
     }
     if (out.size() != 1) complete = false; // open or non-manifold incidence
     return out;
 }
-GeometryJson fastener_annulus(FaceNames& names, const TopoDS_Face& face,
+GeometryJson fastener_annulus(const QueryGeometry& measured, const TopoDS_Face& face,
         const TopTools_IndexedMapOfShape& faces,
         const TopTools_IndexedDataMapOfShapeListOfShape& incidence) {
     BRepAdaptor_Surface surface(face);
@@ -65,10 +51,9 @@ GeometryJson fastener_annulus(FaceNames& names, const TopoDS_Face& face,
         return nullptr;
     const double inner = std::min(circles[0].Radius(), circles[1].Radius());
     const double outer = std::max(circles[0].Radius(), circles[1].Radius());
-    GProp_GProps props;
-    BRepGProp::SurfaceProperties(face, props);
+    const double area = measured.cands[faces.FindIndex(face) - 1].measure;
     const double expected = M_PI * (outer * outer - inner * inner);
-    if (inner <= tol || expected <= 0 || std::abs(props.Mass() - expected) > expected * 1e-7)
+    if (inner <= tol || expected <= 0 || std::abs(area - expected) > expected * 1e-7)
         return nullptr;
     gp_Dir normal = surface.Plane().Axis().Direction();
     if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
@@ -76,7 +61,7 @@ GeometryJson fastener_annulus(FaceNames& names, const TopoDS_Face& face,
     GeometryJson adjacent = GeometryJson::array();
     bool complete = true;
     for (int i = 1; i <= 2; ++i)
-        for (auto& n : fastener_neighbors(names, faces, incidence, face, TopoDS::Edge(edges(i)), complete))
+        for (auto& n : fastener_neighbors(measured, faces, incidence, face, TopoDS::Edge(edges(i)), complete))
             adjacent.push_back(n);
     return {{"center", xyz(circles[0].Location())}, {"normal", xyz(normal)},
             {"inner_radius", inner}, {"outer_radius", outer},
@@ -140,7 +125,7 @@ private:
     bool classified_ = false;
 };
 // What closes or opens the bore `face` where it ends at `p`, in the plane of the face `next_id`.
-std::string bore_end(FaceNames& names, const TopoDS_Face& face,
+std::string bore_end(const QueryGeometry& measured, const TopoDS_Face& face,
         const TopTools_IndexedMapOfShape& faces,
         const TopTools_IndexedDataMapOfShapeListOfShape& incidence, BodyOutside& body,
         const gp_Ax1& axis, double radius, const gp_Pnt& p, int next_id, bool low) {
@@ -150,7 +135,7 @@ std::string bore_end(FaceNames& names, const TopoDS_Face& face,
     if (ns.GetType() != GeomAbs_Plane) return "unknown";
     BRepClass_FaceClassifier classifier(next, p, tol);
     if (classifier.State() == TopAbs_IN) return "closed_bottom";
-    const GeometryJson ring = fastener_annulus(names, next, faces, incidence);
+    const GeometryJson ring = fastener_annulus(measured, next, faces, incidence);
     if (ring.is_object() && ring.value("adjacency_complete", false)) {
         for (const auto& ref : ring["adjacent_faces"]) {
             const int id = ref["topo"].get<int>();
@@ -171,7 +156,7 @@ std::string bore_end(FaceNames& names, const TopoDS_Face& face,
     // narrower bore or other obstruction around that line.
     return body.at_extreme(axis, p, low, tol) && body.outside(p, tol) ? "open_to_exterior" : "unknown";
 }
-GeometryJson fastener_cylinder(FaceNames& names, const TopoDS_Face& face,
+GeometryJson fastener_cylinder(const QueryGeometry& measured, const TopoDS_Face& face,
         const TopTools_IndexedMapOfShape& faces,
         const TopTools_IndexedDataMapOfShapeListOfShape& incidence,
         BodyOutside& body, std::array<std::string, 2>& ends_known) {
@@ -227,10 +212,9 @@ GeometryJson fastener_cylinder(FaceNames& names, const TopoDS_Face& face,
     for (const auto& side : sides)
         if (std::abs(side.first - ends[0].t) > tol ||
             std::abs(side.second - ends[1].t) > tol) return out;
-    GProp_GProps props;
-    BRepGProp::SurfaceProperties(face, props);
+    const double area = measured.cands[faces.FindIndex(face) - 1].measure;
     const double expected = ends[0].angle * radius * length;
-    if (length <= tol || expected <= 0 || std::abs(props.Mass() - expected) > expected * 1e-7)
+    if (length <= tol || expected <= 0 || std::abs(area - expected) > expected * 1e-7)
         return out;
     out["complete_cylinder"] = full;
     out["status"] = full ? "complete" : "partial_cylinder";
@@ -238,14 +222,14 @@ GeometryJson fastener_cylinder(FaceNames& names, const TopoDS_Face& face,
         const gp_Pnt p = axis.Location().Translated(gp_Vec(axis.Direction()) * ends[i].t);
         out[i == 0 ? "axial_start" : "axial_end"] = xyz(p);
         bool complete = true;
-        auto adjacent = fastener_neighbors(names, faces, incidence, face, ends[i].edge, complete);
+        auto adjacent = fastener_neighbors(measured, faces, incidence, face, ends[i].edge, complete);
         GeometryJson& end = out["ends"][i];
         end["adjacent_faces"] = adjacent;
         end["adjacency_complete"] = complete;
         if (!full || !concave || !*concave || !complete || adjacent.size() != 1) continue;
         std::string& known = ends_known[i];
         if (known.empty())
-            known = bore_end(names, face, faces, incidence, body, axis, radius, p,
+            known = bore_end(measured, face, faces, incidence, body, axis, radius, p,
                              adjacent[0]["topo"].get<int>(), i == 0);
         end["classification"] = known;
     }
@@ -262,15 +246,15 @@ void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks, BoreEnd
     TopTools_IndexedDataMapOfShapeListOfShape incidence;
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, incidence);
     BodyOutside body(shape);
-    FaceNames names(shape);
+    const QueryGeometry& measured = *picks.measured;
     for (std::size_t i = 0; i < picks.faces.size(); ++i) {
         auto& row = picks.selectors[i];
         row["cylinder"] = nullptr;
         row["bearing_annulus"] = nullptr;
         try {
-            row["cylinder"] = fastener_cylinder(names, picks.faces[i], faces, incidence, body,
+            row["cylinder"] = fastener_cylinder(measured, picks.faces[i], faces, incidence, body,
                 ends[{shape.TShape(), faces.FindIndex(picks.faces[i])}]);
-            row["bearing_annulus"] = fastener_annulus(names, picks.faces[i], faces, incidence);
+            row["bearing_annulus"] = fastener_annulus(measured, picks.faces[i], faces, incidence);
         } catch (const Standard_Failure&) {
             row["geometry_error"] = "OCCT could not determine finite face geometry";
         }

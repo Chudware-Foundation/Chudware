@@ -1004,6 +1004,16 @@ struct QueryGeometry {
     QueryGeometry(const TopoDS_Shape& shape, const std::string& of, bool collect_shared_sids);
 };
 
+static std::string candidate_sid(const QCand& c, const std::string& of) {
+    TopoInfo sid_info;  // exactly the fields make_selector's sid hashes
+    sid_info.kind = of;
+    sid_info.surf = c.surf;
+    sid_info.centroid = c.centroid;
+    sid_info.radius = c.radius ? c.radius : c.cone_radius;
+    sid_info.concave = c.concave;
+    return selector_sid(sid_info);
+}
+
 // 1) Fingerprint every unique sub-shape, including those excluded by a
 // particular 'within' filter. SID multiplicity is a whole-shape property.
 QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
@@ -1097,15 +1107,7 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
                                           body_center);
             } catch (const Standard_Failure&) { c.rep_dir = std::nullopt; }
         }
-        if (collect_shared_sids) {
-            TopoInfo sid_info;  // exactly the fields make_selector's sid hashes
-            sid_info.kind = of;
-            sid_info.surf = c.surf;
-            sid_info.centroid = c.centroid;
-            sid_info.radius = c.radius ? c.radius : c.cone_radius;
-            sid_info.concave = c.concave;
-            c.sid = selector_sid(sid_info);
-        }
+        if (collect_shared_sids) c.sid = candidate_sid(c, of);
     };
     const int count = uniq.Extent();
     if (count < 64)  // too little work to share out
@@ -1114,6 +1116,20 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
         chudware::pool::shared().parallel_for(count, fingerprint);
     if (collect_shared_sids)
         for (const QCand& c : cands) ++sid_count[c.sid];
+}
+
+std::vector<QueryCache> measure_query_shapes(const std::vector<TopoDS_Shape>& shapes, bool want_face) {
+    std::vector<QueryCache> out(shapes.size());
+    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
+        if (shapes[i].IsNull()) return;
+        try {
+            (want_face ? out[i].faces : out[i].edges) = std::make_shared<QueryGeometry>(
+                shapes[i], want_face ? "face" : "edge", /*collect_shared_sids=*/true);
+        } catch (const std::exception&) {
+        } catch (const Standard_Failure&) {
+        }
+    });
+    return out;
 }
 
 QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q,
@@ -1152,7 +1168,7 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
                     "is only available through doc_query / query_geometry(owner=…)";
         return out;
     }
-    // Keep only the most recent modest-sized domain for each kind.
+    // Keep only the most recent domain for each kind, up to about 12 MB: 1,000 usual parts.
     auto* slot = cache && collect_shared_sids ? &(want_face ? cache->faces : cache->edges) : nullptr;
     std::shared_ptr<const QueryGeometry> geometry;
     if (slot && *slot && same_query_shape((*slot)->root, shape)) {
@@ -1160,8 +1176,9 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
     } else {
         if (slot) slot->reset();
         geometry = std::make_shared<QueryGeometry>(shape, of, collect_shared_sids);
-        if (slot && geometry->cands.size() <= 4096) *slot = geometry;
+        if (slot && geometry->cands.size() <= 32768) *slot = geometry;
     }
+    out.measured = geometry;
     const auto& cands = geometry->cands;
     const auto& sid_count = geometry->sid_count;
     const double diag = geometry->diag;
