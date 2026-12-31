@@ -41,15 +41,15 @@ struct PlmEntryRow {
 };
 
 struct PlmTaskRow {
-    std::string id, title, status, priority, assignee, milestoneId;
+    std::string id, title, status, priority, assignee, milestoneId, body;
 };
 
 struct PlmIssueRow {
-    std::string id, title, severity, state, assignee;
+    std::string id, title, severity, state, assignee, body;
 };
 
 struct PlmMilestoneRow {
-    std::string id, title, status, due;
+    std::string id, title, status, due, notes;
 };
 
 // One direct consumer from plm_where_used (derived, never stored — services/plm/whereused.py).
@@ -315,8 +315,6 @@ struct PlmHubState {
     char        linkName[128] = {};
     char        linkCheckout[512] = {};  // optional local checkout of the linked repo
     char        prefixBuf[64] = {};
-    char        msEditTitle[160] = {};   // milestone inline-edit buffers
-    char        msEditDue[32] = {};
     std::string msEditId;                // milestone currently being edited ("" = none)
 };
 
