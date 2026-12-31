@@ -789,6 +789,55 @@ static std::vector<IntegrityMeasure> measure_integrity_solids(const std::vector<
     return out;
 }
 
+// The distance of two solids and, if asked for, the volume they share. `phase` says how far it
+// got. Throws when that fails or takes longer than `budget_s`, which `expired` then tells.
+class IntegrityPairMeasure {
+public:
+    explicit IntegrityPairMeasure(double budget_s)
+        : budget_s_(budget_s), budget_(new SelfIntersectBudget(budget_s)) {}
+
+    bool expired() const {
+        return budget_->broke() ||
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count() >= budget_s_;
+    }
+    void run(const ::geom::DistanceOperand& a, const ::geom::DistanceOperand& b, bool check_overlap) {
+        distance = ::geom::minimum_distance(a, b, false, [&] {
+            if (expired()) throw std::runtime_error("pair_timeout");
+        });
+        if (expired()) throw std::runtime_error("pair_timeout");
+        if (!std::isfinite(distance) || distance < 0.0)
+            throw std::runtime_error("invalid_distance");
+        distance_ok = true;
+        if (!check_overlap) return;
+        phase = "overlap";
+        TopTools_ListOfShape args, tools;
+        args.Append(a.shape);
+        tools.Append(b.shape);
+        BRepAlgoAPI_Common common;
+        common.SetArguments(args);
+        common.SetTools(tools);
+        common.SetRunParallel(Standard_False);
+        common.SetNonDestructive(Standard_True);  // preserve immutable cached TShapes
+        common.Build(budget_->Start());
+        if (expired()) throw std::runtime_error("pair_timeout");
+        if (!common.IsDone() || common.HasErrors() || common.Shape().IsNull())
+            throw std::runtime_error("common_not_done");
+        GProp_GProps properties;
+        BRepGProp::VolumeProperties(common.Shape(), properties);
+        overlap = std::abs(properties.Mass());
+        if (!std::isfinite(overlap)) throw std::runtime_error("invalid_overlap_volume");
+    }
+
+    double distance = 0.0, overlap = 0.0;
+    bool distance_ok = false;
+    const char* phase = "distance";
+
+private:
+    const double budget_s_;
+    const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+    Handle(SelfIntersectBudget) budget_;
+};
+
 json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -1063,61 +1112,39 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
         if (!operands[i]) operands[i] = std::make_unique<::geom::DistanceOperand>(solids[i].shape);
         return *operands[i];
     };
+    auto known_pair = [&](std::size_t a, std::size_t b) -> std::optional<IntegrityPairMetrics> {
+        if (!previous || solids[a].previous_index == no_memo || solids[b].previous_index == no_memo)
+            return std::nullopt;
+        const auto found =
+            previous->pairs.find(std::minmax(solids[a].previous_index, solids[b].previous_index));
+        if (found == previous->pairs.end()) return std::nullopt;
+        return found->second;
+    };
+    std::map<std::pair<std::size_t, std::size_t>, IntegrityPairMetrics> measured_pairs;
     auto evaluate = [&](std::size_t a, std::size_t b, bool check_overlap) -> PairEvidence {
         const auto key = std::minmax(a, b);
         auto cached = distances.find(key);
         if (cached != distances.end()) return cached->second;
         PairEvidence evidence;
-        std::string phase = "distance";
-        Handle(SelfIntersectBudget) budget;
-        const auto start = std::chrono::steady_clock::now();
-        auto expired = [&]() {
-            return (!budget.IsNull() && budget->broke()) ||
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >= budget_s;
-        };
+        IntegrityPairMeasure measure(budget_s);
         try {
             if (!solids[a].usable || !solids[b].usable)
                 throw std::runtime_error("invalid_solid_source");
-            std::optional<IntegrityPairMetrics> reused;
-            if (previous && solids[a].previous_index != no_memo && solids[b].previous_index != no_memo) {
-                const auto old_key = std::minmax(solids[a].previous_index, solids[b].previous_index);
-                const auto found = previous->pairs.find(old_key);
-                if (found != previous->pairs.end()) reused = found->second;
-            }
+            const std::optional<IntegrityPairMetrics> reused = known_pair(a, b);
             double overlap = 0.0;
             if (reused) {
                 evidence.distance = reused->distance;
-                evidence.distance_ok = true;
                 overlap = reused->overlap;
+            } else if (const auto made = measured_pairs.find(key);
+                       check_overlap && made != measured_pairs.end()) {
+                evidence.distance = made->second.distance;
+                overlap = made->second.overlap;
             } else {
-                budget = new SelfIntersectBudget(budget_s);
-                evidence.distance = ::geom::minimum_distance(operand(a), operand(b), false, [&] {
-                    if (expired()) throw std::runtime_error("pair_timeout");
-                });
-                if (expired()) throw std::runtime_error("pair_timeout");
-                if (!std::isfinite(evidence.distance) || evidence.distance < 0.0)
-                    throw std::runtime_error("invalid_distance");
-                evidence.distance_ok = true;
-                if (check_overlap) {
-                    phase = "overlap";
-                    TopTools_ListOfShape args, tools;
-                    args.Append(solids[a].shape);
-                    tools.Append(solids[b].shape);
-                    BRepAlgoAPI_Common common;
-                    common.SetArguments(args);
-                    common.SetTools(tools);
-                    common.SetRunParallel(Standard_False);
-                    common.SetNonDestructive(Standard_True);  // preserve immutable cached TShapes
-                    common.Build(budget->Start());
-                    if (expired()) throw std::runtime_error("pair_timeout");
-                    if (!common.IsDone() || common.HasErrors() || common.Shape().IsNull())
-                        throw std::runtime_error("common_not_done");
-                    GProp_GProps properties;
-                    BRepGProp::VolumeProperties(common.Shape(), properties);
-                    overlap = std::abs(properties.Mass());
-                    if (!std::isfinite(overlap)) throw std::runtime_error("invalid_overlap_volume");
-                }
+                measure.run(operand(a), operand(b), check_overlap);
+                evidence.distance = measure.distance;
+                overlap = measure.overlap;
             }
+            evidence.distance_ok = true;
             if (check_overlap) {
                 if (reused) ++reused_exact_pairs;
                 else ++computed_exact_pairs;
@@ -1149,23 +1176,65 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
             ++failed_pairs;
             out["complete"] = false;
             out["pair_failures"].push_back({{"a", solids[a].id}, {"b", solids[b].id},
-                {"phase", phase}, {"reason", expired() ? "pair_timeout" :
+                {"phase", measure.phase}, {"reason", measure.expired() ? "pair_timeout" :
                     (e.GetMessageString() ? e.GetMessageString() : "occt_failure")}});
+            evidence = {measure.distance_ok, measure.distance};
         } catch (const std::exception& e) {
             ++failed_pairs;
             out["complete"] = false;
             out["pair_failures"].push_back({{"a", solids[a].id}, {"b", solids[b].id},
-                {"phase", phase}, {"reason", e.what()}});
+                {"phase", measure.phase}, {"reason", e.what()}});
+            evidence = {measure.distance_ok, measure.distance};
         }
         distances.emplace(key, evidence);
         return evidence;
     };
-    for (std::size_t a = 0; a < n; ++a)
-        for (std::size_t b = a + 1; b < n; ++b) {
-            if (lower_bound(a, b) > proximity) continue;
-            ++candidates;
-            evaluate(a, b, true);
+    // The pairs do not depend on each other, so they are measured side by side. The report is
+    // still made in order. A pair that fails here, or runs out of time beside the others, is
+    // measured again on its own, so that only its own faults are reported.
+    auto measure_pairs = [&](const std::vector<std::pair<std::size_t, std::size_t>>& wanted) {
+        std::vector<std::pair<std::size_t, std::size_t>> pairs;
+        std::vector<std::size_t> members;
+        for (const auto& [a, b] : wanted) {
+            if (!solids[a].usable || !solids[b].usable || known_pair(a, b)) continue;
+            pairs.emplace_back(a, b);
+            members.push_back(a);
+            members.push_back(b);
         }
+        if (pairs.size() < 2) return;
+        std::sort(members.begin(), members.end());
+        members.erase(std::unique(members.begin(), members.end()), members.end());
+        std::vector<std::optional<IntegrityPairMetrics>> made(pairs.size());
+        auto& pool = chudware::pool::shared();
+        try {
+            pool.parallel_for(static_cast<int>(members.size()), [&](int i) {
+                try {
+                    operand(members[static_cast<std::size_t>(i)]);
+                } catch (...) {
+                }
+            });
+            pool.parallel_for(static_cast<int>(pairs.size()), [&](int i) {
+                const auto [a, b] = pairs[static_cast<std::size_t>(i)];
+                if (!operands[a] || !operands[b]) return;
+                try {
+                    IntegrityPairMeasure measure(budget_s);
+                    measure.run(*operands[a], *operands[b], true);
+                    made[static_cast<std::size_t>(i)] = {measure.distance, measure.overlap};
+                } catch (...) {
+                }
+            });
+        } catch (...) {
+        }
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            if (made[i]) measured_pairs.emplace(pairs[i], *made[i]);
+    };
+    std::vector<std::pair<std::size_t, std::size_t>> close;
+    for (std::size_t a = 0; a < n; ++a)
+        for (std::size_t b = a + 1; b < n; ++b)
+            if (lower_bound(a, b) <= proximity) close.emplace_back(a, b);
+    candidates = close.size();
+    measure_pairs(close);
+    for (const auto& [a, b] : close) evaluate(a, b, true);
     std::map<std::string, std::size_t> indices;
     std::vector<std::vector<std::size_t>> adjacency(n);
     for (std::size_t i = 0; i < n; ++i) indices[solids[i].id] = i;

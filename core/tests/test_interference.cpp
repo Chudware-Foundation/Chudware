@@ -1652,6 +1652,45 @@ TEST_CASE("model integrity: copies of sound and broken parts are each reported w
     }
 }
 
+TEST_CASE("model integrity: a row of many neighbours is measured pair by pair and reported in order") {
+    const std::string did = doc_new("assembly", "IntegrityRow").at("doc_id");
+    IntegrityFixtureFile cube{
+        std::filesystem::temp_directory_path() / ("integrity_cube_" + did + ".brep")};
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), cube.path.string().c_str()));
+    // Each cube overlaps the one before it by 1 mm, touches it, or keeps 0.02 mm away.
+    const double steps[] = {9.0, 10.0, 10.02};
+    const char* relations[] = {"overlap", "touching", "proximity"};
+    json ops = json::array();
+    double x = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        ops.push_back({{"op", "asm_insert_component"}, {"fixed", true},
+            {"source", {{"path", cube.path.string()}}},
+            {"transform", {1,0,0,x, 0,1,0,0, 0,0,1,0, 0,0,0,1}}});
+        x += steps[i % 3];
+    }
+    doc_apply_ops(did, -1, ops, false);
+    const json report = doc_eval_model_integrity(did, json::object());
+    INFO(report["pairs"].dump(1));
+    CHECK(report["complete"] == true);
+    CHECK(report["summary"]["computed_exact_pairs"] == 23);
+    REQUIRE(report["pairs"].size() == 23);
+    for (int i = 0; i < 23; ++i) {
+        const json& pair = report["pairs"][i];
+        CHECK(pair["a"] == report["solids"][i]["id"]);
+        CHECK(pair["b"] == report["solids"][i + 1]["id"]);
+        CHECK(pair["relation"] == relations[i % 3]);
+        CHECK(pair["overlap_volume_mm3"].get<double>() == doctest::Approx(i % 3 ? 0.0 : 100.0));
+        CHECK(pair["distance_mm"].get<double>() == doctest::Approx(i % 3 == 2 ? 0.02 : 0.0));
+    }
+    // No pair gets anywhere in no time, and none is kept from the attempt.
+    const std::string other = doc_new("assembly", "IntegrityRowInNoTime").at("doc_id");
+    doc_apply_ops(other, -1, ops, false);
+    const json late = doc_eval_model_integrity(other, {{"pair_budget_s", 1e-12}, {"include_nearest", false}});
+    CHECK(late["complete"] == false);
+    CHECK(late["pair_failures"].size() == 23);
+    CHECK(doc_eval_model_integrity(other, json::object())["pairs"] == report["pairs"]);
+}
+
 TEST_CASE("model integrity: replacing source geometry invalidates cached volume and distance") {
     const std::string did = doc_new("assembly", "IntegrityChangedSource").at("doc_id");
     IntegrityFixtureFile original{

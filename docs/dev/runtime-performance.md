@@ -1044,6 +1044,18 @@ its own place, so no digit changes. The first census of 1,000 components of 12 p
 2.7 s. Later ones already used the kept results and still take 0.3 s. The reports of 24 random assemblies with
 overlaps, contacts, mirrored parts and moved components are the same to the last byte.
 
+Solids closer than `proximity_mm` are then measured against each other: their distance and the volume they share.
+These pairs are now measured on several threads, and the report is still made in their order. A pair that fails or
+runs out of time beside the others is measured again on its own, so a busy computer adds no failures. Seconds for
+the first census of 200 components of 12 parts, on Linux with 12 threads, two alternating runs each:
+
+| Pairs measured | Overlapping | Touching | Before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,681 | 895 | 1,003 | 12.8-14.1 | 3.5 |
+| 1,425 | 552 | 27 | 5.7-5.9 | 1.4 |
+
+These reports, those of the 24 random assemblies, and one where every pair runs out of time are the same as before.
+
 ### Mesh exports of plates with many holes
 
 STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part
