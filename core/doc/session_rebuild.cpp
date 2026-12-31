@@ -303,7 +303,7 @@ CompileResult compile_session(Session& s, bool restoring_cache) {
     auto compile = [&]() {
         return compile_document(s.doc, env_from_doc(s.doc),
                                 inc_rebuild_enabled() ? s.compile_cache.get() : nullptr,
-                                s.display_quality);
+                                s.display_quality, true, false, !s.report_only);
     };
     CompileResult r = compile();
     if (!r.ok) {
@@ -2794,6 +2794,7 @@ void doc_mark_history_published(const std::string& doc_id) {
 
 static json dry_run_scratch(Session& scratch, const json& ops) {
     const long source_revision = scratch.revision;
+    scratch.report_only = true;
     try {
         // Structural failures throw. Part compile rejections return an explicit
         // rejected_tree; an accepted read-only operation can instead carry failed
