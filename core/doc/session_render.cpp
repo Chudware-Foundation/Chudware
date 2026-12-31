@@ -1760,9 +1760,26 @@ struct CachedThickness {
 };
 std::mutex thickness_mtx;
 std::deque<CachedThickness> thickness_cache;
+
+// The world meshes of the assembly drawn last. A contact sheet or a planned set of views asks
+// for them about ten times. A result is replaced, never changed, so it identifies them.
+struct PlacedMeshes {
+    std::string doc_id;
+    std::weak_ptr<const AssemblyResult> source;
+    ::geom::DisplayQuality quality;
+    std::map<std::string, Eigen::Vector3d> offsets;
+    std::vector<aicm::AicmBody> bodies;
+};
+std::mutex placed_mtx;
+std::shared_ptr<const PlacedMeshes> placed_meshes;
 }  // namespace
 
 namespace session_detail {
+
+void release_placed_meshes(const std::string& doc_id) {
+    std::lock_guard<std::mutex> g(placed_mtx);
+    if (placed_meshes && placed_meshes->doc_id == doc_id) placed_meshes.reset();
+}
 
 void release_thickness_studies(const std::string& doc_id) {
     std::lock_guard<std::mutex> g(thickness_mtx);
@@ -2131,6 +2148,12 @@ static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
         const bool reuse = current();
         const auto offsets = view_explode && s.render_explode
             ? session_explode_plan(s).offsets(1.0) : std::map<std::string, Eigen::Vector3d>();
+        if (ares && !filtered) {
+            std::lock_guard<std::mutex> g(placed_mtx);
+            if (placed_meshes && placed_meshes->source.lock() == s.asm_result &&
+                placed_meshes->quality == s.display_quality && placed_meshes->offsets == offsets)
+                return placed_meshes->bodies;
+        }
         std::vector<gp_Trsf> places;
         if (ares)
             for (const AsmBodyOut& body : ares->bodies) {
@@ -2152,6 +2175,13 @@ static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
             const auto k = static_cast<std::size_t>(i);
             if (places[k].Form() != gp_Identity) ::geom::transform_body_rigid(bodies[k], places[k]);
         });
+        // A body that could not be meshed may succeed the next time.
+        if (ares && !filtered && bodies.size() == ares->bodies.size()) {
+            auto placed = std::make_shared<const PlacedMeshes>(
+                PlacedMeshes{s.doc_id, s.asm_result, s.display_quality, offsets, bodies});
+            std::lock_guard<std::mutex> g(placed_mtx);
+            placed_meshes.swap(placed);
+        }
         return bodies;
     }
     const CompileResult& r = ensure_compiled(s);

@@ -680,6 +680,11 @@ writing, passing and parsing them took longer than measuring them. `doc_view_met
 numbers to the file named by `out_path`. That takes another quarter off `contact_sheet` and `render_views`, with the
 same rows and the same images.
 
+Every tile and every measurement also needs the mesh of each component at its place in the assembly, and used to
+compute all of them again. The placed meshes of the assembly drawn last are now kept until another assembly is drawn,
+the document is closed, or the assembly, its explode view or its display quality has changed at the next drawing. A
+tile of 1,000 components takes 0.18 s instead of 0.24 s, with the same images and the same measurements.
+
 For a single part, most of the time went into placing the face tags. Each tag looked for its spot by scanning
 the whole tile row by row in Python. It now looks only at the area of its own face, and finds the nearest free
 place in each direction without sorting them all: about 8 ms a tag instead of 18. On an idle computer
