@@ -657,7 +657,7 @@ def test_mated_film_renders_solved_poses_without_resolving_them(tools, tmp_path,
 
 @needs_engine
 @needs_ffmpeg
-def test_explosion_keeps_originally_fixed_components_stationary(tools, tmp_path, monkeypatch):
+def test_explosion_takes_every_part_but_the_base_away(tools, tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
     part = json.loads(tools["new_part"](name="explode_stock"))["doc_id"]
     built = json.loads(tools["add_features"](doc_id=part, ops=[{
@@ -688,10 +688,17 @@ def test_explosion_keeps_originally_fixed_components_stationary(tools, tmp_path,
             kind="explode", doc_id=doc, factor=1, frames=3, fps=3, size=[640, 480],
             save_path=str(tmp_path / "fixed_explosion.gif"))
         assert len(observed) == 3, result
-        for frame, moving_x in zip(observed, (80, 100, 120)):
-            for component, x in (("k1", 0), ("k2", 20), ("k3", moving_x)):
-                assert frame[component]["min"] == pytest.approx([x, 0, 0], abs=1e-4)
-                assert frame[component]["max"] == pytest.approx([x + 10, 10, 10], abs=1e-4)
+        plan = json.loads(result[2].split("measured: ", 1)[1].split("  render wall time")[0])
+        # Being fixed holds a part in the mates; only the base part stays in an exploded view.
+        assert set(plan["offsets_mm"]) == {"k2", "k3"}
+        for frame, t in zip(observed, (0, 0.5, 1)):
+            for component, x in (("k1", 0), ("k2", 20), ("k3", 80)):
+                offset = [t * v for v in plan["offsets_mm"].get(component, (0, 0, 0))]
+                assert (t == 0 or component == "k1") == (not any(offset))
+                assert frame[component]["min"] == pytest.approx(
+                    [x + offset[0], offset[1], offset[2]], abs=1e-3)
+                assert frame[component]["max"] == pytest.approx(
+                    [x + 10 + offset[0], 10 + offset[1], 10 + offset[2]], abs=1e-3)
         assert cb.call("doc_tree", {"doc_id": doc}) == before
     finally:
         cb.call("doc_close", {"doc_id": doc})
@@ -821,6 +828,7 @@ def test_pattern_film_bounds_contain_native_seed_motion(tools, tmp_path, monkeyp
             {cid: anim._mat_mul(anim._translation([v * t for v in offset]), base[cid])
              for cid, offset in measured["offsets_mm"].items()} for t in (0.5, 1.0)]
 
+    slack = 1e-3 if kind == "explode" else 1e-5  # offsets_mm are reported to 0.001 mm
     # Measure the engine's actual poses independently of the framing calculation.
     expected_bodies = sorted(body["component"] for body in bodies)
     probe = anim._clone_detached(assembly, kind)
@@ -844,8 +852,8 @@ def test_pattern_film_bounds_contain_native_seed_motion(tools, tmp_path, monkeyp
             assert sorted(body["component"] for body in posed) == expected_bodies
             for body in posed:
                 for axis in range(3):
-                    assert bounds["min"][axis] <= body["bbox"]["min"][axis] + 1e-5
-                    assert bounds["max"][axis] >= body["bbox"]["max"][axis] - 1e-5
+                    assert bounds["min"][axis] <= body["bbox"]["min"][axis] + slack
+                    assert bounds["max"][axis] >= body["bbox"]["max"][axis] - slack
         if kind == "motion":
             copy = next(b for b in posed if b["component"] == seed + "#1")
             assert anim._bbox_centre(copy["bbox"]) == pytest.approx(
