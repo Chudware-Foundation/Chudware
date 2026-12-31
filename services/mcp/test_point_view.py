@@ -108,6 +108,28 @@ def test_thin_edges_draw_the_same_pixels_in_any_batch_size(monkeypatch):
     assert cc._visible_runs_of(edges, frame, depth, 1e-6, thin=True) == thin
 
 
+def test_thin_edges_draw_the_same_pixels_from_any_side():
+    from PIL import Image, ImageDraw
+    frame = {"center": [0, 0, 0], "r": [1, 0, 0], "u": [0, 1, 0], "d": [0, 0, 1], "cu": 0, "cv": 0,
+             "scale": 4.0, "W": 120, "H": 80}
+    rng = np.random.default_rng(3)
+    depth = np.where(rng.random((80, 120)) < 0.3, 1.0, -1e30)  # hides single points of an edge
+    # Coarse and fine zigzags, partly outside the picture, and a point on its own.
+    edges = [np.cumsum(rng.normal(size=(n, 3)) * step, axis=0)
+             for n, step in ((40, 4.0), (300, 0.2), (300, 0.02), (2, 9.0), (1, 1.0))]
+
+    def drawn(runs):
+        image = Image.new("L", (120, 80))
+        for run in runs:
+            ImageDraw.Draw(image).line(run, fill=255, width=1)
+        return image.tobytes()
+
+    for hidden in (False, True):
+        runs = cc._visible_runs_of(edges, frame, depth, 1e-6, hidden=hidden)
+        thin = cc._visible_runs_of(edges, frame, depth, 1e-6, hidden=hidden, thin=True)
+        assert len(thin) == len(runs) > 20 and drawn(thin) == drawn(runs)
+
+
 def test_view_and_cut_are_named_in_words():
     assert cc._view_words((0, -1, 0)) == "from the front (looking +Y)"
     assert cc._view_words((1, -1, 1)) == "from the front-right, above"

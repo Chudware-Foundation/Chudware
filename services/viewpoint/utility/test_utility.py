@@ -19,6 +19,7 @@ from services.viewpoint.utility import (
     load_default,
     seen_faces,
 )
+from services.viewpoint.utility import features
 from services.viewpoint.utility.model import _SHAPES
 
 # A 40 x 30 x 20 box: +X/-X 600 mm2, +Y/-Y 800 mm2, +Z/-Z 1200 mm2.
@@ -70,6 +71,18 @@ def test_target_weighting_prefers_the_view_that_shows_the_target():
     roles = {"target": [5]}                      # the -Z face
     assert hand_utility(m, [1], roles) > hand_utility(m, [0], roles)
     assert hand_utility(m, [0], None) == pytest.approx(hand_utility(m, [1], None), abs=1e-9)
+
+
+def test_views_added_later_give_the_tables_of_a_fresh_start():
+    dirs = [(1, 1, 1), (-1, -1, -1), (1, -2, 3), (-3, 1, 1)]
+    grown = _metrics(dirs[:2])
+    features._dense(grown)
+    grown["views"] += _metrics(dirs[2:])["views"]
+    grown["views"][3]["section"] = {"point": [0, 0, 0], "normal": [1, 0, 0]}
+    got, want = features._dense(grown), features._build_dense(grown)
+    assert got.keys() == want.keys() and got["V"] == 4
+    for key in want:
+        assert np.array_equal(got[key], want[key]), key
 
 
 def _tiny_model(rng, schema=FEATURE_SCHEMA):

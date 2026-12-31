@@ -110,3 +110,35 @@ def test_no_polylines_at_all():
     mesh["edges"] = []
     assert edge_faces(mesh, {"faces": metrics_for(cube())["faces"], "edges": []}) == []
 
+
+def test_positions_that_share_a_mixed_number_stay_apart():
+    # (0, 0, 0) and this one mix to the same number: 73856093 * y == 83492791000003 * x.
+    far = [8349279100.0003, -7385.6093, 0.0]
+    x, y, z = (int(round(c * 1e4)) for c in far)
+    assert x * 73856093 + y * 83492791000003 + z * 6364136223846793005 == 0
+    mesh = cube()
+    mesh["edges"][0]["pts"] = np.asarray([far, far])
+    got = edge_faces(mesh, metrics_for(mesh))
+    assert got[0] == [] and all(len(faces) == 2 for faces in got[1:])
+
+
+def test_faces_that_share_vertices_all_count():
+    mesh = cube()
+    # One vertex per position, used by every face there.
+    pos, back = np.unique(mesh["pos"], axis=0, return_inverse=True)
+    shared = {**mesh, "pos": pos, "idx": back.reshape(-1)[mesh["idx"]]}
+    metrics = metrics_for(mesh)
+    assert len(pos) < len(mesh["pos"])
+    assert edge_faces(shared, metrics) == edge_faces(mesh, metrics)
+
+
+def test_the_documents_own_mesh_is_searched_once_for_the_same_question(monkeypatch):
+    mesh = cube()
+    monkeypatch.setattr(sp.cc, "_doc_mesh", lambda _doc: mesh)
+    metrics = metrics_for(mesh)
+    first = sp._edge_faces("doc", metrics)
+    assert first == edge_faces(mesh, metrics) and sp._edge_faces("doc", metrics) is first
+    # Another question about the same mesh gets its own answer.
+    del metrics["faces"][4:]
+    fewer = sp._edge_faces("doc", metrics)
+    assert fewer == edge_faces(mesh, metrics) != first

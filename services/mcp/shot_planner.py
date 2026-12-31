@@ -488,7 +488,8 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     serves the OMP bridge, and a multi-million-vertex assembly spent 7-10 s inside one
     GIL-holding numpy call (``np.unique(axis=0)``) plus seconds in ``.tolist()``, long enough
     to starve the bridge's own tool polls (``bridge timeout``)."""
-    mesh = cc._doc_mesh(doc_id) if mesh is None else mesh
+    current = mesh is None
+    mesh = cc._doc_mesh(doc_id) if current else mesh
     if mesh is None:
         return None
     import numpy as np  # noqa: PLC0415
@@ -496,6 +497,12 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     edges = metrics.get("edges") or []
     face_key = {(int(f["body"]), int(f["face_id"])): i for i, f in enumerate(faces)}
     edge_key = {(int(e["body"]), int(e["edge_id"])): i for i, e in enumerate(edges)}
+    # The document's own mesh is one revision's and never changes, so asking again about the
+    # same faces and edges needs no search.
+    asked = (list(face_key), list(edge_key))
+    known = mesh.get("_edge_faces") if current else None
+    if known and known[0] == asked:
+        return known[1]
     # Both tables walk bodies in ascending order; when the engine numbers them differently
     # from the tessellation (ordinal vs id), pair them positionally.
     rpc_bodies = sorted({b for b, _f in face_key})
@@ -524,20 +531,30 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     n_faces = max(len(faces), 1)
 
     # One id per distinct position on the 1e-4 grid that both tables are matched on (the
-    # same equivalence as comparing np.round(p, 4)): lexsort the mesh vertices and the edge
-    # points together, then number the runs.
+    # same equivalence as comparing np.round(p, 4)): sort the mesh vertices and the edge
+    # points together, then number the runs. One mixed number per position sorts several times
+    # faster than three coordinates; two positions that share one are told apart below.
     n_verts = len(mesh["pos"])
     grid = np.concatenate([mesh["pos"], *polylines])
     grid *= 1e4
     np.rint(grid, out=grid)
-    order = np.lexsort((grid[:, 2], grid[:, 1], grid[:, 0]))
-    sorted_grid = grid[order]
+    whole = grid.astype(np.int64)       # the products may wrap: only equal ones matter
+    mixed = whole[:, 0] * 73856093 + whole[:, 1] * 83492791000003 + whole[:, 2] * 6364136223846793005
+    order = np.argsort(mixed)
+    mixed = mixed[order]
     run_start = np.empty(len(order), dtype=bool)
     run_start[0] = True
-    np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1, out=run_start[1:])
+    np.not_equal(mixed[1:], mixed[:-1], out=run_start[1:])
+    sorted_grid = grid[order]
+    differs = np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1)
+    if np.any(differs & ~run_start[1:]):
+        order = np.lexsort((grid[:, 2], grid[:, 1], grid[:, 0]))
+        sorted_grid = grid[order]
+        differs = np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1)
+    run_start[1:] = differs
     point = np.empty(len(order), dtype=np.int64)
     point[order] = np.cumsum(run_start) - 1
-    del grid, order, sorted_grid, run_start
+    del grid, whole, mixed, order, sorted_grid, differs, run_start
     vert_point, edge_point = point[:n_verts], point[n_verts:]
 
     # Filter on edge positions before expanding face IDs. A finely
@@ -550,23 +567,30 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
         keys.sort()
         return keys[np.r_[True, keys[1:] != keys[:-1]]]
 
-    blocks = []
+    # A display mesh gives each face vertices of its own, so one face per vertex says nearly
+    # everything. Only the corners of a triangle on another face than that are looked at again.
+    idx = mesh["idx"]
+    vert_face = np.full(n_verts, -1, dtype=np.int64)
     chunk = 1 << 16
+    mapped = np.where(tri_face >= 0, mf[tri_face], -1)
     for lo in range(0, len(tri_face), chunk):
-        owner = tri_face[lo:lo + chunk]
-        valid = owner >= 0
-        if not valid.any():
-            continue
-        mapped = np.full(owner.shape, -1, dtype=np.int64)
-        mapped[valid] = mf[owner[valid]]
-        at_point = vert_point[mesh["idx"][lo:lo + chunk]]
-        chosen = visited[at_point] & (mapped[:, None] >= 0)
-        if chosen.any():
-            faces_here = np.broadcast_to(mapped[:, None], chosen.shape)
-            blocks.append(distinct(at_point[chosen] * n_faces + faces_here[chosen]))
-    if not blocks:
+        face = mapped[lo:lo + chunk]
+        used = face >= 0
+        vert_face[idx[lo:lo + chunk][used]] = face[used, None]
+    on_edge = visited[vert_point] & (vert_face >= 0)
+    blocks = [vert_point[on_edge] * n_faces + vert_face[on_edge]]
+    for lo in range(0, len(tri_face), chunk):
+        face, corner = mapped[lo:lo + chunk, None], idx[lo:lo + chunk]
+        other = (vert_face[corner] != face) & (face >= 0)
+        if other.any():
+            at_point = vert_point[corner[other]]
+            keep = visited[at_point]
+            blocks.append(at_point[keep] * n_faces
+                          + np.broadcast_to(face, corner.shape)[other][keep])
+    incidence = np.concatenate(blocks)
+    if not len(incidence):
         return out
-    incidence = blocks[0] if len(blocks) == 1 else distinct(np.concatenate(blocks))
+    incidence = distinct(incidence)
     del blocks, visited
     inc_point, inc_face = incidence // n_faces, incidence % n_faces
 
@@ -611,6 +635,8 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
         for k in range(j, end):
             out[owner_edge[k]] = by_polyline.get(k, [])
         j = end
+    if current:
+        mesh["_edge_faces"] = (asked, out)
     return out
 
 
