@@ -1601,6 +1601,43 @@ TEST_CASE("viewport pick reuse respects owner, orientation, location and invalid
     }
 }
 
+TEST_CASE("bodies measured together answer as each does alone") {
+    const TopoDS_Shape drilled = geom::cut(geom::make_box(20, 20, 20),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 10, 8), gp_Dir(0, 0, 1)), 2, 13).Shape());
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(100, -50, 7));
+    const std::vector<TopoDS_Shape> shapes = {drilled, TopoDS_Shape(), drilled.Moved(TopLoc_Location(shift)),
+                                              geom::make_box(5, 6, 7)};
+    for (const char* of : {"face", "edge"}) {
+        auto measured = chudware::doc::measure_query_shapes(shapes, std::string(of) == "face");
+        REQUIRE(measured.size() == shapes.size());
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            const auto& known = std::string(of) == "face" ? measured[i].faces : measured[i].edges;
+            CHECK((known == nullptr) == shapes[i].IsNull());
+            if (!known) continue;
+            const auto alone = chudware::doc::resolve_geom_query(shapes[i], json{{"of", of}}, nullptr, true);
+            const auto shared = chudware::doc::resolve_geom_query(shapes[i], json{{"of", of}}, nullptr, true,
+                                                                  &measured[i]);
+            CHECK(shared.measured == known);
+            CHECK(shared.selectors == alone.selectors);
+            CHECK(shared.shared_sids == alone.shared_sids);
+        }
+    }
+    // A bore names its neighbours by the sid that those faces have themselves.
+    auto picks = chudware::doc::resolve_geom_query(drilled, json{{"of", "face"}});
+    chudware::doc::add_fastener_geometry(drilled, picks);
+    int named = 0;
+    for (const auto& row : picks.selectors) {
+        if (!row["cylinder"].is_object()) continue;
+        for (const auto& end : row["cylinder"]["ends"])
+            for (const auto& face : end["adjacent_faces"]) {
+                CHECK(face["sid"] == picks.selectors[face["topo"].get<int>() - 1]["sid"]);
+                ++named;
+            }
+    }
+    CHECK(named == 2);
+}
+
 TEST_CASE("fastener geometry reports trimmed world-space bore and seat evidence") {
     using chudware::doc::add_fastener_geometry;
     using chudware::doc::resolve_geom_query;

@@ -503,9 +503,11 @@ static TopoDS_Shape whole_doc_shape(Session& s) {
     return comp;
 }
 
-// `placed`: the document's bodies when the caller has them already.
+// `placed`: the document's bodies when the caller has them already, `measured`: the queried
+// body's measurements.
 static json query_session(Session& s, const std::string& doc_id, const json& query_in,
-                          const std::vector<TopoDS_Shape>* placed = nullptr) {
+                          const std::vector<TopoDS_Shape>* placed = nullptr,
+                          QueryCache* measured = nullptr) {
     const std::vector<std::string> unknown = chudware::doc::unknown_query_keys(query_in);
     if (!unknown.empty())
         throw OpError("invalid_op",
@@ -649,7 +651,7 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
         }
         admitted = &admitted_set;
     }
-    QueryCache& cache = measurements_for_solve(s).queries;
+    QueryCache& cache = measured ? *measured : measurements_for_solve(s).queries;
     try {
         resolve_near_exprs(query, env_from_doc(s.doc));
     } catch (const std::exception& e) {
@@ -672,15 +674,21 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
         const std::vector<AsmBodyOut>& bodies = s.asm_result->bodies;
         std::vector<std::pair<int, int>> sizes;  // (faces, edges) per placed body
         int total_faces = 0, total_edges = 0;
-        if (body_id < 1)
+        if (body_id < 1) {
+            std::map<const TopoDS_TShape*, std::pair<int, int>> counted;  // placed copies of a part
             for (const AsmBodyOut& body : bodies) {
-                TopTools_IndexedMapOfShape fm, em;
-                TopExp::MapShapes(body.shape_local, TopAbs_FACE, fm);
-                TopExp::MapShapes(body.shape_local, TopAbs_EDGE, em);
-                sizes.emplace_back(fm.Extent(), em.Extent());
-                total_faces += fm.Extent();
-                total_edges += em.Extent();
+                const auto [known, added] = counted.try_emplace(body.shape_local.TShape().get());
+                if (added) {
+                    TopTools_IndexedMapOfShape fm, em;
+                    TopExp::MapShapes(body.shape_local, TopAbs_FACE, fm);
+                    TopExp::MapShapes(body.shape_local, TopAbs_EDGE, em);
+                    known->second = {fm.Extent(), em.Extent()};
+                }
+                sizes.push_back(known->second);
+                total_faces += known->second.first;
+                total_edges += known->second.second;
             }
+        }
         // The whole-document numbering is the bodies' numbering laid end to end unless
         // two bodies share placed topology; then no join is claimed.
         TopTools_IndexedMapOfShape whole_faces, whole_edges;
@@ -836,12 +844,25 @@ json doc_query(const std::string& doc_id, const json& query) {
     one.erase("body_ids");
     std::vector<TopoDS_Shape> placed;
     if (s.is_assembly()) placed = gather_export_shapes(s);
+    std::vector<QueryCache> measured;
+    if (s.is_assembly()) {
+        std::vector<TopoDS_Shape> shapes;
+        for (const json& id : ids)
+            shapes.push_back(id.get<std::size_t>() <= placed.size() ? placed[id.get<std::size_t>() - 1]
+                                                                    : TopoDS_Shape());
+        std::string of;
+        if (query.contains("of") && query["of"].is_string()) of = query["of"].get<std::string>();
+        std::transform(of.begin(), of.end(), of.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        measured = measure_query_shapes(shapes, of != "edge");
+    }
     json bodies = json::array();
     for (const json& id : ids) {
         one["body_id"] = id;
         json row;
         try {
-            row = query_session(s, doc_id, one, s.is_assembly() ? &placed : nullptr);
+            row = query_session(s, doc_id, one, s.is_assembly() ? &placed : nullptr,
+                                s.is_assembly() ? &measured[bodies.size()] : nullptr);
         } catch (const std::exception& e) {
             row = json{{"error", e.what()}};
         } catch (const Standard_Failure& e) {

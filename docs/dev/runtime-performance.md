@@ -701,6 +701,21 @@ are clearly turned away or off the axis in one step and tests only the others ex
 parts it takes 4 s instead of 10 s. An opening in the outermost plane of a body with crossing bores, which could be
 reported as `unknown` depending on the position of the body, is now always `open_to_exterior`.
 
+A query for several bodies measured their faces one body at a time, and one body rarely has enough faces to share
+out. All bodies of the query are now measured together on all threads. The search for bores and bearing rings takes
+the areas and names of the faces from that, where it measured them again. The engine also keeps the last whole-document
+measurement up to 32,768 faces or edges instead of 4,096, and counts the faces of a part once for all its copies.
+With 1,000 components, on a busy computer:
+
+| | Before | After |
+|---|---:|---:|
+| `fastener_check` | 8.4 s | 4.4 s |
+| 32 queries for all faces with `fastener_geometry` | 9.1 s | 3.3 s |
+| 32 queries for all faces | 5.4 s | 1.8 s |
+| second query with `side` on the whole assembly | 0.55 s | 0.08 s |
+
+All 273 answers that were compared, on this assembly and two single parts, are the same.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

@@ -170,6 +170,7 @@ FacePicks resolve_face_picks(const TopoDS_Shape& shape, const nlohmann::json& se
 //                 is the (body ordinal, per-body 1-based TopExp index) join key every doc_query
 //                 match carries. Only doc_query resolves it (it owns the body numbering);
 //                 every other caller gets an error rather than a silently ignored key.
+struct QueryGeometry;
 struct QueryPicks {
     std::vector<TopoDS_Edge> edges;
     std::vector<TopoDS_Face> faces;
@@ -180,6 +181,7 @@ struct QueryPicks {
     std::map<std::string, int> shared_sids;
     int passed_over = 0;  // faces level with the one that `side` took, left out because they are smaller
     std::string error;  // non-empty => malformed query; no geometry touched
+    std::shared_ptr<const QueryGeometry> measured;  // every element of the queried kind
 };
 // Lazy per-body data for consecutive viewport picks. Face enumeration stays
 // in explorer order. Edges and vertices use the tessellator's unique order.
@@ -191,10 +193,13 @@ struct PickCache {
 
 // Only doc_query retains these fingerprints, under its document lock. Filtering,
 // sorting, ambiguity reporting and selector construction always run per request.
-struct QueryGeometry;
 struct QueryCache {
     std::shared_ptr<const QueryGeometry> faces, edges;
 };
+
+// Measure several shapes at once, one cache per shape: a single body rarely has enough faces to
+// share out. A shape the kernel cannot measure stays empty, so that its own query reports why.
+std::vector<QueryCache> measure_query_shapes(const std::vector<TopoDS_Shape>& shapes, bool want_face);
 
 // Whole-document queries may rebuild the wrapper around unchanged bodies.
 bool same_query_shape(const TopoDS_Shape& a, const TopoDS_Shape& b);
@@ -213,6 +218,7 @@ using BoreEnds = std::map<std::pair<Handle(TopoDS_TShape), int>, std::array<std:
 
 // Add read-only, world-space finite cylinder and annular-seat evidence to selected
 // face rows. Unsupported or ambiguous trim/topology is reported as unknown.
+// `picks` come from resolve_geom_query on the same shape.
 // `ends` carries the bore ends from one body or query to the next.
 void add_fastener_geometry(const TopoDS_Shape& shape, QueryPicks& picks, BoreEnds* ends = nullptr);
 
