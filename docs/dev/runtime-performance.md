@@ -893,6 +893,13 @@ Milliseconds on a Windows laptop, fastest of at least nine calls, lower of two a
 | 100 countersunk holes | 459 | 125 |
 | 400 plain holes | 1,394 | 301 |
 
+### Text pictures of an open part
+
+`render_ascii` sent the feature tree to `doc_drawing_views`, which built the whole part again for one view. It now
+names the open document, and the engine projects the bodies that are already there. For a plate with 192 holes the
+front view takes 0.1 s instead of 2.7 s. An assembly, or a part with a failed feature, still goes through its tree.
+81 views of 27 documents are the same as before.
+
 ### BREP files without the display's mesh
 
 A BREP export wrote the display's triangles and every edge's polygons into the file as text. They
@@ -1027,13 +1034,6 @@ a part now share one validity check, and volumes, centroids and boxes are measur
 its own place, so no digit changes. The first census of 1,000 components of 12 parts takes 0.5 s instead of
 2.7 s. Later ones already used the kept results and still take 0.3 s. The reports of 24 random assemblies with
 overlaps, contacts, mirrored parts and moved components are the same to the last byte.
-
-### Text pictures of an open part
-
-`render_ascii` sent the feature tree to `doc_drawing_views`, which built the whole part again for one view. It now
-names the open document, and the engine projects the bodies that are already there. For a plate with 192 holes the
-front view takes 0.1 s instead of 2.7 s. An assembly, or a part with a failed feature, still goes through its tree.
-81 views of 27 documents are the same as before.
 
 ### Mesh exports of plates with many holes
 
