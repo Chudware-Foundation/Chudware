@@ -1303,6 +1303,19 @@ two of the exports:
 ways. More threads would not help much: the kernel counts references to one shared allocator in
 every small list it makes, and the threads compete for that counter.
 
+A STEP export of an assembly wrote the geometry of every component, also when one part is placed many times, and
+then read all of it back to check it. A repeated solid is now written once, with a named placement for each
+occurrence, as saved assemblies already did. For 240 components of 12 parts, on a computer busy with other tests:
+
+| | Before | After |
+| ---: | ---: | ---: |
+| `export_part` to STEP | 6.2-10.9 s | 0.5-1.0 s |
+| File size | 14.6 MB | 0.8 MB |
+| Reading the file into Chudware | 10-12 s | 1.8-2.5 s |
+
+The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
+parts give the same mesh, deflection and stress from either file.
+
 ### IGES files with many solids
 
 An IGES export read its whole file back twice: once in the writer and once more in

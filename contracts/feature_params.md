@@ -1308,6 +1308,17 @@ multiple bodies, so use source ordinals to select individual occurrences.
 Product names are untrusted file metadata. Existing saved imports keep their
 embedded roster.
 
+### STEP export of an assembly that repeats a part (append-only, 2026-12-30)
+
+`export_file` with `format: "step"` and `doc_export_step` write a solid that an
+assembly places more than once a single time, and each occurrence as an assembly
+usage of it (`NEXT_ASSEMBLY_USAGE_OCCURRENCE`) with its own placement, like the
+`geometry.step` of a saved assembly ([stepplus.md](stepplus.md)). The body name is
+the usage's name and reference designator. The importer takes a usage's reference
+designator before the name of its product, under the rules above. The file reads
+back as the same placed solids, in the same order and with the same names. An
+assembly in which no solid repeats, and a part document, are written as before.
+
 ## `plane` — point and normal (append-only, 2026-12-21)
 
 `method: "point_normal"` places a plane from literal world values: `origin: [x,y,z]` and

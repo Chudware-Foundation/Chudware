@@ -2104,10 +2104,6 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
             if (!any_solid) units.push_back(body);
         }
         if (units.empty()) return std::string();
-        // Rebuild the model's entity graph once, after the last transfer. Asking for it on
-        // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
-        // >95% of a 15+ minute save in Interface_Graph::Evaluate.
-        StepUnits step_units;
         // An assembly places one solid many times: the same TShape under another Location.
         // Transferred one by one, every placement repeats the solid's whole geometry (71 MB
         // for 1000 components of three parts). As the children of one compound written as a
@@ -2115,38 +2111,13 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
         // its own transform, which is how every CAD system exchanges an assembly. OCCT keys
         // that sharing on the TShape alone, so a solid placed both forward and reversed
         // keeps the one-by-one form, as does a set in which nothing repeats.
-        bool shared = false;
-        if (share_placed) {
-            std::map<const void*, std::pair<TopAbs_Orientation, int>> seen;
-            bool mixed = false;
-            for (const TopoDS_Shape& unit : units) {
-                auto [it, fresh] = seen.emplace(unit.TShape().get(),
-                                                std::make_pair(unit.Orientation(), 0));
-                mixed = mixed || it->second.first != unit.Orientation();
-                shared = shared || ++it->second.second > 1;
-            }
-            shared = shared && !mixed;
-        }
-        if (shared) {
-            // One assembly per parametric-curve setting (it is a per-transfer parameter).
-            TopoDS_Compound groups[2];
-            bool used[2] = {false, false};
-            BRep_Builder builder;
-            for (TopoDS_Compound& group : groups) builder.MakeCompound(group);
-            for (const TopoDS_Shape& placed : units) {
-                const StepUnit unit = step_units.get(placed);
-                builder.Add(groups[unit.pcurves ? 1 : 0], unit.shape);
-                used[unit.pcurves ? 1 : 0] = true;
-            }
-            params.WriteAssembly = DESTEP_Parameters::WriteMode_Assembly_On;
-            for (int g = 0; g < 2; ++g) {
-                if (!used[g]) continue;
-                params.WriteSurfaceCurMode = g == 1;
-                if (writer.Transfer(groups[g], STEPControl_AsIs, params,
-                                    g == 1 || !used[1]) != IFSelect_RetDone)
-                    return std::string();
-            }
+        if (share_placed && repeats_a_solid(units)) {
+            if (!transfer_step_assembly(writer, params, units)) return std::string();
         } else {
+            // Rebuild the model's entity graph once, after the last transfer. Asking for it on
+            // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
+            // >95% of a 15+ minute save in Interface_Graph::Evaluate.
+            StepUnits step_units;
             for (std::size_t i = 0; i < units.size(); ++i) {
                 const StepUnit unit = step_units.get(units[i]);
                 params.WriteSurfaceCurMode = unit.pcurves;

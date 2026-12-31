@@ -463,6 +463,17 @@ TEST_CASE("STEP export preserves assembly names on their own placed solids") {
         const auto out = tmp(file ? "products_file.step" : "products_direct.step");
         if (file) doc_export_file(did, out.string(), "step");
         else doc_export_step(did, out.string());
+        // The pin occurs five times: written once, placed five times, like the plate's two solids.
+        std::ifstream in(out, std::ios::binary);
+        const std::string text{std::istreambuf_iterator<char>(in), {}};
+        const auto count = [&](const std::string& entity) {
+            std::size_t n = 0;
+            for (auto at = text.find(entity); at != std::string::npos; at = text.find(entity, at + 1))
+                ++n;
+            return n;
+        };
+        CHECK(count("MANIFOLD_SOLID_BREP(") == 3);
+        CHECK(count("NEXT_ASSEMBLY_USAGE_OCCURRENCE(") == 7);
         const auto bodies = import_bodies(out.string(), "step");
         REQUIRE(bodies.size() == 7);
         const std::vector<std::string> expected = {

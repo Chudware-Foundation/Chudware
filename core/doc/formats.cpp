@@ -4412,6 +4412,43 @@ void label_step_solid(const Handle(StepData_StepModel)& model, int previous,
     if (!product.IsNull()) product->SetName(new TCollection_HAsciiString(label.c_str()));
 }
 
+// Name the occurrences that the transfer of one assembly appended to the model, in the order of
+// `labels`. A part takes the name of its first occurrence, but only when all of them have one:
+// a reader falls back to the part's name for an occurrence without its own.
+void label_step_occurrences(const Handle(StepData_StepModel)& model, int previous,
+                            const std::vector<std::string>& labels) {
+    std::vector<Handle(StepRepr_NextAssemblyUsageOccurrence)> usages;
+    const int end = model->NbEntities();
+    for (int i = previous + 1; i <= end; ++i)
+        if (const auto usage =
+                Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(model->Value(i));
+            !usage.IsNull())
+            usages.push_back(usage);
+    if (usages.size() != labels.size()) return;
+    std::map<const void*, std::pair<Handle(StepBasic_Product), std::string>> parts;
+    for (std::size_t i = 0; i < usages.size(); ++i) {
+        const auto definition = usages[i]->RelatedProductDefinition();
+        if (definition.IsNull() || definition->Formation().IsNull()) return;
+        const auto product = definition->Formation()->OfProduct();
+        if (product.IsNull()) return;
+        const auto [it, first] = parts.emplace(product.get(), std::make_pair(product, labels[i]));
+        if (labels[i].empty()) {
+            it->second.second.clear();
+            continue;
+        }
+        const Handle(TCollection_HAsciiString) name =
+            new TCollection_HAsciiString(labels[i].c_str());
+        // Only Init marks the designator as present; the setter alone leaves it out of the file.
+        const auto& usage = usages[i];
+        usage->Init(usage->Id(), name, usage->HasDescription(), usage->Description(),
+                    usage->RelatingProductDefinition(), usage->RelatedProductDefinition(),
+                    /*hasReferenceDesignator=*/true, name);
+    }
+    for (const auto& [key, part] : parts)
+        if (!part.second.empty())
+            part.first->SetName(new TCollection_HAsciiString(part.second.c_str()));
+}
+
 }  // namespace
 
 StepUnit step_unit(const TopoDS_Shape& unit) {
@@ -4448,6 +4485,48 @@ StepUnit StepUnits::get(const TopoDS_Shape& unit) {
     if (it == decided_.end())
         it = decided_.emplace(key, step_unit(unit.Located(TopLoc_Location()))).first;
     return {it->second.shape.Moved(unit.Location()), it->second.pcurves};
+}
+
+bool repeats_a_solid(const std::vector<TopoDS_Shape>& units) {
+    std::map<const void*, TopAbs_Orientation> seen;
+    bool repeated = false;
+    for (const TopoDS_Shape& unit : units) {
+        const auto [it, fresh] = seen.emplace(unit.TShape().get(), unit.Orientation());
+        if (it->second != unit.Orientation()) return false;
+        repeated = repeated || !fresh;
+    }
+    return repeated;
+}
+
+bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params,
+                            const std::vector<TopoDS_Shape>& units,
+                            const std::vector<std::string>& labels) {
+    // One assembly per parametric-curve setting (it is a per-transfer parameter).
+    TopoDS_Compound groups[2];
+    std::vector<std::string> names[2];
+    bool used[2] = {false, false};
+    BRep_Builder builder;
+    for (TopoDS_Compound& group : groups) builder.MakeCompound(group);
+    const bool write_pcurves = params.WriteSurfaceCurMode;
+    StepUnits step_units;
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        const StepUnit unit = step_units.get(units[i]);
+        const int g = write_pcurves && unit.pcurves ? 1 : 0;
+        builder.Add(groups[g], unit.shape);
+        if (!labels.empty()) names[g].push_back(labels[i]);
+        used[g] = true;
+    }
+    params.WriteAssembly = DESTEP_Parameters::WriteMode_Assembly_On;
+    for (int g = 0; g < 2; ++g) {
+        if (!used[g]) continue;
+        const int previous = labels.empty() ? 0 : writer.Model()->NbEntities();
+        params.WriteSurfaceCurMode = g == 1;
+        if (writer.Transfer(groups[g], STEPControl_AsIs, params, g == 1 || !used[1]) !=
+            IFSelect_RetDone)
+            return false;
+        if (!labels.empty()) label_step_occurrences(writer.Model(), previous, names[g]);
+    }
+    return true;
 }
 
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
@@ -4515,7 +4594,21 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             params.InitFromStatic();
             const bool write_pcurves = params.WriteSurfaceCurMode;
             StepUnits step_units;
-            for (std::size_t i = 0; i < units.size(); ++i) {
+            // Only an assembly names its bodies. A part that it places several times is written
+            // once, as in the geometry.step of a saved assembly.
+            bool shared = false;
+            if (!step_names.empty()) {
+                std::vector<TopoDS_Shape> placed;
+                std::vector<std::string> labels;
+                for (const auto& [input, name] : units) {
+                    placed.push_back(input);
+                    labels.push_back(name);
+                }
+                shared = repeats_a_solid(placed);
+                if (shared && !transfer_step_assembly(w, params, placed, labels))
+                    throw OpError("export_failed", "STEP writer: transfer failed", {{"format", fmt}});
+            }
+            for (std::size_t i = 0; !shared && i < units.size(); ++i) {
                 const auto& [input, name] = units[i];
                 const StepUnit unit = step_units.get(input);
                 const bool named = !name.empty() && input.ShapeType() == TopAbs_SOLID;
@@ -4833,14 +4926,17 @@ void apply_step_product_names(const Handle(Transfer_TransientProcess)& process,
         for (int i = 1; i <= process->NbMapped(); ++i) {
             const auto& entity = process->Mapped(i);
             auto product = Handle(StepBasic_ProductDefinition)::DownCast(entity);
+            std::string name;
             if (product.IsNull()) {
                 const auto usage = Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(entity);
                 if (usage.IsNull()) continue;
                 product = usage->RelatedProductDefinition();
+                if (usage->HasReferenceDesignator() && !usage->ReferenceDesignator().IsNull())
+                    name = safe_step_label(usage->ReferenceDesignator()->ToCString());
             }
             const TopoDS_Shape shape = TransferBRep::ShapeResult(process, entity);
             if (shape.IsNull() || shape.ShapeType() != TopAbs_SOLID) continue;
-            const auto name = step_product_name(product);
+            if (name.empty()) name = step_product_name(product);
             if (name.empty()) continue;
             const auto [it, inserted] = names.emplace(shape, name);
             if (!inserted && it->second != name) it->second.clear();
