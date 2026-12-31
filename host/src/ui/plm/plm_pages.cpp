@@ -7,7 +7,6 @@
 // the generation so caches refetch.
 #include "plm_hub.h"
 #include "plm_ui.h"
-#include "plm_workspace.h"
 
 #include <algorithm>
 #include <cctype>
@@ -26,6 +25,7 @@
 
 #include "core/app_state.h"
 #include "core/async_rpc.h"
+#include "plm_workspace.h"
 #include "ui/file_dialog.h"
 #include "ui/icons.h"
 #include "ui/metrics.h"
