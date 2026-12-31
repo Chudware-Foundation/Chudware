@@ -692,6 +692,26 @@ now traced in batches that fit the processor's cache, and points that stay in on
 halves the tracing, from about 0.17 s to 0.08 s per tile, and takes 0.1 to 0.3 s off a whole `render_views`. The
 lines are the same pixel for pixel in 1,507 cases.
 
+### Checking the part files of an assembly
+
+Every engine call on an assembly first looks at each source file, so that a part changed on disk is noticed. It asked
+the file system about one file at a time, up to ten questions each: where the file is, its size and date (twice or
+more), its real path and that of its folder. All different files are now looked up together on several threads, with
+each question asked once. Every file is still looked at on every call.
+
+Collecting the placed bodies afterwards copied the list of components and compared every component with the status of
+all the others. It now reads the list in place and looks the status up.
+
+Milliseconds for a query of one body on an idle Windows laptop, medians of 20 to 25 calls, two alternating runs:
+
+| | Before | After |
+|---|---:|---:|
+| 300 components from 300 files | 81-88 | 26-28 |
+| 1,000 components from 12 files | 11-12 | 5 |
+
+The answers are the same before and after a part or STEP file is replaced, touched, deleted and restored, with
+nested assemblies, and after the project folder is moved.
+
 ### Fastener and BOM checks of an assembly
 
 `fastener_check`, `tool_access_check` and `bom_consistency_check` read the round and flat faces of every

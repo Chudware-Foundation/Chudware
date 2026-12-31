@@ -848,6 +848,10 @@ void ensure_component_topology(const LoadedComponent& lc, const std::string& kin
     });
 }
 
+std::string component_file_stamp(long long mtime, unsigned long long bytes) {
+    return std::to_string(mtime) + ":" + std::to_string(bytes);
+}
+
 std::string component_file_stamp(const std::string& abspath) {
     std::error_code ec;
     const auto file = std::filesystem::u8path(abspath);
@@ -856,8 +860,7 @@ std::string component_file_stamp(const std::string& abspath) {
     // on libc++ but not always the exact types std::to_string overloads on (ambiguous there).
     const long long mtime = ec ? 0 : static_cast<long long>(time.time_since_epoch().count());
     const auto bytes = std::filesystem::file_size(file, ec);
-    return std::to_string(mtime) + ":" +
-           std::to_string(ec ? 0ULL : static_cast<unsigned long long>(bytes));
+    return component_file_stamp(mtime, ec ? 0ULL : static_cast<unsigned long long>(bytes));
 }
 
 // Cache only the parsed source, never a traversal result: every fingerprint request
@@ -892,10 +895,10 @@ void trim_component_documents() {
     }
 }
 
-std::shared_ptr<const json> component_document(const std::string& path) {
+// `stamp` is the file's current component_file_stamp.
+std::shared_ptr<const json> component_document(const std::string& path, const std::string& stamp) {
     auto& cache = g_component_documents;
     static std::uint64_t clock = 0;  // protected by g_cache_mtx
-    const std::string stamp = component_file_stamp(path);
     {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
         auto it = cache.find(path);
@@ -914,16 +917,20 @@ std::shared_ptr<const json> component_document(const std::string& path) {
     return doc;
 }
 
+std::shared_ptr<const json> component_document(const std::string& path) {
+    return component_document(path, component_file_stamp(path));
+}
+
 // stepplus_doc_hash of a component's document, memoized per file stamp: fingerprints
 // carry it so a rewrite that keeps the document (a build-state refresh) still matches.
-std::string component_document_hash(const std::string& path, const json& doc) {
+// `stamp` is the one component_document read `doc` under.
+std::string component_document_hash(const std::string& path, const json& doc, const std::string& stamp) {
     struct Entry { std::string stamp, hash; std::uint64_t last_used; };
     static std::map<std::string, Entry> cache;  // protected by g_cache_mtx
     static std::uint64_t clock = 0;             // protected by g_cache_mtx
     // Entries are a few hundred bytes. Every fingerprint pass visits all components in
     // turn, so a limit below one assembly's file count would rehash documents each pass.
     constexpr std::size_t kHashLimit = 8192;
-    const std::string stamp = component_file_stamp(path);
     {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
         auto it = cache.find(path);
@@ -1019,8 +1026,9 @@ std::string component_cache_key(
     std::string key = abspath;
     if (native_policy::recomputing_cache) key += ":verified-rebuild";
     if (ends_with(low, ".step+") || ends_with(low, ".stepplus")) {
-        const auto doc = live ? live->document : component_document(abspath);
-        const std::string doc_hash = live ? live->doc_hash : component_document_hash(abspath, *doc);
+        const std::string doc_stamp = live ? std::string() : component_file_stamp(abspath);
+        const auto doc = live ? live->document : component_document(abspath, doc_stamp);
+        const std::string doc_hash = live ? live->doc_hash : component_document_hash(abspath, *doc, doc_stamp);
         key += ":doc:" + doc_hash;
         if (live && live->unverified && live->part) key += ":unverified-live";
         const bool is_assembly = doc->value("schema", std::string()) == "aicad.asm/1";
@@ -2495,58 +2503,99 @@ std::string asm_fingerprint_path(const std::filesystem::path& absolute,
     return up < depth ? native_policy::generic_path_utf8(local) : native_policy::path_utf8(absolute);
 }
 
+// What the file system says about one component source.
+struct SourceFile {
+    json row = {{"path", ""}, {"size", 0}, {"mtime", 0}};
+    std::string path, folder;  // native UTF-8; empty without a readable file reference
+    std::string identity;      // canonical path of a native document
+    std::string stamp;         // its component_file_stamp
+};
+
+static SourceFile inspect_source(const std::string& source_path, const std::filesystem::path& root) {
+    SourceFile out;
+    // Keep the empty row for a component without a readable file source; compilation will
+    // report the component failure while retaining other components' geometry.
+    if (source_path.empty() || chudware::util::networkRefRefused(source_path, root)) return out;
+    const auto absolute = std::filesystem::absolute(std::filesystem::u8path(source_path)).lexically_normal();
+    const std::string stored = asm_fingerprint_path(absolute, root);
+    out.path = native_policy::path_utf8(absolute);
+    out.folder = native_policy::path_utf8(absolute.parent_path());
+    std::error_code ec;
+    const auto bytes = std::filesystem::file_size(absolute, ec);
+    const uint64_t size = ec ? 0 : static_cast<uint64_t>(bytes);
+    const auto time = std::filesystem::last_write_time(absolute, ec);
+    const long long mtime = ec ? 0 : static_cast<long long>(time.time_since_epoch().count());
+    out.row = {{"path", stored}, {"size", size}, {"mtime", mtime}};
+    const std::string low = lower(stored);
+    if (ends_with(low, ".step+") || ends_with(low, ".stepplus")) {
+        const auto canonical = std::filesystem::weakly_canonical(absolute, ec);
+        out.identity = ec ? out.path : native_policy::path_utf8(canonical);
+        out.stamp = component_file_stamp(mtime, size);
+    } else if (size > 0) {
+        const std::string digest = file_content_sha256(absolute, size, mtime);
+        if (!digest.empty()) out.row["sha256"] = digest;
+    }
+    return out;
+}
+
 static json component_fingerprints(const json& doc, const std::string& base_dir, bool use_live) {
     json fp = json::array();
     const auto root = base_dir.empty() ? std::filesystem::path()
         : std::filesystem::absolute(std::filesystem::u8path(base_dir)).lexically_normal();
     // Instances of one source file share its stat and document identity. Both memos
     // live for this call only: every call still observes the files on disk afresh.
-    std::map<std::string, json> stat_rows;
-    auto append_path = [&](const std::string& source_path) {
-        if (source_path.empty() || chudware::util::networkRefRefused(source_path, root)) {
-            // Keep a row for a component without a readable file source; compilation will
-            // report the component failure while retaining other components' geometry.
-            fp.push_back({{"path", ""}, {"size", 0}, {"mtime", 0}});
-            return;
-        }
-        auto [row, fresh] = stat_rows.try_emplace(source_path);
-        if (fresh) {
-            const auto absolute = std::filesystem::absolute(std::filesystem::u8path(source_path)).lexically_normal();
-            const std::string stored = asm_fingerprint_path(absolute, root);
-            uint64_t size = 0;
-            long long mtime = 0;
-            std::error_code ec;
-            auto sz = std::filesystem::file_size(absolute, ec);
-            if (!ec) size = static_cast<uint64_t>(sz);
-            auto ft = std::filesystem::last_write_time(absolute, ec);
-            if (!ec) mtime = static_cast<long long>(ft.time_since_epoch().count());
-            row->second = {{"path", stored}, {"size", size}, {"mtime", mtime}};
-            const std::string low = lower(stored);
-            if (size > 0 && !ends_with(low, ".step+") && !ends_with(low, ".stepplus")) {
-                const std::string digest = file_content_sha256(absolute, size, mtime);
-                if (!digest.empty()) row->second["sha256"] = digest;
-            }
-        }
-        fp.push_back(row->second);
+    std::map<std::string, SourceFile> files;
+    std::map<std::string, const SourceFile*> by_stored;
+    auto append_path = [&](const std::string& source_path, SourceFile* inspected = nullptr) {
+        auto [file, fresh] = files.try_emplace(source_path);
+        if (fresh) file->second = inspected ? std::move(*inspected) : inspect_source(source_path, root);
+        by_stored.emplace(file->second.row["path"].get_ref<const std::string&>(), &file->second);
+        fp.push_back(file->second.row);
     };
     auto append_components = [&](const json& assembly, const std::string& directory) {
-        // Resolving a moved relative source may probe several folders. Share
-        // that result only within this assembly and this source directory.
-        std::map<std::string, std::string> resolved;
         const auto components = assembly.find("components");
-        const bool any = components != assembly.end() && components->is_array() &&
-                         !components->empty();
-        // Finding the project folder looks for its markers in every parent folder, and a
-        // part has no components to resolve against it.
-        const auto project_root = any ? assembly_project_root(assembly, directory)
-                                      : std::filesystem::path();
-        if (any)
-        for (const json& c : *components) {
-            if (c.value("suppressed", false)) continue;
-            const std::string path = component_load_path(c, directory, project_root);
-            auto [it, fresh] = resolved.try_emplace(path);
-            if (fresh && !path.empty()) it->second = resolve_source_path(path, directory);
-            append_path(it->second);
+        if (components != assembly.end() && components->is_array() && !components->empty()) {
+            // Finding the project folder looks for its markers in every parent folder, and a
+            // part has no components to resolve against it.
+            const auto project_root = assembly_project_root(assembly, directory);
+            // Resolving a moved relative source may probe several folders. Components with
+            // the same reference share that, and different files are looked up together: an
+            // assembly of hundreds of parts otherwise waits for the disk once per part.
+            struct Source {
+                const json* component;
+                std::string path;
+                SourceFile file;
+                std::exception_ptr error;
+            };
+            std::vector<Source> sources;
+            std::map<std::pair<std::string, std::string>, std::size_t> known;
+            std::vector<std::size_t> used;
+            for (const json& c : *components) {
+                if (c.value("suppressed", false)) continue;
+                std::pair<std::string, std::string> key;
+                const auto source = c.find("source");
+                if (source != c.end() && source->is_object())
+                    key = {source->value("path", std::string()), source->value("project_path", std::string())};
+                const auto [at, fresh] = known.try_emplace(std::move(key), sources.size());
+                if (fresh) sources.push_back({&c, {}, {}, nullptr});
+                used.push_back(at->second);
+            }
+            const auto open_documents = AssemblySourceScope::current();
+            const auto inspect = [&](int i) {
+                Source& source = sources[i];
+                try {
+                    AssemblySourceScope scope(open_documents);
+                    source.path = component_load_path(*source.component, directory, project_root);
+                    if (!source.path.empty()) source.path = resolve_source_path(source.path, directory);
+                    source.file = inspect_source(source.path, root);
+                } catch (...) { source.error = std::current_exception(); }
+            };
+            const int count = static_cast<int>(sources.size());
+            pool::shared().parallel_for(count, inspect, 1 + count / 8);
+            for (const std::size_t i : used) {
+                if (sources[i].error) std::rethrow_exception(sources[i].error);
+                append_path(sources[i].path, &sources[i].file);
+            }
         }
         for (const auto& path : external_import_paths(assembly))
             append_path(resolve_source_path(path, {}));
@@ -2558,6 +2607,7 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     // Visit each canonical file + canonical parent context once; directory aliases
     // collapse, but distinct adjacent part files remain independent dependencies.
     std::set<std::pair<std::string, std::string>> visited;
+    std::map<std::string, std::string> canonical_folders;
     // Per resolved path: the identity columns its first row received. A repeated path
     // has the same canonical file + parent context, so it is never a first visit.
     struct Identity { bool read = false; json doc_hash; bool live_unsaved = false; };
@@ -2571,30 +2621,26 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
             if (known->second.live_unsaved) fp[i]["live_unsaved"] = true;
             continue;
         }
-        // Rows are generated above from already validated, resolved paths, not
-        // document-authored references. Reconstruct their OS path without passing
-        // an absolute internal path back through the rooted reference policy.
-        const auto file = (root / std::filesystem::u8path(stored)).lexically_normal();
-        const auto path = native_policy::path_utf8(file);
-        const std::string low = lower(path);
-        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
-        std::error_code ec;
-        const auto canonical = std::filesystem::weakly_canonical(file, ec);
-        const std::string identity = ec ? path : native_policy::path_utf8(canonical);
-        const auto directory = file.parent_path();
-        const auto parent = std::filesystem::weakly_canonical(directory, ec);
-        const bool first_visit =
-            visited.emplace(identity, native_policy::path_utf8(ec ? directory : parent)).second;
+        const SourceFile& file = *by_stored.at(stored);
+        const std::string& identity = file.identity;
+        if (identity.empty()) continue;
+        auto [folder, new_folder] = canonical_folders.try_emplace(file.folder);
+        if (new_folder) {
+            std::error_code ec;
+            const auto canonical = std::filesystem::weakly_canonical(std::filesystem::u8path(file.folder), ec);
+            folder->second = ec ? file.folder : native_policy::path_utf8(canonical);
+        }
+        const bool first_visit = visited.emplace(identity, folder->second).second;
         try {
             const auto live = use_live && !native_policy::recomputing_cache
                                   ? current_assembly_source(identity) : nullptr;
-            const auto child = live ? live->document : component_document(identity);
-            fp[i]["doc_hash"] = live ? live->doc_hash : component_document_hash(identity, *child);
+            const auto child = live ? live->document : component_document(identity, file.stamp);
+            fp[i]["doc_hash"] = live ? live->doc_hash : component_document_hash(identity, *child, file.stamp);
             known->second.read = true;
             known->second.doc_hash = fp[i]["doc_hash"];
             if (live && live->unsaved) fp[i]["live_unsaved"] = known->second.live_unsaved = true;
             if (first_visit)
-                append_components(*child, native_policy::path_utf8(directory));
+                append_components(*child, file.folder);
         } catch (...) {
             // Missing/unreadable sources retain their direct row (including zero size/mtime).
             // Compilation reports their component error; fingerprinting never hides them.
@@ -2612,20 +2658,24 @@ json asm_live_component_fingerprints(const json& doc, const std::string& base_di
 }
 
 bool asm_fingerprint_rows_same(const json& now, const json& saved) {
-    if (!now.is_object() || !saved.is_object() ||
-        now.value("path", json()) != saved.value("path", json()))
-        return false;
+    if (!now.is_object() || !saved.is_object()) return false;
+    const auto same = [&](const char* key) {
+        static const json missing;
+        const auto a = now.find(key), b = saved.find(key);
+        return (a == now.end() ? missing : *a) == (b == saved.end() ? missing : *b);
+    };
+    if (!same("path")) return false;
     const auto now_hash = now.find("doc_hash");
     const auto saved_hash = saved.find("doc_hash");
     if (now_hash != now.end() && saved_hash != saved.end()) return *now_hash == *saved_hash;
     // Older disk fingerprints may lack hashes. They cannot certify a live
     // unsaved source, even if the unchanged disk stamp happens to match.
     if (now.value("live_unsaved", false) || saved.value("live_unsaved", false)) return false;
-    if (now.value("size", json()) != saved.value("size", json())) return false;
+    if (!same("size")) return false;
     const auto now_sha = now.find("sha256");
     const auto saved_sha = saved.find("sha256");
     if (now_sha != now.end() && saved_sha != saved.end()) return *now_sha == *saved_sha;
-    return now.value("mtime", json()) == saved.value("mtime", json());
+    return same("mtime");
 }
 
 static bool fingerprints_match(const json& now, const json& fp) {
