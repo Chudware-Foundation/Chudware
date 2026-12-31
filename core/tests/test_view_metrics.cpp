@@ -384,6 +384,54 @@ TEST_CASE("view metrics: a section through the middle yields cap pixels and remo
         CHECK(mixed.at("views")[i] == (i % 2 ? whole : cut));
 }
 
+// A round body has several thousand triangles, which are read in blocks that are left out when
+// they lie outside the frame. It is convex, so the triangles that face the camera cover exactly
+// the pixels it fills, however the frame or a section cuts it.
+TEST_CASE("view metrics: a finely meshed ball fills the pixels that its facing triangles cover") {
+    const std::string id =
+        rpc("doc_new", json{{"kind", "part"}, {"name", "metrics_ball"}}).at("doc_id");
+    REQUIRE(rpc("doc_apply_ops",
+                json{{"doc_id", id},
+                     {"ops", json::array({json{{"op", "add_feature"},
+                                               {"feature",
+                                                {{"type", "sphere"},
+                                                 {"name", "Ball"},
+                                                 {"params", {{"radius", dimension(200)}}}}}}})}})
+                .contains("revision"));
+    auto camera = [](double x, double y, double z, const json& target) {
+        json pose = camera_at(x, y, z);
+        pose["target"] = target;
+        pose["far"] = 3000.0;
+        return pose;
+    };
+    const json slanted{{"point", {30.0, 0.0, 0.0}}, {"normal", {-0.8, -0.6, 0.0}}};
+    const json views = json::array({
+        json::array({camera(0, -1200, 0, {0, 0, 0}), nullptr}),        // all in the frame
+        json::array({camera(0, -900, 100, {260, 0, 60}), nullptr}),    // cut by its side
+        json::array({camera(50, -260, 20, {100, 0, 0}), nullptr}),     // near, larger than it
+        json::array({camera(0, -1200, 0, {0, 0, 0}), slanted}),
+        json::array({camera(0, -900, 100, {260, 0, 60}), slanted}),
+    });
+    json cameras = json::array(), sections = json::array();
+    for (const json& view : views) {
+        cameras.push_back(view[0]);
+        sections.push_back(view[1]);
+    }
+    const json m = metrics(id, cameras, 640, 480, json{{"sections", sections}});
+    REQUIRE(m.at("faces").size() == 1);
+    CHECK(m.at("faces")[0].at("tri_count").get<int>() > 3000);
+    for (size_t i = 0; i < views.size(); ++i) {
+        CAPTURE(i);
+        const json& view = m.at("views")[i];
+        const double filled = view.at("fg_px").get<double>() - view.at("cap_px").get<double>();
+        CHECK(filled > 5000);
+        REQUIRE(view.at("face_vis").size() == 1);
+        CHECK(view.at("face_vis")[0][4].get<double>() == doctest::Approx(filled).epsilon(0.005));
+        CHECK((view.at("cap_px").get<double>() > 5000) == !views[i][1].is_null());
+    }
+    rpc("doc_close", json{{"doc_id", id}});
+}
+
 TEST_CASE("view metrics: bad input is refused by name") {
     const std::string id = make_holed_box("MetricsRefusal");
     const json degenerate = camera_at(0.0, 0.0, 0.0);

@@ -767,6 +767,21 @@ wall thickness, are the same byte for byte.
 | Contact sheet of four views | 9,829-10,165 ms | 681-811 ms |
 | One view | 2,565-2,642 ms | 507-538 ms |
 
+To choose the cameras of a picture, `doc_view_metrics` measures some 160 candidates at 192x144 pixels. In an
+assembly of 240 components that is 734,000 triangles and 376,000 edge points for each of them, nearly all smaller
+than a pixel. The triangles are now kept in blocks of 1,024 with packed vertices, so each vertex is projected once
+and a block outside the frame is skipped. The points of an edge are projected together too, and whether one is
+visible is one comparison. Preparing the bodies runs on all threads. For 162 cameras:
+
+| Computer | Before | After |
+|---|---:|---:|
+| Clock held down by a simulation on half the threads | 2.8-3.8 s | 2.0 s |
+| One camera on one thread, full clock: triangles / edges | 104 / 55 ms | 23 / 24 ms |
+| Preparing the bodies | 150-200 ms | 22 ms |
+
+`render_views` as a whole takes about 0.4 s less of 5 s. 1,366 answers for 1,355 cameras, among them near and
+turned ones, ones inside a part and ones with a section, are identical, and so are the pictures.
+
 ### Exports of assemblies
 
 A STEP, IGES, BREP, DXF, DWG or SAT export checks every solid it writes and every solid it reads
