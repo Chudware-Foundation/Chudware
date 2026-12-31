@@ -277,6 +277,8 @@ void graphThumbsPump(AppState &st) {
   startJob(st, job);
 }
 
+bool graphThumbsBusy() { return inFlight() || !jobQueue().empty(); }
+
 void graphThumbsReset() {
   auto &c = texCache();
   for (auto &kv : c) {

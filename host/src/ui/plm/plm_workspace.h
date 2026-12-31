@@ -22,6 +22,7 @@ void plmSelectVersionsPage();
 void plmSelectGraphPage();
 void plmSelectComparePage();
 void plmSelectReleasesPage();
+void plmSelectSettingsPage();
 
 // Start (or restart) the Project Hub guided tour band — also lets a headless
 // shot force the tour on without clicking through onboarding.

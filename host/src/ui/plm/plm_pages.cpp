@@ -1,6 +1,6 @@
 // PLM Project Hub — page bodies.
 //
-// Overview (dashboard + quick checkpoint), Files (items grid + track/link) and
+// Files (items grid + track/link) and
 // Team & Sync (remotes, one-button sync, advisory locks) are implemented
 // here. Every page reads only the cached rows on g_plmHub (filled by
 // plm_state.cpp) and mutates via async st.rpc; on a successful mutation it bumps
@@ -237,40 +237,6 @@ void severityBadge(const std::string& sev) {
     ui::kit::chip(sev.empty() ? "med" : sev.c_str(), tone);
 }
 
-// ---- Overview -----------------------------------------------------------------
-
-void doCheckpoint(AppState& st) {
-    auto& H = g_plmHub;
-    if (H.busy) return;
-    H.busy = true; H.actionErr.clear(); H.actionOk.clear();
-    nlohmann::json p = pathParam(st);
-    p["message"] = H.checkpointMsg;  // empty is allowed → assist tier may draft
-    st.rpc.call("plm_checkpoint", p, [&st](const core::RpcResult& r) {
-        auto& H = g_plmHub;
-        H.busy = false;
-        if (!plmOk(r, H.actionErr)) return;
-        H.checkpointMsg[0] = '\0';
-        H.actionOk = "Checkpoint saved.";
-        st.toast(ui::ToastLevel::Success, "Checkpoint saved");
-        plmInvalidate();
-    });
-}
-
-void doRecordOutside(AppState& st) {
-    auto& H = g_plmHub;
-    if (H.busy) return;
-    H.busy = true; H.actionErr.clear(); H.actionOk.clear();
-    st.rpc.call("plm_record_outside", pathParam(st), [&st](const core::RpcResult& r) {
-        auto& H = g_plmHub;
-        H.busy = false;
-        if (!plmOk(r, H.actionErr)) return;
-        bool committed = r.result.is_object() && r.result.value("committed", false);
-        H.actionOk = committed ? "Recorded outside changes." : "Already up to date.";
-        st.toast(ui::ToastLevel::Success, H.actionOk);
-        plmInvalidate();
-    });
-}
-
 }  // namespace
 
 // ---- the one glass action button (declared in plm_hub.h) ----------------------
@@ -341,136 +307,6 @@ bool plmGlassButton(const char* id, const char* label, const char* icon, bool ac
     if (textW > 0.0f)
         dl->AddText(ImVec2(x, p0.y + (h - ImGui::GetTextLineHeight()) * 0.5f), tcol, label);
     return clicked;
-}
-
-void plmDrawOverviewPage(AppState& st) {
-    auto& H = g_plmHub;
-    plmEnsureOverview(st);
-    if (!H.ovErr.empty()) { plmError(H.ovErr); return; }
-    if (H.ovProject != st.plmProjectPath()) { plmSpinner("Reading project"); return; }
-    const auto& ov = H.overview;
-    constexpr size_t kPreviewRows = 3;
-    const auto name = plmProjectName(st);
-    plmSectionHeader(name.c_str(), "body_folder");
-    kit::itemTooltip(H.projectDir.c_str());
-    dimText("%d tracked file%s   /   %d open task%s   /   %d open issue%s",
-            ov.itemsCount, ov.itemsCount == 1 ? "" : "s",
-            ov.openTasks, ov.openTasks == 1 ? "" : "s",
-            ov.openIssues, ov.openIssues == 1 ? "" : "s");
-    kit::gapSection();
-    const bool columns = ImGui::GetContentRegionAvail().x >= metrics::px(790)
-        && ImGui::BeginTable("##overview", 2, ImGuiTableFlags_SizingStretchSame);
-    if (columns) ImGui::TableNextColumn();
-    if (!ov.itemsCount) {
-        plmPanelBegin("##start", "Track your first file", "body_folder");
-        dimText("Save a design in this folder or choose an existing file. "
-                "Chudware keeps a history you can return to.");
-        if (kit::primaryButton("Choose files to track")) H.page = PlmPage::Files;
-    } else {
-        plmPanelBegin("##checkpoint", "Save a checkpoint", "save");
-        dimText("Keep a version of the whole project you can return to. Save open edits first.");
-        ImGui::Dummy(ImVec2(0, ui::kit::rowGap()));
-        ImGui::SetNextItemWidth(-1);
-        bool enter = ImGui::InputTextWithHint("##plm_ckpt", "What changed? (optional)",
-            H.checkpointMsg, sizeof(H.checkpointMsg), ImGuiInputTextFlags_EnterReturnsTrue);
-        bool save = kit::primaryButton("Save checkpoint", !H.busy) || enter;
-        if (save && !H.busy) doCheckpoint(st);
-        if (H.busy) plmSpinner("Saving");
-        plmError(H.actionErr);
-        if (!H.actionOk.empty())
-            ui::kit::inlineStatus(H.actionOk.c_str(), ui::kit::Tone::Ok);
-
-        if (ov.dirtyCount > 0) {
-            ui::kit::gapSection();
-            plmSectionHeader("Unrecorded changes", "warning_badge");
-            char pending[96];
-            std::snprintf(pending, sizeof(pending), "%d changed file%s waiting to be recorded.",
-                          ov.dirtyCount, ov.dirtyCount == 1 ? " is" : "s are");
-            ui::kit::inlineStatus(pending, ui::kit::Tone::Warn);
-            const size_t shown = std::min(kPreviewRows, ov.dirtyItems.size());
-            for (size_t i = 0; i < shown; ++i) {
-                const auto& it = ov.dirtyItems[i];
-                plmDocTypeTag(it.docType, it.kind);
-                ImGui::SameLine();
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextWrapped("%s", it.path.c_str());
-            }
-            if (ov.dirtyItems.size() > shown)
-                dimText("%zu more changed file%s", ov.dirtyItems.size() - shown,
-                        ov.dirtyItems.size() - shown == 1 ? "" : "s");
-            ui::kit::gapRow();
-            if (plmGlassButton("##rec_outside", "Record outside changes", "save",
-                               true) && !H.busy)
-                doRecordOutside(st);
-        }
-    };
-
-    plmPanelEnd();
-    kit::gapSection();
-    if (!ov.recent.empty()) {
-        plmPanelBegin("##recent", "Recent changes", "history");
-        const size_t shown = std::min(kPreviewRows, ov.recent.size());
-        for (size_t i = 0; i < shown; ++i) {
-            const auto& e = ov.recent[i];
-            ImGui::PushID(e.commit.c_str());
-            plmCardBegin("##checkpoint_activity", false, 8.0f, 3.0f,
-                         e.kind == "release" ? palette.statusOk : palette.accent, 0.15f);
-            const std::string headline = !e.message.empty() ? e.message
-                                       : (!e.summary.empty() ? e.summary : "(saved)");
-            const char* entryLabel = "Checkpoint";
-            ui::kit::Tone entryTone = ui::kit::Tone::Accent;
-            if (e.kind == "release") {
-                entryLabel = "Release";
-                entryTone = ui::kit::Tone::Ok;
-            } else if (e.kind == "auto") {
-                entryLabel = "Auto-save";
-                entryTone = ui::kit::Tone::Neutral;
-            } else if (e.kind == "restore") {
-                entryLabel = "Restore";
-                entryTone = ui::kit::Tone::Info;
-            }
-            ui::kit::chip(entryLabel, entryTone);
-            ImGui::SameLine();
-            plmItemTitle(headline, nullptr, /*alignFrame=*/true);
-            dimText("%s  \xc2\xb7  %s", e.author.c_str(), plmNiceTime(e.authoredAt).c_str());
-            plmCardEnd();
-            ImGui::PopID();
-        }
-        if (kit::secondaryButton("View full history")) {
-            H.histItemFilter.clear();
-            H.histAuthorFilter.clear();
-            H.histScope = H.histActor = 0;
-            H.histGen = -1;
-            H.page = PlmPage::History;
-        }
-        plmPanelEnd();
-        kit::gapSection();
-    }
-    if (columns) ImGui::TableNextColumn();
-    plmPanelBegin("##actions", "Project shortcuts", "app");
-    auto action = [&](const char* title, const char* icon, const char* description,
-                      PlmPage target, int section = 0) {
-        kit::RowStyle row;
-        row.icon = icon;
-        row.secondary = description;
-        if (kit::row(title, title, row)) {
-            H.page = target;
-            if (target == PlmPage::Planning) H.planningSection = section;
-        }
-    };
-    action("Manage files", "body_folder", "Open files or choose what to track", PlmPage::Files);
-    action("Compare versions", "split", "See what changed between designs", PlmPage::Compare);
-    action("Release a revision", "ok_badge", "Freeze a design when it is ready", PlmPage::Releases);
-    action("Share this project", "team", "Connect a shared folder or server", PlmPage::Team);
-    plmPanelEnd();
-    kit::gapSection();
-    plmPanelBegin("##planning", "Planning", "plan_board");
-    action("Tasks", "plan_board", "Add work or update its progress", PlmPage::Planning);
-    action("Issues", "issue_bug", "Report a problem or plan a fix", PlmPage::Planning, 1);
-    action("Milestones", "milestone_flag", ov.nextMilestone.empty() ? "Set a goal and due date"
-           : ov.nextMilestone.c_str(), PlmPage::Planning, 2);
-    plmPanelEnd();
-    if (columns) ImGui::EndTable();
 }
 
 // ---- Files --------------------------------------------------------------------
@@ -844,7 +680,6 @@ void drawFilesTab(AppState& st) {
 }
 
 void plmDrawFilesPage(AppState& st) {
-    plmSectionHeader("Project files", "body_folder");
     plmCopyText("##project_path", st.plmProjectPath(), palette.textDim);
     drawFilesTab(st);
 }
@@ -857,7 +692,6 @@ void plmDrawHistoryPage(AppState& st) {
     plmEnsureHistory(st);
     plmEnsureItems(st);   // the item filter draws its choices from the Files rows
 
-    plmSectionHeader("History", "history");
 
     dimText("Select a version to restore the whole project. Filters only change what appears in this list.");
     static const char* kScope[] = {"Design", "Planning", "All"};
@@ -1075,7 +909,6 @@ void plmDrawReleasesPage(AppState& st) {
     const float S = ui::uiScale;
     plmEnsureItems(st);
 
-    plmSectionHeader("Releases", "ok_badge");
     dimText("Release a design to freeze its current revision. Earlier revisions stay in History.");
     ImGui::Spacing();
 
@@ -1554,7 +1387,6 @@ void plmDrawTeamPage(AppState& st) {
     plmEnsureTeam(st);
     plmEnsureItems(st);   // lock rows name items by path, not raw ids
 
-    plmSectionHeader("Team", "team");
     if (!H.remotes.empty())
         dimText("Sync exchanges saved changes with your team. If two people change the same design, "
                 "both versions are kept.");
@@ -1613,7 +1445,6 @@ void plmDrawSettingsPage(AppState& st) {
     const float S = ui::uiScale;
     plmEnsureSettings(st);
 
-    plmSectionHeader("Settings", "settings");
     if (!H.setErr.empty()) { plmError(H.setErr); return; }
 
     const float pgGap = 12 * S;
@@ -2313,7 +2144,6 @@ void plmDrawGitPage(AppState& st) {
     const float gap = 8.0f * S;
     plmEnsureGit(st);
 
-    plmSectionHeader("Source control", "git");
     dimText("Git manages code separately from project checkpoints.");
     // Degraded states: no git binary, or not a repo yet.
     if (H.gitMissing) {

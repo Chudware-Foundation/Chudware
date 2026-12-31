@@ -425,8 +425,10 @@ void plmEnsureOverview(AppState& st) {
             for (const auto& en : *e) ov.recent.push_back(parseEntry(en));
         if (auto t = res.find("open_tasks"); t != res.end() && t->is_array())
             for (const auto& tk : *t) ov.tasks.push_back(parseTask(tk));
-        if (auto m = res.find("next_milestone"); m != res.end() && m->is_object())
+        if (auto m = res.find("next_milestone"); m != res.end() && m->is_object()) {
             ov.nextMilestone = getStr(*m, "title");
+            ov.nextMilestoneDue = getStr(*m, "due");
+        }
         H.overview = std::move(ov);
         H.ovProject = proj;
     });

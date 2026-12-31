@@ -989,7 +989,6 @@ void plmDrawComparePage(AppState& st) {
     // The file list rides the hub's item cache; the per-item timeline is ours.
     plmEnsureItems(st);
 
-    plmSectionHeader("Compare versions", "split");
     if (ImGui::GetContentRegionAvail().x > 520 * S) ImGui::SameLine(0, 18 * S);
     legendSwatch(kAdded, "Added");
     ImGui::SameLine(0, 10 * S);
