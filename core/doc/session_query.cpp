@@ -503,6 +503,27 @@ static TopoDS_Shape whole_doc_shape(Session& s) {
     return comp;
 }
 
+// Where each body's faces and edges begin when the bodies' own numberings are laid end to end.
+struct TopologyStarts {
+    std::vector<int> faces{0}, edges{0};
+
+    explicit TopologyStarts(const std::vector<std::pair<int, int>>& sizes) {
+        for (const auto& [n_faces, n_edges] : sizes) {
+            faces.push_back(faces.back() + n_faces);
+            edges.push_back(edges.back() + n_edges);
+        }
+    }
+    // The body that holds this element, whose index becomes its index in that body. The
+    // number of bodies when none does.
+    std::size_t body_of(bool face, int& index) const {
+        const std::vector<int>& starts = face ? faces : edges;
+        const auto next = std::upper_bound(starts.begin(), starts.end(), index);
+        const auto body = static_cast<std::size_t>(next - starts.begin()) - 1;
+        index -= starts[body];
+        return body;
+    }
+};
+
 // `placed`: the document's bodies when the caller has them already, `measured`: the queried
 // body's measurements.
 static json query_session(Session& s, const std::string& doc_id, const json& query_in,
@@ -673,7 +694,6 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
     if (s.is_assembly() && qp.selectors.is_array() && s.asm_result) {
         const std::vector<AsmBodyOut>& bodies = s.asm_result->bodies;
         std::vector<std::pair<int, int>> sizes;  // (faces, edges) per placed body
-        int total_faces = 0, total_edges = 0;
         if (body_id < 1) {
             std::map<const TopoDS_TShape*, std::pair<int, int>> counted;  // placed copies of a part
             for (const AsmBodyOut& body : bodies) {
@@ -685,10 +705,9 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
                     known->second = {fm.Extent(), em.Extent()};
                 }
                 sizes.push_back(known->second);
-                total_faces += known->second.first;
-                total_edges += known->second.second;
             }
         }
+        const TopologyStarts starts(sizes);
         // The whole-document numbering is the bodies' numbering laid end to end unless
         // two bodies share placed topology; then no join is claimed.
         TopTools_IndexedMapOfShape whole_faces, whole_edges;
@@ -698,8 +717,8 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
         }
         const bool joinable =
             body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
-                         : whole_faces.Extent() == total_faces &&
-                               whole_edges.Extent() == total_edges;
+                         : whole_faces.Extent() == starts.faces.back() &&
+                               whole_edges.Extent() == starts.edges.back();
         // A roster can contain thousands of matches for one native part. Group
         // by placement and kind without changing selector order or query numbering.
         std::map<std::pair<std::size_t, std::string>, std::vector<json*>> groups;
@@ -710,14 +729,10 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
             const std::string kind = m.value("kind", std::string());
             if (kind != "face" && kind != "edge") continue;
             int h = m["hint_index"].get<int>();
-            std::size_t b = body_id >= 1 ? static_cast<std::size_t>(body_id - 1) : 0;
-            if (body_id < 1)
-                for (; b < sizes.size(); ++b) {
-                    const int n = kind == "face" ? sizes[b].first : sizes[b].second;
-                    if (h < n) break;
-                    h -= n;
-                }
-            if (b >= bodies.size() || h < 0) continue;
+            if (h < 0) continue;
+            const std::size_t b = body_id >= 1 ? static_cast<std::size_t>(body_id - 1)
+                                               : starts.body_of(kind == "face", h);
+            if (b >= bodies.size()) continue;
             m["body"] = static_cast<int>(b) + 1;
             m["topo"] = h + 1;
             m["component"] = bodies[b].component_id;
@@ -739,6 +754,7 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
     if (qp.selectors.is_array() && !s.is_assembly()) {
         std::map<std::pair<int, int>, const std::string*> owners;
         bool owners_loaded = false;
+        const TopologyStarts starts(counts);
         for (json& m : qp.selectors) {
             if (!m.is_object() || !m.contains("hint_index") || !m["hint_index"].is_number_integer())
                 continue;
@@ -761,18 +777,13 @@ static json query_session(Session& s, const std::string& doc_id, const json& que
                 owners_loaded = true;
             }
             int h = m["hint_index"].get<int>();
-            const std::size_t first = body_id >= 1 ? static_cast<std::size_t>(body_id - 1) : 0;
-            for (std::size_t b = first; b < counts.size(); ++b) {
-                const int n = kind == "face" ? counts[b].first : counts[b].second;
-                if (h < n) {
-                    m["body"] = static_cast<int>(b) + 1;
-                    m["topo"] = h + 1;
-                    auto owner = owners.find({static_cast<int>(b) + 1, h + 1});
-                    if (owner != owners.end()) m["owner_feature"] = *owner->second;
-                    break;
-                }
-                h -= n;
-            }
+            if (h < 0) continue;
+            const std::size_t b = starts.body_of(kind == "face", h);
+            if (b >= counts.size()) continue;
+            m["body"] = static_cast<int>(b) + 1;
+            m["topo"] = h + 1;
+            auto owner = owners.find({static_cast<int>(b) + 1, h + 1});
+            if (owner != owners.end()) m["owner_feature"] = *owner->second;
         }
     }
     // A pasted record names its element by sid, or by centroid when it has no sid; without

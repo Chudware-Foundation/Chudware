@@ -772,6 +772,24 @@ With 1,000 components, on a busy computer:
 
 All 273 answers that were compared, on this assembly and two single parts, are the same.
 
+A query numbers every face and edge within its own body. It found that body by walking along all of them from the
+first, which grows with the square of the assembly; it now looks it up in the running totals. The records of the reply
+are built on all threads, and the kept measurement holds up to 65,536 faces or edges. `verify_battery` picked the two
+faces for its sample measurement by comparing every flat face with every other. Two faces of one body always win, so
+it now compares those first, and only looks across bodies when no body has such a pair. It also looks up the density
+of a material once instead of once per body. With 1,000 components, on an idle laptop:
+
+| | Before | After |
+|---|---:|---:|
+| Query for all 16,000 faces | 0.30 s | 0.19 s |
+| Query for all 39,000 edges | 0.72 s | 0.37 s |
+| `verify_battery` | 2.1 s | 0.6 s |
+| `describe_part` | 1.3 s | 0.7 s |
+| `describe_scene` | 1.5 s | 0.9 s |
+
+All 350 answers that were compared, on two parts and three assemblies, are the same, and so is the chosen pair of faces
+for 6,000 random sets.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from mcp.server.fastmcp import Image
+from functools import lru_cache
 from pydantic import Field
 from typing import Annotated
 from typing import Any
@@ -462,6 +463,8 @@ def _mass_warnings(mass: dict) -> list:
                        f"inertia are not material-backed; set_material(...) to an engineering "
                        f"material or pass density_g_cm3=")
 
+    registry_density = lru_cache(maxsize=None)(_material_registry_density)  # bodies share materials
+
     def _mark(material) -> None:
         """Density provenance: an applied material key whose registry row carries no
         density (cad_common._material_registry_density is None) is density_known:false."""
@@ -469,7 +472,7 @@ def _mass_warnings(mass: dict) -> list:
                 and material.get("source") not in ("explicit", "default")
                 and not material.get("unresolved_key")):
             material["density_known"] = (not material.get("template_default") and
-                                         _material_registry_density(material["key"]) is not None)
+                                         registry_density(material["key"]) is not None)
 
     bodies = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)]
     _mark(mass.get("material"))
