@@ -734,6 +734,9 @@ void SimManager::previewMesh(AppState &st, Study &s) {
           // The mesh is finer under the heads and nuts of the bolts.
           if (const auto record = studyToJson(*sp); record.contains("bolts"))
             params["bolts"] = record["bolts"];
+          // These studies make it finer beside sharp inner corners too, except when they refine it themselves.
+          if (takesWeight(sp->type) && !sp->adaptEnabled)
+            params["inner_corner_ratio"] = 4.0;
         } else
           params["order"] = meshOrder;
         st.rpc.call(
