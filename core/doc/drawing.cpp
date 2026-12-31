@@ -608,7 +608,8 @@ std::vector<int> hiding_order(HLRBRep_Data& ds) {
     }
 }
 
-// Whether the bounds of two shapes meet, as HLRBRep_InternalAlgo::Hide(i, j) decides it.
+// Whether the bounds of two shapes, or of an edge and a face, meet as the kernel decides it
+// (HLRBRep_InternalAlgo::Hide(i, j), HLRBRep_Data::NextEdge).
 // `behind` may lie in front of `front` only in the last direction, which is depth.
 bool may_hide(const HLRAlgo_EdgesBlock::MinMaxIndices& behind,
               const HLRAlgo_EdgesBlock::MinMaxIndices& front) {
@@ -649,7 +650,17 @@ void hide(LoadedView& view) {
         if (e2 < e1) return;
         ds->InitBoundSort(shape[i]->MinMax(), e1, e2);
         HLRBRep_Hider hider(ds);
-        for (const int f : hiding[j]) hider.Hide(f, view.tools);
+        for (const int f : hiding[j]) {
+            // The kernel prepares a face before it looks for edges the face can still hide. In
+            // an assembly most have none: their edges are elsewhere, or hidden already.
+            const auto& front = ds->FDataArray().ChangeValue(f).Wires()->MinMax();
+            for (int e = e1; e <= e2; ++e) {
+                HLRBRep_EdgeData& edge = ds->EDataArray().ChangeValue(e);
+                if (edge.Status().AllHidden() || !may_hide(edge.MinMax(), front)) continue;
+                hider.Hide(f, view.tools);
+                break;
+            }
+        }
     };
     algo.Select();
     algo.InitEdgeStatus();
