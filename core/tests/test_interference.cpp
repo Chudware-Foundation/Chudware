@@ -1614,6 +1614,44 @@ TEST_CASE("model integrity: reused assembly evidence follows a moved component a
     CHECK(moved["nearest"][0]["distance_mm"].get<double>() == doctest::Approx(5.0));
 }
 
+// Copies share one validity check. Each still has its own place, and a fault stays with its part.
+TEST_CASE("model integrity: copies of sound and broken parts are each reported where they are") {
+    const std::string did = doc_new("assembly", "IntegrityCopies").at("doc_id");
+    const auto folder = std::filesystem::temp_directory_path();
+    IntegrityFixtureFile sound{folder / ("integrity_sound_" + did + ".brep")};
+    IntegrityFixtureFile broken{folder / ("integrity_broken_" + did + ".brep")};
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(10, 20, 30).Shape();
+    REQUIRE(BRepTools::Write(block, sound.path.string().c_str()));
+    BRep_Builder builder;  // the block without its last face is not closed
+    TopoDS_Shell shell;
+    TopoDS_Solid solid;
+    builder.MakeShell(shell);
+    TopExp_Explorer face(block, TopAbs_FACE);
+    for (int i = 0; i < 5; ++i, face.Next()) builder.Add(shell, face.Current());
+    builder.MakeSolid(solid);
+    builder.Add(solid, shell);
+    REQUIRE(BRepTools::Write(solid, broken.path.string().c_str()));
+    json ops = json::array();
+    for (int i = 0; i < 8; ++i)  // turned a quarter about Z, 100 mm apart
+        ops.push_back({{"op", "asm_insert_component"}, {"fixed", true},
+            {"source", {{"path", (i % 2 ? broken : sound).path.string()}}},
+            {"transform", {0,-1,0,100.0 * i, 1,0,0,0, 0,0,1,0, 0,0,0,1}}});
+    doc_apply_ops(did, -1, ops, false);
+    const json report = doc_eval_model_integrity(did, json::object());
+    INFO(report.dump(1));
+    CHECK(report["complete"] == false);
+    REQUIRE(report["solids"].size() == 8);
+    CHECK(report["source_failures"].size() == 4);
+    for (int i = 0; i < 8; ++i) {
+        const json& row = report["solids"][i];
+        CHECK(row["brep_valid"] == (i % 2 == 0));
+        CHECK(row["bbox"]["max"][0].get<double>() == doctest::Approx(100.0 * i).epsilon(1e-5));
+        if (i % 2) continue;
+        CHECK(row["volume_mm3"].get<double>() == doctest::Approx(6000.0));
+        CHECK(row["centroid_mm"][0].get<double>() == doctest::Approx(100.0 * i - 10.0));
+    }
+}
+
 TEST_CASE("model integrity: replacing source geometry invalidates cached volume and distance") {
     const std::string did = doc_new("assembly", "IntegrityChangedSource").at("doc_id");
     IntegrityFixtureFile original{
