@@ -1221,7 +1221,7 @@ void releasePopup(AppState& st, const PlmItemRow& it) {
     if (H.actionErr.empty()) {
         if (kit::primaryButton(("Release rev " + it.workingRev).c_str(), !H.busy, "Releasing"))
             doRelease(st, it.itemId, false);
-    } else if (kit::dangerButton("Release anyway", !H.busy, "Releasing")) {
+    } else if (kit::primaryButton("Release anyway", !H.busy, "Releasing")) {
         doRelease(st, it.itemId, true);
     }
     ImGui::SameLine();
