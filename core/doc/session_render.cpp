@@ -791,7 +791,8 @@ template <class Plot>
 void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& p0,
                                const ProjectedVertex& p1, const ProjectedVertex& p2,
                                double clip_depth, Plot&& plot,
-                               const ScreenPoint* screen = nullptr) {
+                               const ScreenPoint* screen = nullptr, int first_row = 0,
+                               int last_row = std::numeric_limits<int>::max()) {
     const int W = vp.W, H = vp.H;
     const bool perspective = vp.perspective;
     double su0, sv0, su1, sv1, su2, sv2;
@@ -807,7 +808,9 @@ void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& 
     PixelBounds bounds;
     if (!pixel_bounds(W, H, {su0, sv0}, {su1, sv1}, {su2, sv2}, bounds)) return;
     const double x0 = bounds.x0, x1 = bounds.x1, y0 = bounds.y0, y1 = bounds.y1;
-    const int minx = bounds.minx, maxx = bounds.maxx, miny = bounds.miny, maxy = bounds.maxy;
+    const int minx = bounds.minx, maxx = bounds.maxx;
+    const int miny = std::max(bounds.miny, first_row), maxy = std::min(bounds.maxy, last_row);
+    if (miny > maxy) return;
     const double area = (su1 - su0) * (sv2 - sv0) - (su2 - su0) * (sv1 - sv0);
     if (!std::isfinite(area) || std::abs(area) < 1e-9) return;
     struct RasterEdge {
@@ -1124,8 +1127,6 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     // The principal-face query is on the last shape. Keep its winning face IDs
     // so a centroid in a bore or behind a boss never labels the wrong surface.
     std::vector<int> winner(labels.empty() ? 0 : zbuf.size());
-    int face = 0;
-    int32_t mesh_face = -1;
     if (pixels) pixels->face.assign(zbuf.size(), -1);
     long painted = 0;
     // Section cap and the nearest removed-half depth (for solid/dashed ghost edges).
@@ -1139,60 +1140,17 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         cap_body.assign((size_t)W * H, 0);
         if (section->ghost) ghost_depth.assign((size_t)W * H, -1e30);
     }
-    uint32_t triangle_cap = 0;
-    // Reuse both clipping buffers across triangles, including the ghost pass.
-    std::vector<ProjectedVertex> polygon, scratch;
-    // Projection/clipping feeds the one shared edge-function/depth raster path; this plot
-    // owns the depth test, Gouraud shade and alpha blend.
-    auto raster_triangle = [&](const ProjectedVertex& p0, const ProjectedVertex& p1,
-                               const ProjectedVertex& p2, double cr, double cg, double cb,
-                               unsigned char balpha, bool vertex_colored,
-                               const ScreenPoint* screen = nullptr) {
-        raster_projected_triangle(
-            vp, p0, p1, p2, clip_depth,
-            [&](size_t pi, double depth, double a0, double a1, double a2) {
-                if (depth > zbuf[pi]) {
-                    zbuf[pi] = depth;
-                    if (!winner.empty()) winner[pi] = face;
-                    if (pixels) pixels->face[pi] = triangle_cap ? -2 : mesh_face;
-                    // Gouraud: the diffuse term is interpolated, the base colour is flat
-                    // unless the body carries per-vertex colours.
-                    const double lam = a0 * p0.lam + a1 * p1.lam + a2 * p2.lam;
-                    double r0 = cr, g0 = cg, b0 = cb;
-                    if (vertex_colored) {
-                        r0 = a0 * p0.rgb[0] + a1 * p1.rgb[0] + a2 * p2.rgb[0];
-                        g0 = a0 * p0.rgb[1] + a1 * p1.rgb[1] + a2 * p2.rgb[1];
-                        b0 = a0 * p0.rgb[2] + a1 * p1.rgb[2] + a2 * p2.rgb[2];
-                    }
-                    const unsigned char R = (unsigned char)std::clamp(r0 * 255 * lam, 0.0, 255.0);
-                    const unsigned char G = (unsigned char)std::clamp(g0 * 255 * lam, 0.0, 255.0);
-                    const unsigned char B = (unsigned char)std::clamp(b0 * 255 * lam, 0.0, 255.0);
-                    if (balpha >= 255) {
-                        img[pi * 3] = R; img[pi * 3 + 1] = G; img[pi * 3 + 2] = B;
-                    } else {
-                        const int a = balpha, ia = 255 - balpha;
-                        img[pi * 3] = (unsigned char)((a * R + ia * img[pi * 3]) / 255);
-                        img[pi * 3 + 1] = (unsigned char)((a * G + ia * img[pi * 3 + 1]) / 255);
-                        img[pi * 3 + 2] = (unsigned char)((a * B + ia * img[pi * 3 + 2]) / 255);
-                    }
-                    if (section) cap_body[pi] = triangle_cap;
-                    ++painted;
-                }
-            },
-            screen);
-    };
     // Every vertex of a body in this view, shared by the triangles around it.
     struct ViewVertex { double pu, pv, pd; ScreenPoint at; };
-    std::vector<ViewVertex> seen;
-    for (size_t bi = 0; bi < bodies.size(); ++bi) {
-        const aicm::AicmBody& b = bodies[bi];
-        const unsigned char balpha =
-            (body_alpha && bi < body_alpha->size()) ? (*body_alpha)[bi] : (unsigned char)255;
-        double br = b.color[0], bg = b.color[1], bb = b.color[2];
-        const float* vcol = (vertex_rgb && bi < vertex_rgb->size() &&
-                             (*vertex_rgb)[bi].size() == b.pos.size())
-                                ? (*vertex_rgb)[bi].data()
-                                : nullptr;
+    // A triangle that can cover a pixel. `whole` ones need no clipping.
+    struct ViewTriangle { size_t t; int face; uint32_t appearance; int first_row, last_row; bool whole; };
+    struct BodyView {
+        std::vector<ViewVertex> seen;
+        std::vector<ViewTriangle> triangles;
+        std::vector<unsigned char> face_tint;   // 3 bytes per FaceRec
+        std::vector<char> face_tinted;          // 1 per FaceRec
+    };
+    auto prepare_body = [&](const aicm::AicmBody& b, BodyView& view) {
         // GSL render fix — decide the orientation hue ONCE per B-REP FACE, not per triangle.
         // The old code fed each triangle's own geometric normal to orient_tint, so a single
         // curved face (whose triangles point every which way) came back SPLATTERED with
@@ -1203,8 +1161,10 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         // FaceRec (raw mesh imports) fall back to the per-triangle path inside the loop.
         const size_t ntri = b.idx.size() / 3;
         std::vector<int> face_of_tri(ntri, -1);
-        std::vector<unsigned char> face_tint;   // 3 bytes per FaceRec
-        std::vector<char> face_tinted;          // 1 per FaceRec
+        std::vector<unsigned char>& face_tint = view.face_tint;
+        std::vector<char>& face_tinted = view.face_tinted;
+        face_tint.clear();
+        face_tinted.clear();
         face_tint.reserve(b.faces.size() * 3);
         face_tinted.reserve(b.faces.size());
         for (size_t fi = 0; fi < b.faces.size(); ++fi) {
@@ -1236,25 +1196,26 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             face_tint.push_back(tint[0]); face_tint.push_back(tint[1]); face_tint.push_back(tint[2]);
             face_tinted.push_back(tinted ? 1 : 0);
         }
+        std::vector<ViewVertex>& seen = view.seen;
         seen.resize(b.pos.size() / 3);
         for (size_t v = 0; v < seen.size(); ++v) {
             ViewVertex& q = seen[v];
             proj(b.pos[3 * v], b.pos[3 * v + 1], b.pos[3 * v + 2], q.pu, q.pv, q.pd);
             toScreen(q.pu, q.pv, q.pd, q.at.x, q.at.y);
         }
+        const auto inside = [&](const ViewVertex& q) {
+            return inside_frustum(vp, {q.pu, q.pv, q.pd, 0});
+        };
+        view.triangles.clear();
         size_t appearance_index = 0;
         for (size_t t = 0; t + 2 < b.idx.size(); t += 3) {
             uint32_t i0 = b.idx[t], i1 = b.idx[t + 1], i2 = b.idx[t + 2];
             if (3u * i0 + 2 >= b.pos.size() || 3u * i1 + 2 >= b.pos.size() ||
                 3u * i2 + 2 >= b.pos.size())
                 continue;
-            ProjectedVertex p0, p1, p2;
-            p0.pu = seen[i0].pu; p0.pv = seen[i0].pv; p0.pd = seen[i0].pd;
-            p1.pu = seen[i1].pu; p1.pv = seen[i1].pv; p1.pd = seen[i1].pd;
-            p2.pu = seen[i2].pu; p2.pv = seen[i2].pv; p2.pd = seen[i2].pd;
-            const ScreenPoint screen[3] = {seen[i0].at, seen[i1].at, seen[i2].at};
-            const bool whole = !section && (!perspective || (inside_frustum(vp, p0) &&
-                                            inside_frustum(vp, p1) && inside_frustum(vp, p2)));
+            const bool in_frame = !perspective || (inside(seen[i0]) && inside(seen[i1]) &&
+                                                   inside(seen[i2]));
+            const bool whole = in_frame && !section;
             const int fidx = (t / 3 < face_of_tri.size()) ? face_of_tri[t / 3] : -1;
             if (fidx >= 0) {
                 const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
@@ -1264,95 +1225,212 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                     ++appearance_index;
             }
             PixelBounds bounds;
-            if (whole && !pixel_bounds(W, H, screen[0], screen[1], screen[2], bounds)) continue;
-            RV3 w0{b.pos[3 * i0], b.pos[3 * i0 + 1], b.pos[3 * i0 + 2]};
-            RV3 w1{b.pos[3 * i1], b.pos[3 * i1 + 1], b.pos[3 * i1 + 2]};
-            RV3 w2{b.pos[3 * i2], b.pos[3 * i2 + 1], b.pos[3 * i2 + 2]};
-            RV3 fn = rnorm(rcross(rsub(w1, w0), rsub(w2, w0)));
-            // Diffuse term per VERTEX when the body carries shading normals (`nrm`, filled by
-            // core/geom/tessellate.cpp — smooth across a tessellated cylinder/fillet/tread and
-            // split at creases), so a curved band reads as curved instead of as facets. Bodies
-            // without normals keep the flat geometric term byte-for-byte.
-            const bool smooth = b.nrm.size() == b.pos.size();
-            const auto vertex_lam = [&](uint32_t vi) {
-                const RV3 n = smooth ? rnorm(RV3{b.nrm[3 * vi], b.nrm[3 * vi + 1],
-                                                 b.nrm[3 * vi + 2]})
-                                     : fn;
-                return 0.35 + 0.65 * std::max(0.0, std::abs(rdot(n, light)));
-            };
-            const double lam0 = vertex_lam(i0), lam1 = vertex_lam(i1), lam2 = vertex_lam(i2);
-            // Orientation colour-coding: blend a flat principal face toward its direction hue
-            // (curved/oblique faces stay the neutral body colour) so the vision model can read
-            // which way each face points at a glance.
-            double cr = br, cg = bg, cb = bb;
-            unsigned char tint[3];
-            bool use_tint = false;
-            face = (bi + 1 == bodies.size() && fidx >= 0) ? (int)b.faces[fidx].face_id : 0;
-            if (pixels) mesh_face = fidx >= 0 ? pixels->faces + fidx : -1;
-            if (fidx >= 0) {
-                const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
-                if (appearance_index < b.appearance_regions.size() &&
-                    b.appearance_regions[appearance_index].first_face <= face_id) {
-                    const auto& appearance = b.appearance_regions[appearance_index];
-                    cr = appearance.color[0];
-                    cg = appearance.color[1];
-                    cb = appearance.color[2];
-                }
-                // Per-FACE decision (kills the curved-face blotch): use the face's precomputed hue.
-                if (face_tinted[fidx]) {
-                    tint[0] = face_tint[3 * fidx];
-                    tint[1] = face_tint[3 * fidx + 1];
-                    tint[2] = face_tint[3 * fidx + 2];
-                    use_tint = true;
-                }
-            } else if (orient_tint(fn.x, fn.y, fn.z, tint)) {
-                use_tint = true;  // raw mesh body (no FaceRec) -> legacy per-triangle behaviour
-            }
-            if (use_tint && annotate && !vcol) {  // tint is an annotation — off for clean shots
-                const double mix = 0.55;
-                cr = (1 - mix) * cr + mix * (tint[0] / 255.0);
-                cg = (1 - mix) * cg + mix * (tint[1] / 255.0);
-                cb = (1 - mix) * cb + mix * (tint[2] / 255.0);
-            }
-            p0.lam = lam0; p1.lam = lam1; p2.lam = lam2;
-            if (vcol)
-                for (int c = 0; c < 3; ++c) {
-                    p0.rgb[c] = vcol[3 * i0 + c];
-                    p1.rgb[c] = vcol[3 * i1 + c];
-                    p2.rgb[c] = vcol[3 * i2 + c];
-                }
+            int first_row = 0, last_row = H - 1;
             if (whole) {
-                raster_triangle(p0, p1, p2, cr, cg, cb, balpha, vcol != nullptr, screen);
-                continue;
+                if (!pixel_bounds(W, H, seen[i0].at, seen[i1].at, seen[i2].at, bounds)) continue;
+                first_row = bounds.miny;
+                last_row = bounds.maxy;
+            } else if (in_frame) {
+                // What the section leaves of it stays in these rows, but for the rounding.
+                const double y0 = seen[i0].at.y, y1 = seen[i1].at.y, y2 = seen[i2].at.y;
+                first_row = (int)std::clamp(lesser(lesser(y0, y1), y2) - 2.0, 0.0, H - 1.0);
+                last_row = (int)std::clamp(greater(greater(y0, y1), y2) + 2.0, 0.0, H - 1.0);
             }
-            polygon.assign({p0, p1, p2});
-            if (perspective) clip_to_frustum(vp, polygon, scratch);
-            if (polygon.size() < 3) continue;
-            if (section) {
-                if (section->ghost) {
-                    clip_halfspace(polygon, scratch, [&](const ProjectedVertex& p) { return cut.at(p); });
-                    const auto& removed = scratch;
-                    for (size_t k = 1; k + 1 < removed.size(); ++k)
-                        raster_projected_triangle(
-                            vp, removed[0], removed[k], removed[k + 1], clip_depth,
-                            [&](size_t pi, double depth, double, double, double) {
-                                ghost_depth[pi] = std::max(ghost_depth[pi], depth);
-                            });
-                }
-                clip_halfspace(polygon, scratch, [&](const ProjectedVertex& p) { return -cut.at(p); });
-                polygon.swap(scratch);
-                const RV3 centroid{(w0.x + w1.x + w2.x) / 3.0, (w0.y + w1.y + w2.y) / 3.0,
-                                   (w0.z + w1.z + w2.z) / 3.0};
-                triangle_cap = faces_away(vp, outward_triangle_normal(b, i0, i1, i2, fn),
-                                          centroid) ? b.body_id : 0;
-            }
-            for (size_t k = 1; k + 1 < polygon.size(); ++k)
-                raster_triangle(polygon[0], polygon[k], polygon[k + 1], cr, cg, cb, balpha,
-                                vcol != nullptr);
+            view.triangles.push_back({t, fidx, static_cast<uint32_t>(appearance_index), first_row,
+                                      last_row, whole});
         }
-        // A body without triangles has no faces in the display mesh either.
-        if (pixels && !b.pos.empty() && !b.idx.empty())
-            pixels->faces += static_cast<int32_t>(b.faces.size());
+    };
+    std::vector<int32_t> faces_before;
+    if (pixels)
+        for (const aicm::AicmBody& b : bodies) {
+            faces_before.push_back(pixels->faces);
+            // A body without triangles has no faces in the display mesh either.
+            if (!b.pos.empty() && !b.idx.empty())
+                pixels->faces += static_cast<int32_t>(b.faces.size());
+        }
+    std::vector<BodyView> prepared;
+    // Draws the prepared bodies [from, to) in the given rows, and returns the pixels painted.
+    auto draw_rows = [&](size_t from, size_t to, int first_row, int last_row) {
+        long painted = 0;
+        int face = 0;
+        int32_t mesh_face = -1;
+        uint32_t triangle_cap = 0;
+        // Reuse both clipping buffers across triangles, including the ghost pass.
+        std::vector<ProjectedVertex> polygon, scratch;
+        // Projection/clipping feeds the one shared edge-function/depth raster path; this plot
+        // owns the depth test, Gouraud shade and alpha blend.
+        auto raster_triangle = [&](const ProjectedVertex& p0, const ProjectedVertex& p1,
+                                   const ProjectedVertex& p2, double cr, double cg, double cb,
+                                   unsigned char balpha, bool vertex_colored,
+                                   const ScreenPoint* screen = nullptr) {
+            raster_projected_triangle(
+                vp, p0, p1, p2, clip_depth,
+                [&](size_t pi, double depth, double a0, double a1, double a2) {
+                    if (depth > zbuf[pi]) {
+                        zbuf[pi] = depth;
+                        if (!winner.empty()) winner[pi] = face;
+                        if (pixels) pixels->face[pi] = triangle_cap ? -2 : mesh_face;
+                        // Gouraud: the diffuse term is interpolated, the base colour is flat
+                        // unless the body carries per-vertex colours.
+                        const double lam = a0 * p0.lam + a1 * p1.lam + a2 * p2.lam;
+                        double r0 = cr, g0 = cg, b0 = cb;
+                        if (vertex_colored) {
+                            r0 = a0 * p0.rgb[0] + a1 * p1.rgb[0] + a2 * p2.rgb[0];
+                            g0 = a0 * p0.rgb[1] + a1 * p1.rgb[1] + a2 * p2.rgb[1];
+                            b0 = a0 * p0.rgb[2] + a1 * p1.rgb[2] + a2 * p2.rgb[2];
+                        }
+                        const unsigned char R = (unsigned char)std::clamp(r0 * 255 * lam, 0.0, 255.0);
+                        const unsigned char G = (unsigned char)std::clamp(g0 * 255 * lam, 0.0, 255.0);
+                        const unsigned char B = (unsigned char)std::clamp(b0 * 255 * lam, 0.0, 255.0);
+                        if (balpha >= 255) {
+                            img[pi * 3] = R; img[pi * 3 + 1] = G; img[pi * 3 + 2] = B;
+                        } else {
+                            const int a = balpha, ia = 255 - balpha;
+                            img[pi * 3] = (unsigned char)((a * R + ia * img[pi * 3]) / 255);
+                            img[pi * 3 + 1] = (unsigned char)((a * G + ia * img[pi * 3 + 1]) / 255);
+                            img[pi * 3 + 2] = (unsigned char)((a * B + ia * img[pi * 3 + 2]) / 255);
+                        }
+                        if (section) cap_body[pi] = triangle_cap;
+                        ++painted;
+                    }
+                },
+                screen, first_row, last_row);
+        };
+        for (size_t bi = from; bi < to; ++bi) {
+            const aicm::AicmBody& b = bodies[bi];
+            const BodyView& body_view = prepared[bi - from];
+            const std::vector<ViewVertex>& seen = body_view.seen;
+            const std::vector<unsigned char>& face_tint = body_view.face_tint;
+            const std::vector<char>& face_tinted = body_view.face_tinted;
+            const unsigned char balpha =
+                (body_alpha && bi < body_alpha->size()) ? (*body_alpha)[bi] : (unsigned char)255;
+            double br = b.color[0], bg = b.color[1], bb = b.color[2];
+            const float* vcol = (vertex_rgb && bi < vertex_rgb->size() &&
+                                 (*vertex_rgb)[bi].size() == b.pos.size())
+                                    ? (*vertex_rgb)[bi].data()
+                                    : nullptr;
+            for (const ViewTriangle& triangle : body_view.triangles) {
+                if (triangle.first_row > last_row || triangle.last_row < first_row) continue;
+                const size_t t = triangle.t;
+                const int fidx = triangle.face;
+                const size_t appearance_index = triangle.appearance;
+                const bool whole = triangle.whole;
+                const uint32_t i0 = b.idx[t], i1 = b.idx[t + 1], i2 = b.idx[t + 2];
+                ProjectedVertex p0, p1, p2;
+                p0.pu = seen[i0].pu; p0.pv = seen[i0].pv; p0.pd = seen[i0].pd;
+                p1.pu = seen[i1].pu; p1.pv = seen[i1].pv; p1.pd = seen[i1].pd;
+                p2.pu = seen[i2].pu; p2.pv = seen[i2].pv; p2.pd = seen[i2].pd;
+                const ScreenPoint screen[3] = {seen[i0].at, seen[i1].at, seen[i2].at};
+                RV3 w0{b.pos[3 * i0], b.pos[3 * i0 + 1], b.pos[3 * i0 + 2]};
+                RV3 w1{b.pos[3 * i1], b.pos[3 * i1 + 1], b.pos[3 * i1 + 2]};
+                RV3 w2{b.pos[3 * i2], b.pos[3 * i2 + 1], b.pos[3 * i2 + 2]};
+                RV3 fn = rnorm(rcross(rsub(w1, w0), rsub(w2, w0)));
+                // Diffuse term per VERTEX when the body carries shading normals (`nrm`, filled by
+                // core/geom/tessellate.cpp — smooth across a tessellated cylinder/fillet/tread and
+                // split at creases), so a curved band reads as curved instead of as facets. Bodies
+                // without normals keep the flat geometric term byte-for-byte.
+                const bool smooth = b.nrm.size() == b.pos.size();
+                const auto vertex_lam = [&](uint32_t vi) {
+                    const RV3 n = smooth ? rnorm(RV3{b.nrm[3 * vi], b.nrm[3 * vi + 1],
+                                                     b.nrm[3 * vi + 2]})
+                                         : fn;
+                    return 0.35 + 0.65 * std::max(0.0, std::abs(rdot(n, light)));
+                };
+                const double lam0 = vertex_lam(i0), lam1 = vertex_lam(i1), lam2 = vertex_lam(i2);
+                // Orientation colour-coding: blend a flat principal face toward its direction hue
+                // (curved/oblique faces stay the neutral body colour) so the vision model can read
+                // which way each face points at a glance.
+                double cr = br, cg = bg, cb = bb;
+                unsigned char tint[3];
+                bool use_tint = false;
+                face = (bi + 1 == bodies.size() && fidx >= 0) ? (int)b.faces[fidx].face_id : 0;
+                if (pixels) mesh_face = fidx >= 0 ? faces_before[bi] + fidx : -1;
+                if (fidx >= 0) {
+                    const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
+                    if (appearance_index < b.appearance_regions.size() &&
+                        b.appearance_regions[appearance_index].first_face <= face_id) {
+                        const auto& appearance = b.appearance_regions[appearance_index];
+                        cr = appearance.color[0];
+                        cg = appearance.color[1];
+                        cb = appearance.color[2];
+                    }
+                    // Per-FACE decision (kills the curved-face blotch): use the face's precomputed hue.
+                    if (face_tinted[fidx]) {
+                        tint[0] = face_tint[3 * fidx];
+                        tint[1] = face_tint[3 * fidx + 1];
+                        tint[2] = face_tint[3 * fidx + 2];
+                        use_tint = true;
+                    }
+                } else if (orient_tint(fn.x, fn.y, fn.z, tint)) {
+                    use_tint = true;  // raw mesh body (no FaceRec) -> legacy per-triangle behaviour
+                }
+                if (use_tint && annotate && !vcol) {  // tint is an annotation — off for clean shots
+                    const double mix = 0.55;
+                    cr = (1 - mix) * cr + mix * (tint[0] / 255.0);
+                    cg = (1 - mix) * cg + mix * (tint[1] / 255.0);
+                    cb = (1 - mix) * cb + mix * (tint[2] / 255.0);
+                }
+                p0.lam = lam0; p1.lam = lam1; p2.lam = lam2;
+                if (vcol)
+                    for (int c = 0; c < 3; ++c) {
+                        p0.rgb[c] = vcol[3 * i0 + c];
+                        p1.rgb[c] = vcol[3 * i1 + c];
+                        p2.rgb[c] = vcol[3 * i2 + c];
+                    }
+                if (whole) {
+                    raster_triangle(p0, p1, p2, cr, cg, cb, balpha, vcol != nullptr, screen);
+                    continue;
+                }
+                polygon.assign({p0, p1, p2});
+                if (perspective) clip_to_frustum(vp, polygon, scratch);
+                if (polygon.size() < 3) continue;
+                if (section) {
+                    if (section->ghost) {
+                        clip_halfspace(polygon, scratch, [&](const ProjectedVertex& p) { return cut.at(p); });
+                        const auto& removed = scratch;
+                        for (size_t k = 1; k + 1 < removed.size(); ++k)
+                            raster_projected_triangle(
+                                vp, removed[0], removed[k], removed[k + 1], clip_depth,
+                                [&](size_t pi, double depth, double, double, double) {
+                                    ghost_depth[pi] = std::max(ghost_depth[pi], depth);
+                                }, nullptr, first_row, last_row);
+                    }
+                    clip_halfspace(polygon, scratch, [&](const ProjectedVertex& p) { return -cut.at(p); });
+                    polygon.swap(scratch);
+                    const RV3 centroid{(w0.x + w1.x + w2.x) / 3.0, (w0.y + w1.y + w2.y) / 3.0,
+                                       (w0.z + w1.z + w2.z) / 3.0};
+                    triangle_cap = faces_away(vp, outward_triangle_normal(b, i0, i1, i2, fn),
+                                              centroid) ? b.body_id : 0;
+                }
+                for (size_t k = 1; k + 1 < polygon.size(); ++k)
+                    raster_triangle(polygon[0], polygon[k], polygon[k + 1], cr, cg, cb, balpha,
+                                    vcol != nullptr);
+            }
+        }
+        return painted;
+    };
+    // The bodies are prepared several at a time and then drawn in their order. A row belongs to
+    // one task, so every pixel sees the triangles in that order too. A tile of a contact sheet
+    // is a task itself, and one body at a time then stays in the cache.
+    auto& pool = chudware::pool::shared();
+    const bool alone = pool.in_worker();
+    const size_t most_vertices = alone ? 1 : 500000;
+    constexpr int kFewestRows = 16;
+    const int bands = alone ? 1 : std::clamp(H / kFewestRows, 1, pool.max_workers());
+    for (size_t from = 0, to = 0; from < bodies.size(); from = to) {
+        size_t vertices = 0;
+        while (to < bodies.size() && (to == from || vertices < most_vertices))
+            vertices += bodies[to++].pos.size() / 3;
+        if (prepared.size() < to - from) prepared.resize(to - from);
+        pool.parallel_for(static_cast<int>(to - from), [&](int i) {
+            prepare_body(bodies[from + static_cast<size_t>(i)], prepared[static_cast<size_t>(i)]);
+        });
+        std::vector<long> painted_in(static_cast<size_t>(bands), 0);
+        pool.parallel_for(bands, [&](int band) {
+            painted_in[static_cast<size_t>(band)] =
+                draw_rows(from, to, band * H / bands, (band + 1) * H / bands - 1);
+        });
+        for (long count : painted_in) painted += count;
     }
     const long paint_floor = (min_painted >= 0) ? (long)min_painted : (long)(W * H) / 400;
     if (painted < paint_floor) return false;  // ~nothing drawn — treat as failed render
@@ -1971,9 +2049,10 @@ chudware::harness::Scene doc_harness_scene(const std::string& doc_id) {
 
 // A rigidly placed world shape shares its TShape with every instance. Meshing it
 // would write placement-dependent triangulations back into the component cache.
+// `place` is the move that the caller still has to apply to the returned mesh.
 static aicm::AicmBody assembly_render_body(const Session& s, const AsmBodyOut& body,
                                            const std::optional<Eigen::Vector3d>& offset,
-                                           bool current) {
+                                           bool current, gp_Trsf& place) {
     const gp_Trsf t = placed_world_trsf(body, offset) *
                       body.shape_local.Location().Transformation();
     const bool rigid = std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative();
@@ -1997,7 +2076,7 @@ static aicm::AicmBody assembly_render_body(const Session& s, const AsmBodyOut& b
         mesh = ::geom::tessellate_body(shape, 0, {}, body.color.data(), d.lin, d.ang);
     }
     // The display and the requested render may have independent explode offsets.
-    if (rigid && t.Form() != gp_Identity) ::geom::transform_body_rigid(mesh, t);
+    place = rigid ? t : gp_Trsf();
     mesh.body_id = static_cast<uint32_t>(body.body_id);
     mesh.name = body.name;
     std::copy(body.color.begin(), body.color.end(), mesh.color);
@@ -2052,6 +2131,7 @@ static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
         const bool reuse = current();
         const auto offsets = view_explode && s.render_explode
             ? session_explode_plan(s).offsets(1.0) : std::map<std::string, Eigen::Vector3d>();
+        std::vector<gp_Trsf> places;
         if (ares)
             for (const AsmBodyOut& body : ares->bodies) {
                 if (filtered && !requested.count(body.body_id)) continue;
@@ -2059,12 +2139,19 @@ static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
                     std::optional<Eigen::Vector3d> offset;
                     if (const auto it = offsets.find(body.component_id); it != offsets.end())
                         offset = it->second;
-                    bodies.push_back(assembly_render_body(s, body, offset, reuse));
+                    gp_Trsf place;
+                    bodies.push_back(assembly_render_body(s, body, offset, reuse, place));
+                    places.push_back(place);
                 } catch (...) {
                 }
             }
         if (filtered && bodies.size() != requested.size())
             throw OpError("invalid_op", "A requested assembly body is missing or cannot be rendered");
+        // Each mesh gets its own points here, so this is most of the time for many instances.
+        chudware::pool::shared().parallel_for(static_cast<int>(bodies.size()), [&](int i) {
+            const auto k = static_cast<std::size_t>(i);
+            if (places[k].Form() != gp_Identity) ::geom::transform_body_rigid(bodies[k], places[k]);
+        });
         return bodies;
     }
     const CompileResult& r = ensure_compiled(s);
