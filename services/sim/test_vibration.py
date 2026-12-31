@@ -518,6 +518,13 @@ def test_safety_factor_limits_take_the_weaker_input_and_the_parts_own_places():
     # At a sharp inner corner the factor follows the mesh, so the rest of the part is judged.
     shaking = {"sine": {"min_fos": 0.5, "inner_corner": {"affected": ["min_fos"], "elsewhere": {"min_fos": 2.5}}}}
     assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, shaking)["passed"] is True
+    # That says nothing about how long the corner stands a changing load.
+    corner = {"affected": ["endurance_fos"], "elsewhere": {"endurance_fos": 2.0}}
+    for kind in ("sine", "random"):
+        shaking = {kind: {"endurance_fos": 1.2, "sweeps": 2, "life_factor": 9.0, "inner_corner": corner}}
+        for limit in ("min_endurance_factor", "min_life_factor"):
+            judged = evaluate_vibration_spec({limit: 1.0}, harmonic, None, shaking)["checks"][0]
+            assert judged["passed"] is False and "sharp inner corner" in judged["reason"], (kind, limit)
     # Nothing passes without the number, or with resonances missing from the band.
     for missing in (None, {}, {"error": "x"}, {"sine": {"min_fos": 3.0}, "random": {}}):
         assert evaluate_vibration_spec({"min_safety_factor": 1.5}, harmonic, None, missing)["passed"] is False

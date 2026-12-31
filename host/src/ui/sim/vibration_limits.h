@@ -120,7 +120,8 @@ inline Limits limits(const nlohmann::json &verdict) {
       out.open = true;
       const std::string why = c.contains("reason") && c["reason"].is_string() ? c["reason"].get<std::string>() : std::string();
       add(open, name + " " + actual + where + " is " + (factor ? "above " : "under ") + limit +
-                    (why.find("material with directions") != std::string::npos || why.find("thin facing") != std::string::npos ? ", but a core, ply or facing does not allow a verdict" : ", but resonances are missing"));
+                    (why.find("sharp inner corner") != std::string::npos ? ", but a sharp inner corner cracks before the rest"
+                     : why.find("material with directions") != std::string::npos || why.find("thin facing") != std::string::npos ? ", but a core, ply or facing does not allow a verdict" : ", but resonances are missing"));
     } else {
       add(held, name + " " + actual + where + ", limit " + limit);
     }
@@ -179,6 +180,7 @@ struct Strength {
   std::optional<double> lives; // and how many times as long as the vibration that is
   std::optional<double> sweeps, sweepLives; // the same for a sine that sweeps, in sweeps
   bool fails = false;
+  bool open = false; // no verdict can be given
   std::string text;
 };
 // A number of sweeps, or how many times as many: under 1, 12, 4300.
@@ -258,6 +260,15 @@ inline Strength strength(const nlohmann::json &shaking) {
       break;
     }
   out.fails = *out.fos < 1.0 || tires || wornOut;
+  // As in a fatigue study: what the rest of the part stands for ever says nothing about a sharp inner corner.
+  for (const auto &axis : along)
+    for (const char *kind : {"sine", "random"}) {
+      const char *place = axis.is_object() && axis.contains(kind) ? loosenote::blockName(axis[kind], "endurance_fos") : nullptr;
+      if (!out.fails && place && std::string_view(place) == "inner_corner") out.open = true;
+    }
+  if (out.open)
+    out.text = "The part does not yield, but there is no verdict on how long it lasts: vibration cracks it at the sharp inner "
+               "corner first. Give the corner its real radius and run again.";
   return out;
 }
 

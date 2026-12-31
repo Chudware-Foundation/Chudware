@@ -67,6 +67,7 @@ int main() {
               ln::placeText(plain, "at_mm", "max_von_mises_mpa").empty());
     // The legend compares each plotted field with its own summary value.
     CHECK(std::string(ln::fieldKey("von_mises").key) == "max_von_mises_raw_mpa");
+    CHECK(std::string(ln::fieldKey("shaking_random").key) == "max_von_mises_mpa");
     CHECK(ln::fieldKey("max_shear").factor == 0.5 && ln::fieldKey("disp_x").factor == 0.0);
     CHECK(!ln::affected(summary, ln::fieldKey("mode_1").key));
     // Legend and panel quote one number for the rest of the part, also when only the legend's own

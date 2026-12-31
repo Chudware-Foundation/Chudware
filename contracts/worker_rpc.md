@@ -5752,3 +5752,8 @@ that file one after the other as little-endian doubles, and the reply has `shape
 
 `sim_run_modal` ties each of `masses` to every node of its faces, no longer to 250 of them, except in a part that turns. The requests and replies stay as they are. The stress near such a face
 no longer depends on which nodes were taken.
+
+## No verdict on the life of a sharp inner corner that shakes (append-only, 2026-12-31)
+
+`min_endurance_factor` and `min_life_factor` of a `vibration_spec` leave a sharp inner corner out of `actual`, as before. They no longer pass when the lowest `endurance_fos` of the sine or of the
+random vibration lies at one (`inner_corner.affected`): `passed` is false and `reason` says why.

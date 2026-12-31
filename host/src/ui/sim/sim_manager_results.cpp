@@ -239,15 +239,20 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
                     kit::fmtQuantity(extreme * fromSI, unit.c_str(), 4);
   }
   // The scale runs up to a value that is not the part's own: say so, with the value elsewhere.
-  const nlohmann::json &resultSummary =
-      s.type == StudyType::ThermalFea && s.advResult.contains("summary") ? s.advResult["summary"]
-                                                                        : s.resultSummary;
   loosenote::FieldKey loose = loosenote::fieldKey(st.activeScalarField);
+  const std::string shaken = st.activeScalarField.rfind("shaking_", 0) == 0 ? st.activeScalarField.substr(8) : "";
+  const bool ofShaking = !shaken.empty() && s.advResult.contains("shaking") && s.advResult["shaking"].contains(shaken);
+  const nlohmann::json &resultSummary =
+      ofShaking ? s.advResult["shaking"][shaken]
+      : s.type == StudyType::ThermalFea && s.advResult.contains("summary") ? s.advResult["summary"]
+                                                                          : s.resultSummary;
+  if (ofShaking && resultSummary.value("max_von_mises_raw_mpa", 0.0) > 1.0001 * resultSummary.value("max_von_mises_mpa", 0.0))
+    loose = {}; // the highest value in the picture lies beside a support
   if (s.type == StudyType::ThermalFea && st.activeScalarField == "temperature")
     loose = {resultSummary.contains("final_max_temp_c") ? "final_max_temp_c" : "max_temp_c", 1.0};
   const bool fatigueLoose = s.type == StudyType::Fatigue &&
                             loosenote::affected(resultSummary, "crit_sigma_a");
-  if (fatigueLoose || loosenote::affected(resultSummary, loose.key)) {
+  if (fatigueLoose || (*loose.key && loosenote::affected(resultSummary, loose.key))) {
     const char *where =
         loosenote::words(resultSummary, fatigueLoose ? "crit_sigma_a" : loose.key).where;
     std::string note = std::string(lowest ? "Lowest" : "Highest") + ": " + where;
@@ -2213,7 +2218,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                          "For cores, plies and thin facings: the strength in each direction, or the compression at which a facing may wrinkle, against the highest stress while the part shakes."});
       if (strength.endures)
         chips.push_back({"Endless-life factor", factorText(*strength.endures),
-                         *strength.endures >= 1.0 ? kit::Tone::Ok : strength.fails ? kit::Tone::Err : kit::Tone::Neutral,
+                         strength.open ? kit::Tone::Neutral : *strength.endures >= 1.0 ? kit::Tone::Ok : strength.fails ? kit::Tone::Err : kit::Tone::Neutral,
                          "What the material stands for ever, with a machined surface, against the highest stress "
                          "while the part shakes. Steady tension lowers it. Below 1 it cracks after some time."});
       if (strength.life)
@@ -2247,6 +2252,8 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         verdict = says + " " + verdict;
       if (limits.over || limits.open || strength.fails || joint == "fail")
         status = kit::Status::Failed;
+      else if (strength.open)
+        status = kit::Status::Retry;
     } else if (s.type == StudyType::ThermalFea && haveRes) {
       const auto sm = res.value("summary", nlohmann::json::object());
       double tmax = 0.0;

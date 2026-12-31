@@ -599,6 +599,11 @@ def evaluate_vibration_spec(
             ok = check["passed"] = False
             check["reason"] = (f"a core, a ply or a thin facing has a factor of only {beside:.3g} beside a held face (directional.fos_raw): "
                                "see the warning")
+        elif ok and name != "min_fos" and any(block and loose_elements.block_name(block, "endurance_fos") == "inner_corner"
+                                              for block in ((shaking or {}).get("sine"), (shaking or {}).get("random"))):
+            ok = check["passed"] = False
+            check["reason"] = ("a changing load cracks the part at the sharp inner corner first, and this value leaves the corner out: "
+                               "give it its real radius")
         checks.append(check)
         passed = passed and ok
     for joint, what in (("bolts", "a bolt or its joint"), ("welds", "a weld"), ("directional", "a core, a ply or a thin facing")):

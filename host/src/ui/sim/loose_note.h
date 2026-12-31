@@ -178,7 +178,10 @@ inline FieldKey fieldKey(const std::string &field) {
                  {"abs_principal", {"max_abs_principal_mpa", 1.0}},
                  {"p1", {"max_principal_mpa", 0.0}},
                  {"p3", {"min_principal_mpa", 0.0}},
-                 {"temperature_peak", {"max_temp_c", 1.0}}};
+                 {"temperature_peak", {"max_temp_c", 1.0}},
+                 {"shaking_sine", {"max_von_mises_mpa", 1.0}}, // of that part of the "shaking" block
+                 {"shaking_random", {"max_von_mises_mpa", 1.0}},
+                 {"shaking_shock", {"max_von_mises_mpa", 1.0}}};
   for (const auto &entry : kFields)
     if (field == entry.field)
       return entry.key;

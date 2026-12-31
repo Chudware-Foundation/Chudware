@@ -359,7 +359,8 @@ run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_
               counted (peak_parts_mpa) and steady tension lowers the endurance limit. With bolts
               the stress of their preload counts too, except what is pressed together under head and nut.
   vibration_spec {"max_peak_accel_g": g, "max_grms": g, "min_safety_factor": x,
-    "min_endurance_factor": x, "min_life_factor": x} → pass/fail verdict (DAG-gateable).
+    "min_endurance_factor": x, "min_life_factor": x} → pass/fail verdict (DAG-gateable). The last
+    two do not pass while the lowest endurance_fos lies at a sharp inner corner: draw its radius.
   zeta damping default 0.02 (2%) — an ASSUMPTION, always echoed in the result. Stress at a
   resonance scales with 1/zeta: use a measured value before you rely on it. When it was measured
   at several frequencies, damping_levels=[[f_hz, ratio], ...] gives each mode its own.

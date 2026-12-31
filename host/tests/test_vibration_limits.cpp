@@ -45,6 +45,11 @@ int main() {
   r = verdict(json::array({entry("min_safety_factor", 1.5, 3.0, false)}));
   check(r.text == "Not confirmed: safety factor 3 is above 1.5, but resonances are missing.", "open factor", r.text);
 
+  auto cracks = entry("min_endurance_factor", 1.0, 2.0, false);
+  cracks["reason"] = "a changing load cracks the part at the sharp inner corner first";
+  r = verdict(json::array({cracks}));
+  check(r.open && r.text == "Not confirmed: endless-life factor 2 is above 1, but a sharp inner corner cracks before the rest.", "open corner", r.text);
+
   using ui::vibration::strength;
   {  // a core is judged by itself, and fails the part
     const nlohmann::json shaking = {{"sine", {{"min_fos", 3.0}, {"directional", {{"verdict", "fail"}, {"headline", "It breaks."}, {"fos", 0.8}}}}}};
@@ -64,6 +69,21 @@ int main() {
   // At a sharp inner corner the value follows the mesh: the rest of the part decides.
   part = strength({{"sine", {{"min_fos", 0.5}, {"inner_corner", {{"affected", {"min_fos"}}, {"elsewhere", {{"min_fos", 2.5}}}}}}}});
   check(!part.fails && *part.fos == 2.5 && part.text == "The part does not yield while it shakes.", "corner", part.text);
+
+  // But nothing says that it stands a changing load for ever, unless the corner is as far from cracking as the rest.
+  json corner = {{"random", {{"min_fos", 3.0}, {"endurance_fos", 0.9}, {"life_s", 4e4},
+                             {"inner_corner", {{"affected", {"min_fos", "endurance_fos", "life_s"}},
+                                               {"elsewhere", {{"min_fos", 6.0}, {"endurance_fos", 2.0}, {"life_s", 1e9}}}}}}}};
+  part = strength(corner);
+  check(!part.fails && part.open && *part.endures == 2.0 && part.text.find("no verdict on how long it lasts") != std::string::npos, "corner in vibration", part.text);
+  corner["random"]["inner_corner"]["elsewhere"]["endurance_fos"] = 0.8;
+  corner["random"]["inner_corner"]["elsewhere"]["life_s"] = 720.0;
+  part = strength(corner);
+  check(part.fails && !part.open && part.text.find("cracks after about 12 min") != std::string::npos, "the rest cracks too", part.text);
+  corner["random"]["inner_corner"] = {{"affected", {"max_von_mises_mpa"}}, {"elsewhere", {{"max_von_mises_mpa", 1.0}}}};
+  corner["random"]["endurance_fos"] = 15.0;
+  part = strength(corner);
+  check(!part.open && part.text == "The part carries this vibration for as long as it lasts.", "a corner that is far from cracking", part.text);
 
   // Random vibration has an end. A part that lasts four times as long passes, if the sine does not tire it.
   json tiring = {{"sine", {{"min_fos", 3.0}, {"endurance_fos", 1.4}}},
