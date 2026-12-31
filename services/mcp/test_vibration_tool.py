@@ -205,7 +205,7 @@ def test_accelerometers_and_the_element_size_reach_the_solver_and_answer(freq_to
         out = _fake_cb_call(method, params)
         if method == "sim_run_modal":
             asked.update(params["study"])
-            out["shaking"] = {"response_at": [{"node": 1, "at_mm": [1.0, 2.0, 3.0]}]}
+            out["shaking"] = {"response_at": [{"node": 1, "at_mm": [1.0, 2.0, 3.0], "weights": [[1, 1.0]]}]}
         return out
 
     monkeypatch.setattr(cad_tools.cb, "call", call)

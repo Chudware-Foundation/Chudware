@@ -228,6 +228,27 @@ json own_value(const json& summary, const char* key) {
     return summary.value(key, json());
 }
 
+std::string name_of_extreme(const std::string& key) {
+    static const std::map<std::string, const char*> names = {
+        {"max_von_mises_mpa", "peak stress"},
+        {"max_von_mises_raw_mpa", "peak stress of the whole part"},
+        {"max_principal_mpa", "highest tension"},
+        {"min_principal_mpa", "highest compression"},
+        {"max_shear_mpa", "highest shear stress"},
+        {"max_abs_principal_mpa", "highest tension or compression"},
+        {"max_tresca_mpa", "highest Tresca stress"},
+        {"max_disp_mm", "largest movement"},
+        {"min_fos", "lowest safety factor"},
+        {"min_fos_raw", "lowest safety factor of the whole part"},
+        {"min_fos_tresca", "lowest safety factor by Tresca"},
+        {"min_fos_rankine", "lowest safety factor by Rankine"},
+        {"endurance_fos", "lowest endless-life factor"},
+        {"life_s", "shortest life"},
+        {"life_sweeps", "shortest life"}};
+    const auto found = names.find(key);
+    return found != names.end() ? found->second : key;
+}
+
 MarkedExtremes mark_extremes(json& summary, const char* block, const std::vector<std::uint8_t>& zone,
                              const std::vector<double>& points,
                              const std::vector<SummaryExtreme>& extremes,
@@ -310,8 +331,8 @@ std::string mark_loose_extremes(json& summary, const std::vector<std::uint8_t>& 
         });
     if (marked.first_key.empty()) return {};
     return "loose_elements: a headline value of this result lies where the mesh has loose "
-           "elements, which hang on the part by their corners only. " + marked.first_key + ": " +
-           marked.first_note + " Use a smaller element size and compare before relying on it.";
+           "elements, which hang on the part by their corners only. The " + name_of_extreme(marked.first_key) + " l" +
+           marked.first_note.substr(1) + " Use a smaller element size and compare before relying on it.";
 }
 
 }  // namespace chudware::sim

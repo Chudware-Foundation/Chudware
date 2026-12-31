@@ -27,6 +27,7 @@
 #include <cmath>
 #include <filesystem>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -369,4 +370,47 @@ TEST_CASE("fatigue life and adaptive refinement carry the mark on") {
   REQUIRE_MESSAGE(refined.value("ok", false), refined.value("error", ""));
   CHECK(refined["summary"].contains("inner_corner"));
   CHECK_FALSE(warning(refined).empty());
+}
+
+TEST_CASE("an accelerometer anywhere on a part with an inner corner is taken, and reads at its own place") {
+  const Part part(bracket(), "chudware_inner_corner_shaken.step");
+  json shaken = part.bent(8.0);
+  shaken.erase("loads");
+  json places = json::array();
+  for (int i = 0; i < 12; ++i) places.push_back({40.0 - 1.7 * i, 0.0, i % 2 ? 5.0 : kDepth});
+  shaken["base_motion"] = {{"direction", {0, 1, 0}}, {"accel_g", 1.0}, {"sweep_hz", {20.0, 5000.0}}, {"response_at", places}};
+  const json out = fea_run_modal(shaken, 3);
+  REQUIRE_MESSAGE(out.value("ok", false), out.value("error", ""));
+  const json& read = out["shaking"]["response_at"];
+  REQUIRE(read.size() == places.size());
+  for (std::size_t i = 0; i < places.size(); ++i)
+    for (int k = 0; k < 3; ++k) CHECK(read[i]["at_mm"][k].get<double>() == doctest::Approx(places[i][k].get<double>()).epsilon(1e-6));
+  // The size that stands for the whole mesh is that of its large elements, not of the many small ones at the corner.
+  MeshOptions options;
+  options.order = 2;
+  options.target_size_mm = 3.0;
+  const MeshOut plain = mesh_step(part.path.string(), options);
+  options.inner_corner_ratio = 4.0;
+  const MeshOut fine = mesh_step(part.path.string(), options);
+  REQUIRE(plain.ok);
+  REQUIRE(fine.ok);
+  CAPTURE(plain.edge_typical_mm);
+  CAPTURE(fine.edge_typical_mm);
+  CHECK(fine.edge_median_mm < 0.85 * plain.edge_median_mm);
+  CHECK(fine.edge_typical_mm > 0.95 * plain.edge_typical_mm);
+}
+
+TEST_CASE("the warning about an inner corner names a life and a safety factor in words") {
+  const std::vector<InnerEdge> edges = {[] { InnerEdge e; e.material_deg = 270.0; return e; }()};
+  const InnerCornerZone zone{{0, -1}, {0.0, 5.0}};
+  for (const auto& [key, says, rest] : {std::tuple{"life_s", "the shortest life lies", "it is 90 s."}, {"life_sweeps", "the shortest life lies", "it is 90 sweeps."},
+                                        {"endurance_fos", "the lowest endless-life factor lies", "it is 90."}}) {
+    const std::vector<double> field = {10.0, 90.0};
+    json summary = {{key, 10.0}};
+    const std::string text = mark_inner_corner(summary, zone, edges, {0, 0, 0, 5, 0, 0}, {{key, &field, false}});
+    CAPTURE(text);
+    CHECK(text.find(says) != std::string::npos);
+    CHECK(text.find("raises the stress by up to 37 %") != std::string::npos);
+    CHECK(text.find(rest) != std::string::npos);
+  }
 }

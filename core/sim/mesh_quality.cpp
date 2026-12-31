@@ -180,6 +180,26 @@ void measure_edges(MeshOut &out) {
   out.edge_median_mm = *middle;
   if (lengths.size()%2 == 0)
     out.edge_median_mm = 0.5 * (*middle + *std::max_element(lengths.begin(), middle));
+  std::vector<std::pair<double, double>> elements;  // mean edge, volume
+  double whole = 0.0;
+  for (std::size_t e = 0; e < out.tets.size(); e += out.nodes_per_elem) {
+    const int *n = &out.tets[e];
+    double sum = 0.0;
+    for (int a = 0; a < 4; ++a)
+      for (int b = a + 1; b < 4; ++b) sum += edge_len(out.points, n[a], n[b]);
+    const auto side = [&](int k, int c) { return out.points[3 * n[k] + c] - out.points[3 * n[0] + c]; };
+    const double volume = std::abs(side(1, 0) * (side(2, 1) * side(3, 2) - side(2, 2) * side(3, 1)) -
+                                   side(1, 1) * (side(2, 0) * side(3, 2) - side(2, 2) * side(3, 0)) +
+                                   side(1, 2) * (side(2, 0) * side(3, 1) - side(2, 1) * side(3, 0)));
+    elements.push_back({sum / 6.0, volume});
+    whole += volume;
+  }
+  std::sort(elements.begin(), elements.end());
+  double so_far = 0.0;
+  for (const auto &[edge, volume] : elements) {
+    out.edge_typical_mm = edge;
+    if ((so_far += volume) >= 0.5 * whole) break;
+  }
 }
 
 // THE tet shape metrics (mesher.h TetShape). Both are volume-over-edge-lengths

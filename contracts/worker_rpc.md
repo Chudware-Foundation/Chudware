@@ -5735,3 +5735,9 @@ nodes than a mesh made without a study. `inner_corner_ratio?: number` in the stu
 `sim_mesh` also reads `bolts`, `contact`, `interfaces`, `bond_gap_mm` and `welds` as a study has them. `for_study?: "static" | "vibration"` says what the mesh is for: `sim_run_static`
 and `sim_run_fatigue`, whose bolts may take more nodes, or `sim_run_modal`, which keeps welded parts apart. With these and `inner_corner_ratio` it gives the mesh that the study is solved on, unless memory makes the study choose
 a coarser one.
+
+## An accelerometer reads at its own place (append-only, 2026-12-31)
+
+`shaking.response_at[]` gives in `at_mm` the place on the part nearest to the point asked for, no longer the nearest node, and `weights: [[node, share], ...]`: a value there is the
+sum over these nodes. `node` is the nearest one of that element. A point is refused when the part itself, not a node of it, is farther away than twice the typical element edge.
+`sim_freq_response` takes in `at_nodes`, for each place, a node or such a list of shares.

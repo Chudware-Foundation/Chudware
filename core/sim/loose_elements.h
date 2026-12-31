@@ -47,6 +47,9 @@ LooseSelections check_loose_selections(const nlohmann::json& study, const LooseT
                                        const std::function<std::vector<int>(const nlohmann::json&)>& nodes_of);
 
 // One scalar of a result summary and the nodal field it is the extreme of.
+// A headline value of a summary as a person would call it: "shortest life" for life_s.
+std::string name_of_extreme(const std::string& key);
+
 struct SummaryExtreme {
     const char* key;
     const std::vector<double>* field;

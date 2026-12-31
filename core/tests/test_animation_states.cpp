@@ -18,6 +18,8 @@
 
 #include "sim/fea_run.h"
 #include "sim/load_path.h"
+#include "sim/mesher.h"
+#include "sim/part_place.h"
 
 using namespace chudware::sim;
 using nlohmann::json;
@@ -223,7 +225,7 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   CHECK_FALSE(sine.contains("peak_parts_mpa"));
   CHECK_FALSE(out["shaking"].contains("response_at"));
 
-  // Accelerometers sit on the nodes nearest to where they were asked for, and none beside the part.
+  // Accelerometers sit on the part, where they were asked for or nearest to it, and none beside it.
   json watched = shaken;
   watched["base_motion"]["response_at"] = json::array({{60.1, 10.0, 10.0}, {30.0, 5.0, 10.0}});
   const json seen = fea_run_modal(watched, 3);
@@ -232,6 +234,11 @@ TEST_CASE("a modal study with shaking supports reports stress, and refuses what 
   const json& corner = seen["shaking"]["response_at"][0];
   CHECK(corner["node"].get<std::size_t>() < seen["n_nodes"].get<std::size_t>());
   for (const auto& [axis, mm] : {std::pair{0, 60.0}, {1, 10.0}, {2, 10.0}}) CHECK(corner["at_mm"][axis].get<double>() == doctest::Approx(mm));
+  const json& between = seen["shaking"]["response_at"][1];
+  double shares = 0.0;
+  for (const json& w : between["weights"]) shares += w[1].get<double>();
+  CHECK(shares == doctest::Approx(1.0));
+  for (const auto& [axis, mm] : {std::pair{0, 30.0}, {1, 5.0}, {2, 10.0}}) CHECK(between["at_mm"][axis].get<double>() == doctest::Approx(mm));
   watched["base_motion"]["response_at"] = json::array({{100.0, 10.0, 10.0}, {30.0, 5.0, 10.0}});
   CHECK(has(fea_run_modal(watched, 3).value("error", ""), "away from the part"));
 
@@ -344,4 +351,33 @@ TEST_CASE("the file of a modal study names the frequency of each shape") {
   CHECK(has(file_text(), "Name=\"freqs_hz\" NumberOfTuples=\"2\""));
   std::filesystem::remove(kStep);
   std::filesystem::remove(kVtu);
+}
+
+TEST_CASE("a value between nodes is read at its own place") {
+  study();
+  for (const int order : {1, 2}) {
+    chudware::sim::MeshOptions options;
+    options.target_size_mm = 7.0;
+    options.order = order;
+    const auto mesh = chudware::sim::mesh_step(kStep.string(), options);
+    REQUIRE_MESSAGE(mesh.error.empty(), mesh.error);
+    // What the elements can follow exactly: a plane, and with ten nodes a parabola.
+    const auto field = [&](const Eigen::Vector3d& p) { return 1.0 + p.x() - 2.0 * p.y() + (order == 2 ? 0.1 * p.x() * p.x() - 0.2 * p.y() * p.z() : 0.0); };
+    const auto look = [&](const Eigen::Vector3d& p) { return chudware::sim::place_on_part(mesh.points, mesh.tets, mesh.nodes_per_elem, p); };
+    for (int i = 0; i < 60; ++i) {
+      const Eigen::Vector3d p(std::fmod(7.31 * i, 60.0), std::fmod(3.17 * i, 10.0), i % 3 ? std::fmod(1.93 * i, 10.0) : 10.0);
+      const auto place = look(p);
+      CHECK(place.away_mm < 1e-9);
+      double sum = 0.0;
+      for (const auto& [node, share] : place.weights) sum += share * field(Eigen::Vector3d::Map(&mesh.points[3 * static_cast<std::size_t>(node)]));
+      CHECK(sum == doctest::Approx(field(p)).epsilon(1e-9));
+    }
+    // Beside the part: straight off a face, an edge and a corner.
+    CHECK(look({31.0, 4.0, 13.0}).away_mm == doctest::Approx(3.0));
+    CHECK(look({31.0, 13.0, 14.0}).away_mm == doctest::Approx(5.0));
+    const auto corner = look({62.0, -1.0, 12.0});
+    CHECK(corner.away_mm == doctest::Approx(3.0));
+    REQUIRE(corner.weights.size() == 1);
+    CHECK(corner.weights[0].first == corner.node);
+  }
 }

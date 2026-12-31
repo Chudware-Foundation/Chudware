@@ -128,7 +128,7 @@ struct ShakenPart {
     const std::vector<double>& participation;  // three per mode, FeaModalResult
     const std::vector<double>& steady_shape;
     std::vector<Strength> strengths = {};
-    double edge_mm = 0.0;                          // median length of an element edge
+    double edge_mm = 0.0;                          // typical length of an element edge
     const std::vector<double>* load_shape = nullptr;  // n*3, mm: how a steady load and tight bolts move the part, if there are any
     const std::vector<double>* load_heat = nullptr;   // FeaMaterials::held_heat_mpa of that load, if it is heated
     // MPa: what tight bolts press on the metal between head and nut (LoadState::squeeze). It is left out of the stress that stays.

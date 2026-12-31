@@ -102,6 +102,7 @@ struct MeshOut {
   // Unique corner-to-corner edges, not the half-edges of tet10 mids.
   double edge_min_mm = 0.0;
   double edge_median_mm = 0.0;
+  double edge_typical_mm = 0.0;  // of the elements that fill half the part: small ones at corners and bolts do not count for more than their volume
   double edge_max_mm = 0.0;
   std::vector<MeshGovernorProbe> governor_probes;
   std::string governor_reason;

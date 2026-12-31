@@ -580,7 +580,7 @@ void SimManager::drawJointResults(AppState &st, const Study &s) {
       kit::cardEnd();
     }
   const auto directionsCard = [&](const char *id, const std::string &title, const json &report) {
-      if (kit::cardBegin(id, title.c_str(), "study_material")) {
+      if (kit::cardBegin(id, title.c_str(), "material")) {
         const std::string says = textOf(report, "headline", "");
         kit::inlineStatus(says.empty() ? "No strength was given, so it is not judged." : says.c_str(),
                           says.empty() ? kit::Tone::Warn : verdictTone(textOf(report, "verdict", "")));

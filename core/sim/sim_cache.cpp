@@ -152,7 +152,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /117: smaller elements beside sharp inner corners for frequencies and buckling; box-shaped thin parts keep two layers in each wall.
 // /118: smaller elements beside sharp inner corners in static studies too.
 // /119: smaller elements around the holes for nine to seventeen bolts too.
-constexpr const char* kCacheSchema = "chudware-simcache/119";
+// /120: accelerometers read at their own place instead of at the nearest node.
+constexpr const char* kCacheSchema = "chudware-simcache/120";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

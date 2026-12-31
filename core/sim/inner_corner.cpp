@@ -233,22 +233,17 @@ std::string mark_inner_corner(json& summary, const InnerCornerZone& zone,
     block["left_out_mm"] = std::round(away * 1e4) / 1e4;
     summary["peak_stress_converges"] = false;
     const std::string& key = marked.first_key;
-    const std::string what = key == "max_von_mises_mpa"          ? "peak stress"
-                             : key == "max_principal_mpa"        ? "highest tension"
-                             : key == "max_abs_principal_mpa"    ? "highest tension or compression"
-                             : key == "max_tresca_mpa"           ? "highest Tresca stress"
-                                                                 : "highest value of " + key;
-    std::string text = "inner_corner_peak: the " + what +
+    std::string text = "inner_corner_peak: the " + name_of_extreme(key) +
                        " lies at a sharp inner corner. The exact stress there has no limit: ";
     char part[240];
     std::snprintf(part, sizeof part,
-                  "every halving of the element size raises it by up to %.0f %%, and it gives no real "
+                  "every halving of the element size raises the stress by up to %.0f %%, and it gives no real "
                   "safety factor.",
                   rise);
     text += part;
     if (const json rest = block["elsewhere"].value(key, json()); rest.is_number()) {
         std::snprintf(part, sizeof part, " In the rest of the part it is %.4g%s.", rest.get<double>(),
-                      is_stress(key) ? " MPa" : "");
+                      is_stress(key) ? " MPa" : key == "life_s" ? " s" : key == "life_sweeps" ? " sweeps" : "");
         text += part;
     }
     return text + " A brittle part, or one under a changing load, cracks at such a corner first. To judge "

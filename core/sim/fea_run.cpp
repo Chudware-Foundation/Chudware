@@ -91,6 +91,7 @@
 #include "sim/loose_elements.h"
 #include "sim/shaking_study.h"
 #include "sim/part_movement.h"
+#include "sim/part_place.h"
 #include "sim/mesher.h"
 #include "materials/isotropic_refusal.h"
 #include "sim/directional_material.h"
@@ -240,6 +241,7 @@ struct MeshQualityFacts {
     double size_band_applied_floor_mm = 0.0;
     std::string size_band_reason = "none";
     double edge_min_mm = 0.0, edge_median_mm = 0.0, edge_max_mm = 0.0;
+    double edge_typical_mm = 0.0;  // MeshOut
     json governor;
     // ── The refined region's own quality (mesher.h MeshOut) ──────────────────
     // A local size contract is delivered by conforming bisection, which is
@@ -1402,6 +1404,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
         detail::measure_edges(probe);
         quality.edge_min_mm = probe.edge_min_mm;
         quality.edge_median_mm = probe.edge_median_mm;
+        quality.edge_typical_mm = probe.edge_typical_mm;
         quality.edge_max_mm = probe.edge_max_mm;
         quality.valid = true;
         quality.aspect_min = probe.aspect_min;
@@ -1468,6 +1471,7 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     quality.size_band_reason = mesh->size_band_reason;
     quality.edge_min_mm = mesh->edge_min_mm;
     quality.edge_median_mm = mesh->edge_median_mm;
+    quality.edge_typical_mm = mesh->edge_typical_mm;
     quality.edge_max_mm = mesh->edge_max_mm;
     quality.governor = mesh_governor_json(*mesh);
     quality.lonely_nodes_repaired = mesh->lonely_nodes_repaired;
@@ -6344,7 +6348,7 @@ static nlohmann::json fea_run_static_impl(
                     static_cast<double>(chudware::governor::budget_bytes());
                 const double room = budget - static_cast<double>(resident);
                 double size_mm = study.value("target_size_mm", 0.0);
-                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_typical_mm;
                 std::string advice;
                 if (room > 0.0 && size_mm > 0.0) {
                     // The finer of the two sizes that fit: ICCG's storage goes with
@@ -6383,7 +6387,7 @@ static nlohmann::json fea_run_static_impl(
                     "This computer is short of memory for the usual solver on this mesh, so the study "
                     "uses one that needs less. The result is just as accurate.";
                 double size_mm = study.value("target_size_mm", 0.0);
-                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_typical_mm;
                 const uint64_t direct_limit = chudware::governor::fea_element_limit(
                     chudware::governor::budget_bytes(), nodes_per_elem, 3);
                 if (direct_limit > 0 && size_mm > 0.0) {
@@ -7268,7 +7272,7 @@ static nlohmann::json fea_run_static_impl(
         r.max_von_mises_raw_mpa > 1.05 * r.max_von_mises_mpa) {
         const std::size_t peak = static_cast<std::size_t>(r.max_von_mises_raw_node);
         int nearest = -1;
-        const bool read_there = clamp_was_read(points, clamped, at_fixture.read, peak, mesh_quality.edge_median_mm, nearest);
+        const bool read_there = clamp_was_read(points, clamped, at_fixture.read, peak, mesh_quality.edge_typical_mm, nearest);
         const bool under_bead = std::find(weld_nodes.begin(), weld_nodes.end(), r.max_von_mises_raw_node) != weld_nodes.end();
         char at[96] = {0};
         std::snprintf(at, sizeof(at), "(%.4g, %.4g, %.4g) mm",
@@ -8474,7 +8478,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     TightenedParts tight;
     if (bolted && has_step) {  // tightening the bolts takes minutes, so what cannot fit is refused before
         if (const auto mesh = mesh_of_study(modal_study, mesh_options_from_study(modal_study), err); mesh && !mesh->tets.empty())
-            if (const std::string why = short_of_memory(mesh->tets, mesh->nodes_per_elem, mesh->edge_median_mm,
+            if (const std::string why = short_of_memory(mesh->tets, mesh->nodes_per_elem, mesh->edge_typical_mm,
                                                         [] { return std::vector<std::array<int, 2>>(); }); !why.empty())
                 return json{{"ok", false}, {"error", why}};
         err.clear();
@@ -8681,19 +8685,16 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         notes.push_back(text);
     }
 
-    json response_at = json::array();  // the node of the mesh nearest to each place asked for
+    json response_at = json::array();  // the place on the part nearest to each one asked for
     for (const Eigen::Vector3d& at : base_motion ? base_motion->response_at : std::vector<Eigen::Vector3d>{}) {
-        std::size_t node = 0;
-        double least = std::numeric_limits<double>::infinity();
-        for (std::size_t i = 0; i < points.size() / 3; ++i)
-            if (const double d = (Eigen::Vector3d::Map(&points[3 * i]) - at).norm(); d < least) least = d, node = i;
-        if (!(least <= 2.0 * mesh_quality.edge_median_mm)) {
+        const auto place = chudware::sim::place_on_part(points, tets, nodes_per_elem, at);
+        if (!(place.away_mm <= 2.0 * mesh_quality.edge_typical_mm)) {
             char text[200];
             std::snprintf(text, sizeof text, "fea_modal: the place [%.4g, %.4g, %.4g] mm in base_motion.response_at is %.3g mm away from the part",
-                          at.x(), at.y(), at.z(), least);
+                          at.x(), at.y(), at.z(), place.away_mm);
             return json{{"ok", false}, {"error", text}};
         }
-        response_at.push_back({{"node", node}, {"at_mm", {points[3 * node], points[3 * node + 1], points[3 * node + 2]}}});
+        response_at.push_back({{"node", place.node}, {"at_mm", {place.at.x(), place.at.y(), place.at.z()}}, {"weights", place.weights}});
     }
 
     std::vector<double> swinging_force;
@@ -8722,7 +8723,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return found;
     };
 
-    if (const std::string why = short_of_memory(tets, nodes_per_elem, mesh_quality.edge_median_mm, [&] {
+    if (const std::string why = short_of_memory(tets, nodes_per_elem, mesh_quality.edge_typical_mm, [&] {
             std::vector<std::array<int, 2>> coupled;
             const auto together = [&](const std::vector<int>& nodes) {
                 for (std::size_t i = 1; i < nodes.size(); ++i)
@@ -8813,7 +8814,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             most = hinged, named = weld.name, bead = weld.size;
         }
         // Measured against drawn beads: 18 % low to 29 % high with elements up to the size of the bead.
-        const bool coarse = mesh_quality.edge_median_mm > 1.1 * bead;
+        const bool coarse = mesh_quality.edge_typical_mm > 1.1 * bead;
         if (!modes.empty())
             warn("weld_hinge: in mode(s) " + modes + " the parts turn about a weld as on a hinge, most about " + named + ". How stiff it is "
                  "depends on the bead itself, which is not in the model, so these frequencies " +
@@ -9025,7 +9026,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             held.terms = chudware::sim::held_loads(ground.points(points), held.places, r.held_dofs, r.held_force);
             axes.push_back({more ? base_motion->more_directions[i - 1] : base_motion->direction,
                             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, factors,
-                             more ? r.more_steady_shapes[i - 1] : r.steady_shape, {}, mesh_quality.edge_median_mm,
+                             more ? r.more_steady_shapes[i - 1] : r.steady_shape, {}, mesh_quality.edge_typical_mm,
                              bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
                              heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},
                             held, std::nullopt});

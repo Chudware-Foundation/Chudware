@@ -3644,7 +3644,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         axes if isinstance(axes[0], list) else [axes], [raw.get("steady_shape"), *(raw.get("more_steady_shapes") or [])],
         spec=meta.get("vibration_spec"), shaking=shaking, sweep_hz=with_resonances(meta.get("sweep_hz") or [], freqs),
         base_accel_g=float(meta.get("base_accel_g") or 1.0), sine_levels=meta.get("sine_levels"), psd=psd,
-        at_nodes=[p["node"] for p in places], **kwargs
+        at_nodes=[p["weights"] for p in places], **kwargs
     )
     name_places(places, harm, found)
     if psd is not None:

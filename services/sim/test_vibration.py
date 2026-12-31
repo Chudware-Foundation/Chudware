@@ -561,6 +561,24 @@ def test_an_accelerometer_on_the_support_reads_the_input_and_one_on_the_part_its
         harmonic_response(**two, sweep_hz=sweep, at_nodes=[2])
 
 
+def test_an_accelerometer_between_two_nodes_reads_what_lies_between_them():
+    """Halfway between the held node and the moving one the part moves half as much, on top of the supports: in step
+    below the resonance, and a quarter turn behind at it."""
+    two = {**_sdof_mode(100.0), "mode_shapes_flat": [0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "n_nodes": 2}
+    zeta = 0.05
+    middle, = harmonic_response(**two, sweep_hz=[10.0, 100.0], zeta=zeta, at_nodes=[[[0, 0.5], [1, 0.5]]])["at"]
+
+    def answer(hz):
+        r = hz / 100.0
+        return abs(1 + 0.5 * r**2 / (1 - r**2 + 2j * zeta * r))
+
+    assert middle["accel_g"] == pytest.approx([answer(10.0), answer(100.0)], rel=1e-9)
+    noise, = random_response(**two, psd_breakpoints=[[20.0, 0.01], [2000.0, 0.01]], zeta=zeta, at_nodes=[[[0, 0.5], [1, 0.5]]])["at"]
+    step = 0.02
+    power = sum(0.01 * answer(20.0 + (i + 0.5) * step) ** 2 * step for i in range(99000))
+    assert noise["grms"] == pytest.approx(math.sqrt(power), rel=2e-3)
+
+
 def test_a_force_moves_an_oscillator_and_a_free_body_as_newton_says():
     """1 kg on a spring at 100 Hz, pushed by 9.80665 N, and the same 1 kg free with a second motion at 100 Hz."""
     import numpy as np

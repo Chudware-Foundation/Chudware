@@ -2359,7 +2359,7 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
     if (shaking.contains(kind))
       for (const char *field : {"von_mises", "movement"}) shaking[kind].erase(field); // in the overlay
   params["shaking"] = shaking;
-  for (const auto &place : shaking.value("response_at", nlohmann::json::array())) params["at_nodes"].push_back(place.value("node", 0));
+  for (const auto &place : shaking.value("response_at", nlohmann::json::array())) params["at_nodes"].push_back(place.at("weights"));
   copyNativeKeys(params, record,
                  {"zeta", "base_accel_g",
                   "sweep_hz", "sine_levels", "psd_breakpoints", "vibration_spec", "damping_levels"});
