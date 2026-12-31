@@ -624,6 +624,21 @@ Each reported cluster also worked out the bounds of every triangle again; they a
 the printability checks take 2.7 s instead of 3.3 s, and a detailed check of a tilted build, which reports up to
 100 clusters, 3.8 s instead of 13.7 s (best of alternating runs, the second on a busy computer).
 
+The bridge check looked at the whole grid of rays once for every layer that holds a ceiling. A flat underside in a
+slightly tilted build direction crosses hundreds of layers, so an ordinary plate could take minutes. The spans and the
+nearest anchors now come from the ceiling cells themselves, for all layers at once. Cylinder fits take the faces with
+equally many triangles together, and the rays skip triangles between cell centres and are shared among the threads.
+Complete `analyze_printability` answers on a busy computer:
+
+| Part, FDM | Direction | Before | After |
+|---|---|---:|---:|
+| 240 components | upright | 12.5 s | 11.4 s |
+| 240 components | on its side | 32.0 s | 11.2 s |
+| 240 components | tilted by 1.3 degrees | 43.3 s | 9.3 s |
+
+The bridge check alone, over 13 directions of a part with rounded edges, takes 6.5 s instead of 71 s. All 46 answers
+that were compared are the same.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other

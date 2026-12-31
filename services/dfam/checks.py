@@ -17,7 +17,7 @@ from scipy.sparse.csgraph import connected_components
 
 from .mesh import PrintMesh
 from .params import PrintParams
-from .geometry import BuildGeometry, depth_peel, fit_cylinder, surface_samples, voxelize, wall_thickness
+from .geometry import BuildGeometry, depth_peel, fit_cylinder_patches, surface_samples, voxelize, wall_thickness
 
 CHECK_NAMES = ("min_wall", "overhang", "bridges", "support", "small_holes", "internal_voids",
                "bed_adhesion", "build_volume")
@@ -264,17 +264,16 @@ class CheckContext:
             elif info.surf_type == 6:
                 groups.extend((group, True) for group in _smooth_groups(g, tids))
         groups.extend((group, True) for group in _smooth_groups(g, np.flatnonzero(g.mesh.tri_face < 0)))
+        fitted = fit_cylinder_patches(g, [tids for tids, _ in groups])
+        # A raw group that is no cylinder as a whole may still hold some.
+        split = [_axial_patches(g, tids) if raw and fit is None else []
+                 for (tids, raw), fit in zip(groups, fitted)]
+        parts = iter(fit_cylinder_patches(g, [patch for patches in split for patch in patches]))
         fits = []
-        for tids, raw in groups:
-            fit = fit_cylinder(g.triangles[tids].reshape(-1, 3), np.repeat(g.normals[tids], 3, axis=0))
-            if fit is not None:
-                fits.append((tids, fit))
-            elif raw:
-                for patch in _axial_patches(g, tids):
-                    fit = fit_cylinder(g.triangles[patch].reshape(-1, 3), np.repeat(g.normals[patch], 3, axis=0))
-                    if fit is not None:
-                        fits.append((patch, fit))
-        fits = [(tids, fit) for tids, fit in fits if fit["concave"]]
+        for (tids, _), fit, patches in zip(groups, fitted, split):
+            fits.append((tids, fit))
+            fits.extend((patch, next(parts)) for patch in patches)
+        fits = [(tids, fit) for tids, fit in fits if fit is not None and fit["concave"]]
         if fits:
             axes = np.array([fit["axis"] for _, fit in fits])
             centers = np.array([fit["center"] for _, fit in fits])
@@ -404,48 +403,69 @@ def min_wall(ctx: CheckContext) -> dict:
     return result
 
 
-def _material_at(peel, height: float) -> np.ndarray:
-    winding = np.zeros(np.prod(peel.shape), dtype=np.int32)
-    selected = peel.z < height - 1e-6
+def _material_below(peel, below: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Whether the column of each cell is inside material just below its height in `below`."""
     # Down-facing crossings enter material; up-facing crossings leave it.
-    crossing = getattr(peel, "_crossing_winding", -peel.sign)
-    np.add.at(winding, peel.cells[selected], crossing[selected])
-    return (winding > 0).reshape(peel.shape)
+    winding = np.r_[0, np.cumsum(getattr(peel, "_crossing_winding", -peel.sign), dtype=np.int64)]
+    first = np.searchsorted(peel.cells, cells, side="left")
+    low, high = first.copy(), np.searchsorted(peel.cells, cells, side="right")
+    # Crossings of a column come in ascending height: bisect every column at once.
+    for _ in range(int((high - low).max(initial=0)).bit_length()):
+        middle = (low + high) // 2
+        lower = (low < high) & (peel.z[np.minimum(middle, len(peel.z) - 1)] < below)
+        low = np.where(lower, middle + 1, low)
+        high = np.where(lower, high, middle)
+    return winding[low] > winding[first]
 
 
-def _opposite_spans(ceiling: np.ndarray, anchors: np.ndarray, cell: float) -> np.ndarray:
-    """Shortest opposing-anchor span along X/Y and both diagonals; reject cantilevers."""
-    best = np.full(ceiling.shape, np.inf)
-    for axis in (0, 1):
-        a = np.moveaxis(anchors, axis, 0)
-        c = np.moveaxis(ceiling, axis, 0)
-        indexes = np.arange(a.shape[0])[:, None]
-        left = np.maximum.accumulate(np.where(a, indexes, -100000), axis=0)
-        right = np.minimum.accumulate(np.where(a, indexes, 100000)[::-1], axis=0)[::-1]
-        # Reject anchors reached by crossing a gap outside this ceiling.
-        barrier_left = np.maximum.accumulate(np.where(~(a | c), indexes, -100000), axis=0)
-        barrier_right = np.minimum.accumulate(np.where(~(a | c), indexes, 100000)[::-1], axis=0)[::-1]
-        valid = c & (left > barrier_left) & (right < barrier_right) & (left < indexes) & (right > indexes)
-        span = np.where(valid, np.maximum(right - left - 1, 0) * cell, np.inf)
-        best = np.minimum(best, np.moveaxis(span, 0, axis))
-    nx, ny = ceiling.shape
-    ii, jj = np.indices(ceiling.shape)
-    stride = nx + 1
-    for group in (ii - jj + ny - 1, ii + jj):
-        keys = (group * stride + ii).ravel()
-        order = np.argsort(keys, kind="stable")
-        key = keys[order]
-        a, c = anchors.ravel()[order], ceiling.ravel()[order]
-        left = np.maximum.accumulate(np.where(a, key, -stride))
-        right = np.minimum.accumulate(np.where(a, key, keys.max() + stride)[::-1])[::-1]
-        barrier_left = np.maximum.accumulate(np.where(~(a | c), key, -stride))
-        barrier_right = np.minimum.accumulate(np.where(~(a | c), key, keys.max() + stride)[::-1])[::-1]
-        valid = (c & (left // stride == key // stride) & (right // stride == key // stride) &
-                 (left > barrier_left) & (right < barrier_right) & (left < key) & (right > key))
-        span = np.where(valid, np.maximum(right-left-1, 0) * math.sqrt(2) * cell, np.inf)
-        target = best.ravel()
-        target[order] = np.minimum(target[order], span)
-    return best
+def _ceiling_spans(peel, levels: np.ndarray, below: np.ndarray, cells: np.ndarray,
+                   reach: float) -> tuple[np.ndarray, np.ndarray]:
+    """(span, far) of each ceiling cell: `below[levels]` is the height that anchors lie under.
+
+    The span is the shortest run of free ceiling cells between two anchors through the cell,
+    along X/Y and both diagonals, and infinite for a cantilever or a cell that is an anchor. `far`
+    is True without an anchor within `reach`. A slightly tilted ceiling crosses hundreds of
+    levels, so only its own cells are visited and never the whole grid."""
+    nx, ny = peel.shape
+    free, index = np.unique(levels * (nx * ny) + cells, return_inverse=True)
+    level, ix, iy = free // (nx * ny), free % (nx * ny) // ny, free % ny
+    # Look up every cell of the surroundings once. A margin keeps the neighbours of a border
+    # cell apart from the next row's.
+    size = max(1, math.ceil(reach / peel.cell))
+    rows, columns = nx + 2 * size, ny + 2 * size
+    here = (level * rows + ix + size) * columns + iy + size
+    steps = np.arange(-size, size + 1)
+    around = np.unique(np.unique(here[:, None] + steps)[:, None] + steps * columns)
+    x, y = around // columns % rows - size, around % columns - size
+    solid = (x >= 0) & (x < nx) & (y >= 0) & (y < ny)
+    solid[solid] = _material_below(peel, below[around[solid] // (rows * columns)], x[solid] * ny + y[solid])
+
+    def anchored(which, dx=0, dy=0):
+        return solid[np.searchsorted(around, here[which] + dx * columns + dy)]
+
+    spans, far = np.full(len(free), np.inf), np.ones(len(free), dtype=bool)
+    # From the anchors outward: few of the surroundings are anchors.
+    anchors = around[solid]
+    for dx in steps:
+        for dy in steps:
+            if not math.sqrt(dx * dx + dy * dy) * peel.cell > reach:
+                cell = anchors + dx * columns + dy
+                at = np.minimum(np.searchsorted(here, cell), len(here) - 1)
+                far[at[here[at] == cell]] = False
+    open_ = np.flatnonzero(~anchored(slice(None)))
+    if len(open_):
+        stride = nx + ny + 1  # no line is that long, so two lines never look like one run
+        for dx, dy, line, step in ((1, 0, iy, 1.), (0, 1, ix, 1.), (1, 1, ix - iy + ny, math.sqrt(2)),
+                                   (1, -1, ix + iy, math.sqrt(2))):
+            key = ((level * stride + line) * stride + (ix if dx else iy))[open_]
+            order = np.argsort(key)
+            run, key = open_[order], key[order]
+            starts = np.flatnonzero(np.r_[True, np.diff(key) != 1])
+            lengths = np.diff(np.r_[starts, len(key)])
+            held = anchored(run[starts], -dx, -dy) & anchored(run[starts + lengths - 1], dx, dy)
+            span = np.where(held, lengths * step * peel.cell, np.inf)
+            spans[run] = np.minimum(spans[run], np.repeat(span, lengths))
+    return spans[index], far[index]
 
 
 def bridge_data(ctx: CheckContext) -> dict:
@@ -453,29 +473,24 @@ def bridge_data(ctx: CheckContext) -> dict:
         return ctx._bridges
     peel, p = ctx.peel, ctx.params
     accepted = np.zeros(len(peel.z), dtype=bool)
-    bridge = np.zeros(len(peel.z), dtype=bool)
     spans = np.full(len(peel.z), np.inf)
-    cantilever = np.zeros(len(peel.z))
+    cantilever = np.zeros(len(peel.z), dtype=bool)
     active = getattr(peel, "_active_surface", np.ones(len(peel.z), dtype=bool))
     ceiling_idx = np.flatnonzero((ctx.angles[peel.tri] >= 80) & ~ctx.bed_contact[peel.tri] & active)
     if len(ceiling_idx):
         heights = np.round(peel.z[ceiling_idx] / max(p.layer_height_mm / 2, 0.05)).astype(int)
-        for level in np.unique(heights):
-            ids = ceiling_idx[heights == level]
-            z = float(np.median(peel.z[ids]))
-            ceiling = np.zeros(np.prod(peel.shape), dtype=bool)
-            ceiling[peel.cells[ids]] = True
-            ceiling = ceiling.reshape(peel.shape)
-            anchors = _material_at(peel, z - max(p.layer_height_mm, 0.05))
-            span_grid = _opposite_spans(ceiling, anchors, peel.cell)
-            local = span_grid.reshape(-1)[peel.cells[ids]]
-            anchor_distance = ndimage.distance_transform_edt(~anchors) * peel.cell if anchors.any() else np.full(peel.shape, np.inf)
-            cantilever[ids] = anchor_distance.reshape(-1)[peel.cells[ids]]
-            spans[ids] = local
-            bridge[ids] = np.isfinite(local)
-            # A plastic bridge sags before it fails; a metal one has one published limit.
-            accepted[ids] = local <= (2 if p.process == "fdm" else 1) * p.max_bridge_mm + 1e-6
-    ctx._bridges = {"accepted": accepted, "bridge": bridge, "spans": spans, "cantilever": cantilever}
+        order = np.argsort(heights, kind="stable")
+        cuts = np.flatnonzero(np.diff(heights[order])) + 1
+        tops = np.array([np.median(z) for z in np.split(peel.z[ceiling_idx[order]], cuts)])
+        levels = np.empty(len(order), dtype=np.int64)
+        levels[order] = np.repeat(np.arange(len(tops)), np.diff(np.r_[0, cuts, len(order)]))
+        spans[ceiling_idx], cantilever[ceiling_idx] = _ceiling_spans(
+            peel, levels, tops - max(p.layer_height_mm, 0.05) - 1e-6, peel.cells[ceiling_idx],
+            2 * p.line_width_mm)
+        # A plastic bridge sags before it fails; a metal one has one published limit.
+        accepted[ceiling_idx] = spans[ceiling_idx] <= (2 if p.process == "fdm" else 1) * p.max_bridge_mm + 1e-6
+    ctx._bridges = {"accepted": accepted, "bridge": np.isfinite(spans), "spans": spans,
+                    "cantilever": cantilever}
     return ctx._bridges
 
 
@@ -550,7 +565,7 @@ def overhang(ctx: CheckContext) -> dict:
     cannot_bridge = np.zeros(len(g.areas), dtype=bool)
     if p.process == "fdm":
         bridge_info = bridge_data(ctx)
-        unbridged = data["needed"] & ((bridge_info["cantilever"] > 2*p.line_width_mm) |
+        unbridged = data["needed"] & (bridge_info["cantilever"] |
                                       (bridge_info["bridge"] & ~bridge_info["accepted"]))
         ceiling_fail = bool(np.any(unbridged))
         cannot_bridge[peel.tri[unbridged]] = True

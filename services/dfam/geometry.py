@@ -11,6 +11,7 @@ are capped without constructing a triangle-by-sample matrix.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cached_property
 import math
@@ -107,10 +108,7 @@ def _covered_cells(projected, lower, upper, cell, origin):
     triangle covers. Each x column of a triangle contributes only the y span the triangle has
     there, so a long thin diagonal triangle does not visit its whole bounding box."""
     slack = 1e-6 * cell  # far beyond the edge test's tolerance; the caller decides exactly
-    columns = np.maximum(upper[:, 0] - lower[:, 0] + 1, 0)
-    # Most triangles of a fine mesh lie between two rows of centres.
-    columns[upper[:, 1] < lower[:, 1]] = 0
-    for item, local in _expand(columns):
+    for item, local in _expand(upper[:, 0] - lower[:, 0] + 1):
         ix = lower[item, 0] + local
         x = origin[0] + (ix + .5) * cell
         low, high = np.full(len(item), np.inf), np.full(len(item), -np.inf)
@@ -158,23 +156,30 @@ class DepthPeel:
 
 def _peel(geom, cell, shape, origin):
     triangles = geom.triangles
-    # Make the projected triangles CCW, independently of the outward Z sign.
-    active = np.flatnonzero(np.abs(geom.normals[:, 2]) > 1e-12)
-    projected = triangles[active].copy()
-    flip = geom.normals[active, 2] < 0
-    projected[flip] = projected[flip][:, [0, 2, 1]]
-    lower = np.ceil((projected[:, :, :2].min(axis=1) - origin) / cell - .5).astype(np.int64)
-    upper = np.floor((projected[:, :, :2].max(axis=1) - origin) / cell - .5).astype(np.int64)
+    lower = np.ceil((triangles[:, :, :2].min(axis=1) - origin) / cell - .5).astype(np.int64)
+    upper = np.floor((triangles[:, :, :2].max(axis=1) - origin) / cell - .5).astype(np.int64)
     lower = np.maximum(lower, 0)
     upper = np.minimum(upper, np.asarray(shape) - 1)
+    # Most triangles of a fine mesh lie between the cell centres.
+    active = np.flatnonzero((np.abs(geom.normals[:, 2]) > 1e-12) & (lower <= upper).all(axis=1))
+    lower, upper = lower[active], upper[active]
+    # Make the projected triangles CCW, independently of the outward Z sign.
+    projected = triangles[active]
+    flip = geom.normals[active, 2] < 0
+    projected[flip] = projected[flip][:, [0, 2, 1]]
     edges = []
     for a, b in ((1, 2), (2, 0), (0, 1)):
         edge = projected[:, b, :2] - projected[:, a, :2]
         edges.append((edge[:, 0], edge[:, 1], projected[:, a, 0], projected[:, a, 1],
                       1e-12 * np.maximum(1., np.linalg.norm(edge, axis=1) * cell),
                       (edge[:, 1] > 0) | ((edge[:, 1] == 0) & (edge[:, 0] < 0))))
-    all_cells, all_z, all_tri = [], [], []
-    for item, ix, iy in _covered_cells(projected, lower, upper, cell, origin):
+
+    def hits(first, stop):
+        return [found for batch in _covered_cells(projected[first:stop], lower[first:stop], upper[first:stop],
+                                                  cell, origin)
+                if (found := crossings(first + batch[0], *batch[1:])) is not None]
+
+    def crossings(item, ix, iy):
         x, y = origin[0] + (ix + .5) * cell, origin[1] + (iy + .5) * cell
         inside = np.ones(len(item), dtype=bool)
         edge_values = []
@@ -184,18 +189,27 @@ def _peel(geom, cell, shape, origin):
             inside &= (value > limit) | ((np.abs(value) <= limit) & top_left[item])
             edge_values.append(value)
         if not inside.any():
-            continue
+            return None
         item = item[inside]
         weights = [value[inside] for value in edge_values]
-        all_cells.append(ix[inside] * int(shape[1]) + iy[inside])
-        all_z.append(sum(weights[a] * projected[item, a, 2] for a in range(3)) / sum(weights))
-        all_tri.append(active[item])
-    if not all_cells:
+        return (ix[inside] * int(shape[1]) + iy[inside],
+                sum(weights[a] * projected[item, a, 2] for a in range(3)) / sum(weights), active[item])
+
+    # Equal shares of the columns to visit; the sort below makes the order of the shares irrelevant.
+    columns = np.cumsum(upper[:, 0] - lower[:, 0] + 1)
+    shares = min(8, os.cpu_count() or 1, 1 + int(columns[-1]) // _PAIR_LIMIT) if len(columns) else 1
+    cuts = [0, *np.searchsorted(columns, columns[-1:] * np.arange(1, shares) / shares).tolist(), len(active)]
+    if shares > 1:
+        with ThreadPoolExecutor(shares) as pool:
+            found = [hit for part in pool.map(hits, cuts, cuts[1:]) for hit in part]
+    else:
+        found = hits(0, len(active))
+    if not found:
         empty = np.empty(0, dtype=np.int64)
         return DepthPeel(cell, tuple(map(int, shape)), np.asarray(origin), empty,
                          np.empty(0), empty.copy(), np.empty(0, dtype=np.int8), empty.copy(),
                          np.empty(0, dtype=bool))
-    cells, z, tri = np.concatenate(all_cells), np.concatenate(all_z), np.concatenate(all_tri)
+    cells, z, tri = map(np.concatenate, zip(*found))
     order = np.lexsort((tri, z, cells))
     cells, z, tri = cells[order], z[order], tri[order]
     signs = np.sign(geom.normals[tri, 2]).astype(np.int32)
@@ -271,12 +285,6 @@ def wall_thickness(vertices, triangles, points, normals) -> dict:
         os.remove(path)
 
 
-def _cross(a, b) -> np.ndarray:
-    """np.cross of two 3-vectors, without the set-up that takes it longer than the product."""
-    (ax, ay, az), (bx, by, bz) = a.tolist(), b.tolist()
-    return np.array([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx])
-
-
 def fit_cylinder(points: ArrayLike, normals: ArrayLike) -> dict | None:
     """Fit a cylindrical side patch; reject planes, cones and ill-conditioned arcs.
 
@@ -286,45 +294,76 @@ def fit_cylinder(points: ArrayLike, normals: ArrayLike) -> dict | None:
     points, normals = np.asarray(points, dtype=float), np.asarray(normals, dtype=float)
     if points.ndim != 2 or points.shape[1:] != (3,) or normals.shape != points.shape or len(points) < 6:
         return None
-    if not np.isfinite(points).all() or not np.isfinite(normals).all():
-        return None
-    lengths = np.linalg.norm(normals, axis=1)
-    if np.any(lengths < 1e-12):
-        return None
-    normals = normals / lengths[:, None]
-    values, vectors = np.linalg.eigh(normals.T @ normals / len(normals))
-    if values[1] < .005 or values[0] > .0025:
-        return None
-    axis = vectors[:, 0]
-    if axis[np.argmax(np.abs(axis))] < 0:
-        axis = -axis
-    reference = np.eye(3)[np.argmin(np.abs(axis))]
-    u = _cross(axis, reference)
-    u /= np.linalg.norm(u)
-    v = _cross(axis, u)
-    mean = points.mean(axis=0)
-    xy = (points - mean) @ np.stack((u, v), axis=1)
-    matrix = np.column_stack((2 * xy, np.ones(len(xy))))
-    solution, _, rank, singular = np.linalg.lstsq(matrix, np.sum(xy * xy, axis=1), rcond=None)
-    if rank < 3 or singular[-1] < singular[0] * 1e-6:
-        return None
-    radial = xy - solution[:2]
-    radii = np.linalg.norm(radial, axis=1)
-    radius = float(radii.mean())
-    residual = float(np.sqrt(np.mean((radii - radius) ** 2)))
-    if radius < 1e-8 or residual > max(1e-5, radius * .02):
-        return None
-    radial_normals = radial @ np.stack((u, v)) / radii[:, None]
-    alignment = np.einsum("ij,ij->i", radial_normals, normals)
-    if np.mean(np.abs(alignment)) < .98 or np.min(np.abs(alignment)) < .9:
-        return None
-    axial = (points - mean) @ axis
-    if np.ptp(axial) > radius * .05:
-        slope = np.dot(axial, radii - radius) / max(np.dot(axial, axial), 1e-30)
-        if abs(slope) * np.ptp(axial) > max(1e-5, radius * .01):
-            return None
-    return {"axis": axis, "center": mean + solution[0] * u + solution[1] * v,
-            "radius": radius, "residual": residual, "concave": bool(alignment.mean() < 0)}
+    return _fit_cylinders(points[None], normals[None])[0]
+
+
+def fit_cylinder_patches(geom: BuildGeometry, patches: list) -> list:
+    """`fit_cylinder` of the corners of every patch of triangle ids.
+
+    Patches of one size are fitted together: an assembly repeats its parts, and a call per
+    face takes far longer than the arithmetic."""
+    fits: list = [None] * len(patches)
+    by_size: dict = {}
+    for index, tids in enumerate(patches):
+        by_size.setdefault(len(tids), []).append(index)
+    for size, members in by_size.items():
+        if size * 3 < 6:
+            continue
+        step = max(1, _PAIR_LIMIT // (size * 3))
+        for start in range(0, len(members), step):
+            some = members[start:start + step]
+            tids = np.stack([patches[index] for index in some])
+            for index, fit in zip(some, _fit_cylinders(geom.triangles[tids].reshape(len(some), -1, 3),
+                                                       np.repeat(geom.normals[tids], 3, axis=1))):
+                fits[index] = fit
+    return fits
+
+
+def _fit_cylinders(points: np.ndarray, normals: np.ndarray) -> list:
+    """`fit_cylinder` of each of the (patch, sample, 3) stacks."""
+    fits: list = [None] * len(points)
+    lengths = np.linalg.norm(normals, axis=2)
+    left = np.flatnonzero(np.isfinite(points).all(axis=(1, 2)) & np.isfinite(normals).all(axis=(1, 2)) &
+                          (lengths >= 1e-12).all(axis=1))
+    points, normals = points[left], normals[left] / lengths[left][:, :, None]
+    values, vectors = np.linalg.eigh(normals.transpose(0, 2, 1) @ normals / points.shape[1])
+    good = (values[:, 1] >= .005) & (values[:, 0] <= .0025)
+    left, points, normals, axis = left[good], points[good], normals[good], vectors[good, :, 0]
+    if not len(left):
+        return fits
+    row = np.arange(len(left))
+    axis = np.where(axis[row, np.argmax(np.abs(axis), axis=1)][:, None] < 0, -axis, axis)
+    u = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis), axis=1)])
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    v = np.cross(axis, u)
+    mean = points.mean(axis=1)
+    offset = points - mean[:, None]
+    xy = offset @ np.stack((u, v), axis=2)
+    # Least squares for the centre and the squared radius less the centre's.
+    matrix = np.concatenate((2 * xy, np.ones((*xy.shape[:2], 1))), axis=2)
+    base, singular, turn = np.linalg.svd(matrix, full_matrices=False)
+    sound = singular[:, 2] >= singular[:, 0] * 1e-6
+    along = np.einsum("pij,pi->pj", base, np.sum(xy * xy, axis=2))
+    along = np.divide(along, singular, out=np.zeros_like(along), where=sound[:, None])
+    centre = np.einsum("pji,pj->pi", turn, along)[:, :2]
+    radial = xy - centre[:, None]
+    radii = np.linalg.norm(radial, axis=2)
+    radius = radii.mean(axis=1)
+    spread = radii - radius[:, None]
+    residual = np.sqrt(np.mean(spread ** 2, axis=1))
+    sound &= (radius >= 1e-8) & (residual <= np.maximum(1e-5, radius * .02))
+    outward = np.divide(radial, radii[:, :, None], out=np.zeros_like(radial), where=radii[:, :, None] > 0)
+    alignment = np.einsum("pij,pij->pi", outward @ np.stack((u, v), axis=1), normals)
+    sound &= (np.abs(alignment).mean(axis=1) >= .98) & (np.abs(alignment).min(axis=1) >= .9)
+    axial = np.einsum("pij,pj->pi", offset, axis)
+    length = np.ptp(axial, axis=1)
+    slope = np.einsum("pi,pi->p", axial, spread) / np.maximum(np.einsum("pi,pi->p", axial, axial), 1e-30)
+    sound &= (length <= radius * .05) | (np.abs(slope) * length <= np.maximum(1e-5, radius * .01))
+    place = mean + centre[:, :1] * u + centre[:, 1:] * v
+    for k in np.flatnonzero(sound):
+        fits[left[k]] = {"axis": axis[k], "center": place[k], "radius": float(radius[k]),
+                         "residual": float(residual[k]), "concave": bool(alignment[k].mean() < 0)}
+    return fits
 
 
 def surface_samples(geom: BuildGeometry, max_samples: int = 20000) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
