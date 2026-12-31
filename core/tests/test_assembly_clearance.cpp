@@ -1,8 +1,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "geom/assembly_clearance.h"
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -13,6 +15,7 @@
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <sstream>
 #include <stdexcept>
 
 using nlohmann::json;
@@ -46,6 +49,26 @@ TEST_CASE("envelopes report intersections and unknown geometry") {
     CHECK(result["results"][0]["hits"][0]["overlap_mm3"].get<double>() == doctest::Approx(1));
     REQUIRE(result["results"][0]["failed"].size() == 1);
     CHECK(result["results"][0]["failed"][0]["reason"] == "missing_solid");
+}
+
+TEST_CASE("the reports leave the parts exactly as they were") {
+    const std::vector<Member> members = {
+        {"block", "Block", BRepPrimAPI_MakeBox(4, 4, 4).Shape()},
+        {"pin", "Pin", BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(6, 2, 0), gp_Dir(0, 0, 1)), 1, 4).Shape()}};
+    const auto written = [&] {
+        std::ostringstream out;
+        for (const auto& member : members) BRepTools::Write(member.shape, out);
+        return out.str();
+    };
+    // Validity checks only mark a shape as checked. Do that first.
+    for (const auto& member : members) REQUIRE(BRepCheck_Analyzer(member.shape).IsValid());
+    const std::string before = written();
+    const auto removal = removal_report(members, {{"distance_mm", 5}, {"queries", {{{"component", "block"},
+        {"directions", {{1, 0, 0}}}}}}});
+    CHECK(removal["results"][0]["clear"] == false);
+    const auto envelope = envelope_report(members, {{"solids", {{{"box", {{"min", {1, 1, 1}}, {"max", {6, 3, 3}}}}}}}});
+    CHECK(envelope["results"][0]["hits"].size() == 2);
+    CHECK(written() == before);
 }
 
 TEST_CASE("each envelope can ignore its own components") {

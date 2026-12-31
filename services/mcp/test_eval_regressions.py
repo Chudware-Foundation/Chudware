@@ -169,3 +169,28 @@ def test_measure_reports_parallel_plane_distance_and_axis_components():
         assert skew["angle"] == pytest.approx(90, abs=1e-6)
     finally:
         cb.call("doc_close", {"doc_id": doc})
+
+
+@needs_engine
+def test_measuring_a_part_leaves_its_geometry_as_it_was(tmp_path):
+    """Section and symmetry ran Booleans that wrote their curves into the open part."""
+    doc = call("new_part", name="eval_leaves_part")["doc_id"]
+    try:
+        result = call("add_features", doc_id=doc, ops=[
+            cb.feat("box", "Block", {"length": 30, "width": 20, "height": 10}),
+            cb.feat("cylinder", "Hole", {"radius": 3, "height": 40, "at": [4, 2, 0], "mode": "cut"})])
+        assert result["ok"], result
+
+        def written():
+            path = tmp_path / "part.brep"
+            cb.call("export_file", {"doc_id": doc, "path": str(path), "format": "brep"})
+            return path.read_text()
+
+        before = written()
+        for plane in ("plane.front", "plane.right", "plane.top",
+                      {"origin": [4, 2, 0], "normal": [1, 2, 3]}):
+            cb.call("eval_section_props", {"doc_id": doc, "plane": plane})
+            cb.call("eval_symmetry", {"doc_id": doc, "plane": plane})
+        assert written() == before
+    finally:
+        cb.call("doc_close", {"doc_id": doc})

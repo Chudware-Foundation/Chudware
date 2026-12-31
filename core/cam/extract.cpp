@@ -11,7 +11,6 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -46,6 +45,7 @@
 #include "cam/turn/plan.h"
 #include "doc/formats.h"
 #include "doc/session_internal.h"
+#include "geom/booleans.h"
 
 namespace chudware {
 namespace cam {
@@ -487,9 +487,8 @@ bool clear_from_top(const std::vector<TopoDS_Shape>& shapes, const NearFaces& ne
         const gp_Ax2 axis(gp_Pnt(x, y, bottom + eps), gp_Dir(0, 0, 1));
         const auto bore = BRepPrimAPI_MakeCylinder(axis, radius - eps, zmax - bottom).Shape();
         for (const auto& shape : shapes) {
-            BRepAlgoAPI_Common common(shape, bore);
-            if (!common.IsDone() || common.Shape().IsNull() ||
-                TopExp_Explorer(common.Shape(), TopAbs_FACE).More()) return false;
+            const TopoDS_Shape common = ::geom::common(shape, bore);  // leaves the open part as it is
+            if (common.IsNull() || TopExp_Explorer(common, TopAbs_FACE).More()) return false;
         }
     } catch (const Standard_Failure&) {
         return false;

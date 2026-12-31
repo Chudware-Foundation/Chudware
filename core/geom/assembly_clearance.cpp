@@ -1,9 +1,9 @@
 #include "geom/assembly_clearance.h"
 
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepGProp.hxx>
@@ -31,6 +31,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "geom/booleans.h"
 
 namespace chudware::geom::clearance {
 namespace {
@@ -153,16 +155,19 @@ struct OverlapChecks {
             if (bounds.IsVoid()) bounds = material_bounds(tool);
             if (bounds.IsOut(box)) return 0;
         }
-        BRepAlgoAPI_Common op(tool, shape);
-        if (!op.IsDone() || op.Shape().IsNull()) throw std::runtime_error("common_failed");
-        return volume(op.Shape());
+        // ::geom::common leaves the open parts as they are.
+        const TopoDS_Shape shared = ::geom::common(tool, shape);
+        if (shared.IsNull()) throw std::runtime_error("common_failed");
+        return volume(shared);
     }
 };
 // The exact sweep is the original solid union every boundary-face prism.
 // Only planar faces exactly parallel to the displacement have zero swept
 // volume; curved faces must not be filtered using sampled normals.
-TopoDS_Shape sweep(const TopoDS_Shape& shape, const gp_Vec& displacement) {
-    if (!has_solid(shape)) throw std::runtime_error("missing_solid");
+TopoDS_Shape sweep(const TopoDS_Shape& part, const gp_Vec& displacement) {
+    if (!has_solid(part)) throw std::runtime_error("missing_solid");
+    // A prism adds its curves to the edges it is swept from: sweep a copy, not the open part.
+    const TopoDS_Shape shape = BRepBuilderAPI_Copy(part).Shape();
     TopoDS_Shape result = shape;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face face = TopoDS::Face(it.Current());
