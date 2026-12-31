@@ -104,7 +104,8 @@ closes a requirement:
   these are real-part FEA. Use `interfaces` for bonded multi-body load paths.
   Static supports explicit small-strain J2 `plasticity`; state whether it was enabled.
   **Buckling:** `run_fea_buckling` uses the real CAD mesh and static force/pressure
-  dialect. It reports positive load factors under `max_load_factor`; a refusal for
+  dialect. Judge the part by `design_load_factor`, not by `critical_load_factor`, which is that of
+  a perfect elastic part. It reports positive load factors under `max_load_factor`; a refusal for
   no mode below that ceiling is not proof against buckling or nonlinear collapse.
 - **Contact:** `run_fea_contact` meshes the document's real bodies with
   unilateral contact and optional bonded pairs. Faces slide freely unless you pass `friction`

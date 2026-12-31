@@ -82,6 +82,10 @@ def not_known(study: dict, result: dict) -> list[str]:
         lines.append(f"The mesh makes the buckling load too high by about {errors:.2g} %, an estimate.")
     if peaks:
         lines.append(f"The mesh makes the peak stress wrong by about {max(peaks):.2g} %, an estimate.")
+    if _numbers([result.get("critical_load_factor")]):
+        design = result.get("design_load_factor")
+        lines.append("The buckling load is that of a perfect elastic part. Yielding and dents lower it"
+                     + (f": judge the part by a load factor of {design:.3g}, an estimate." if _numbers([design]) else "."))
     if not lines:
         lines.append("The error of the mesh was not estimated. Solve again with smaller elements to see it.")
     damping = ", the damping" if study.get("type", "").removeprefix("fea_") in ("freq_response", "frequency_response") else ""

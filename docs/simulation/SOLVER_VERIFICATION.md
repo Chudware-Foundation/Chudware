@@ -736,14 +736,34 @@ given on its own has no such term, because its answer to a tilt depends on what 
 grow in proportion to the rise above the temperature without stress, so `G` does as well and the steps above hold. With heat
 alone the factor multiplies that rise, and the result gives the temperature at which the part buckles.
 
-**Limit.** This is the perfect part. Real ones have dents and eccentricity and buckle earlier,
-thin shells sometimes at a fraction of this load. Use a design-code knockdown factor.
+**Limit.** This is the perfect elastic part. Real ones have dents and eccentricity and buckle earlier, thin shells sometimes at a
+fraction of this load. `design_load_factor` is an estimate of what a real part carries, a design rule and no proof:
+
+1. *Thin curved walls.* The wall that moves most in the shape is measured in the mesh: its radius `r` and thickness `t`. From
+   `r > 10 t` its load is multiplied by the lowest share that tests gave. For cylinders these are the rules of
+   [NASA/SP-8007-2020](https://ntrs.nasa.gov/citations/20205011530): `1 − 0.901 (1 − e^(−√(r/t)/16))` in compression, 0.75 under outside
+   pressure, 0.90 when a long tube turns oval, 0.67 in torsion. For domes under outside pressure it is `0.14 + 3.2/λ²` of NASA SP-8032, with
+   half a sphere assumed. A tube that bends as a whole keeps its load. In bending the stricter rule for compression is used.
+2. *Yielding.* Metal softens before it yields. At load `λ` a point with the von Mises stress `σ` of the reference load has reached the share
+   `s = λσ/σy` of its yield stress. From `s = ½` on it keeps `τ = 4 s (1 − s)` of its stiffness, and none from `s = 1`. If `w` is the share of
+   the shape's strain energy that lies at each integration point, the shape is held up to the load where `λ = λe Σ w τ(λσ/σy)`, with the
+   elastic factor `λe` after step 1. The right side falls with `λ`, so there is one such load. Under even stress `λσ/σy = s` everywhere, and
+   dividing `λ = 4 λe s (1 − s)` by `s` gives Johnson's parabola `λ = λy (1 − λy/(4 λe))` with `λy = σy/σ`: a quarter below both limits where
+   they are equal. A peak of stress counts by how much the shape bends the part there. At the clamped ends of a short column that is little.
+
+Step 2 keeps the shape of the elastic part. One that yields may find an easier shape, so by itself the step reads a little high. It also says
+nothing about a place that yields without bending in the shape. So `design_load_factor` can lie above `yield_load_factor`, which goes by the
+highest stress anywhere, and both have to be checked. Every shape that was asked for goes through both steps and the lowest load counts, but only
+those are judged. A thin tube that bends first can hide a dent in its wall above them.
 
 **Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`,
 `buckling: a tube under outside pressure fails at von Mises' load`,
 `buckling: pressure on the end of a column does not hold it up`,
 `a load above a column buckles it sooner, and one that hangs below its top later`,
-`the work of a force on a rigid arm is exact to second order in the tilt of its face`.
+`the work of a force on a rigid arm is exact to second order in the tilt of its face`,
+`buckling: yielding takes from the load well before the part yields as a whole`,
+`buckling: a peak of stress lowers the load by how much the shape bends the part there`,
+`buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not`.
 Measured in [section 4](#buckling).
 
 ### P15. The yielding law is solved exactly at each point
@@ -2254,7 +2274,33 @@ The tube with the 1 mm wall:
 | Too high by | 73 % | 25 % | 11 % |
 | Stated | 72 % | 15 % | 13 % |
 
-To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`.
+**Against measured columns.** Short aluminium columns with H, Z and channel sections, 43 sizes and 111 tests of 1946
+([NACA ARR L6C19](https://digital.library.unt.edu/ark:/67531/metadc62232/)), whose walls buckle before the column does:
+
+| Columns | Elastic load factor | The lower of that and yielding at the average stress | `design_load_factor` |
+|---|---|---|---|
+| 9 sizes that buckle below 40 ksi, well under the yield strength of 58.3 | 2 to 11 % above the test, 7 % on average | the same | 4 % below to 11 % above, 3 % above on average |
+| The other 34 | up to 2.6 times the test | 5 % below to 17 % above | 8 to 18 % below, 15 % on average |
+
+Every column carried more than its `design_load_factor` says before it failed, the weakest of each size at least 12 % more. The stated mesh
+error is 1.1 to 1.6 %. The rest of the 7 % lies in the test: real walls are not flat, and the calculation holds the ends rigidly.
+`yield_load_factor` is no measure of these columns. It goes by the peak at the clamped ends: for H 11 it says 32 ksi, and the column
+buckled at 51 and failed at 52.
+
+**Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
+
+| Part | Theory of the perfect wall | Chudware | Share for a real wall | `design_load_factor` |
+|---|---|---|---|---|
+| Can, 60 mm high, pressed at its rim | 1210 MPa | 1197 | 0.58 | 696 |
+| Half a sphere under outside pressure | 24.2 MPa | 23.8 | 0.145 | 3.44 |
+| Tube, radius 60, wall 1.2 and 120 mm long, twisted between a clamp and a stiff cap | 814 MPa | 867 | 0.67 | 581 |
+| Tube, radius 30, wall 1 and 600 mm long, under outside pressure between clamps | 2.19 to 2.54 MPa | 2.54 | 0.90 | 2.29 |
+
+The formula for torsion lets the ends turn, and here both are clamped. For the long tube the theory gives the range between ends that turn
+and clamped ones. Both were solved with elements of 4 mm: the stated mesh error is 1.4 and 1.2 %. With the size that Chudware picks it is 4 % for
+the long tube, and 18 % for the capped tube with a wall of 0.6 mm; the result warns of both.
+
+To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`, `python -m benchmarks.measured.local_buckling`.
 
 ### Yielding
 
@@ -3162,7 +3208,7 @@ To run it again: `ctest -R "fea_verification|body_load"`, and `test_end_to_end_t
   inner corners are [marked in the result](#sharp-inner-corners), and at fixed faces the stress is
   [read from outside the clamp's own error](#the-stress-at-a-fixed-face).
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
-- **Real buckling loads**, which imperfections lower (P14).
+- **Real buckling loads**, which imperfections lower. `design_load_factor` estimates them from tests of others (P14).
 
 How far each solver can be relied on today:
 
@@ -3180,7 +3226,7 @@ How far each solver can be relied on today:
 | Modal, of a turning part | P13; whirling shaft, blade after Southwell and a mass off its arm, [section 4](#vibration-of-a-turning-part) | Design work for parts that turn below their first critical speed, on supports that turn with them. Damping and oil films are not in it |
 | Vibration response | P13, shaken-beam closed form for acceleration and stress, the same for a force on a held and on a free beam, and a [measured bolted bar](#measured-metal-parts) | Design work. A joint adds damping: in the first mode of the bolted bar 0.3 % in place of 0.2 %, which lowers that resonance by a third. In its third mode the calculation is twice too high even so. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight, the other steady loads and the bolts |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
-| Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | With a knockdown factor, and only where the part buckles before it yields. The result gives both load factors |
+| Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | Judge the part by `design_load_factor`, which counts yielding and the dents of thin curved walls. It is an estimate for design |
 | Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding), [measured notches](#measured-metal-parts) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |

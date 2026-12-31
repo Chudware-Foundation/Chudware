@@ -82,7 +82,7 @@ struct Shot {
     render::DocMesh solved;     // the solver's own file of the result on screen
     bool blocks = false;        // the two blocks on the plate are there
     bool arm = false;     // the arm and its stop are in the model
-    bool plates = false, rib = false, sandwich = false;
+    bool plates = false, rib = false, sandwich = false, can = false;
     int partTab = -1;
     std::string board, network;
     std::vector<std::string> only;
@@ -1885,6 +1885,13 @@ void buildStates() {
         d["adv"]["fr_base_g"] = 20.0;
         return sandwich(st, d);
     }, true, 900});
+    // A thin can beside the bracket, its rim free. A perfect one would stand at one and a half times this load, a real one would not.
+    s.push_back({"buckling_can", "sim_new_buckling", [](AppState& st, json& d) {
+        d["fixtures"] = json::array({bottom(st), flat(st, {0, 0, -1}, {0, 200, 0})});
+        d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 200, 60}), 0, 0, -74000)});
+        d["material"] = {{"name", "Test steel"}, {"E_mpa", 205000.0}, {"nu", 0.29}, {"density_g_cm3", 7.85}, {"yield_mpa", 1500.0}};
+        return true;
+    }, true});
     s.push_back({"bolted_plates", "sim_new_static", [](AppState& st, json& d) {
         d["fixtures"] = json::array({bore(st, 35, 18), bore(st, 35, -18), flat(st, {-1, 0, 0}, {-18, 200, 57.5})});
         d["loads"] = json::array({force(flat(st, {0, 0, 1}, {0, 200, 77}), 0, 0, 1000)});
@@ -2032,8 +2039,8 @@ void simVisualTick(AppState& st) {
         const auto adds = [&](bool& there) {
             if (there) return false;
             sm.handleCommand(st, "sim_material");  // away from a result: its mesh has no model faces
-            const bool others = g.blocks || g.arm || g.plates || g.rib || g.sandwich;
-            g.blocks = g.arm = g.plates = g.rib = g.sandwich = false;
+            const bool others = g.blocks || g.arm || g.plates || g.rib || g.sandwich || g.can;
+            g.blocks = g.arm = g.plates = g.rib = g.sandwich = g.can = false;
             there = true;
             anew = others;
             return !others || buildPart(st);
@@ -2067,6 +2074,17 @@ void simVisualTick(AppState& st) {
         if ((s.name == "welded_rib" || s.name == "modal_welded" || s.name == "vibration_welded") && adds(g.rib)) {
             if (!applyModel(st, json::array({boxOp("Welded plate", "new", 100, 70, 8, {0, 300, 54})})) ||
                 !applyModel(st, json::array({boxOp("Rib", "new", 60, 8, 40, {0, 300, 78})}))) {
+                next();
+                return;
+            }
+        }
+        if (s.name == "buckling_can" && adds(g.can)) {
+            const auto round = [&](const char* name, const char* mode, double radius, double height) {
+                return applyModel(st, json::array({{{"op", "add_feature"}, {"feature", {
+                    {"type", "cylinder"}, {"name", name}, {"mode", mode}, {"at", {0, 200, 30}},
+                    {"params", {{"radius", dim(radius)}, {"height", dim(height)}}}}}}}));
+            };
+            if (!round("Can", "new", 60.3, 60) || !round("Can bore", "cut", 59.7, 62)) {
                 next();
                 return;
             }

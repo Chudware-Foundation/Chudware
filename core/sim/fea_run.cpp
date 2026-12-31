@@ -80,6 +80,7 @@
 #include "sim/fea_bolts.h"
 #include "sim/fea_welds.h"
 #include "sim/fea_contact.h"
+#include "sim/buckling_design.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_prepare.h"
 #include "sim/fea_modal.h"
@@ -9391,14 +9392,51 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         if (yield_mpa > 0.0 && stress > 0.0 && loose_at.no_verdict.empty()) {
             const double yields_at = yield_mpa / stress;
             out["yield_load_factor"] = yields_at;
-            if (yields_at < result.load_factors.front()) {
-                char text[320];
+        }
+        // The factors are those of a perfect elastic part. This is the one to judge a real part by.
+        out["design_load_factor"] = nullptr;
+        if (loose_at.no_verdict.empty()) {
+            const double first = result.load_factors.front();
+            const CurvedWalls walls(points, tets, nodes_per_elem, nu, result.reference_displacement, held_mpa, E_mpa);
+            const double yields_at = out["yield_load_factor"].is_number() ? out["yield_load_factor"].get<double>() : 0.0;
+            double design = std::numeric_limits<double>::infinity();
+            std::optional<CurvedWall> worst;
+            int worst_mode = 0;
+            for (int m = 0; m < result.n_modes; ++m) {
+                const double* shape = &result.mode_shapes[static_cast<std::size_t>(m) * mode_size];
+                const auto wall = walls.dented_by(shape);
+                double carries = result.load_factors[static_cast<std::size_t>(m)] * (wall ? wall->factor : 1.0);
+                if (yields_at > 0.0)  // of every shape: a higher one may bend the part where it yields sooner
+                    carries = buckling_with_yielding(carries, yield_mpa,
+                                                     strained_points(points, tets, nodes_per_elem, E_mpa, nu, result.reference_displacement, held_mpa, shape));
+                if (carries < design) design = carries, worst = wall, worst_mode = m + 1;
+            }
+            if (worst)
+                out["curved_wall"] = json{{"mode", worst_mode}, {"radius_mm", round_nd(worst->radius_mm, 2)}, {"thickness_mm", round_nd(worst->thickness_mm, 3)},
+                                          {"factor", round_nd(worst->factor, 3)}, {"rule", worst->rule}, {"at_mm", worst->at}};
+            out["design_load_factor"] = design;
+            char text[640];
+            if (worst) {
                 std::snprintf(text, sizeof text,
-                              "yields_before_buckling: the part yields at %.3g times the load, before it "
-                              "buckles at %.3g times. A buckling factor holds only for a part that stays "
-                              "elastic, so the part carries less than that. Check its strength with a "
-                              "static study.",
-                              yields_at, result.load_factors.front());
+                              "thin_curved_wall: the wall that buckles near (%.4g, %.4g, %.4g) is %.3g mm thick and curved to a radius of "
+                              "%.4g mm. Real walls like that are never perfectly round and buckle sooner: in tests at down to "
+                              "%.2f times the calculated load (%s). Judge the part by %.3g times the load.",
+                              worst->at[0], worst->at[1], worst->at[2], worst->thickness_mm, worst->radius_mm, worst->factor,
+                              worst->rule.c_str(), design);
+                warn(text);
+            }
+            if (yields_at > 0.0 && yields_at < first) {
+                std::snprintf(text, sizeof text,
+                              "yields_before_buckling: the part begins to yield at %.3g times the load, before it buckles at %.3g times. A "
+                              "buckling factor holds only for a part that stays elastic. With yielding counted, a real part buckles at "
+                              "about %.3g times the load. Check its strength with a static study too.",
+                              yields_at, first, design);
+                warn(text);
+            } else if (yields_at > 0.0 && !worst && design < 0.98 * first) {
+                std::snprintf(text, sizeof text,
+                              "yielding_lowers_buckling: the part buckles at %.3g times the load and yields at %.3g times. So close "
+                              "together each lowers the other. Judge the part by %.3g times the load.",
+                              first, yields_at, design);
                 warn(text);
             }
         }
@@ -9421,6 +9459,9 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             const double cold = heat.report["reference_c"], factor = result.load_factors.front();
             for (const char* end : {"min_c", "max_c"})
                 out["critical_temperature"][end] = cold + factor * (heat.report[end].get<double>() - cold);
+            if (out["design_load_factor"].is_number())
+                for (const char* end : {"min_c", "max_c"})
+                    out["design_temperature"][end] = cold + out["design_load_factor"].get<double>() * (heat.report[end].get<double>() - cold);
         }
         if (!pressure.facets.empty()) {
             out["pressure_direction"] = result.pressure_turns ? "turns_with_surface" : "fixed";

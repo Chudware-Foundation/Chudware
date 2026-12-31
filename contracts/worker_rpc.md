@@ -5757,3 +5757,12 @@ no longer depends on which nodes were taken.
 
 `min_endurance_factor` and `min_life_factor` of a `vibration_spec` leave a sharp inner corner out of `actual`, as before. They no longer pass when the lowest `endurance_fos` of the sine or of the
 random vibration lies at one (`inner_corner.affected`): `passed` is false and `reason` says why.
+
+## What a real part carries before it buckles (append-only, 2026-12-31)
+
+`sim_run_buckling` returns `design_load_factor`, the multiple of the load to judge a real part by. It is never higher than `critical_load_factor`.
+The factor of a thin curved wall is multiplied by the lowest share of the load that tests gave. Then the metal softens on its way to yielding, each point as much as its own stress says and counted by how much the
+shape bends the part there. It can lie above `yield_load_factor` when only a small spot yields that early, so check that one too. It is null with `fos_note`. Without a yield strength it knows no yielding.
+- `curved_wall: {mode, radius_mm, thickness_mm, factor, rule, at_mm}` is there when such a wall sets it: the shape, the wall, that share and where it comes from.
+- `design_temperature: {min_c, max_c}` stands beside `critical_temperature`, for the rise times `design_load_factor`.
+- Warnings: `thin_curved_wall:`, `yields_before_buckling:` as before, and `yielding_lowers_buckling:` when the part buckles first but close to yielding.

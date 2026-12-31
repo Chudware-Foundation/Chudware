@@ -1941,7 +1941,8 @@ void SimManager::drainSimClientJob(AppState &st) {
                               "reference_load_n", "mesh_quality", "provenance",
                               "fos_note", "vtu_path", "yield_load_factor", "reference_pressure_mpa",
                               "critical_pressure_mpa", "pressure_direction", "mesh_error_percent",
-                              "temperature_load", "critical_temperature", "ranges"})
+                              "temperature_load", "critical_temperature", "ranges",
+                              "design_load_factor", "design_temperature", "curved_wall"})
         if (res.contains(key))
           s.advResult[key] = res[key];
       s.summary = "Lowest load factor " + kit::fmtValue(factor, 3);
@@ -1954,6 +1955,8 @@ void SimManager::drainSimClientJob(AppState &st) {
         s.summary += " \xc2\xb7 buckles at " + hot;
       if (double yieldsAt = 0.0; finiteNumber(res, "yield_load_factor", yieldsAt) && yieldsAt < factor)
         s.summary += " \xc2\xb7 yields first, at factor " + kit::fmtValue(yieldsAt, 3);
+      if (double design = 0.0; finiteNumber(res, "design_load_factor", design) && design < 0.98 * factor)
+        s.summary += " \xc2\xb7 a real part carries about " + kit::fmtValue(design, 3);
       s.hasResult = true;
       st.addLog("[sim] buckling done: " + s.summary);
       showSolvedField(st, s, res, "buckling_mode", uiActive);

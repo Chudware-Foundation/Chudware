@@ -2185,6 +2185,18 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                       "so yielding sets the limit.";
           }
         }
+        if (double design = 0.0; finiteNumber(res, "design_load_factor", design) && design < 0.98 * f1) {
+          const auto wall = res.value("curved_wall", nlohmann::json());
+          chips.push_back({"Real part", "about " + kit::fmtValue(design, 3), design < 1.0 ? kit::Tone::Err : kit::Tone::Warn,
+                           wall.is_object() ? "The load factor to judge a real part by. The factors are those of a perfect one, and "
+                                              "thin curved walls buckle sooner because they are never perfectly round."
+                                            : "The load factor to judge a real part by. Buckling and yielding lower each other "
+                                              "when they lie close together."});
+          if (design < 1.0 && status != kit::Status::Failed) {
+            status = kit::Status::Failed;
+            verdict = "Only a perfect part would be stable. A real one may buckle at the applied load.";
+          }
+        }
         if (double tooHigh = 0.0; finiteNumber(res, "mesh_error_percent", tooHigh))
           chips.push_back({"Mesh error", "about +" + kit::fmtValue(tooHigh, 2) + " %",
                            tooHigh > 3.0 ? kit::Tone::Warn : kit::Tone::Neutral,

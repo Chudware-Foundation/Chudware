@@ -163,3 +163,15 @@ def test_a_shaken_plate_answers_as_measured_at_its_middle():
         assert 1.05 < hz / mode["hz"] < 1.15, mode
         assert 0.7 < (power / mode["power_g2"]) ** 0.5 < 1.4, mode
     assert out["random"]["at"][0]["grms"] == pytest.approx(plate.DATA["overall_g2"]["measured"] ** 0.5, rel=0.05)
+
+
+def test_the_walls_of_short_columns_buckle_a_little_above_the_tests_and_their_design_load_below_failure():
+    from benchmarks.measured import local_buckling as walls
+
+    tools = walls.register()
+    for shape, number, high in (("channel", 11, 0.12), ("H", 11, 0.15)):
+        column = next(c for c in walls.DATA["columns"] if (c["shape"], c["number"]) == (shape, number))
+        ksi, design, _ = walls.buckle(tools, column)
+        buckled, failed = walls.mean(column["buckled_ksi"]), walls.mean(column["failed_ksi"])
+        assert 0.0 < ksi / buckled - 1 < high, (shape, ksi, buckled)
+        assert -0.19 < design / buckled - 1 < 0.12 and design < 0.9 * failed, (shape, design, buckled, failed)

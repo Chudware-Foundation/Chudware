@@ -213,7 +213,9 @@ def test_a_structural_report_says_what_is_not_known():
     html = report("fea_modal", {"freqs_hz": [120, 300], "mesh_error_percent": [0.4, 1.7]})["html"]
     assert "frequencies wrong by an estimated 1.7 % at most" in html and "Too high by about (%)" in html
     html = report("fea_buckling", {"critical_load_factor": 3.1, "mesh_error_percent": 2.5})["html"]
-    assert "buckling load too high by about 2.5 %" in html
+    assert "buckling load too high by about 2.5 %" in html and "that of a perfect elastic part. Yielding and dents lower it.<" in html
+    html = report("fea_buckling", {"critical_load_factor": 3.1, "design_load_factor": 1.842})["html"]
+    assert "judge the part by a load factor of 1.84, an estimate" in html
     html = report("fea_frequency_response", {"shaking": {"sine": {"peak_stress_mesh_error_percent": 7.5}}})["html"]
     assert "peak stress wrong by about 7.5 %" in html
     assert "peak stress wrong by about 4 %" in report("fea_fatigue", {"mesh_error": {"stress_percent": 4.0}})["html"]

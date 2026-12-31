@@ -27,7 +27,7 @@ Mapping (check_type → MCP tool name, module_key for battery._get_fn):
   budget         → bom_price             (sourcing)   [~] may be absent on base
   fatigue        → run_fea_fatigue        (cad)       infinite-life gate
   thermal        → run_fea_thermal        (cad)       needs an end_condition with the limit
-  buckling       → run_fea_buckling       (cad)       load-factor≥1 gate, for buckling and yield
+  buckling       → run_fea_buckling       (cad)       load-factor≥1 gate, for buckling, yield and a real part
   contact        → run_fea_contact        (cad)       contact, yield, bolt and weld gate
   vibration      → run_fea_frequency_response (cad)   the node's own vibration_spec
 
@@ -141,12 +141,15 @@ def _check_thermal_default(r: dict) -> Optional[bool]:
 
 def _check_buckling_default(r: dict) -> bool:
     """Pass when the buckling solve ran and the lowest load factor ≥ 1.0
-    (the part does NOT buckle below the applied load) and it does not yield there either."""
+    (the part does NOT buckle below the applied load), it does not yield there either, and design_load_factor, what a real
+    part carries, is no lower than that."""
     if not r.get("ok", False) or r.get("skipped"):
         return False
     if r.get("fos_note"):  # a face hangs on loose mesh elements: a number, but no verdict
         return False
     if (yields_at := r.get("yield_load_factor")) is not None and yields_at < 1.0:
+        return False
+    if (design := r.get("design_load_factor")) is not None and design < 1.0:
         return False
     factor = r.get("critical_load_factor")
     return (isinstance(factor, (int, float)) and not isinstance(factor, bool)

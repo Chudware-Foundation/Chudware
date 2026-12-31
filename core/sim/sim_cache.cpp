@@ -148,12 +148,13 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /113: and with up to about four bolts there. Contact pressure at the rim of a face without the average's bias.
 // /115: contact pressure from a curved fit, smaller elements around bolt holes in static studies.
 // /116: frequencies of large models without a factor of the stiffness, on finer meshes than memory allowed before.
+// /123: buckling studies say what a real part carries.
 // /114: contact pressure at a rim from a wider slope, and its stated loss from how steeply it rises.
 // /117: smaller elements beside sharp inner corners for frequencies and buckling; box-shaped thin parts keep two layers in each wall.
 // /118: smaller elements beside sharp inner corners in static studies too.
 // /119: smaller elements around the holes for nine to seventeen bolts too.
 // /120: accelerometers read at their own place instead of at the nearest node.
-constexpr const char* kCacheSchema = "chudware-simcache/122";
+constexpr const char* kCacheSchema = "chudware-simcache/123";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -954,9 +954,18 @@ TEST_CASE("a column that yields before it buckles says so") {
     const json stocky = run(50.0);
     CHECK(stocky["yield_load_factor"].get<double>() == doctest::Approx(5.0).epsilon(0.03));
     CHECK(warned(stocky));
+    CHECK(stocky["design_load_factor"].get<double>() == doctest::Approx(5.0 * (1.0 - 5.0 / (4 * 10.28))).epsilon(0.03));
     const json slender = run(250.0);
     CHECK(slender["yield_load_factor"].get<double>() == doctest::Approx(25.0).epsilon(0.03));
     CHECK_FALSE(warned(slender));
+    CHECK(slender["design_load_factor"] == slender["critical_load_factor"]);
+    const json before = run(75.0);  // buckles at 10.28 and yields at 7.5 times the load, or at 12.5 with 125 MPa
+    CHECK(before["design_load_factor"].get<double>() == doctest::Approx(7.5 * (1.0 - 7.5 / (4 * 10.28))).epsilon(0.03));
+    const json both = run(125.0);
+    CHECK_FALSE(warned(both));
+    CHECK(both["design_load_factor"].get<double>() == doctest::Approx(12.5 * (1.0 - 12.5 / (4 * 10.28))).epsilon(0.03));
+    CHECK(both["warnings"].dump().find("yielding_lowers_buckling") != std::string::npos);
+    CHECK_FALSE(both.contains("curved_wall"));
 }
 
 TEST_CASE("legacy load_type fallback: zero_based derives lmin=0,lmax=1") {

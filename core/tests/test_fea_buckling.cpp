@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "quadratic_mesh.h"
+#include "sim/buckling_design.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_modal.h"
 
@@ -299,5 +300,75 @@ TEST_CASE("buckling: the stated mesh error warns before the load is unsafe") {
         CHECK(stated > 0.4 * error);
         CHECK(stated < 2.0 * error + 0.005);
         before = error;
+    }
+}
+
+TEST_CASE("buckling: yielding takes from the load well before the part yields as a whole") {
+    using chudware::sim::buckling_with_yielding;
+    // Even stress of 100 MPa: Johnson's parabola, y (1 - y / 4e).
+    const std::vector<chudware::sim::StrainedPoint> even(3, {0.7, 100.0});
+    CHECK(buckling_with_yielding(1.0, 200.0, even) == 1.0);
+    CHECK(buckling_with_yielding(1.0000001, 200.0, even) == doctest::Approx(1.0).epsilon(1e-5));  // no step where the curve begins
+    CHECK(buckling_with_yielding(2.0, 200.0, even) == doctest::Approx(1.5).epsilon(1e-5));
+    CHECK(buckling_with_yielding(20.0, 200.0, even) == doctest::Approx(2.0 * (1.0 - 1.0 / 40.0)).epsilon(1e-4));
+}
+
+TEST_CASE("buckling: a peak of stress lowers the load by how much the shape bends the part there") {
+    using chudware::sim::buckling_with_yielding;
+    const double alone = buckling_with_yielding(2.0, 200.0, {{1.0, 100.0}});
+    CHECK(buckling_with_yielding(2.0, 200.0, {{1.0, 100.0}, {0.0, 1000.0}}) == doctest::Approx(alone).epsilon(1e-5));
+    // Metal that yields at once holds nothing up. The rest is as before, with less of the elastic load.
+    CHECK(buckling_with_yielding(2.0, 200.0, {{0.9, 100.0}, {0.1, 1e6}}) ==
+          doctest::Approx(buckling_with_yielding(1.8, 200.0, {{1.0, 100.0}})).epsilon(1e-4));
+    // All of the bending at the peak: its stress decides, not the average.
+    CHECK(buckling_with_yielding(2.0, 200.0, {{1.0, 200.0}, {0.0, 50.0}}) == doctest::Approx(1.0 * (1.0 - 1.0 / 8.0)).epsilon(1e-5));
+}
+
+TEST_CASE("buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not") {
+    const double E = 200000, nu = 0.3;
+    const auto walls = [&](const Tube& t, const std::vector<double>& forces, const std::vector<chudware::sim::FeaPressureFacet>& pressure,
+                           double expected, double within, const std::vector<int>& guided = {}) {
+        const auto r = chudware::sim::fea_buckling_solve(t.points, t.tets, E, nu, t.fixed, {forces, pressure}, 2, 10, 1e4, {}, guided);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        CHECK(r.load_factors[0] == doctest::Approx(expected).epsilon(within));
+        const chudware::sim::CurvedWalls of(t.points, t.tets, 10, nu, r.reference_displacement, {}, E);
+        return of.dented_by(r.mode_shapes.data());
+    };
+    // 1 MPa on the end, which loses its hold.
+    const auto pressed = [&](Tube& t, double R, double wall, double length) {
+        std::vector<double> forces(t.points.size(), 0.0);
+        std::vector<int> end;
+        for (int n = 0; n < static_cast<int>(t.points.size() / 3); ++n)
+            if (t.points[3 * n + 2] == length) end.push_back(n);
+        // In step with the area that belongs to each node: ends of a wall that is thin against its radius press evenly enough.
+        for (const int n : end) forces[3 * n + 2] = -2 * kPi * R * wall / static_cast<double>(end.size());
+        t.fixed.erase(std::remove_if(t.fixed.begin(), t.fixed.end(), [&](int n) { return t.points[3 * n + 2] == length; }), t.fixed.end());
+        return forces;
+    };
+    {
+        Tube t = tube(50, 0.5, 50, 72, 14);
+        const auto forces = pressed(t, 50, 0.5, 50);
+        std::vector<int> guided;  // a free end would buckle at half the load, so it stays round
+        for (int n = 0; n < static_cast<int>(t.points.size() / 3); ++n)
+            if (forces[3 * n + 2] != 0.0) guided.insert(guided.end(), {3 * n, 3 * n + 1});
+        const auto wall = walls(t, forces, {}, 0.605 * E * 0.5 / 50, 0.12, guided);
+        REQUIRE(wall);
+        CHECK(wall->rule == "compression, NASA SP-8007");
+        CHECK(wall->radius_mm == doctest::Approx(50).epsilon(0.03));
+        CHECK(wall->thickness_mm == doctest::Approx(0.5).epsilon(0.01));
+        CHECK(wall->factor == doctest::Approx(0.581).epsilon(0.01));
+    }
+    {
+        const Tube t = tube(25, 2, 800, 32, 40);
+        const auto wall = walls(t, t.forces, t.outside, von_mises(25, 2, 800, E, nu, 1.0), 0.05);
+        REQUIRE(wall);
+        CHECK(wall->rule == "outside pressure, oval, NASA SP-8007");
+        CHECK(wall->factor == 0.90);
+    }
+    {
+        const double R = 25, length = 1500;  // free at its far end
+        Tube t = tube(R, 1, length, 20, 60);
+        const double inertia = kPi * R * R * R, area = 2 * kPi * R;
+        CHECK_FALSE(walls(t, pressed(t, R, 1, length), {}, kPi * kPi * E * inertia / (4 * length * length * area), 0.03));
     }
 }
