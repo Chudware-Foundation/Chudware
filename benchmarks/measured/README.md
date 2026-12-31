@@ -15,10 +15,11 @@ python -m benchmarks.measured.shaken_plate        # about three minutes
 python -m benchmarks.measured.sandwich_panels     # about four minutes, and 16 GB of memory
 python -m benchmarks.measured.angled_fibres       # a few seconds
 python -m benchmarks.measured.facing_wrinkling    # about a minute
+python -m benchmarks.measured.local_buckling      # about half an hour
 ```
 
-The first two take `--quick`. Run all of them from the root of the checkout, in the environment of
-[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three and the last lay out their elements
+The first two and the last take `--quick`. Run all of them from the root of the checkout, in the environment of
+[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three and `facing_wrinkling` lay out their elements
 themselves, so they judge the solver and not the mesher. The others build their parts with the CAD tools and let Chudware mesh them.
 
 ## What is here
@@ -35,6 +36,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 | [Sandwich panels](sandwich_panels.json), [NASA TN D-3549](https://ntrs.nasa.gov/citations/19660024166): square panels of 36 inches with aluminium facings and an inch of core, free at all edges | 3 frequencies each of two honeycomb panels and one foam panel | Honeycomb: −1.7 to +3.3 %. Foam: +8, +24 and +12 %, where a calculation without shear in the core is 79 to 105 % high |
 | [Angled fibres](angled_fibres.json), [NASA TP-1082](https://ntrs.nasa.gov/citations/19780008155): carbon fibre strips cut at nine angles to their fibres and pulled until they broke | Stress at which each strip broke | From 30 to 75 degrees, the independent part: 5 to 10 % low, on the safe side. At 5, 10 and 15 degrees +10, −22 and −6 %. With each direction judged alone it would promise up to 27 % too much at 30 degrees |
 | [Wrinkling facings](facing_wrinkling.json), [NASA TP-1785](https://ntrs.nasa.gov/citations/19810007613): nine honeycomb panels with thin carbon fibre facings, pressed until these wrinkled | Compression at failure, with cores of 12.7, 19 and 25.4 mm | What Chudware calls safe is 31 to 34 % below the average and 24 to 33 % below the weakest panel of each kind. It is a design rule, so it has to lie below |
+| [Walls of columns](local_buckling.json), [NACA ARR L6C19](https://digital.library.unt.edu/ark:/67531/metadc62232/): 111 short aluminium columns of 43 sizes with H, Z and channel sections, pressed until their walls buckled and then until they failed | Stress at both | Below 40 ksi, where the metal is elastic: +2 to +11 %. `design_load_factor` for all sizes: −17 to +11 % against buckling, and at least 10 % below the failure of each |
 
 What to know before quoting these:
 
@@ -86,6 +88,9 @@ What to know before quoting these:
 - **The fibre strips were one for each angle.** So nobody knows how far a second strip would have differed, and the strengths of
   a ply scatter widely. The authors think that the one at 5 degrees broke too early. The strengths along and across the fibres are those of the
   strips at 0 and 90 degrees, which therefore fit by themselves. The tabs at the ends held the real strips straight and the calculation lets them shear freely.
+- **The columns' walls were not flat, and most of them yielded.** The yield strength of 58.3 ksi is close to where the thicker ones buckled, so
+  their elastic load factor alone says little: it reads up to 2.6 times the test. The calculation holds both ends rigidly and has rounded inner
+  corners, and both raise its load a little. A wall that has buckled goes on carrying: the thinnest ones failed at nearly twice the load.
 - **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
   nothing about your loads, joints, material or supports.
 

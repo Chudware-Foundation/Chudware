@@ -1,0 +1,48 @@
+// What a real part carries of the load at which a perfect elastic one buckles. Two things take from it: the metal yields
+// before the full load of either limit is reached, and thin curved walls are never perfectly round.
+// Theory and tests: SOLVER_VERIFICATION.md, P14, and benchmarks/measured/local_buckling.json.
+#pragma once
+
+#include <array>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace chudware::sim {
+
+// The factor at which a part gives way that buckles elastically at `elastic` and yields at `yields` (Johnson's parabola). Equal to
+// `elastic` up to half of `yields`, and never above `yields`.
+double buckling_with_yielding(double elastic, double yields);
+
+// The thin curved wall that a buckling shape dents, and the lowest share of the perfect load that tests of such walls gave.
+struct CurvedWall {
+    double radius_mm = 0.0;
+    double thickness_mm = 0.0;
+    double factor = 1.0;
+    std::string rule;  // which tests: what presses the wall
+    std::array<double, 3> at{};
+};
+
+class CurvedWalls {
+public:
+    // `displacement` is that of the reference load and `held_mpa` its heat (FeaMaterials::held_heat_mpa, may be empty).
+    CurvedWalls(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem, double nu,
+                const std::vector<double>& displacement, const std::vector<double>& held_mpa, double E_mpa);
+    // Of one shape, three numbers per node. Empty when it bends the part as a whole, or dents a flat or a thick wall.
+    std::optional<CurvedWall> dented_by(const double* shape) const;
+
+private:
+    struct Facet {
+        std::array<int, 3> nodes;
+        std::array<double, 3> normal;  // outward, of length 1
+    };
+    const std::vector<double>& points_;
+    const std::vector<int>& tets_;
+    const std::vector<double>& displacement_;
+    const std::vector<double>& held_mpa_;
+    int nodes_per_elem_;
+    double nu_, E_mpa_;
+    std::vector<Facet> facets_;
+};
+
+}  // namespace chudware::sim

@@ -8135,8 +8135,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         The part is solved with pressure that turns with the wall as it moves, like a fluid's, and
         with pressure that keeps its direction; pressure_direction names the lower one, which is given.
         A factor below one predicts instability below the applied reference load.
-        yield_load_factor is the multiple of the load at which the part yields. When it is the
-        lower of the two, it is the limit: a buckling factor holds only for an elastic part.
+        yield_load_factor is the multiple of the load at which the part yields.
+        design_load_factor is the one to judge a real part by. Both others are those of a perfect part, and it is lower than
+        either: buckling and yielding lower each other when they lie close together, and thin curved walls, which are never
+        perfectly round, get the lowest share of the load that tests gave. curved_wall then gives the wall, that share
+        (factor) and the source (rule). It is an estimate for design, not a prediction, and only the n_modes shapes found are judged.
         The engine refuses when no positive mode is below max_load_factor, including
         non-compressive prestress. This is linear elastic buckling, not nonlinear collapse.
         A coarse mesh reads too high, the unsafe side. mesh_error_percent estimates by how much. Above
