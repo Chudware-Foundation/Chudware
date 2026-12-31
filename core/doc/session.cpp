@@ -102,6 +102,15 @@ static const json& template_material() {
 
 // Called with mtx held (or before registry publication). Build outside the
 // snapshot mutex: readers only wait for the final, small summary swap.
+json Session::peek_summary(bool& busy) {
+    std::lock_guard<std::mutex> peek(peek_mtx);
+    std::unique_lock<std::mutex> doc(mtx, std::try_to_lock);
+    busy = !doc.owns_lock();
+    if (!busy) refresh_summary();
+    std::lock_guard<std::mutex> summary(summary_mtx);
+    return summary_snapshot;
+}
+
 void Session::refresh_summary() {
     // Drop the previous solve's analysis buffers as soon as an edit completes,
     // even if there is never another measurement on this document.
@@ -1133,16 +1142,11 @@ static std::optional<json> resume_open_doc(const std::string& requested,
     for (const auto& [id, sp] : pins) {
         // Busy unrelated documents must not serialize resume-or-mint. Only a
         // possible name/kind/path match warrants waiting for the live session.
-        std::unique_lock<std::mutex> doc(sp->mtx, std::try_to_lock);
-        if (doc.owns_lock()) sp->refresh_summary();
-        json summary;
-        {
-            std::lock_guard<std::mutex> snapshot(sp->summary_mtx);
-            summary = sp->summary_snapshot;
-        }
+        bool busy = false;
+        json summary = sp->peek_summary(busy);
         if (!matches(summary)) continue;
-        if (!doc.owns_lock()) {
-            doc.lock();
+        if (busy) {
+            std::lock_guard<std::mutex> doc(sp->mtx);
             sp->refresh_summary();
             {
                 std::lock_guard<std::mutex> snapshot(sp->summary_mtx);
@@ -1197,10 +1201,8 @@ std::string session_detail::unique_doc_name(const std::string& requested) {
     }
     std::set<std::string> names;
     for (const auto& sp : pins) {
-        std::unique_lock<std::mutex> doc(sp->mtx, std::try_to_lock);
-        if (doc.owns_lock()) sp->refresh_summary();
-        std::lock_guard<std::mutex> summary(sp->summary_mtx);
-        names.insert(sp->summary_snapshot.at("name").get<std::string>());
+        bool busy = false;
+        names.insert(sp->peek_summary(busy).at("name").get<std::string>());
     }
     if (names.find(requested) == names.end()) return requested;
     // Split off a trailing integer to get the series base.
@@ -2097,8 +2099,11 @@ bool session_detail::doc_close_with_path_lock(const std::string& doc_id, long ex
     // the caller's just-finished work was destroyed anyway. try_lock instead: if the session
     // is busy, doc_close makes NO change (never erases, never tears down) and reports a
     // typed error so the caller can treat this doc as still open.
+    // Neither a refresh handing over its result nor another caller's look at the summary counts.
     std::unique_lock<std::mutex> gate(pin->refresh_mtx);
+    std::unique_lock<std::mutex> peek(pin->peek_mtx);
     std::unique_lock<std::mutex> doc(pin->mtx, std::try_to_lock);
+    peek.unlock();
     gate.unlock();
     if (!doc.owns_lock())
         throw OpError("doc_busy", "document " + doc_id + " has an operation in flight",
@@ -2162,14 +2167,9 @@ json doc_list() {
     json docs = json::array();
     for (const auto& [id, sp] : pins) {
         if (!sp->owns_journal) continue;  // private reload staging session
-        std::unique_lock<std::mutex> doc(sp->mtx, std::try_to_lock);
-        if (doc.owns_lock()) sp->refresh_summary();
-        json entry;
-        {
-            std::lock_guard<std::mutex> summary(sp->summary_mtx);
-            entry = sp->summary_snapshot;
-        }
-        if (!doc.owns_lock()) entry["busy"] = true;
+        bool busy = false;
+        json entry = sp->peek_summary(busy);
+        if (busy) entry["busy"] = true;
         docs.push_back(std::move(entry));
     }
     return json{{"docs", docs}};

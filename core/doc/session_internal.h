@@ -203,6 +203,11 @@ struct Session {
     std::mutex summary_mtx;
     json summary_snapshot;
     void refresh_summary();
+    // The summary for a caller that looks at every open document: current, unless an operation
+    // owns mtx. The look owns mtx for a moment, and close waits for that on peek_mtx instead of
+    // reporting an operation in flight. Never acquire mtx for longer while holding peek_mtx.
+    std::mutex peek_mtx;
+    json peek_summary(bool& busy);
 
     std::string doc_id;
     // True only for sessions registered in g_sessions. Scratch/temp sessions
