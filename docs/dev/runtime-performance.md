@@ -569,6 +569,32 @@ alternating runs:
 The files are the same to the last byte, also for 45 random parts with dimensions, sections, details,
 tables and second sheets. Most of what is left is building the sheet and freeing it again.
 
+### Section views of a large assembly
+
+A plane that passes between the parts, as the middle of a symmetric assembly often does, gives a section
+that has its lines but reports that it cuts nothing. A projection with a message was never kept, so every
+read of the sheet cut all parts and hid all lines again, for each such section. It is kept now.
+
+`project_section` also hands back the cut bodies and their lines (`SectionCut`), and the session keeps them
+for each plane. Moving or rescaling a section, or another hatch, only draws them again. A part clear of the
+plane needs no cut, and the others are cut on several threads. The cut no longer edits the document's own
+bodies.
+
+The steps on a drawing of 1,000 components with two sections, on a Windows laptop busy with other work:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Add the second section | 18.8 s | 2.1 s |
+| Move a view | 24.1 s | 0.8 s |
+| Rescale a view | 23.7 s | 3.1 s |
+| Arrange the sheet | 27.9 s | 3.5 s |
+| Review the drawing | 23.4 s | 1.0 s |
+| Export a PDF | 5.2 s | 0.4 s |
+
+The sections of 90 random parts and 20 random assemblies are the same to the last bit, and so are 72 cuts
+at any angle, half sections and cuts of limited depth among them, when moved and rescaled. Only equal parts
+in line with the view differ: the one behind now lists the lines of the one in front, as in other views.
+
 ### Copilot tools on a drawing of a large assembly
 
 Each drawing tool reads the sheet back one to three times to report where a view landed, and nearly all
