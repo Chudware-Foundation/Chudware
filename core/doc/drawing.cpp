@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -16,6 +17,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepGProp.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IMeshData_Status.hxx>
@@ -25,6 +27,7 @@
 #include <BRepTopAdaptor_Tool.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -1128,13 +1131,40 @@ TopoDS_Shape half_space_cut(const TopoDS_Shape& raw, Vec3 normal, Vec3 point) {
 // the raw face it was cut from) so the section's lines keep their model identity.
 TopoDS_Shape section_cut(const TopoDS_Shape& raw, Vec3 normal, Vec3 point, const std::string& mode,
                          double depth, const Vec3* half_axis, BodyTrace& trace) {
+    // A body clear of the plane needs no cut: it stays whole, or goes whole.
+    Bnd_Box box;
+    BRepBndLib::Add(raw, box, Standard_False);
+    if (!box.IsVoid() && !box.IsOpen()) {
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        const Vec3 middle = {(x0 + x1) / 2 - point[0], (y0 + y1) / 2 - point[1],
+                             (z0 + z1) / 2 - point[2]};
+        const double at = dot(middle, normal), clear = 1e-3;
+        const double reach = (x1 - x0) / 2 * std::fabs(normal[0]) +
+                             (y1 - y0) / 2 * std::fabs(normal[1]) +
+                             (z1 - z0) / 2 * std::fabs(normal[2]);
+        if (at + reach < -clear) return raw;
+        if (mode != "half" && depth <= 0.0 && at - reach > clear &&
+            std::sqrt(dot(middle, middle)) < 1e4) {
+            TopoDS_Compound nothing;
+            BRep_Builder().MakeCompound(nothing);
+            return nothing;
+        }
+    }
     TopoDS_Shape tool = half_space_box(normal, point, depth);
     if (mode == "half" && half_axis && std::sqrt(dot(*half_axis, *half_axis)) > 1e-9) {
         TopoDS_Shape side = half_space_box(*half_axis, point, 0.0);
         BRepAlgoAPI_Common common(tool, side);
         if (common.IsDone()) tool = common.Shape();
     }
-    BRepAlgoAPI_Cut cut(raw, tool);
+    TopTools_ListOfShape body, tools;
+    body.Append(raw);
+    tools.Append(tool);
+    BRepAlgoAPI_Cut cut;
+    cut.SetArguments(body);
+    cut.SetTools(tools);
+    cut.SetNonDestructive(Standard_True);  // the body is the document's, and other threads read it
+    cut.Build();
     if (!cut.IsDone()) throw std::runtime_error("section cut failed");
     for (TopAbs_ShapeEnum kind : {TopAbs_EDGE, TopAbs_FACE}) {
         TopTools_IndexedMapOfShape subs;
@@ -1287,15 +1317,15 @@ void section_face_polygons(const TopoDS_Shape& cut_shape, Vec3 normal, Vec3 poin
         TopoDS_Face f = TopoDS::Face(fmap.FindKey(i).Oriented(TopAbs_FORWARD));
         BRepAdaptor_Surface surf(f);
         if (surf.GetType() != GeomAbs_Plane) continue;
+        gp_Dir fn = surf.Plane().Axis().Direction();
+        Vec3 fnv = {fn.X(), fn.Y(), fn.Z()};
+        if (std::fabs(std::fabs(dot(fnv, n)) - 1.0) > 1e-6) continue;
         GProp_GProps g;
         BRepGProp::SurfaceProperties(f, g);
         gp_Pnt c = g.CentreOfMass();
         Vec3 cvec = {c.X(), c.Y(), c.Z()};
-        gp_Dir fn = surf.Plane().Axis().Direction();
-        Vec3 fnv = {fn.X(), fn.Y(), fn.Z()};
         Vec3 cp = {cvec[0] - point[0], cvec[1] - point[1], cvec[2] - point[2]};
         if (std::fabs(dot(cp, n)) > 1e-6) continue;
-        if (std::fabs(std::fabs(dot(fnv, n)) - 1.0) > 1e-6) continue;
         const TopoDS_Wire outer = BRepTools::OuterWire(f);
         if (outer.IsNull()) throw std::runtime_error("section face has no outer wire");
         SectionPolygon poly = section_wire_polygon(outer, f, sx, sy, scale, position);
@@ -1311,10 +1341,16 @@ void section_face_polygons(const TopoDS_Shape& cut_shape, Vec3 normal, Vec3 poin
 
 }  // namespace
 
+struct SectionCut {
+    std::vector<TopoDS_Shape> bodies;  // cut, one for each source body
+    ViewLines lines;
+};
+
 json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
                      double scale, std::array<double, 2> position, bool show_hidden,
                      const std::string& view_id,
-                     const std::vector<SourceTopology>* topology) {
+                     const std::vector<SourceTopology>* topology,
+                     std::shared_ptr<const SectionCut>* kept) {
     json base = {{"view_id", view_id}, {"scale", scale}, {"orientation", "section"},
                  {"visible", json::array()}, {"hidden", json::array()},
                  {"visible_src", json::array()}, {"hidden_src", json::array()},
@@ -1365,26 +1401,46 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         Vec3 sy = normalize(cross(sx, view_dir));
         base["sheet_axes"] = {sx, sy};
 
-        std::vector<TopoDS_Shape> cut_shapes;
-        std::vector<BodyTrace> traces(shapes.size());
-        std::vector<std::vector<std::array<double, 2>>> section_faces;
-        json section_bodies = json::array();
-        std::size_t body_index = 0;
-        for (const auto& raw : shapes) {
-            BodyTrace& trace = traces[body_index];
-            fill_trace(trace, raw, static_cast<int>(body_index) + 1);
-            TopoDS_Shape cs;
+        const gp_Ax2 ax = hlr_frame(view_dir, sx);
+        const int count = static_cast<int>(shapes.size());
+        std::shared_ptr<const SectionCut> cut = kept ? *kept : nullptr;
+        if (!cut) {
+            const auto made = std::make_shared<SectionCut>();
+            std::vector<BodyTrace> traces(shapes.size());
+            made->bodies.resize(shapes.size());
+            chudware::pool::shared().parallel_for(count, [&](int i) {
+                fill_trace(traces[i], shapes[i], i + 1);
+                try {
+                    made->bodies[i] = section_cut(shapes[i], normal, point, mode, depth,
+                                                  have_half ? &half_axis : nullptr, traces[i]);
+                } catch (...) {
+                    traces[i].origin.Clear();
+                    traces[i].cut_face.Clear();
+                    made->bodies[i] = shapes[i];
+                }
+            });
+            LoadedView hlr = load_outlines(search_outlines(made->bodies, ax));
+            made->lines = finish_view(hlr, false, traces, topology);
+            cut = made;
+            if (kept) *kept = cut;
+        }
+
+        std::vector<std::vector<SectionPolygon>> faces_of(shapes.size());
+        std::vector<std::exception_ptr> failed(shapes.size());
+        chudware::pool::shared().parallel_for(count, [&](int i) {
             try {
-                cs = section_cut(raw, normal, point, mode, depth,
-                                 have_half ? &half_axis : nullptr, trace);
+                section_face_polygons(cut->bodies[i], normal, point, sx, sy, scale, position,
+                                      faces_of[i]);
             } catch (...) {
-                trace.origin.Clear();
-                trace.cut_face.Clear();
-                cs = raw;
+                failed[i] = std::current_exception();
             }
-            cut_shapes.push_back(cs);
-            std::vector<std::vector<std::array<double, 2>>> body_faces;
-            section_face_polygons(cs, normal, point, sx, sy, scale, position, body_faces);
+        });
+        for (const std::exception_ptr& fault : failed)
+            if (fault) std::rethrow_exception(fault);
+        std::vector<SectionPolygon> section_faces;
+        json section_bodies = json::array();
+        for (std::size_t body_index = 0; body_index < shapes.size(); ++body_index) {
+            const std::vector<SectionPolygon>& body_faces = faces_of[body_index];
             section_faces.insert(section_faces.end(), body_faces.begin(), body_faces.end());
             json body = {{"body_index", body_index},
                          {"faces", polylines_to_json(body_faces)}};
@@ -1399,15 +1455,11 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
                                             {"angle_deg", 45.0 + 90.0 * (body_index % 2)},
                                             {"spacing_mm", 3.0}};
             section_bodies.push_back(std::move(body));
-            ++body_index;
         }
 
-        const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        LoadedView hlr = load_outlines(search_outlines(cut_shapes, ax));
-        draw_lines(finish_view(hlr, false, traces, topology), scale, position, lin_defl, ang_defl,
-                   show_hidden, layers);
+        draw_lines(cut->lines, scale, position, lin_defl, ang_defl, show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 
@@ -1415,7 +1467,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         // the cut bodies through the polygonal (triangulated) HLR so a revolved part still
         // shows its outline in the section view.
         if (visible.empty() && hidden.empty())
-            poly_hlr_fallback(cut_shapes, ax, scale, position, lin_defl, ang_defl, show_hidden,
+            poly_hlr_fallback(cut->bodies, ax, scale, position, lin_defl, ang_defl, show_hidden,
                               visible, hidden);
         pad_sources(layers);
 
