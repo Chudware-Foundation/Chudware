@@ -3224,7 +3224,41 @@ TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
     CHECK(swinging > plate_bytes);
     CHECK(swinging < 2 * model);
     CHECK(chudware::sim::fea_modal_storage_bytes({0, 1, 2, 7}, 4, 4, 13) == 0);
+    // The springs of a bolt fill the stiffness in every copy that the study keeps of it, not only in the factor.
+    std::vector<std::array<int, 2>> bolt;
+    for (int i = 1; i < 1500; ++i)
+        for (int j = 0; j < i; ++j) bolt.push_back({j, i});
+    const std::size_t points = plate.points.size() / 3;
+    const uint64_t factor = chudware::sim::fea_direct_storage_bytes(plate.tets, 4, points, bolt);
+    CHECK(chudware::sim::fea_modal_storage_bytes(plate.tets, 4, points, 13, bolt) - factor > swinging - plate_bytes + 3 * 9 * 2 * 12 * bolt.size());
     CHECK(chudware::sim::fea_direct_storage_bytes({0, 1, 2, 7}, 4, 4) == 0);
+}
+
+TEST_CASE("modal: springs of a bolt with many nodes go into the stiffness as the same springs do one by one") {
+    Mesh beam;
+    add_box(beam, 12, 4, 4, 0, 0, 0, 120, 40, 40);
+    const int nodes = static_cast<int>(beam.points.size() / 3);
+    std::vector<int> held;
+    for (int i = 0; i < nodes; ++i)
+        if (beam.points[3 * i] < 1e-9) held.push_back(i);
+    const auto frequencies = [&](int unused) {  // each row also names that many nodes without a share
+        std::vector<chudware::sim::RowSpring> springs;
+        for (int bolt = 0; bolt < 2; ++bolt)
+            for (int r = 0; r < 6; ++r) {
+                chudware::sim::RowSpring spring{{}, 1e5 * (r + 1)};
+                for (int i = 0; i < 20 + unused; ++i)
+                    for (int d = 0; d < 3; ++d)
+                        spring.row.emplace_back(3 * (5 * bolt + i) + d, i < 20 ? std::sin(1.0 + i * (r + 1) + 2 * d + bolt) / 5 : 0.0);
+                springs.push_back(std::move(spring));
+            }
+        const auto r = chudware::sim::fea_modal_solve(beam.points, beam.tets, 2e5, 0.3, 7.85, held, 4, 4, {}, {}, {}, {}, std::nullopt, std::nullopt, {}, 0.0, springs);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        return r.freqs_hz;
+    };
+    const auto few = frequencies(0), many = frequencies(150);
+    const auto none = chudware::sim::fea_modal_solve(beam.points, beam.tets, 2e5, 0.3, 7.85, held, 4, 4);
+    CHECK(few[0] > 1.01 * none.freqs_hz[0]);
+    for (std::size_t m = 0; m < 4; ++m) CHECK(many[m] == doctest::Approx(few[m]).epsilon(1e-9));
 }
 
 // Bond ties and contact candidates couple nodes that share no element, and the solver
