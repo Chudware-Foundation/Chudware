@@ -782,6 +782,21 @@ visible is one comparison. Preparing the bodies runs on all threads. For 162 cam
 `render_views` as a whole takes about 0.4 s less of 5 s. 1,366 answers for 1,355 cameras, among them near and
 turned ones, ones inside a part and ones with a section, are identical, and so are the pictures.
 
+One picture is drawn on all threads as well. Each body is projected and rid of the triangles between pixel centres
+on its own, and then every thread draws the rest in its own rows, in the same order, so the pixels cannot differ.
+Placing the meshes of the instances runs at the same time too. On the same 240 components, on a quiet computer and
+together with the measuring above:
+
+| | Before | After |
+|---|---:|---:|
+| One picture, 480x360, median of 11 cameras | 102-108 ms | 62-63 ms |
+| Measuring 162 cameras | 1,916 ms | 1,158 ms |
+| `render_views` | 5.2-5.5 s | 4.1-4.5 s |
+| `contact_sheet` | 4.2-4.3 s | 3.2-3.7 s |
+
+149 pictures with their depth and face records are the same byte for byte: cameras near and far, sections with and
+without the removed half, close-ups, cutaways, wall thickness and contact sheets.
+
 ### Exports of assemblies
 
 A STEP, IGES, BREP, DXF, DWG or SAT export checks every solid it writes and every solid it reads
