@@ -16,10 +16,11 @@ python -m benchmarks.measured.sandwich_panels     # about four minutes, and 16 G
 python -m benchmarks.measured.angled_fibres       # a few seconds
 python -m benchmarks.measured.facing_wrinkling    # about a minute
 python -m benchmarks.measured.local_buckling      # about half an hour
+python -m benchmarks.measured.thin_cylinders      # about 35 minutes
 ```
 
-The first two and the last take `--quick`. Run all of them from the root of the checkout, in the environment of
-[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three and `facing_wrinkling` lay out their elements
+The first two and the last two take `--quick`. Run all of them from the root of the checkout, in the environment of
+[Build and test](../../.github/CONTRIBUTING.md), with a built engine. The first three, `facing_wrinkling` and `thin_cylinders` lay out their elements
 themselves, so they judge the solver and not the mesher. The others build their parts with the CAD tools and let Chudware mesh them.
 
 ## What is here
@@ -37,6 +38,7 @@ themselves, so they judge the solver and not the mesher. The others build their 
 | [Angled fibres](angled_fibres.json), [NASA TP-1082](https://ntrs.nasa.gov/citations/19780008155): carbon fibre strips cut at nine angles to their fibres and pulled until they broke | Stress at which each strip broke | From 30 to 75 degrees, the independent part: 5 to 10 % low, on the safe side. At 5, 10 and 15 degrees +10, −22 and −6 %. With each direction judged alone it would promise up to 27 % too much at 30 degrees |
 | [Wrinkling facings](facing_wrinkling.json), [NASA TP-1785](https://ntrs.nasa.gov/citations/19810007613): nine honeycomb panels with thin carbon fibre facings, pressed until these wrinkled | Compression at failure, with cores of 12.7, 19 and 25.4 mm | What Chudware calls safe is 31 to 34 % below the average and 24 to 33 % below the weakest panel of each kind. It is a design rule, so it has to lie below |
 | [Walls of columns](local_buckling.json), [NACA ARR L6C19](https://digital.library.unt.edu/ark:/67531/metadc62232/): 111 short aluminium columns of 43 sizes with H, Z and channel sections, pressed until their walls buckled and then until they failed | Stress at both | Below 40 ksi, where the metal is elastic: +2 to +11 %. `design_load_factor` for all sizes: −18 to +11 % against buckling, and at least 10 % below the failure of each |
+| [Thin cylinders](thin_cylinders.json), [NACA Report 473](https://archive.org/details/NASA_NTRS_Archive_19930091547): 45 cylinders of aluminium sheet with walls of 1/333 to 1/1415 of their radius, pressed between bulkheads until they collapsed | Highest compression of each | A perfect cylinder would carry 2.1 to 4.4 times what the weakest of each size did. `design_load_factor` is below the weakest of every size, by 8 to 50 % |
 
 What to know before quoting these:
 
@@ -91,6 +93,12 @@ What to know before quoting these:
 - **The columns' walls were not flat, and most of them yielded.** The yield strength of 58.3 ksi is close to where the thicker ones buckled, so
   their elastic load factor alone says little: it reads up to 2.6 times the test. The calculation holds both ends rigidly and has rounded inner
   corners, and both raise its load a little. A wall that has buckled goes on carrying: the thinnest ones failed at nearly twice the load.
+- **The thin cylinders test the calculation more than the rule.** Chudware lowers the load of a thin wall by a rule of NASA that was drawn from tests of
+  many laboratories, and these may well be among them. So the comparison shows that the wall is found, measured and judged rightly from the
+  elements up, and not that the rule holds for tests it has never seen. The values were read from printed figures, to about 2 to 5 %. The shortest
+  cylinder, a quarter of its radius long, carried twice its design load: its ends hold it, and the rule does not count that.
+- **Chudware's own mesher does not manage these cylinders yet.** With a wall of 1/460 of the radius it refuses the size that it picks itself, and
+  with elements of 4 and 6 mm it had not finished after nine minutes. That is why the script lays out the elements.
 - **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
   nothing about your loads, joints, material or supports.
 

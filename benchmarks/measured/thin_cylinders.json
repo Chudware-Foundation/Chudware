@@ -1,0 +1,29 @@
+{
+  "title": "Compression at which thin-walled aluminium cylinders between stiff bulkheads collapsed",
+  "source": "NACA Report 473, 1933, figures 8 and 9 and tables I and II",
+  "url": "https://archive.org/details/NASA_NTRS_Archive_19930091547",
+  "specimens": "45 round cylinders of duralumin sheet (17ST), 7.5 and 15 inches in radius, 0.25 to 3 radii long. The sheet was wrapped round two stiff bulkheads and held on them by steel bands. Its seam was bolted to a strap 1 inch wide and as thick as the sheet.",
+  "measured": "The highest compression that each cylinder carried, divided by the modulus. All failed far below the yield stress, most with a loud report. The report prints no table of it.",
+  "read_from": "Figure 9 gives every cylinder by radius over thickness, and figure 8 the three thin groups by length over radius. They were read from an image of the page, to about 2 percent for the thicker walls and 5 percent for the thinnest. The 45 points agree with the count of cylinders in table II. Which of the cylinders of 333 to 362 is the short one cannot be told, so that group has one entry. `solved` is the radius over thickness of the weakest cylinder where the figures tell which it is, and otherwise the smallest of its group, for which the calculation gives the most.",
+  "repeatability": "Cylinders of the same size differ by up to a factor of 1.8.",
+  "material": {"E_ksi": 10400.0, "nu": 0.3, "yield_ksi": 36.5, "from": "Table I, across the sheet at 5000 and 20000 psi, rounded. The report assumes the ratio. Stress over modulus depends on none of them, because all failed in the elastic range."},
+  "groups": [
+    {"slender": [333, 362], "solved": 358, "radius_in": 7.5, "long": [0.5, 1.0], "count": 5, "lowest": 7.45e-4, "highest": 9.0e-4},
+    {"slender": [455, 460], "solved": 455, "radius_in": 7.5, "long": [1.0], "count": 4, "lowest": 5.55e-4, "highest": 7.2e-4},
+    {"slender": [625, 714], "solved": 687, "radius_in": 7.5, "long": [0.5], "count": 4, "lowest": 3.25e-4, "highest": 5.65e-4},
+    {"slender": [625, 714], "solved": 625, "radius_in": 7.5, "long": [0.65], "count": 3, "lowest": 3.8e-4, "highest": 5.55e-4},
+    {"slender": [625, 714], "solved": 663, "radius_in": 7.5, "long": [1.0], "count": 4, "lowest": 3.3e-4, "highest": 5.15e-4},
+    {"slender": [625, 714], "solved": 684, "radius_in": 7.5, "long": [1.5], "count": 4, "lowest": 2.95e-4, "highest": 5.0e-4},
+    {"slender": [625, 714], "solved": 625, "radius_in": 7.5, "long": [2.0], "count": 3, "lowest": 3.95e-4, "highest": 4.45e-4},
+    {"slender": [625, 714], "solved": 625, "radius_in": 7.5, "long": [2.5], "count": 2, "lowest": 3.95e-4, "highest": 4.45e-4},
+    {"slender": [625, 714], "solved": 625, "radius_in": 7.5, "long": [3.0], "count": 1, "lowest": 4.75e-4, "highest": 4.75e-4},
+    {"slender": [670, 757], "solved": 749, "radius_in": 15.0, "long": [0.5], "count": 3, "lowest": 3.4e-4, "highest": 4.25e-4},
+    {"slender": [670, 757], "solved": 670, "radius_in": 15.0, "long": [1.0], "count": 2, "lowest": 3.8e-4, "highest": 4.1e-4},
+    {"slender": [670, 757], "solved": 670, "radius_in": 15.0, "long": [1.5], "count": 2, "lowest": 3.95e-4, "highest": 4.15e-4},
+    {"slender": [909, 920], "solved": 920, "radius_in": 15.0, "long": [1.0], "count": 2, "lowest": 2.1e-4, "highest": 2.25e-4},
+    {"slender": [1270, 1415], "solved": 1290, "radius_in": 15.0, "long": [0.25], "count": 1, "lowest": 2.0e-4, "highest": 2.0e-4},
+    {"slender": [1270, 1415], "solved": 1415, "radius_in": 15.0, "long": [0.5], "count": 2, "lowest": 1.2e-4, "highest": 1.3e-4},
+    {"slender": [1270, 1415], "solved": 1415, "radius_in": 15.0, "long": [0.63], "count": 1, "lowest": 1.0e-4, "highest": 1.0e-4},
+    {"slender": [1270, 1415], "solved": 1400, "radius_in": 15.0, "long": [1.0], "count": 2, "lowest": 1.0e-4, "highest": 1.05e-4}
+  ]
+}
