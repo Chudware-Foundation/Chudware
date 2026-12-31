@@ -217,6 +217,13 @@ private commit stayed near 200 MiB in both runs. The full 6,160-byte JSON
 results matched. Test the per-face grouping separately on triangle soups
 with many distinct face IDs.
 
+For an assembly nearly all of `mesh_wall_thickness` is the search index over the surface. It has a tree for each
+direction that the faces point in, and only trees of 262,144 points or more were built on several threads. An assembly
+of plates and holes has many trees just below that. Small trees are now built side by side. A vertex shared by flat
+triangles went into the index once for each of them, half of all entries; it now goes in once per normal. With 1,000
+components, 3.1 million triangles and 20,000 points to measure, the call takes 1.6 s instead of 2.6 s on a shared
+laptop. The replies for that assembly and for 150 random meshes are identical.
+
 ### Long feature history
 
 On the same machine, a single 1,000-body run compared the original build

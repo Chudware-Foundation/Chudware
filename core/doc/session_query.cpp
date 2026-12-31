@@ -17,6 +17,7 @@
 #include "materials/materials.h"
 #include "util/aicm_handoff.h"
 #include "util/resource_governor.h"
+#include "util/thread_pool.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -3771,33 +3772,61 @@ json doc_mesh_wall_thickness(const json& params) {
     // One vertex triple per triangle, carrying the triangle's own normal.
     const std::size_t nv = vertices.size() / 3;
     const std::size_t nt = triangles.size() / 3;
+    for (std::size_t i = 0; i < 3 * nt; ++i)
+        if (triangles[i] >= nv)
+            throw OpError("invalid_op", "triangle index out of range",
+                          {{"reason", "bad triangles"}, {"triangle", i / 3}});
     chudware::geom::ThicknessMesh mesh;
-    mesh.pos.reserve(9 * nt);
-    mesh.nrm.reserve(9 * nt);
+    mesh.pos.resize(9 * nt);
+    mesh.nrm.resize(9 * nt);
+    std::vector<uint8_t> degenerate(nt);  // no wall to offer
+    constexpr std::size_t kBlock = 4096;
+    chudware::pool::shared().parallel_for(static_cast<int>((nt + kBlock - 1) / kBlock), [&](int block) {
+        const std::size_t first = static_cast<std::size_t>(block) * kBlock;
+        for (std::size_t t = first; t < std::min(nt, first + kBlock); ++t) {
+            const float* v[3];
+            for (int k = 0; k < 3; ++k) v[k] = &vertices[3 * static_cast<std::size_t>(triangles[3 * t + k])];
+            double e1[3], e2[3];
+            for (int k = 0; k < 3; ++k) {
+                e1[k] = static_cast<double>(v[1][k]) - v[0][k];
+                e2[k] = static_cast<double>(v[2][k]) - v[0][k];
+            }
+            const double c[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                                 e1[0] * e2[1] - e1[1] * e2[0]};
+            const double len = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            degenerate[t] = !(len > 0.0);
+            for (int k = 0; k < 3; ++k)
+                for (int a = 0; a < 3; ++a) {
+                    mesh.pos[9 * t + 3 * k + a] = v[k][a];
+                    mesh.nrm[9 * t + 3 * k + a] = static_cast<float>(c[a] / len);
+                }
+        }
+    });
+    // A vertex with the normal it had in the last triangle blocks nothing new.
+    std::vector<uint32_t> last(nv, std::numeric_limits<uint32_t>::max());
+    std::vector<bool> repeated;
+    repeated.reserve(3 * nt);
     mesh.idx.reserve(3 * nt);
     mesh.tri_group.reserve(nt);
     for (std::size_t t = 0; t < nt; ++t) {
-        const uint32_t* v = &triangles[3 * t];
-        if (v[0] >= nv || v[1] >= nv || v[2] >= nv)
-            throw OpError("invalid_op", "triangle index out of range",
-                          {{"reason", "bad triangles"}, {"triangle", t}});
-        double e1[3], e2[3];
+        if (degenerate[t]) continue;
+        const std::size_t at = 3 * mesh.idx.size();
+        if (at != 9 * t)
+            for (std::vector<float>* values : {&mesh.pos, &mesh.nrm})
+                std::copy_n(values->begin() + 9 * t, 9, values->begin() + at);
+        const float* n = &mesh.nrm[at];
         for (int k = 0; k < 3; ++k) {
-            e1[k] = static_cast<double>(vertices[3 * v[1] + k]) - vertices[3 * v[0] + k];
-            e2[k] = static_cast<double>(vertices[3 * v[2] + k]) - vertices[3 * v[0] + k];
-        }
-        const double c[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
-                             e1[0] * e2[1] - e1[1] * e2[0]};
-        const double len = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
-        if (!(len > 0.0)) continue;  // degenerate: no wall to offer
-        const auto base = static_cast<uint32_t>(mesh.pos.size() / 3);
-        for (int k = 0; k < 3; ++k) {
-            mesh.pos.insert(mesh.pos.end(), &vertices[3 * v[k]], &vertices[3 * v[k]] + 3);
-            for (int a = 0; a < 3; ++a) mesh.nrm.push_back(static_cast<float>(c[a] / len));
-            mesh.idx.push_back(base + static_cast<uint32_t>(k));
+            uint32_t& before = last[triangles[3 * t + k]];
+            const float* m = before < mesh.idx.size() ? &mesh.nrm[3 * static_cast<std::size_t>(before)] : nullptr;
+            repeated.push_back(m && m[0] == n[0] && m[1] == n[1] && m[2] == n[2]);
+            before = static_cast<uint32_t>(mesh.idx.size());
+            mesh.idx.push_back(before);
         }
         mesh.tri_group.push_back(static_cast<uint32_t>(t));
     }
+    mesh.pos.resize(3 * mesh.idx.size());
+    mesh.nrm.resize(3 * mesh.idx.size());
+    std::vector<uint32_t>().swap(last);
     std::vector<float>().swap(vertices);
     const double area = chudware::geom::mesh_area(mesh);
     double h = 0.0;
@@ -3806,6 +3835,18 @@ json doc_mesh_wall_thickness(const json& params) {
     // before allocating the spatial indexes.
     std::vector<uint32_t>().swap(blockers.idx);
     std::vector<uint32_t>().swap(blockers.tri_group);
+    // Refinement appends its vertices, so the first ones are still those of the triangles.
+    // The others keep their order, which decides between equally near blockers.
+    const std::size_t n_blockers = blockers.n_verts();
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < n_blockers; ++i) {
+        if (i < repeated.size() && repeated[i]) continue;
+        for (std::vector<float>* values : {&blockers.pos, &blockers.nrm})
+            std::copy_n(values->begin() + 3 * i, 3, values->begin() + 3 * kept);
+        ++kept;
+    }
+    blockers.pos.resize(3 * kept);
+    blockers.nrm.resize(3 * kept);
 
     double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
     for (std::size_t i = 0; i + 2 < blockers.pos.size(); i += 3)
@@ -3841,7 +3882,7 @@ json doc_mesh_wall_thickness(const json& params) {
                 {"opposing_cos", std::move(opposing)},
                 {"wall_direction", std::move(direction)},
                 {"spacing_mm", h},
-                {"n_blockers", blockers.n_verts()}};
+                {"n_blockers", n_blockers}};
 }
 
 json doc_push_pull(const std::string& doc_id, int body_id, int topo_id, double distance,
