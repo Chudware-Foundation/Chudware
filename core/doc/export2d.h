@@ -26,6 +26,9 @@ namespace chudware::doc {
 // in that view's "error" (mirrors drawing.py).
 nlohmann::json drawing_views(const nlohmann::json& doc, const nlohmann::json& env,
                              const nlohmann::json& views);
+// The same for the open document `doc_id`. A part that builds is projected from the bodies it
+// already has.
+nlohmann::json drawing_views(const std::string& doc_id, const nlohmann::json& views);
 
 // export2d_drawing: compile `doc` with `env`, project `views`, pool every view's
 // visible (thick) + hidden (dashed) polylines, and write `path` as `fmt` ("dxf" | "dwg" | "pdf" |

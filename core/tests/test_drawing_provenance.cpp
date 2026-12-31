@@ -1722,3 +1722,28 @@ TEST_CASE("drawings restored with a part close with it unless a client holds the
     CHECK(frozen.at("source_missing") == true);
     CHECK(doc::drawing_close(held));
 }
+
+TEST_CASE("drawing_views: an open document gives the views of its tree built from scratch") {
+    const std::string part = doc::doc_new("part", "Views").at("doc_id");
+    const auto same = [&] {
+        const json live = doc::doc_live_source(part);
+        const json views = json::array({{{"orientation", "front"}, {"view_id", "a"}},
+                                        {{"orientation", "iso"}, {"view_id", "b"}, {"scale", 2.0}}});
+        const json shown = doc::drawing_views(part, views);
+        CHECK(shown == doc::drawing_views(live.at("tree"), live.at("env"), views));
+        return shown;
+    };
+    CHECK(same().at("body_count") == 0);
+    const auto dim = [](double v) { return json{{"mode", "value"}, {"value", v}, {"expr", nullptr}}; };
+    doc::doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Block"},
+            {"params", {{"length", dim(40)}, {"width", dim(30)}, {"height", dim(10)}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Hole"},
+            {"params", {{"radius", dim(5)}, {"height", dim(20)}, {"mode", "cut"}}}}}}}), false);
+    const json shown = same();
+    CHECK(shown.at("ok") == true);
+    CHECK(shown.at("body_count") == 1);
+    CHECK(shown.at("views").at(1).at("visible").size() > 9);
+    CHECK(doc::doc_close(part));
+    CHECK_THROWS_AS(doc::drawing_views(part, json::array()), doc::OpError);
+}
