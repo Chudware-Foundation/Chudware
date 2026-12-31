@@ -1052,6 +1052,20 @@ of the first one under its own body ID. A part with free, non-manifold or tiny e
 faces is still checked copy by copy, because its report names places in the assembly. The check of
 300 copies of a bracket went from about 5 s to 0.04 s.
 
+### Measuring without changing the part
+
+An OCCT Boolean writes tolerances and curves into the shapes it is given unless it runs with
+`SetNonDestructive(true)`, and a prism adds curves to the edges it is swept from. Section
+properties, the symmetry check, the removal check of an assembly and the open-bore test for CAM
+did this to the open part. One removal check of four brackets took the assembly from 229 edge
+curves to 2,423, and native files grew by 3-5% after one `dfm_check` and one symmetry check.
+They now leave the part as it is, and so must every new measurement.
+
+The symmetry check also runs its Boolean in parallel: 64 checks of eight imported parts take
+18 s instead of 31 s. A section takes 10-20 ms more, because it can no longer reuse the curves
+that an earlier one left behind. The results of 360 sections, 64 symmetry checks and 294 removal
+directions are the same to the last digit.
+
 ### Integrity census of an assembly
 
 `eval_model_integrity` (`inspect_model_integrity`) checked and measured every solid one after another. Copies of

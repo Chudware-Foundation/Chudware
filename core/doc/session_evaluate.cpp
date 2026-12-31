@@ -1676,6 +1676,8 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
 // Areas are additive, with area-weighted centroid and parallel-axis inertia.
 // An empty intersection is zero; failed section/face construction is an OpError,
 // never a plausible-looking zero or a partial document result.
+// The operations are non-destructive: they would otherwise add their curves to the edges of
+// the open part, a few more with every section.
 json doc_eval_section_props(const std::string& doc_id, const json& plane_ref) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -1693,7 +1695,14 @@ json doc_eval_section_props(const std::string& doc_id, const json& plane_ref) {
     bool any_face = false;
     auto add_material = [&](const TopoDS_Shape& solid) {
         BRepBuilderAPI_MakeFace plane_face(pln);
-        BRepAlgoAPI_Common common(solid, plane_face.Face());
+        TopTools_ListOfShape args, tools;
+        args.Append(solid);
+        tools.Append(plane_face.Face());
+        BRepAlgoAPI_Common common;
+        common.SetArguments(args);
+        common.SetTools(tools);
+        common.SetNonDestructive(Standard_True);
+        common.Build();
         if (!common.IsDone())
             throw OpError("section_failed", "cutting-plane material intersection failed",
                           {{"doc_id", doc_id}});
@@ -1747,6 +1756,7 @@ json doc_eval_section_props(const std::string& doc_id, const json& plane_ref) {
         }
 
         BRepAlgoAPI_Section section(body, pln, Standard_False);
+        section.SetNonDestructive(Standard_True);
         section.Build();
         if (!section.IsDone())
             throw OpError("section_failed", "cutting-plane intersection failed",
@@ -1894,7 +1904,15 @@ json doc_eval_symmetry(const std::string& doc_id, int body_id, const json& plane
         TopoDS_Shape mirrored = xf.Shape();
 
         const double vol_mirror = eval_vol_or_zero(mirrored);
-        BRepAlgoAPI_Common common(shape, mirrored);
+        TopTools_ListOfShape args, tools;
+        args.Append(shape);
+        tools.Append(mirrored);
+        BRepAlgoAPI_Common common;
+        common.SetArguments(args);
+        common.SetTools(tools);
+        common.SetRunParallel(!chudware::pool::in_forked_child());
+        common.SetNonDestructive(Standard_True);  // preserve immutable cached TShapes
+        common.Build();
         if (!common.IsDone() || common.HasErrors() || common.Shape().IsNull())
             throw OpError("symmetry_failed",
                           "the Boolean common of the body with its mirror image did not "
