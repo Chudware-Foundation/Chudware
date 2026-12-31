@@ -244,9 +244,14 @@ MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across, d
     }
     // Two elements of size s go around the hole of radius r on both faces of a joint, 8 pi (r s + s^2) more. The seats
     // give way for them down to 4 elements: a thin joint gains more by it than the stress beside the seat loses.
-    const double wanted = out.size_mm, left = nodes / kNodesPerCell - 8.0 * kPi * joints, half = 4.0 * kPi * joint_radii;
+    const double wanted = out.size_mm, half = 4.0 * kPi * joint_radii, widest = std::max(1.0, across / 4.0) * wanted;
+    if (nodes > kSeatNodesStatic) {
+        const double needed = 1.000001 * kNodesPerCell * (8.0 * kPi * joints + (area + 2.0 * half * widest) / (widest * widest));
+        nodes = joints > 0.0 && needed <= nodes ? std::max(needed, kSeatNodesStatic) : kSeatNodesStatic;
+    }
+    const double left = nodes / kNodesPerCell - 8.0 * kPi * joints;
     const double shared = left > 0.0 ? (half + std::sqrt(half * half + left * area)) / left : std::numeric_limits<double>::infinity();
-    const bool room = joints > 0.0 && shared <= std::max(1.0, across / 4.0) * wanted;
+    const bool room = joints > 0.0 && shared <= widest;
     out.size_mm = std::max(wanted, room ? shared : std::sqrt(kNodesPerCell * area / nodes));
     out.band_mm = 1.5 * out.size_mm;
     out.max_depth_mm = 3.0 * out.size_mm;

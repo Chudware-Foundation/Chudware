@@ -2076,15 +2076,20 @@ void allow_more_seat_nodes(json& study) {
     if ((study.contains("plasticity") && !study["plasticity"].is_null() && study["plasticity"] != false) || part("contact").contains("friction") ||
         part("contact").contains("friction_pairs"))
         return;
-    study["bolt_seat_nodes"] = kSeatNodesStatic;
+    study["bolt_seat_nodes"] = kSeatNodesMost;
 }
 
 json solve_with_seats_that_fit(json& study, const std::function<json(const json&)>& solve) {
     json out = solve(study);
     if (!study.is_object() || !study.contains("bolts") || study.contains("bolt_seat_elements") || contact_interface_size_mm(study) > 0.0)
         return out;
+    const auto short_of_memory = [&] { return !out.value("ok", false) && chudware::governor::is_refusal(out.value("error", std::string())); };
+    if (short_of_memory() && study.value("bolt_seat_nodes", 0.0) > kSeatNodesStatic) {  // many bolts: none around the holes
+        study["bolt_seat_nodes"] = kSeatNodesStatic;
+        out = solve(study);
+    }
     for (const double elements : {4.0, 0.0}) {
-        if (out.value("ok", false) || !chudware::governor::is_refusal(out.value("error", std::string()))) return out;
+        if (!short_of_memory()) return out;
         study["bolt_seat_elements"] = elements;
         study.erase("bolt_seat_nodes");
         out = solve(study);

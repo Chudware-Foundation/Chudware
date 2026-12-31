@@ -3526,11 +3526,23 @@ TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") 
     for (int count : {3, 5, 8, 9})
         CHECK((joint(chudware::sim::finer_seats(std::vector(static_cast<std::size_t>(count), specs[0]), chudware::sim::kSeatElements,
                                                 chudware::sim::kSeatNodesStatic)) > 0.0) == (count < 9));
+    // Asked for more, it takes what those need and no more: up to seventeen of them.
+    for (int count : {1, 8, 9, 12, 17, 18}) {
+        const auto bolts = std::vector(static_cast<std::size_t>(count), specs[0]);
+        const auto most = chudware::sim::finer_seats(bolts, chudware::sim::kSeatElements, chudware::sim::kSeatNodesMost);
+        const auto before = chudware::sim::finer_seats(bolts, chudware::sim::kSeatElements, chudware::sim::kSeatNodesStatic);
+        INFO(count, " bolts");
+        CHECK((joint(most) > 0.0) == (count < 18));
+        if (count < 9 || count > 17)
+            CHECK(most.size_mm == doctest::Approx(before.size_mm));
+        else
+            CHECK(most.size_mm == doctest::Approx(1.5 * one.size_mm));  // four elements under each head
+    }
     nlohmann::json fixed{{"bolts", bolt}}, sliding = fixed, yielding = fixed;
     sliding["contact"]["friction"] = 0.2;
     yielding["plasticity"]["enabled"] = true;
     for (nlohmann::json* study : {&fixed, &sliding, &yielding}) chudware::sim::allow_more_seat_nodes(*study);
-    CHECK(fixed.value("bolt_seat_nodes", 0.0) == chudware::sim::kSeatNodesStatic);
+    CHECK(fixed.value("bolt_seat_nodes", 0.0) == chudware::sim::kSeatNodesMost);
     // Between thin plates the edges of the holes get elements of half the size, where the study asks for them.
     CHECK(one.rim_points.empty());
     const auto halved = [&](double joint) {
@@ -3590,6 +3602,16 @@ TEST_CASE("bolts: a mesh too fine for the memory gets larger seats instead of a 
         CHECK(out.contains("warnings") == (fits < 6.0));
     }
     CHECK(std::get<0>(solve(bolted, -1.0, refusal))["error"] == refusal);
+    // Many bolts first give up the elements around the holes, not those under the heads.
+    json many = bolted, nodes = json::array();
+    chudware::sim::allow_more_seat_nodes(many);
+    const json kept = chudware::sim::solve_with_seats_that_fit(many, [&](const json& one) {
+        nodes.push_back(one.value("bolt_seat_nodes", 0.0));
+        return nodes.size() == 2 ? json{{"ok", true}} : json{{"ok", false}, {"error", refusal}};
+    });
+    CHECK(kept["ok"] == true);
+    CHECK_FALSE(kept.contains("warnings"));
+    CHECK(nodes == json{chudware::sim::kSeatNodesMost, chudware::sim::kSeatNodesStatic});
     CHECK(std::get<1>(solve(bolted, 0.0, chudware::governor::out_of_memory())).size() == 3);  // a failed allocation is one too
     CHECK(std::get<1>(solve(bolted, 0.0, "the part is loose")).size() == 1);  // only memory is a reason
     CHECK(std::get<1>(solve(json::object(), 0.0, refusal)).size() == 1);

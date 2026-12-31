@@ -53,6 +53,9 @@ constexpr double kSeatElements = 6.0;
 // The bolts share `nodes`. A study whose frequencies follow, or with friction or yielding, needs the direct solver, which
 // has no memory for more.
 constexpr double kSeatNodes = 100000.0, kSeatNodesStatic = 200000.0;
+// Asked for this many, they take what the elements around the holes need beside seats of 4 elements, and otherwise no more than
+// kSeatNodesStatic: 17 M5 bolts with one joint each keep them.
+constexpr double kSeatNodesMost = 400000.0;
 MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across = kSeatElements, double nodes = kSeatNodes,
                              bool rims = false);  // rims: still smaller ones at the edge of the holes between thin plates
 

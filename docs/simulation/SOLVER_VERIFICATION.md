@@ -1686,7 +1686,7 @@ the edge of its seat. On the same joint, with both plates drilled:
 So the stress beside the head is near 111 MPa, and a mesh of six elements finds it within about 5 %. Many bolts share a budget of about 200,000
 nodes in a static or fatigue study, and of 100,000 in the others and with friction or yielding. With several bolts the elements there are larger. A contact study with its own `interface_size_mm` keeps that size alone.
 Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as four elements are left under each head: up to
-eight M5 bolts with one joint each, or four with the smaller budget. Thin parts press hardest there. In static studies without friction or yielding, joints with a plate
+seventeen M5 bolts with one joint each, or four with the smaller budget. From nine bolts on the elements under the heads give way to four for that. Thin parts press hardest there. In static studies without friction or yielding, joints with a plate
 thinner than two bolt diameters also get a ring of elements of half the size at the edge of the hole. A life does not come from that pressure, so fatigue
 studies go without. The highest pressure at the hole between two equal discs under one M5 bolt with six elements under its head, and what the result says is
 missing (`peak_pressure_loss`):
@@ -1710,8 +1710,17 @@ With fewer elements under the head, as many bolts get them:
 So the stated share is a good guide, not a bound. With no finer elements in the thick discs, one element is as wide as the ring that presses, and nothing in
 the solution shows what is missing.
 
-Two plates of 5 mm, 25 mm wide, with an M5 bolt every 25 mm: 129.7 MPa under three bolts, 129.6 MPa under eight (418,714 nodes, 4.7 GB) and 125.2 MPa under
-twelve, stated 1, 3 and 5 %. Discs as wide as the plates give 129.2 MPa. Twelve bolts leave too few nodes for the ring.
+Two plates of 5 mm, 25 mm wide, with an M5 bolt every 25 mm. Discs as wide as the plates give 129.2 MPa:
+
+| Bolts | Nodes | Peak pressure | Stated | Memory |
+|---|---|---|---|---|
+| 3 | | 129.7 MPa | 1 % | |
+| 8 | 418,714 | 129.6 MPa | 3 % | 4.7 GB |
+| 12 | 626,535 | 129.2 MPa | 3 % | 6.9 GB |
+| 16 | 839,375 | 128.9 MPa | 3 % | 9.1 GB |
+| 12, as from 18 bolts on: none around the holes | 438,100 | 125.2 MPa | 5 % | 4.5 GB |
+
+Twelve bolts take about half as long again as without those elements. Where the memory is too short for them, the study goes without and states the larger share.
 
 Where memory is too short for six elements, the study is solved with four, or with none of its own there, and warns with `bolt_seats_coarse`.
 
