@@ -81,17 +81,24 @@ def _dense(metrics: dict) -> dict:
     elif old["V"] == len(views):
         return old
     else:
-        new = _build_dense({**metrics, "views": views[old["V"]:]})
-        d = {**new, **{k: np.concatenate((old[k], new[k])) for k in _PER_VIEW}, "V": len(views)}
+        new = _dense_views(old, views[old["V"]:])
+        d = {**old, **{k: np.concatenate((old[k], new[k])) for k in _PER_VIEW}, "V": len(views)}
+        d.pop("hand_static", None)
     _CACHE[:] = [(m, dd) for m, dd in _CACHE if m is not metrics][-1:] + [(metrics, d)]
     return d
 
 
 def _build_dense(metrics: dict) -> dict:
+    d = _dense_part(metrics)
+    views = metrics.get("views") or []
+    return {**d, **_dense_views(d, views), "V": len(views)}
+
+
+def _dense_part(metrics: dict) -> dict:
+    """What the faces and edges are, whatever looks at them."""
     faces = metrics.get("faces") or []
     edges = metrics.get("edges") or []
-    views = metrics.get("views") or []
-    F, E, V = len(faces), len(edges), len(views)
+    F, E = len(faces), len(edges)
     W = max(int(_num(metrics.get("width"), 192.0)), 1)
     H = max(int(_num(metrics.get("height"), 144.0)), 1)
 
@@ -113,6 +120,27 @@ def _build_dense(metrics: dict) -> dict:
     edge_len = np.asarray([max(_num(e.get("length_mm")), 0.0) for e in edges],
                           dtype=np.float64)
 
+    pe, pf = [], []
+    for ei, fs in enumerate(metrics.get("edge_faces") or []):
+        if ei >= E:
+            break
+        for fi in fs or ():
+            if 0 <= int(fi) < F:
+                pe.append(ei)
+                pf.append(int(fi))
+    pe = np.asarray(pe, dtype=np.int64)
+    pf = np.asarray(pf, dtype=np.int64)
+    diag = float(np.linalg.norm(centroid.max(axis=0) - centroid.min(axis=0))) if F else 0.0
+    return {"F": F, "E": E, "W": W, "H": H, "frame_px": float(W * H),
+            "area": area, "root_area": np.sqrt(area), "surf": surf, "normal": normal,
+            "centroid": centroid, "axis": axis, "revolved": np.isin(surf, _REVOLVED),
+            "tri": tri, "ord_index": ord_index, "edge_len": edge_len, "pe": pe, "pf": pf,
+            "diag": max(diag, 1e-9)}
+
+
+def _dense_views(d: dict, views: list) -> dict:
+    """The _PER_VIEW matrices of `views`, a row each."""
+    F, E, V = d["F"], d["E"], len(views)
     vis_px = np.zeros((V, F)); proj_px = np.zeros((V, F))
     vis_area = np.zeros((V, F)); cos = np.zeros((V, F))
     e_vis = np.zeros((V, E)); e_len = np.zeros((V, E))
@@ -152,17 +180,6 @@ def _build_dense(metrics: dict) -> dict:
         fg[v] = _num(view.get("fg_px"))
     dirs = _unit_rows(dirs)
 
-    pe, pf = [], []
-    for ei, fs in enumerate(metrics.get("edge_faces") or []):
-        if ei >= E:
-            break
-        for fi in fs or ():
-            if 0 <= int(fi) < F:
-                pe.append(ei)
-                pf.append(int(fi))
-    pe = np.asarray(pe, dtype=np.int64)
-    pf = np.asarray(pf, dtype=np.int64)
-
     edge_q = (e_vis * np.maximum(np.minimum(e_con / _CONTRAST_FULL, 1.0), e_sil)
               * (e_len / (e_len + 8.0)))
     # Uncut shells can expose back-face winners through an opening; a section
@@ -173,18 +190,12 @@ def _build_dense(metrics: dict) -> dict:
     # where back-face winners ARE the legible bore/passage surface.
     vis_front = np.where(is_sec[:, None], vis_px, vis_front)
     front_share = np.where(vis_px > 0.0, vis_front / np.maximum(vis_px, 1e-9), 0.0)
-    diag = float(np.linalg.norm(centroid.max(axis=0) - centroid.min(axis=0))) if F else 0.0
-    return {"F": F, "E": E, "V": V, "W": W, "H": H, "frame_px": float(W * H),
-            "area": area, "root_area": np.sqrt(area), "surf": surf, "normal": normal,
-            "centroid": centroid, "axis": axis, "revolved": np.isin(surf, _REVOLVED),
-            "tri": tri, "ord_index": ord_index, "edge_len": edge_len,
-            "vis_px": vis_px, "proj_px": proj_px, "vis_area": vis_area, "cos": cos,
+    return {"vis_px": vis_px, "proj_px": proj_px, "vis_area": vis_area, "cos": cos,
             "legible": vis_area * legibility(cos),
             "vis_front": vis_front, "legible_front": vis_area * legibility(cos) * front_share,
             "e_vis": e_vis, "e_len": e_len, "e_con": e_con, "e_sil": e_sil, "edge_q": edge_q,
             "dirs": dirs, "is_sec": is_sec, "entropy": entropy, "palign": palign, "bg": bg,
-            "cap": cap, "depth_edge": depth_edge, "fg": fg, "pe": pe, "pf": pf,
-            "diag": max(diag, 1e-9)}
+            "cap": cap, "depth_edge": depth_edge, "fg": fg}
 
 
 def _role_masks(d: dict, roles: Optional[dict]) -> tuple:

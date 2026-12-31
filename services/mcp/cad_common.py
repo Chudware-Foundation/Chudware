@@ -6639,6 +6639,9 @@ def _mesh_topo_index(mesh: dict) -> tuple:
     faces (a study figure painting the wrong solid). Single-body docs were unaffected, which
     is why it survived — same class of bug as the doc_query/face_points last-body join.
     """
+    known = mesh.get("_topo_index")     # a mesh never changes, and every tile asks
+    if known:
+        return known
     out: list = []
     for recs, id_key in ((mesh.get("faces") or [], "face_id"),
                          (mesh.get("edges") or [], "edge_id")):
@@ -6651,7 +6654,8 @@ def _mesh_topo_index(mesh: dict) -> tuple:
             offset[b] = acc
             acc += counts[b]
         out.append({offset[int(r["body"])] + int(r[id_key]): i for i, r in enumerate(recs)})
-    return out[0], out[1]
+    mesh["_topo_index"] = (out[0], out[1])
+    return mesh["_topo_index"]
 
 
 def _mesh_render_frame(mesh: dict, view_dir: tuple,
@@ -7258,6 +7262,26 @@ def _visible_runs(pts, frame: dict, Zref, eps: float, *, hidden: bool = False) -
 _EDGE_BATCH = 1 << 14
 
 
+def _steps_in_picture(a, b, parts, W: int, H: int) -> tuple:
+    """(first, count) of the steps 1 .. parts-1 that can lie in the picture, for each segment
+    from `a` to `b` in `parts` equal steps. In a close-up an edge that passes the camera is
+    millions of pixels long, nearly all of them outside."""
+    import numpy as np  # noqa: PLC0415
+    lo, hi = np.zeros(len(a)), np.ones(len(a))
+    for q, size in ((0, W), (1, H)):
+        at, along = a[:, q], b[:, q] - a[:, q]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            enter, leave = (-3.0 - at) / along, (size + 3.0 - at) / along
+        still = along == 0.0
+        beside = still & ((at < -3.0) | (at > size + 3.0))
+        lo = np.maximum(lo, np.where(still, np.where(beside, 2.0, 0.0), np.minimum(enter, leave)))
+        hi = np.minimum(hi, np.where(still, 1.0, np.maximum(enter, leave)))
+    first = np.clip(np.floor(lo * parts) - 1.0, 1.0, parts)
+    last = np.minimum(np.ceil(hi * parts) + 1.0, parts - 1.0)
+    count = np.where(lo <= hi, np.maximum(last - first + 1.0, 0.0), 0.0)
+    return first.astype(np.int64), count.astype(np.int64)
+
+
 def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
                      hidden: bool = False, thin: bool = False) -> list:
     """The `_visible_runs` of every polyline, one after the other, in one pass.
@@ -7308,17 +7332,24 @@ def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
     fin = np.isfinite(seg_len)
     # A segment with an endpoint behind the near plane (perspective) has no screen position:
     # it contributes one invisible sample, which ends the run in progress.
-    n = np.where(fin, np.maximum(2, (np.where(fin, seg_len, 0.0) / 2.0).astype(np.int64) + 2), 1)
+    parts = np.minimum(np.where(fin, seg_len, 0.0) / 2.0, 1e15).astype(np.int64) + 1
+    n = np.where(fin, 2, 1)
+    # The two ends always count: outside the picture they end a run.
+    step, more = np.zeros(len(a), dtype=np.int64), np.zeros(len(a), dtype=np.int64)
+    long = np.flatnonzero(parts > 1)
+    step[long], more[long] = _steps_in_picture(a[long], b[long], parts[long], W, H)
+    n += more
     seg = np.repeat(np.arange(a.shape[0]), n)
     first = np.cumsum(n) - n
     smp = np.empty((seg.size, 3))
     smp[first] = a
     smp[(first + n - 1)[fin]] = b[fin]
     # Most segments of a finely divided edge are too short for a point in between.
-    between = np.flatnonzero((n > 2)[seg])
+    between = np.repeat(first[long] + 1 - (np.cumsum(more[long]) - more[long]), more[long])
     if between.size:
+        between += np.arange(between.size)
         of = seg[between]
-        t = ((between - first[of]) / (n - 1)[of])[:, None]
+        t = ((between - first[of] - 1 + step[of]) / parts[of])[:, None]
         smp[between] = a[of] * (1.0 - t) + b[of] * t
     ok = fin[seg] & np.isfinite(smp[:, 0]) & np.isfinite(smp[:, 1])
     sx = np.where(ok, smp[:, 0], -1e9)
@@ -7354,14 +7385,18 @@ def _thin_runs(S, line, inside, Zref, eps: float, hidden: bool) -> Optional[list
         return None
     H, W = Zref.shape
     step = S[1:] - S[:-1]
-    more = np.where(inside, (np.hypot(step[:, 0], step[:, 1]) / 2.0).astype(np.int64), 0)
+    parts = np.where(inside, np.minimum(np.hypot(step[:, 0], step[:, 1]) / 2.0, 1e15), 0.0
+                     ).astype(np.int64) + 1
+    more = np.zeros(len(step), dtype=np.int64)
     # A point between two segments counts as two samples: seen alone, it still leaves its pixel.
     twice = np.concatenate(([False], inside)) & np.concatenate((inside, [False]))
-    long = np.flatnonzero(more)
+    long = np.flatnonzero(parts > 1)
     if long.size:
-        n = more[long]
+        first, n = _steps_in_picture(S[long], S[long + 1], parts[long], W, H)
+        more[long] = n
         at = np.repeat(long, n)
-        t = ((np.arange(at.size) - np.repeat(np.cumsum(n) - n, n) + 1) / (more[at] + 1))[:, None]
+        t = ((np.arange(at.size) - np.repeat(np.cumsum(n) - n, n) + np.repeat(first, n))
+             / parts[at])[:, None]
         place = np.arange(len(S)) + np.concatenate(([0], np.cumsum(more)))
         smp = np.empty((len(S) + at.size, 3))
         between = np.ones(len(smp), dtype=bool)
