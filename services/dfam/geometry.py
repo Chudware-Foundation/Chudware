@@ -45,7 +45,12 @@ class BuildGeometry:
         # One corner after the other: many times faster than a reduction over the three.
         a, b, c = (self.triangles[:, i] for i in range(3))
         self.centroids = (a + b + c) / 3
-        self.bounds = np.stack((self.vertices.min(axis=0), self.vertices.max(axis=0)))
+        self.bounds = np.array([[column.min() for column in self.vertices.T],
+                                [column.max() for column in self.vertices.T]])
+
+    @property
+    def size(self) -> np.ndarray:
+        return self.bounds[1] - self.bounds[0]
 
     def model_points(self, points: ArrayLike) -> np.ndarray:
         return (np.asarray(points, dtype=float) + [0., 0., self.z_min]) @ self.rotation

@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 import trimesh
 
+from services.dfam import orient
 from services.dfam.geometry import BuildGeometry
 from services.dfam.mesh import FaceInfo, PrintMesh
 from services.dfam.orient import best_bed_yaw, evaluate_orientation, optimize_orientation
@@ -189,3 +190,21 @@ def test_shared_bottom_multiplicity_uses_union_top_for_landing():
 def test_invalid_strength_direction_rejected(direction):
     with pytest.raises(ValueError, match='strength_dir'):
         optimize_orientation(box((10, 10, 10)), PrintParams(), strength_dir=direction)
+
+
+def test_outline_keeps_every_point_that_decides_hull_or_footprint():
+    rng = np.random.default_rng(3)
+    turn = rng.uniform(0, 2 * np.pi, 5000)
+    clouds = {
+        "filled box": rng.uniform(-1, 1, (5000, 2)) * (80, 30),
+        "grid with points along its edges": np.round(rng.uniform(-9, 9, (5000, 2))),
+        "circle": np.column_stack((np.cos(turn), np.sin(turn))) * 50,
+        "line": np.column_stack((turn, turn * .37)),
+    }
+    angles = rng.uniform(0, 2 * np.pi, 5)
+    for name, cloud in clouds.items():
+        for points in (cloud, cloud + (1e5, -3e4)):
+            outline = orient._outline(points)
+            assert np.array_equal(orient._xy_hull(outline), orient._xy_hull(points)), name
+            assert np.array_equal(orient._extent_at(outline, angles), orient._extent_at(points, angles)), name
+    assert len(orient._outline(clouds["filled box"])) < 500

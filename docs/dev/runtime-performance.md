@@ -1028,6 +1028,15 @@ its own place, so no digit changes. The first census of 1,000 components of 12 p
 2.7 s. Later ones already used the kept results and still take 0.3 s. The reports of 24 random assemblies with
 overlaps, contacts, mirrored parts and moved components are the same to the last byte.
 
+### Print orientation of a large assembly
+
+`optimize_print_orientation`, which `slice_part` also uses, tries up to about 40 build directions. For each one it
+sorted all points of the mesh to find the outline of the footprint. Points clearly inside the polygon of the
+farthest ones are now left out first (`_outline`), and up to four directions are measured at a time. For 200
+components with 612,000 triangles the search takes 2.4 s instead of 15.7 s, for a plate with 192 holes 0.25 s instead
+of 0.6 s. With four threads it needs about 0.5 GB more memory; meshes of more than a million triangles get fewer.
+The rankings of 306 random meshes with different beds, goals and load directions have the same digits as before.
+
 ### Mesh exports of plates with many holes
 
 STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part
