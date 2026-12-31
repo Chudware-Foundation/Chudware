@@ -68,14 +68,21 @@ def _unit_rows(a):
 # planner appends section candidates to the same dict). Keyed by identity, bounded, and kept
 # OUT of the dict so a caller can still serialise the metrics it was handed.
 _CACHE: list = []
+_PER_VIEW = ("vis_px", "proj_px", "vis_area", "cos", "legible", "vis_front", "legible_front",
+             "e_vis", "e_len", "e_con", "e_sil", "edge_q", "dirs", "is_sec", "entropy", "palign",
+             "bg", "cap", "depth_edge", "fg")
 
 
 def _dense(metrics: dict) -> dict:
-    n_views = len(metrics.get("views") or [])
-    for m, d in _CACHE:
-        if m is metrics and d["V"] == n_views:
-            return d
-    d = _build_dense(metrics)
+    views = metrics.get("views") or []
+    old = next((d for m, d in _CACHE if m is metrics and d["V"] <= len(views)), None)
+    if old is None:
+        d = _build_dense(metrics)
+    elif old["V"] == len(views):
+        return old
+    else:
+        new = _build_dense({**metrics, "views": views[old["V"]:]})
+        d = {**new, **{k: np.concatenate((old[k], new[k])) for k in _PER_VIEW}, "V": len(views)}
     _CACHE[:] = [(m, dd) for m, dd in _CACHE if m is not metrics][-1:] + [(metrics, d)]
     return d
 

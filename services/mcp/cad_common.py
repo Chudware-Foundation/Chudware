@@ -7280,6 +7280,10 @@ def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
     P = np.concatenate(polylines)
     line = np.repeat(np.arange(len(polylines)), sizes)
     inside = line[:-1] == line[1:]  # not from the end of one polyline to the start of the next
+    if thin and not frame.get("section"):
+        runs = _thin_runs(_screen_xyz(P, frame), line, inside, Zref, eps, hidden)
+        if runs is not None:
+            return runs
     line = line[:-1][inside]
     if frame.get("section"):
         # An edge of the removed half is nearer than everything kept, so depth alone passes it.
@@ -7339,6 +7343,53 @@ def _visible_runs_of(polylines: list, frame: dict, Zref, eps: float, *,
     xy = np.stack((sx, sy), axis=1)
     return [list(map(tuple, xy[s:e].tolist())) for s, e in zip(starts.tolist(), ends.tolist())
             if e - s > 1]
+
+
+def _thin_runs(S, line, inside, Zref, eps: float, hidden: bool) -> Optional[list]:
+    """`_visible_runs_of(thin=True)` for polylines without a section, or None when a point has no
+    screen position. There each point is the end of one segment and the start of the next, and is
+    looked at twice; here once, which halves the work for finely divided edges."""
+    import numpy as np  # noqa: PLC0415
+    if not np.isfinite(S).all():
+        return None
+    H, W = Zref.shape
+    step = S[1:] - S[:-1]
+    more = np.where(inside, (np.hypot(step[:, 0], step[:, 1]) / 2.0).astype(np.int64), 0)
+    # A point between two segments counts as two samples: seen alone, it still leaves its pixel.
+    twice = np.concatenate(([False], inside)) & np.concatenate((inside, [False]))
+    long = np.flatnonzero(more)
+    if long.size:
+        n = more[long]
+        at = np.repeat(long, n)
+        t = ((np.arange(at.size) - np.repeat(np.cumsum(n) - n, n) + 1) / (more[at] + 1))[:, None]
+        place = np.arange(len(S)) + np.concatenate(([0], np.cumsum(more)))
+        smp = np.empty((len(S) + at.size, 3))
+        between = np.ones(len(smp), dtype=bool)
+        between[place] = False
+        smp[place] = S
+        smp[between] = S[at] * (1.0 - t) + S[at + 1] * t
+        lines = np.empty(len(smp), dtype=line.dtype)
+        lines[place], lines[between] = line, line[at]
+        both = np.zeros(len(smp), dtype=bool)
+        both[place] = twice
+        S, line, twice = smp, lines, both
+    sx, sy, depth = S[:, 0], S[:, 1], S[:, 2]
+    vis = (sx >= -2) & (sx < W + 2) & (sy >= -2) & (sy < H + 2)
+    px = np.where(vis, sx, 0.0).astype(np.int64)
+    py = np.where(vis, sy, 0.0).astype(np.int64)
+    ref = Zref[np.clip(py, 0, H - 1), np.clip(px, 0, W - 1)] - eps
+    vis &= (depth < ref) if hidden else (depth >= ref)
+    turn = np.concatenate(([True], (vis[1:] != vis[:-1]) | (line[1:] != line[:-1]), [True]))
+    starts = np.flatnonzero(turn[:-1] & vis)
+    ends = np.flatnonzero(turn[1:] & vis) + 1
+    seen = (ends - starts > 1) | twice[starts]
+    starts, ends = starts[seen], ends[seen]
+    keep = np.concatenate(([True], (px[1:] != px[:-1]) | (py[1:] != py[:-1]))) & vis
+    keep[starts] = keep[ends - 1] = True
+    at = np.concatenate(([0], 2 * np.cumsum(keep)))
+    flat = np.stack((px[keep], py[keep]), axis=1).ravel().tolist()
+    return [flat[s:e] if e - s > 2 else flat[s:e] * 2
+            for s, e in zip(at[starts].tolist(), at[ends].tolist())]
 
 
 def _mask_outline(draw, mask, rgb: tuple, width: int = 2) -> None:

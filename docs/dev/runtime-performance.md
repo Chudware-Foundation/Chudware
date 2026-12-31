@@ -797,6 +797,17 @@ together with the measuring above:
 149 pictures with their depth and face records are the same byte for byte: cameras near and far, sections with and
 without the removed half, close-ups, cutaways, wall thickness and contact sheets.
 
+The Python side around the pictures (`services/mcp/shot_planner.py`, `cad_common.py`):
+
+- `_edge_faces` sorts one mixed number per position instead of three coordinates, falls back to the coordinates
+  if two positions share a number, and keeps the answer with the document's mesh: 584 to 296 ms, then 3 ms.
+- The score tables grow by the views that the planner adds instead of being built again.
+- The thin edge lines look at each point once instead of as the end of one segment and the start of the next:
+  204 to 149 ms per picture for 376,000 points.
+
+With the same engine, `render_views` goes from 4.6 to 3.4 s and `contact_sheet` from 3.3 to 2.6 s for the 240
+components. The replies are the same, pictures included.
+
 ### Exports of assemblies
 
 A STEP, IGES, BREP, DXF, DWG or SAT export checks every solid it writes and every solid it reads
