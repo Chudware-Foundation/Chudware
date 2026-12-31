@@ -745,17 +745,28 @@ struct PixelBounds {
     int minx, maxx, miny, maxy;
 };
 
+// By value these are one instruction; std::min and std::max can be a jump, and for a list a
+// function call, on MSVC.
+inline double lesser(double a, double b) { return b < a ? b : a; }
+inline double greater(double a, double b) { return a < b ? b : a; }
+
+// std::floor for a value that fits an int, without the function call.
+inline int floor_to_int(double v) {
+    const int i = (int)v;
+    return i - (i > v);
+}
+
 // False when the triangle reaches no pixel centre, as most triangles of a finely meshed
-// assembly do. Plain comparisons: std::min of a list is a function call on MSVC.
+// assembly do.
 inline bool pixel_bounds(int W, int H, const ScreenPoint& a, const ScreenPoint& b,
                          const ScreenPoint& c, PixelBounds& out) {
     // Samples lie on the half-integer lattice. Leave a small tolerance on
     // shared edges and clamp before converting large off-screen coordinates.
     constexpr double eps = 1e-8;
-    out.x0 = std::min(std::min(a.x, b.x), c.x);
-    out.x1 = std::max(std::max(a.x, b.x), c.x);
-    out.y0 = std::min(std::min(a.y, b.y), c.y);
-    out.y1 = std::max(std::max(a.y, b.y), c.y);
+    out.x0 = lesser(lesser(a.x, b.x), c.x);
+    out.x1 = greater(greater(a.x, b.x), c.x);
+    out.y0 = lesser(lesser(a.y, b.y), c.y);
+    out.y1 = greater(greater(a.y, b.y), c.y);
     if (out.x1 < 0 || out.y1 < 0 || out.x0 > W || out.y0 > H) return false;
     // Bounds are clamped to screen coordinates before conversion. Integer
     // truncation of non-negative values gives the last covered pixel, and
@@ -779,7 +790,7 @@ inline bool pixel_bounds(int W, int H, const ScreenPoint& a, const ScreenPoint& 
 template <class Plot>
 void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& p0,
                                const ProjectedVertex& p1, const ProjectedVertex& p2,
-                               double clip_depth, Plot&& plot, double* projected_area = nullptr,
+                               double clip_depth, Plot&& plot,
                                const ScreenPoint* screen = nullptr) {
     const int W = vp.W, H = vp.H;
     const bool perspective = vp.perspective;
@@ -792,14 +803,6 @@ void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& 
         vp.to_screen(p0.pu, p0.pv, p0.pd, su0, sv0);
         vp.to_screen(p1.pu, p1.pv, p1.pd, su1, sv1);
         vp.to_screen(p2.pu, p2.pv, p2.pd, su2, sv2);
-    }
-    if (projected_area) {
-        // Match polygon_screen_area's summation order, including triangles so
-        // small they have projected area but cover no pixel centres.
-        double twice = su2 * sv0 - su0 * sv2;
-        twice += su0 * sv1 - su1 * sv0;
-        twice += su1 * sv2 - su2 * sv1;
-        *projected_area = 0.5 * std::abs(twice);
     }
     PixelBounds bounds;
     if (!pixel_bounds(W, H, {su0, sv0}, {su1, sv1}, {su2, sv2}, bounds)) return;
@@ -1176,7 +1179,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                     ++painted;
                 }
             },
-            nullptr, screen);
+            screen);
     };
     // Every vertex of a body in this view, shared by the triangles around it.
     struct ViewVertex { double pu, pv, pd; ScreenPoint at; };
@@ -2490,11 +2493,9 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
 
 namespace {
 
-// Share immutable display vertices across cameras. Keep the renderer's triangle
-// order, skip rule and double-precision shading so ties resolve identically.
+// Keep the renderer's triangle order, skip rule and double-precision shading so ties resolve
+// identically. This is what a triangle that covers a pixel needs; MetricsBody has the rest.
 struct MetricsTri {
-    uint32_t vertex[3];
-    uint32_t body;
     double lam[3];  // the renderer's per-vertex diffuse term (Gouraud)
     RV3 n;          // outward unit geometric normal
     int face;       // doc-wide face index, -1 for a raw mesh without a FaceRec
@@ -2514,44 +2515,94 @@ struct MetricsEdge {
     uint32_t edge_id = 0;
     uint8_t curve_type = 0;
     double length = 0;
-    size_t first = 0;  // into MetricsScene::edge_pts
+    size_t first = 0;  // point, in MetricsBody::edge_xyz
     size_t count = 0;
 };
-struct MetricsScene {
-    std::vector<aicm::CowVec<float>> positions;
+// Most triangles of a finely meshed assembly cover no pixel of these small frames, so every
+// camera reads all of them only to find that out. They are kept in short runs with their own
+// packed copy of the vertices: a run fits in the cache, and one outside the frame is skipped.
+constexpr size_t kMetricsRun = 1024;  // triangles
+struct MetricsRun {
+    size_t first_tri = 0, tri_count = 0;
+    size_t first_vertex = 0, vertex_count = 0;
+    float lo[3], hi[3];
+};
+struct MetricsBody {
+    std::vector<MetricsRun> runs;
     std::vector<MetricsTri> tris;
+    std::vector<std::array<uint16_t, 3>> corners;   // per triangle, into its run's vertices
+    std::vector<int> face;                          // per triangle, as MetricsTri::face
+    std::vector<float> plane[4];                    // per triangle: n, and n at its centroid
+    std::vector<float> xyz[3];                      // per vertex of a run
+    std::vector<float> edge_xyz[3];
+};
+struct MetricsScene {
+    std::vector<MetricsBody> bodies;
     std::vector<MetricsFace> faces;
     std::vector<MetricsEdge> edges;
-    std::vector<RV3> edge_pts;
+    double extent = 0;  // no coordinate is farther from zero; infinite turns every shortcut off
 };
 
 int icosahedral_bin(const RV3& n);
 
 MetricsScene build_metrics_scene(const std::vector<aicm::AicmBody>& bodies) {
     MetricsScene scene;
-    size_t count = 0;
-    for (const auto& b : bodies) count += b.idx.size() / 3;
-    scene.tris.reserve(count);
-    scene.positions.reserve(bodies.size());
+    std::vector<size_t> face_bases, edge_bases;
+    size_t face_count = 0, edge_count = 0;
+    for (const auto& b : bodies) {
+        face_bases.push_back(face_count);
+        edge_bases.push_back(edge_count);
+        face_count += b.faces.size();
+        edge_count += b.edges.size();
+    }
+    scene.faces.resize(face_count);
+    scene.edges.resize(edge_count);
+    scene.bodies.resize(bodies.size());
+    std::vector<double> extents(bodies.size(), 0.0);
+    constexpr double kFar = std::numeric_limits<double>::infinity();
     const RV3 light = rnorm({0.4, 0.5, 1.0});
-    for (size_t bi = 0; bi < bodies.size(); ++bi) {
+    chudware::pool::shared().parallel_for(static_cast<int>(bodies.size()), [&](int index) {
+        const size_t bi = (size_t)index;
         const aicm::AicmBody& b = bodies[bi];
-        scene.positions.push_back(b.pos);
+        MetricsBody& body = scene.bodies[bi];
         const size_t ntri = b.idx.size() / 3;
-        const size_t face_base = scene.faces.size();
+        const size_t nv = b.pos.size() / 3;
+        const size_t face_base = face_bases[bi];
+        body.tris.reserve(ntri);
+        body.corners.reserve(ntri);
+        body.face.reserve(ntri);
+        for (auto& values : body.plane) values.reserve(ntri);
+        for (float v : b.pos)
+            extents[bi] = std::max(extents[bi], std::isfinite(v) ? std::abs((double)v) : kFar);
         std::vector<int> face_of_tri(ntri, -1);
         for (size_t fi = 0; fi < b.faces.size(); ++fi) {
             const aicm::FaceRec& fr = b.faces[fi];
-            MetricsFace mf;
+            MetricsFace& mf = scene.faces[face_base + fi];
             mf.body = (int)bi;
             mf.face_id = fr.face_id;
             mf.surf_type = fr.surf_type;
             mf.tri_count = fr.tri_count;
-            scene.faces.push_back(mf);
             const size_t last = std::min<size_t>((size_t)fr.first_tri + fr.tri_count, ntri);
             for (size_t tri = fr.first_tri; tri < last; ++tri)
                 face_of_tri[tri] = (int)(face_base + fi);
         }
+        // Where a vertex is in the run numbered `run_of_vertex`.
+        std::vector<uint32_t> run_of_vertex(nv, 0);
+        std::vector<uint16_t> place(nv, 0);
+        auto place_in_run = [&](uint32_t v) {
+            MetricsRun& run = body.runs.back();
+            if (run_of_vertex[v] != body.runs.size()) {
+                run_of_vertex[v] = (uint32_t)body.runs.size();
+                place[v] = (uint16_t)run.vertex_count++;
+                for (size_t k = 0; k < 3; ++k) {
+                    const float x = b.pos[3 * (size_t)v + k];
+                    body.xyz[k].push_back(x);
+                    run.lo[k] = std::min(run.lo[k], x);
+                    run.hi[k] = std::max(run.hi[k], x);
+                }
+            }
+            return place[v];
+        };
         const size_t nfaces = b.faces.size();
         std::vector<RV3> centroid_sum(nfaces, RV3{0, 0, 0}), normal_sum(nfaces, RV3{0, 0, 0});
         std::vector<RV3> vertex_sum(nfaces, RV3{0, 0, 0});
@@ -2559,27 +2610,43 @@ MetricsScene build_metrics_scene(const std::vector<aicm::AicmBody>& bodies) {
         const bool smooth = b.nrm.size() == b.pos.size();
         for (size_t t = 0; t + 2 < b.idx.size(); t += 3) {
             const uint32_t i0 = b.idx[t], i1 = b.idx[t + 1], i2 = b.idx[t + 2];
-            const size_t nv = b.pos.size() / 3;
             if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+            const uint32_t vertex[3] = {i0, i1, i2};
+            if (body.runs.empty() || body.runs.back().tri_count == kMetricsRun) {
+                MetricsRun run;
+                run.first_tri = body.tris.size();
+                run.first_vertex = body.xyz[0].size();
+                std::fill(run.lo, run.lo + 3, std::numeric_limits<float>::infinity());
+                std::fill(run.hi, run.hi + 3, -std::numeric_limits<float>::infinity());
+                body.runs.push_back(run);
+            }
+            ++body.runs.back().tri_count;
+            std::array<uint16_t, 3> corner;
+            for (size_t k = 0; k < 3; ++k) corner[k] = place_in_run(vertex[k]);
+            body.corners.push_back(corner);
             MetricsTri mt;
-            mt.body = (uint32_t)bi;
-            mt.vertex[0] = i0;
-            mt.vertex[1] = i1;
-            mt.vertex[2] = i2;
             RV3 w[3];
             for (int k = 0; k < 3; ++k) {
-                const size_t j = 3 * (size_t)mt.vertex[k];
+                const size_t j = 3 * (size_t)vertex[k];
                 w[k] = {b.pos[j], b.pos[j + 1], b.pos[j + 2]};
             }
             const RV3 cr = rcross(rsub(w[1], w[0]), rsub(w[2], w[0]));
             const RV3 fn = rnorm(cr);
             for (int k = 0; k < 3; ++k) {
-                const size_t j = 3 * (size_t)mt.vertex[k];
+                const size_t j = 3 * (size_t)vertex[k];
                 const RV3 n = smooth ? rnorm(RV3{b.nrm[j], b.nrm[j + 1], b.nrm[j + 2]}) : fn;
                 mt.lam[k] = 0.35 + 0.65 * std::max(0.0, std::abs(rdot(n, light)));
             }
             mt.n = outward_triangle_normal(b, i0, i1, i2, fn);
-            mt.normal_bin = (uint8_t)icosahedral_bin(mt.n);
+            const MetricsTri* before = body.tris.empty() ? nullptr : &body.tris.back();
+            mt.normal_bin = before && before->n.x == mt.n.x && before->n.y == mt.n.y &&
+                                    before->n.z == mt.n.z
+                                ? before->normal_bin
+                                : (uint8_t)icosahedral_bin(mt.n);
+            const RV3 centroid{(w[0].x + w[1].x + w[2].x) / 3.0, (w[0].y + w[1].y + w[2].y) / 3.0,
+                               (w[0].z + w[1].z + w[2].z) / 3.0};
+            const double plane[4] = {mt.n.x, mt.n.y, mt.n.z, rdot(mt.n, centroid)};
+            for (size_t k = 0; k < 4; ++k) body.plane[k].push_back((float)plane[k]);
             mt.face = face_of_tri[t / 3];
             if (mt.face >= 0) {
                 const size_t lf = (size_t)mt.face - face_base;
@@ -2598,7 +2665,8 @@ MetricsScene build_metrics_scene(const std::vector<aicm::AicmBody>& bodies) {
                 normal_sum[lf].y += area * mt.n.y;
                 normal_sum[lf].z += area * mt.n.z;
             }
-            scene.tris.push_back(mt);
+            body.face.push_back(mt.face);
+            body.tris.push_back(mt);
         }
         for (size_t fi = 0; fi < nfaces; ++fi) {
             MetricsFace& mf = scene.faces[face_base + fi];
@@ -2617,25 +2685,27 @@ MetricsScene build_metrics_scene(const std::vector<aicm::AicmBody>& bodies) {
         }
         for (size_t ei = 0; ei < b.edges.size(); ++ei) {
             const aicm::EdgeRec& er = b.edges[ei];
-            MetricsEdge me;
+            MetricsEdge& me = scene.edges[edge_bases[bi] + ei];
             me.body = (int)bi;
             me.edge_id = er.edge_id;
             me.curve_type = er.curve_type;
-            me.first = scene.edge_pts.size();
+            me.first = body.edge_xyz[0].size();
+            RV3 last{0, 0, 0};
             for (uint32_t k = 0; k < er.pt_count; ++k) {
                 const size_t p = 3 * ((size_t)er.first_pt + k);
                 if (p + 2 >= b.edge_pts.size()) break;
                 const RV3 v{b.edge_pts[p], b.edge_pts[p + 1], b.edge_pts[p + 2]};
                 if (me.count > 0) {
-                    const RV3 dv = rsub(v, scene.edge_pts.back());
+                    const RV3 dv = rsub(v, last);
                     me.length += std::sqrt(rdot(dv, dv));
                 }
-                scene.edge_pts.push_back(v);
+                for (size_t c = 0; c < 3; ++c) body.edge_xyz[c].push_back(b.edge_pts[p + c]);
+                last = v;
                 ++me.count;
             }
-            scene.edges.push_back(me);
         }
-    }
+    });
+    for (double e : extents) scene.extent = std::max(scene.extent, e);
     return scene;
 }
 
@@ -2696,20 +2766,46 @@ double polygon_screen_area(const ViewProjection& vp, const ProjectedVertex* poly
     return 0.5 * std::abs(twice);
 }
 
+// The order of polygon_screen_area's sum.
+double projected_triangle_area(const ScreenPoint* p) {
+    double twice = p[2].x * p[0].y - p[0].x * p[2].y;
+    twice += p[0].x * p[1].y - p[1].x * p[0].y;
+    twice += p[1].x * p[2].y - p[2].x * p[1].y;
+    return 0.5 * std::abs(twice);
+}
+
+// ViewProjection::project and to_screen (perspective) for many points: plain arrays let the
+// compiler do several at once. The screen position of a point behind the camera has no meaning.
+void project_points(const ViewProjection& vp, const float* wx, const float* wy, const float* wz,
+                    size_t count, double* pu, double* pv, double* pd, double* sx, double* sy) {
+    const RV3 c = vp.c, r = vp.r, u = vp.u, a = vp.depth_axis;
+    const double scale = vp.scale, half_w = vp.W / 2.0, half_h = vp.H / 2.0;
+    for (size_t i = 0; i < count; ++i) {
+        const double x = wx[i] - c.x, y = wy[i] - c.y, z = wz[i] - c.z;
+        pu[i] = x * r.x + y * r.y + z * r.z;
+        pv[i] = x * u.x + y * u.y + z * u.z;
+        pd[i] = x * a.x + y * a.y + z * a.z;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        sx[i] = pu[i] * scale / pd[i] + half_w;
+        sy[i] = half_h - pv[i] * scale / pd[i];
+    }
+}
+
 // Per-thread scratch, reused across the cameras a worker measures.
 struct MetricsBuffers {
-    static constexpr size_t kSlots = 512;
-    struct Projection {
-        const float* xyz = nullptr;
-        double u, v, d;
-        ScreenPoint screen{};
-        bool inside;
-    };
-    std::vector<Projection> vertices;
+    static constexpr size_t kRunVertices = 3 * kMetricsRun;
+    // The vertices of the run being drawn, in camera and screen coordinates.
+    std::vector<double> u = std::vector<double>(kRunVertices), v = u, d = u, x = u, y = u;
+    std::vector<unsigned char> inside = std::vector<unsigned char>(kRunVertices);
+    std::vector<float> towards = std::vector<float>(kMetricsRun);
+    // The points of the edge being measured, and the end of the piece from each to the next.
+    std::vector<double> eu, ev, ed, ex, ey, fu, fv, fd, fx, fy, len, mid;
+    std::vector<double> reach;         // the farthest depth in the 3x3 pixels around each
     // Reciprocal depth during rasterization, then linear depth for visible
     // pixels. The later passes always test winner before reading a pixel.
     std::vector<double> depth;
-    std::vector<int> winner;           // winning MetricsTri index, -1 = background
+    std::vector<const MetricsTri*> winner;  // null = background
     std::vector<float> shade;          // winner's interpolated Gouraud diffuse term
     std::vector<unsigned char> cap;    // winner is a back face under an active section
     std::vector<long> vis_px;
@@ -2732,7 +2828,7 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
     const size_t N = (size_t)W * H;
     const size_t nf = scene.faces.size();
     buf.depth.assign(N, -1e30);
-    buf.winner.assign(N, -1);
+    buf.winner.assign(N, nullptr);
     buf.shade.assign(N, 0.0f);
     if (section) buf.cap.resize(N);
     buf.vis_px.assign(nf, 0);
@@ -2744,74 +2840,123 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
     const RV3 light = rnorm({0.4, 0.5, 1.0});
 
     // ---- raster: the renderer's projection, frustum clip, section clip and depth rule ----
-    // Adjacent triangles reuse most of their vertices. Cache camera and screen
-    // coordinates for this view only, with fixed space per worker. The pointer
-    // identifies both the body and vertex. A collision is just a cache miss.
-    buf.vertices.assign(MetricsBuffers::kSlots, {});
     const int cap_bin = section ? icosahedral_bin(section->normal) : 0;
-    for (size_t ti = 0; ti < scene.tris.size(); ++ti) {
-        const MetricsTri& t = scene.tris[ti];
-        const float* xyz = scene.positions[t.body].data();
-        ProjectedVertex p[3];
-        ScreenPoint pixel[3];
-        bool unclipped = true;
-        RV3 w[3];
-        for (int k = 0; k < 3; ++k) {
-            const float* v = xyz + 3 * (size_t)t.vertex[k];
-            w[k] = {v[0], v[1], v[2]};
-            auto& cached = buf.vertices[t.vertex[k] % MetricsBuffers::kSlots];
-            if (cached.xyz != v) {
-                cached.xyz = v;
-                vp.project(v[0], v[1], v[2], cached.u, cached.v, cached.d);
-                cached.inside = inside_frustum(vp, {cached.u, cached.v, cached.d, 0});
-                if (cached.inside)
-                    vp.to_screen(cached.u, cached.v, cached.d, cached.screen.x, cached.screen.y);
+    const double tan_y = 0.5 * vp.H / vp.scale, tan_x = tan_y * vp.W / vp.H;
+    // Far above what rounding can add to a coordinate, a distance or a facing.
+    const double span = scene.extent + std::abs(vp.c.x) + std::abs(vp.c.y) + std::abs(vp.c.z);
+    const double margin = 1e-9 * span * (1.0 + tan_x + tan_y);
+    const float facing_margin = (float)(4e-6 * span);
+    for (const MetricsBody& body : scene.bodies)
+        for (const MetricsRun& run : body.runs) {
+            // Where the box around the run lies: against each plane of the frame and the section.
+            double least[7], most[7];
+            std::fill(least, least + 7, 1e300);
+            std::fill(most, most + 7, -1e300);
+            for (int corner = 0; corner < 8; ++corner) {
+                double u, v, d;
+                vp.project(corner & 1 ? run.hi[0] : run.lo[0], corner & 2 ? run.hi[1] : run.lo[1],
+                           corner & 4 ? run.hi[2] : run.lo[2], u, v, d);
+                const double inside_by[7] = {d - vp.near_plane, vp.far_plane - d,
+                                             u + d * tan_x,     d * tan_x - u,
+                                             v + d * tan_y,     d * tan_y - v,
+                                             section ? -cut.at(u, v, d) : 1e300};
+                for (int k = 0; k < 7; ++k) {
+                    least[k] = std::min(least[k], inside_by[k]);
+                    most[k] = std::max(most[k], inside_by[k]);
+                }
             }
-            p[k] = {cached.u, cached.v, cached.d, t.lam[k]};
-            pixel[k] = cached.screen;
-            unclipped &= cached.inside;
-        }
-        const RV3 centroid{(w[0].x + w[1].x + w[2].x) / 3.0,
-                           (w[0].y + w[1].y + w[2].y) / 3.0,
-                           (w[0].z + w[1].z + w[2].z) / 3.0};
-        const bool away = faces_away(vp, t.n, centroid);
-        const bool is_cap = section && away;
-        auto raster = [&](const ProjectedVertex& a, const ProjectedVertex& b,
-                          const ProjectedVertex& c, double* projected_area = nullptr,
-                          const ScreenPoint* xy = nullptr) {
-            raster_projected_triangle(
-                vp, a, b, c, 1e30, [&](size_t pi, double depth, double a0, double a1, double a2) {
-                    if (depth > buf.depth[pi]) {
-                        buf.depth[pi] = depth;
-                        buf.winner[pi] = (int)ti;
-                        buf.shade[pi] = (float)(a0 * a.lam + a1 * b.lam + a2 * c.lam);
-                        if (section) buf.cap[pi] = is_cap ? 1 : 0;
+            if (*std::min_element(most, most + 7) < -margin) continue;
+            const bool in_frame = *std::min_element(least, least + 6) > margin;
+            const bool in_section = least[6] > margin;
+
+            const size_t nv = run.vertex_count;
+            const float* wx = body.xyz[0].data() + run.first_vertex;
+            const float* wy = body.xyz[1].data() + run.first_vertex;
+            const float* wz = body.xyz[2].data() + run.first_vertex;
+            double *pu = buf.u.data(), *pv = buf.v.data(), *pd = buf.d.data();
+            double *sx = buf.x.data(), *sy = buf.y.data();
+            project_points(vp, wx, wy, wz, nv, pu, pv, pd, sx, sy);
+            if (!in_frame)
+                for (size_t i = 0; i < nv; ++i)
+                    buf.inside[i] = inside_frustum(vp, {pu[i], pv[i], pd[i], 0});
+            const float *nx = body.plane[0].data() + run.first_tri,
+                        *ny = body.plane[1].data() + run.first_tri,
+                        *nz = body.plane[2].data() + run.first_tri,
+                        *at = body.plane[3].data() + run.first_tri;
+            const float cx = (float)vp.c.x, cy = (float)vp.c.y, cz = (float)vp.c.z;
+            float* towards = buf.towards.data();
+            for (size_t i = 0; i < run.tri_count; ++i)
+                towards[i] = nx[i] * cx + ny[i] * cy + nz[i] * cz - at[i];
+
+            for (size_t i = 0; i < run.tri_count; ++i) {
+                const std::array<uint16_t, 3>& c = body.corners[run.first_tri + i];
+                const int face = body.face[run.first_tri + i];
+                const ScreenPoint pixel[3] = {
+                    {sx[c[0]], sy[c[0]]}, {sx[c[1]], sy[c[1]]}, {sx[c[2]], sy[c[2]]}};
+                auto is_away = [&] {
+                    if (towards[i] > facing_margin) return false;
+                    if (towards[i] < -facing_margin) return true;
+                    const RV3 a{wx[c[0]], wy[c[0]], wz[c[0]]}, b{wx[c[1]], wy[c[1]], wz[c[1]]},
+                        e{wx[c[2]], wy[c[2]], wz[c[2]]};
+                    return faces_away(vp, body.tris[run.first_tri + i].n,
+                                      {(a.x + b.x + e.x) / 3.0, (a.y + b.y + e.y) / 3.0,
+                                       (a.z + b.z + e.z) / 3.0});
+                };
+                bool unclipped = in_frame || (buf.inside[c[0]] && buf.inside[c[1]] &&
+                                              buf.inside[c[2]]);
+                PixelBounds bounds;
+                if (unclipped && in_section &&
+                    !pixel_bounds(W, H, pixel[0], pixel[1], pixel[2], bounds)) {
+                    if (face >= 0 && !is_away()) {
+                        const double area = projected_triangle_area(pixel);
+                        if (area > 0.0) buf.proj_px[(size_t)face] += area;
                     }
-                }, projected_area, xy);
-        };
-        if (unclipped && section) {
-            const double a = cut.at(p[0]), b = cut.at(p[1]), c = cut.at(p[2]);
-            if (a > 0.0 && b > 0.0 && c > 0.0) continue;
-            unclipped = a <= 0.0 && b <= 0.0 && c <= 0.0;
-        }
-        double screen_area = 0.0;
-        if (unclipped) {
-            raster(p[0], p[1], p[2], !away && t.face >= 0 ? &screen_area : nullptr, pixel);
-        } else {
-            buf.polygon.assign(p, p + 3);
-            clip_to_frustum(vp, buf.polygon, buf.scratch);
-            if (section) {
-                clip_halfspace(buf.polygon, buf.scratch,
-                               [&](const ProjectedVertex& q) { return -cut.at(q); });
-                buf.polygon.swap(buf.scratch);
+                    continue;
+                }
+                const MetricsTri& t = body.tris[run.first_tri + i];
+                ProjectedVertex p[3];
+                for (int k = 0; k < 3; ++k) p[k] = {pu[c[k]], pv[c[k]], pd[c[k]], t.lam[k]};
+                const bool away = is_away();
+                const bool is_cap = section && away;
+                auto raster = [&](const ProjectedVertex& a, const ProjectedVertex& b,
+                                  const ProjectedVertex& e, const ScreenPoint* xy = nullptr) {
+                    raster_projected_triangle(
+                        vp, a, b, e, 1e30,
+                        [&](size_t pi, double depth, double a0, double a1, double a2) {
+                            if (depth > buf.depth[pi]) {
+                                buf.depth[pi] = depth;
+                                buf.winner[pi] = &t;
+                                buf.shade[pi] = (float)(a0 * a.lam + a1 * b.lam + a2 * e.lam);
+                                if (section) buf.cap[pi] = is_cap ? 1 : 0;
+                            }
+                        }, xy);
+                };
+                if (unclipped && !in_section) {
+                    const double a = cut.at(p[0]), b = cut.at(p[1]), e = cut.at(p[2]);
+                    if (a > 0.0 && b > 0.0 && e > 0.0) continue;
+                    unclipped = a <= 0.0 && b <= 0.0 && e <= 0.0;
+                }
+                double screen_area = 0.0;
+                if (unclipped) {
+                    raster(p[0], p[1], p[2], pixel);
+                    if (!away && face >= 0) screen_area = projected_triangle_area(pixel);
+                } else {
+                    buf.polygon.assign(p, p + 3);
+                    clip_to_frustum(vp, buf.polygon, buf.scratch);
+                    if (section) {
+                        clip_halfspace(buf.polygon, buf.scratch,
+                                       [&](const ProjectedVertex& q) { return -cut.at(q); });
+                        buf.polygon.swap(buf.scratch);
+                    }
+                    for (size_t k = 1; k + 1 < buf.polygon.size(); ++k)
+                        raster(buf.polygon[0], buf.polygon[k], buf.polygon[k + 1]);
+                    if (!away && face >= 0)
+                        screen_area =
+                            polygon_screen_area(vp, buf.polygon.data(), buf.polygon.size());
+                }
+                if (screen_area > 0.0) buf.proj_px[(size_t)face] += screen_area;
             }
-            for (size_t k = 1; k + 1 < buf.polygon.size(); ++k)
-                raster(buf.polygon[0], buf.polygon[k], buf.polygon[k + 1]);
-            if (!away && t.face >= 0)
-                screen_area = polygon_screen_area(vp, buf.polygon.data(), buf.polygon.size());
         }
-        if (screen_area > 0.0) buf.proj_px[(size_t)t.face] += screen_area;
-    }
 
     // ---- per-pixel pass: depth, face coverage/area/cos, caps, normal bins ----------------
     const double scale = vp.scale;
@@ -2825,9 +2970,8 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
     for (int py = 0; py < H; ++py)
         for (int px = 0; px < W; ++px) {
             const size_t pi = (size_t)py * W + px;
-            const int wi = buf.winner[pi];
-            if (wi < 0) { ++bg_px; continue; }
-            const MetricsTri& t = scene.tris[(size_t)wi];
+            if (!buf.winner[pi]) { ++bg_px; continue; }
+            const MetricsTri& t = *buf.winner[pi];
             double z = 1.0 / buf.depth[pi];
             const double xc = (px + 0.5 - half_w) / scale, yc = (half_h - (py + 0.5)) / scale;
             if (section && buf.cap[pi]) {
@@ -2867,13 +3011,13 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
     for (int py = 0; py < H; ++py)
         for (int px = 0; px < W; ++px) {
             const size_t pi = (size_t)py * W + px;
-            if (buf.winner[pi] < 0) continue;
+            if (!buf.winner[pi]) continue;
             const int nx[4] = {px - 1, px + 1, px, px};
             const int ny[4] = {py, py, py - 1, py + 1};
             for (int k = 0; k < 4; ++k) {
                 if (nx[k] < 0 || ny[k] < 0 || nx[k] >= W || ny[k] >= H) continue;
                 const size_t qi = (size_t)ny[k] * W + nx[k];
-                if (buf.winner[qi] < 0 ||
+                if (!buf.winner[qi] ||
                     std::abs(buf.depth[qi] - buf.depth[pi]) > depth_threshold) {
                     ++depth_edge_px;
                     break;
@@ -2905,13 +3049,36 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
             face_vis.push_back(json::array({(long)f, buf.vis_px[f], area, cosine, projected}));
     }
 
+    // A sample of an edge is visible when a pixel around it shows the background or a surface that
+    // is not nearer. One pass over the frame leaves one comparison per sample.
+    buf.reach.resize(2 * N);
+    double *across = buf.reach.data() + N, *reach = buf.reach.data();
+    constexpr double kFar = std::numeric_limits<double>::infinity();
+    for (int py = 0; py < H; ++py) {
+        double before = -kFar, here = -kFar;
+        for (int px = -1; px < W; ++px) {
+            const size_t next = (size_t)py * W + px + 1;
+            const double after = px + 1 >= W ? -kFar : buf.winner[next] ? buf.depth[next] : kFar;
+            if (px >= 0) across[(size_t)py * W + px] = std::max(std::max(before, here), after);
+            before = here;
+            here = after;
+        }
+    }
+    for (int py = 0; py < H; ++py) {
+        const double* mid = across + (size_t)py * W;
+        const double* above = py > 0 ? mid - W : mid;
+        const double* below = py + 1 < H ? mid + W : mid;
+        for (int px = 0; px < W; ++px)
+            reach[(size_t)py * W + px] = std::max(std::max(above[px], mid[px]), below[px]);
+    }
+
     // ---- B-rep edge sampling: ~1 sample per screen px along each clipped polyline ---------
     struct Side { bool background; double shade; double depth; };
     auto side_at = [&](double sx, double sy) -> Side {
-        const int ix = (int)std::floor(sx), iy = (int)std::floor(sy);
+        const int ix = floor_to_int(sx), iy = floor_to_int(sy);
         if (ix < 0 || iy < 0 || ix >= W || iy >= H) return {true, kMetricsBackgroundShade, 0.0};
         const size_t qi = (size_t)iy * W + ix;
-        if (buf.winner[qi] < 0) return {true, kMetricsBackgroundShade, 0.0};
+        if (!buf.winner[qi]) return {true, kMetricsBackgroundShade, 0.0};
         return {false, section && buf.cap[qi] ? cap_shade : (double)buf.shade[qi], buf.depth[qi]};
     };
     json edge_vis = json::array();
@@ -2920,12 +3087,55 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
         if (e.count < 2) continue;
         long in_frame = 0, visible = 0, silhouette = 0;
         double len_px = 0.0, contrast_sum = 0.0;
+        const MetricsBody& body = scene.bodies[(size_t)e.body];
+        for (auto* values : {&buf.eu, &buf.ev, &buf.ed, &buf.ex, &buf.ey, &buf.fu, &buf.fv, &buf.fd,
+                             &buf.fx, &buf.fy, &buf.len, &buf.mid})
+            if (values->size() < e.count) values->resize(e.count);
+        double *eu = buf.eu.data(), *ev = buf.ev.data(), *ed = buf.ed.data();
+        double *fu = buf.fu.data(), *fv = buf.fv.data(), *fd = buf.fd.data();
+        double *fx = buf.fx.data(), *fy = buf.fy.data();
+        double *len = buf.len.data(), *mid = buf.mid.data();
+        const double *ex = buf.ex.data(), *ey = buf.ey.data();
+        project_points(vp, body.edge_xyz[0].data() + e.first, body.edge_xyz[1].data() + e.first,
+                       body.edge_xyz[2].data() + e.first, e.count, eu, ev, ed, buf.ex.data(),
+                       buf.ey.data());
+        // The end of a whole piece, rounded as the clipped one below.
         for (size_t k = 0; k + 1 < e.count; ++k) {
-            const RV3& wa = scene.edge_pts[e.first + k];
-            const RV3& wb = scene.edge_pts[e.first + k + 1];
-            double au, av, ad, bu, bv, bd;
-            vp.project(wa.x, wa.y, wa.z, au, av, ad);
-            vp.project(wb.x, wb.y, wb.z, bu, bv, bd);
+            fu[k] = eu[k] + (eu[k + 1] - eu[k]);
+            fv[k] = ev[k] + (ev[k + 1] - ev[k]);
+            fd[k] = ed[k] + (ed[k + 1] - ed[k]);
+        }
+        for (size_t k = 0; k + 1 < e.count; ++k) {
+            fx[k] = fu[k] * scale / fd[k] + half_w;
+            fy[k] = half_h - fv[k] * scale / fd[k];
+        }
+        // Its length on the screen and the depth halfway.
+        for (size_t k = 0; k + 1 < e.count; ++k)
+            len[k] = std::sqrt((fx[k] - ex[k]) * (fx[k] - ex[k]) + (fy[k] - ey[k]) * (fy[k] - ey[k]));
+        for (size_t k = 0; k + 1 < e.count; ++k) {
+            const double near_end = 1.0 / ed[k], far_end = 1.0 / fd[k];
+            mid[k] = 1.0 / (near_end + 0.5 * (far_end - near_end));
+        }
+        auto sample = [&](double sx, double sy, double zs, double step, double tx, double ty,
+                          bool has_dir) {
+            const int ix = floor_to_int(sx), iy = floor_to_int(sy);
+            if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
+            ++in_frame;
+            len_px += step;
+            const double tol = 0.005 * zs + 2.0 * zs / scale;
+            if (!(reach[(size_t)iy * W + ix] >= zs - tol)) return;
+            ++visible;
+            if (!has_dir) return;
+            const Side left = side_at(sx - 2.0 * ty, sy + 2.0 * tx);
+            const Side right = side_at(sx + 2.0 * ty, sy - 2.0 * tx);
+            contrast_sum += std::abs(left.shade - right.shade);
+            if (left.background || right.background ||
+                std::abs(left.depth - right.depth) > depth_threshold)
+                ++silhouette;
+        };
+        for (size_t k = 0; k + 1 < e.count; ++k) {
+            const double au = eu[k], av = ev[k], ad = ed[k];
+            const double bu = eu[k + 1], bv = ev[k + 1], bd = ed[k + 1];
             double t0 = 0.0, t1 = 1.0;
             if (!clip_segment_param(ad - vp.near_plane, bd - vp.near_plane, t0, t1) ||
                 !clip_segment_param(vp.far_plane - ad, vp.far_plane - bd, t0, t1))
@@ -2933,52 +3143,38 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
             if (section &&
                 !clip_segment_param(-cut.at(au, av, ad), -cut.at(bu, bv, bd), t0, t1))
                 continue;
-            const double cu0 = au + t0 * (bu - au), cv0 = av + t0 * (bv - av),
-                         cd0 = ad + t0 * (bd - ad);
-            const double cu1 = au + t1 * (bu - au), cv1 = av + t1 * (bv - av),
-                         cd1 = ad + t1 * (bd - ad);
-            double x0, y0, x1, y1;
-            vp.to_screen(cu0, cv0, cd0, x0, y0);
-            vp.to_screen(cu1, cv1, cd1, x1, y1);
+            double cd0 = ad, x0 = ex[k], y0 = ey[k];
+            double cd1 = fd[k], x1 = fx[k], y1 = fy[k];
+            if (t0 != 0.0) {
+                cd0 = ad + t0 * (bd - ad);
+                vp.to_screen(au + t0 * (bu - au), av + t0 * (bv - av), cd0, x0, y0);
+            }
+            if (t1 != 1.0) {
+                cd1 = ad + t1 * (bd - ad);
+                vp.to_screen(au + t1 * (bu - au), av + t1 * (bv - av), cd1, x1, y1);
+            }
             // Screen-space clip to the frame; reciprocal depth is affine in screen space.
             double s0 = 0.0, s1 = 1.0;
             if (!clip_segment_param(x0, x1, s0, s1) || !clip_segment_param(W - x0, W - x1, s0, s1) ||
                 !clip_segment_param(y0, y1, s0, s1) || !clip_segment_param(H - y0, H - y1, s0, s1))
                 continue;
             const double dx = x1 - x0, dy = y1 - y0;
-            const double seg_len = std::sqrt(dx * dx + dy * dy);
+            const bool whole = t0 == 0.0 && t1 == 1.0;
+            const double seg_len = whole ? len[k] : std::sqrt(dx * dx + dy * dy);
             const double span = seg_len * (s1 - s0);
-            const int n = std::max(1, (int)std::ceil(span));
-            const double step = span / n;
             const bool has_dir = seg_len > 1e-9;
             const double tx = has_dir ? dx / seg_len : 1.0, ty = has_dir ? dy / seg_len : 0.0;
+            if (whole && s0 == 0.0 && s1 == 1.0 && span <= 1.0) {  // most pieces of a curve
+                sample(x0 + 0.5 * dx, y0 + 0.5 * dy, mid[k], span, tx, ty, has_dir);
+                continue;
+            }
+            const int n = std::max(1, (int)std::ceil(span));
+            const double step = span / n;
             const double inv0 = 1.0 / cd0, inv1 = 1.0 / cd1;
             for (int i = 0; i < n; ++i) {
                 const double s = s0 + (i + 0.5) / n * (s1 - s0);
-                const double sx = x0 + s * dx, sy = y0 + s * dy;
-                const int ix = (int)std::floor(sx), iy = (int)std::floor(sy);
-                if (ix < 0 || iy < 0 || ix >= W || iy >= H) continue;
-                ++in_frame;
-                len_px += step;
-                const double zs = 1.0 / (inv0 + s * (inv1 - inv0));
-                const double tol = 0.005 * zs + 2.0 * zs / scale;
-                bool vis = false;
-                for (int oy = -1; oy <= 1 && !vis; ++oy)
-                    for (int ox = -1; ox <= 1 && !vis; ++ox) {
-                        const int qx = ix + ox, qy = iy + oy;
-                        if (qx < 0 || qy < 0 || qx >= W || qy >= H) continue;
-                        const size_t qi = (size_t)qy * W + qx;
-                        if (buf.winner[qi] < 0 || buf.depth[qi] >= zs - tol) vis = true;
-                    }
-                if (!vis) continue;
-                ++visible;
-                if (!has_dir) continue;
-                const Side left = side_at(sx - 2.0 * ty, sy + 2.0 * tx);
-                const Side right = side_at(sx + 2.0 * ty, sy - 2.0 * tx);
-                contrast_sum += std::abs(left.shade - right.shade);
-                if (left.background || right.background ||
-                    std::abs(left.depth - right.depth) > depth_threshold)
-                    ++silhouette;
+                sample(x0 + s * dx, y0 + s * dy, 1.0 / (inv0 + s * (inv1 - inv0)), step, tx, ty,
+                       has_dir);
             }
         }
         if (in_frame == 0) continue;
@@ -3089,8 +3285,7 @@ json doc_view_metrics(const nlohmann::json& params) {
             }
         }
 
-        // Snapshot under the document lock. Immutable vertex storage stays
-        // valid if an edit replaces the live tessellation while measuring.
+        // Snapshot under the document lock: an edit can replace the live tessellation while measuring.
         MetricsScene scene;
         long revision = 0;
         {
@@ -3099,7 +3294,8 @@ json doc_view_metrics(const nlohmann::json& params) {
             revision = s.revision;
             scene = build_metrics_scene(tessellate_session_bodies(s, true, params));
         }
-        if (scene.tris.empty())
+        if (std::all_of(scene.bodies.begin(), scene.bodies.end(),
+                        [](const MetricsBody& body) { return body.tris.empty(); }))
             return refuse("no_geometry", "document has no tessellated geometry to measure");
 
         const std::string out_path = params.value("out_path", std::string());
@@ -3133,8 +3329,8 @@ json doc_view_metrics(const nlohmann::json& params) {
             chudware::governor::solver_threads(), cameras.size());
         const bool any_section = std::find(sectioned.begin(), sectioned.end(), 1) != sectioned.end();
         const uint64_t bytes_per_worker =
-            MetricsBuffers::kSlots * sizeof(MetricsBuffers::Projection) +
-            uint64_t(W) * H * (sizeof(double) + sizeof(int) + sizeof(float) + any_section) +
+            MetricsBuffers::kRunVertices * (5 * sizeof(double) + 1) + kMetricsRun * sizeof(float) +
+            uint64_t(W) * H * (3 * sizeof(double) + sizeof(void*) + sizeof(float) + any_section) +
             scene.faces.size() * (sizeof(long) + 3 * sizeof(double));
         const int threads = chudware::governor::plan_for(
             bytes_per_worker * wanted, "doc_view_metrics", wanted).workers;
