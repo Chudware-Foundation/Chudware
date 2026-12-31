@@ -2089,6 +2089,7 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_sketch (solve_sketch), and chudware_util (the expr evaluator for expr dims).
   add_library(chudware_doc STATIC
     doc/build_watch.cpp
+    doc/mesh_ahead.cpp
     doc/document.cpp
     doc/document_dress.cpp
     doc/document_geometry.cpp

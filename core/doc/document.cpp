@@ -24,6 +24,7 @@
 #include "doc/selectors.h"
 #include "doc/op_error.h"
 #include "doc/foreign_shapes.h"
+#include "doc/mesh_ahead.h"
 #include "doc/stepplus.h"
 #include "geom/aicm.h"
 #include "geom/booleans.h"
@@ -1441,6 +1442,11 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         return it == snap_by_hash.end() ? nullptr : it->second;
     };
     std::shared_ptr<const CompileCkpt> known_snap;
+    std::unordered_set<const void*> cached_shapes;  // the bodies taken over from the cache
+    const auto keep_cached = [&](const FeatureResultPtr& value) {
+        const auto* solid = value ? std::get_if<SolidResult>(value.get()) : nullptr;
+        if (solid && !solid->shape.IsNull()) cached_shapes.insert(solid->shape.TShape().get());
+    };
     if (use_cache) {
         // (b) PREFIX match — the deepest i whose state chain[i] has a checkpoint, on the
         // current history or a recently left branch. The chain hash folds every earlier
@@ -1457,6 +1463,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             results.clear();
             ck.results.for_each([&](const auto& key, const auto& value) {
                 results.put_shared(key, value);
+                keep_cached(value);
             });
             consumed = ck.consumed.restore();
             superseded_by = ck.superseded_by.restore();
@@ -1812,6 +1819,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         }
 
         results.put_shared(id, saved);
+        keep_cached(saved);
         if (!fname.empty()) seen_names.insert(fname);
         if (restore_solid) {
             solid_order.push_back(id);
@@ -2388,11 +2396,24 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         result.shape_edge_owners.push_back(eo == edge_owners.end() ? std::map<int, std::string>{}
                                                                    : *eo->second);
     };
+    // A build that is given up leaves its workers behind, and the next one starts from the same
+    // cache. So they get only bodies that are not in it, and never mesh what that build meshes.
+    std::vector<MeshAhead::Body> to_mesh;
+    if (with_display)
+        for (const std::string& sid : solid_order) {
+            if (consumed.count(sid)) continue;
+            const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(sid)).shape;
+            if (!shape.IsNull())
+                to_mesh.push_back({shape, !cached_shapes.count(shape.TShape().get())});
+        }
+    MeshAhead ahead(to_mesh, quality);
+    std::size_t next_to_mesh = 0;
     for (const std::string& sid : solid_order) {
         if (consumed.count(sid)) continue;
         const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(sid)).shape;
         if (shape.IsNull()) continue;
         progress.meshing(body_num, sid);
+        const std::size_t at = next_to_mesh++;
         try {
             if (!with_display) {
                 // Components need the same per-body Fine triangulation as the
@@ -2465,11 +2486,18 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             // segments per circle. The tier is folded into the body-cache key above,
             // so re-compiling at a new quality re-meshes instead of reusing.
             g_cc_bodies_tessellated.fetch_add(1, std::memory_order_relaxed);
-            const ::geom::DisplayDeflections defl =
-                ::geom::display_deflections(quality, shape);
-            aicm::AicmBody b = ::geom::tessellate_body(shape, body_num, sid, bcolor,
-                                                       defl.lin, defl.ang,
-                                                       bmetal, brough);
+            std::optional<aicm::AicmBody> made = ahead.take(at);
+            if (!made) {
+                const ::geom::DisplayDeflections defl =
+                    ::geom::display_deflections(quality, shape);
+                made = ::geom::tessellate_body(shape, body_num, sid, bcolor, defl.lin, defl.ang);
+            }
+            aicm::AicmBody& b = *made;
+            b.body_id = body_num;
+            b.name = sid;
+            std::copy(std::begin(bcolor), std::end(bcolor), b.color);
+            b.metallic = bmetal;
+            b.roughness = brough;
             apply_doc_face_appearances(doc, body_num, shape, b);
             result.shapes.push_back(shape);  // AICM order: shapes[i] <-> body ordinal i+1
             note_shape_owners(sid);

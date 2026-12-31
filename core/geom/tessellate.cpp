@@ -79,6 +79,15 @@
 #include <gp_Pnt2d.hxx>
 #include <gp_Trsf.hxx>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
 #include "../../extern/mapbox/earcut.hpp"
 #include "geom/sweep_triangulate.h"
 #include "util/thread_pool.h"
@@ -108,6 +117,13 @@ TessTiming tess_timing_read() {
     t.bodies = g_tess_bodies;
     t.faces = g_tess_faces;
     return t;
+}
+
+void tess_timing_add(const TessTiming& other) {
+    g_tess_mesh_ns += static_cast<long long>(other.mesh_ms * 1e6);
+    g_tess_extract_ns += static_cast<long long>(other.extract_ms * 1e6);
+    g_tess_bodies += other.bodies;
+    g_tess_faces += other.faces;
 }
 
 namespace {
@@ -723,18 +739,35 @@ protected:
 // A face that folds over itself never gets close enough to its own triangles, so BRepMesh keeps
 // splitting them: one crumpled loft face held the document for an hour. Refinement of a face stops
 // here; the triangles it has by then cover the face and share the nodes of its edges.
+// Only the thread's own work counts, or a face would get fewer triangles on a busy computer.
 constexpr auto kFaceMeshBudget = std::chrono::seconds(20);
+
+std::chrono::nanoseconds thread_work() {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+        const auto ticks = [](const FILETIME& t) {
+            return (static_cast<std::int64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+        };
+        return std::chrono::nanoseconds(100 * (ticks(kernel) + ticks(user)));
+    }
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec t{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0)
+        return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+#endif
+    return std::chrono::steady_clock::now().time_since_epoch();
+}
 
 class FaceMeshDeadline : public Message_ProgressIndicator {
 protected:
     Standard_Boolean UserBreak() override {
-        return std::chrono::steady_clock::now() >= deadline_ ? Standard_True : Standard_False;
+        return thread_work() >= deadline_ ? Standard_True : Standard_False;
     }
     void Show(const Message_ProgressScope&, const Standard_Boolean) override {}
 
 private:
-    const std::chrono::steady_clock::time_point deadline_ =
-        std::chrono::steady_clock::now() + kFaceMeshBudget;
+    const std::chrono::nanoseconds deadline_ = thread_work() + kFaceMeshBudget;
 };
 
 template <class Splitter, class Mesher>
