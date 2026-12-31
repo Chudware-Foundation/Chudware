@@ -1005,7 +1005,10 @@ def test_slow_drip_has_absolute_request_deadline(runtime_dir, max_connections):
         # legitimate request proves capacity was actually recovered.
         for conn in connections:
             if info["transport"] == "unix":
-                assert conn.recv(1) == b""
+                try:
+                    assert conn.recv(1) == b""
+                except ConnectionResetError:
+                    pass  # closed as well, before the server had read the last byte
             conn.close()
         accepted, _ = _request(info, {
             "token": info["token"], "action": "status", "params": {}})
