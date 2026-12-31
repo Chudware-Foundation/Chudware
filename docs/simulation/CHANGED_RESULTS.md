@@ -46,6 +46,7 @@ and on which side.
 | Modal, buckling | Parts of thin walls with sharp inner corners, on the default mesh. The stated mesh error covered it | Unsafe: frequencies up to 1.6 %, buckling loads up to 1.6 % too high | 0.4.2 and older | after 0.4.2 |
 | Static, fatigue | Parts of thin walls with sharp inner corners, on the default mesh | Unsafe: movement up to 2.5 % and stress away from the corner up to 10 % too low. The marked stress in the corner itself has no limit and now reads higher | 0.4.2 and older | after 0.4.2 |
 | Modal | A mass was tied to 250 nodes of its face, and between them the metal gave way, more on a finer mesh. With 50 kg on a steel cube of 60 mm the frequency of its twist read 2325 Hz, not 2487 | Too low: up to 6.5 % for this cube, next to nothing on a small face | 0.4.2 and older | after 0.4.2, not yet in a part that turns |
+| Bolts | What a load adds to a bolt went through 150 nodes under its head, and the metal gave way between them | Unsafe: the swing of the stress in the thread 4 % and the bending of the bolt 5 to 11 % too low, so the thread lasts up to a fifth less. Strength changes by 0.1 % | 0.4.2 and older | after 0.4.2 |
 | All structural | A finer mesh setting could leave one layer of elements in a wall that had two on a coarser one | Unsafe: frequencies 1.2 % higher instead of lower | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

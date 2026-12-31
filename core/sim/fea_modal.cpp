@@ -734,8 +734,8 @@ uint64_t fea_modal_storage_bytes(const std::vector<int>& elements, int nodes_per
                                  const std::vector<std::array<int, 2>>& coupled, bool turns) {
     const uint64_t direct = fea_direct_storage_bytes(elements, nodes_per_elem, n_nodes, coupled);
     if (direct == 0) return 0;
-    const double blocks = 2.0 * static_cast<double>(fea_node_pairs(elements, nodes_per_elem, n_nodes)) + static_cast<double>(n_nodes);
-    const double stiffness = 9.0 * blocks * (sizeof(double) + sizeof(int));  // the mass has a third of its entries
+    const double blocks = 2.0 * static_cast<double>(fea_node_pairs(elements, nodes_per_elem, n_nodes) + coupled.size()) + static_cast<double>(n_nodes);
+    const double stiffness = 9.0 * blocks * (sizeof(double) + sizeof(int));  // the mass has a third of the entries of the elements
     // One factor at a time, which `direct` covers with the stiffness and its shifted copy. Beside it the mass with and without
     // what is attached, the stiffness of a load, the next shifted copy while it is made, and the vectors of the search.
     const double vectors = 3.0 * static_cast<double>(n_nodes) * sizeof(double) * (std::max(30, 3 * n_modes + 10) + 4.0 * n_modes);
@@ -1050,9 +1050,44 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         tie.stiffness([&](int row, int i, int column, int j, double k) {
             entry(trips, held_k, row * 3 + i, column * 3 + j, k);
         });
-    for (const RowSpring& joint : joints)
-        for (const auto& [row, wr] : joint.row)
-            for (const auto& [column, wc] : joint.row) entry(trips, held_k, row, column, joint.k * wr * wc);
+    Eigen::SparseMatrix<double> bolted(n_free, n_free);
+    for (auto first = joints.begin(), last = first; first != joints.end(); first = last) {
+        const auto same = [&](const RowSpring& other) {
+            return std::equal(first->row.begin(), first->row.end(), other.row.begin(), other.row.end(),
+                              [](const auto& a, const auto& b) { return a.first == b.first; });
+        };
+        last = std::find_if_not(first, joints.end(), same);
+        if (first->row.size() < 300) {
+            for (auto joint = first; joint != last; ++joint)
+                for (const auto& [row, wr] : joint->row)
+                    for (const auto& [column, wc] : joint->row) entry(trips, held_k, row, column, joint->k * wr * wc);
+            continue;
+        }
+        // The six springs of a bolt join the same nodes, each with every other: 40 million entries under two finely meshed
+        // heads. They go in as their sum and without a list of single entries, which took more memory than the solve.
+        std::map<int, Eigen::VectorXd> free, held;
+        for (auto joint = first; joint != last; ++joint)
+            for (const auto& [dof, weight] : joint->row) {
+                const int r = reduced[dof] >= 0 ? reduced[dof] : held_row[dof];
+                if (r < 0) continue;
+                auto [at, added] = (reduced[dof] >= 0 ? free : held).try_emplace(r);
+                if (added) at->second = Eigen::VectorXd::Zero(last - first);
+                at->second(joint - first) += std::sqrt(joint->k) * weight;
+            }
+        Eigen::SparseMatrix<double> block(n_free, n_free);
+        Eigen::VectorXi count = Eigen::VectorXi::Zero(n_free);
+        for (const auto& [c, unused] : free) count(c) = static_cast<int>(free.size());
+        block.reserve(count);
+        for (const auto& [c, by_c] : free) {
+            for (const auto& [r, by_r] : free) block.insert(r, c) = by_r.dot(by_c);
+            for (const auto& [r, by_r] : held) held_k.emplace_back(r, c, by_r.dot(by_c));
+        }
+        block.makeCompressed();
+        if (bolted.nonZeros() == 0) bolted.swap(block);
+        else bolted += block;
+    }
+    if (bolted.nonZeros() > 0) Kff += bolted;
+    bolted = {};
     // A turning part also feels the centrifugal pull grow as it moves outwards, which takes w^2 (I - n n') m off its
     // stiffness, and the Coriolis force 2 m w x v. In the units of the eigenvalues a speed counts 1e-3 of rad/s.
     std::vector<Eigen::Triplet<double>> outward, sideways;

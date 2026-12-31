@@ -373,6 +373,75 @@ TEST_CASE("contact: a bolt that comes with the next solve leaves this one as it 
     CHECK_FALSE(solve(-4000.0, 0.0, k, other, lifted).ok);
 }
 
+TEST_CASE("bolts: a sample of the nodes in the matrix gives the answer of all of them") {
+    const Mesh m = stacked_boxes(0.05);
+    ContactCandidateOptions copt;
+    copt.max_gap_mm = 0.5;
+    auto springs = fea_contact_candidates(m.points, m.tets, 4, kE, copt).springs;
+    const std::vector<int> base = nodes_at_z(m, 0.0), top = nodes_at_z(m, 20.05);
+    REQUIRE(top.size() > 12);
+    chudware::sim::FeaBolt whole;
+    const auto seat = [&](chudware::sim::BoltRows& to, std::size_t each) {
+        std::vector<int> used;
+        for (std::size_t i = 0; i < top.size(); i += each) used.push_back(top[i]);
+        Eigen::Vector3d middle = Eigen::Vector3d::Zero();
+        for (int nid : used) middle += Eigen::Vector3d::Map(&m.points[3 * static_cast<std::size_t>(nid)]) / static_cast<double>(used.size());
+        to.nodes = used;
+        for (int nid : used) {
+            const Eigen::Vector3d r = Eigen::Vector3d::Map(&m.points[3 * static_cast<std::size_t>(nid)]) - middle;
+            const double w = 1.0 / static_cast<double>(used.size());
+            to.rows[0].push_back({0.0, 0.0, w});
+            to.rows[1].push_back({w, 0.0, 0.0});
+            to.rows[2].push_back({0.0, w, 0.0});
+            to.rows[3].push_back({0.0, 0.0, 0.02 * w * r.y()});
+            to.rows[4].push_back({0.0, 0.0, -0.02 * w * r.x()});
+            to.rows[5].push_back({-0.01 * w * r.y(), 0.01 * w * r.x(), 0.0});
+        }
+        to.nodes.push_back(base.front());  // the other end
+        for (std::size_t r = 0; r < 6; ++r)
+            to.rows[r].push_back({r == 1 ? -1.0 : 0.0, r == 2 ? -1.0 : 0.0, r == 0 ? -1.0 : 0.0});
+    };
+    seat(whole, 1);
+    whole.k_axial = 3e5;
+    whole.k_side = 1e5;
+    whole.k_bend = 3e6;
+    whole.k_twist = 1e6;
+    chudware::sim::FeaBolt sampled = whole, coarse = whole;
+    seat(sampled.few, 3);
+    static_cast<chudware::sim::BoltRows&>(coarse) = chudware::sim::BoltRows(sampled.few);
+    std::vector<double> forces(m.points.size(), 0.0);
+    for (int nid : top) {
+        forces[static_cast<std::size_t>(nid) * 3] = 900.0 / static_cast<double>(top.size());
+        forces[static_cast<std::size_t>(nid) * 3 + 2] = -40000.0 / static_cast<double>(top.size());
+    }
+    const auto solve = [&](chudware::sim::FeaBolt bolt, double next = 0.0) {
+        FeaContactReport report;
+        FeaContactOptions options;
+        options.tangential_stabilization = 1.0;
+        bolt.k_axial_next = next;
+        const FeaStaticResult out = fea_static_solve_contact(m.points, m.tets, kE, kNu, kYield, base, forces, 4, {}, springs, options, report, {}, {}, {bolt});
+        REQUIRE_MESSAGE(out.ok, out.error);
+        CHECK(report.converged);
+        CHECK(report.active_pairs > 0);
+        CHECK(out.equilibrium_error_pct < 1e-4);
+        return out.displacement;
+    };
+    const auto off = [](const std::vector<double>& a, const std::vector<double>& b) {
+        const Eigen::Map<const Eigen::VectorXd> x(a.data(), static_cast<Eigen::Index>(a.size())), y(b.data(), static_cast<Eigen::Index>(b.size()));
+        return (x - y).lpNorm<Eigen::Infinity>() / y.lpNorm<Eigen::Infinity>();
+    };
+    const auto exact = solve(whole);
+    CHECK(off(solve(coarse), exact) > 1e-3);  // the sample alone is another answer
+    CHECK(off(solve(sampled), exact) < 1e-8);
+    CHECK(off(solve(sampled, 2e5), exact) < 1e-8);
+    {
+        const chudware::sim::FeaIterativeSolverScope scope;
+        CHECK(off(solve(sampled), exact) < 1e-7);
+    }
+    for (auto& s : springs) s.friction = 0.2;
+    CHECK(off(solve(sampled), solve(whole)) < 1e-6);
+}
+
 // ── (a) The gap closes and the load reaches the support ─────────────────────────
 TEST_CASE("contact: stacked boxes with a 0.05 mm gap close and carry the load") {
     const double gap = 0.05;
@@ -3155,7 +3224,41 @@ TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
     CHECK(swinging > plate_bytes);
     CHECK(swinging < 2 * model);
     CHECK(chudware::sim::fea_modal_storage_bytes({0, 1, 2, 7}, 4, 4, 13) == 0);
+    // The springs of a bolt fill the stiffness in every copy that the study keeps of it, not only in the factor.
+    std::vector<std::array<int, 2>> bolt;
+    for (int i = 1; i < 1500; ++i)
+        for (int j = 0; j < i; ++j) bolt.push_back({j, i});
+    const std::size_t points = plate.points.size() / 3;
+    const uint64_t factor = chudware::sim::fea_direct_storage_bytes(plate.tets, 4, points, bolt);
+    CHECK(chudware::sim::fea_modal_storage_bytes(plate.tets, 4, points, 13, bolt) - factor > swinging - plate_bytes + 3 * 9 * 2 * 12 * bolt.size());
     CHECK(chudware::sim::fea_direct_storage_bytes({0, 1, 2, 7}, 4, 4) == 0);
+}
+
+TEST_CASE("modal: springs of a bolt with many nodes go into the stiffness as the same springs do one by one") {
+    Mesh beam;
+    add_box(beam, 12, 4, 4, 0, 0, 0, 120, 40, 40);
+    const int nodes = static_cast<int>(beam.points.size() / 3);
+    std::vector<int> held;
+    for (int i = 0; i < nodes; ++i)
+        if (beam.points[3 * i] < 1e-9) held.push_back(i);
+    const auto frequencies = [&](int unused) {  // each row also names that many nodes without a share
+        std::vector<chudware::sim::RowSpring> springs;
+        for (int bolt = 0; bolt < 2; ++bolt)
+            for (int r = 0; r < 6; ++r) {
+                chudware::sim::RowSpring spring{{}, 1e5 * (r + 1)};
+                for (int i = 0; i < 20 + unused; ++i)
+                    for (int d = 0; d < 3; ++d)
+                        spring.row.emplace_back(3 * (5 * bolt + i) + d, i < 20 ? std::sin(1.0 + i * (r + 1) + 2 * d + bolt) / 5 : 0.0);
+                springs.push_back(std::move(spring));
+            }
+        const auto r = chudware::sim::fea_modal_solve(beam.points, beam.tets, 2e5, 0.3, 7.85, held, 4, 4, {}, {}, {}, {}, std::nullopt, std::nullopt, {}, 0.0, springs);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        return r.freqs_hz;
+    };
+    const auto few = frequencies(0), many = frequencies(150);
+    const auto none = chudware::sim::fea_modal_solve(beam.points, beam.tets, 2e5, 0.3, 7.85, held, 4, 4);
+    CHECK(few[0] > 1.01 * none.freqs_hz[0]);
+    for (std::size_t m = 0; m < 4; ++m) CHECK(many[m] == doctest::Approx(few[m]).epsilon(1e-9));
 }
 
 // Bond ties and contact candidates couple nodes that share no element, and the solver
@@ -3458,7 +3561,6 @@ TEST_CASE("bolts: the pressure at the hole is carried on to its edge, and what i
 }
 
 TEST_CASE("bolts: the stress under the head stays near the washer pressure, however fine the mesh") {
-    // The stiffness of a seat uses at most 150 of its nodes; 64 segments put more than that there.
     for (const int segments : {32, 64}) {
         const auto out = BoltedRings(segments).run(0, 0);
         INFO(segments, " segments: ", out.value("error", std::string()));
@@ -3471,6 +3573,36 @@ TEST_CASE("bolts: the stress under the head stays near the washer pressure, howe
         CHECK(summary["max_von_mises_raw_mpa"].get<double>() < 1.3 * pressure);
         CHECK(summary["max_von_mises_reduction"] == "node_averaged_excluding_fixture_ring2");
     }
+}
+
+TEST_CASE("bolts: the springs of a bolt act on every node under its head, and a sample of them is in the matrix") {
+    // A disc of nodes 0.25 mm apart under the head and another under the nut.
+    std::vector<double> points;
+    for (const double z : {0.0, 20.0})
+        for (double x = -8.0; x <= 8.0; x += 0.25)
+            for (double y = -8.0; y <= 8.0; y += 0.25)
+                if (const double r = std::hypot(x, y); r >= 5.5 && r <= 7.0) points.insert(points.end(), {x, y, z});
+    std::vector<chudware::sim::BoltSpec> specs;
+    std::string error;
+    REQUIRE_MESSAGE(chudware::sim::parse_bolts({{{"head", {0, 0, 20}}, {"nut", {0, 0, 0}}, {"size", "M10"}}}, specs, error), error);
+    const auto even = [&](const std::unordered_set<int>& nodes, const chudware::sim::BoltSeat*) {
+        std::vector<double> area(points.size() / 3, 0.0);
+        for (int n : nodes) area[static_cast<std::size_t>(n)] = 0.0625;
+        return area;
+    };
+    const auto in_matrix = [&](std::size_t bolts, bool shaken) {
+        chudware::sim::FeaBolt bolt;
+        REQUIRE_MESSAGE(chudware::sim::seat_bolt(specs[0], points, even, chudware::sim::seat_nodes_in_matrix(bolts, shaken), bolt, error), error);
+        CHECK(bolt.seat_nodes.size() == points.size() / 3);
+        CHECK(bolt.nodes.size() == points.size() / 3);
+        return bolt.in_matrix().nodes.size();
+    };
+    REQUIRE(points.size() / 6 > 800);
+    REQUIRE(points.size() / 6 < 1100);
+    CHECK(in_matrix(1, false) == 2 * 150);
+    CHECK(in_matrix(1, true) == points.size() / 3);
+    CHECK(in_matrix(4, true) == 2 * 550);
+    CHECK(in_matrix(1000, true) == 2 * 150);
 }
 
 TEST_CASE("bolts: the mesh is finer under every head and nut, within a budget") {

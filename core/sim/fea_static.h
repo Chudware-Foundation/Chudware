@@ -364,9 +364,15 @@ struct BondSpring {
 // tightened state. The rows are built self-equilibrating (fea_bolts.cpp), so a bolt adds no net
 // force or moment to the model. They may skip nodes of a finely meshed seat, because each node
 // there couples to every other. The preload has no such cost and goes to all of them.
-struct FeaBolt {
+struct BoltRows {
     std::vector<int> nodes;
     std::array<std::vector<std::array<double, 3>>, 6> rows;  // axial, side, side, bend, bend, twist; per node
+};
+struct FeaBolt : BoltRows {
+    // The same for an even sample of the nodes, where there are too many to couple each with every other in the matrix. The
+    // solver makes up for what the sample leaves out.
+    BoltRows few;
+    const BoltRows& in_matrix() const { return few.nodes.empty() ? *this : few; }
     std::vector<int> seat_nodes;
     std::vector<std::array<double, 3>> seat_pull;  // axial, per seat node
     double preload_n = 0.0, force_n = 0.0;

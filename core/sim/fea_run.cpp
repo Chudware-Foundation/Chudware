@@ -6070,7 +6070,8 @@ static nlohmann::json fea_run_static_impl(
         };
         std::string error;
         bolts.emplace_back();
-        if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
+        if (!seat_bolt(spec, points, face_weights, chudware::sim::seat_nodes_in_matrix(bolt_specs.size(), tightened != nullptr),
+                       bolts.back(), error))
             return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
         if (1.5 * size > spec.seat_radius) {
             ++coarse_seats;
@@ -6261,8 +6262,8 @@ static nlohmann::json fea_run_static_impl(
         if (contact_enabled)
             for (const auto& s : contact_set.springs) append_couplings(s, out);
         for (const FeaBolt& b : bolts)
-            for (std::size_t i = 0; i < b.nodes.size(); ++i)
-                for (std::size_t j = i + 1; j < b.nodes.size(); ++j) out.push_back({b.nodes[i], b.nodes[j]});
+            for (std::size_t i = 0; i < b.in_matrix().nodes.size(); ++i)
+                for (std::size_t j = i + 1; j < b.in_matrix().nodes.size(); ++j) out.push_back({b.in_matrix().nodes[i], b.in_matrix().nodes[j]});
         return out;
     };
     {
@@ -8460,16 +8461,19 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                           study["step_path"].is_string() &&
                           !study["step_path"].get<std::string>().empty();
     if (has_step) modal_study["mesh_order"] = study.value("mesh_order", 2);
+    TightenedParts tight;
     // Why the frequencies do not fit in memory on this mesh, empty when they do. Twice the calibrated peak of a static solve
     // is quick to tell and enough for a solid block. A thin part of as many elements needs a fraction of it, so where that
-    // does not fit, the graph of this mesh is asked.
+    // does not fit, the graph of this mesh is asked. The quick number knows no bolts, which join both parts under their heads
+    // and need up to three times as much.
     const bool forced = std::getenv("CHUDWARE_MODAL_SOLVER") && std::string(std::getenv("CHUDWARE_MODAL_SOLVER")) == "block";
     bool little_memory = forced;
     const auto short_of_memory = [&](const std::vector<int>& elements, int per_elem, double edge_mm, const auto& coupled) {
         std::string why;
         if (forced) return why;
         little_memory = false;
-        if (chudware::governor::admit(2 * chudware::governor::fea_peak_bytes(elements.size() / static_cast<size_t>(per_elem), per_elem, 3),
+        if (chudware::governor::admit((tight.joint.springs.empty() ? 2 : 6) *
+                                          chudware::governor::fea_peak_bytes(elements.size() / static_cast<size_t>(per_elem), per_elem, 3),
                                       "modal FEA solve", why))
             return std::string();
         const uint64_t nodes = static_cast<uint64_t>(*std::max_element(elements.begin(), elements.end())) + 1;
@@ -8502,7 +8506,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         }
         return why;
     };
-    TightenedParts tight;
     if (bolted && has_step) {  // tightening the bolts takes minutes, so what cannot fit is refused before
         if (const auto mesh = mesh_of_study(modal_study, mesh_options_from_study(modal_study), err); mesh && !mesh->tets.empty())
             if (const std::string why = short_of_memory(mesh->tets, mesh->nodes_per_elem, mesh->edge_typical_mm,
@@ -8758,10 +8761,14 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                         if (nodes[i] != nodes[j]) coupled.push_back({nodes[i], nodes[j]});
             };
             for (const BondSpring& tie : ties) coupled.push_back({tie.a, tie.b});
+            std::vector<int> before;
             for (const RowSpring& joint : tight.joint.springs) {
                 std::vector<int> nodes;
                 for (const auto& [dof, weight] : joint.row) nodes.push_back(dof / 3);
-                together(nodes);
+                std::sort(nodes.begin(), nodes.end());
+                nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+                if (nodes != before) together(nodes);  // the six springs of a bolt join the same nodes
+                before = std::move(nodes);
             }
             if (body_loads.rpm != 0.0)
                 for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
