@@ -1168,7 +1168,7 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
                     "is only available through doc_query / query_geometry(owner=…)";
         return out;
     }
-    // Keep only the most recent domain for each kind, up to about 12 MB: 1,000 usual parts.
+    // Keep only the most recent domain for each kind, up to about 24 MB: 1,000 usual parts.
     auto* slot = cache && collect_shared_sids ? &(want_face ? cache->faces : cache->edges) : nullptr;
     std::shared_ptr<const QueryGeometry> geometry;
     if (slot && *slot && same_query_shape((*slot)->root, shape)) {
@@ -1176,7 +1176,7 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
     } else {
         if (slot) slot->reset();
         geometry = std::make_shared<QueryGeometry>(shape, of, collect_shared_sids);
-        if (slot && geometry->cands.size() <= 32768) *slot = geometry;
+        if (slot && geometry->cands.size() <= 65536) *slot = geometry;
     }
     out.measured = geometry;
     const auto& cands = geometry->cands;
@@ -1497,9 +1497,9 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
     }
 
     // 7) materialise: kernel sub-shapes + introspection selectors.
-    for (const QCand* c : keep) {
-        if (want_face) out.faces.push_back(TopoDS::Face(c->shp));
-        else out.edges.push_back(TopoDS::Edge(c->shp));
+    if (!keep.empty()) out.selectors = nlohmann::json(keep.size(), nullptr);
+    const auto describe = [&](std::size_t i) {
+        const QCand* c = keep[i];
         TopoInfo ti;
         ti.kind = of;
         ti.surf = c->surf;
@@ -1523,7 +1523,17 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
         ti.radius = c->radius ? c->radius : c->cone_radius;
         ti.axis_point = c->axis_point;
         ti.torus = c->torus;
-        out.selectors.push_back(make_selector(ti));
+        out.selectors[i] = make_selector(ti);
+    };
+    constexpr std::size_t kBlock = 256;
+    chudware::pool::shared().parallel_for(
+        static_cast<int>((keep.size() + kBlock - 1) / kBlock), [&](int block) {
+            const std::size_t first = static_cast<std::size_t>(block) * kBlock;
+            for (std::size_t i = first; i < std::min(keep.size(), first + kBlock); ++i) describe(i);
+        });
+    for (const QCand* c : keep) {
+        if (want_face) out.faces.push_back(TopoDS::Face(c->shp));
+        else out.edges.push_back(TopoDS::Edge(c->shp));
         if (collect_shared_sids) {
             const auto shared = sid_count.find(c->sid);
             if (shared != sid_count.end() && shared->second > 1)
