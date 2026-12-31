@@ -85,6 +85,33 @@ def test_study_merges_bodies_and_credits_each_regions_own_feature(monkeypatch):
             assert params["min_wall_mm"] == 1.0 and params["resolution"] == 0.25
 
 
+def test_a_released_field_is_asked_for_again_unless_the_part_changed(monkeypatch):
+    from services import aicm_handoff
+    from services.sim import aicm_read
+
+    reply = {"min_thickness_mm": 2.0, "mean_thickness_mm": 3.0, "n_sampled": 9, "aicm_path": "old"}
+    asked = []
+
+    def read_handoff(handle):
+        if handle == "old":
+            raise FileNotFoundError(handle)
+        return handle
+
+    monkeypatch.setattr(aicm_handoff, "read_handoff", read_handoff)
+    monkeypatch.setattr(aicm_read, "read_aicm", lambda data: {"data": data})
+    monkeypatch.setattr(tools.cb, "call", lambda method, params: (
+        asked.append((method, params)) or {**reply, "aicm_path": "new"}))
+    params = {"doc_id": "d", "body": 3}
+    [(body, read)] = tools._thickness_fields([(3, params, reply), (4, params, {})])
+    assert body == 3 and read() == read() == {"data": "new"}
+    assert asked == [("eval_thickness", params)]
+
+    monkeypatch.setattr(tools.cb, "call", lambda *_: {**reply, "n_sampled": 8, "aicm_path": "new"})
+    [(_, read)] = tools._thickness_fields([(3, params, reply)])
+    with pytest.raises(FileNotFoundError):
+        read()
+
+
 @pytest.mark.parametrize("view", [[1, 1, 0.8], [0, 1, 0], [0, -1, 0]])
 def test_region_section_cuts_across_the_wall_through_its_middle(view):
     region = _region()

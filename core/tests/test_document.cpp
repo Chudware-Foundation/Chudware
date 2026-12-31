@@ -2208,6 +2208,35 @@ TEST_CASE("a thickness study uses the requested spacing and follows edits") {
     CHECK(doc_close(id));
 }
 
+TEST_CASE("documents with the same body share its thickness study until one is edited") {
+    using namespace chudware::doc;
+    std::string box;
+    const auto plate = [&](const char* name) {
+        const std::string id = doc_new("part", name).at("doc_id");
+        box = doc_apply_ops(id, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"},
+                {"params", {{"length", 16}, {"width", 12}, {"height", 2}}}}}}
+        }), false).at("id_map").at("$0");
+        return id;
+    };
+    const auto measured = [](const std::string& id) {
+        json reply = doc_eval_thickness(id, 1, 1.0, 2.5);
+        reply.erase("aicm_path");
+        return reply;
+    };
+    const std::string source = plate("Source"), copy = plate("Copy");
+    const json first = measured(source);
+    CHECK(measured(copy) == first);
+    doc_apply_ops(copy, -1, json::array({
+        {{"op", "edit_feature"}, {"id", box}, {"params", {{"height", 4}}}}
+    }), false);
+    CHECK(measured(copy).at("min_thickness_mm").get<double>() == doctest::Approx(4.0).epsilon(0.05));
+    CHECK(measured(source) == first);
+    CHECK(doc_close(copy));
+    CHECK(measured(source) == first);
+    CHECK(doc_close(source));
+}
+
 TEST_CASE("field publications are bounded per document and pinned readers survive close") {
     using namespace chudware::doc;
     namespace handoff = chudware::aicm_handoff;

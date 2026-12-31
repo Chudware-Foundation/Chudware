@@ -1761,6 +1761,25 @@ struct CachedThickness {
 std::mutex thickness_mtx;
 std::deque<CachedThickness> thickness_cache;
 
+// Keep `study` for this solve. Call with thickness_mtx held.
+void keep_thickness(CachedThickness entry) {
+    // Tools measure every body of a part, and more than once.
+    const auto budget = std::min<uint64_t>(512ull * 1024 * 1024, chudware::governor::budget_bytes() / 16);
+    if (entry.study->bytes() > budget) return;
+    thickness_cache.erase(std::remove_if(thickness_cache.begin(), thickness_cache.end(),
+                                         [](const auto& e) { return e.source.expired(); }),
+                          thickness_cache.end());
+    thickness_cache.push_back(std::move(entry));
+    const auto held = [] {  // documents can share a study
+        std::set<const ThicknessStudy*> seen;
+        uint64_t bytes = 0;
+        for (const auto& e : thickness_cache)
+            if (seen.insert(e.study.get()).second) bytes += e.study->bytes();
+        return bytes;
+    };
+    while (held() > budget) thickness_cache.pop_front();
+}
+
 // The world meshes of the assembly drawn last. A contact sheet or a planned set of views asks
 // for them about ten times. A result is replaced, never changed, so it identifies them.
 struct PlacedMeshes {
@@ -1814,6 +1833,20 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
     aicm::AicmBody base = ::geom::tessellate_body(shape, 1, name.empty() ? "Body1" : name,
                                                   color, d.lin, d.ang);
 
+    // The same body in a copy of the document, as a trial fix opens, has the same study.
+    const bool current = s.compiled.get() == &r;
+    std::vector<uint8_t> source = aicm::write_aicm({base});
+    if (current) {
+        std::lock_guard<std::mutex> g(thickness_mtx);
+        for (const auto& entry : thickness_cache)
+            if (entry.resolution == resolution_mm && entry.study->source == source) {
+                const auto study = entry.study;
+                measurements_for_solve(s).has_thickness = true;
+                keep_thickness({s.doc_id, s.compiled, index, resolution_mm, study});
+                return study;
+            }
+    }
+
     chudware::geom::ThicknessMesh mesh0;
     mesh0.pos = std::move(base.pos).take();
     mesh0.idx = std::move(base.idx).take();
@@ -1861,6 +1894,7 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
                                        (hi[2] - lo[2]) * (hi[2] - lo[2]))
                            : 1.0;
     auto study = std::make_shared<ThicknessStudy>();
+    study->source = std::move(source);
     double h = 0.0;
     auto mesh = chudware::geom::refine_to_budget(std::move(mesh0), resolution_mm, h);
     study->spacing_mm = h;
@@ -1895,17 +1929,10 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
         t = e;
     }
 
-    const auto budget = analysis_cache_budget(chudware::governor::budget_bytes());
-    if (study->bytes() <= budget && s.compiled.get() == &r) {
+    if (current) {
         measurements_for_solve(s).has_thickness = true;
         std::lock_guard<std::mutex> g(thickness_mtx);
-        thickness_cache.push_back({s.doc_id, s.compiled, index, resolution_mm, study});
-        std::size_t bytes = 0;
-        for (const auto& entry : thickness_cache) bytes += entry.study->bytes();
-        while (thickness_cache.size() > 6 || bytes > budget) {
-            bytes -= thickness_cache.front().study->bytes();
-            thickness_cache.pop_front();
-        }
+        keep_thickness({s.doc_id, s.compiled, index, resolution_mm, study});
     }
     return study;
 }

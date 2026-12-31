@@ -39,9 +39,10 @@ struct ThicknessStudy {
     std::vector<double> areas;            // per vertex, mm^2
     double spacing_mm = 0.0;
     bool budget_limited = false;          // the requested spacing was coarsened to fit
+    std::vector<uint8_t> source;          // the display body it was measured from, as a packet
 
     std::size_t bytes() const {
-        return mesh_buffer_bytes(body) + tri_group.capacity() * sizeof(uint32_t) +
+        return mesh_buffer_bytes(body) + source.capacity() + tri_group.capacity() * sizeof(uint32_t) +
                areas.capacity() * sizeof(double) +
                (field.thickness.capacity() + field.opposing_cos.capacity() +
                 field.center.capacity() + field.opposite.capacity()) * sizeof(float);

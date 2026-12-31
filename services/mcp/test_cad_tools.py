@@ -2601,6 +2601,29 @@ def test_wall_thickness_locates_the_thin_wall_on_a_second_body():
     assert basis["n_vertices"] == w["n_sampled"] + basis["n_unmeasured"], w
 
 
+def test_wall_checks_read_every_body_of_a_part_with_many():
+    """The engine keeps the last four published fields. A part with more bodies lost the
+    first ones before they were read, and the wall checks failed on the missing file."""
+    from services.aicm_handoff import read_handoff
+
+    r, _ = _call("new_part", {"name": "wt_many_bodies"})
+    doc = r["doc_id"]
+    a, _ = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": f"Plate {i}", "at": [40 * i, 0, 0], "merge": False,
+            "params": {"length": 20, "width": 20, "height": 0.6 if i == 1 else 5}}}
+        for i in range(7)]})
+    assert a["ok"] and a["body_count"] == 7, a
+    w, _ = _call("wall_thickness", {"doc_id": doc, "image": False})
+    assert w.get("ok") is not False, w
+    assert w["thinnest"][0]["body"] == w["minimum_sample"]["body"] == 2, w
+    assert {spot["body"] for spot in w["thinnest"]} >= {2}, w
+    assert read_handoff(w["aicm_path"]), w
+    d, _ = _call("dfm_check", {"doc_id": doc, "process": "fdm"})
+    wall = next(row for row in d["checks"] if row["check"] == "min_wall")
+    assert wall["status"] == "fail" and wall["reinforcement"].get("ok") is not False, wall
+
+
 def test_wall_thickness_ignores_a_pin_ledge_width():
     """A Ø8 pin's Ø7 collar has a 0.5 mm ledge, not a 0.5 mm wall."""
     r, _ = _call("new_part", {"name": "wt_pin_rim"})

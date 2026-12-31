@@ -191,6 +191,22 @@ the wing and tube to the display tolerance and the volume.
 
 ### Wall thickness and printability
 
+A check of a part with several bodies measures every body, and more than once: `dfm_check`
+three times, and again for each trial fix. The engine kept only six studies, so with seven
+bodies or more it measured all of them each time. It now keeps as many as its limit allows and
+shares them with the copies in which fixes are tried. It also keeps just the last four published
+fields, and a Python check that finds an earlier one gone asks for it again. Before, the wall
+checks of a part with more than four bodies failed on the missing file.
+
+| Imported STEP file, seconds on Linux | 12 bodies, 242 faces | 16 bodies |
+|---|---:|---:|
+| `dfm_check` | 12.3 → 5.6 | 13.7 → 10.0 |
+| `design_review` | 11.5 → 5.3 | 13.0 → 9.7 |
+| `find_stress_risers` after a wall study | 5.7 → 0.4 | 4.3 → 0.5 |
+
+The new times include the trial fixes, which did not run before because their fields were gone.
+The fields are the same to the last bit.
+
 A separate `--cycles 1 --reads 3 --thickness-mm 0` run measured automatic wall
 sampling on 242,818 vertices. The first study took 50.24 s before and 5.97 s
 after. Process CPU time fell from 106.42 s to 18.25 s. Peak sampled private
@@ -1681,7 +1697,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Serialized meshes | Immutable bytes are shared by the compile cache, live document and readers. Mutation detaches shared storage. A revision keeps its publication alive until released. Equal packets can share it after a full byte comparison in the same workspace. Document, field and diagnostic mappings share up to 256 slots and the smaller of 256 MiB and 1/8 of the engine budget. Further packets use files. |
 | Linux file fallback | A repeated activation of the same live packet can reuse its private file after checking the root, ownership, permissions, size and contents. A missing or changed file needs a new publication. |
 | Analysis overlays | Each document can keep one field mesh up to 16 MiB. Up to four recent overlays remain readable during asynchronous display. A byte limit of 64 MiB or 1/32 of the engine budget, whichever is smaller, trims older entries. The latest result stays available even if larger. Closing the document releases these publications. |
-| Wall studies | Each study uses the solved geometry, body and requested spacing. The cache keeps at most six studies and uses at most the smaller of 64 MiB and 1/32 of the engine memory budget. An oversized study can still run. |
+| Wall studies | Each study uses the solved geometry, body and requested spacing. The cache uses at most the smaller of 512 MiB and 1/16 of the engine memory budget, about 35 bodies of usual size. A body with exactly the same display mesh in a copy of the document shares the study. An oversized study can still run. |
 | Face selections | Up to 64 lists of node IDs share the smaller of 32 MiB and 1/64 of the study budget. Lookup checks the mesh coordinates and face request. Low memory clears the lists on lookup. Active selections and temporary face ownership tables use additional memory. |
 | Simulation meshes | The cache uses the STEP content and meshing options. Up to 16 entries share 1/8 of the study memory budget, or 512 MiB when the budget is unknown or the governor is disabled. Capacity includes spare point and connectivity storage. A larger mesh can be used without keeping it in the cache. |
 | Static analysis | Up to eight prepared systems share 1/6 of the study budget, or 1 GiB when the budget is unknown or the governor is disabled. The mesh and factor caches trim on lookup and insertion and drop their entries under low memory. A running solve can finish using the entry it already holds. |

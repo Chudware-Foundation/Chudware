@@ -10,6 +10,7 @@ from typing import Any
 from typing import Literal
 from typing import Optional
 from typing import Union
+import functools
 import json
 import math
 import os
@@ -272,9 +273,33 @@ def _doc_body_count(doc_id: str) -> int:
                 if isinstance(m, dict) and m.get("body") is not None), default=1)
 
 
+def _thickness_fields(replies: list[tuple[int, dict, dict]]) -> list:
+    """`(body, read)` for each `(body, params, reply)` with a field; `read()` parses that field.
+
+    The engine keeps only the last few fields it published. One that is gone by the time it is
+    read is asked for again, which is quick while the engine still has the study itself."""
+    from services.aicm_handoff import read_handoff
+    from services.sim.aicm_read import read_aicm
+    published = {body: (params, reply) for body, params, reply in replies if reply.get("aicm_path")}
+
+    @functools.lru_cache(maxsize=4)
+    def read(body: int) -> dict:
+        params, reply = published[body]
+        try:
+            return read_aicm(read_handoff(str(reply["aicm_path"])))
+        except Exception:  # noqa: BLE001 -- released; what a daemon-side read raises varies
+            again = cb.call("eval_thickness", params)
+            if any(again.get(key) != reply.get(key)
+                   for key in ("min_thickness_mm", "mean_thickness_mm", "n_sampled")):
+                raise
+            return read_aicm(read_handoff(str(again["aicm_path"])))
+
+    return [(body, functools.partial(read, body)) for body in published]
+
+
 def _eval_thickness_all_bodies(doc_id: str, min_wall_mm: float,
                                resolution: float | None = None) -> tuple[dict, list]:
-    """Merge the native study across all solids, retaining each field's body ordinal."""
+    """Merge the native study across all solids, with the field of each (`_thickness_fields`)."""
     params = {"doc_id": doc_id, "min_wall_mm": min_wall_mm}
     if resolution is not None:
         params["resolution"] = resolution
@@ -282,8 +307,7 @@ def _eval_thickness_all_bodies(doc_id: str, min_wall_mm: float,
     if count <= 1:
         res = cb.call("eval_thickness", params)
         res["thin_regions"] = [dict(r, body=1) for r in res.get("thin_regions") or []]
-        handle = res.get("aicm_path")
-        return res, ([(1, str(handle))] if handle else [])
+        return res, _thickness_fields([(1, params, res)])
     per = [(b, cb.call("eval_thickness", {**params, "body": b}))
            for b in range(1, count + 1)]
     measured = [(b, r) for b, r in per if r.get("min_thickness_mm") is not None]
@@ -321,7 +345,7 @@ def _eval_thickness_all_bodies(doc_id: str, min_wall_mm: float,
             (dict(region, body=b) for b, r in per for region in r.get("thin_regions") or []),
             key=lambda r: r["min_thickness_mm"]),
     }
-    return merged, [(b, str(r["aicm_path"])) for b, r in measured if r.get("aicm_path")]
+    return merged, _thickness_fields([(b, {**params, "body": b}, r) for b, r in measured])
 
 
 def _wall_minimum(doc_id: str, min_wall_mm: float | None) -> float:
@@ -387,6 +411,11 @@ def _wall_thickness_result(doc_id: str, min_wall_mm: float | None = None,
         region["built_by"] = list(owners.values())
     if mn is not None and fields:
         out["thinnest"] = _thinnest_wall_faces(doc_id, fields, metadata=metadata)
+        if len(fields) > 1:  # publish the named field again: the others may have pushed it out
+            params = {"doc_id": doc_id, "min_wall_mm": threshold, "body": out["minimum_sample"]["body"]}
+            if resolution is not None:
+                params["resolution"] = resolution
+            out["aicm_path"] = cb.call("eval_thickness", params).get("aicm_path")
     minimum_sample = out.get("minimum_sample")
     if isinstance(minimum_sample, dict):
         minimum_sample = dict(minimum_sample, body=minimum_sample.get("body", 1))
@@ -708,12 +737,9 @@ def _thinnest_wall_faces(doc_id: str, fields: list, *, metadata: dict | None = N
     """
     import numpy as np
 
-    from services.aicm_handoff import read_handoff
-    from services.sim.aicm_read import read_aicm
-
     candidates = []
-    for body_no, handle in fields:
-        field = read_aicm(read_handoff(handle))
+    for body_no, read in fields:
+        field = read()
         bodies = field.get("bodies") or []
         for scalar in field.get("scalars") or []:
             body = next((b for b in bodies if b["body_id"] == scalar.get("body_id")), None)
