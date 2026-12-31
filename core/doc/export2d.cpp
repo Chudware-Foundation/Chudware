@@ -455,6 +455,19 @@ json drawing_views(const json& doc, const json& env, const json& views) {
     return out;
 }
 
+json drawing_views(const std::string& doc_id, const json& views) {
+    if (!views.is_array())
+        throw OpError("invalid_op", "drawing_views: 'views' must be an array");
+    const json live = doc_live_source(doc_id);
+    if (live.is_null())
+        throw OpError("unknown_doc", "drawing_views: no open document " + doc_id, {{"doc_id", doc_id}});
+    std::vector<TopoDS_Shape> shapes;
+    json owners;
+    if (!doc_live_part_shapes(doc_id, live["revision"].get<long>(), shapes, owners))
+        return drawing_views(live["tree"], live["env"], views);
+    return {{"ok", true}, {"body_count", shapes.size()}, {"views", project_all(shapes, views)}};
+}
+
 json export2d_drawing(const json& doc, const json& env, const json& views,
                       const std::string& path, const std::string& fmt) {
     if (!views.is_array())

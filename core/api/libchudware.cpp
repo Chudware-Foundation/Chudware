@@ -3488,6 +3488,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // STATELESS diagnostic form (the strangler parity probe): compile a part
             // tree + project its views via OCCT HLR, or pool the views to DXF/PDF.
             if (m == "doc_drawing_views") {
+                // An open part is projected from the bodies it already has.
+                if (params.contains("doc_id") && !params.contains("doc") && !params.contains("features"))
+                    return emit(chudware::doc::drawing_views(params.at("doc_id").get<std::string>(),
+                                                             params.value("views", json::array())),
+                                out_json, 0);
                 json doc;
                 if (params.contains("doc")) doc = params["doc"];
                 else if (params.contains("features")) doc = params;

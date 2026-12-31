@@ -5067,10 +5067,8 @@ def register_ascii2d_tools(mcp: FastMCP) -> None:
             pls2: list = []
             try:
                 # Prefer associative drawing projection if available
-                tree = cb.call("doc_tree", {"doc_id": d}) or {}
-                doc_body = tree.get("tree") or tree.get("doc") or tree
                 dv = cb.call("doc_drawing_views", {
-                    "doc": doc_body,
+                    "doc_id": d,
                     "views": [{"orientation": view, "view_id": "v0",
                                "scale": 1.0, "position": [0, 0],
                                "show_hidden": False}],
