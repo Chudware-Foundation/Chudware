@@ -620,7 +620,8 @@ def test_an_empty_folder_becomes_a_working_share(tmp_path):
     share = tmp_path / "Team drive"
     share.mkdir()
 
-    added = remote.add_remote(project, "Team-folder", str(share), kind="folder")
+    # A pasted path may end in a space.
+    added = remote.add_remote(project, "Team-folder", f"{share} ", kind="folder")
     assert added["ok"], added
     synced = remote.sync(project, "Team-folder")
     assert synced["ok"] and synced["pushed"], synced

@@ -824,6 +824,8 @@ def add_remote(
         if not valid_name(name):
             return _err("invalid_mode", "remote name must not be an option or invalid ref")
         remote_url = url if url is not None else (str(path) if path is not None else None)
+        if remote_url:
+            remote_url = str(remote_url).strip()   # pasted locations often carry a space
 
         if kind == "folder":
             if not remote_url:
