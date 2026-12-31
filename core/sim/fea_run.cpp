@@ -1173,8 +1173,9 @@ std::shared_ptr<const MeshOut> mesh_step_part(const json &study, MeshOptions opt
                                                       nodes >= chudware::sim::kSeatNodesStatic && study.value("bolt_rims", true));
   }
   auto mesh = mesh_step_cached(step_path, options);
-  if (!mesh->ok && !bolts.empty()) {  // the seats alone are no reason to refuse a part
-    options.local_refine = {};
+  for (const double across : {0.5 * seat_elements, 0.0}) {  // the seats alone are no reason to refuse a part
+    if (mesh->ok || bolts.empty()) break;
+    options.local_refine = across > 0.0 ? chudware::sim::finer_seats(bolts, across) : MeshLocalRefine{};
     mesh = mesh_step_cached(step_path, options);
   }
   governor = mesh_governor_json(*mesh);
@@ -6041,25 +6042,41 @@ static nlohmann::json fea_run_static_impl(
         return out;
     };
     std::vector<FeaBolt> bolts;
+    int coarse_seats = 0;           // bolts under whose heads an element is about as wide as the ring that presses
+    double widest_seat_mm = 0.0, seat_size_mm = std::numeric_limits<double>::infinity();
     if (!bolt_specs.empty() && !contact_enabled)
         return json{{"ok", false},
                     {"error", "fea_static: the bolted parts do not touch, so there is nothing to clamp"},
                     {"notes", notes}};
     for (const BoltSpec& spec : bolt_specs) {
+        double size = 0.0;  // of the elements under the head or the nut, the larger one: the edge of an equal-sided triangle as large
         const auto face_weights = [&](const std::unordered_set<int>& nodes, const BoltSeat* seat) {
             std::vector<double> w(points.size() / 3, 0.0), nw(points.size(), 0.0);
             std::string fold;
+            double covered = 0.0, weighted = 0.0;
             if (seat)
                 visit_selected_boundary_faces<false>(points, tets, nodes_per_elem, nodes, fold,
-                                                     [&](const BoundaryFacet& f) { add_covered_area(points, f, *seat, w); });
+                                                     [&](const BoundaryFacet& f) {
+                                                         const double before = std::accumulate(f.nodes.begin(), f.nodes.begin() + f.node_count, 0.0, [&](double sum, int i) { return sum + w[static_cast<std::size_t>(i)]; });
+                                                         add_covered_area(points, f, *seat, w);
+                                                         const double after = std::accumulate(f.nodes.begin(), f.nodes.begin() + f.node_count, 0.0, [&](double sum, int i) { return sum + w[static_cast<std::size_t>(i)]; });
+                                                         covered += after - before;
+                                                         weighted += (after - before) * std::sqrt(f.area_mm2 / (0.25 * std::sqrt(3.0)));
+                                                     });
             else
                 accumulate_face_weights(points, tets, nodes_per_elem, nodes, w, nw, fold);
+            if (covered > 0.0) size = std::max(size, weighted / covered);
             return w;
         };
         std::string error;
         bolts.emplace_back();
         if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
             return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
+        if (1.5 * size > spec.seat_radius) {
+            ++coarse_seats;
+            widest_seat_mm = std::max(widest_seat_mm, size);
+            seat_size_mm = std::min(seat_size_mm, 0.5 * spec.seat_radius);
+        }
         const Eigen::Vector3d along =
             (Eigen::Vector3d::Map(spec.head.data()) - Eigen::Vector3d::Map(spec.nut.data())).normalized();
         for (int node : bolts.back().seat_nodes)
@@ -7653,6 +7670,16 @@ static nlohmann::json fea_run_static_impl(
                 out["warnings"].push_back(text);
             }
         }
+    }
+    if (coarse_seats > 0 && nodes_per_elem == 10 && !study.contains("bolt_seat_elements")) {
+        char text[400];
+        std::snprintf(text, sizeof text,
+                      "bolt_seats_coarse: under the heads of %d of %zu bolts the elements are %.2g mm wide, about as wide as the ring that presses. "
+                      "The stress and the contact pressure beside those bolts can read about 10 %% low, and the result does not show it. Use "
+                      "elements of %.2g mm or smaller there",
+                      coarse_seats, bolts.size(), widest_seat_mm, seat_size_mm);
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back(text);
     }
     // Plasticity rides beside them for the same reason: summary.max_von_mises_mpa is
     // still the stress, but with the law on it is CAPPED at the flow stress

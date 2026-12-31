@@ -1721,7 +1721,8 @@ With fewer elements under the head, as many bolts get them:
 | 4 | 1.0 % high | 3.1 % | 1.9 % low | 1.1 % |
 
 So the stated share is a good guide, not a bound. With no finer elements in the thick discs, one element is as wide as the ring that presses, and nothing in
-the solution shows what is missing.
+the solution shows what is missing. Whatever makes elements that large, more than some sixty bolts in a vibration study or a hundred in a static one, or a mesh that failed with the smaller ones, the result warns with
+`bolt_seats_coarse` and names the size to use ([C++] `bolts: elements as wide as the ring under a head are named, whatever made them so large`).
 
 Two plates of 5 mm, 25 mm wide, with an M5 bolt every 25 mm. Discs as wide as the plates give 129.2 MPa:
 

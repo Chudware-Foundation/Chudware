@@ -3373,10 +3373,10 @@ namespace {
 struct BoltedRings {
     nlohmann::json study;
     explicit BoltedRings(int upper_segments = 32, int lower_radial = 10, bool collar = false,
-                         bool quadratic_elements = false, double thickness = 20.0) {
+                         bool quadratic_elements = false, double thickness = 20.0, int lower_segments = 32) {
         Mesh m;
         const int layers = thickness < 10.0 ? 2 : 5;
-        add_tube(m, lower_radial, 32, layers, 5.5, 20.0, 0.0, thickness, 0.0, 0.0);
+        add_tube(m, lower_radial, lower_segments, layers, 5.5, 20.0, 0.0, thickness, 0.0, 0.0);
         add_tube(m, 10, upper_segments, layers, 5.5, 20.0, thickness, thickness, 0.0, 0.0);
         if (collar) add_tube(m, 3, 32, 6, 20.0, 26.0, 8.0, 24.0, 0.0, 0.0);  // around both rings
         if (quadratic_elements) m = quadratic(m, true);
@@ -3577,6 +3577,19 @@ TEST_CASE("bolts: the solve with the load starts from what touched once they wer
     INFO("tightening ", tightening, ", loaded ", loaded);
     CHECK(tightening <= 6);  // 9 when every point starts out touching
     CHECK(loaded <= 2);
+}
+
+TEST_CASE("bolts: elements as wide as the ring under a head are named, whatever made them so large") {
+    const auto warned = [](int radial, int segments) {
+        auto out = BoltedRings(32, radial, false, true, 20.0, segments).run(0, 0);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out["ok"] == true);
+        for (const auto& w : out.value("warnings", nlohmann::json::array()))
+            if (w.get<std::string>().rfind("bolt_seats_coarse: under the heads of 1 of 1 bolts", 0) == 0) return true;
+        return false;
+    };
+    CHECK(warned(2, 8));
+    CHECK_FALSE(warned(10, 32));
 }
 
 TEST_CASE("bolts: a mesh too fine for the memory gets larger seats instead of a refusal") {

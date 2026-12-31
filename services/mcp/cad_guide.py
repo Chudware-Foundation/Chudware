@@ -332,8 +332,8 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   closed_fit=True closes the clearances and can make movement and stress far too low.
   summary.higher_before gives a load on the way at which the part was stressed more than at the
   end (an arm that then meets a stop): judge the part by that min_fos.
-  A bolt_seats_coarse warning means that memory was too short for the usual fine mesh under bolt
-  heads: stress beside a bolt can read about 10 % low.
+  A bolt_seats_coarse warning means that the mesh under bolt heads is too coarse, mostly for lack of
+  memory: stress beside a bolt can read about 10 % low.
   A contact_pressure_coarse warning says how much too low the peak contact pressure of a small
   contact (a ball, a roller) can read: solve again with the interface_size_mm it gives.
   With a contact_few_points warning only the largest movement and the forces hold; pressures and
