@@ -1074,10 +1074,11 @@ class Vault:
         return self.save(hist.KIND_RESTORE, message=f"Restored to {when}", item_id=item_id)
 
     def _readable_when(self, commit: str) -> str:
-        """A plain-language description of a history point (no hash surfaced)."""
+        """A plain-language description of a history point (no hash surfaced), in local
+        time like the History page."""
         try:
             cmeta = self._bind.commit_meta(commit)
-            return time.strftime("%d %b %Y, %H:%M", time.gmtime(cmeta["authored_at"]))
+            return time.strftime("%d %b %Y, %H:%M", time.localtime(cmeta["authored_at"]))
         except Exception:
             return "an earlier version"
 
