@@ -102,9 +102,14 @@ struct TessTiming {
     double extract_ms = 0.0;
     long bodies = 0;
     long faces = 0;
+
+    TessTiming operator-(const TessTiming& o) const {
+        return {mesh_ms - o.mesh_ms, extract_ms - o.extract_ms, bodies - o.bodies, faces - o.faces};
+    }
 };
 void tess_timing_reset();
 TessTiming tess_timing_read();
+void tess_timing_add(const TessTiming& other);  // what another thread did for this one
 
 // Meshes a shape as asked, leaving faces alone that have such a mesh already.
 using Mesher = std::function<void(const TopoDS_Shape&, const IMeshTools_Parameters&)>;

@@ -1510,6 +1510,33 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
 
+### Parts with many bodies
+
+After a rebuild the display meshed the new bodies of a part one after another. For an imported file this was often
+half of the wait or more. `MeshAhead` now meshes them on several threads while the build still goes through them in
+order: it takes a mesh that is ready, waits for one that is being made, and meshes a body itself when no worker has
+started it. So a body that hangs or crashes the mesher is still the one that gets the blame. Bodies that share a
+face or an edge stay on one thread in their order, because the mesh is written to these. Bodies from the cache, and
+those that share something with them, are left to the build's own thread: a build that was given up may still have
+workers running when the next one starts from the same cache.
+
+Seconds to import real STEP files on Linux with 12 threads, medians of three alternating runs, except for the last
+file, which ran once each way:
+
+| File | Meshing before | Meshing after | Import before | Import after |
+| --- | ---: | ---: | ---: | ---: |
+| 40 bodies, 17 MB | 2.34 | 1.18 | 4.79 | 3.15 |
+| 36 bodies, 12 MB | 0.64 | 0.29 | 2.00 | 1.65 |
+| 202 bodies, 8 MB | 0.39 | 0.10 | 1.28 | 0.99 |
+| 30 bodies, 15 MB | 1.34 | 1.18 | 2.97 | 2.85 |
+| 24 swept cables, 8 MB | 38.8 | 22.8 | 39.8 | 24.0 |
+
+One large body limits what this can gain, as in the last two files. The meshes are the same to the last byte in
+seven files and in 550 steps of 66 random documents, with splits, copies, undo, new colours and display qualities.
+The exception is a face that uses up its 20 seconds (`kFaceMeshBudget`), like one of the cables: where it stops
+depends on the computer's speed, and two runs of the old version differed there too. That limit now counts the
+thread's own work instead of the time on the clock, so other work on the computer no longer costs a face triangles.
+
 ### IGES files with many solids
 
 An IGES export read its whole file back twice: once in the writer and once more in

@@ -6,6 +6,7 @@
 #include "doc/picks.h"
 #include "doc/session.h"
 #include "doc/build_watch.h"
+#include "doc/mesh_ahead.h"
 #include "doc/stepplus.h"
 #include "geom/booleans.h"
 #include "util/aicm_handoff.h"
@@ -1592,4 +1593,115 @@ TEST_CASE("a stuck edit can be stopped while other parts are edited") {
     fault.set("");
     CHECK(first_failure(doc_apply_ops(part, -1, add_box("Stuck", 50), false)).empty());
     CHECK(nothing_left_running());
+}
+
+TEST_CASE("bodies meshed side by side are the ones meshed in turn") {
+    using namespace chudware::doc;
+    auto& pool = chudware::pool::shared();
+    struct Restore {
+        int workers;
+        ~Restore() { chudware::pool::shared().set_max_workers(workers); }
+    } restore{pool.max_workers()};
+
+    // Bodies of several kinds, one of them split: its halves share a face.
+    json features = json::array({
+        json{{"id", "stock"}, {"type", "box"}, {"length", 40.0}, {"width", 20.0}, {"height", 10.0}},
+        json{{"id", "halves"}, {"type", "split"}, {"tool", "plane.right"}, {"keep", "both"}},
+    });
+    for (int i = 0; i < 9; ++i) {
+        const json at = json::array({60.0 * (i + 1), 0.0, 0.0});
+        const std::string id = "new" + std::to_string(i);
+        if (i % 3 == 0)
+            features.push_back({{"id", id}, {"type", "cylinder"}, {"radius", 4.0 + i}, {"height", 9.0},
+                                {"at", at}, {"mode", "new"}});
+        else if (i % 3 == 1)
+            features.push_back({{"id", id}, {"type", "torus"}, {"major_r", 9.0 + i}, {"minor_r", 2.0},
+                                {"at", at}, {"mode", "new"}});
+        else
+            features.push_back({{"id", id}, {"type", "sphere"}, {"radius", 5.0 + i}, {"at", at},
+                                {"mode", "new"}});
+    }
+    const json first{{"features", features}};
+    json edited = first;  // some bodies come from the cache now, with another look
+    edited["features"][2]["height"] = 14.0;
+    edited["features"][4]["radius"] = 6.5;
+    edited["features"].push_back({{"id", "last"}, {"type", "cylinder"}, {"radius", 3.0},
+                                  {"height", 5.0}, {"at", {-90.0, 0.0, 0.0}}, {"mode", "new"}});
+    edited["appearances"] = {{"b1", {{"color", {0.9, 0.1, 0.2}}}}, {"b5", {{"color", {0.1, 0.8, 0.2}}}}};
+
+    const auto build = [&](int workers) {
+        pool.set_max_workers(workers);
+        const auto cache = make_compile_cache();
+        std::vector<CompileResult> made;
+        for (const json& doc : {first, edited}) {
+            made.push_back(compile_document(doc, json::object(), cache.get()));
+            for (const FeatureStatus& status : made.back().statuses) {
+                INFO(status.id << ": " << status.error);
+                CHECK(status.ok);
+            }
+        }
+        return made;
+    };
+    const auto in_turn = build(1);
+    REQUIRE(in_turn[0].body_count == 11);
+    REQUIRE(in_turn[1].body_count == 12);
+    CHECK(in_turn[1].features_reused > 0);
+    for (int run = 0; run < 3; ++run) {
+        const auto together = build(4);
+        for (std::size_t i = 0; i < in_turn.size(); ++i) {
+            CHECK(together[i].aicm == in_turn[i].aicm);
+            CHECK(together[i].volume == in_turn[i].volume);
+        }
+    }
+}
+
+TEST_CASE("a body no worker has started is left to the caller") {
+    using namespace chudware::doc;
+    auto& pool = chudware::pool::shared();
+    struct Restore {
+        int workers;
+        ~Restore() { chudware::pool::shared().set_max_workers(workers); }
+    } restore{pool.max_workers()};
+    pool.set_max_workers(2);
+    const auto quality = ::geom::DisplayQuality::Standard;
+    const auto boxes = [](bool ahead) {
+        std::vector<MeshAhead::Body> bodies;
+        for (int i = 0; i < 4; ++i)
+            bodies.push_back({BRepPrimAPI_MakeBox(10.0 + i, 10.0, 10.0).Shape(), ahead});
+        return bodies;
+    };
+
+    // Assembly components compile on the pool's workers. All of them may wait for a mesh at once.
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::vector<std::future<void>> busy;
+    for (int i = 0; i < 2; ++i) busy.push_back(pool.submit([released] { released.wait(); }));
+    {
+        MeshAhead ahead(boxes(true), quality);
+        for (std::size_t i = 0; i < 4; ++i) CHECK_FALSE(ahead.take(i));
+    }
+    release.set_value();
+    for (std::future<void>& task : busy) task.get();
+    pool.wait();
+
+    // With a worker free, whatever it started comes back complete.
+    const auto bodies = boxes(true);
+    MeshAhead ahead(bodies, quality);
+    pool.wait();
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const auto mesh = ahead.take(i);
+        REQUIRE(mesh);
+        CHECK(mesh->faces.size() == 6);
+        CHECK(mesh->idx.size() == 36);
+    }
+
+    // One that shares its faces with a body the caller keeps is left alone too.
+    auto shared = boxes(true);
+    shared[1] = {shared[0].shape, false};
+    MeshAhead partly(shared, quality);
+    pool.wait();
+    CHECK_FALSE(partly.take(0));
+    CHECK_FALSE(partly.take(1));
+    CHECK(partly.take(2));
+    CHECK(partly.take(3));
 }
