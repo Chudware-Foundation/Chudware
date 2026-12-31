@@ -1163,7 +1163,7 @@ void drawShareProjectDialog(AppState& st) {
                                "Choose a folder or enter an address first"))
             doAddRemote(st);
         ImGui::SameLine();
-        if (kit::secondaryButton("Cancel")) {
+        if (kit::secondaryButton("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             H.actionErr.clear();
             ImGui::CloseCurrentPopup();
         }
@@ -2008,7 +2008,12 @@ void drawPlanEditor(AppState& st) {
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (kit::secondaryButton("Cancel")) ImGui::CloseCurrentPopup();
+    // Esc in an open calendar or confirmation closes only that.
+    const bool front = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows |
+                                              ImGuiFocusedFlags_NoPopupHierarchy);
+    if (kit::secondaryButton("Cancel") ||
+        (front && ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+        ImGui::CloseCurrentPopup();
     const char* del = "Delete...";
     ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(del).x -
                     kit::padX() * 2.0f - metrics::px(4));
