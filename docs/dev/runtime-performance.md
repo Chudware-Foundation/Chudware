@@ -691,17 +691,6 @@ place in each direction without sorting them all: about 8 ms a tag instead of 18
 `render_views` of a small bracket takes 0.61 s instead of 0.72 s and `contact_sheet` 0.39 s instead of 0.50 s.
 For 30 components the gain is within the noise. All 19 images compared are the same pixel for pixel.
 
-A picture of one face is a close-up, and edges of other parts pass the camera there. On the screen such an edge is
-millions of pixels long, and hidden lines were tested every two pixels along all of it: 98 million points, several
-gigabytes, for the five lines of one tile. Only the steps inside the picture are made now, at the same places, so the
-lines cannot differ: 38,300 lines from 8,400 random sets of edges are the same. In an assembly of 60 components, on a
-busy laptop, `render_views` of the slowest of four faces takes 2-3 s instead of 25 s, and of the others a third to a
-half of the time.
-
-The planner also repeated work. Adding cut views converted the table of all faces and edges again, each round of the
-choice compared the same pairs of views again, and every tile rebuilt the index of the faces. The 24 images and the
-captions of 28 calls, on four documents, are the same with all of this.
-
 A section picture also drew the removed half a second time in Python, to keep labels off its pale outline. The
 finished picture already shows where that outline is, so labels are kept clear of it without the second drawing.
 An assembly's section has no such outline, and its labels now use the free space there. On a plate with 196 holes
