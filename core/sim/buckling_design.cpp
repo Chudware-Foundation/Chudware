@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 
 #include <Eigen/Dense>
 
@@ -114,26 +115,36 @@ CurvedWalls::CurvedWalls(const std::vector<double>& points, const std::vector<in
     }
 }
 
-std::optional<CurvedWall> CurvedWalls::dented_by(const double* shape) const {
+struct CurvedWalls::Place {
+    Vector3d here, along, hoop;  // on the surface, and along and around the wall
+    double radius, thick, edge;
+    double second;  // the curvature along the wall as a share of that around it
+};
+
+namespace {
+
+double dome_factor(double slender, double nu) {  // NASA SP-8032 for outside pressure, at the depth of half a sphere
+    const double lambda = std::pow(12.0 * (1.0 - nu * nu), 0.25) * std::sqrt(2.0 * slender);
+    return 0.14 + 3.2 / (lambda * lambda);
+}
+double compressed_factor(double slender) {  // SP-8007, equation 9, fitted to tests of up to 1500
+    return 1.0 - 0.901 * (1.0 - std::exp(-std::sqrt(std::min(slender, 1500.0)) / 16.0));
+}
+constexpr double kTwisted = 0.67;  // SP-8007, equation 35
+constexpr double kDome = 0.2;      // from this `second` on
+
+}  // namespace
+
+std::optional<CurvedWalls::Place> CurvedWalls::wall_at(const Facet& from) const {
     const auto at = [&](int n) { return Vector3d(points_[3 * n], points_[3 * n + 1], points_[3 * n + 2]); };
-    // Where the shape pushes a wall in or out the most.
-    const Facet* most = nullptr;
-    double peak = 0.0;
-    for (const Facet& facet : facets_) {
-        double out = 0.0;
-        for (const int n : facet.nodes)
-            for (int c = 0; c < 3; ++c) out += shape[3 * n + c] * facet.normal[c] / 3.0;
-        if (std::fabs(out) > std::fabs(peak)) peak = out, most = &facet;
-    }
-    if (!most) return {};
-    const Vector3d out = vec(most->normal), here = (at(most->nodes[0]) + at(most->nodes[1]) + at(most->nodes[2])) / 3.0;
+    const Vector3d out = vec(from.normal), here = (at(from.nodes[0]) + at(from.nodes[1]) + at(from.nodes[2])) / 3.0;
 
     // The wall's thickness: how far a ray goes from here to its other side.
     double thick = std::numeric_limits<double>::infinity();
     for (const Facet& facet : facets_) {
         const Vector3d n = vec(facet.normal), a = at(facet.nodes[0]);
         const double slope = -n.dot(out);
-        if (&facet == most || slope < 0.1) continue;  // the other side faces away
+        if (&facet == &from || slope < 0.1) continue;  // the other side faces away
         const double t = n.dot(here - a) / -slope;
         if (!(t > 0.0) || t >= thick) continue;
         const Vector3d hit = here - t * out, b = at(facet.nodes[1]), c = at(facet.nodes[2]);
@@ -146,48 +157,116 @@ std::optional<CurvedWall> CurvedWalls::dented_by(const double* shape) const {
     if (!std::isfinite(thick)) return {};
 
     // Its curvature, from a parabola through the nodes around.
-    std::map<int, Vector3d> side;  // nodes of this side of the wall and of what lies in line with it, and which way they face
-    for (const Facet& facet : facets_)
-        if (const Vector3d normal = vec(facet.normal); normal.dot(out) > 0.3)
-            for (const int n : facet.nodes) side.try_emplace(n, Vector3d::Zero()).first->second += normal;
     const Vector3d u = out.unitOrthogonal(), v = out.cross(u);
     double edge = 0.0;
-    for (int i = 0; i < 3; ++i) edge = std::max(edge, (at(most->nodes[i]) - at(most->nodes[(i + 1) % 3])).norm());
-    std::vector<Vector3d> around;
+    for (int i = 0; i < 3; ++i) edge = std::max(edge, (at(from.nodes[i]) - at(from.nodes[(i + 1) % 3])).norm());
     double reach = std::max(1.5 * edge, 2.0 * thick);
-    for (int grow = 0; grow < 6 && around.size() < 10; ++grow, reach *= 1.4) {
-        around.clear();
-        for (const auto& [n, normal] : side)
+    const double most = reach * std::pow(1.4, 5);
+    std::set<int> side;  // nodes near here that lie on this side of the wall
+    for (const Facet& facet : facets_)
+        if (vec(facet.normal).dot(out) > 0.3)
+            for (const int n : facet.nodes)
+                if ((at(n) - here).norm() < most) side.insert(n);
+    Vector3d along = Vector3d::Zero(), hoop = along;
+    double curvature = 0.0, other = 0.0;
+    for (int grow = 0; grow < 6; ++grow, reach *= 1.4) {
+        std::vector<Vector3d> around;
+        for (const int n : side)
             if ((at(n) - here).norm() < reach) around.push_back(at(n) - here);
+        if (around.size() < 10) continue;
+        // First which way it is round, then how much. h = (r^2 + h^2) / 2R holds all along a circle, and h = r^2 / 2R only close by.
+        Eigen::MatrixXd A(around.size(), 6);
+        Eigen::VectorXd height(around.size());
+        for (std::size_t i = 0; i < around.size(); ++i) {
+            const double x = around[i].dot(u) / reach, y = around[i].dot(v) / reach;
+            A.row(i) << 0.5 * x * x, x * y, 0.5 * y * y, x, y, 1.0;
+            height[i] = around[i].dot(out) / reach;
+        }
+        const Eigen::VectorXd fit = A.colPivHouseholderQr().solve(height);
+        Eigen::Matrix2d bend;
+        bend << fit[0], fit[1], fit[1], fit[2];
+        const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> principal(bend);
+        if (principal.info() != Eigen::Success) return {};
+        const int round = std::fabs(principal.eigenvalues()[0]) > std::fabs(principal.eigenvalues()[1]) ? 0 : 1;
+        along = (u * principal.eigenvectors()(0, 1 - round) + v * principal.eigenvectors()(1, 1 - round)).normalized();
+        hoop = out.cross(along);
+        A.resize(around.size(), 4);
+        Eigen::VectorXd second(around.size());
+        for (std::size_t i = 0; i < around.size(); ++i) {
+            const double r = around[i].dot(hoop) / reach, a = around[i].dot(along) / reach;
+            A.row(i) << 0.5 * (r * r + height[i] * height[i]), r, a, 1.0;
+            second[i] = 0.5 * a * a;
+        }
+        // Beside an edge the nodes may stand in two rows. A ball goes through two circles as well as a tube does, so what the curve along the
+        // wall adds must differ from what the rest can do. Until then the tube counts and more nodes are taken in.
+        const auto rest = A.colPivHouseholderQr();
+        const Eigen::VectorXd own = second - A * rest.solve(second);
+        const bool told = own.norm() > 0.1 * second.norm();
+        other = told ? own.dot(height) / own.squaredNorm() / reach : 0.0;
+        curvature = rest.solve(height - other * reach * second)[0] / reach;
+        if (told) break;
     }
-    if (around.size() < 10) return {};
-    // First which way it is round, then how much. h = (r^2 + h^2) / 2R holds all along a circle, and h = r^2 / 2R only close by.
-    Eigen::MatrixXd A(around.size(), 6);
-    Eigen::VectorXd height(around.size());
-    for (std::size_t i = 0; i < around.size(); ++i) {
-        const double x = around[i].dot(u) / reach, y = around[i].dot(v) / reach;
-        A.row(i) << 0.5 * x * x, x * y, 0.5 * y * y, x, y, 1.0;
-        height[i] = around[i].dot(out) / reach;
-    }
-    const Eigen::VectorXd fit = A.colPivHouseholderQr().solve(height);
-    Eigen::Matrix2d bend;
-    bend << fit[0], fit[1], fit[1], fit[2];
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> principal(bend);
-    if (principal.info() != Eigen::Success) return {};
-    const int round = std::fabs(principal.eigenvalues()[0]) > std::fabs(principal.eigenvalues()[1]) ? 0 : 1;
-    const Vector3d along = (u * principal.eigenvectors()(0, 1 - round) + v * principal.eigenvectors()(1, 1 - round)).normalized();
-    const Vector3d hoop = out.cross(along);
-    A.resize(around.size(), 5);
-    for (std::size_t i = 0; i < around.size(); ++i) {
-        const double r = around[i].dot(hoop) / reach, a = around[i].dot(along) / reach;
-        A.row(i) << 0.5 * (r * r + height[i] * height[i]), 0.5 * a * a, r, a, 1.0;
-    }
-    const Eigen::VectorXd curves = A.colPivHouseholderQr().solve(height) / reach;
-    const double curvature = curves[0], other = curves[1];
     if (!(std::fabs(curvature) > 0.0)) return {};
     // To the middle of the wall: this side of it is the outer one when the surface falls away from the normal.
     const double radius = 1.0 / std::fabs(curvature) + (curvature < 0.0 ? -0.5 : 0.5) * thick;
     if (!(radius > 10.0 * thick)) return {};
+    return Place{here, along, hoop, radius, thick, edge, other / curvature};
+}
+
+double CurvedWalls::least_factor() const {
+    // Where a surface is round, neighbouring facets meet at a small angle.
+    struct Side {
+        std::array<int, 2> edge;
+        std::size_t facet;
+    };
+    std::vector<Side> sides;
+    sides.reserve(3 * facets_.size());
+    for (std::size_t f = 0; f < facets_.size(); ++f)
+        for (int i = 0; i < 3; ++i) {
+            const int a = facets_[f].nodes[i], b = facets_[f].nodes[(i + 1) % 3];
+            sides.push_back({{std::min(a, b), std::max(a, b)}, f});
+        }
+    std::sort(sides.begin(), sides.end(), [](const Side& a, const Side& b) { return a.edge != b.edge ? a.edge < b.edge : a.facet < b.facet; });
+    std::vector<bool> round(facets_.size(), false);
+    for (std::size_t i = 0; i + 1 < sides.size(); ++i) {
+        if (sides[i].edge != sides[i + 1].edge) continue;
+        const double turn = vec(facets_[sides[i].facet].normal).cross(vec(facets_[sides[i + 1].facet].normal)).norm();
+        if (turn > 1e-3 && turn < 0.7) round[sides[i].facet] = round[sides[i + 1].facet] = true;
+    }
+    std::vector<std::size_t> places;
+    for (std::size_t f = 0; f < facets_.size(); ++f)
+        if (round[f]) places.push_back(f);
+    constexpr std::size_t kPlaces = 300;  // spread over the round facets, for each looks through all of the surface
+    const std::size_t looks = std::min(places.size(), kPlaces);
+    double least = 1.0;
+    for (std::size_t i = 0; i < looks; ++i)
+        if (const auto wall = wall_at(facets_[places[i * places.size() / looks]])) {
+            const double slender = wall->radius / wall->thick;
+            least = std::min(least, wall->second > kDome ? dome_factor(slender, nu_) : std::min(kTwisted, compressed_factor(slender)));
+        }
+    return least;
+}
+
+std::optional<CurvedWall> CurvedWalls::dented_by(const double* shape) const {
+    const auto at = [&](int n) { return Vector3d(points_[3 * n], points_[3 * n + 1], points_[3 * n + 2]); };
+    // Where the shape pushes a wall in or out the most.
+    const Facet* most = nullptr;
+    double peak = 0.0;
+    for (const Facet& facet : facets_) {
+        double out = 0.0;
+        for (const int n : facet.nodes)
+            for (int c = 0; c < 3; ++c) out += shape[3 * n + c] * facet.normal[c] / 3.0;
+        if (std::fabs(out) > std::fabs(peak)) peak = out, most = &facet;
+    }
+    if (!most) return {};
+    const auto wall_there = wall_at(*most);
+    if (!wall_there) return {};
+    const auto& [here, along, hoop, radius, thick, edge, second] = *wall_there;
+    const Vector3d out = vec(most->normal);
+    std::map<int, Vector3d> side;  // nodes of this side of the wall and of what lies in line with it, and which way they face
+    for (const Facet& facet : facets_)
+        if (const Vector3d normal = vec(facet.normal); normal.dot(out) > 0.3)
+            for (const int n : facet.nodes) side.try_emplace(n, Vector3d::Zero()).first->second += normal;
 
     // A tube that bends sideways as a whole moves by the cosine of the angle around it, and its wall keeps its shape. And a dent that is small
     // against sqrt(radius * thickness) does not feel the curve: such a wall buckles like a flat one, which tests bear out.
@@ -235,19 +314,18 @@ std::optional<CurvedWall> CurvedWalls::dented_by(const double* shape) const {
 
     CurvedWall wall{radius, thick, 1.0, "", {here[0], here[1], here[2]}};
     const double slender = radius / thick;
-    if (other / curvature > 0.2) {  // a dome. NASA SP-8032 for outside pressure, at the depth of half a sphere
-        const double lambda = std::pow(12.0 * (1.0 - nu_ * nu_), 0.25) * std::sqrt(2.0 * slender);
-        wall.factor = 0.14 + 3.2 / (lambda * lambda);
+    if (second > kDome) {
+        wall.factor = dome_factor(slender, nu_);
         wall.rule = "dome, NASA SP-8032";
-    } else if (shear > std::max(axial, around_it)) {  // SP-8007, equation 35
-        wall.factor = 0.67;
+    } else if (shear > std::max(axial, around_it)) {
+        wall.factor = kTwisted;
         wall.rule = "torsion, NASA SP-8007";
     } else if (around_it > axial) {  // equations 28 and 29
         const bool oval = least > 0.1;  // two waves around the tube
         wall.factor = oval ? 0.90 : 0.75;
         wall.rule = oval ? "outside pressure, oval, NASA SP-8007" : "outside pressure, NASA SP-8007";
-    } else {  // equation 9, fitted to tests of up to 1500
-        wall.factor = 1.0 - 0.901 * (1.0 - std::exp(-std::sqrt(std::min(slender, 1500.0)) / 16.0));
+    } else {
+        wall.factor = compressed_factor(slender);
         wall.rule = "compression, NASA SP-8007";
     }
     return wall;

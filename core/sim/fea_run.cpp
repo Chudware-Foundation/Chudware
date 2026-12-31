@@ -9316,19 +9316,22 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         if (job.cancelled()) return fail("fea_buckling: cancelled");
         const SupportGround ground = ground_supports(supports.soft, points, tets, nodes_per_elem);
         if (!ground.error.empty()) return fail("fea_buckling: " + ground.error);
-        FeaBucklingResult result = [&] {
+        const auto solve = [&](int modes) {
             chudware::prof::phases::PhaseScope phase("solve");
-            return fea_buckling_solve(ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes),
-                                      {ground.extended(nodal_forces, 3), pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa},
-                                      n_modes, nodes_per_elem,
-                                      max_load_factor, job.token(), supports.roller_dofs, ground.springs);
-        }();
+            FeaBucklingResult found = fea_buckling_solve(
+                ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes),
+                {ground.extended(nodal_forces, 3), pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa},
+                modes, nodes_per_elem, max_load_factor, job.token(), supports.roller_dofs, ground.springs);
+            if (!found.ok) return found;
+            ground.take_off(found.mode_shapes, 3);
+            ground.take_off(found.reference_displacement, 3);
+            ground.take_off(found.reference_von_mises, 1);
+            ground.take_off(found.summary_node, 1);
+            found.n_nodes = static_cast<int>(n_nodes), found.n_dof = 3 * found.n_nodes;
+            return found;
+        };
+        FeaBucklingResult result = solve(n_modes);
         if (!result.ok) return fail(result.error);
-        ground.take_off(result.mode_shapes, 3);
-        ground.take_off(result.reference_displacement, 3);
-        ground.take_off(result.reference_von_mises, 1);
-        ground.take_off(result.summary_node, 1);
-        result.n_nodes = static_cast<int>(n_nodes), result.n_dof = 3 * result.n_nodes;
         // The reference load may be any size, so judge the movement at the critical load.
         PartMovement movement = part_movement(points, result.reference_displacement);
         movement.largest_mm *= result.load_factors.front();
@@ -9348,24 +9351,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         }
         out["plausibility"] = movement.evidence();
 
-        // A directional SHAPE measure, not modal effective mass: each axis gets
-        // its share of sum_i ||phi_i||^2, independent of eigenvector sign/scale.
-        json modes = json::array();
         const std::size_t mode_size = n_nodes * 3;
-        for (int m = 0; m < result.n_modes; ++m) {
-            std::array<double, 3> energy{};
-            const std::size_t base = static_cast<std::size_t>(m) * mode_size;
-            for (std::size_t i = 0; i < mode_size; ++i) {
-                const double value = result.mode_shapes[base + i];
-                energy[i % 3] += value * value;
-            }
-            const double total = energy[0] + energy[1] + energy[2];
-            modes.push_back(
-                json{{"load_factor", result.load_factors[static_cast<std::size_t>(m)]},
-                     {"participation", json{{"x", energy[0] / total},
-                                             {"y", energy[1] / total},
-                                             {"z", energy[2] / total}}}});
-        }
         const double critical_load_n = result.load_factors.front() * reference_load_n;
         if (!std::isfinite(critical_load_n))
             return fail("fea_buckling: critical resultant magnitude overflows");
@@ -9397,7 +9383,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             double design = std::numeric_limits<double>::infinity();
             std::optional<CurvedWall> worst;
             int worst_mode = 0;
-            for (int m = 0; m < result.n_modes; ++m) {
+            const auto judge = [&](int m) {
                 const double* shape = &result.mode_shapes[static_cast<std::size_t>(m) * mode_size];
                 const auto wall = walls.dented_by(shape);
                 double carries = result.load_factors[static_cast<std::size_t>(m)] * (wall ? wall->factor : 1.0);
@@ -9405,6 +9391,35 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                     carries = buckling_with_yielding(carries, yield_mpa,
                                                      strained_points(points, tets, nodes_per_elem, E_mpa, nu, result.reference_displacement, held_mpa, shape));
                 if (carries < design) design = carries, worst = wall, worst_mode = m + 1;
+            };
+            // A dent of a thin curved wall can lie above the shapes that were asked for and still give way first. So the search goes on
+            // until every higher shape would carry more even with the lowest share that a wall of this part can get.
+            constexpr int kMostSearched = 40;
+            const double least = walls.least_factor();
+            int judged = 0;
+            bool all = false;
+            for (int searched = n_modes;;) {
+                for (; judged < result.n_modes; ++judged) judge(judged);
+                all = result.n_modes < searched || result.load_factors.back() * least >= design;  // fewer than asked for: there are no more
+                if (all || searched >= kMostSearched) break;
+                searched = std::min(2 * searched, kMostSearched);
+                FeaBucklingResult more = solve(searched);
+                if (job.cancelled()) return fail("fea_buckling: cancelled");
+                if (!more.ok || more.n_modes < judged) break;
+                result = std::move(more);
+            }
+            if (!all) {
+                char text[320];
+                std::snprintf(text, sizeof text,
+                              "wall_dents_not_all_judged: only the lowest %d shapes were looked at, up to %.3g times the load. A dent of a thin curved "
+                              "wall above them could still give way first, at down to %.3g times the load.",
+                              result.n_modes, result.load_factors.back(), result.load_factors.back() * least);
+                warn(text);
+            }
+            if (const int kept = std::max(n_modes, worst_mode); kept < result.n_modes) {
+                result.n_modes = kept;
+                result.load_factors.resize(static_cast<std::size_t>(kept));
+                result.mode_shapes.resize(static_cast<std::size_t>(kept) * mode_size);
             }
             if (worst)
                 out["curved_wall"] = json{{"mode", worst_mode}, {"radius_mm", round_nd(worst->radius_mm, 2)}, {"thickness_mm", round_nd(worst->thickness_mm, 3)},
@@ -9434,6 +9449,23 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                               first, yields_at, design);
                 warn(text);
             }
+        }
+        // A directional SHAPE measure, not modal effective mass: each axis gets
+        // its share of sum_i ||phi_i||^2, independent of eigenvector sign/scale.
+        json modes = json::array();
+        for (int m = 0; m < result.n_modes; ++m) {
+            std::array<double, 3> energy{};
+            const std::size_t base = static_cast<std::size_t>(m) * mode_size;
+            for (std::size_t i = 0; i < mode_size; ++i) {
+                const double value = result.mode_shapes[base + i];
+                energy[i % 3] += value * value;
+            }
+            const double total = energy[0] + energy[1] + energy[2];
+            modes.push_back(
+                json{{"load_factor", result.load_factors[static_cast<std::size_t>(m)]},
+                     {"participation", json{{"x", energy[0] / total},
+                                             {"y", energy[1] / total},
+                                             {"z", energy[2] / total}}}});
         }
         out["modes"] = std::move(modes);
         out["critical_load_factor"] = result.load_factors.front();

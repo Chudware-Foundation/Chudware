@@ -5770,3 +5770,9 @@ shape bends the part there. It can lie above `yield_load_factor` when only a sma
 ## An attached mass on a part that turns (append-only, 2026-12-31)
 
 `sim_run_modal` with `rotation` also ties each of `masses` to every node of its faces, no longer to 250 of them. The requests and replies stay as they are.
+
+## Dents above the shapes that were asked for (append-only, 2026-12-31)
+
+`sim_run_buckling` looks for more shapes than `n_modes` while a thin curved wall of the part could still dent below `design_load_factor`. When such a shape sets that factor, the reply holds
+all shapes up to it, so its `n_modes`, `load_factors`, `modes` and `mode_shapes` can be longer than asked for. `curved_wall.mode` counts from 1 and always lies within them.
+The warning `wall_dents_not_all_judged:` says that 40 shapes were not enough.
