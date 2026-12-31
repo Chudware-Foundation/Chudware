@@ -655,6 +655,11 @@ nearest first until the rest are farther, on all threads, and copies of a part r
 Times are for `eval_edge_analysis` with `include_ligaments`. The distances agree to 1e-13 mm on 69 random
 drilled parts and turned copies. Where several points or walls are equally near, another one may be named.
 
+The edges themselves were analyzed one body after another, and each page of a long list did that again for the whole
+assembly and then named the faces of the bodies on it. Both now run on all threads. With 1,000 components on an idle
+laptop a page takes 0.28 s instead of 1.0 s, and the first page with ligaments 0.6 s instead of 1.2 s. The 80 answers
+compared, for four documents with different limits, pages, kinds and angles, are the same.
+
 ### Contact sheets of a large assembly
 
 To pick its views, `contact_sheet` looks for axes of symmetry. Nearly all faces of an assembly share a few
