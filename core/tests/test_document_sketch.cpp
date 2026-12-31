@@ -1158,6 +1158,26 @@ TEST_CASE("featureless studies and metadata survive recovery with correct undo")
     CHECK(doc_sim_study_list(id).at("studies").size() == 1);
 }
 
+TEST_CASE("a document closes while others are created and listed") {
+    using namespace chudware::doc;
+    std::atomic<bool> done{false};
+    std::atomic<int> refused{0};
+    std::thread reader([&] { while (!done.load()) doc_list(); });
+    std::vector<std::thread> owners;
+    for (int t = 0; t < 4; ++t)
+        owners.emplace_back([&] {
+            for (int i = 0; i < 300; ++i) {
+                const std::string id = doc_new("part", "ClosedMeanwhile").at("doc_id");
+                try { doc_close(id); }
+                catch (const OpError&) { ++refused; }
+            }
+        });
+    for (auto& owner : owners) owner.join();
+    done.store(true);
+    reader.join();
+    CHECK(refused.load() == 0);
+}
+
 TEST_CASE("assembly recovery retains the captured unsaved source revision") {
     using namespace chudware::doc;
     const std::string part = doc_new("part", "RecoverySource").at("doc_id");
