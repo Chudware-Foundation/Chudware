@@ -156,17 +156,15 @@ def _free_sketch_candidates(doc_id, region, features, target, spacing):
 def _local_field_min(fields: list, region: dict, padding_mm: float) -> tuple[Optional[float], int]:
     """Minimum finite field sample near the original region; no sample means unknown."""
     import numpy as np
-    from services.aicm_handoff import read_handoff
-    from services.sim.aicm_read import read_aicm
     box = region.get("bbox") or {}
     lo, hi = np.asarray(box.get("min", []), dtype=float), np.asarray(box.get("max", []), dtype=float)
     if lo.shape != (3,) or hi.shape != (3,):
         return None, 0
     values = []
-    for body_number, handle in fields:
+    for body_number, read in fields:
         if body_number != region.get("body", 1):
             continue
-        field = read_aicm(read_handoff(handle))
+        field = read()
         for scalar in field.get("scalars") or []:
             body = next((b for b in field.get("bodies") or [] if b["body_id"] == scalar.get("body_id")), None)
             if body is None:
@@ -223,18 +221,16 @@ def _fit_geometry(doc_id: str, features: list[dict]) -> dict:
 def _region_points(region, fields):
     """Surface sample positions in a thickness region's original bounding box."""
     import numpy as np
-    from services.aicm_handoff import read_handoff
-    from services.sim.aicm_read import read_aicm
 
     box = region.get("bbox") or {}
     lo, hi = np.asarray(box.get("min", []), dtype=float), np.asarray(box.get("max", []), dtype=float)
     if lo.shape != (3,) or hi.shape != (3,):
         return np.empty((0, 3))
     points = []
-    for body_number, handle in fields:
+    for body_number, read in fields:
         if body_number != region.get("body", 1):
             continue
-        field = read_aicm(read_handoff(handle))
+        field = read()
         for body in field.get("bodies") or []:
             pos = np.asarray(body["pos"], dtype=float).reshape(-1, 3)
             points.extend(pos[np.all((pos >= lo) & (pos <= hi), axis=1)])

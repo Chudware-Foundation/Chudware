@@ -230,15 +230,13 @@ def _wall_samples(ctx):
 
 
 def _measured_wall_samples(ctx):
-    from services.aicm_handoff import read_handoff
     from services.mcp.cad_eval_tools import _eval_thickness_all_bodies
-    from services.sim.aicm_read import read_aicm
 
     try:
         _, fields = _eval_thickness_all_bodies(ctx.doc_id, 0)
         parts = []
-        for body_no, handle in fields:
-            field = read_aicm(read_handoff(handle))
+        for body_no, read in fields:
+            field = read()
             for scalar in field.get("scalars") or []:
                 if scalar.get("name") != "thickness":
                     continue
