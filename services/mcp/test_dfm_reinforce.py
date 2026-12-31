@@ -137,6 +137,31 @@ def test_fix_trials_measure_the_source_once_and_stop_at_their_time_limit(monkeyp
     assert len(measured) == 5
 
 
+@pytest.mark.parametrize("isolated", [True, False])
+def test_a_trial_that_measures_nothing_is_a_dry_run(monkeypatch, isolated):
+    calls = []
+    status = {"id": "f2", "ok": True}
+    def call(method, params=None):
+        calls.append((method, params))
+        if method == "doc_tree":
+            return {"revision": 4}
+        assert method == "doc_dry_run_ops"
+        if "budget_ms" in params and not isolated:
+            return {"ok": False, "skipped": "isolation_unavailable"}
+        return {"ok": status["ok"], "source_revision": 4, "error": "op batch rejected: f2: too large",
+                "rebuild": {"ok": status["ok"], "feature_status": [dict(status)]}}
+    monkeypatch.setattr(dfm_fix_verify.cb, "call", call)
+    trials = dfm_fix_verify.FixTrials("original", seconds=30.0)
+    result = trials.verify([{"op": "x"}])
+    assert result["builds"] is True and result["error"] is None
+    assert result["side_effects"]["feature_status"] == [status]
+    assert 0 < calls[1][1]["budget_ms"] <= 30_000
+    assert len(calls) == (2 if isolated else 3)
+    status.update(ok=False, error="too large")
+    result = trials.verify([{"op": "x"}])
+    assert result["builds"] is False and result["error"] == "too large"
+
+
 def test_row_verification_disabled_drops_raw_operations(monkeypatch):
     ctx = DfmContext("original", "fdm", {"params": {}}, [0, 0, 1], "caller",
                      options={"verify_fixes": False})
