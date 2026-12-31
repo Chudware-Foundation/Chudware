@@ -1342,6 +1342,7 @@ void section_face_polygons(const TopoDS_Shape& cut_shape, Vec3 normal, Vec3 poin
 }  // namespace
 
 struct SectionCut {
+    Vec3 normal, point, half_axis;     // the plane it was cut at
     std::vector<TopoDS_Shape> bodies;  // cut, one for each source body
     ViewLines lines;
 };
@@ -1380,6 +1381,14 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         half_axis = {plane["half_axis"][0], plane["half_axis"][1], plane["half_axis"][2]};
         have_half = std::sqrt(dot(half_axis, half_axis)) > 1e-9;
     }
+    std::shared_ptr<const SectionCut> cut = kept ? *kept : nullptr;
+    // The plane asked for can differ from the kept cut's by a rounding error, enough to put the
+    // edge of a half section beside the bodies' own: draw everything at the cut's.
+    if (cut) {
+        normal = cut->normal;
+        point = cut->point;
+        half_axis = cut->half_axis;
+    }
     // The cut removes the +normal half and the eye sits on that removed side, looking back
     // at the cut face: the line of sight is -normal.
     const Vec3 view_dir = {-normal[0], -normal[1], -normal[2]};
@@ -1403,9 +1412,11 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
 
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const int count = static_cast<int>(shapes.size());
-        std::shared_ptr<const SectionCut> cut = kept ? *kept : nullptr;
         if (!cut) {
             const auto made = std::make_shared<SectionCut>();
+            made->normal = normal;
+            made->point = point;
+            made->half_axis = half_axis;
             std::vector<BodyTrace> traces(shapes.size());
             made->bodies.resize(shapes.size());
             chudware::pool::shared().parallel_for(count, [&](int i) {

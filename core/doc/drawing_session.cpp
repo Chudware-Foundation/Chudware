@@ -839,6 +839,22 @@ void find_lines(const DrawingSession& s, const std::set<std::string>& orientatio
     for (std::size_t i = 0; i < missing.size(); ++i) s.lines_cache[missing[i]] = lines[i];
 }
 
+// What a section's cut bodies and lines depend on: its plane, not the hatch drawn over them.
+std::string cut_key(json plane) {
+    plane.erase("hatch_style");
+    plane.erase("hatch_styles");
+    return plane.dump();
+}
+
+// The cut_key of a stored section under `parent`; empty when its cut line gives no plane.
+std::string section_cut_key(const json& section, const json& parent) {
+    try {
+        return cut_key(resolve_section_plane(section, parent));
+    } catch (const OpError&) {
+        return {};
+    }
+}
+
 // ----------------------------------------------------------------- _project_one
 // Project a single view. Dispatches on the view "type": section cuts + projects;
 // detail clips the parent's projected geometry; ortho/iso go through project_view.
@@ -878,13 +894,10 @@ json project_one(DrawingSession& s, const json& view,
                                     json::array({scale, pos, show_hidden}).dump();
             proj = *cached_projection(key, [&] {
                 drop_old_lines(s);
-                json cut = plane;
-                cut.erase("hatch_style");
-                cut.erase("hatch_styles");
-                const std::string cut_key = cut.dump();
-                if (s.cuts_cache.size() >= 8 && !s.cuts_cache.count(cut_key)) s.cuts_cache.clear();
+                const std::string kept = cut_key(plane);
+                if (s.cuts_cache.size() >= 8 && !s.cuts_cache.count(kept)) s.cuts_cache.clear();
                 return project_section(src_shapes, plane, scale, pos, show_hidden, vid,
-                                       &source_topology(s), &s.cuts_cache[cut_key]);
+                                       &source_topology(s), &s.cuts_cache[kept]);
             });
         } catch (const OpError& e) {
             proj = derived_error("section", e.what());
@@ -3580,6 +3593,7 @@ void remap_annotation(json& ann, const std::array<double, 2>& before,
 void apply_view_transform(DrawingSession& s, const std::string& view_id, json* view,
                           const json& scale, const json& position, const json& orientation,
                           const json& show_hidden) {
+    const json old_view = *view;
     const double old_scale = view->value("scale", 1.0);
     const std::array<double, 2> old_pos =
         get_pos(view->value("position", json::array({0.0, 0.0})));
@@ -3618,12 +3632,23 @@ void apply_view_transform(DrawingSession& s, const std::string& view_id, json* v
         if (view->contains("annotations") && (*view)["annotations"].is_array())
             for (json& ann : (*view)["annotations"])
                 remap_annotation(ann, old_pos, new_pos, ratio, axes);
+        // A cut line moves along with the view, so its plane stays where it is in the model but
+        // comes back with another rounding error. Hand the cut made there on to that plane.
+        std::set<std::string> old_keys;
+        std::map<std::string, std::shared_ptr<const SectionCut>> kept;
         for (json* child : all_views(s.doc)) {
             if (child->value("parent", std::string()) != view_id) continue;
             if (child->value("type", std::string()) == "section" &&
-                child->contains("cut_line") && (*child)["cut_line"].is_array())
+                child->contains("cut_line") && (*child)["cut_line"].is_array()) {
+                const auto cut = s.cuts_cache.find(section_cut_key(*child, old_view));
                 for (json& point : (*child)["cut_line"])
                     remap_sheet_point(point, old_pos, new_pos, ratio, axes);
+                const std::string key = section_cut_key(*child, *view);
+                if (cut != s.cuts_cache.end() && old_orient == new_orient && !key.empty()) {
+                    old_keys.insert(cut->first);
+                    kept[key] = cut->second;
+                }
+            }
             if (child->value("type", std::string()) == "detail") {
                 if (child->contains("center"))
                     remap_sheet_point((*child)["center"], old_pos, new_pos, ratio, axes);
@@ -3631,6 +3656,8 @@ void apply_view_transform(DrawingSession& s, const std::string& view_id, json* v
                     (*child)["radius"] = (*child)["radius"].get<double>() * ratio;
             }
         }
+        for (const std::string& key : old_keys) s.cuts_cache.erase(key);
+        for (auto& [key, cut] : kept) s.cuts_cache[key] = std::move(cut);
     }
 }
 

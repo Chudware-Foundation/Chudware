@@ -401,6 +401,93 @@ TEST_CASE("a kept section cut draws the same section at any scale") {
         }
 }
 
+// The cut line's plane comes back with a rounding error each time; the cut made there is kept.
+TEST_CASE("a section keeps its cut while its parent view is rescaled and moved") {
+    const std::string src = make_cross_hole_plate();
+    const auto draw = [&](const json& scale, const json& position) {
+        const std::string id = doc::drawing_new(json::object(), json::object(), "Rescale", src)
+                                   .at("doc_id").get<std::string>();
+        return std::make_pair(id, doc::drawing_add_view(id, "base", "front", "s1", scale, position,
+                                                        json(nullptr)).at("view_id").get<std::string>());
+    };
+    const auto cut_at = [](const std::pair<std::string, std::string>& on, const json& line,
+                           const json& mode, double x) {
+        return doc::drawing_add_section(on.first, on.second, json(nullptr), line, json(nullptr),
+                                        json(1.0), json::array({x, 60.0}), "s1", json(true),
+                                        json{{"mode", mode}}).at("view_id").get<std::string>();
+    };
+    const auto drawn = draw(json(1.0), json::array({150.0, 150.0}));
+    const std::string &did = drawn.first, &parent = drawn.second;
+    // Two lines through the hole axes, one of them for a half section, and a slanted one,
+    // whose rounding error shows in the section.
+    const json flat = json::array({json::array({80.0, 150.0}), json::array({220.0, 150.0})});
+    const json slanted = json::array({json::array({80.3, 131.7}), json::array({219.1, 166.9})});
+    const std::vector<std::string> sections = {cut_at(drawn, flat, "full", 150.0),
+                                               cut_at(drawn, flat, "half", 150.0),
+                                               cut_at(drawn, slanted, "full", 150.0)};
+    // Another drawing cuts for itself, and a section 8 mm to the right is not a cached one.
+    const auto same_as_new = [&] {
+        const json full = doc::drawing_get(did);
+        const json* view = find_view(full, parent);
+        REQUIRE(view != nullptr);
+        const auto other = draw(view->at("scale"), view->at("position"));
+        for (const std::string& id : sections) {
+            const json* old = find_view(full, id);
+            REQUIRE(old != nullptr);
+            CHECK_FALSE(old->at("section_faces").empty());
+            const std::string made_id = cut_at(other, old->at("cut_line"), old->at("mode"), 158.0);
+            const json again = doc::drawing_get(other.first);
+            const json* made = find_view(again, made_id);
+            REQUIRE(made != nullptr);
+            CHECK(made->at("visible_src") == old->at("visible_src"));
+            CHECK(made->at("hidden_src") == old->at("hidden_src"));
+            for (const char* key : {"visible", "hidden", "section_faces", "bbox"}) {
+                const json a = old->at(key).flatten(), b = made->at(key).flatten();
+                REQUIRE(a.size() == b.size());
+                double worst = 0.0;
+                for (auto p = a.begin(), q = b.begin(); p != a.end(); ++p, ++q) {
+                    REQUIRE(p.key() == q.key());
+                    if (!p->is_number()) continue;  // an empty layer
+                    const double right = (p.key().back() - '0') % 2 == 0 ? 8.0 : 0.0;
+                    worst = std::max(worst, std::fabs(p->get<double>() + right - q->get<double>()));
+                }
+                CHECK(worst < 1e-9);
+            }
+        }
+        doc::drawing_close(other.first);
+    };
+    const auto read = [&] {
+        const json full = doc::drawing_get(did);
+        json views = json::array();
+        for (const std::string& id : sections) {
+            views.push_back(*find_view(full, id));
+            views.back().erase("cut_line");
+        }
+        return views;
+    };
+    const json first = read();
+    for (const double scale : {0.37, 0.61, 1.7, 0.37}) {
+        doc::drawing_set_view(did, parent, json(scale), json::array({150.0 + scale, 151.3}),
+                              json(nullptr), json(nullptr));
+        CHECK(read() == first);  // to the last bit
+    }
+    same_as_new();
+    // A model edit still reaches the section.
+    const auto faces = [&] {
+        const json full = doc::drawing_get(did);
+        return json(find_view(full, sections[0])->at("section_bodies")[0].at("faces").size());
+    };
+    CHECK(faces() == 5);
+    const std::string hole = doc::doc_tree(src).at("tree").at("features").at(1).at("id");
+    doc::doc_apply_ops(src, -1, json::array({json{{"op", "edit_feature"},
+        {"id", hole}, {"params", {{"at", {0.0, 0.0, 15.0}}}}}}), false);
+    doc::drawing_set_view(did, parent, json(0.8), json(nullptr), json(nullptr), json(nullptr));
+    CHECK(faces() == 4);
+    same_as_new();
+    doc::drawing_close(did);
+    doc::doc_close(src);
+}
+
 TEST_CASE("a section view's cut pieces keep the source edge they were cut from") {
     const std::string src = make_cross_hole_plate();
     json created = doc::drawing_new(json::object(), json::object(), "Provenance Section", src);

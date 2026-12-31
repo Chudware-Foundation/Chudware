@@ -88,7 +88,8 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
 // DEFERRED (the explicit-plane form is the gate).
 // `kept` keeps the cut bodies and their lines, which are nearly all of the work, for the next
 // call with the same shapes, plane and topology: they serve every scale, position, hatch style
-// and show_hidden. An empty one is filled.
+// and show_hidden. An empty one is filled. A plane that differs by a rounding error will do: the
+// section is drawn at the plane of the cut.
 struct SectionCut;
 nlohmann::json project_section(const std::vector<TopoDS_Shape>& shapes,
                                const nlohmann::json& plane, double scale,
