@@ -2136,6 +2136,53 @@ TEST_CASE("raw wall samples preserve the requested spacing and reject overflowin
     CHECK_THROWS_AS(doc_mesh_wall_thickness(inputs), OpError);
 }
 
+TEST_CASE("a mesh that shares its vertices has the walls of one that does not") {
+    using namespace chudware::doc;
+    // A block of 12 x 8 x 3 mm: every side a grid of flat triangles around shared vertices.
+    constexpr int n = 9;
+    const double size[3] = {12, 8, 3};
+    std::vector<double> shared, apart, points, normals;
+    std::vector<uint32_t> triangles, separate;
+    for (int axis = 0; axis < 3; ++axis)
+        for (int side = 0; side < 2; ++side) {
+            const int b = (axis + 2 - side) % 3;  // counterclockwise from outside
+            const int c = 3 - axis - b;
+            const auto base = static_cast<uint32_t>(shared.size() / 3);
+            for (int i = 0; i <= n; ++i)
+                for (int j = 0; j <= n; ++j) {
+                    double p[3];
+                    p[axis] = side * size[axis];
+                    p[b] = size[b] * i / n;
+                    p[c] = size[c] * j / n;
+                    shared.insert(shared.end(), p, p + 3);
+                }
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    const uint32_t v = base + static_cast<uint32_t>(i * (n + 1) + j);
+                    triangles.insert(triangles.end(), {v, v + n + 1, v + n + 2, v, v, v + 1, v, v + n + 2, v + 1});
+                }
+            double p[3], out[3] = {0, 0, 0};
+            p[axis] = side * size[axis];
+            p[b] = 0.4 * size[b];
+            p[c] = 0.7 * size[c];
+            out[axis] = side ? 1 : -1;
+            points.insert(points.end(), p, p + 3);
+            normals.insert(normals.end(), out, out + 3);
+        }
+    for (const uint32_t v : triangles) {
+        separate.push_back(static_cast<uint32_t>(separate.size()));
+        apart.insert(apart.end(), shared.begin() + 3 * v, shared.begin() + 3 * v + 3);
+    }
+    for (const double resolution : {0.0, 0.5}) {
+        const json together = doc_mesh_wall_thickness({{"vertices", shared}, {"triangles", triangles},
+            {"points", points}, {"normals", normals}, {"resolution", resolution}});
+        CHECK(together == doc_mesh_wall_thickness({{"vertices", apart}, {"triangles", separate},
+            {"points", points}, {"normals", normals}, {"resolution", resolution}}));
+        for (int side = 4; side < 6; ++side)
+            CHECK(together.at("thickness")[side].get<double>() == doctest::Approx(size[2]).epsilon(0.01));
+    }
+}
+
 TEST_CASE("a thickness study uses the requested spacing and follows edits") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "MeasuredWall").at("doc_id");
