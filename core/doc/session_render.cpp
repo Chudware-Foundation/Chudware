@@ -2879,6 +2879,94 @@ void project_points(const ViewProjection& vp, const float* wx, const float* wy, 
     }
 }
 
+// For the triangles of a run inside the frame: how far each stays from holding a pixel centre
+// (not above zero: it may hold one, as pixel_bounds decides) and its area on the screen, zero
+// when it faces away. Plain arrays again: hardly any triangle needs more than this.
+void measure_small_triangles(const std::array<uint16_t, 3>* corners, const float* towards,
+                             const double* sx, const double* sy, size_t count,
+                             double* const (&at)[6], double* gap, double* area) {
+    double *ax = at[0], *ay = at[1], *bx = at[2], *by = at[3], *cx = at[4], *cy = at[5];
+    for (size_t i = 0; i < count; ++i) {
+        const std::array<uint16_t, 3>& c = corners[i];
+        ax[i] = sx[c[0]]; ay[i] = sy[c[0]];
+        bx[i] = sx[c[1]]; by[i] = sy[c[1]];
+        cx[i] = sx[c[2]]; cy[i] = sy[c[2]];
+    }
+    constexpr double eps = 1e-8, kWhole = 6755399441055744.0;  // adding it rounds to an integer
+    for (size_t i = 0; i < count; ++i) {
+        const double x0 = lesser(lesser(ax[i], bx[i]), cx[i]) - 0.5 - eps;
+        const double x1 = greater(greater(ax[i], bx[i]), cx[i]) - 0.5 + eps;
+        const double rounded = (x0 + kWhole) - kWhole;
+        gap[i] = rounded + (rounded < x0 ? 1.0 : 0.0) - x1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const double y0 = lesser(lesser(ay[i], by[i]), cy[i]) - 0.5 - eps;
+        const double y1 = greater(greater(ay[i], by[i]), cy[i]) - 0.5 + eps;
+        const double rounded = (y0 + kWhole) - kWhole;
+        gap[i] = greater(gap[i], rounded + (rounded < y0 ? 1.0 : 0.0) - y1);
+    }
+    // The order of projected_triangle_area.
+    for (size_t i = 0; i < count; ++i) {
+        double twice = cx[i] * ay[i] - ax[i] * cy[i];
+        twice += ax[i] * by[i] - bx[i] * ay[i];
+        twice += bx[i] * cy[i] - cx[i] * by[i];
+        area[i] = 0.5 * std::abs(twice);
+    }
+    for (size_t i = 0; i < count; ++i) ax[i] = towards[i];
+    for (size_t i = 0; i < count; ++i) area[i] = ax[i] > 0.0 ? area[i] : 0.0;
+}
+
+// The points of an edge, and of the piece from each to the next: its end, rounded as a clipped
+// one, its length on the screen and the depth halfway. For a piece in the frame (inside_by not
+// below zero) and no longer than a pixel, as most pieces of a curve are, also its one sample,
+// halfway, and the nearest depth at which a surface leaves that visible.
+struct EdgeOnScreen {
+    std::vector<double> u, v, d, x, y, end_u, end_v, end_d, end_x, end_y, length, middle;
+    std::vector<double> inside_by, half_x, half_y, seen_from;
+
+    // One short loop for each result, with a plain count: the compiler does several at once.
+    void measure(const ViewProjection& vp, const float* wx, const float* wy, const float* wz,
+                 size_t count) {
+        for (auto* values : {&u, &v, &d, &x, &y, &end_u, &end_v, &end_d, &end_x, &end_y, &length,
+                             &middle, &inside_by, &half_x, &half_y, &seen_from})
+            if (values->size() < count) values->resize(count);
+        project_points(vp, wx, wy, wz, count, u.data(), v.data(), d.data(), x.data(), y.data());
+        const size_t n = count - 1;
+        const double scale = vp.scale, W = vp.W, H = vp.H, half_w = W / 2.0, half_h = H / 2.0;
+        const double near_plane = vp.near_plane, far_plane = vp.far_plane;
+        auto ends = [n](const double* from, double* end) {
+            for (size_t k = 0; k < n; ++k) end[k] = from[k] + (from[k + 1] - from[k]);
+        };
+        ends(u.data(), end_u.data());
+        ends(v.data(), end_v.data());
+        ends(d.data(), end_d.data());
+        const double *px = x.data(), *py = y.data(), *pd = d.data();
+        const double *eu = end_u.data(), *ev = end_v.data(), *ed = end_d.data();
+        double *ex = end_x.data(), *ey = end_y.data();
+        for (size_t k = 0; k < n; ++k) ex[k] = eu[k] * scale / ed[k] + half_w;
+        for (size_t k = 0; k < n; ++k) ey[k] = half_h - ev[k] * scale / ed[k];
+        double *len = length.data(), *mid = middle.data(), *seen = seen_from.data();
+        for (size_t k = 0; k < n; ++k)
+            len[k] = std::sqrt((ex[k] - px[k]) * (ex[k] - px[k]) + (ey[k] - py[k]) * (ey[k] - py[k]));
+        for (size_t k = 0; k < n; ++k) {
+            const double near_end = 1.0 / pd[k], far_end = 1.0 / ed[k];
+            mid[k] = 1.0 / (near_end + 0.5 * (far_end - near_end));
+        }
+        for (size_t k = 0; k < n; ++k)
+            seen[k] = mid[k] - (0.005 * mid[k] + 2.0 * mid[k] / scale);
+        double *in = inside_by.data(), *hx = half_x.data(), *hy = half_y.data();
+        for (size_t k = 0; k < n; ++k)
+            in[k] = lesser(lesser(pd[k], pd[k + 1]) - near_plane,
+                           far_plane - greater(pd[k], pd[k + 1]));
+        for (size_t k = 0; k < n; ++k)
+            in[k] = lesser(in[k], lesser(lesser(px[k], ex[k]), W - greater(px[k], ex[k])));
+        for (size_t k = 0; k < n; ++k)
+            in[k] = lesser(in[k], lesser(lesser(py[k], ey[k]), H - greater(py[k], ey[k])));
+        for (size_t k = 0; k < n; ++k) hx[k] = px[k] + 0.5 * (ex[k] - px[k]);
+        for (size_t k = 0; k < n; ++k) hy[k] = py[k] + 0.5 * (ey[k] - py[k]);
+    }
+};
+
 // Per-thread scratch, reused across the cameras a worker measures.
 struct MetricsBuffers {
     static constexpr size_t kRunVertices = 3 * kMetricsRun;
@@ -2886,8 +2974,9 @@ struct MetricsBuffers {
     std::vector<double> u = std::vector<double>(kRunVertices), v = u, d = u, x = u, y = u;
     std::vector<unsigned char> inside = std::vector<unsigned char>(kRunVertices);
     std::vector<float> towards = std::vector<float>(kMetricsRun);
-    // The points of the edge being measured, and the end of the piece from each to the next.
-    std::vector<double> eu, ev, ed, ex, ey, fu, fv, fd, fx, fy, len, mid;
+    // Of its triangles: the corners on the screen, the gap and the area.
+    std::vector<double> tri_values = std::vector<double>(8 * kMetricsRun);
+    EdgeOnScreen edge;                 // the one being measured
     std::vector<double> reach;         // the farthest depth in the 3x3 pixels around each
     // Reciprocal depth during rasterization, then linear depth for visible
     // pixels. The later passes always test winner before reading a pixel.
@@ -2975,7 +3064,7 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
             for (size_t i = 0; i < run.tri_count; ++i)
                 towards[i] = nx[i] * cx + ny[i] * cy + nz[i] * cz - at[i];
 
-            for (size_t i = 0; i < run.tri_count; ++i) {
+            auto draw = [&](size_t i) {
                 const std::array<uint16_t, 3>& c = body.corners[run.first_tri + i];
                 const int face = body.face[run.first_tri + i];
                 const ScreenPoint pixel[3] = {
@@ -2998,7 +3087,7 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                         const double area = projected_triangle_area(pixel);
                         if (area > 0.0) buf.proj_px[(size_t)face] += area;
                     }
-                    continue;
+                    return;
                 }
                 const MetricsTri& t = body.tris[run.first_tri + i];
                 ProjectedVertex p[3];
@@ -3020,7 +3109,7 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                 };
                 if (unclipped && !in_section) {
                     const double a = cut.at(p[0]), b = cut.at(p[1]), e = cut.at(p[2]);
-                    if (a > 0.0 && b > 0.0 && e > 0.0) continue;
+                    if (a > 0.0 && b > 0.0 && e > 0.0) return;
                     unclipped = a <= 0.0 && b <= 0.0 && e <= 0.0;
                 }
                 double screen_area = 0.0;
@@ -3042,6 +3131,27 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                             polygon_screen_area(vp, buf.polygon.data(), buf.polygon.size());
                 }
                 if (screen_area > 0.0) buf.proj_px[(size_t)face] += screen_area;
+            };
+            if (!in_frame || !in_section) {
+                for (size_t i = 0; i < run.tri_count; ++i) draw(i);
+                continue;
+            }
+            double* const values = buf.tri_values.data();
+            double* const at_corner[6] = {values, values + kMetricsRun, values + 2 * kMetricsRun,
+                                          values + 3 * kMetricsRun, values + 4 * kMetricsRun,
+                                          values + 5 * kMetricsRun};
+            double *gap = values + 6 * kMetricsRun, *area = values + 7 * kMetricsRun;
+            measure_small_triangles(body.corners.data() + run.first_tri, towards, sx, sy,
+                                    run.tri_count, at_corner, gap, area);
+            const int* faces = body.face.data() + run.first_tri;
+            for (size_t i = 0; i < run.tri_count;) {
+                const int face = faces[i];
+                double sum = face >= 0 ? buf.proj_px[(size_t)face] : 0.0;
+                for (; i < run.tri_count && faces[i] == face && gap[i] > 0.0 &&
+                       std::abs(towards[i]) > facing_margin; ++i)
+                    sum += area[i];
+                if (face >= 0) buf.proj_px[(size_t)face] = sum;
+                if (i < run.tri_count && faces[i] == face) draw(i++);
             }
         }
 
@@ -3175,42 +3285,16 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
         long in_frame = 0, visible = 0, silhouette = 0;
         double len_px = 0.0, contrast_sum = 0.0;
         const MetricsBody& body = scene.bodies[(size_t)e.body];
-        for (auto* values : {&buf.eu, &buf.ev, &buf.ed, &buf.ex, &buf.ey, &buf.fu, &buf.fv, &buf.fd,
-                             &buf.fx, &buf.fy, &buf.len, &buf.mid})
-            if (values->size() < e.count) values->resize(e.count);
-        double *eu = buf.eu.data(), *ev = buf.ev.data(), *ed = buf.ed.data();
-        double *fu = buf.fu.data(), *fv = buf.fv.data(), *fd = buf.fd.data();
-        double *fx = buf.fx.data(), *fy = buf.fy.data();
-        double *len = buf.len.data(), *mid = buf.mid.data();
-        const double *ex = buf.ex.data(), *ey = buf.ey.data();
-        project_points(vp, body.edge_xyz[0].data() + e.first, body.edge_xyz[1].data() + e.first,
-                       body.edge_xyz[2].data() + e.first, e.count, eu, ev, ed, buf.ex.data(),
-                       buf.ey.data());
-        // The end of a whole piece, rounded as the clipped one below.
-        for (size_t k = 0; k + 1 < e.count; ++k) {
-            fu[k] = eu[k] + (eu[k + 1] - eu[k]);
-            fv[k] = ev[k] + (ev[k + 1] - ev[k]);
-            fd[k] = ed[k] + (ed[k + 1] - ed[k]);
-        }
-        for (size_t k = 0; k + 1 < e.count; ++k) {
-            fx[k] = fu[k] * scale / fd[k] + half_w;
-            fy[k] = half_h - fv[k] * scale / fd[k];
-        }
-        // Its length on the screen and the depth halfway.
-        for (size_t k = 0; k + 1 < e.count; ++k)
-            len[k] = std::sqrt((fx[k] - ex[k]) * (fx[k] - ex[k]) + (fy[k] - ey[k]) * (fy[k] - ey[k]));
-        for (size_t k = 0; k + 1 < e.count; ++k) {
-            const double near_end = 1.0 / ed[k], far_end = 1.0 / fd[k];
-            mid[k] = 1.0 / (near_end + 0.5 * (far_end - near_end));
-        }
-        auto sample = [&](double sx, double sy, double zs, double step, double tx, double ty,
-                          bool has_dir) {
-            const int ix = floor_to_int(sx), iy = floor_to_int(sy);
-            if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
-            ++in_frame;
-            len_px += step;
-            const double tol = 0.005 * zs + 2.0 * zs / scale;
-            if (!(reach[(size_t)iy * W + ix] >= zs - tol)) return;
+        buf.edge.measure(vp, body.edge_xyz[0].data() + e.first, body.edge_xyz[1].data() + e.first,
+                         body.edge_xyz[2].data() + e.first, e.count);
+        const EdgeOnScreen& on = buf.edge;
+        const double *eu = on.u.data(), *ev = on.v.data(), *ed = on.d.data();
+        const double *ex = on.x.data(), *ey = on.y.data();
+        const double *fd = on.end_d.data(), *fx = on.end_x.data(), *fy = on.end_y.data();
+        const double *len = on.length.data(), *mid = on.middle.data();
+        const double *inside_by = on.inside_by.data(), *seen_from = on.seen_from.data();
+        const double *half_x = on.half_x.data(), *half_y = on.half_y.data();
+        auto see = [&](double sx, double sy, double tx, double ty, bool has_dir) {
             ++visible;
             if (!has_dir) return;
             const Side left = side_at(sx - 2.0 * ty, sy + 2.0 * tx);
@@ -3220,7 +3304,29 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                 std::abs(left.depth - right.depth) > depth_threshold)
                 ++silhouette;
         };
+        auto sample = [&](double sx, double sy, double zs, double step, double tx, double ty,
+                          bool has_dir) {
+            const int ix = floor_to_int(sx), iy = floor_to_int(sy);
+            if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
+            ++in_frame;
+            len_px += step;
+            const double tol = 0.005 * zs + 2.0 * zs / scale;
+            if (!(reach[(size_t)iy * W + ix] >= zs - tol)) return;
+            see(sx, sy, tx, ty, has_dir);
+        };
         for (size_t k = 0; k + 1 < e.count; ++k) {
+            if (!section && inside_by[k] >= 0.0 && len[k] <= 1.0) {
+                const double x = half_x[k], y = half_y[k];
+                const int ix = (int)x, iy = (int)y;
+                if (ix >= W || iy >= H) continue;
+                ++in_frame;
+                len_px += len[k];
+                if (!(reach[(size_t)iy * W + ix] >= seen_from[k])) continue;
+                const bool has_dir = len[k] > 1e-9;
+                see(x, y, has_dir ? (fx[k] - ex[k]) / len[k] : 1.0,
+                    has_dir ? (fy[k] - ey[k]) / len[k] : 0.0, has_dir);
+                continue;
+            }
             const double au = eu[k], av = ev[k], ad = ed[k];
             const double bu = eu[k + 1], bv = ev[k + 1], bd = ed[k + 1];
             double t0 = 0.0, t1 = 1.0;
@@ -3246,15 +3352,10 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                 !clip_segment_param(y0, y1, s0, s1) || !clip_segment_param(H - y0, H - y1, s0, s1))
                 continue;
             const double dx = x1 - x0, dy = y1 - y0;
-            const bool whole = t0 == 0.0 && t1 == 1.0;
-            const double seg_len = whole ? len[k] : std::sqrt(dx * dx + dy * dy);
+            const double seg_len = t0 == 0.0 && t1 == 1.0 ? len[k] : std::sqrt(dx * dx + dy * dy);
             const double span = seg_len * (s1 - s0);
             const bool has_dir = seg_len > 1e-9;
             const double tx = has_dir ? dx / seg_len : 1.0, ty = has_dir ? dy / seg_len : 0.0;
-            if (whole && s0 == 0.0 && s1 == 1.0 && span <= 1.0) {  // most pieces of a curve
-                sample(x0 + 0.5 * dx, y0 + 0.5 * dy, mid[k], span, tx, ty, has_dir);
-                continue;
-            }
             const int n = std::max(1, (int)std::ceil(span));
             const double step = span / n;
             const double inv0 = 1.0 / cd0, inv1 = 1.0 / cd1;
@@ -3416,7 +3517,8 @@ json doc_view_metrics(const nlohmann::json& params) {
             chudware::governor::solver_threads(), cameras.size());
         const bool any_section = std::find(sectioned.begin(), sectioned.end(), 1) != sectioned.end();
         const uint64_t bytes_per_worker =
-            MetricsBuffers::kRunVertices * (5 * sizeof(double) + 1) + kMetricsRun * sizeof(float) +
+            MetricsBuffers::kRunVertices * (5 * sizeof(double) + 1) +
+            kMetricsRun * (sizeof(float) + 8 * sizeof(double)) +
             uint64_t(W) * H * (3 * sizeof(double) + sizeof(void*) + sizeof(float) + any_section) +
             scene.faces.size() * (sizeof(long) + 3 * sizeof(double));
         const int threads = chudware::governor::plan_for(

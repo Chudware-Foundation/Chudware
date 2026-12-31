@@ -837,6 +837,13 @@ visible is one comparison. Preparing the bodies runs on all threads. For 162 cam
 `render_views` as a whole takes about 0.4 s less of 5 s. 1,366 answers for 1,355 cameras, among them near and
 turned ones, ones inside a part and ones with a section, are identical, and so are the pictures.
 
+The arithmetic for a block of triangles, and for the pieces of an edge, runs in short loops that the compiler turns
+into vector instructions; before, it did so for none of the edge loops. Only triangles that may hold a pixel centre and
+pieces longer than a pixel take the full path. With 1,000 components (3 million triangles, 1.6 million edge points) a
+camera takes a third less time on 4 threads, and 10 to 15% less on 16, where the laptop's power limit slows every core.
+The 76 answers compared, with sections, close-ups and other frame sizes, are the same byte for byte. Measuring several
+cameras per pass over the triangles would not help: with a scene that fits the cache the time was the same.
+
 One picture is drawn on all threads as well. Each body is projected and rid of the triangles between pixel centres
 on its own, and then every thread draws the rest in its own rows, in the same order, so the pixels cannot differ.
 Placing the meshes of the instances runs at the same time too. On the same 240 components, on a quiet computer and
