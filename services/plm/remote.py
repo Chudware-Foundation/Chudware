@@ -784,6 +784,24 @@ def _normalize_live_url(value: str) -> str:
     return urlunsplit((scheme, authority, parsed.path or "", parsed.query, ""))
 
 
+def _prepare_shared_folder(folder: Path) -> str | None:
+    """Make an empty folder ready to sync with; return why another folder cannot be used.
+
+    A folder that is not there yet (an unplugged or unmounted drive) is left alone: sync
+    reports it as unreachable, and it works once it is back.
+    """
+    if not folder.is_dir():
+        return None
+    if not any(folder.iterdir()):
+        Repo.init_bare(str(folder)).close()
+        return None
+    if (folder / "objects").is_dir() and (folder / "HEAD").is_file():
+        return None
+    if (folder / ".git").exists():
+        return None
+    return "That folder already has other files in it. Choose an empty folder for the team."
+
+
 def add_remote(
     project_dir: str | os.PathLike,
     name: str,
@@ -814,6 +832,9 @@ def add_remote(
                 remote_url = validate_location(str(remote_url))
             except ValueError as exc:
                 return _err("invalid_mode", str(exc))
+            refused = _prepare_shared_folder(Path(remote_url))
+            if refused:
+                return _err("invalid_mode", refused)
         elif kind == "plm-server":
             if not remote_url:
                 return _err("invalid_mode", "a PLM server remote needs a WebSocket URL")

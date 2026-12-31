@@ -608,3 +608,35 @@ def test_lock_cas_retry_recovers_from_deterministic_race(
     out = remote.plm_lock(src, item_id)
     assert out["ok"], out
     assert calls["count"] == 2
+
+
+def test_an_empty_folder_becomes_a_working_share(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_part(project, "Bracket.step+")
+    v = Vault.open(project)
+    v.save()
+    v.close()
+    share = tmp_path / "Team drive"
+    share.mkdir()
+
+    added = remote.add_remote(project, "Team-folder", str(share), kind="folder")
+    assert added["ok"], added
+    synced = remote.sync(project, "Team-folder")
+    assert synced["ok"] and synced["pushed"], synced
+
+
+def test_a_folder_with_other_files_is_not_taken_over(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_part(project, "Bracket.step+")
+    v = Vault.open(project)
+    v.save()
+    v.close()
+    share = tmp_path / "Holiday photos"
+    share.mkdir()
+    (share / "beach.jpg").write_bytes(b"jpg")
+
+    refused = remote.add_remote(project, "Team-folder", str(share), kind="folder")
+    assert not refused["ok"] and "empty folder" in refused["hint"]
+    assert [p.name for p in share.iterdir()] == ["beach.jpg"]
