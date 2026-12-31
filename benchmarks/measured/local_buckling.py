@@ -2,6 +2,7 @@
 
     python -m benchmarks.measured.local_buckling             # all 43 sizes, about half an hour
     python -m benchmarks.measured.local_buckling --quick     # one of each shape, about two minutes
+    python -m benchmarks.measured.local_buckling --shape H   # or Z or channel: three runs side by side take less time
 
 The parts are built and meshed by Chudware. The numbers and their source are in local_buckling.json.
 """
@@ -9,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from benchmarks.measured.bolted_beams import BUILDS, ask, register
@@ -40,7 +43,7 @@ def build(tools, column):
 
 
 def buckle(tools, column, size=None):
-    """Stress in ksi at which it buckles, and what the engine says about its mesh.
+    """Average stress in ksi at which the perfect column buckles and which a real one carries (`design_load_factor`), and the engine's answer.
 
     Heads that stay flat press every fibre equally short. Held at both ends and warmed, the column is in the same state.
     """
@@ -49,7 +52,8 @@ def buckle(tools, column, size=None):
               temperature={"uniform_c": 120, "reference_c": 20},
               material={"E_mpa": metal["E_ksi"] * KSI, "nu": metal["nu"], "alpha_per_k": per_k,
                         "yield_mpa": metal["yield_ksi"] * KSI, "density_g_cm3": metal["density_g_cm3"]})
-    return metal["E_ksi"] * per_k * (out["critical_temperature"]["max_c"] - 20), out
+    ksi = metal["E_ksi"] * per_k * (out["critical_temperature"]["max_c"] - 20)
+    return ksi, ksi * out["design_load_factor"] / out["critical_load_factor"], out
 
 
 def mean(values):
@@ -59,17 +63,28 @@ def mean(values):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--shape", choices=("H", "Z", "channel"))
     parser.add_argument("--size", type=float, help="element size in mm")
     options = parser.parse_args()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:  # apart from the parts you have open
+        os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
+        for name in ("CHUDWARE_AUTOSAVE_DIR", "CHUDWARE_SIM_JOBS_DIR"):
+            os.environ[name] = scratch
+        compare(options)
+
+
+def compare(options):
     tools = register()
-    print(f"{'ksi':<12}{'buckled':>9}{'failed':>9}{'Chudware':>10}{'difference':>12}   stated mesh error")
+    print(f"{'ksi':<12}{'buckled':>9}{'failed':>9}{'elastic':>9}{'':>8}{'design':>9}{'':>8}{'of failure':>12}   stated mesh error")
     for column in DATA["columns"]:
         if options.quick and (column["shape"], column["number"]) not in QUICK:
             continue
-        ksi, out = buckle(tools, column, options.size)
-        buckled = mean(column["buckled_ksi"])
-        print(f"{column['shape'] + ' ' + str(column['number']):<12}{buckled:>9.1f}{mean(column['failed_ksi']):>9.1f}{ksi:>10.1f}"
-              f"{100 * (ksi / buckled - 1):>11.1f}%   {out['mesh_error_percent']} %", flush=True)
+        if options.shape and column["shape"] != options.shape:
+            continue
+        elastic, design, out = buckle(tools, column, options.size)
+        buckled, failed = mean(column["buckled_ksi"]), mean(column["failed_ksi"])
+        print(f"{column['shape'] + ' ' + str(column['number']):<12}{buckled:>9.1f}{failed:>9.1f}{elastic:>9.1f}{100 * (elastic / buckled - 1):>+7.1f}%"
+              f"{design:>9.1f}{100 * (design / buckled - 1):>+7.1f}%{100 * design / failed:>11.0f}%   {out['mesh_error_percent']} %", flush=True)
 
 
 if __name__ == "__main__":

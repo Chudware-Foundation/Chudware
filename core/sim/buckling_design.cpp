@@ -1,4 +1,5 @@
 #include "sim/buckling_design.h"
+#include "sim/fea_element.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,8 +19,59 @@ Vector3d vec(const std::array<double, 3>& v) { return {v[0], v[1], v[2]}; }
 
 }  // namespace
 
-double buckling_with_yielding(double elastic, double yields) {
-    return elastic <= 0.5 * yields ? elastic : yields * (1.0 - yields / (4.0 * elastic));
+std::vector<StrainedPoint> strained_points(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem, double E_mpa,
+                                           double nu, const std::vector<double>& displacement, const std::vector<double>& held_mpa,
+                                           const double* shape) {
+    const double mu = E_mpa / (2.0 * (1.0 + nu)), lam = E_mpa * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    Eigen::Matrix<double, 6, 6> C = Eigen::Matrix<double, 6, 6>::Zero();
+    C.topLeftCorner<3, 3>().setConstant(lam);
+    C.diagonal().head<3>().array() += 2.0 * mu;
+    C.diagonal().tail<3>().setConstant(mu);
+    const int gauss_points = nodes_per_elem == 10 ? 4 : 1;
+    std::vector<StrainedPoint> strained;
+    strained.reserve(tets.size() / nodes_per_elem * gauss_points);
+    for (std::size_t e = 0; e < tets.size() / nodes_per_elem; ++e) {
+        std::array<Vector3d, 10> at;
+        Eigen::Matrix<double, 30, 1> pressed = Eigen::Matrix<double, 30, 1>::Zero(), bent = pressed;
+        for (int i = 0; i < nodes_per_elem; ++i) {
+            const int n = tets[e * nodes_per_elem + i];
+            at[i] = Eigen::Map<const Vector3d>(&points[3 * n]);
+            pressed.segment<3>(3 * i) = Eigen::Map<const Vector3d>(&displacement[3 * n]);
+            bent.segment<3>(3 * i) = Eigen::Map<const Vector3d>(&shape[3 * n]);
+        }
+        for (int g = 0; g < gauss_points; ++g) {
+            Eigen::Matrix<double, 6, 30> B;
+            double weight = 0.0;
+            if (!fea_element_gauss_b(nodes_per_elem, at.data(), g, B, weight)) continue;
+            Eigen::Matrix<double, 6, 1> s = C * (B * pressed);
+            const Eigen::Matrix<double, 6, 1> strain = B * bent;
+            if (!held_mpa.empty()) s.head<3>().array() -= fea_held_heat_at(&held_mpa[4 * e], nodes_per_elem, g);
+            const double mises = std::sqrt(0.5 * ((s[0] - s[1]) * (s[0] - s[1]) + (s[1] - s[2]) * (s[1] - s[2]) + (s[2] - s[0]) * (s[2] - s[0])) +
+                                           3.0 * s.tail<3>().squaredNorm());
+            strained.push_back({0.5 * weight * strain.dot(C * strain), mises});
+        }
+    }
+    return strained;
+}
+
+double buckling_with_yielding(double elastic, double yield_mpa, const std::vector<StrainedPoint>& strained) {
+    double energy = 0.0, peak = 0.0;
+    for (const StrainedPoint& p : strained) energy += p.energy, peak = std::max(peak, p.stress_mpa);
+    if (!(energy > 0.0) || elastic * peak <= 0.5 * yield_mpa) return elastic;
+    // The parabola is the load at which the shape finds the stiffness 4 s (1 - s) of the elastic one, where s is the stress over the yield
+    // stress and at least a half. So each point keeps that share of its energy, and the shape the load that the rest of the energy holds up.
+    const auto held_up = [&](double factor) {
+        double rest = 0.0;
+        for (const StrainedPoint& p : strained)
+            if (const double s = factor * p.stress_mpa / yield_mpa; s < 1.0) rest += p.energy * (s <= 0.5 ? 1.0 : 4.0 * s * (1.0 - s));
+        return elastic * rest / energy;
+    };
+    double low = 0.0, high = elastic;  // what is held up falls with the load, so they meet once
+    while (high - low > 1e-6 * elastic) {
+        const double middle = 0.5 * (low + high);
+        (held_up(middle) > middle ? low : high) = middle;
+    }
+    return low;
 }
 
 CurvedWalls::CurvedWalls(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem, double nu,

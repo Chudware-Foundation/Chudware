@@ -254,9 +254,10 @@ run_fea_buckling(fixtures, load, material, n_modes, size_mm=None, vtu_path=None,
   linear eigenvalue BUCKLING on the real CAD tet10 mesh, with static face/load syntax.
   modes contain load_factor and participation; critical_load_factor<1 buckles below the
   reference load. Read critical_load_n, mesh_quality and provenance.solver="engine".
-  yield_load_factor is the multiple at which the part yields. Judge a real part by design_load_factor: it is lower
-  than both where they lie close together, and where a thin curved wall buckles, which real tubes and tanks do well
-  below the load of a perfect one. curved_wall then gives the wall, the share of the load and its source.
+  yield_load_factor is the multiple at which the most stressed spot yields. Judge buckling of a real part by
+  design_load_factor: it is lower than critical_load_factor where the metal that bends nears yielding, and where a thin
+  curved wall buckles, which real tubes and tanks do well below the load of a perfect one. Below 1, yield_load_factor
+  fails the part too. curved_wall then gives the wall, the share of the load and its source.
   Outside pressure on a tube or tank works too: the forces balance, so critical_load_n is null and
   critical_pressure_mpa is the answer. pressure_direction says whether pressure that turns with the
   wall, like a fluid's, or pressure with a fixed direction buckles it first; the lower one is given.

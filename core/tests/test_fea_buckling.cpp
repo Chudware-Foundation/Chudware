@@ -305,10 +305,23 @@ TEST_CASE("buckling: the stated mesh error warns before the load is unsafe") {
 
 TEST_CASE("buckling: yielding takes from the load well before the part yields as a whole") {
     using chudware::sim::buckling_with_yielding;
-    CHECK(buckling_with_yielding(1.0, 2.0) == 1.0);
-    CHECK(buckling_with_yielding(1.0000001, 2.0) == doctest::Approx(1.0).epsilon(1e-6));  // no step where the curve begins
-    CHECK(buckling_with_yielding(2.0, 2.0) == doctest::Approx(1.5));
-    CHECK(buckling_with_yielding(1e9, 2.0) == doctest::Approx(2.0));
+    // Even stress of 100 MPa: Johnson's parabola, y (1 - y / 4e).
+    const std::vector<chudware::sim::StrainedPoint> even(3, {0.7, 100.0});
+    CHECK(buckling_with_yielding(1.0, 200.0, even) == 1.0);
+    CHECK(buckling_with_yielding(1.0000001, 200.0, even) == doctest::Approx(1.0).epsilon(1e-5));  // no step where the curve begins
+    CHECK(buckling_with_yielding(2.0, 200.0, even) == doctest::Approx(1.5).epsilon(1e-5));
+    CHECK(buckling_with_yielding(20.0, 200.0, even) == doctest::Approx(2.0 * (1.0 - 1.0 / 40.0)).epsilon(1e-4));
+}
+
+TEST_CASE("buckling: a peak of stress lowers the load by how much the shape bends the part there") {
+    using chudware::sim::buckling_with_yielding;
+    const double alone = buckling_with_yielding(2.0, 200.0, {{1.0, 100.0}});
+    CHECK(buckling_with_yielding(2.0, 200.0, {{1.0, 100.0}, {0.0, 1000.0}}) == doctest::Approx(alone).epsilon(1e-5));
+    // Metal that yields at once holds nothing up. The rest is as before, with less of the elastic load.
+    CHECK(buckling_with_yielding(2.0, 200.0, {{0.9, 100.0}, {0.1, 1e6}}) ==
+          doctest::Approx(buckling_with_yielding(1.8, 200.0, {{1.0, 100.0}})).epsilon(1e-4));
+    // All of the bending at the peak: its stress decides, not the average.
+    CHECK(buckling_with_yielding(2.0, 200.0, {{1.0, 200.0}, {0.0, 50.0}}) == doctest::Approx(1.0 * (1.0 - 1.0 / 8.0)).epsilon(1e-5));
 }
 
 TEST_CASE("buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not") {

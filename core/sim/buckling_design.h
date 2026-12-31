@@ -10,9 +10,21 @@
 
 namespace chudware::sim {
 
-// The factor at which a part gives way that buckles elastically at `elastic` and yields at `yields` (Johnson's parabola). Equal to
-// `elastic` up to half of `yields`, and never above `yields`.
-double buckling_with_yielding(double elastic, double yields);
+// A point of the part: the strain energy that a buckling shape puts there, and the von Mises stress of the reference load.
+struct StrainedPoint {
+    double energy = 0.0;
+    double stress_mpa = 0.0;
+};
+
+// Every integration point of the mesh for one shape, three numbers per node. `displacement` is that of the reference load and
+// `held_mpa` its heat (FeaMaterials::held_heat_mpa, may be empty).
+std::vector<StrainedPoint> strained_points(const std::vector<double>& points, const std::vector<int>& tets, int nodes_per_elem, double E_mpa,
+                                           double nu, const std::vector<double>& displacement, const std::vector<double>& held_mpa,
+                                           const double* shape);
+
+// The factor at which a part gives way that buckles elastically at `elastic`, when its metal softens on the way to `yield_mpa`. Under even
+// stress this is Johnson's parabola. A peak of stress counts by how much the shape bends the part there.
+double buckling_with_yielding(double elastic, double yield_mpa, const std::vector<StrainedPoint>& strained);
 
 // The thin curved wall that a buckling shape dents, and the lowest share of the perfect load that tests of such walls gave.
 struct CurvedWall {
