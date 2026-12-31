@@ -6070,7 +6070,8 @@ static nlohmann::json fea_run_static_impl(
         };
         std::string error;
         bolts.emplace_back();
-        if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
+        if (!seat_bolt(spec, points, face_weights, chudware::sim::seat_nodes_in_matrix(bolt_specs.size(), tightened != nullptr),
+                       bolts.back(), error))
             return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
         if (1.5 * size > spec.seat_radius) {
             ++coarse_seats;
@@ -6261,8 +6262,8 @@ static nlohmann::json fea_run_static_impl(
         if (contact_enabled)
             for (const auto& s : contact_set.springs) append_couplings(s, out);
         for (const FeaBolt& b : bolts)
-            for (std::size_t i = 0; i < b.nodes.size(); ++i)
-                for (std::size_t j = i + 1; j < b.nodes.size(); ++j) out.push_back({b.nodes[i], b.nodes[j]});
+            for (std::size_t i = 0; i < b.in_matrix().nodes.size(); ++i)
+                for (std::size_t j = i + 1; j < b.in_matrix().nodes.size(); ++j) out.push_back({b.in_matrix().nodes[i], b.in_matrix().nodes[j]});
         return out;
     };
     {

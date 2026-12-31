@@ -1701,7 +1701,29 @@ nodes in a static or fatigue study, and of 100,000 in the others and with fricti
 Two elements of that size also go around the hole wherever a bolt clamps two faces together, as long as four elements are left under each head: up to
 seventeen M5 bolts with one joint each, or four with the smaller budget. From nine bolts on the elements under the heads give way to four for that. Thin parts press hardest there. In static studies without friction or yielding, joints with a plate
 thinner than two bolt diameters also get a ring of elements of half the size at the edge of the hole. A life does not come from that pressure, so fatigue
-studies go without. The highest pressure at the hole between two equal discs under one M5 bolt with six elements under its head, and what the result says is
+studies go without. 
+
+The bolt itself is six springs: along it, two across, two that bend and one that twists. Each joins the mean movement of the seat under the head with that
+at the nut, so it couples all nodes of both. To keep the matrix small, 150 nodes stood for a seat. The preload went to all of them, but what the load adds
+went through those 150, and the metal gave way between them. An angle on a plate, held by one M10 bolt with 780 nodes under its head and shaken with 20 g:
+
+| Nodes per seat | Swing of the stress in the thread | Bending of the bolt | Force across it |
+|---|---|---|---|
+| 150, before | 5.73 MPa | 4.98 MPa | 13.9 N |
+| 300 | 5.90 MPa | 5.30 MPa | 14.5 N |
+| 450 | 6.00 MPa | 5.34 MPa | 14.6 N |
+| 600 | 6.00 MPa | 5.42 MPa | 14.6 N |
+| all 780 | 5.97 MPa | 5.60 MPa | 14.6 N |
+
+The life of a thread falls with the third to fifth power of that swing, so it came out up to a fifth too long. The frequencies moved by less than 0.003 %.
+
+Now all nodes carry it. In a static or fatigue study the matrix still has 150 of them, and the solver makes up for the rest: it corrects its answer until
+the equations with every node hold, about six times for each state of the contact. That is the answer with all of them in the matrix, to nine digits
+([C++] `bolts: a sample of the nodes in the matrix gives the answer of all of them`), and twelve bolts take no longer than before. A joint that is shaken
+has up to 1100 nodes per seat in the matrix, and `1100/√n` with `n` bolts, never fewer than 150. The mesh of such a study puts no more under a head unless a
+finer one is asked for ([C++] `bolts: the springs of a bolt act on every node under its head, and a sample of them is in the matrix`).
+
+The highest pressure at the hole between two equal discs under one M5 bolt with six elements under its head, and what the result says is
 missing (`peak_pressure_loss`):
 
 | Thickness of each disc | Exact | Without the ring | As solved | Off by | Stated |

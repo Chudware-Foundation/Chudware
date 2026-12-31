@@ -17,9 +17,9 @@ namespace {
 
 using nlohmann::json;
 constexpr double kPi = 3.14159265358979323846;
-// Every node of a bolt's stiffness couples to every other, so there a fine mesh is thinned to
-// this many per seat. The preload goes to all of them.
-constexpr std::size_t kSeatNodes = 150;
+// Most nodes per seat in the matrix of a joint that is shaken, with one bolt and at the least with many. The metal gives way
+// between those that are left: with 150 of 780 a bolt bends 11 % less and its stress swings 4 % less, with 300 1 % less.
+constexpr double kShakenNodes = 1100.0, kSeatNodesInMatrix = 150.0;
 // A tight bolt presses flat faces together in a cone from the edge of each seat, 30 degrees wide, and they gape beyond it.
 constexpr double kPressedCone = 0.6;
 
@@ -43,7 +43,7 @@ struct Seat {
 };
 
 std::optional<Seat> find_seat(const std::vector<double>& points, const std::unordered_set<int>& set,
-                                         const FaceWeights& weights, const BoltSeat* seat = nullptr,
+                                         const FaceWeights& weights, std::size_t in_matrix, const BoltSeat* seat = nullptr,
                                          double* covered = nullptr) {
     if (set.size() < 3) return std::nullopt;
     const std::vector<double> w = weights(set, seat);
@@ -56,7 +56,7 @@ std::optional<Seat> find_seat(const std::vector<double>& points, const std::unor
     std::sort(nodes.begin(), nodes.end());  // the set's own order is not reproducible
     for (int nid : nodes) area.push_back(w[static_cast<std::size_t>(nid)]);
     const auto all = RemotePoint::build(points, nodes, area, true);
-    even_sample(points, nodes, area, kSeatNodes);
+    even_sample(points, nodes, area, in_matrix);
     const auto few = RemotePoint::build(points, nodes, area, true);
     if (!all || !few) return std::nullopt;
     return Seat{*all, *few};
@@ -285,7 +285,13 @@ MeshLocalRefine finer_seats(const std::vector<BoltSpec>& bolts, double across, d
     return out;
 }
 
-bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights, FeaBolt& out,
+std::size_t seat_nodes_in_matrix(std::size_t bolts, bool shaken) {
+    // The entries of the matrix grow with the square of it, so all bolts together get as many as one.
+    return static_cast<std::size_t>(shaken ? std::max(kSeatNodesInMatrix, kShakenNodes / std::sqrt(static_cast<double>(std::max<std::size_t>(bolts, 1))))
+                                           : kSeatNodesInMatrix);
+}
+
+bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights, std::size_t in_matrix, FeaBolt& out,
                std::string& error) {
     const Eigen::Vector3d axis = (spec.nut - spec.head).normalized();
     const int n = static_cast<int>(points.size() / 3);
@@ -297,7 +303,7 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
         for (int i = 0; i < n; ++i)
             if (std::abs((RemotePoint::node(points, i) - centre).dot(axis)) <= tol) set.insert(i);
         const BoltSeat ring{centre, axis, spec.seat_radius};
-        return find_seat(points, set, weights, &ring, &out.seat_area);
+        return find_seat(points, set, weights, in_matrix, &ring, &out.seat_area);
     };
     const auto wall = [&]() -> std::optional<Seat> {
         std::unordered_set<int> set;
@@ -307,7 +313,7 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
             if (along >= -tol && along <= spec.engagement + tol && radius >= 0.38 * spec.d && radius <= 0.6 * spec.d)
                 set.insert(i);
         }
-        return find_seat(points, set, weights);
+        return find_seat(points, set, weights, in_matrix);
     };
     const auto missing = [&](const char* what, const Eigen::Vector3d& at) {
         error = spec.name + ": no part surface square to the bolt was found under the " + what + " at " + at_text(at) +
@@ -342,20 +348,21 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
             out.seat_nodes.push_back(seat.all.nodes[i]);
             out.seat_pull.push_back({pull.x(), pull.y(), pull.z()});
         }
-        const RemotePoint& rp = seat.few;
-        for (std::size_t i = 0; i < rp.nodes.size(); ++i) {
-            out.nodes.push_back(rp.nodes[i]);
+        for (const auto& [rp, to] : {std::pair<const RemotePoint&, BoltRows&>{seat.all, out}, {seat.few, out.few}})
+          for (std::size_t i = 0; i < rp.nodes.size(); ++i) {
+            to.nodes.push_back(rp.nodes[i]);
             const Eigen::Vector3d rows[] = {sign * (rp.follow(points, i, end).transpose() * axis),
                                             sign * (rp.follow(points, i, middle).transpose() * side1),
                                             sign * (rp.follow(points, i, middle).transpose() * side2),
                                             sign * rp.turn(points, i, side1),
                                             sign * rp.turn(points, i, side2),
                                             sign * rp.turn(points, i, axis)};
-            for (std::size_t r = 0; r < out.rows.size(); ++r) out.rows[r].push_back({rows[r].x(), rows[r].y(), rows[r].z()});
+            for (std::size_t r = 0; r < to.rows.size(); ++r) to.rows[r].push_back({rows[r].x(), rows[r].y(), rows[r].z()});
         }
     };
     add(*H, -1.0, spec.head);
     add(*N, 1.0, nut_at);
+    if (out.few.nodes.size() == out.nodes.size()) out.few = {};
     return true;
 }
 
@@ -459,11 +466,14 @@ static TightJoint tight_joint(const std::vector<double>& points, const std::vect
         }
     for (std::size_t b = 0; b < bolts.size(); ++b) {
         const BoltSpec& s = specs[b];
-        out.bolts.push_back({s.name, bolts[b], (s.nut - s.head).normalized(), s.head, 0.0, s.area, s.section_modulus(), s.length, s.proof, s.endurance});
-        for (std::size_t r = 0; r < bolts[b].rows.size(); ++r) {
-            RowSpring spring{{}, bolts[b].stiffness(r)};
-            for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)
-                for (int d = 0; d < 3; ++d) spring.row.emplace_back(3 * bolts[b].nodes[i] + d, bolts[b].rows[r][i][static_cast<std::size_t>(d)]);
+        FeaBolt seat = bolts[b];
+        static_cast<BoltRows&>(seat) = BoltRows(bolts[b].in_matrix());
+        seat.few = {};
+        out.bolts.push_back({s.name, seat, (s.nut - s.head).normalized(), s.head, 0.0, s.area, s.section_modulus(), s.length, s.proof, s.endurance});
+        for (std::size_t r = 0; r < seat.rows.size(); ++r) {
+            RowSpring spring{{}, seat.stiffness(r)};
+            for (std::size_t i = 0; i < seat.nodes.size(); ++i)
+                for (int d = 0; d < 3; ++d) spring.row.emplace_back(3 * seat.nodes[i] + d, seat.rows[r][i][static_cast<std::size_t>(d)]);
             out.springs.push_back(std::move(spring));
         }
     }

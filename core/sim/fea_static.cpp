@@ -1882,6 +1882,44 @@ bool admit_iccg(long double additional, const char* stage, FeaStaticResult& res)
     return chudware::governor::admit(report.projected_peak_bytes, stage, res.error);
 }
 
+// A part of a symmetric matrix that would fill it: rows diag(k) rows', one column for each spring between many nodes.
+struct LowRank {
+    Eigen::SparseMatrix<double> rows;
+    Eigen::VectorXd k;
+
+    bool empty() const { return k.size() == 0; }
+    void add(const Eigen::VectorXd& x, Eigen::VectorXd& y) const {
+        if (!empty()) y.noalias() += rows * k.cwiseProduct(rows.transpose() * x).eval();
+    }
+};
+
+// Solves (K + more) x = b by conjugate gradients, with `solve_near(b, x)` for a matrix near that one. `steps` counts them.
+template <class Solve>
+bool solve_with(const LowRank& more, const Eigen::SparseMatrix<double>& K, const Solve& solve_near, const Eigen::VectorXd& b,
+                Eigen::VectorXd& x, int threads, int& steps) {
+    steps = 0;
+    if (more.empty()) return solve_near(b, x);
+    Eigen::VectorXd left = b, z, kp(b.size());
+    if (!solve_near(left, z)) return false;
+    Eigen::VectorXd p = z;
+    x = Eigen::VectorXd::Zero(b.size());
+    double size = left.dot(z);
+    for (const double done = 1e-20 * size; std::abs(size) > done; ++steps) {
+        if (!(size > 0.0) || steps == 100) return false;
+        symmetric_multiply(K, p, kp, threads);
+        more.add(p, kp);
+        const double bend = p.dot(kp);
+        if (!(bend > 0.0)) return false;
+        x += (size / bend) * p;
+        left -= (size / bend) * kp;
+        if (!solve_near(left, z)) return false;
+        const double next = left.dot(z);
+        p = z + (next / size) * p;
+        size = next;
+    }
+    return x.allFinite();
+}
+
 // Eigen's limited-memory IC keeps at most the input lower triangle (dropping by
 // original column count), so its storage stays bounded whatever the ordering; it may
 // shift its PRECONDITIONER, never K. AMD ordering keeps that bounded factor much
@@ -1916,10 +1954,11 @@ public:
         coarsen(nodes_per_elem == 10 ? TwoLevel::Coarse::Corners : TwoLevel::Coarse::Groups, K);
     }
 
+    // `more` is what the matrix of the equations has beside K, kept out of the preconditioner.
     bool solve(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs,
-               Eigen::VectorXd& u, const SimCancelToken& token, FeaStaticResult& res) {
+               Eigen::VectorXd& u, const SimCancelToken& token, FeaStaticResult& res, const LowRank& more = {}) {
         while (levels_) {
-            if (iterate(K, rhs, u, token, res, true)) {
+            if (iterate(K, rhs, u, token, res, true, more)) {
                 res.solver = "CG(two-level)";
                 res.conditioning_warning.clear();  // the coarse factorization is a strict test
                 return true;
@@ -1930,12 +1969,12 @@ public:
             if (std::exchange(corners_too_many_, false)) coarsen(TwoLevel::Coarse::Groups, K);
         }
         res.solver = "ICCG(IncompleteCholesky,AMD)";
-        return iterate(K, rhs, u, token, res, false);
+        return iterate(K, rhs, u, token, res, false, more);
     }
 
 private:
     bool iterate(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs, Eigen::VectorXd& u,
-                 const SimCancelToken& token, FeaStaticResult& res, bool two_level) {
+                 const SimCancelToken& token, FeaStaticResult& res, bool two_level, const LowRank& more) {
         const int threads = fea_solver_threads(static_cast<long>(K.cols()));
         auto& report = res.iterative;
         report.solves.emplace_back();
@@ -1949,7 +1988,8 @@ private:
             if (step.iterations > 0 && residual_iteration != step.iterations &&
                 u.size() == rhs.size()) {
                 const double norm = rhs.stableNorm();
-                const Eigen::VectorXd residual = K * u - rhs;
+                Eigen::VectorXd residual = K * u - rhs;
+                more.add(u, residual);
                 step.relative_residual = norm > 0.0
                     ? residual.stableNorm() / norm : residual.stableNorm();
             }
@@ -2006,6 +2046,7 @@ private:
         Eigen::VectorXd r = rhs, z(rhs.size()), p(rhs.size()), ap(rhs.size()), truth(rhs.size());
         auto true_residual = [&]() {
             symmetric_multiply(K, u, truth, threads);
+            more.add(u, truth);
             truth -= rhs;
             step.relative_residual = rhs_norm > 0.0
                 ? truth.stableNorm() / rhs_norm : truth.stableNorm();
@@ -2059,6 +2100,7 @@ private:
         for (int i = 0; i < report.iteration_limit; ++i) {
             if (cancelled()) return fail("cancelled");
             symmetric_multiply(K, p, ap, threads);
+            more.add(p, ap);
             const double curvature = p.dot(ap);
             if (!ap.allFinite() || !std::isfinite(curvature) || curvature <= 0.0) {
                 return fail("negative or zero curvature (indefinite/singular system)");
@@ -2236,7 +2278,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             openings += n;
         }
         for (const FeaBolt& b : bolts)
-            extras += static_cast<long double>(b.nodes.size()) * b.nodes.size() / 2;
+            extras += static_cast<long double>(b.in_matrix().nodes.size()) * b.in_matrix().nodes.size() / 2;
         const long double slots = static_cast<long double>(tets.size()) *
                                   nodes_per_elem + 4 * extras;
         const long double workspace = 2 * slots * sizeof(int) +
@@ -2694,10 +2736,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // CANDIDATE, which makes it invariant across the contact active-set loop.
         std::vector<std::array<int, 2>> extra_pairs;
         extra_pairs.reserve(bond_springs.size() + pairs.size());
-        for (const FeaBolt& b : bolts)
+        for (const FeaBolt& bolt : bolts) {
+            const BoltRows& b = bolt.in_matrix();
             for (std::size_t i = 0; i < b.nodes.size(); ++i)
                 for (std::size_t j = i + 1; j < b.nodes.size(); ++j)
                     if (b.nodes[i] != b.nodes[j]) extra_pairs.push_back({b.nodes[i], b.nodes[j]});
+        }
         for (const BondSpring& s : bond_springs) {
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
             extra_pairs.push_back({s.a, s.b});
@@ -2831,9 +2875,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         const bool bolts_ahead = contact_mode && !iterative && !frictional &&
                                  requested_solver_kind() == fea_factor_cache_detail::default_solver_kind() &&
                                  std::any_of(bolts.begin(), bolts.end(), [](const FeaBolt& b) { return b.k_axial_next > 0.0; });
-        for (const FeaBolt& b : bolts)
+        for (const FeaBolt& bolt : bolts) {
+            const BoltRows& b = bolt.in_matrix();
             for (std::size_t row = 0; row < b.rows.size(); ++row) {
-                const double k = b.stiffness(row) + (bolts_ahead && row == 0 ? b.k_axial_next : 0.0);
+                const double k = bolt.stiffness(row) + (bolts_ahead && row == 0 ? bolt.k_axial_next : 0.0);
                 if (k == 0.0) continue;
                 const auto& c = b.rows[row];
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
@@ -2844,6 +2889,32 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                           k * c[i][static_cast<std::size_t>(di)] *
                                               c[j][static_cast<std::size_t>(dj)]);
             }
+        }
+        // The matrix has the springs of the bolts between a sample of their nodes, and perhaps those of the next solve. This
+        // takes them out and puts in the whole ones.
+        LowRank whole_bolts;
+        if (std::any_of(bolts.begin(), bolts.end(), [](const FeaBolt& b) { return !b.few.nodes.empty(); })) {
+            std::vector<Eigen::Triplet<double>> entries;
+            std::vector<double> k;
+            const auto add = [&](const BoltRows& b, std::size_t row, double stiffness) {
+                if (stiffness == 0.0) return;
+                for (std::size_t i = 0; i < b.nodes.size(); ++i)
+                    for (std::size_t c = 0; c < 3; ++c)
+                        if (const std::size_t d = static_cast<std::size_t>(b.nodes[i]) * 3 + c; reduced[d] >= 0 && !roller[d])
+                            entries.emplace_back(reduced[d], static_cast<int>(k.size()), b.rows[row][i][c]);
+                k.push_back(stiffness);
+            };
+            for (const FeaBolt& bolt : bolts) {
+                if (bolts_ahead) add(bolt.in_matrix(), 0, -bolt.k_axial_next);
+                for (std::size_t row = 0; row < bolt.rows.size() && !bolt.few.nodes.empty(); ++row) {
+                    add(bolt, row, bolt.stiffness(row));
+                    add(bolt.few, row, -bolt.stiffness(row));
+                }
+            }
+            whole_bolts.rows.resize(n_free, static_cast<Eigen::Index>(k.size()));
+            whole_bolts.rows.setFromTriplets(entries.begin(), entries.end());
+            whole_bolts.k = Eigen::Map<const Eigen::VectorXd>(k.data(), static_cast<Eigen::Index>(k.size()));
+        }
         const auto hold_rollers = [&] {
             if (roller_dofs.empty()) return;
             std::vector<char> held(static_cast<std::size_t>(n_free), 0);
@@ -4116,7 +4187,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                     : make_solver(kind);
             std::optional<IccgSolver> iccg;
             if (iterative) iccg.emplace(points, tets, nodes_per_elem, reduced, Kff);
-            bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024;
+            bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024 && whole_bolts.empty();
             bool symbolic_ok = false;
             // From one step to the next only the stiffness between the contact nodes changes. The
             // in-tree solver keeps the rest of its factorization, where there is memory for it.
@@ -4172,15 +4243,19 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 ahead_k.resize(static_cast<Eigen::Index>(bolts.size()));
                 for (std::size_t b = 0; b < bolts.size(); ++b) {
                     ahead_k(static_cast<Eigen::Index>(b)) = bolts[b].k_axial_next;
-                    for (std::size_t i = 0; i < bolts[b].nodes.size(); ++i)
+                    const BoltRows& pulls = bolts[b].in_matrix();
+                    for (std::size_t i = 0; i < pulls.nodes.size(); ++i)
                         for (std::size_t c = 0; c < 3; ++c) {
-                            const std::size_t d = static_cast<std::size_t>(bolts[b].nodes[i]) * 3 + c;
-                            if (reduced[d] >= 0 && !roller[d]) ahead(reduced[d], static_cast<Eigen::Index>(b)) += bolts[b].rows[0][i][c];
+                            const std::size_t d = static_cast<std::size_t>(pulls.nodes[i]) * 3 + c;
+                            if (reduced[d] >= 0 && !roller[d]) ahead(reduced[d], static_cast<Eigen::Index>(b)) += pulls.rows[0][i][c];
                         }
                 }
             }
-            const auto take_out_next = [&](Eigen::VectorXd& u) {
-                Eigen::MatrixXd z(ahead.rows(), ahead.cols());
+            Eigen::MatrixXd ahead_moves;  // Z, of the matrix factored last
+            Eigen::LLT<Eigen::MatrixXd> ahead_left;
+            const auto find_next = [&] {
+                Eigen::MatrixXd& z = ahead_moves;
+                z.resize(ahead.rows(), ahead.cols());
                 for (Eigen::Index b = 0; b < ahead.cols(); ++b) {
                     const Eigen::VectorXd one = solver->solve(ahead.col(b));
                     if (one.size() != n_free) return false;
@@ -4191,10 +4266,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const Eigen::VectorXd root = ahead_k.cwiseSqrt();
                 const Eigen::MatrixXd left = Eigen::MatrixXd::Identity(ahead.cols(), ahead.cols()) -
                                              root.asDiagonal() * (ahead.transpose() * z) * root.asDiagonal();
-                const Eigen::LLT<Eigen::MatrixXd> factor(left);
-                if (factor.info() != Eigen::Success || !(factor.matrixLLT().diagonal().minCoeff() > 1e-3)) return false;
+                ahead_left.compute(left);
+                return ahead_left.info() == Eigen::Success && ahead_left.matrixLLT().diagonal().minCoeff() > 1e-3;
+            };
+            const auto take_out_next = [&](Eigen::VectorXd& u) {
+                const Eigen::VectorXd root = ahead_k.cwiseSqrt();
                 const Eigen::VectorXd pull = root.asDiagonal() * (ahead.transpose() * u);
-                u += z * (root.asDiagonal() * factor.solve(pull));
+                u += ahead_moves * (root.asDiagonal() * ahead_left.solve(pull));
                 return u.allFinite();
             };
             auto solve_iteration = [&](const Eigen::VectorXd& rhs,
@@ -4202,7 +4280,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const int nthreads = fea_solver_threads(n_free);
                 apply_solver_thread_cap(nthreads);
                 if (iterative) {
-                    const bool solved_it = iccg->solve(Kff, rhs, out, cancel_token, res);
+                    const bool solved_it = iccg->solve(Kff, rhs, out, cancel_token, res, whole_bolts);
                     solver_label = res.solver;
                     return solved_it;
                 }
@@ -4217,12 +4295,18 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     block_ldlt = false;
                     symbolic_ok = solver->analyze(Kff);
                 }
-                if (symbolic_ok && solver->refactorize(Kff)) {
-                    out = solver->solve(rhs);
-                    if (out.size() == n_free && (!bolts_ahead || take_out_next(out))) {
-                        solver_label = solver->label();
-                        return true;
-                    }
+                int steps = 0;
+                const auto by = [&](FactorSolver& factor) {
+                    const bool good = solve_with(whole_bolts, Kff, [&](const Eigen::VectorXd& b, Eigen::VectorXd& x) {
+                        x = factor.solve(b);
+                        return x.size() == n_free && (!bolts_ahead || take_out_next(x));
+                    }, rhs, out, nthreads, steps);
+                    if (!whole_bolts.empty()) prof.note("contact: %d steps for the whole seats of the bolts", steps);
+                    return good;
+                };
+                if (symbolic_ok && solver->refactorize(Kff) && (!bolts_ahead || find_next()) && by(*solver)) {
+                    solver_label = solver->label();
+                    return true;
                 }
                 if (bolts_ahead) return false;  // the caller solves again without the next stiffness
                 // This active set made the penalty-augmented system indefinite for the
@@ -4235,8 +4319,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (SolverKind k : {SolverKind::Ldlt, SolverKind::Lu}) {
                     auto alt = make_solver(k);
                     if (!alt->analyze(Kff) || !alt->factorize(Kff)) continue;
-                    out = alt->solve(rhs);
-                    if (out.size() != n_free) continue;
+                    if (!by(*alt)) continue;
                     solver_label = std::string(alt->label()) + " (fallback: " +
                                    solver->label() + " reported a non-positive pivot)";
                     res.conditioning_warning =
@@ -4378,7 +4461,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 problem.elastic_force = [&](const Eigen::VectorXd& u) {
                     std::memcpy(kval, base_values.data(), knnz * sizeof(double));
-                    return Eigen::VectorXd(Kff * u);
+                    Eigen::VectorXd force = Kff * u;
+                    whole_bolts.add(u, force);
+                    return force;
                 };
                 problem.solve = [&](const std::vector<Eigen::Matrix3d>& blocks, const Eigen::VectorXd& rhs,
                                     Eigen::VectorXd& out) {
@@ -4961,7 +5046,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         continue;
                     }
                     // d(energy)/ds along the step rises with s; the pairs add their own push.
-                    double slope = step.dot(Kff * at - tied), curve = step.dot(Kff * step);
+                    Eigen::VectorXd held = Kff * at, bent = Kff * step;
+                    whole_bolts.add(at, held);
+                    whole_bolts.add(step, bent);
+                    double slope = step.dot(held - tied), curve = step.dot(bent);
                     for (int p = 0; p < n_pairs; ++p)
                         if (gap(p) < 0.0) {
                             slope -= k(p) * travel(p) * (gap(p) - gap0(p));

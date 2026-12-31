@@ -99,8 +99,12 @@ struct BoltSeat {
 // the part of those faces that a seat covers.
 using FaceWeights = std::function<std::vector<double>(const std::unordered_set<int>&, const BoltSeat*)>;
 
-// Ties the bolt to its two seats, ready for the tightening solve.
-bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights,
+// How many nodes under each head of `bolts` bolts go into the matrix, which couples each with every other. The solver of a
+// static study makes up for what those leave out; that of the joint while it is shaken (TightJoint) does not.
+std::size_t seat_nodes_in_matrix(std::size_t bolts, bool shaken);
+
+// Ties the bolt to its two seats, ready for the tightening solve, with at most `in_matrix` nodes of each in FeaBolt::few.
+bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights, std::size_t in_matrix,
                FeaBolt& out, std::string& error);
 
 // The tightened and loaded joint as springs, for motions too small to open it or make it slide: every contact point that is
