@@ -42,12 +42,16 @@ public:
                 const std::vector<double>& displacement, const std::vector<double>& held_mpa, double E_mpa);
     // Of one shape, three numbers per node. Empty when it bends the part as a whole, or dents a flat or a thick wall.
     std::optional<CurvedWall> dented_by(const double* shape) const;
+    // The lowest `factor` that any shape could get here, from the walls alone. 1 without a thin curved one.
+    double least_factor() const;
 
 private:
+    struct Place;  // the wall behind a facet
     struct Facet {
         std::array<int, 3> nodes;
         std::array<double, 3> normal;  // outward, of length 1
     };
+    std::optional<Place> wall_at(const Facet& facet) const;  // empty when it is flat or thick
     const std::vector<double>& points_;
     const std::vector<int>& tets_;
     const std::vector<double>& displacement_;

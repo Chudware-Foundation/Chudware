@@ -766,11 +766,24 @@ fraction of this load. `design_load_factor` is an estimate of what a real part c
 
 Step 2 keeps the shape of the elastic part. One that yields may find an easier shape, so by itself the step reads a little high. It also says
 nothing about a place that yields without bending in the shape. So `design_load_factor` can lie above `yield_load_factor`, which goes by the
-highest stress anywhere, and both have to be checked. Every shape that was asked for goes through both steps and the lowest load counts, but only
-those are judged. A thin tube that bends first can hide a dent in its wall above them.
+highest stress anywhere, and both have to be checked. Every shape that was found goes through both steps and the lowest load counts.
+
+A part that bends first can hide a dent of a thin wall above the shapes that were asked for, and the dent can still give way first. So the search goes on:
+let `κ` be the lowest share that any wall of the part can get, read from its radius and thickness at up to 300 places on its round surfaces. A shape
+with the elastic factor `λ` keeps at least `κλ` of step 1, so once `κλ` of the highest shape found reaches the lowest load so far, no higher one can lower it by
+step 1. It ends at 40 shapes with the warning `wall_dents_not_all_judged` if that is not reached. Step 2 is not in this bound: a higher shape that bends the part only where it yields
+early can be missed. A tube of radius 20, wall 0.4 and length 378 mm in plastic (E 2000 MPa), held at one end and pressed on the other, bends at 0.273 of
+0.605 E t/R and its rim dents at 0.308, of which tests leave 0.678:
+
+| | Shapes asked for | `design_load_factor` without the search | With it |
+|---|---|---|---|
+| One tube | 1 or 2 | 0.273 | 0.209 |
+| One tube | 4 | 0.209 | 0.209 |
+| Two such tubes on a foot | 4 | 0.274 | 0.229 |
 
 **Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`,
 `buckling: a tube under outside pressure fails at von Mises' load`,
+`buckling: flat and thick walls have no share to lose`,
 `buckling: pressure on the end of a column does not hold it up`,
 `a load above a column buckles it sooner, and one that hangs below its top later`,
 `the work of a force on a rigid arm is exact to second order in the tilt of its face`,

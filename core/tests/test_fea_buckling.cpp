@@ -332,7 +332,11 @@ TEST_CASE("buckling: a thin round wall gets the lowest share that tests gave, a 
         REQUIRE_MESSAGE(r.ok, r.error);
         CHECK(r.load_factors[0] == doctest::Approx(expected).epsilon(within));
         const chudware::sim::CurvedWalls of(t.points, t.tets, 10, nu, r.reference_displacement, {}, E);
-        return of.dented_by(r.mode_shapes.data());
+        const auto wall = of.dented_by(r.mode_shapes.data());
+        // No shape can get less than what the walls alone say, and that is found without a shape.
+        CHECK(of.least_factor() < 0.9);
+        if (wall) CHECK(of.least_factor() <= wall->factor + 0.01);
+        return wall;
     };
     // 1 MPa on the end, which loses its hold.
     const auto pressed = [&](Tube& t, double R, double wall, double length) {
@@ -371,4 +375,22 @@ TEST_CASE("buckling: a thin round wall gets the lowest share that tests gave, a 
         const double inertia = kPi * R * R * R, area = 2 * kPi * R;
         CHECK_FALSE(walls(t, pressed(t, R, 1, length), {}, kPi * kPi * E * inertia / (4 * length * length * area), 0.03));
     }
+}
+
+TEST_CASE("buckling: flat and thick walls have no share to lose") {
+    const auto least = [](const Tube& t) {
+        const std::vector<double> still(t.points.size(), 0.0);
+        return chudware::sim::CurvedWalls(t.points, t.tets, 10, 0.3, still, {}, 200000).least_factor();
+    };
+    CHECK(least(tube(25, 5, 100, 32, 10)) == 1.0);   // five walls to the radius
+    CHECK(least(tube(25, 1, 100, 32, 10)) == doctest::Approx(0.67));  // 25: twisting is the worst for it, also beside a rim
+    CHECK(least(tube(50, 0.5, 50, 72, 14)) == doctest::Approx(0.581).epsilon(0.01));
+    Tube ball = tube(50, 0.5, 80, 72, 14);  // its height wound over a ball, 46 degrees up and down
+    for (std::size_t n = 0; n < ball.points.size(); n += 3) {
+        const double x = ball.points[n], y = ball.points[n + 1], up = (ball.points[n + 2] - 40) / 50, r = std::hypot(x, y);
+        ball.points[n] = x * std::cos(up), ball.points[n + 1] = y * std::cos(up), ball.points[n + 2] = r * std::sin(up);
+    }
+    CHECK(least(ball) == doctest::Approx(0.145).epsilon(0.01));  // a dome, NASA SP-8032
+    const std::vector<double> box{0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 0.1}, still(12, 0.0);
+    CHECK(chudware::sim::CurvedWalls(box, {0, 1, 2, 3}, 4, 0.3, still, {}, 200000).least_factor() == 1.0);
 }

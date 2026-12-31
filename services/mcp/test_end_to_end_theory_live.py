@@ -552,6 +552,26 @@ def test_outside_pressure_that_crushes_a_tube(tools):
     assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
 
 
+def test_a_tube_that_bends_first_is_still_judged_by_its_wall(tools):
+    """Euler for the bend, pi^2 E R^2 / (8 L^2) as a stress, with Engesser's shear (half of a thin tube carries it). The free rim dents a little above it, and of that load tests of real tubes
+    leave 0.76 (NASA SP-8007, equation 9). Only the bend was asked for."""
+    r, wall, length, plastic = 20.0, 0.8, 272.0, 2000.0
+    doc = _part(tools, "e2e long thin tube", _rod("Tube", r + wall / 2, length), _rod("Bore", r - wall / 2, length + 2, z=-1, mode="cut"))
+    area = 2 * math.pi * r * wall
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["bottom"], n_modes=1, load=[{"face": "top", "force": [0, 0, -10.0 * area]}],
+               material={"name": "plastic", "E_mpa": plastic, "nu": 0.35, "density_g_cm3": 1.2})
+    share = 1 - 0.901 * (1 - math.exp(-math.sqrt(r / wall) / 16))
+    euler, shear = math.pi**2 * plastic * r**2 / (8 * length**2), 0.5 * plastic / 2.7
+    assert 10.0 * out["critical_load_factor"] == pytest.approx(euler / (1 + euler / shear), rel=0.015)
+    dent = out["curved_wall"]
+    assert dent["mode"] > 1
+    assert dent["factor"] == pytest.approx(share, abs=0.01)
+    assert len(out["load_factors"]) == len(out["modes"]) == out["n_modes"] == dent["mode"]
+    assert out["design_load_factor"] == pytest.approx(dent["factor"] * out["load_factors"][-1], rel=0.002)
+    assert out["design_load_factor"] < 0.97 * out["critical_load_factor"]
+    assert not any(w.startswith("wall_dents_not_all_judged") for w in out.get("warnings") or [])
+
+
 def test_a_load_along_a_beam_changes_its_frequency(tools):
     """Clamped beam with a force N along it at its free end: (f / f0)^2 from the beam equation
     EI w(4) - N w(2) = rho A omega^2 w, with the derivatives in brackets, solved in core/tests/test_modal.cpp (loaded_beam)."""
