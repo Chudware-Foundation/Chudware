@@ -14,6 +14,7 @@ tiles carry four different pieces of information. Nothing here guesses visibilit
 """
 from __future__ import annotations
 
+import functools
 import math
 import os
 from typing import Callable, Optional
@@ -783,6 +784,7 @@ def greedy_select(metrics: dict, score_set: Callable, k: int = 4, *,
                     return True
         return False
 
+    @functools.cache            # every round asks again about the pairs of the rounds before
     def looks_same(i: int, j: int) -> bool:
         if keys[i] is not None and keys[j] is not None:
             if abs(_dot(keys[i][0], keys[j][0])) < math.cos(math.radians(30.0)):
@@ -991,14 +993,11 @@ def part_points(doc_id: str):
 def _view_summary(metrics: dict, v: int, roles: dict) -> dict:
     view = metrics["views"][v]
     faces = metrics.get("faces") or []
-    scored = []
-    for row in _rows(view).tolist():
-        fi = int(row[0])
-        if not 0 <= fi < len(faces):
-            continue
-        leg = float(row[2]) * float(_uf.legibility(float(row[3])))
-        if leg > 0.0:
-            scored.append((leg, fi, float(row[1]), float(row[3])))
+    rows = _rows(view)
+    legible = rows[:, 2] * _uf.legibility(rows[:, 3])
+    scored = [(leg, int(row[0]), row[1], row[3])
+              for leg, row in zip(legible.tolist(), rows.tolist())
+              if leg > 0.0 and 0 <= int(row[0]) < len(faces)]
     scored.sort(key=lambda s: (-s[0], s[1]))
     best = [{"sid": faces[fi].get("sid"), "ordinal": faces[fi].get("ordinal"),
              "legible_mm2": round(leg, 3), "mean_abs_cos": round(c, 3), "visible_px": int(px)}
