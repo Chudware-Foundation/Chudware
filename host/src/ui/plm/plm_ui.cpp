@@ -91,8 +91,13 @@ std::string plmAbsPath(AppState& st, const std::string& relPath) {
 void plmOpenItem(AppState& st, const std::string& relPath, const std::string& kind) {
     if (relPath.empty()) return;
     const std::string abs = plmAbsPath(st, relPath);
-    if (kind == "deliverable" || kind == "requirements") openExternalFile(abs);
-    else st.requestOpenPath = abs;
+    if (kind == "deliverable" || kind == "requirements") {
+        openExternalFile(abs);
+        return;
+    }
+    st.requestOpenPath = abs;
+    // Go to the design. Opening a drawing or a board moves on to its own workspace from here.
+    st.activeWorkspace = AppState::Workspace::Model;
 }
 
 void plmDrawIcon(ImDrawList* dl, const char* name, ImVec2 center, float size, ImU32 ink) {
