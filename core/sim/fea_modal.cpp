@@ -928,7 +928,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     std::optional<prof::phases::PhaseScope> phase(std::in_place, "solve.assemble");
     const int threads = chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(n_free < 60000 ? 4 : 8)).workers;
     const int npe = nodes_per_elem;
-    std::vector<Eigen::Triplet<double>> trips, mtrips;  // what springs, and in a part that turns attached masses, add to the elements
+    std::vector<Eigen::Triplet<double>> trips;  // what springs add to the elements
     Eigen::SparseMatrix<double> Kff, own_mass;          // the latter of the part, without the attached ones
     const MeshMatrix mesh(tets, npe, reduced, n_free);
     if (!mesh.every_axis(Kff) || !mesh.same_axis(own_mass)) {
@@ -1137,32 +1137,15 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 if (ra >= 0) moved_mass.row(ra) += feels, its_part.row(ra) += part;
                 if (held_row[dof] >= 0) held_moved.row(held_row[dof]) += feels.head<3>(), its_held_part.row(held_row[dof]) += part;
             }
-            for (std::size_t j = 0; turns && j < follow.size(); ++j) {
-                const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j] + turn[i].transpose() * inertia * turn[j];
-                const Eigen::Matrix3d out = -mass.mass_g * follow[i].transpose() * across * follow[j];
-                const Eigen::Matrix3d side = mass.mass_g * follow[i].transpose() * coriolis * follow[j];
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b) {
-                        const int ra = reduced[mass.tie.nodes[i] * 3 + a];
-                        const int rb = reduced[mass.tie.nodes[j] * 3 + b];
-                        if (ra < 0 || rb < 0) continue;
-                        mtrips.emplace_back(ra, rb, block(a, b));
-                        outward.emplace_back(ra, rb, out(a, b));
-                        sideways.emplace_back(ra, rb, side(a, b));
-                    }
-            }
         }
     }
-    Eigen::SparseMatrix<double> turning_mass;
-    if (turns) turning_mass = own_mass;
-    const MassMatrix Mff(turns ? turning_mass : own_mass, turns ? nullptr : &carried_by);
-    for (const auto& [entries, to] : {std::pair{&trips, &Kff}, {&mtrips, &turning_mass}}) {
-        if (entries->empty()) continue;
+    const MassMatrix Mff(own_mass, &carried_by);
+    if (!trips.empty()) {
         Eigen::SparseMatrix<double> more(n_free, n_free);
-        more.setFromTriplets(entries->begin(), entries->end());
-        *to += more;
-        to->makeCompressed();
-        std::vector<Eigen::Triplet<double>>().swap(*entries);
+        more.setFromTriplets(trips.begin(), trips.end());
+        Kff += more;
+        Kff.makeCompressed();
+        std::vector<Eigen::Triplet<double>>().swap(trips);
     }
     if (Kff.nonZeros() == 0 || Mff.own.nonZeros() == 0) {
         res.error = "fea_modal: no valid element stiffness or mass";
@@ -1422,13 +1405,18 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
 
     Eigen::SparseMatrix<double> C(turns ? n_free : 0, turns ? n_free : 0);
     if (turns) C.setFromTriplets(sideways.begin(), sideways.end());
+    // Without the pull that grows on what is attached, `Kff` is stiffer than the turning part. `spinning` has all of it.
+    std::optional<SpinProblem> spinning;
+    if (turns) spinning.emplace(Kff, Mff, C, w);
+    const std::string too_fast = "fea_modal: the part turns at or above its first critical speed, or buckles under its load. Its "
+                                 "frequencies are only solved below that.";
     const int most = fea_most_modes(n_dof);
     if (up_to_hz > 0.0 && !little_memory) {
         // The signs of the pivots of K - w^2 M say how many modes lie below w. A mode at w itself may fall on either side.
         const double w = 1e-3 * 2.0 * kPi * up_to_hz;
         double growth = 0.0;  // where the count holds is not asked here
         if (turns) {
-            res.modes_below = spin_modes_below(Kff, Mff.own, C, w, growth);
+            res.modes_below = spin_modes_below(*spinning, w, evscale, growth);
         } else {
             SupernodalLLT pivots;
             if (pivots.analyze(shifted_by(Kff, Mff, w * w), {}, Mff.border())) res.modes_below = count_below(pivots, Kff, Mff, w * w, evscale, growth);
@@ -1517,10 +1505,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             gives_way = pivots.info() == Eigen::Success && (pivots.vectorD().array() <= 0.0).any();
         }
         res.error = gives_way
-            ? turns ? "fea_modal: the part turns at or above its first critical speed, or buckles under its load. Its "
-                      "frequencies are only solved below that."
+            ? turns ? too_fast
                     : "fea_modal: the part buckles under this load, so it has no frequencies about its rest position. "
-              "A buckling study gives the load that it can carry."
+                      "A buckling study gives the load that it can carry."
             : "fea_modal: eigensolve did not converge";
         return res;
     }
@@ -1632,10 +1619,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         // One more than asked for shows where the next one is. A mode that these shapes leave out is looked for once more
         // from twice as many.
         for (int attempt = 0; attempt < 2; ++attempt) {
-            spun = spin_modes(Kff, Mff.own, C, evecs, std::min<int>(k + 1, static_cast<int>(evecs.cols())), cancel_token);
+            spun = spin_modes(*spinning, evecs, std::min<int>(k + 1, static_cast<int>(evecs.cols())), cancel_token);
             if (cancelled()) return cancel_result();
             if (!spun.ok) {
-                res.error = "fea_modal: the frequencies of the turning part did not converge";
+                res.error = spun.gives_way ? too_fast : "fea_modal: the frequencies of the turning part did not converge";
                 return res;
             }
             const Eigen::VectorXd squares = spun.omega.array().square();
@@ -1645,11 +1632,11 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             int missing = 0;
             res.all_counted = false;
             for (const double place : places) {
-                double growth = 0.0;
-                const int below = place > 0.0 ? spin_modes_below(Kff, Mff.own, C, std::sqrt(place), growth) : 0;
+                double off = 0.0;
+                const int below = place > 0.0 ? spin_modes_below(*spinning, std::sqrt(place), evscale, off) : 0;
                 if (cancelled()) return cancel_result();
                 const double nearest = (squares.array() - place).abs().minCoeff();
-                if (below < 0 || !(100.0 * std::numeric_limits<double>::epsilon() * growth * evscale < nearest)) continue;
+                if (below < 0 || !(off < nearest)) continue;
                 missing = below - static_cast<int>((squares.array() < place).count());
                 res.all_counted = missing == 0;
                 break;
@@ -1753,8 +1740,8 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                     double wrong = 0.0, all = 0.0;
                     for (const auto& [shapes, off] : {std::pair{&spun.now, &error}, {&spun.quarter, &later}}) {
                         const Eigen::VectorXd shape = shapes->col(order[m].second);
-                        const double whole = shape.dot(Kff * shape), strain = whole - shape.dot(by_load * shape);
-                        all += whole + evals(order[m].second) * shape.dot(Mff * shape);
+                        const double strain = shape.dot(Kff * shape) - shape.dot(by_load * shape);
+                        all += shape.dot(spinning->stiff(shape)) + evals(order[m].second) * shape.dot(Mff * shape);
                         if (strain > 0.0 && std::isfinite((*off)[m])) wrong += (*off)[m] * strain;
                     }
                     part = std::min(0.75, 2.0 * wrong / all);
@@ -1772,7 +1759,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             for (const Eigen::MatrixXd* shapes : {&spun.now, &spun.quarter}) {
                 const Eigen::VectorXd shape = shapes->col(order[m].second);
                 less += shape.dot(by_turning * shape);
-                all += shape.dot(Kff * shape) + evals(order[m].second) * shape.dot(Mff * shape);
+                all += shape.dot(spinning->stiff(shape)) + evals(order[m].second) * shape.dot(Mff * shape);
             }
             res.fixed_direction_hz.push_back(res.freqs_hz[m] * std::max(0.0, 1.0 - less / all));
         }

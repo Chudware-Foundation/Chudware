@@ -545,7 +545,18 @@ under random shaking within 0.3 %.
 
 Up to version 0.4.2 the unit hung on 250 nodes of its face. Between them the metal gave way, and where the mesh is fine each of them would leave a spot
 of high stress. With 50 kg on a steel cube of 60 mm, held below, and 102,000 nodes the twist read 2325 Hz, not 2487, and shaking stressed the cube with
-23 MPa, not 0.9. In a part that turns it still hangs on 250 nodes, because the unit counts there in two more matrices.
+23 MPa, not 0.9.
+
+**A mass on a part that turns** counts in `S` and `C` too ("A part that turns" above). `G` is again kept apart. Here it has only the three columns of the
+movement for each unit, because a unit with a size of its own is refused, and `Ω` is the matrix with `Ωu = ω × u`.
+1. `S` of the units is `G ΩΩᵀ Gᵀ` with `ΩΩᵀ = |ω|²(I − nnᵀ)`, and `C` is `2 G Ω Gᵀ`. Products with a shape need no more than that.
+2. With `H = GΩ` the stiffness is `A − H Hᵀ`, `A` the one of the part alone. Woodbury gives its inverse from that of `A`. By Schur's complement it is positive
+   definite just when `A` and the small matrix `1 − Hᵀ A⁻¹ H` are, so that matrix says whether the speed is critical.
+3. For the count at `λ`, the units add `−G (λ² + ΩΩᵀ − 2iλΩ) Gᵀ`. Since `Ωᵀ = −Ω`, the bracket is `(λ − iΩ)²`, and `iΩ` is Hermitian. So it is `−B B*` with
+   `B = G (λ − iΩ)`, which is what is left of `[[A − λ²M₀ + iλC₀, B], [B*, 1]]` when its last unknowns are eliminated. Both have as many negative eigenvalues. ∎
+
+Up to version 0.4.2 the unit hung on 250 nodes here too. The steel cube of 60 mm with 50 kg, 40,000 nodes and a speed too slow to matter read 2391 Hz for its twist, at rest
+2489. Now both read 2489. A disc of 5 kg on a shaft read 0.4 % low.
 
 **A force on the part.** A motor, an unbalanced wheel or a shaker pushes the part itself while its supports rest (`base_motion.force`).
 1. For a force `F e^{iωt}`, `M u″ + C u′ + K u = F e^{iωt}`, and with `u = Σ φ_i q_i` each `q_i` has `q_i = φ_iᵀF H_i / (m_i ω_i²)`,
@@ -666,6 +677,8 @@ gave answers up to four times wrong, depending on how the mesh was graded (secti
 [C++] `a mass on a turning shaft swings at its frequency at rest less and plus the speed, in circles`
 [C++] `a turning blade swings as fast as the theory of Southwell says, along and across its plane`
 [C++] `a mass that stands off the tip of a turning arm swings as the pull on it says`
+[C++] `a mass hangs on the whole of its face also in a part that turns`
+[C++] `the units on a turning part count in full for its modes, though they stand beside the matrices`
 [C++] `a mass on a wide face swings as if every node of the face carried it`
 [C++] `a shaken unit pushes on the whole of its face, not on a sample of its nodes`
 [C++] `the count with a border is that of the matrix with the masses which it stands for`

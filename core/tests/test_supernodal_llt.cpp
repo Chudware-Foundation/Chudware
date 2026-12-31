@@ -23,6 +23,7 @@
 #endif
 
 #include "sim/mass_matrix.h"
+#include "sim/spin_modes.h"
 #include "sim/supernodal_llt.h"
 
 using chudware::sim::SupernodalLLT;
@@ -457,6 +458,82 @@ TEST_CASE("the count with a border is that of the matrix with the masses which i
         CHECK(rel(supernodal_solve(llt, rhs).head(n), reference_solve(shifted(-1.0), rhs.head(n))) < 1e-10);
         CHECK_FALSE(llt.analyze(K, {0}, 3));
         CHECK_FALSE(llt.analyze(K, {}, n));
+    }
+}
+
+TEST_CASE("the units on a turning part count in full for its modes, though they stand beside the matrices") {
+    using Complex = std::complex<double>;
+    const SpMat K = tet10_box(4, 3, 3, 3, 5u);
+    const int n = static_cast<int>(K.rows());
+    SpMat own(n, n);
+    own.setIdentity();
+    std::mt19937 rng(4);
+    std::normal_distribution<double> nd;
+    Eigen::MatrixXd carried = Eigen::MatrixXd::Zero(n, 12);  // two units, one on every node and one on a few
+    for (int r = 0; r < n; ++r)
+        for (int c = 0; c < 3; ++c) {
+            carried(r, c) = 0.3 * nd(rng);
+            if (r / 3 < 20) carried(r, 6 + c) = 2.0 * nd(rng);
+        }
+    const chudware::sim::MassMatrix M(own, &carried);
+    const Eigen::MatrixXd mass = Eigen::MatrixXd(own) + carried * carried.transpose();
+    const auto first = [&](const Eigen::MatrixXd& stiff) {
+        return Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd>(stiff, mass);
+    };
+    const double lowest = std::sqrt(first(Eigen::MatrixXd(K)).eigenvalues()(0));
+    const Eigen::Vector3d axis = Eigen::Vector3d(1, -2, 0.5).normalized();
+    for (const double share : {0.0, 0.3, 0.9, 3.0}) {
+        CAPTURE(share);
+        const Eigen::Vector3d spin = share * lowest * axis;
+        Eigen::Matrix3d turn;
+        turn << 0, -spin(2), spin(1), spin(2), 0, -spin(0), -spin(1), spin(0), 0;
+        // The part alone has the mass 1 at every node.
+        std::vector<Eigen::Triplet<double>> softening, sideways;
+        const Eigen::Matrix3d pull = -turn * turn;
+        for (int i = 0; i < n; i += 3)
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) softening.emplace_back(i + a, i + b, -pull(a, b)), sideways.emplace_back(i + a, i + b, 2.0 * turn(a, b));
+        SpMat less(n, n), C(n, n);
+        less.setFromTriplets(softening.begin(), softening.end());
+        C.setFromTriplets(sideways.begin(), sideways.end());
+        SpMat softened = K + less;
+        softened.makeCompressed();
+        const chudware::sim::SpinProblem problem(softened, M, C, spin);
+
+        Eigen::MatrixXd stiff = Eigen::MatrixXd(softened), coriolis = Eigen::MatrixXd(C);
+        for (const int unit : {0, 6}) {
+            const Eigen::MatrixXd g = carried.middleCols(unit, 3);
+            stiff -= g * pull * g.transpose();
+            coriolis += 2.0 * g * turn * g.transpose();
+        }
+        const Eigen::VectorXd x = Eigen::VectorXd::Random(n);
+        CHECK((problem.stiff(x) - stiff * x).norm() < 1e-12 * (stiff * x).norm());
+        CHECK((problem.coriolis(x) - coriolis * x).norm() <= 1e-12 * (coriolis * x).norm());
+
+        const auto still = first(stiff);
+        const auto got = chudware::sim::spin_modes(problem, still.eigenvectors().leftCols(16), 8);
+        if (still.eigenvalues()(0) <= 0.0) {
+            CHECK(share == 3.0);
+            CHECK_FALSE(got.ok);
+            CHECK(got.gives_way);
+            continue;
+        }
+        CHECK(share < 3.0);
+        REQUIRE(got.ok);
+        // [K 0; 0 M] z = w [-iC M; M 0] z, whose positive w are the frequencies.
+        Eigen::MatrixXcd left = Eigen::MatrixXcd::Zero(2 * n, 2 * n), right = left;
+        left.topLeftCorner(n, n) = stiff.cast<Complex>(), left.bottomRightCorner(n, n) = mass.cast<Complex>();
+        right.topLeftCorner(n, n) = Complex(0, -1) * coriolis;
+        right.topRightCorner(n, n) = right.bottomLeftCorner(n, n) = mass.cast<Complex>();
+        const Eigen::VectorXd inverse = Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXcd>(right, left, Eigen::EigenvaluesOnly).eigenvalues();
+        const auto exact = [&](int mode) { return 1.0 / inverse(2 * n - 1 - mode); };
+        for (int m = 0; m < 8; ++m) CHECK(got.omega(m) == doctest::Approx(exact(m)).epsilon(1e-9));
+        for (const int below : {0, 1, 2, 5, 12, 40, n / 2}) {
+            const double omega = below == 0 ? 0.5 * exact(0) : 0.5 * (exact(below - 1) + exact(below));
+            double off = 0.0;
+            CHECK(chudware::sim::spin_modes_below(problem, omega, K.diagonal().mean(), off) == below);
+            CHECK(off > 0.0);
+        }
     }
 }
 

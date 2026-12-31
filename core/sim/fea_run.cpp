@@ -3522,11 +3522,9 @@ json resolve_mechanical_loads(
         nodes_per_elem, nodal_forces, notes, load_selections, "fea_static", report);
 }
 
-// Attached masses: bought parts the mesh does not contain, each tied to its face. In a modal solve the
-// coupling is a dense block over the nodes of the face. An even sample of `most_nodes` of them carries the
-// same mean motion without filling the factorization. Returns what is wrong, or "".
+// Attached masses: bought parts the mesh does not contain, each tied to every node of its face. Returns what is wrong, or "".
 std::string read_attached_masses(const json& study, const std::vector<double>& points, const std::vector<int>& tets,
-                                 int nodes_per_elem, std::size_t most_nodes, std::vector<FeaAttachedMass>& attached) {
+                                 int nodes_per_elem, std::vector<FeaAttachedMass>& attached) {
     if (study.contains("masses") && !study["masses"].is_array())
         return "masses must be a list";
     for (const auto& entry : study.value("masses", json::array())) {
@@ -3561,7 +3559,6 @@ std::string read_attached_masses(const json& study, const std::vector<double>& p
                                    [&](int id) { return !(node_w[id] > 0.0); }), nodes.end());
         std::vector<double> weights;
         for (int id : nodes) weights.push_back(node_w[id]);
-        even_sample(points, nodes, weights, most_nodes);
         auto tie = RemotePoint::build(points, nodes, weights);
         if (!tie)
             return where + " resolved to no face area on the mesh";
@@ -3587,7 +3584,7 @@ std::string deposit_body_loads(const json& study, const std::vector<double>& poi
     if (std::string bad = add_body_loads(loads, points, tets, nodes_per_elem, density_of, nodal_forces, sum); !bad.empty())
         return bad;
     std::vector<FeaAttachedMass> attached;
-    if (std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, points.size(), attached); !bad.empty())
+    if (std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, attached); !bad.empty())
         return bad;
     double attached_g = 0.0;
     for (const FeaAttachedMass& mass : attached) {
@@ -8578,7 +8575,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     const std::vector<int>& fixed_nodes = supports.fixed_nodes;
 
     std::vector<FeaAttachedMass> attached;
-    if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, body_loads.rpm != 0.0 ? 250 : points.size(), attached); !bad.empty())
+    if (const std::string bad = read_attached_masses(study, points, tets, nodes_per_elem, attached); !bad.empty())
         return json{{"ok", false}, {"error", "fea_modal: " + bad}};
 
     std::optional<SteadyLoad> steady_load;
@@ -8771,8 +8768,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 if (nodes != before) together(nodes);  // the six springs of a bolt join the same nodes
                 before = std::move(nodes);
             }
-            if (body_loads.rpm != 0.0)
-                for (const FeaAttachedMass& mass : attached) together(mass.tie.nodes);
             return coupled;
         }); !why.empty())
         return json{{"ok", false}, {"error", why}};

@@ -1088,6 +1088,31 @@ TEST_CASE("a mass on a turning shaft swings at its frequency at rest less and pl
     CHECK(fea_run_modal(s, 1).value("error", "").find("steady speed") != std::string::npos);
 }
 
+TEST_CASE("a mass hangs on the whole of its face also in a part that turns") {
+    // Up to 0.4.2 it hung on 250 nodes there. At a speed too slow to matter the twist of this cube read 2.1 % low.
+    const Box cube{0, 0, 0, 60, 60, 60};
+    json s = study({cube}, 6.0, 0.3);
+    json held = face(cube, 2, 0.0), top = face(cube, 2, 60.0);
+    held["tol_mm"] = top["tol_mm"] = 2.5;  // every node of both
+    s["fixtures"].push_back(held);
+    s["masses"] = json::array({{{"faces", top}, {"mass_g", 50000.0}}});
+    const json rest = frequencies(s, 4);
+    CHECK(rest["freqs_hz"][2].get<double>() == doctest::Approx(2489).epsilon(0.005));
+    s["rotation"] = {{"axis", {0, 0, 1}}, {"at", {30, 30, 0}}, {"rpm", 0.001}};
+    const json slow = frequencies(s, 4);
+    CHECK(slow["all_modes_counted"] == true);
+    for (std::size_t m = 0; m < 4; ++m) CHECK(slow["freqs_hz"][m].get<double>() == doctest::Approx(rest["freqs_hz"][m].get<double>()).epsilon(1e-6));
+    // The pair of bends splits by the speed. The twist does not feel it.
+    const double hz = 0.5 * (rest["freqs_hz"][0].get<double>() + rest["freqs_hz"][1].get<double>());
+    s["rotation"]["rpm"] = 60 * 0.4 * hz;
+    s["up_to_hz"] = 1.2 * hz;
+    const json fast = frequencies(s, 4);
+    MESSAGE("bend ", hz, " Hz, turning ", fast["freqs_hz"].dump());
+    CHECK(fast["freqs_hz"][0].get<double>() == doctest::Approx(0.6 * hz).epsilon(0.01));
+    CHECK(fast["freqs_hz"][1].get<double>() == doctest::Approx(1.4 * hz).epsilon(0.01));
+    CHECK(fast["freqs_hz"][2].get<double>() == doctest::Approx(rest["freqs_hz"][2].get<double>()).epsilon(0.01));
+}
+
 TEST_CASE("a turning blade swings as fast as the theory of Southwell says, along and across its plane") {
     CHECK(std::sqrt(turning_beam(0)) == doctest::Approx(3.51602).epsilon(1e-5));
     CHECK(std::sqrt(turning_beam(4)) == doctest::Approx(5.5850).epsilon(1e-4));    // Wright and others, 1982

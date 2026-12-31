@@ -5766,3 +5766,7 @@ shape bends the part there. It can lie above `yield_load_factor` when only a sma
 - `curved_wall: {mode, radius_mm, thickness_mm, factor, rule, at_mm}` is there when such a wall sets it: the shape, the wall, that share and where it comes from.
 - `design_temperature: {min_c, max_c}` stands beside `critical_temperature`, for the rise times `design_load_factor`.
 - Warnings: `thin_curved_wall:`, `yields_before_buckling:` as before, and `yielding_lowers_buckling:` when the part buckles first but close to yielding.
+
+## An attached mass on a part that turns (append-only, 2026-12-31)
+
+`sim_run_modal` with `rotation` also ties each of `masses` to every node of its faces, no longer to 250 of them. The requests and replies stay as they are.
