@@ -627,7 +627,7 @@ the printability checks take 2.7 s instead of 3.3 s, and a detailed check of a t
 The bridge check looked at the whole grid of rays once for every layer that holds a ceiling. A flat underside in a
 slightly tilted build direction crosses hundreds of layers, so an ordinary plate could take minutes. The spans and the
 nearest anchors now come from the ceiling cells themselves, for all layers at once. Cylinder fits take the faces with
-equally many triangles together, and the rays skip triangles between cell centres and are shared among the threads.
+equally many triangles together, and the rays skip triangles between cell centres.
 Complete `analyze_printability` answers on a busy computer:
 
 | Part, FDM | Direction | Before | After |
@@ -638,6 +638,14 @@ Complete `analyze_printability` answers on a busy computer:
 
 The bridge check alone, over 13 directions of a part with rounded edges, takes 6.5 s instead of 71 s. All 46 answers
 that were compared are the same.
+
+The rays look for the grid cells below each triangle. In every column of the grid the span of a triangle now follows
+from the straight lines through its edges, instead of clipping each edge to the column, which took five times as many
+array operations. Threads gained only a tenth on top of that and lost time on a busy computer, so the rays use one. The
+bounds of all triangles are worked out once per build direction, and corner by corner: NumPy reduces a short axis of
+three about fifteen times slower. For 1,000 components with 3.1 million triangles `analyze_printability` takes 8.4 s
+instead of 11.5 s on an idle laptop. Forty-four answers in five directions, for plastic and metal, are the same, and so
+are the rays through 1,800 random meshes with slivers and nearly vertical edges.
 
 ### Stress risers around holes
 

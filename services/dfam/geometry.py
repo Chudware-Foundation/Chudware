@@ -11,7 +11,6 @@ are capped without constructing a triangle-by-sample matrix.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cached_property
 import math
@@ -22,7 +21,7 @@ from numpy.typing import ArrayLike
 
 from services.mcp import core_bridge
 
-from .mesh import PrintMesh
+from .mesh import PrintMesh, row_lengths
 from .params import frame_for_build_dir
 
 _PAIR_LIMIT = 32768  # small enough for the working arrays of a batch to stay in cache
@@ -39,15 +38,30 @@ class BuildGeometry:
         self.triangles = self.vertices[mesh.triangles]
         cross = np.cross(self.triangles[:, 1] - self.triangles[:, 0],
                          self.triangles[:, 2] - self.triangles[:, 0])
-        lengths = np.linalg.norm(cross, axis=1)
+        lengths = row_lengths(cross)
         self.areas = lengths * 0.5
         self.normals = np.divide(cross, lengths[:, None], out=np.zeros_like(cross),
                                  where=lengths[:, None] > 0)
-        self.centroids = self.triangles.mean(axis=1)
+        # One corner after the other: many times faster than a reduction over the three.
+        a, b, c = (self.triangles[:, i] for i in range(3))
+        self.centroids = (a + b + c) / 3
         self.bounds = np.stack((self.vertices.min(axis=0), self.vertices.max(axis=0)))
 
     def model_points(self, points: ArrayLike) -> np.ndarray:
         return (np.asarray(points, dtype=float) + [0., 0., self.z_min]) @ self.rotation
+
+    @cached_property
+    def triangle_bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """(lowest, highest) corner of every triangle, one row per axis."""
+        a, b, c = (self.triangles[:, i].T for i in range(3))
+        return (np.ascontiguousarray(np.minimum(np.minimum(a, b), c)),
+                np.ascontiguousarray(np.maximum(np.maximum(a, b), c)))
+
+    @cached_property
+    def triple_products(self) -> np.ndarray:
+        """Six times the signed volume between every triangle and the origin; together, of the part."""
+        a, b, c = (self.triangles[:, i] for i in range(3))
+        return np.einsum("ij,ij->i", a, np.cross(b, c))
 
     @cached_property
     def welded_vertices(self) -> np.ndarray:
@@ -105,30 +119,33 @@ def _expand(counts):
 
 def _covered_cells(projected, lower, upper, cell, origin):
     """Yield ``(triangle, x index, y index)`` batches holding every cell centre a projected
-    triangle covers. Each x column of a triangle contributes only the y span the triangle has
-    there, so a long thin diagonal triangle does not visit its whole bounding box."""
-    slack = 1e-6 * cell  # far beyond the edge test's tolerance; the caller decides exactly
+    counterclockwise triangle covers. Each x column of a triangle contributes only the y span the
+    triangle has there, so a long thin diagonal triangle does not visit its whole bounding box."""
+    # An edge towards +x lies below the triangle, one towards -x above it. Its height, in cells,
+    # is start + slope * local in the column `local` steps after the triangle's first.
+    x = origin[0] + (lower[:, 0] + .5) * cell
+    below, above = [], []
+    for a, b in ((1, 2), (2, 0), (0, 1)):
+        ax, ay = projected[:, a, 0], projected[:, a, 1]
+        run = projected[:, b, 0] - ax
+        level = np.abs(run) > 1e-9 * cell  # the bounding box holds the others
+        slope = np.divide(projected[:, b, 1] - ay, run, out=np.zeros_like(run), where=level)
+        start = (ay + slope * (x - ax) - origin[1]) / cell - .5
+        slack = 1e-6 * (1 + np.abs(slope))  # far beyond the edge test's tolerance; the caller decides exactly
+        under, over = level & (run > 0), level & (run < 0)
+        below.append((np.where(under, start - slack, -np.inf), np.where(under, slope, 0.)))
+        above.append((np.where(over, start + slack, np.inf), np.where(over, slope, 0.)))
     for item, local in _expand(upper[:, 0] - lower[:, 0] + 1):
-        ix = lower[item, 0] + local
-        x = origin[0] + (ix + .5) * cell
-        low, high = np.full(len(item), np.inf), np.full(len(item), -np.inf)
-        for a, b in ((1, 2), (2, 0), (0, 1)):
-            ax, ay, bx, by = (projected[item, i, j] for i, j in ((a, 0), (a, 1), (b, 0), (b, 1)))
-            run = bx - ax
-            meets = (np.maximum(ax, bx) >= x - slack) & (np.minimum(ax, bx) <= x + slack)
-            for side in (x - slack, x + slack):
-                t = np.clip(np.divide(side - ax, run, out=np.zeros_like(run), where=run != 0), 0., 1.)
-                y = ay + t * (by - ay)
-                low = np.where(meets, np.minimum(low, y), low)
-                high = np.where(meets, np.maximum(high, y), high)
-            level = meets & (run == 0)
-            low = np.where(level, np.minimum(low, np.minimum(ay, by)), low)
-            high = np.where(level, np.maximum(high, np.maximum(ay, by)), high)
-        some = low <= high
-        item, ix, low, high = item[some], ix[some], low[some], high[some]
-        first = np.maximum(np.ceil((low - slack - origin[1]) / cell - .5).astype(np.int64), lower[item, 1])
-        end = np.minimum(np.floor((high + slack - origin[1]) / cell - .5).astype(np.int64), upper[item, 1])
-        for column, step in _expand(np.maximum(end - first + 1, 0)):
+        low, high = lower[item, 1].astype(float), upper[item, 1].astype(float)
+        for start, slope in below:
+            np.maximum(low, start[item] + slope[item] * local, out=low)
+        for start, slope in above:
+            np.minimum(high, start[item] + slope[item] * local, out=high)
+        first, count = np.ceil(low), np.floor(high) - np.ceil(low) + 1
+        some = np.flatnonzero(count > 0)
+        item, ix = item[some], lower[item[some], 0] + local[some]
+        first = first[some].astype(np.int64)
+        for column, step in _expand(count[some].astype(np.int64)):
             yield item[column], ix[column], first[column] + step
 
 
@@ -156,13 +173,16 @@ class DepthPeel:
 
 def _peel(geom, cell, shape, origin):
     triangles = geom.triangles
-    lower = np.ceil((triangles[:, :, :2].min(axis=1) - origin) / cell - .5).astype(np.int64)
-    upper = np.floor((triangles[:, :, :2].max(axis=1) - origin) / cell - .5).astype(np.int64)
-    lower = np.maximum(lower, 0)
-    upper = np.minimum(upper, np.asarray(shape) - 1)
+    active = np.abs(geom.normals[:, 2]) > 1e-12
+    lower, upper = [], []
+    for axis in range(2):
+        low, high = (corner[axis] for corner in geom.triangle_bounds)
+        lower.append(np.maximum(np.ceil((low - origin[axis]) / cell - .5).astype(np.int64), 0))
+        upper.append(np.minimum(np.floor((high - origin[axis]) / cell - .5).astype(np.int64), int(shape[axis]) - 1))
+        active &= lower[axis] <= upper[axis]
     # Most triangles of a fine mesh lie between the cell centres.
-    active = np.flatnonzero((np.abs(geom.normals[:, 2]) > 1e-12) & (lower <= upper).all(axis=1))
-    lower, upper = lower[active], upper[active]
+    active = np.flatnonzero(active)
+    lower, upper = (np.stack([side[active] for side in sides], axis=1) for sides in (lower, upper))
     # Make the projected triangles CCW, independently of the outward Z sign.
     projected = triangles[active]
     flip = geom.normals[active, 2] < 0
@@ -171,13 +191,8 @@ def _peel(geom, cell, shape, origin):
     for a, b in ((1, 2), (2, 0), (0, 1)):
         edge = projected[:, b, :2] - projected[:, a, :2]
         edges.append((edge[:, 0], edge[:, 1], projected[:, a, 0], projected[:, a, 1],
-                      1e-12 * np.maximum(1., np.linalg.norm(edge, axis=1) * cell),
+                      1e-12 * np.maximum(1., row_lengths(edge) * cell),
                       (edge[:, 1] > 0) | ((edge[:, 1] == 0) & (edge[:, 0] < 0))))
-
-    def hits(first, stop):
-        return [found for batch in _covered_cells(projected[first:stop], lower[first:stop], upper[first:stop],
-                                                  cell, origin)
-                if (found := crossings(first + batch[0], *batch[1:])) is not None]
 
     def crossings(item, ix, iy):
         x, y = origin[0] + (ix + .5) * cell, origin[1] + (iy + .5) * cell
@@ -195,15 +210,8 @@ def _peel(geom, cell, shape, origin):
         return (ix[inside] * int(shape[1]) + iy[inside],
                 sum(weights[a] * projected[item, a, 2] for a in range(3)) / sum(weights), active[item])
 
-    # Equal shares of the columns to visit; the sort below makes the order of the shares irrelevant.
-    columns = np.cumsum(upper[:, 0] - lower[:, 0] + 1)
-    shares = min(8, os.cpu_count() or 1, 1 + int(columns[-1]) // _PAIR_LIMIT) if len(columns) else 1
-    cuts = [0, *np.searchsorted(columns, columns[-1:] * np.arange(1, shares) / shares).tolist(), len(active)]
-    if shares > 1:
-        with ThreadPoolExecutor(shares) as pool:
-            found = [hit for part in pool.map(hits, cuts, cuts[1:]) for hit in part]
-    else:
-        found = hits(0, len(active))
+    found = [found for batch in _covered_cells(projected, lower, upper, cell, origin)
+             if (found := crossings(*batch)) is not None]
     if not found:
         empty = np.empty(0, dtype=np.int64)
         return DepthPeel(cell, tuple(map(int, shape)), np.asarray(origin), empty,

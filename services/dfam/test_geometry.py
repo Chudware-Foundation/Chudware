@@ -227,14 +227,43 @@ def test_patches_fitted_together_match_one_at_a_time():
             np.testing.assert_allclose(fit["center"], alone["center"], atol=1e-10)
 
 
-def test_peel_is_the_same_in_shares(monkeypatch):
+def test_peel_is_the_same_in_smaller_batches(monkeypatch):
     rng = np.random.default_rng(5)
     corners = rng.uniform(0, 40, (400, 1, 3)) + rng.normal(size=(400, 3, 3)) * rng.choice([.1, 2, 15], (400, 1, 1))
     geom = BuildGeometry(PrintMesh.from_arrays(corners.reshape(-1, 3), np.arange(1200).reshape(-1, 3)))
     whole = depth_peel(geom, cell=.4)
     monkeypatch.setattr(geometry, "_PAIR_LIMIT", 500)
-    monkeypatch.setattr(geometry.os, "cpu_count", lambda: 5)
-    shared = depth_peel(geom, cell=.4)
+    batches = depth_peel(geom, cell=.4)
     assert len(whole.z) > 5000
     for name in ("cells", "z", "tri", "sign", "_crossing_winding", "_active_surface"):
-        np.testing.assert_array_equal(getattr(shared, name), getattr(whole, name))
+        np.testing.assert_array_equal(getattr(batches, name), getattr(whole, name))
+
+
+def test_covered_cells_miss_none_of_a_triangle():
+    """Slivers, edges along the grid and nearly vertical edges, against every cell of the grid."""
+    rng = np.random.default_rng(8)
+    corners = rng.uniform(0, 12, (240, 3, 2))
+    corners[:60, 1] = corners[:60, 0] + rng.normal(size=(60, 2)) * 10. ** rng.uniform(-9, 0, (60, 1))
+    corners[60:120, 1, 0] = corners[60:120, 0, 0] + rng.choice([0, 1e-13, 1e-10, 1e-7], 60)
+    corners[120:180] = np.round(corners[120:180] * 4) / 4
+    a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
+    turn = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]
+    corners[turn < 0] = corners[turn < 0][:, [0, 2, 1]]
+    corners = corners[turn != 0]
+    cell, shape = .5, 24
+    lower = np.maximum(np.ceil(corners.min(axis=1) / cell - .5).astype(np.int64), 0)
+    upper = np.minimum(np.floor(corners.max(axis=1) / cell - .5).astype(np.int64), shape - 1)
+    visited = np.zeros((len(corners), shape, shape), dtype=int)
+    inside_box = (lower <= upper).all(axis=1)
+    ids = np.flatnonzero(inside_box)
+    for item, ix, iy in geometry._covered_cells(corners[ids], lower[ids], upper[ids], cell, np.zeros(2)):
+        np.add.at(visited, (ids[item], ix, iy), 1)
+    centre = (np.arange(shape) + .5) * cell
+    x, y = centre[None, :, None], centre[None, None, :]
+    covered = np.ones(visited.shape, dtype=bool)
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        p, q = corners[:, i, :, None, None], corners[:, j, :, None, None]
+        covered &= (q[:, 0] - p[:, 0]) * (y - p[:, 1]) - (q[:, 1] - p[:, 1]) * (x - p[:, 0]) >= 0
+    assert visited.max() == 1
+    assert covered.sum() > 5000 and visited[covered].all()
+    assert visited.sum() < 1.02 * covered.sum()  # and hardly any that it does not cover
