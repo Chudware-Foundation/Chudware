@@ -44,6 +44,7 @@ and on which side.
 | Yielding | With a yield strength of its own in the yielding law, stress and safety factor followed the one of the material | Either | 0.4.2 and older | after 0.4.2 |
 | Wind tunnel | The run could stop before vortices had grown behind a body: the drag of a long bar at Re 100 read 9 % too low | Unsafe | 0.4.2 and older | after 0.4.2 |
 | Modal, buckling | Parts of thin walls with sharp inner corners, on the default mesh. The stated mesh error covered it | Unsafe: frequencies up to 1.6 %, buckling loads up to 1.6 % too high | 0.4.2 and older | after 0.4.2 |
+| Static, fatigue | Parts of thin walls with sharp inner corners, on the default mesh | Unsafe: movement up to 2.5 % and stress away from the corner up to 10 % too low. The marked stress in the corner itself has no limit and now reads higher | 0.4.2 and older | after 0.4.2 |
 | All structural | A finer mesh setting could leave one layer of elements in a wall that had two on a coarser one | Unsafe: frequencies 1.2 % higher instead of lower | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

@@ -8153,7 +8153,18 @@ static nlohmann::json fea_run_static_impl(
     return out;
 }
 
+// Beside sharp inner corners elements of one size miss much of the strain (mesher.cpp, refine_inner_corners). The whole part then
+// reads too stiff: it moves too little, the stress near such corners reads low, the frequencies and the buckling load read high.
+static json with_finer_corners(json study) {
+    study["inner_corner_ratio"] = 4.0;
+    return study;
+}
+static bool lacks_finer_corners(const json& study) {
+    return study.is_object() && study.contains("step_path") && !study.contains("inner_corner_ratio");
+}
+
 nlohmann::json fea_run_static(const nlohmann::json& study) {
+    if (lacks_finer_corners(study)) return fea_run_static(with_finer_corners(study));
     try {
         return fea_run_static_impl(study, {});
     } catch (const nlohmann::json::exception& e) {
@@ -8166,6 +8177,7 @@ nlohmann::json fea_run_static(const nlohmann::json& study) {
 namespace detail {
 nlohmann::json fea_run_static_with_cancel_token(
     const nlohmann::json& study, const SimCancelToken& token) {
+    if (lacks_finer_corners(study)) return fea_run_static_with_cancel_token(with_finer_corners(study), token);
     try {
         return fea_run_static_impl(study, token);
     } catch (const nlohmann::json::exception& e) {
@@ -8214,16 +8226,6 @@ static std::vector<double> same_motion_hz(const FeaModalResult& of, const FeaMod
         if (share > 0.5) out[static_cast<std::size_t>(m)] = std::sqrt(square / share);
     }
     return out;
-}
-
-// The frequencies and the buckling load come from the stiffness of the whole part, which elements beside sharp inner corners
-// read too high (mesher.cpp, refine_inner_corners).
-json with_finer_corners(json study) {
-    study["inner_corner_ratio"] = 4.0;
-    return study;
-}
-bool lacks_finer_corners(const json& study) {
-    return study.is_object() && study.contains("step_path") && !study.contains("inner_corner_ratio");
 }
 
 nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {

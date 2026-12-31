@@ -61,7 +61,8 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   <key>_note beside the value and summary.loose_elements.elsewhere for the rest of the part,
   quote both, or re-solve finer.
   An inner_corner_peak warning means the peak lies at an inner edge drawn without a radius. The
-  exact stress there has no limit, so a finer mesh only raises it. Judge the part by
+  exact stress there has no limit, so a finer mesh only raises it, and the elements there are
+  always finer than the rest. Judge the part by
   summary.inner_corner.elsewhere and say what was left out (left_out_mm); to judge the corner
   itself, add its real fillet and solve again.
   When one of several picked faces lies wholly on such elements the numbers stay, but fos_note

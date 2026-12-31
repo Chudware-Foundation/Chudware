@@ -26,7 +26,6 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -112,22 +111,43 @@ struct Part {
             {"fixtures", json::array({fixed})},
             {"loads", json::array({{{"faces", pushed}, {"type", "force"}, {"vector", vec(force)}}})}};
   }
-  // How many elements the mesh of a study puts along the inner edge of the bracket.
-  std::size_t elements_along_edge(double size_mm) const {
+  struct Edge {
+    double size_mm;     // cube root of the mean volume of the elements that touch the inner edge
+    double stress_mpa;  // mean von Mises over the middle of the edge: one node alone scatters with its elements
+  };
+  Edge along_edge(double size_mm, const json& solved) const {
     MeshOptions options;
     options.order = 2;
     options.target_size_mm = size_mm;
+    options.inner_corner_ratio = 4.0;  // as every study does
     const MeshOut mesh = mesh_step(path.string(), options);
     REQUIRE_MESSAGE(mesh.ok, mesh.error);
-    std::set<int> corners;
-    for (std::size_t e = 0; e < mesh.tets.size(); e += 10)
+    const auto stress = solved["von_mises"].get<std::vector<double>>();
+    REQUIRE(3 * stress.size() == mesh.points.size());
+    const auto on_edge = [](const gp_Pnt& q) { return std::hypot(q.X() - 10.0, q.Y() - 10.0) < 1e-6; };
+    double volume = 0.0, sum = 0.0;
+    int count = 0, nodes = 0;
+    for (std::size_t i = 0; i < stress.size(); ++i) {
+      const gp_Pnt q = local({mesh.points[3 * i], mesh.points[3 * i + 1], mesh.points[3 * i + 2]});
+      if (!on_edge(q) || std::abs(q.Z() - kDepth / 2) > 0.3 * kDepth) continue;
+      sum += stress[i];
+      ++nodes;
+    }
+    for (std::size_t e = 0; e < mesh.tets.size(); e += 10) {
+      gp_Pnt q[4];
+      bool touches = false;
       for (std::size_t k = 0; k < 4; ++k) {
         const double* p = &mesh.points[static_cast<std::size_t>(mesh.tets[e + k]) * 3];
-        const gp_Pnt q = local({p[0], p[1], p[2]});
-        if (std::hypot(q.X() - 10.0, q.Y() - 10.0) < 1e-6) corners.insert(mesh.tets[e + k]);
+        q[k] = local({p[0], p[1], p[2]});
+        touches = touches || on_edge(q[k]);
       }
-    REQUIRE(corners.size() > 1);
-    return corners.size() - 1;
+      if (!touches) continue;
+      volume += std::abs(gp_Vec(q[0], q[1]).DotCross(gp_Vec(q[0], q[2]), gp_Vec(q[0], q[3]))) / 6.0;
+      ++count;
+    }
+    REQUIRE(count > 0);
+    REQUIRE(nodes > 3);
+    return {std::cbrt(volume / count), sum / nodes};
   }
   // Held at the end of one leg, pushed across the end of the other, so the corner bends open.
   json bent(double size_mm) const {
@@ -204,7 +224,8 @@ TEST_CASE("inner edges come from the drawing, with their angle") {
 
 TEST_CASE("a peak at a sharp inner corner is marked, rises as the theory says, and the rest settles") {
   const Part part(bracket(), "chudware_inner_corner_l.step");
-  std::vector<double> peak, rest;
+  std::vector<double> peak, rest, moved;
+  std::vector<Part::Edge> edge;
   for (const double size : {4.0, 2.0, 1.0}) {
     CAPTURE(size);
     const json out = solve(part.bent(size));
@@ -227,17 +248,22 @@ TEST_CASE("a peak at a sharp inner corner is marked, rises as the theory says, a
     CHECK(out["hot_spots"][0]["at_inner_corner"] == true);
     peak.push_back(summary["max_von_mises_mpa"]);
     rest.push_back(corner["elsewhere"]["max_von_mises_mpa"]);
+    edge.push_back(part.along_edge(size, out));
+    moved.push_back(summary["max_disp_mm"]);
     MESSAGE("h ", size, " mm: peak ", peak.back(), " MPa, elsewhere ", rest.back(), " MPa beyond ",
             corner["left_out_mm"].get<double>(), " mm, movement ", summary["max_disp_mm"].get<double>());
     CHECK(rest.back() < peak.back());
   }
-  // 37.1 % per halving of the elements along the edge. One step scatters with their shape; all of them together do not.
   for (std::size_t i = 1; i < peak.size(); ++i) CHECK(peak[i] / peak[i - 1] > 1.15);
-  const double finer = static_cast<double>(part.elements_along_edge(1.0)) / static_cast<double>(part.elements_along_edge(4.0));
+  // 37.1 % per halving of the elements at the edge.
+  const double finer = edge.front().size_mm / edge.back().size_mm, higher = edge.back().stress_mpa / edge.front().stress_mpa;
+  MESSAGE("elements at the edge ", finer, " times smaller, the stress along it ", higher, " times higher");
   CHECK(finer > 3.0);
-  CHECK(peak.back() / peak.front() == doctest::Approx(std::pow(finer, std::log2(1.371))).epsilon(0.05));
-  // From 2 mm on, the elements at the edge lie inside 0.4 of the wall, or nearly.
-  CHECK(rest[2] == doctest::Approx(rest[1]).epsilon(0.06));
+  CHECK(higher == doctest::Approx(std::pow(finer, std::log2(1.371))).epsilon(0.08));
+  // Coarse elements in the corner alone made this 1 % too stiff.
+  CHECK(moved.front() == doctest::Approx(moved.back()).epsilon(0.006));
+  // The elements at the edge lie inside 0.4 of the wall from the first mesh on.
+  for (const double r : rest) CHECK(r == doctest::Approx(rest.back()).epsilon(0.05));
 }
 
 TEST_CASE("the same corner with a radius settles and is not marked") {
@@ -262,12 +288,16 @@ TEST_CASE("a turned part is marked at the same place") {
 }
 
 TEST_CASE("stress that runs along an inner edge has a real value") {
-  // The L pulled along its length: 1000 N over 700 mm2, the same everywhere.
+  // The L pulled along its length: 1000 N over 700 mm2, the same everywhere. With no sideways shrinking, or the held
+  // end would hinder it and put a real peak on the edge.
   const Part part(bracket(), "chudware_inner_corner_pull.step");
   const json end = part.face(gp_Pnt(0, 0, 0), gp_Vec(40, 0, 0), gp_Vec(0, 40, 0), gp_Vec(0, 0, -1));
   json other = part.face(gp_Pnt(0, 0, kDepth), gp_Vec(40, 0, 0), gp_Vec(0, 40, 0), gp_Vec(0, 0, 1));
-  const json out = solve(part.study(2.0, end, other, gp_Vec(0, 0, 1000)));
+  json pull = part.study(2.0, end, other, gp_Vec(0, 0, 1000));
+  pull["material"]["nu"] = 0.0;
+  const json out = solve(pull);
   unmarked(out);
+  CHECK(out["summary"]["max_von_mises_mpa"].get<double>() == doctest::Approx(1000.0 / 700.0).epsilon(1e-3));
 }
 
 TEST_CASE("a peak away from the inner corner is the part's own") {

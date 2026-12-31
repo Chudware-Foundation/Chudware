@@ -150,7 +150,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /116: frequencies of large models without a factor of the stiffness, on finer meshes than memory allowed before.
 // /114: contact pressure at a rim from a wider slope, and its stated loss from how steeply it rises.
 // /117: smaller elements beside sharp inner corners for frequencies and buckling; box-shaped thin parts keep two layers in each wall.
-constexpr const char* kCacheSchema = "chudware-simcache/117";
+// /118: smaller elements beside sharp inner corners in static studies too.
+constexpr const char* kCacheSchema = "chudware-simcache/118";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

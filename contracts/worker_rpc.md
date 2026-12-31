@@ -5726,6 +5726,6 @@ failure with an error that ends in the same words.
 
 ## Smaller elements beside sharp inner corners (append-only, 2026-12-30)
 
-`sim_run_modal` and `sim_run_buckling` of a STEP part with ten-node elements make the elements beside sharp inner corners up to four times smaller, so they have more
+`sim_run_static`, `sim_run_fatigue`, `sim_run_modal` and `sim_run_buckling` of a STEP part with ten-node elements make the elements beside sharp inner corners up to four times smaller, so they have more
 nodes than a mesh made without a study. `inner_corner_ratio?: number` in the study asks for another ratio, and 0 leaves them as they are. The other studies take the same key
 and do nothing without it. The mesh note says which ratio was reached: it ends earlier at 100,000 elements or where memory asks for fewer.

@@ -1520,7 +1520,7 @@ warned about, but the mode that the warning names need not be the first such one
 **Sharp inner corners.** Where two walls meet in a sharp inner corner, the stress has no limit, and what the elements miss there falls only about as fast as they
 shrink: half the size, half the error, for eight times the elements. In parts of thin walls that was most of the error. A sheet of 200 × 150 × 1 mm without such a corner
 read 0.04 % too high, an open box 1.5 % or more. So frequency and buckling studies halve the elements beside such edges until they are four times
-smaller. Their number goes with the length of the edges, so this costs up to five times the nodes. It stops earlier at 100,000 elements (or twice those before), or
+smaller, and [static studies](#sharp-inner-corners) do too. Their number goes with the length of the edges, so this costs up to five times the nodes. It stops earlier at 100,000 elements (or twice those before), or
 where the memory asks for fewer. Aluminium parts held at one face, six modes, default mesh:
 
 | Part | Before: nodes, stated | Now: nodes, stated | The frequencies fell by |
@@ -1586,11 +1586,14 @@ The peak stress at a sharp inward corner has no finite value (A8), however exact
 the corner alone sets how fast it rises (Williams 1952): 37.1 % for each halving of the elements at a right
 angle. An L bracket with 10 mm walls, held at one end and bent open at the other:
 
-| Elements | Peak at the inner edge | Rise | Peak in the rest of the part |
-|---|---|---|---|
-| 4 mm | 130.6 MPa | | 110.3 MPa |
-| 2 mm | 179.1 MPa | 37 % | 114.6 MPa |
-| 1 mm | 221.2 MPa | 24 % | 114.2 MPa |
+| Elements | Peak at the inner edge | Rise | Peak in the rest of the part | Movement |
+|---|---|---|---|---|
+| 4 mm | 235.3 MPa | | 118.1 MPa | 0.1850 mm |
+| 2 mm | 340.6 MPa | 45 % | 116.3 MPa | 0.1856 mm |
+| 1 mm | 499.8 MPa | 47 % | 114.1 MPa | 0.1858 mm |
+
+The highest single node scatters with the shape of its elements. The mean stress along the middle of the edge rises 1.98 times while the elements there get 3.9 times
+smaller; the angle asks for 1.86 times.
 
 With a 4 mm radius in the corner the peak settles, at 157.3 and then 159.0 MPa.
 
@@ -1602,6 +1605,20 @@ the edge, where the stress rises again, stays in. The convergence study never ca
 - The values for the rest serve a ductile part under a steady load. A brittle part, or one under a changing
   load, cracks at such a corner first: draw its real radius and solve again.
 - Not marked: point loads, the edges of a fixed face, and the edge where two bonded bodies meet.
+
+The elements beside such an edge are up to four times smaller than the others, in static, fatigue, frequency and buckling studies of a STEP part. That is not for the
+peak, which has no value, but for the rest: a corner with coarse elements makes the whole part too stiff. Aluminium parts held at one face and pushed at another,
+default mesh:
+
+| Part | Nodes | Movement | Against the finest mesh | Peak off the corner, and from which distance |
+|---|---|---|---|---|
+| Clevis, 5 mm, one size | 17,617 | 0.1902 mm | 1.6 % low | 53.1 MPa from 3.3 mm |
+| Clevis, 5 mm, finer corners | 54,371 | 0.1927 mm | 0.3 % low | 55.4 MPa from 1.6 mm (finest: 54.5) |
+| Open box with a post, 2.5 mm, one size | 27,462 | 0.03458 mm | 2.5 % low | 10.4 MPa from 3.7 mm |
+| Open box with a post, finer corners | 127,998 | 0.03544 mm | below 0.1 % low | 11.6 MPa from 1.0 mm (finest: 11.8) |
+
+So the marked value itself is now higher than before on the same setting, up to twice as high in these parts, and its safety factor lower. Neither was ever a property of
+the part. ([C++] `frequencies of a part with inner corners are right on the default mesh`)
 
 To run it again: `test_inner_corner`.
 
