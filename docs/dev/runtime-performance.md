@@ -1010,6 +1010,14 @@ of the first one under its own body ID. A part with free, non-manifold or tiny e
 faces is still checked copy by copy, because its report names places in the assembly. The check of
 300 copies of a bracket went from about 5 s to 0.04 s.
 
+### Integrity census of an assembly
+
+`eval_model_integrity` (`inspect_model_integrity`) checked and measured every solid one after another. Copies of
+a part now share one validity check, and volumes, centroids and boxes are measured on several threads, each at
+its own place, so no digit changes. The first census of 1,000 components of 12 parts takes 0.5 s instead of
+2.7 s. Later ones already used the kept results and still take 0.3 s. The reports of 24 random assemblies with
+overlaps, contacts, mirrored parts and moved components are the same to the last byte.
+
 ### Mesh exports of plates with many holes
 
 STL, 3MF, GLB and OBJ exports, their size estimate and `cam_extract` mesh a private copy of the part

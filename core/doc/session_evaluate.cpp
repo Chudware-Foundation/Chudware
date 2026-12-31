@@ -735,6 +735,60 @@ static std::string si_one_line(const std::string& in) {
 
 // A census of individual solids, not component compounds. The graph records geometry,
 // never fastening intent; even a complete report is not a manufacturing verdict.
+// What the integrity census measures of one solid. After a `fault`, what came before it is set.
+struct IntegrityMeasure {
+    std::optional<bool> valid;
+    std::optional<GProp_GProps> volume;
+    Bnd_Box box;
+    std::exception_ptr fault;
+};
+
+// Measure the solids on the pool; a null one is left out. A placed copy of a solid is as valid
+// as the first one. Its volume and centroid are integrated where it is, to the same last digit.
+static std::vector<IntegrityMeasure> measure_integrity_solids(const std::vector<TopoDS_Shape>& solids) {
+    std::map<std::pair<const TopoDS_TShape*, TopAbs_Orientation>, std::size_t> first;
+    std::vector<std::size_t> same_as(solids.size()), distinct, wanted;
+    for (std::size_t k = 0; k < solids.size(); ++k) {
+        same_as[k] = k;
+        if (solids[k].IsNull()) continue;
+        wanted.push_back(k);
+        const gp_Trsf& at = solids[k].Location().Transformation();
+        if (at.ScaleFactor() == 1.0 && !at.IsNegative())
+            same_as[k] = first.try_emplace({solids[k].TShape().get(), solids[k].Orientation()}, k)
+                             .first->second;
+        if (same_as[k] == k) distinct.push_back(k);
+    }
+    std::vector<IntegrityMeasure> out(solids.size());
+    pool::shared().parallel_for(static_cast<int>(distinct.size()), [&](int i) {
+        IntegrityMeasure& own = out[distinct[i]];
+        try {
+            own.valid = BRepCheck_Analyzer(solids[distinct[i]]).IsValid();
+        } catch (...) {
+            own.fault = std::current_exception();
+        }
+    });
+    for (const std::size_t k : wanted) {
+        out[k].valid = out[same_as[k]].valid;
+        out[k].fault = out[same_as[k]].fault;
+    }
+    pool::shared().parallel_for(static_cast<int>(wanted.size()), [&](int i) {
+        const TopoDS_Shape& solid = solids[wanted[i]];
+        IntegrityMeasure& own = out[wanted[i]];
+        if (own.fault) return;
+        try {
+            GProp_GProps volume;
+            BRepGProp::VolumeProperties(solid, volume);
+            own.volume = volume;
+            // Analytic geometry, no tessellation; retain tolerances for
+            // conservative broadphase lower bounds.
+            BRepBndLib::Add(solid, own.box, Standard_False);
+        } catch (...) {
+            own.fault = std::current_exception();
+        }
+    });
+    return out;
+}
+
 json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -784,6 +838,24 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
         std::size_t next_index = std::numeric_limits<std::size_t>::max();
     };
     std::vector<Solid> solids;
+    std::vector<IntegrityMeasure> measured;  // for each solid, unless the memo has it
+    auto measure = [&](const std::vector<TopoDS_Shape>& sources) {
+        std::vector<TopoDS_Shape> found;
+        for (const TopoDS_Shape& source : sources) {
+            if (source.IsNull()) continue;
+            TopTools_IndexedMapOfShape map;
+            TopExp::MapShapes(source, TopAbs_SOLID, map);
+            for (int k = 1; k <= map.Extent(); ++k) {
+                TopoDS_Shape solid = map.FindKey(k);
+                if (previous && found.size() < IntegrityMemo::max_solids) {
+                    const auto key = integrity_world_solid_key(solid);
+                    if (key && previous->indices.count(*key)) solid.Nullify();
+                }
+                found.push_back(std::move(solid));
+            }
+        }
+        measured = measure_integrity_solids(found);
+    };
     auto source_failure = [&](json provenance, const std::string& reason) {
         provenance["reason"] = reason;
         out["source_failures"].push_back(std::move(provenance));
@@ -830,13 +902,11 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                     row["centroid_mm"] = {metrics.centroid.X(), metrics.centroid.Y(), metrics.centroid.Z()};
                     ++reused_solids;
                 } else {
-                    BRepCheck_Analyzer analyzer(solid.shape);
-                    valid = analyzer.IsValid();
-                    row["brep_valid"] = valid;
-                    GProp_GProps props;
-                    BRepGProp::VolumeProperties(solid.shape, props);
-                    metrics.centroid = props.CentreOfMass();
-                    metrics.volume = props.Mass();
+                    const IntegrityMeasure& own = measured.at(solids.size());
+                    if (own.valid) row["brep_valid"] = valid = *own.valid;
+                    if (!own.volume) std::rethrow_exception(own.fault);
+                    metrics.centroid = own.volume->CentreOfMass();
+                    metrics.volume = own.volume->Mass();
                     const gp_Pnt& c = metrics.centroid;
                     const double volume = metrics.volume;
                     if (!std::isfinite(volume) || !std::isfinite(c.X()) ||
@@ -844,9 +914,8 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                         throw std::runtime_error("nonfinite_mass_properties");
                     row["volume_mm3"] = volume;
                     row["centroid_mm"] = {c.X(), c.Y(), c.Z()};
-                    // Analytic geometry, no tessellation; retain tolerances for
-                    // conservative broadphase lower bounds.
-                    BRepBndLib::Add(solid.shape, solid.box, Standard_False);
+                    if (own.fault) std::rethrow_exception(own.fault);
+                    solid.box = own.box;
                     if (solid.box.IsVoid() || solid.box.IsOpen())
                         throw std::runtime_error("unbounded_or_empty_solid_bbox");
                     metrics.box = solid.box;
@@ -930,7 +999,22 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
             if (mate.status == "unresolved" || mate.status == "conflicting" ||
                 mate.status == "unsatisfied") out["complete"] = false;
         }
-        for (const auto& body : ar.bodies) {
+        std::vector<TopoDS_Shape> placed(ar.bodies.size());
+        std::vector<std::optional<std::string>> misplaced(ar.bodies.size());
+        for (std::size_t i = 0; i < ar.bodies.size(); ++i) {
+            try {
+                placed[i] = placed_world_shape(ar.bodies[i], std::nullopt);
+            } catch (const Standard_Failure& e) {
+                misplaced[i] = e.GetMessageString() ? e.GetMessageString() : "world_placement_failed";
+            }
+        }
+        measure(placed);
+        for (std::size_t i = 0; i < ar.bodies.size(); ++i) {
+            const auto& body = ar.bodies[i];
+            if (misplaced[i]) {
+                source_failure({{"component_id", body.component_id}}, *misplaced[i]);
+                continue;
+            }
             // Authored IDs may themselves contain '#': prefer the exact component,
             // then strip only the synthetic instance suffix to find its authored seed.
             std::string source_id = body.component_id;
@@ -941,7 +1025,7 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
             const auto path = paths.find(source_id);
             const auto ordinal = ordinals.find(source_id);
             try {
-                collect(placed_world_shape(body, std::nullopt), body.body_id, body.component_id,
+                collect(placed[i], body.body_id, body.component_id,
                         body.name, path == paths.end() ? "" : path->second,
                         ordinal == ordinals.end() ? 0 : ordinal->second);
             } catch (const Standard_Failure& e) {
@@ -953,6 +1037,7 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
         CompileResult r = compile_session(s);
         for (const auto& status : r.statuses)
             if (!status.ok) source_failure({{"feature_id", status.id}}, status.error);
+        measure(r.shapes);
         for (std::size_t i = 0; i < r.shapes.size(); ++i)
             collect(r.shapes[i], static_cast<int>(i + 1), "", "", s.path, static_cast<int>(i + 1));
     }
