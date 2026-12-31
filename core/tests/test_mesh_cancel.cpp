@@ -1,18 +1,21 @@
 // A cancel request must stop a study while its mesh is still being built: every study type and
-// the mesh-only call, through the same C entry point the app uses.
+// the mesh-only call, through the same C entry point the app uses. That call also gives the mesh of a study.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include "api/libchudware.h"
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
@@ -256,4 +259,57 @@ TEST_CASE("a cancel during a long fill is answered within seconds") {
     CHECK(stopped.value("error", "") == "sim_mesh: cancelled");
     MESSAGE("stopped after " << seconds << " s");
     CHECK(seconds < 15.0);
+}
+
+// The app shows this mesh before a run. One without the joints of the study has other nodes where the parts meet.
+TEST_CASE("the mesh made for a study has the nodes that the study is solved on") {
+    const TempDir dir;
+    TopoDS_Compound plates;
+    BRep_Builder builder;
+    builder.MakeCompound(plates);
+    const TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 10, -1), gp_Dir(0, 0, 1)), 2.75, 22).Shape();
+    for (const double z : {0.0, 10.0})
+        builder.Add(plates, BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, z), 40, 20, 10).Shape(), hole).Shape());
+    const std::string part = write_step(plates, dir.path / "plates.step");
+    const auto at = [](double x, double y, double z) { return vec(gp_Pnt(x, y, z).Transformed(turned())); };
+    const json bolted = {{"contact", {{"max_gap_mm", 0.05}}},
+                         {"bolt_seat_elements", 2},
+                         {"bolts", json::array({{{"head", at(20, 10, 20)}, {"nut", at(20, 10, 0)}, {"size", "M5"}, {"preload_n", 3000.0}}})}};
+    const json welded = {{"welds", json::array({{{"path", {at(0, 0, 10), at(40, 0, 10)}}, {"type", "butt"}, {"depth_mm", 3.0}},
+                                                {{"path", {at(0, 20, 10), at(40, 20, 10)}}, {"type", "butt"}, {"depth_mm", 3.0}}})}};
+    const json size = {{"step_path", part}, {"target_size_mm", 8.0}, {"mesh_order", 2}};
+    const auto nodes = [&](const json& joints, const char* purpose) {
+        json params = size;
+        params.update(joints);
+        params["inner_corner_ratio"] = 4.0;
+        params["for_study"] = purpose;
+        const json mesh = call("sim_mesh", params);
+        INFO(mesh.value("error", std::string()));
+        REQUIRE(mesh.value("ok", false));
+        return mesh["n_nodes"].get<int>();
+    };
+    const auto solved = [&](const char* method, const json& joints) {
+        const json steel = {{"E_mpa", 200000.0}, {"nu", 0.3}, {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}, {"name", "steel"}};
+        json study = size;
+        study.update({{"material", steel},
+                      {"fixtures", json::array({end_face(0.0)})},
+                      {"loads", json::array({{{"faces", end_face(20.0)}, {"type", "force"}, {"vector", {0.0, 100.0, 0.0}}}})}});
+        study.update(joints);
+        const json out = call(method, {{"study", study}});
+        INFO(out.value("error", std::string()));
+        REQUIRE(out.value("ok", false));
+        return out["n_nodes"].get<int>();
+    };
+    const int alone = nodes(json::object(), "");
+    MESSAGE("nodes with the plates in one piece: " << alone);
+    for (const auto& [name, method, purpose, joints] :
+         {std::tuple{"bolted", "sim_run_static", "static", bolted},
+          {"glued", "sim_run_static", "static", json{{"interfaces", {{"default", "bonded"}}}}},
+          {"welded", "sim_run_modal", "vibration", welded}}) {
+        INFO(std::string(name));
+        const int shown = nodes(joints, purpose);
+        MESSAGE("nodes with the plates " << std::string(name) << ": " << shown);
+        CHECK(shown == solved(method, joints));
+        CHECK(shown > alone);
+    }
 }

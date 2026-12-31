@@ -2211,7 +2211,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         }
     if (m == "sim_mesh") {
       // Params: {step_path, fineness?, order|mesh_order?, target_size_mm?,
-      // min_size_mm?, max_size_mm?, learned_advisor?, advisor_max_dof?, job_id?}.
+      // min_size_mm?, max_size_mm?, learned_advisor?, advisor_max_dof?, job_id?, and what else of a study its mesh follows:
+      // bolts, contact, interfaces, inner_corner_ratio, and for_study: "static" (fatigue too) or "vibration"}.
       // Returns normalized tet4/tet10 connectivity plus quality metrics.
       std::string step_path =
           params.contains("step_path") && params["step_path"].is_string()
@@ -2230,8 +2231,12 @@ static int chudware_call_inner(const char* method, const char* params_json, char
           return emit_error(std::string("sim_mesh: option '") + key +
                                 "' was removed with the Polyhedral-FEA cutover",
                             out_json);
+      const std::string for_study = params.value("for_study", std::string());
+      if (for_study == "static") chudware::sim::allow_more_seat_nodes(params);
       auto options = chudware::sim::mesh_options_from_study(params);
       options.order = params.value("order", params.value("mesh_order", 2));
+      // fea_run_modal keeps welded parts apart, so that only the welds join them.
+      if (for_study == "vibration" && !field_or_empty(params, "welds").empty()) options.declared_interfaces = true;
       chudware::sim::SimJobScope job(params);
       chudware::sim::report_progress("mesh.begin", 0);
       std::string error;

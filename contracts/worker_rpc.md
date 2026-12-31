@@ -5729,3 +5729,9 @@ failure with an error that ends in the same words.
 `sim_run_static`, `sim_run_fatigue`, `sim_run_modal` and `sim_run_buckling` of a STEP part with ten-node elements make the elements beside sharp inner corners up to four times smaller, so they have more
 nodes than a mesh made without a study. `inner_corner_ratio?: number` in the study asks for another ratio, and 0 leaves them as they are. The other studies and
 `sim_mesh` take the same key and do nothing without it. The mesh note says which ratio was reached: it ends earlier at 100,000 elements or where memory asks for fewer.
+
+## A mesh as a study makes it (append-only, 2026-12-31)
+
+`sim_mesh` also reads `bolts`, `contact`, `interfaces`, `bond_gap_mm` and `welds` as a study has them. `for_study?: "static" | "vibration"` says what the mesh is for: `sim_run_static`
+and `sim_run_fatigue`, whose bolts may take more nodes, or `sim_run_modal`, which keeps welded parts apart. With these and `inner_corner_ratio` it gives the mesh that the study is solved on, unless memory makes the study choose
+a coarser one.

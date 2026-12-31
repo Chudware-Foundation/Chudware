@@ -731,11 +731,16 @@ void SimManager::previewMesh(AppState &st, Study &s) {
         if (sp) {
           addMeshParams(params, *sp, meshOrder,
                         supportsLearnedAdvisor(sp->type));
-          // The mesh is finer under the heads and nuts of the bolts.
-          if (const auto record = studyToJson(*sp); record.contains("bolts"))
-            params["bolts"] = record["bolts"];
+          // The mesh follows what joins the bodies, and is finer under the heads and nuts of bolts.
+          addBodyJoints(params, studyToJson(*sp), sp->type);
+          // A contact study does not refine itself, whatever was ticked before.
+          const bool refines = sp->adaptEnabled && sp->type != StudyType::Contact;
+          if (vibrates(sp->type))
+            params["for_study"] = "vibration";
+          else if (!refines && (isStaticFamily(sp->type) || sp->type == StudyType::Fatigue))
+            params["for_study"] = "static";
           // These studies make it finer beside sharp inner corners too, except when they refine it themselves.
-          if (takesWeight(sp->type) && !sp->adaptEnabled)
+          if (takesWeight(sp->type) && !refines)
             params["inner_corner_ratio"] = 4.0;
         } else
           params["order"] = meshOrder;

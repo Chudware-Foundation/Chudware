@@ -414,6 +414,47 @@ inline bool solvesFriction(const nlohmann::json &study) {
          });
 }
 
+// Only native-consumed keys cross the solver boundary. Ownership, paths, inline meshes and
+// measured governor probes always belong to the export/job pipeline, never the editor.
+inline void copyNativeKeys(nlohmann::json &to, const nlohmann::json &from,
+                           std::initializer_list<const char *> keys) {
+  if (!from.is_object())
+    return;
+  for (const char *key : keys)
+    if (from.contains(key))
+      to[key] = from[key];
+}
+
+// What joins the bodies of a study, from its saved record. The run and the mesh preview share it, because the mesh follows it.
+inline void addBodyJoints(nlohmann::json &study, const nlohmann::json &record, StudyType type) {
+  const nlohmann::json touching = {{"max_gap_mm", 0.5}};
+  copyNativeKeys(study, record, {"interfaces", "bond_gap_mm", "contact"});
+  // Without bolts or welds, parts that touch swing together. One that is joined to nothing held is refused by name.
+  if (vibrates(type)) {
+    const auto has = [&](const char *key) { return record.contains(key) && !record[key].empty(); };
+    if (has("welds")) study["welds"] = record["welds"];
+    if (has("bolts")) {
+      copyNativeKeys(study, record, {"bolts", "bolt_friction"});
+      if (!study.contains("contact")) study["contact"] = touching;
+    } else if (!has("welds") && !study.contains("interfaces")) {
+      study["interfaces"] = {{"default", "bonded"}};
+    }
+  }
+  if (isStaticFamily(type) || type == StudyType::Fatigue) {
+    if (!solvesFriction(record)) // it replaces the grip that bolted faces have otherwise
+      copyNativeKeys(study, record, {"bolt_friction"});
+    for (const char *key : {"bolts", "welds"})
+      if (record.contains(key) && record[key].is_array() && !record[key].empty()) {
+        study[key] = record[key];
+        // Bolts and welds hold parts that press on each other.
+        if (type == StudyType::Fatigue && !study.contains("contact"))
+          study["contact"] = touching;
+      }
+  }
+  if (type == StudyType::Contact && !study.contains("contact")) // a study saved before it ran on the real parts
+    study["contact"] = touching;
+}
+
 // Group digits so six- and seven-figure counts read at a glance in a narrow pane.
 inline std::string groupedCount(uint64_t n) {
   const std::string d = std::to_string(n);

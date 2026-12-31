@@ -96,17 +96,6 @@ static SimAdvisor parseAdvisor(const nlohmann::json &res) {
 }
 
 namespace {
-// Only native-consumed keys cross the solver boundary. Ownership, paths, inline meshes and
-// measured governor probes always belong to the export/job pipeline, never the editor.
-void copyNativeKeys(nlohmann::json &to, const nlohmann::json &from,
-                    std::initializer_list<const char *> keys) {
-  if (!from.is_object())
-    return;
-  for (const char *key : keys)
-    if (from.contains(key))
-      to[key] = from[key];
-}
-
 // One heat load of a record, for the engine.
 void heatLoad(nlohmann::json &item, const nlohmann::json &row) {
   const std::string type = row.value("type", std::string());
@@ -1275,36 +1264,10 @@ void SimManager::finishStaticModalPrep(
     }
     copyNativeKeys(study, record,
                    {"fineness", "mesh_order", "order", "target_size_mm", "min_size_mm",
-                    "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt",
-                    "interfaces", "bond_gap_mm", "contact"});
+                    "max_size_mm", "learned_advisor", "advisor_max_dof", "adapt"});
+    addBodyJoints(study, record, prep->type);
     if (takesScatter(prep->type)) copyNativeKeys(study, record, {"scatter"});
-    // Without bolts or welds, parts that touch swing together. One that is joined to nothing held is refused by name.
-    if (vibrates(prep->type)) {
-      const auto has = [&](const char *key) { return record.contains(key) && !record[key].empty(); };
-      if (has("welds")) study["welds"] = record["welds"];
-      if (has("bolts")) {
-        copyNativeKeys(study, record, {"bolts", "bolt_friction"});
-        if (!study.contains("contact")) study["contact"] = {{"max_gap_mm", 0.5}};
-      } else if (!has("welds") && !study.contains("interfaces")) {
-        study["interfaces"] = {{"default", "bonded"}};
-      }
-    }
-    if (isStaticFamily(prep->type) || prep->type == StudyType::Fatigue) {
-      if (!solvesFriction(record)) // it replaces the grip that bolted faces have otherwise
-        copyNativeKeys(study, record, {"bolt_friction"});
-      for (const char *key : {"bolts", "welds"})
-        if (record.contains(key) && record[key].is_array() && !record[key].empty()) {
-          study[key] = record[key];
-          // Bolts and welds hold parts that press on each other.
-          if (prep->type == StudyType::Fatigue && !study.contains("contact"))
-            study["contact"] = {{"max_gap_mm", 0.5}};
-        }
-    }
-    if (prep->type == StudyType::Contact) {
-      study.erase("adapt");
-      if (!study.contains("contact")) // a study saved before it ran on the real parts
-        study["contact"] = {{"max_gap_mm", 0.5}};
-    }
+    if (prep->type == StudyType::Contact) study.erase("adapt");
     if (takesWeight(prep->type)) {
       copyNativeKeys(study, record, {"gravity_g"});
       if (takesRotation(prep->type)) copyNativeKeys(study, record, {"rotation"});
