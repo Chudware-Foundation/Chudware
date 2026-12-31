@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import replace
 import time
+from types import SimpleNamespace
 import numpy as np
 import pytest
 import trimesh
@@ -628,3 +629,48 @@ def test_samples_are_grouped_by_the_face_they_lie_on():
     assert groups == [np.flatnonzero(selected & np.isin(tids, group)).tolist()
                       for group in ctx.groups(np.unique(tids[selected]))]
     assert ctx.samples(tids, np.zeros(len(tids), dtype=bool)) == []
+
+
+def test_ceiling_spans_match_a_walk_from_every_cell():
+    """Runs, borders, stacked ceilings and tilted levels against the plain definition."""
+    rng = np.random.default_rng(11)
+    nx, ny, cell = 14, 11, .3
+    counts = rng.choice([0, 2, 4], nx * ny)
+    counts.reshape(nx, ny)[:, 5:] = 0  # an open side, far from any anchor
+    counts.reshape(nx, ny)[3:, 9] = 2
+    cells = np.repeat(np.arange(nx * ny), counts)
+    z = np.concatenate([np.sort(rng.integers(0, 12, n) + rng.uniform(0, .5, n)) for n in counts])
+    winding = np.concatenate([np.tile([1, -1], n // 2) for n in counts])
+    peel = SimpleNamespace(shape=(nx, ny), cell=cell, cells=cells, z=z, sign=-winding, _crossing_winding=winding)
+    below = np.array([2.1, 5.3, 9.7])
+    picked = np.array([(level, c) for level in range(3) for c in range(nx * ny) if rng.random() < .6])
+    picked = np.concatenate((picked, picked[:40]))  # two crossings of one cell in one level
+    reach = .75
+    spans, far = dfam_checks._ceiling_spans(peel, picked[:, 0], below, picked[:, 1], reach)
+
+    material = np.array([[winding[(cells == c) & (z < height)].sum() > 0 for c in range(nx * ny)]
+                         for height in below]).reshape(3, nx, ny)
+    ceiling = np.zeros_like(material)
+    ceiling.reshape(3, -1)[picked[:, 0], picked[:, 1]] = True
+
+    def walk(level, x, y, dx, dy):
+        count = 0
+        while 0 <= x < nx and 0 <= y < ny:
+            if material[level, x, y]:
+                return count
+            if not ceiling[level, x, y]:
+                return np.inf
+            x, y, count = x + dx, y + dy, count + 1
+        return np.inf
+
+    for (level, c), span, away in zip(picked, spans, far):
+        x, y = divmod(int(c), ny)
+        solid = np.argwhere(material[level])
+        assert away == (np.min(np.hypot(*(solid - [x, y]).T)) * cell > reach)
+        want = np.inf
+        if not material[level, x, y]:
+            for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+                run = walk(level, x, y, dx, dy) + walk(level, x, y, -dx, -dy) - 1
+                want = min(want, run * np.hypot(dx, dy) * cell)
+        assert span == pytest.approx(want)
+    assert np.isfinite(spans).sum() > 60 and 20 < far.sum() < len(far) - 60

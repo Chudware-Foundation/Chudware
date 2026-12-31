@@ -2,7 +2,9 @@
 import numpy as np
 import pytest
 
-from .geometry import BuildGeometry, depth_peel, fit_cylinder, surface_samples, voxelize
+from . import geometry
+from .geometry import (BuildGeometry, depth_peel, fit_cylinder, fit_cylinder_patches, surface_samples,
+                       voxelize)
 from .mesh import PrintMesh
 
 
@@ -193,3 +195,46 @@ def test_surface_samples_preserve_area_and_cavity_normal_provenance():
     _, _, triangle, weights = surface_samples(geom, max_samples=7)
     assert weights.sum() == pytest.approx(696)
     assert np.all((triangle >= 0) & (triangle < len(geom.triangles)))
+
+
+def test_patches_fitted_together_match_one_at_a_time():
+    # Bores and pins of two facet counts, a cone and a flat, in one mesh.
+    corners, patches = [], []
+    for k, (count, radius, taper, sign) in enumerate(
+            [(24, 4, 0, 1), (24, 2.5, 0, -1), (24, 3, .3, 1), (36, 6, 0, -1), (36, 1, 0, 1), (24, 9, 0, 1)]):
+        turn = np.linspace(0, 2 * np.pi, count + 1)
+        low = np.column_stack((radius * np.cos(turn), radius * np.sin(turn), 0 * turn))
+        high = low * [1 + taper, 1 + taper, 1] + [0, 0, 5]
+        a, b, c, d = low[:-1], low[1:], high[1:], high[:-1]
+        side = np.concatenate((np.stack((a, b, c), axis=1), np.stack((a, c, d), axis=1)))[:, ::sign]
+        first = sum(map(len, corners))
+        corners.append(side @ BuildGeometry(box(), (k + 1, -3, 5), 23).rotation.T + [30 * k, -15, 7])
+        patches.append(np.arange(first, first + 2 * count))
+    flat = np.arange(12)[:, None, None] + np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
+    patches.append(np.arange(sum(map(len, corners)), sum(map(len, corners)) + 12))
+    corners.append(flat * [1, 1, 0])
+    patches.append(patches[0][:1])
+    corners = np.concatenate(corners)
+    geom = BuildGeometry(PrintMesh.from_arrays(corners.reshape(-1, 3), np.arange(corners.size // 3).reshape(-1, 3)))
+    together = fit_cylinder_patches(geom, patches)
+    assert [fit and (round(fit["radius"], 6), fit["concave"]) for fit in together] == [
+        (4, False), (2.5, True), None, (6, True), (1, False), (9, False), None, None]
+    for tids, fit in zip(patches, together):
+        alone = fit_cylinder(geom.triangles[tids].reshape(-1, 3), np.repeat(geom.normals[tids], 3, axis=0))
+        assert (fit is None) == (alone is None)
+        if fit:
+            np.testing.assert_allclose(fit["axis"], alone["axis"], atol=1e-12)
+            np.testing.assert_allclose(fit["center"], alone["center"], atol=1e-10)
+
+
+def test_peel_is_the_same_in_shares(monkeypatch):
+    rng = np.random.default_rng(5)
+    corners = rng.uniform(0, 40, (400, 1, 3)) + rng.normal(size=(400, 3, 3)) * rng.choice([.1, 2, 15], (400, 1, 1))
+    geom = BuildGeometry(PrintMesh.from_arrays(corners.reshape(-1, 3), np.arange(1200).reshape(-1, 3)))
+    whole = depth_peel(geom, cell=.4)
+    monkeypatch.setattr(geometry, "_PAIR_LIMIT", 500)
+    monkeypatch.setattr(geometry.os, "cpu_count", lambda: 5)
+    shared = depth_peel(geom, cell=.4)
+    assert len(whole.z) > 5000
+    for name in ("cells", "z", "tri", "sign", "_crossing_winding", "_active_surface"):
+        np.testing.assert_array_equal(getattr(shared, name), getattr(whole, name))
