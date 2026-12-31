@@ -1160,6 +1160,52 @@ TEST_CASE("nested legacy import invalidates cached geometry when only external s
     fs::remove(neutral); fs::remove(part); fs::remove(nested);
 }
 
+TEST_CASE("an assembly of many files notices a change to any one of them") {
+    using namespace chudware::doc;
+    const fs::path directory = tmp("many_sources");
+    fs::create_directories(directory);
+    struct RemoveDirectory {
+        fs::path path;
+        ~RemoveDirectory() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{directory};
+    json components = json::array();
+    std::vector<fs::path> parts;
+    for (int i = 0; i < 40; ++i) {
+        parts.push_back(directory / ("part" + std::to_string(i) + ".step+"));
+        save_box_part(parts.back());
+    }
+    // Every part twice, a component without a source and a file that does not exist.
+    for (int i = 0; i < 80; ++i)
+        components.push_back({{"id", "c" + std::to_string(i)},
+                              {"source", {{"path", parts[i % 40].filename().string()}}}});
+    components.push_back({{"id", "none"}});
+    components.push_back({{"id", "gone"}, {"source", {{"path", "gone.step+"}}}});
+    const json root{{"schema", "aicad.asm/1"}, {"components", components}};
+    const std::string base = directory.string();
+    const auto rows = asm_component_fingerprints(root, base);
+    REQUIRE(rows.size() == 82);
+    for (int i = 0; i < 80; ++i) {
+        CHECK(rows[i]["path"] == parts[i % 40].filename().string());
+        CHECK(rows[i]["size"].get<std::uint64_t>() == fs::file_size(parts[i % 40]));
+        CHECK(rows[i].contains("doc_hash"));
+    }
+    CHECK(rows[80]["path"] == "");
+    CHECK(rows[81]["path"] == "gone.step+");
+    CHECK(rows[81]["size"] == 0);
+    CHECK_FALSE(rows[81].contains("doc_hash"));
+    for (const int i : {0, 17, 39}) {
+        CHECK(asm_fingerprints_match(root, base, rows));
+        const auto original = stepplus_open(parts[i].string()).doc;
+        auto changed = original;
+        changed["features"][0]["params"]["length"] = 21.0 + i;
+        stepplus_save(changed, parts[i].string(), {});
+        CHECK_FALSE(asm_fingerprints_match(root, base, rows));
+        stepplus_save(original, parts[i].string(), {});
+    }
+    save_box_part(directory / "gone.step+");
+    CHECK_FALSE(asm_fingerprints_match(root, base, rows));
+}
+
 TEST_CASE("linked native assemblies fingerprint each relative source directory") {
     using namespace chudware::doc;
     const fs::path directory = tmp("cache_symlink_context");

@@ -63,6 +63,7 @@
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -420,13 +421,19 @@ std::vector<TopoDS_Shape> session_detail::gather_export_shapes(Session& s, json*
         // Recovery snapshots use the captured result and must never initiate a rebuild.
         if (refresh) ensure_assembly_current(s);
         std::vector<TopoDS_Shape> shapes;
-        std::map<std::string, int> solids_by_component;
+        std::unordered_map<std::string, int> solids_by_component;
+        std::unordered_map<const TopoDS_TShape*, int> solids_of;  // placed copies of a part
         const AssemblyResult& ar = *s.asm_result;
+        shapes.reserve(ar.bodies.size());
         for (const AsmBodyOut& body : ar.bodies) {
             TopoDS_Shape world = placed_world_shape(body, std::nullopt);
             int solids = 0;
-            if (!world.IsNull())
-                for (TopExp_Explorer ex(world, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
+            if (!world.IsNull()) {
+                const auto [known, fresh] = solids_of.try_emplace(body.shape_local.TShape().get(), 0);
+                if (fresh)
+                    for (TopExp_Explorer ex(world, TopAbs_SOLID); ex.More(); ex.Next()) ++known->second;
+                solids = known->second;
+            }
             if (!solids)
                 throw OpError("export_failed", "component '" + body.name + "' has no solids",
                               {{"component", body.component_id}});
@@ -435,16 +442,21 @@ std::vector<TopoDS_Shape> session_detail::gather_export_shapes(Session& s, json*
             // Use the actual placed instances, including pattern copies, in export order.
             if (body_names) body_names->push_back(body.name);
         }
-        for (const json& component : s.doc.value("components", json::array())) {
+        std::unordered_map<std::string, std::string> failures;
+        for (const AsmComponentStatus& st : ar.component_status)
+            if (!st.ok) failures[st.id] = st.error.value_or("component load failed");
+        const auto authored = s.doc.find("components");
+        if (authored == s.doc.end()) return shapes;
+        for (const json& component : *authored) {
             if (component.value("suppressed", false)) continue;
             const std::string id = component.value("id", std::string());
+            const auto failed = failures.find(id);
+            const std::string failure = failed == failures.end() ? std::string() : failed->second;
+            const int solids = solids_by_component[id];
+            if (solids && failure.empty() && !components) continue;
             const std::string name = component.value("name", id);
             const json source = component.value("source", json::object());
             const std::string path = source.value("path", source.value("embedded", std::string()));
-            std::string failure;
-            for (const AsmComponentStatus& st : ar.component_status)
-                if (st.id == id && !st.ok) failure = st.error.value_or("component load failed");
-            const int solids = solids_by_component[id];
             if (!solids || !failure.empty())
                 throw OpError("export_failed", "component '" + name + "' at '" + path +
                               "' contributed no complete geometry: " + failure,
