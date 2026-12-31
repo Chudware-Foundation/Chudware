@@ -38,6 +38,9 @@ nlohmann::json solve_with_seats_that_fit(nlohmann::json& study,
                                          const std::function<nlohmann::json(const nlohmann::json&)>& solve);
 // Lets the bolts of a static study have more nodes, where the solver that needs little memory can take it. In `study` too.
 void allow_more_seat_nodes(nlohmann::json& study);
+// Asks for smaller elements beside sharp inner corners, unless the study says how small. The static, vibration and buckling
+// studies do it themselves. Who draws their result does it first, so that mesh_of_study gives the same mesh.
+void take_finer_corners(nlohmann::json& study);
 // 2 (quadratic) unless the study asks for linear elements.
 int mesh_order_of(const nlohmann::json& study);
 // Shared mesh-only and solved-study governor evidence (RSS is pre-assembly).

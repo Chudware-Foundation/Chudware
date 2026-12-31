@@ -8160,12 +8160,15 @@ static nlohmann::json fea_run_static_impl(
 
 // Beside sharp inner corners elements of one size miss much of the strain (mesher.cpp, refine_inner_corners). The whole part then
 // reads too stiff: it moves too little, the stress near such corners reads low, the frequencies and the buckling load read high.
-static json with_finer_corners(json study) {
-    study["inner_corner_ratio"] = 4.0;
-    return study;
-}
 static bool lacks_finer_corners(const json& study) {
     return study.is_object() && study.contains("step_path") && !study.contains("inner_corner_ratio");
+}
+void take_finer_corners(json& study) {
+    if (lacks_finer_corners(study)) study["inner_corner_ratio"] = 4.0;
+}
+static json with_finer_corners(json study) {
+    take_finer_corners(study);
+    return study;
 }
 
 nlohmann::json fea_run_static(const nlohmann::json& study) {

@@ -2292,6 +2292,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // there and echoed back as "vtu_path". (overlay/npz are display-only.)
             json study = field_or_empty(params, "study");
             chudware::sim::allow_more_seat_nodes(study);
+            chudware::sim::take_finer_corners(study);
             json res = solve_study(study, chudware::sim::fea_run_static);
             // P55b: when the study carries a STEP path, ALSO package a display overlay
             // (best-effort — mirrors the Python worker _static_overlay_path; an overlay
@@ -2425,6 +2426,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // mode_shapes, n_modes, n_nodes, n_dof} plus mesh_quality/provenance, and an
             // optional study "vtu_path" with one 3-vector field per mode.
             json study = field_or_empty(params, "study");
+            chudware::sim::take_finer_corners(study);
             int n_modes = params.value("n_modes", 6);
             json res = solve_study(
                 study, [&](const json& one) { return chudware::sim::fea_run_modal(one, n_modes); });
@@ -2460,6 +2462,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 {"reason", "fea_buckling: max_load_factor must be numeric"}},
                             out_json, 0);
             json study = field_or_empty(params, "study");
+            chudware::sim::take_finer_corners(study);
             json res = solve_study(study, [&](const json& one) {
                 return chudware::sim::fea_run_buckling(one, params.value("n_modes", 4), params.value("max_load_factor", 1e4));
             });

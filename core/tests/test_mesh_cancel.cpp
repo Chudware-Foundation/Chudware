@@ -261,6 +261,22 @@ TEST_CASE("a cancel during a long fill is answered within seconds") {
     CHECK(seconds < 15.0);
 }
 
+// The surface with the colours is built on the mesh of the study, made once more. Without the smaller elements beside inner
+// corners it had other nodes, and the result came without colours.
+TEST_CASE("every study of a part with a sharp inner corner brings its coloured surface") {
+    const TempDir dir;
+    for (Study& study : studies(dir)) {
+        if (study.name != "static" && study.name != "modal" && study.name != "buckling" && study.name != "thermal" &&
+            study.name != "fatigue" && study.name != "adaptive")
+            continue;
+        INFO(study.name);
+        const json out = call(study.method, study.params);
+        INFO(out.value("error", std::string()));
+        REQUIRE(out.value("ok", false));
+        CHECK_MESSAGE(out.contains("overlay_aicm"), out["solver_notes"].dump());
+    }
+}
+
 // The app shows this mesh before a run. One without the joints of the study has other nodes where the parts meet.
 TEST_CASE("the mesh made for a study has the nodes that the study is solved on") {
     const TempDir dir;
@@ -298,6 +314,7 @@ TEST_CASE("the mesh made for a study has the nodes that the study is solved on")
         const json out = call(method, {{"study", study}});
         INFO(out.value("error", std::string()));
         REQUIRE(out.value("ok", false));
+        CHECK(out.contains("overlay_aicm"));  // the coloured surface, drawn on the same nodes
         return out["n_nodes"].get<int>();
     };
     const int alone = nodes(json::object(), "");
