@@ -429,29 +429,50 @@ json doc_eval_edge_analysis(const std::string& doc_id, const json& params) {
     std::vector<BlendCandidate> blend_candidates;
     struct LigamentBody { int body_id; std::size_t shape_index; json report; };
     std::vector<LigamentBody> ligament_bodies;
-    // Copies of a part share their geometry: measure the first and move its points.
-    std::vector<std::pair<TopoDS_Shape, json>> measured;
     json bodies = json::array();
     json unclassified = json::array();
     long long unclassified_count = 0;
     const auto rank_of = [](const std::string& kind) { return kind == "concave" ? 0 : kind == "convex" ? 1 : 2; };
 
-    for (const std::size_t k : selected) {
-        const int body_id = shapes.body_ids[k];
-        json analysis;
-        const TopoDS_Shape& shape = shapes.compiled.shapes[k];
-        const bool ligaments = include_ligaments && cursor == 0;
-        const auto copy = !ligaments ? measured.end()
-            : std::find_if(measured.begin(), measured.end(), [&](const auto& m) {
-                  return m.first.IsPartner(shape) && m.first.Orientation() == shape.Orientation();
-              });
+    // Copies of a part share their geometry: measure the ligaments of the first and move its
+    // points. That measurement uses all threads by itself; the other bodies are shared out.
+    const bool ligaments = include_ligaments && cursor == 0;
+    struct Analysis { std::size_t original; json result; std::exception_ptr error; };
+    std::vector<Analysis> analyses(selected.size());
+    const auto analyze = [&](std::size_t i, bool with_ligaments) {
         try {
-            json geom_options{{"min_dihedral_dev_deg", min_dev},
-                              {"include_ligaments", ligaments && copy == measured.end()}};
-            analysis = chudware::geom::edge_analysis(shape, geom_options);
-            if (copy != measured.end()) {
-                const gp_Trsf move = (shape.Location() * copy->first.Location().Inverted()).Transformation();
-                json report = copy->second;
+            analyses[i].result = chudware::geom::edge_analysis(shapes.compiled.shapes[selected[i]],
+                {{"min_dihedral_dev_deg", min_dev}, {"include_ligaments", with_ligaments}});
+        } catch (...) { analyses[i].error = std::current_exception(); }
+    };
+    std::vector<std::size_t> originals, others;
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        const TopoDS_Shape& shape = shapes.compiled.shapes[selected[i]];
+        const auto original = !ligaments ? originals.end()
+            : std::find_if(originals.begin(), originals.end(), [&](std::size_t o) {
+                  const TopoDS_Shape& first = shapes.compiled.shapes[selected[o]];
+                  return first.IsPartner(shape) && first.Orientation() == shape.Orientation();
+              });
+        analyses[i].original = original == originals.end() ? i : *original;
+        (ligaments && original == originals.end() ? originals : others).push_back(i);
+    }
+    for (const std::size_t i : originals) analyze(i, true);
+    pool::shared().parallel_for(static_cast<int>(others.size()), [&](int i) { analyze(others[i], false); });
+    std::vector<json> measured(ligaments ? selected.size() : 0);
+    for (const std::size_t i : originals)
+        if (!analyses[i].error) measured[i] = analyses[i].result["ligaments"];
+
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        const std::size_t k = selected[i];
+        const int body_id = shapes.body_ids[k];
+        const TopoDS_Shape& shape = shapes.compiled.shapes[k];
+        json& analysis = analyses[i].result;
+        try {
+            if (analyses[i].error) std::rethrow_exception(analyses[i].error);
+            if (const std::size_t original = analyses[i].original; ligaments && original != i) {
+                const TopLoc_Location& at_original = shapes.compiled.shapes[selected[original]].Location();
+                const gp_Trsf move = (shape.Location() * at_original.Inverted()).Transformation();
+                json report = measured[original];
                 for (json& row : report["rows"])
                     for (const char* key : {"point", "other_point"}) {
                         json& at = row[key];
@@ -459,8 +480,6 @@ json doc_eval_edge_analysis(const std::string& doc_id, const json& params) {
                         at = json::array({p.X(), p.Y(), p.Z()});
                     }
                 analysis["ligaments"] = std::move(report);
-            } else if (ligaments) {
-                measured.emplace_back(shape, analysis["ligaments"]);
             }
         } catch (const std::invalid_argument& e) {
             throw bad(e.what());
@@ -514,16 +533,29 @@ json doc_eval_edge_analysis(const std::string& doc_id, const json& params) {
     // (one occurrence per face in a solid), edges use the unique MapShapes order.
     std::map<std::size_t, std::vector<std::string>> face_sids;
     std::map<std::size_t, TopTools_IndexedMapOfShape> edge_maps;
+    const auto name_faces = [&](std::size_t k, std::vector<std::string>& sids) {
+        try {
+            for (const TopoInfo& info : describe_faces(shapes.compiled.shapes[k]))
+                sids.push_back(selector_sid(info));
+        } catch (const Standard_Failure&) {}
+    };
+    // The bodies of this page's edges and of the measured ligaments, together.
+    for (std::size_t i = first; i < last; ++i) face_sids[candidates[i].shape_index];
+    std::size_t ligament_rows = 0;
+    for (const auto& body : ligament_bodies) {
+        const auto rows = body.report.find("rows");
+        if (rows == body.report.end() || rows->empty()) continue;
+        if (ligament_rows >= 2000) break;
+        ligament_rows += rows->size();
+        face_sids[body.shape_index];
+    }
+    std::vector<std::pair<const std::size_t, std::vector<std::string>>*> unnamed;
+    for (auto& entry : face_sids) unnamed.push_back(&entry);
+    pool::shared().parallel_for(static_cast<int>(unnamed.size()),
+                                [&](int i) { name_faces(unnamed[i]->first, unnamed[i]->second); });
     const auto face_sid_of = [&](std::size_t k, int face_id) -> std::string {
-        auto it = face_sids.find(k);
-        if (it == face_sids.end()) {
-            std::vector<std::string> sids;
-            try {
-                for (const TopoInfo& info : describe_faces(shapes.compiled.shapes[k]))
-                    sids.push_back(make_selector(info).value("sid", std::string()));
-            } catch (const Standard_Failure&) {}
-            it = face_sids.emplace(k, std::move(sids)).first;
-        }
+        const auto [it, fresh] = face_sids.try_emplace(k);
+        if (fresh) name_faces(k, it->second);
         return face_id >= 1 && static_cast<std::size_t>(face_id) <= it->second.size()
                    ? it->second[static_cast<std::size_t>(face_id) - 1] : std::string();
     };
