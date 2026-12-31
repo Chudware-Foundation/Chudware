@@ -23,6 +23,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <random>
 #include <string>
@@ -274,6 +275,39 @@ TEST_CASE("every study of a part with a sharp inner corner brings its coloured s
         INFO(out.value("error", std::string()));
         REQUIRE(out.value("ok", false));
         CHECK_MESSAGE(out.contains("overlay_aicm"), out["solver_notes"].dump());
+    }
+}
+
+TEST_CASE("the shapes of a modal study go into a file instead of the reply") {
+    const TempDir dir;
+    for (Study& study : studies(dir)) {
+        if (study.name != "modal") continue;
+        study.params["study"]["base_motion"] = {{"axes", {{0, 0, 1}, {1, 0, 0}}}, {"accel_g", 1.0}, {"sweep_hz", {20.0, 5000.0}}};
+        const json inline_ = call(study.method, study.params);
+        REQUIRE_MESSAGE(inline_.value("ok", false), inline_.value("error", std::string()));
+        const auto file = dir.path / "part.shapes";
+        study.params["shapes_path"] = file.string();
+        const json out = call(study.method, study.params);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+        CHECK(out["shapes_path"] == study.params["shapes_path"]);
+        for (const char* key : {"mode_shapes", "steady_shape", "more_steady_shapes"}) {
+            CHECK(inline_.contains(key));
+            CHECK_FALSE(out.contains(key));
+        }
+        CHECK(out.contains("overlay_aicm"));
+        std::vector<double> expected = inline_["mode_shapes"].get<std::vector<double>>();
+        for (const json* shape : {&inline_["steady_shape"], &inline_["more_steady_shapes"][0]})
+            for (const json& x : *shape) expected.push_back(x.get<double>());
+        std::vector<double> read(expected.size());
+        REQUIRE(std::filesystem::file_size(file) == expected.size() * sizeof(double));
+        std::ifstream(file, std::ios::binary).read(reinterpret_cast<char*>(read.data()), static_cast<std::streamsize>(read.size() * sizeof(double)));
+        CHECK(read == expected);
+        study.params["shapes_path"] = "";
+        const json without = call(study.method, study.params);
+        CHECK(without.value("ok", false));
+        CHECK_FALSE(without.contains("mode_shapes"));
+        study.params["shapes_path"] = (dir.path / "no such folder" / "part.shapes").string();
+        CHECK(call(study.method, study.params).value("error", std::string()).find("could not be written") != std::string::npos);
     }
 }
 

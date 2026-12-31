@@ -270,6 +270,28 @@ def test_default_worker_sweep_captures_exact_modal_resonance():
     assert result["harmonic"]["peak_accel_g"] == pytest.approx(25.019992, rel=1e-6)
 
 
+def test_mode_shapes_from_a_file_give_what_they_give_in_the_request(tmp_path):
+    import numpy as np
+
+    from ..sim.multiphysics_rpc import _sim_freq_response
+
+    shapes, steady = [0.0, 0.0, 1.0, 0.1, 0.0, 0.5, 0.3, 0.0, 1.0, 0.0, 0.2, 0.1], [[0.0, 0.0, -0.02, 0.0, 0.0, -0.01], [0.01, 0.0, 0.0, 0.0, 0.0, 0.0]]
+    asked = {"freqs_hz": [100.0, 300.0], "n_nodes": 2, "participation": [0.1, 0.0, 1.0, 0.2, 0.0, 0.4], "excitation_dir": [[0, 0, 1], [1, 0, 0]],
+             "psd_breakpoints": [[20.0, 0.01], [2000.0, 0.01]]}
+    file = tmp_path / "part.step.shapes"
+    np.array([*shapes, *steady[0], *steady[1]], dtype="<f8").tofile(file)
+    from_file = _sim_freq_response({**asked, "shapes_path": str(file)})
+    assert from_file["ok"], from_file
+    assert from_file == _sim_freq_response({**asked, "mode_shapes": shapes, "steady_shape": steady[0], "more_steady_shapes": steady[1:]})
+    assert not file.exists()
+    assert "run the study again" in _sim_freq_response({**asked, "shapes_path": str(file)})["error"]
+    np.zeros(13).tofile(file)
+    assert "does not fit" in _sim_freq_response({**asked, "shapes_path": str(file)})["error"]
+    other = tmp_path / "notes.txt"
+    other.write_text("mine")
+    assert not _sim_freq_response({**asked, "shapes_path": str(other)})["ok"] and other.exists()
+
+
 @pytest.mark.parametrize("override", [
     {"zeta": 0.0},
     {"base_accel_g": 0.0},

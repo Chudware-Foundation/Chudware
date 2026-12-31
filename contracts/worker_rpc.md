@@ -5741,3 +5741,9 @@ a coarser one.
 `shaking.response_at[]` gives in `at_mm` the place on the part nearest to the point asked for, no longer the nearest node, and `weights: [[node, share], ...]`: a value there is the
 sum over these nodes. `node` is the nearest one of that element. A point is refused when the part itself, not a node of it, is farther away than twice the typical element edge.
 `sim_freq_response` takes in `at_nodes`, for each place, a node or such a list of shares.
+
+## Mode shapes in a file (append-only, 2026-12-31)
+
+`sim_run_modal` takes `shapes_path?: string` beside `study`. Without it nothing changes. With a path, which ends in `.shapes`, `mode_shapes`, `steady_shape` and each of `more_steady_shapes` go into
+that file one after the other as little-endian doubles, and the reply has `shapes_path` in their place. With "" they are left out. `quarter_shapes` is left out in both cases. `sim_freq_response` takes
+`shapes_path` in place of the three, reads the file once and removes it. All shapes of a part with 200,000 nodes and 20 modes are over 200 MB of text; a request holds 64 MiB.

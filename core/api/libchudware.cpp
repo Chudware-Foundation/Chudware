@@ -306,6 +306,29 @@ std::vector<T> flat_values(const json& j) {
     return v;
 }
 
+// Moves the shapes of a modal result out of the reply: into `path` as little-endian doubles, or nowhere when it is empty.
+// A reply and a request hold a limited number of bytes, and all shapes of a large part are more than that.
+void shapes_to_file(json& res, const std::string& path) {
+    if (!res.value("ok", false)) return;
+    if (!path.empty()) {
+        std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+        const auto put = [&](const json& shape) {
+            const std::vector<double> values = flat_values<double>(shape);
+            file.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(values.size() * sizeof(double)));
+        };
+        put(field_or_empty(res, "mode_shapes"));
+        if (res.contains("steady_shape")) put(res["steady_shape"]);
+        for (const json& more : res.value("more_steady_shapes", json::array())) put(more);
+        file.close();
+        if (!file) {
+            res = {{"ok", false}, {"error", "fea_modal: the shapes could not be written to " + path + "; is the disk full?"}};
+            return;
+        }
+        res["shapes_path"] = path;
+    }
+    for (const char* key : {"mode_shapes", "quarter_shapes", "steady_shape", "more_steady_shapes"}) res.erase(key);
+}
+
 #ifdef CHUDWARE_WITH_POLYMESH
 // Package the display overlay of a finished STEP-backed study: recover the exact mesh the
 // solver used (same content and options key; modal and buckling take tet10 unless told otherwise)
@@ -2422,7 +2445,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         }
         if (m == "sim_run_modal") {
             // P50b: combined mesh + fixture-resolve + modal solve. Params:
-            // {"study": {...}, "n_modes": <int, default 6>}. Returns {ok, freqs_hz,
+            // {"study": {...}, "n_modes": <int, default 6>, "shapes_path"?}. Returns {ok, freqs_hz,
             // mode_shapes, n_modes, n_nodes, n_dof} plus mesh_quality/provenance, and an
             // optional study "vtu_path" with one 3-vector field per mode.
             json study = field_or_empty(params, "study");
@@ -2441,6 +2464,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     flat_values<double>(field_or_empty(res, "mode_shapes")), 0.0, why, "mode_amplitude",
                     flat_values<double>(field_or_empty(res, "quarter_shapes")));
             });
+            if (const auto path = params.find("shapes_path"); path != params.end() && path->is_string()) shapes_to_file(res, *path);
             return emit(std::move(res), out_json, 0);
         }
         if (m == "sim_run_buckling") {

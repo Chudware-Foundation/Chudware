@@ -1440,7 +1440,10 @@ void SimManager::finishStaticModalPrep(
     // Of a part that floats the first six are motions of the whole, which nobody asks for.
     if (modes.is_number_integer() && study.value("fixtures", nlohmann::json()).empty())
       modes = modes.get<int>() + 6;
-    launched = prep->sim->launch("sim_run_modal", {{"study", std::move(study)}, {"n_modes", std::move(modes)}}, note, prep->docId, token);
+    // The shapes of a large part are more than a message holds. The response to vibration reads them from a file; the picture has its own.
+    const std::string shapesPath = prep->type == StudyType::FreqResponse ? prep->resolvedStepPath + ".shapes" : std::string();
+    launched = prep->sim->launch("sim_run_modal", {{"study", std::move(study)}, {"n_modes", std::move(modes)}, {"shapes_path", shapesPath}}, note,
+                                 prep->docId, token);
   }
   // A matching launch consumes the reservation on both success and failure.
   prep->reservationToken = 0;
@@ -2313,42 +2316,18 @@ void SimManager::postFreqResponse(AppState &st, Study &s,
     return;
   }
   const auto &record = prep->canonical;
-  if (!modalRes.contains("mode_shapes") ||
-      !modalRes["mode_shapes"].is_array() || modalRes["mode_shapes"].empty() ||
-      !modalRes.contains("freqs_hz") || !modalRes["freqs_hz"].is_array() ||
-      modalRes["freqs_hz"].empty()) {
+  const auto freqs = modalRes.value("freqs_hz", nlohmann::json::array());
+  const std::string shapesPath = modalRes.value("shapes_path", std::string());
+  if (shapesPath.empty() || freqs.empty() || modalRes.value("n_nodes", 0) <= 0) {
     failNow("Vibration: modal solve returned no usable mode shapes");
-    return;
-  }
-  const int modalNodes = modalRes.value("n_nodes", 0);
-  const size_t expectedShapeValues =
-      modalNodes > 0
-          ? modalRes["freqs_hz"].size() * (size_t)modalNodes * 3u
-          : 0u;
-  bool finiteModalInput =
-      expectedShapeValues > 0 &&
-      modalRes["mode_shapes"].size() == expectedShapeValues;
-  for (const auto &v : modalRes["freqs_hz"])
-    finiteModalInput =
-        finiteModalInput && v.is_number() &&
-        std::isfinite(v.is_number() ? v.get<double>() : 0.0) &&
-        (v.is_number() ? v.get<double>() >= 0.0 : false);
-  for (const auto &v : modalRes["mode_shapes"])
-    finiteModalInput =
-        finiteModalInput && v.is_number() &&
-        std::isfinite(v.is_number() ? v.get<double>() : 0.0);
-  if (!finiteModalInput) {
-    failNow("Vibration: modal basis dimensions or values are invalid");
     return;
   }
   const Shake shake = shakeOf(record);
   nlohmann::json params = {
-      {"freqs_hz", modalRes["freqs_hz"]},
-      {"mode_shapes", modalRes["mode_shapes"]},
+      {"freqs_hz", freqs},
+      {"shapes_path", shapesPath},
       {"participation", modalRes.value("participation", nlohmann::json::array())},
-      {"steady_shape", modalRes.value("steady_shape", nlohmann::json())},
       {"n_nodes", modalRes.value("n_nodes", 0)},
-      {"more_steady_shapes", modalRes.value("more_steady_shapes", nlohmann::json::array())},
       {"excitation_dir", shake.direction},
       {"zeta", shake.damping},
       {"base_accel_g", shake.accelG},

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import Callable, Optional
 
 
@@ -284,6 +285,23 @@ def _sim_run_contact(params: dict) -> dict:
 
 # --------------------------------------------------------------------------- frequency response
 
+def _shapes_of_file(path: str, n_modes: int, n_nodes: int) -> list:
+    """The mode shapes in one row, then each steady shape, from the file that ``sim_run_modal`` wrote. It is read once and removed."""
+    import numpy as np
+
+    if not str(path).endswith(".shapes"):
+        raise ValueError("shapes_path must name a .shapes file of a modal solve")
+    try:
+        values = np.fromfile(path, dtype="<f8")
+        os.remove(path)
+    except OSError as exc:
+        raise ValueError(f"the mode shapes could not be read ({exc.strerror}); run the study again") from exc
+    modes, one = 3 * n_modes * n_nodes, 3 * n_nodes
+    if values.size < modes or (values.size - modes) % one:
+        raise ValueError("the file of the mode shapes does not fit the study; run it again")
+    return [values[:modes], *(values[at:at + one] for at in range(modes, values.size, one))]
+
+
 def _sim_freq_response(params: dict) -> dict:
     """Validate and post-process a core modal result into harmonic and random response."""
     try:
@@ -297,9 +315,12 @@ def _sim_freq_response(params: dict) -> dict:
     try:
         raw_freqs = params.get("freqs_hz")
         raw_shapes = params.get("mode_shapes")
+        steady = [params.get("steady_shape"), *(params.get("more_steady_shapes") or [])]
         if not isinstance(raw_freqs, (list, tuple)) or not raw_freqs:
             raise ValueError("need freqs_hz from a modal solve")
-        if not isinstance(raw_shapes, (list, tuple)) or not raw_shapes:
+        if params.get("shapes_path"):
+            raw_shapes, *steady = _shapes_of_file(params["shapes_path"], len(raw_freqs), _positive_int_param(params, "n_nodes", 0))
+        elif not isinstance(raw_shapes, (list, tuple)) or not raw_shapes:
             raise ValueError("need mode_shapes from a modal solve")
         freqs = [float(f) for f in raw_freqs]
         if any(not math.isfinite(f) or f < 0.0 for f in freqs):
@@ -345,7 +366,7 @@ def _sim_freq_response(params: dict) -> dict:
             raise ValueError("vibration_spec must be an object")
         psd_input = params.get("psd_breakpoints") or None
         harmonic, found, verdict = respond_along(
-            axes, [params.get("steady_shape"), *(params.get("more_steady_shapes") or [])],
+            axes, steady or [None],
             spec=spec, shaking=params.get("shaking"), sweep_hz=sweep, base_accel_g=base_accel,
             sine_levels=params.get("sine_levels") or None, psd=psd_input,
             freqs_hz=freqs, mode_shapes_flat=raw_shapes, n_nodes=n_nodes,
