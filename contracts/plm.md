@@ -801,3 +801,21 @@ loads.
   `account_id`; readers ignore it.
 - The live-session participant identity changes in lockstep and is versioned
   there: `aicad.plm-live/2` ([`plm_live.md`](plm_live.md)).
+
+## Appendix J — releases in the timeline (additive, 2026-12)
+
+All fields here are new and optional; the schema string stays `aicad.plm/1`.
+
+- A release is written as two commits: the frozen revision, then a pin that records
+  that commit's id in the manifest. `plm_history` and `plm_overview.recent_entries`
+  return the first and leave out the pin, so one release is one entry and `limit`
+  counts entries the caller sees. `plm_version_graph` still returns both, the second
+  with `pin:true`.
+- A `kind:"release"` entry carries `release:{item_id, rev, path}`: the item and the
+  revision that became released at that commit. It is absent when neither can be
+  determined.
+- `plm_history {commit}` returns that one entry with `changes:[{item_id, path, kind,
+  doc_type, summary}]`, the items it changed, sorted by path. With an `item_id`, only
+  that item is listed.
+- Each `plm_item_list` row carries `releases:[{rev, commit, released_at, lifecycle}]`,
+  oldest first. An item with no release has an empty list.
