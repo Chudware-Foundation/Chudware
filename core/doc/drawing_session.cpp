@@ -194,6 +194,8 @@ struct DrawingSession {
     // change draw them again without another hidden-line removal.
     mutable std::string lines_key;
     mutable std::map<std::string, std::shared_ptr<const ViewLines>> lines_cache;
+    // The cut bodies and lines of the sections, by plane, for the same source state.
+    mutable std::map<std::string, std::shared_ptr<const SectionCut>> cuts_cache;
     // "edges" or "faces" -> {body, index} -> owning feature, for the bodies in shapes_cache
     mutable std::map<std::string, std::map<std::pair<int, int>, std::string>> source_owners;
     // An assembly's bodies in shapes_cache: "component:<id>" -> {body, its placement}
@@ -797,7 +799,8 @@ bool projection_cached(const std::string& key) {
     return g_projection_cache.count(key) > 0;
 }
 
-// The cached projection for `key`, else what `project` returns, kept unless it reports an error.
+// The cached projection for `key`, else what `project` returns, kept unless it failed. A
+// section whose plane passes between the bodies reports that too, but has its lines.
 template <class Project>
 std::shared_ptr<const json> cached_projection(const std::string& key, Project project) {
     {
@@ -807,7 +810,8 @@ std::shared_ptr<const json> cached_projection(const std::string& key, Project pr
     }
     const auto proj = std::make_shared<const json>(project());
     const json err = proj->value("error", json());
-    if (err.is_null() || (err.is_string() && err.get<std::string>().empty())) {
+    if (err.is_null() || (err.is_string() && err.get<std::string>().empty()) ||
+        !proj->at("visible").empty()) {
         std::lock_guard<std::mutex> lock(g_projection_mtx);
         if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
         g_projection_cache[key] = proj;
@@ -815,13 +819,18 @@ std::shared_ptr<const json> cached_projection(const std::string& key, Project pr
     return proj;
 }
 
+// Forget the lines and cuts of an older source state.
+void drop_old_lines(const DrawingSession& s) {
+    if (s.lines_key == s.shapes_key) return;
+    s.lines_cache.clear();
+    s.cuts_cache.clear();
+    s.lines_key = s.shapes_key;
+}
+
 // Work out the lines of these orientations together, unless the session has them.
 void find_lines(const DrawingSession& s, const std::set<std::string>& orientations,
                 const std::vector<TopoDS_Shape>& src_shapes) {
-    if (s.lines_key != s.shapes_key) {
-        s.lines_cache.clear();
-        s.lines_key = s.shapes_key;
-    }
+    drop_old_lines(s);
     std::vector<std::string> missing;
     for (const std::string& orient : orientations)
         if (!s.lines_cache.count(orient)) missing.push_back(orient);
@@ -868,8 +877,14 @@ json project_one(DrawingSession& s, const json& view,
             const std::string key = s.shapes_key + "|section|" + plane.dump() +
                                     json::array({scale, pos, show_hidden}).dump();
             proj = *cached_projection(key, [&] {
+                drop_old_lines(s);
+                json cut = plane;
+                cut.erase("hatch_style");
+                cut.erase("hatch_styles");
+                const std::string cut_key = cut.dump();
+                if (s.cuts_cache.size() >= 8 && !s.cuts_cache.count(cut_key)) s.cuts_cache.clear();
                 return project_section(src_shapes, plane, scale, pos, show_hidden, vid,
-                                       &source_topology(s));
+                                       &source_topology(s), &s.cuts_cache[cut_key]);
             });
         } catch (const OpError& e) {
             proj = derived_error("section", e.what());

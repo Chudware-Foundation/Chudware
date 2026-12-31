@@ -29,6 +29,9 @@ inline double dot3(const double a[3], const double b[3]) {
 template <int Attr = 0>
 class PointTree {
 public:
+    // A tree of this many points spreads its own construction over the threads.
+    static constexpr uint32_t kParallel = 1u << 18;
+
     PointTree(const std::vector<float>& pts, std::vector<uint32_t> indices)
         : PointTree(pts, std::move(indices), pts) { static_assert(Attr == 0); }
 
@@ -81,7 +84,6 @@ public:
 
 private:
     static constexpr uint32_t kLeaf = 12;
-    static constexpr uint32_t kParallel = 1u << 18;
     struct Node {
         float lo[3 + Attr], hi[3 + Attr];
         // Only leaves use begin in a normal tree. Keep its nodes at 64 bytes.
@@ -418,14 +420,15 @@ public:
         std::vector<std::vector<uint32_t>> members(kBins);
         for (std::size_t i = 0; 3 * i + 2 < nrm.size(); ++i)
             members[bin_of(&nrm[3 * i])].push_back(static_cast<uint32_t>(i));
-        const auto used = std::count_if(members.begin(), members.end(),
-                                        [](const auto& row) { return !row.empty(); });
-        const bool combined = used > kBins / 4;
+        members.erase(std::remove_if(members.begin(), members.end(),
+                                     [](const auto& row) { return row.empty(); }), members.end());
+        const bool combined = members.size() > kBins / 4;
         if (combined) membership_.resize(nrm.size() / 3);
-        trees_.resize(static_cast<std::size_t>(used));
-        for (std::vector<uint32_t>& m : members) {
-            if (m.empty()) continue;
-            Bin bin;
+        trees_.resize(members.size());
+        bins_.resize(members.size());
+        const auto fill = [&](std::size_t b) {
+            std::vector<uint32_t>& m = members[b];
+            Bin& bin = bins_[b];
             double mean[3] = {0, 0, 0};
             for (const uint32_t i : m)
                 for (int k = 0; k < 3; ++k) mean[k] += nrm[3 * i + k];
@@ -438,13 +441,19 @@ public:
             }
             bin.spread = std::acos(std::clamp(min_cos, -1.0, 1.0));
             if (combined) {
-                for (uint32_t i : m) membership_[i] = static_cast<uint8_t>(bins_.size());
+                for (uint32_t i : m) membership_[i] = static_cast<uint8_t>(b);
             } else {
-                trees_[bins_.size()].emplace(pos, std::move(m), nrm);
+                trees_[b].emplace(pos, std::move(m), nrm);
             }
             bin.cos_limit = std::cos(std::clamp(separation - 1e-9 - bin.spread, 0.0, kPi));
-            bins_.push_back(bin);
-        }
+        };
+        // The small trees share the threads, a large one takes them all.
+        std::vector<std::size_t> small_trees, large_trees;
+        for (std::size_t b = 0; b < members.size(); ++b)
+            (combined || members[b].size() < PointTree<3>::kParallel ? small_trees : large_trees).push_back(b);
+        chudware::pool::shared().parallel_for(static_cast<int>(small_trees.size()),
+                                              [&](int i) { fill(small_trees[static_cast<std::size_t>(i)]); });
+        for (const std::size_t b : large_trees) fill(b);
         if (!combined) return;
         members.clear();
         std::vector<uint32_t> indices(membership_.size());
@@ -557,8 +566,8 @@ double mesh_area(const ThicknessMesh& mesh) {
 }
 
 std::vector<double> vertex_areas(const ThicknessMesh& mesh) {
-    std::vector<double> areas(mesh.n_verts(), 0.0);
-    for (std::size_t t = 0; t < mesh.n_tris(); ++t) {
+    std::vector<double> thirds(mesh.n_tris());
+    for_chunks(thirds.size(), [&](std::size_t t) {
         const uint32_t* v = &mesh.idx[3 * t];
         double e1[3], e2[3];
         for (int k = 0; k < 3; ++k) {
@@ -568,9 +577,11 @@ std::vector<double> vertex_areas(const ThicknessMesh& mesh) {
         const double cx = e1[1] * e2[2] - e1[2] * e2[1];
         const double cy = e1[2] * e2[0] - e1[0] * e2[2];
         const double cz = e1[0] * e2[1] - e1[1] * e2[0];
-        const double third = std::sqrt(cx * cx + cy * cy + cz * cz) / 6.0;
-        for (int k = 0; k < 3; ++k) areas[v[k]] += third;
-    }
+        thirds[t] = std::sqrt(cx * cx + cy * cy + cz * cz) / 6.0;
+    });
+    std::vector<double> areas(mesh.n_verts(), 0.0);
+    for (std::size_t t = 0; t < thirds.size(); ++t)
+        for (int k = 0; k < 3; ++k) areas[mesh.idx[3 * t + k]] += thirds[t];
     return areas;
 }
 
@@ -604,12 +615,12 @@ double edge_length2(const float* a, const float* b) {
 
 std::vector<double> longest_edges2(const ThicknessMesh& mesh) {
     std::vector<double> out(mesh.n_tris());
-    for (std::size_t t = 0; t < out.size(); ++t) {
+    for_chunks(out.size(), [&](std::size_t t) {
         const auto* v = &mesh.idx[3 * t];
         for (int k = 0; k < 3; ++k)
             out[t] = std::max(out[t], edge_length2(&mesh.pos[3 * v[k]],
                                                    &mesh.pos[3 * v[(k + 1) % 3]]));
-    }
+    });
     return out;
 }
 

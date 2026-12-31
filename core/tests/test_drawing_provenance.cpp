@@ -372,6 +372,35 @@ TEST_CASE("free paper dimensions remain printable when they have no model refere
     CHECK(doc::lost_annotation_reference(linked));
 }
 
+// The middle plane passes between the blocks: that section is reported as empty, but has lines.
+TEST_CASE("a kept section cut draws the same section at any scale") {
+    std::vector<TopoDS_Shape> bodies;
+    for (int i = 0; i < 6; ++i) {
+        const gp_Pnt at(30.0 * (i % 3), 40.0 * (i / 3), 0.0);
+        const TopoDS_Shape block = BRepPrimAPI_MakeBox(at, 20.0 + i, 25.0, 15.0).Shape();
+        bodies.push_back(BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCylinder(
+            gp_Ax2(at.Translated(gp_Vec(10.0, 12.0, -1.0)), gp::DZ()), 4.0, 20.0).Shape()).Shape());
+    }
+    const auto topology = doc::index_source_topology(bodies);
+    for (const double y : {12.0, 32.0, 50.0})
+        for (const std::string mode : {"full", "half"}) {
+            const json plane = {{"normal", {0.0, 1.0, 0.0}}, {"point", {45.0, y, 7.0}},
+                                {"mode", mode}, {"half_axis", {1.0, 0.0, 0.0}}};
+            std::shared_ptr<const doc::SectionCut> kept;
+            for (const double scale : {1.0, 0.5}) {
+                const auto section = [&](std::shared_ptr<const doc::SectionCut>* cut) {
+                    return doc::project_section(bodies, plane, scale, {5.0, 7.0}, true, "v1",
+                                                &topology, cut);
+                };
+                const json alone = section(nullptr);
+                CHECK_FALSE(alone["visible"].empty());
+                CHECK(alone["error"].is_null() == (y != 32.0));
+                CHECK(section(&kept) == alone);
+                REQUIRE(kept);
+            }
+        }
+}
+
 TEST_CASE("a section view's cut pieces keep the source edge they were cut from") {
     const std::string src = make_cross_hole_plate();
     json created = doc::drawing_new(json::object(), json::object(), "Provenance Section", src);

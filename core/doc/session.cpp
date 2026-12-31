@@ -2150,6 +2150,7 @@ bool session_detail::doc_close_with_path_lock(const std::string& doc_id, long ex
     for (const auto& field : pin->fields)
         if (!field.key.empty()) chudware::aicm_handoff::release(field.key);
     release_thickness_studies(doc_id);
+    release_placed_meshes(doc_id);
     return true;
 }
 

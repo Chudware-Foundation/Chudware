@@ -23,6 +23,7 @@ import json
 import math
 import sys
 import time
+from itertools import combinations
 from typing import Any, Optional
 
 from services.sim import loose_elements, part_movement
@@ -222,24 +223,28 @@ def _derive_measure_face_pair(doc_id: Optional[str]) -> Optional[tuple[Any, Any]
         usable.append((ref, (body, component), center, tuple(v / length for v in normal),
                        json.dumps(ref, sort_keys=True)))
 
-    best = None
-    best_rank = None
-    for i, (a_ref, a_owner, a_center, a_normal, a_text) in enumerate(usable):
-        for b_ref, b_owner, b_center, b_normal, b_text in usable[i + 1:]:
-            if best_rank is not None and best_rank[0] and a_owner != b_owner:
-                continue  # cannot beat a pair on one body
-            if sum(a * b for a, b in zip(a_normal, b_normal)) > -0.999:
-                continue
-            span = abs(sum((b - a) * n for a, b, n in
-                           zip(a_center, b_center, a_normal)))
-            if span <= 1e-6:
-                continue
-            # Prefer a span on one body/component, then the widest measured plane
-            # separation. Stable refs break ties, independent of query ordering.
-            swap = b_text < a_text
-            rank = (a_owner == b_owner, span, (b_text, a_text) if swap else (a_text, b_text))
-            if best_rank is None or rank > best_rank:
-                best, best_rank = (b_ref, a_ref) if swap else (a_ref, b_ref), rank
+    by_owner: dict[tuple, list] = {}
+    for face in usable:
+        by_owner.setdefault(face[1], []).append(face)
+    # Prefer a span on one body/component: other pairs only count when there is none.
+    for groups in (by_owner.values(), [usable]):
+        best = best_rank = None
+        for group in groups:
+            for (a_ref, _, a_center, a_normal, a_text), (b_ref, _, b_center, b_normal, b_text) in combinations(group, 2):
+                if sum(a * b for a, b in zip(a_normal, b_normal)) > -0.999:
+                    continue
+                span = abs(sum((b - a) * n for a, b, n in
+                               zip(a_center, b_center, a_normal)))
+                if span <= 1e-6:
+                    continue
+                # The widest measured plane separation. Stable refs break ties,
+                # independent of query ordering.
+                swap = b_text < a_text
+                rank = (span, (b_text, a_text) if swap else (a_text, b_text))
+                if best_rank is None or rank > best_rank:
+                    best, best_rank = (b_ref, a_ref) if swap else (a_ref, b_ref), rank
+        if best is not None:
+            break
     return best
 
 

@@ -10,6 +10,11 @@ from pathlib import Path
 import numpy as np
 
 
+def row_lengths(vectors: np.ndarray) -> np.ndarray:
+    """``np.linalg.norm(vectors, axis=1)`` of millions of short rows, many times faster."""
+    return np.sqrt(sum(column * column for column in vectors.T))
+
+
 @dataclass(frozen=True)
 class FaceInfo:
     sid: str | None
@@ -40,7 +45,7 @@ class PrintMesh:
         if np.any((self.tri_face < -1) | (self.tri_face >= len(self.faces))):
             raise ValueError("face index out of range")
         t = self.vertices[self.triangles]
-        keep = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1) > 1e-12
+        keep = row_lengths(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])) > 1e-12
         self.triangles = self.triangles[keep]
         self.tri_face = self.tri_face[keep]
         if not len(self.triangles):

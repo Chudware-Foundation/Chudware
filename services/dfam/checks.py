@@ -240,15 +240,9 @@ class CheckContext:
         return np.degrees(np.arcsin(np.clip(-self.geom.normals[:, 2], 0, 1)))
 
     @cached_property
-    def triangle_bounds(self):
-        """(lowest, highest) corner of every triangle, one row per axis."""
-        t = self.geom.triangles
-        return tuple(np.ascontiguousarray(corner.T) for corner in (t.min(axis=1), t.max(axis=1)))
-
-    @cached_property
     def bed_contact(self):
         return ((self.geom.normals[:, 2] < -0.99) &
-                (self.geom.triangles[:, :, 2].max(axis=1) <= 0.05))
+                (self.geom.triangle_bounds[1][2] <= 0.05))
 
     @property
     def holes(self):
@@ -278,17 +272,19 @@ class CheckContext:
             axes = np.array([fit["axis"] for _, fit in fits])
             centers = np.array([fit["center"] for _, fit in fits])
             radii = np.array([fit["radius"] for _, fit in fits])
-            kept = []  # the fit that each candidate started from
+            # Of the fit that each candidate started from.
+            kept_axes, kept_centers, kept_radii = np.empty_like(axes), np.empty_like(centers), np.empty_like(radii)
             for index, (tids, fit) in enumerate(fits):
                 fit = dict(fit, tids=tids)
                 # CAD kernels can split a single cylindrical wall into multiple faces.
                 duplicate = None
                 axis = fit["axis"]
                 # Slightly wider limits than below, which decides.
-                near = np.flatnonzero((np.abs(radii[kept] - radii[index]) < 0.06) &
-                                      (np.abs(axes[kept] @ axis) > 0.998)) if kept else ()
+                count = len(candidates)
+                near = np.flatnonzero(np.abs(kept_radii[:count] - radii[index]) < 0.06)
+                near = near[np.abs(kept_axes[near] @ axis) > 0.998]
                 if len(near):
-                    delta = centers[index] - centers[kept][near]
+                    delta = centers[index] - kept_centers[near]
                     radial = delta - (delta @ axis)[:, None] * axis
                     near = near[np.linalg.norm(radial, axis=1) < 0.06]
                 for old in (candidates[i] for i in near):
@@ -300,7 +296,7 @@ class CheckContext:
                         break
                 if duplicate is None:
                     candidates.append(fit)
-                    kept.append(index)
+                    kept_axes[count], kept_centers[count], kept_radii[count] = axis, centers[index], radii[index]
                 else:
                     duplicate["tids"] = np.concatenate([duplicate["tids"], tids])
         # A concave fillet can fit the same cylinder as a bore.  Combine split
@@ -418,6 +414,13 @@ def _material_below(peel, below: np.ndarray, cells: np.ndarray) -> np.ndarray:
     return winding[low] > winding[first]
 
 
+def _reached(cells: np.ndarray, steps: np.ndarray) -> np.ndarray:
+    """``np.unique(cells[:, None] + steps)`` for ascending cells: a stable sort only has to
+    merge the ascending copies."""
+    reached = np.sort(np.concatenate([cells + step for step in steps]), kind="stable")
+    return reached[np.r_[True, reached[1:] != reached[:-1]]]
+
+
 def _ceiling_spans(peel, levels: np.ndarray, below: np.ndarray, cells: np.ndarray,
                    reach: float) -> tuple[np.ndarray, np.ndarray]:
     """(span, far) of each ceiling cell: `below[levels]` is the height that anchors lie under.
@@ -435,7 +438,7 @@ def _ceiling_spans(peel, levels: np.ndarray, below: np.ndarray, cells: np.ndarra
     rows, columns = nx + 2 * size, ny + 2 * size
     here = (level * rows + ix + size) * columns + iy + size
     steps = np.arange(-size, size + 1)
-    around = np.unique(np.unique(here[:, None] + steps)[:, None] + steps * columns)
+    around = _reached(_reached(here, steps), steps * columns)
     x, y = around // columns % rows - size, around % columns - size
     solid = (x >= 0) & (x < nx) & (y >= 0) & (y < ny)
     solid[solid] = _material_below(peel, below[around[solid] // (rows * columns)], x[solid] * ny + y[solid])
@@ -717,7 +720,7 @@ def _voxel_region(ctx: CheckContext, indexes: np.ndarray, **numbers) -> dict:
     # Bbox is axis-aligned in MODEL frame, not two rotated opposite corners.
     allcorners = np.array([[x,y,z] for x in corners[:,0] for y in corners[:,1] for z in corners[:,2]])
     model = g.model_points(allcorners)
-    lowest, highest = ctx.triangle_bounds
+    lowest, highest = ctx.geom.triangle_bounds
     near = np.ones(len(g.areas), dtype=bool)
     for axis in range(3):
         near &= highest[axis] >= corners[0, axis] - vox.cell
@@ -900,14 +903,14 @@ def internal_voids(ctx: CheckContext) -> dict:
 
 def bed_adhesion(ctx: CheckContext) -> dict:
     g, p = ctx.geom, ctx.params
-    contact = (g.normals[:,2] < -.99) & (g.triangles[:,:,2].max(axis=1) <= p.layer_height_mm+1e-6)
+    contact = (g.normals[:,2] < -.99) & (g.triangle_bounds[1][2] <= p.layer_height_mm+1e-6)
     area = float(g.areas[contact].sum())
     height = float(g.bounds[1,2])
     tip = height/math.sqrt(area) if area > 0 else math.inf
     t = g.triangles
-    signed = np.einsum("ij,ij->i", t[:,0], np.cross(t[:,1],t[:,2]))/6
+    signed = g.triple_products/6
     volume = signed.sum()
-    com = np.sum((t.sum(axis=1)/4)*signed[:,None],axis=0)/volume if abs(volume)>1e-9 else g.centroids.mean(axis=0)
+    com = np.sum(((t[:,0]+t[:,1]+t[:,2])/4)*signed[:,None],axis=0)/volume if abs(volume)>1e-9 else g.centroids.mean(axis=0)
     inside, footprint_diag = False, 0.
     if contact.any():
         xy = np.unique(t[contact,:,:2].reshape(-1,2),axis=0)
@@ -959,8 +962,7 @@ def estimate(ctx: CheckContext, support_volume: float = 0.) -> dict:
     toolpath decisions. It must never be presented as measured slicer truth.
     """
     g,p = ctx.geom,ctx.params
-    t=g.triangles
-    volume = abs(float(np.einsum("ij,ij->i",t[:,0],np.cross(t[:,1],t[:,2])).sum()/6))
+    volume = abs(float(g.triple_products.sum()/6))
     side = float(g.areas[np.abs(g.normals[:,2]) < .5].sum())
     horizontal = float(g.areas[np.abs(g.normals[:,2]) >= .5].sum())
     shell = min(volume, side*p.walls*p.line_width_mm + horizontal*p.top_bottom_mm)

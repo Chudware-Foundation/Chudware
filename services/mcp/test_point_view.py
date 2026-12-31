@@ -1,5 +1,6 @@
 """Cameras for a point target: a clear line of sight, or a cut when there is none."""
 import numpy as np
+import pytest
 
 from services.mcp import cad_common as cc
 from services.mcp.point_view import nearest_surface, plan_point_view, unblocked
@@ -128,6 +129,26 @@ def test_thin_edges_draw_the_same_pixels_from_any_side():
         runs = cc._visible_runs_of(edges, frame, depth, 1e-6, hidden=hidden)
         thin = cc._visible_runs_of(edges, frame, depth, 1e-6, hidden=hidden, thin=True)
         assert len(thin) == len(runs) > 20 and drawn(thin) == drawn(runs)
+
+
+def test_an_edge_millions_of_pixels_long_draws_its_part_in_the_picture():
+    """In a close-up an edge passes the camera and ends far outside. A sample every two pixels
+    of all of it took minutes and gigabytes."""
+    frame = {"center": [0, 0, 0], "r": [1, 0, 0], "u": [0, 1, 0], "d": [0, 0, 1], "cu": 0, "cv": 0,
+             "scale": 4.0, "W": 120, "H": 80}
+    depth = np.full((80, 120), -1e30)
+    depth[:, 50:70] = 5.0  # a wall in front of the middle
+    far = 1e9
+    # Across the picture, beside it, and out and back in again: never joined outside.
+    edges = [[[-far, 3, 0], [far, 3, 0]], [[-far, 30, 0], [far, 30, 0]],
+             [[-13, -5, 0], [-far, -5, 0], [-far, 5, 0], [-13, 5, 0]]]
+    for thin in (False, True):
+        runs = [np.reshape(run, (-1, 2)) for run in
+                cc._visible_runs_of(edges, frame, depth, 1e-6, thin=thin)]
+        assert len(runs) == 4
+        ends = [(run[:, 0].min(), run[:, 0].max()) for run in runs]
+        assert ends == [pytest.approx(e, abs=2.5) for e in ((-1, 49), (70, 121), (-1, 8), (-1, 8))]
+        assert all(np.ptp(run[:, 1]) <= 1 for run in runs)
 
 
 def test_view_and_cut_are_named_in_words():

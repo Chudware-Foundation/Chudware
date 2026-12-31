@@ -86,11 +86,16 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
 // so a cut piece of a source edge still names that edge and a cut-plane edge names the face
 // it was cut from. The 2D cut_line parent-frame form is
 // DEFERRED (the explicit-plane form is the gate).
+// `kept` keeps the cut bodies and their lines, which are nearly all of the work, for the next
+// call with the same shapes, plane and topology: they serve every scale, position, hatch style
+// and show_hidden. An empty one is filled.
+struct SectionCut;
 nlohmann::json project_section(const std::vector<TopoDS_Shape>& shapes,
                                const nlohmann::json& plane, double scale,
                                std::array<double, 2> position, bool show_hidden,
                                const std::string& view_id,
-                               const std::vector<SourceTopology>* topology = nullptr);
+                               const std::vector<SourceTopology>* topology = nullptr,
+                               std::shared_ptr<const SectionCut>* kept = nullptr);
 
 // Magnified detail crop of a parent view's already-projected geometry (project_detail).
 // `parent_geom` is a prior project_view result; clips visible+hidden to the circle of

@@ -660,6 +660,52 @@ TEST_CASE("rendering rigid instances shares local triangles and keeps placements
     doc_close(assembly);
 }
 
+TEST_CASE("an assembly's placed meshes are kept until it changes") {
+    using namespace chudware::doc;
+    const std::string part = make_box_doc();
+    AppearanceFiles files(part);
+    const auto source = files.dir / "kept.step+";
+    doc_save(part, source.string());
+    const auto placed = [&](double x) {
+        return json{1, 0, 0, x, 0, 1, 0, 5, 0, 0, 1, 0, 0, 0, 0, 1};
+    };
+    const std::string assembly = doc_new("assembly", "Kept").at("doc_id");
+    json ops = json::array();
+    for (double x : {30.0, 90.0})
+        ops.push_back({{"op", "asm_insert_component"}, {"source", {{"path", source.string()}}},
+                       {"transform", placed(x)}, {"fixed", true}});
+    doc_apply_ops(assembly, -1, ops, false);
+    auto first = doc_tessellate_bodies(assembly);
+    REQUIRE(first.size() == 2);
+    const auto points = first[1].pos.vec();
+    CHECK(doc_tessellate_bodies(assembly)[1].pos.data() == first[1].pos.data());
+    // A caller that changes its copy does not change the kept one.
+    first[1].pos[0] += 100.0f;
+    CHECK(doc_tessellate_bodies(assembly)[1].pos.vec() == points);
+    // An exploded render has its own places, and neither is mistaken for the other.
+    const auto picture = [&](const char* name) {
+        const auto path = files.dir / name;
+        REQUIRE(doc_render_view(assembly, path.string(), json{{"dir", {1, 1, 1}}}).value("ok", false));
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto together = picture("together.png");
+    REQUIRE(doc_set_render_explode(assembly, true).value("ok", false));
+    CHECK(picture("apart.png") != together);
+    CHECK(doc_tessellate_bodies(assembly)[1].pos.vec() == points);
+    REQUIRE(doc_set_render_explode(assembly, false).value("ok", false));
+    CHECK(picture("again.png") == together);
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", source.string()}}},
+         {"transform", placed(150)}, {"fixed", true}}}), false);
+    CHECK(doc_tessellate_bodies(assembly).size() == 3);
+    doc_undo(assembly);
+    const auto undone = doc_tessellate_bodies(assembly);
+    REQUIRE(undone.size() == 2);
+    CHECK(undone[1].pos.vec() == points);
+    doc_close(assembly);
+}
+
 TEST_CASE("assembly appearance: unstyled repeated components match the standalone part") {
     using namespace chudware::doc;
     const std::string part = make_box_doc();

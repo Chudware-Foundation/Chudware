@@ -217,6 +217,13 @@ private commit stayed near 200 MiB in both runs. The full 6,160-byte JSON
 results matched. Test the per-face grouping separately on triangle soups
 with many distinct face IDs.
 
+For an assembly nearly all of `mesh_wall_thickness` is the search index over the surface. It has a tree for each
+direction that the faces point in, and only trees of 262,144 points or more were built on several threads. An assembly
+of plates and holes has many trees just below that. Small trees are now built side by side. A vertex shared by flat
+triangles went into the index once for each of them, half of all entries; it now goes in once per normal. With 1,000
+components, 3.1 million triangles and 20,000 points to measure, the call takes 1.6 s instead of 2.6 s on a shared
+laptop. The replies for that assembly and for 150 random meshes are identical.
+
 ### Long feature history
 
 On the same machine, a single 1,000-body run compared the original build
@@ -527,6 +534,22 @@ The drawings are the same to the last bit, also for 248 random parts and assembl
 sections and part files that change between two drawings. Hiding the lines of the isometric view is most
 of what is left. It cannot be split over threads: see the section above.
 
+The kernel prepares every face of a part in front before it looks which edges of the part behind the face
+can hide. In a crowded view that is mostly for nothing: the edges are elsewhere, or hidden already. `hide`
+now looks at the edges first and leaves such faces out, 33,000 of 44,000 in the isometric view of 1,000
+components. Hiding the lines of that view takes 6.3 seconds instead of 22.9 on one thread. The first
+drawing, on a Windows laptop busy with other work, best of two alternating runs:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 6 components | 0.62 s | 0.27 s |
+| 60 components | 3.4 s | 1.8 s |
+| 240 components | 13.0 s | 4.6 s |
+| 1,000 components | 33.0 s | 15.4 s |
+
+The 330 views and sections of 30 random assemblies with tilted parts are the same to the last byte, and so
+are those of 90 random parts.
+
 ### Exporting a drawing of a large assembly
 
 Before it wrote anything, an export looked for stale annotations through `json::value()`, which copied
@@ -545,6 +568,32 @@ alternating runs:
 
 The files are the same to the last byte, also for 45 random parts with dimensions, sections, details,
 tables and second sheets. Most of what is left is building the sheet and freeing it again.
+
+### Section views of a large assembly
+
+A plane that passes between the parts, as the middle of a symmetric assembly often does, gives a section
+that has its lines but reports that it cuts nothing. A projection with a message was never kept, so every
+read of the sheet cut all parts and hid all lines again, for each such section. It is kept now.
+
+`project_section` also hands back the cut bodies and their lines (`SectionCut`), and the session keeps them
+for each plane. Moving or rescaling a section, or another hatch, only draws them again. A part clear of the
+plane needs no cut, and the others are cut on several threads. The cut no longer edits the document's own
+bodies.
+
+The steps on a drawing of 1,000 components with two sections, on a Windows laptop busy with other work:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Add the second section | 18.8 s | 2.1 s |
+| Move a view | 24.1 s | 0.8 s |
+| Rescale a view | 23.7 s | 3.1 s |
+| Arrange the sheet | 27.9 s | 3.5 s |
+| Review the drawing | 23.4 s | 1.0 s |
+| Export a PDF | 5.2 s | 0.4 s |
+
+The sections of 90 random parts and 20 random assemblies are the same to the last bit, and so are 72 cuts
+at any angle, half sections and cuts of limited depth among them, when moved and rescaled. Only equal parts
+in line with the view differ: the one behind now lists the lines of the one in front, as in other views.
 
 ### Copilot tools on a drawing of a large assembly
 
@@ -627,7 +676,7 @@ the printability checks take 2.7 s instead of 3.3 s, and a detailed check of a t
 The bridge check looked at the whole grid of rays once for every layer that holds a ceiling. A flat underside in a
 slightly tilted build direction crosses hundreds of layers, so an ordinary plate could take minutes. The spans and the
 nearest anchors now come from the ceiling cells themselves, for all layers at once. Cylinder fits take the faces with
-equally many triangles together, and the rays skip triangles between cell centres and are shared among the threads.
+equally many triangles together, and the rays skip triangles between cell centres.
 Complete `analyze_printability` answers on a busy computer:
 
 | Part, FDM | Direction | Before | After |
@@ -638,6 +687,14 @@ Complete `analyze_printability` answers on a busy computer:
 
 The bridge check alone, over 13 directions of a part with rounded edges, takes 6.5 s instead of 71 s. All 46 answers
 that were compared are the same.
+
+The rays look for the grid cells below each triangle. In every column of the grid the span of a triangle now follows
+from the straight lines through its edges, instead of clipping each edge to the column, which took five times as many
+array operations. Threads gained only a tenth on top of that and lost time on a busy computer, so the rays use one. The
+bounds of all triangles are worked out once per build direction, and corner by corner: NumPy reduces a short axis of
+three about fifteen times slower. For 1,000 components with 3.1 million triangles `analyze_printability` takes 8.4 s
+instead of 11.5 s on an idle laptop. Forty-four answers in five directions, for plastic and metal, are the same, and so
+are the rays through 1,800 random meshes with slivers and nearly vertical edges.
 
 ### Stress risers around holes
 
@@ -680,11 +737,27 @@ writing, passing and parsing them took longer than measuring them. `doc_view_met
 numbers to the file named by `out_path`. That takes another quarter off `contact_sheet` and `render_views`, with the
 same rows and the same images.
 
+Every tile and every measurement also needs the mesh of each component at its place in the assembly, and used to
+compute all of them again. The placed meshes of the assembly drawn last are now kept until another assembly is drawn,
+the document is closed, or the assembly, its explode view or its display quality has changed at the next drawing. A
+tile of 1,000 components takes 0.18 s instead of 0.24 s, with the same images and the same measurements.
+
 For a single part, most of the time went into placing the face tags. Each tag looked for its spot by scanning
 the whole tile row by row in Python. It now looks only at the area of its own face, and finds the nearest free
 place in each direction without sorting them all: about 8 ms a tag instead of 18. On an idle computer
 `render_views` of a small bracket takes 0.61 s instead of 0.72 s and `contact_sheet` 0.39 s instead of 0.50 s.
 For 30 components the gain is within the noise. All 19 images compared are the same pixel for pixel.
+
+A picture of one face is a close-up, and edges of other parts pass the camera there. On the screen such an edge is
+millions of pixels long, and hidden lines were tested every two pixels along all of it: 98 million points, several
+gigabytes, for the five lines of one tile. Only the steps inside the picture are made now, at the same places, so the
+lines cannot differ: 38,300 lines from 8,400 random sets of edges are the same. In an assembly of 60 components, on a
+busy laptop, `render_views` of the slowest of four faces takes 2-3 s instead of 25 s, and of the others a third to a
+half of the time.
+
+The planner also repeated work. Adding cut views converted the table of all faces and edges again, each round of the
+choice compared the same pairs of views again, and every tile rebuilt the index of the faces. The 24 images and the
+captions of 28 calls, on four documents, are the same with all of this.
 
 A section picture also drew the removed half a second time in Python, to keep labels off its pale outline. The
 finished picture already shows where that outline is, so labels are kept clear of it without the second drawing.
@@ -755,6 +828,24 @@ With 1,000 components, on a busy computer:
 | second query with `side` on the whole assembly | 0.55 s | 0.08 s |
 
 All 273 answers that were compared, on this assembly and two single parts, are the same.
+
+A query numbers every face and edge within its own body. It found that body by walking along all of them from the
+first, which grows with the square of the assembly; it now looks it up in the running totals. The records of the reply
+are built on all threads, and the kept measurement holds up to 65,536 faces or edges. `verify_battery` picked the two
+faces for its sample measurement by comparing every flat face with every other. Two faces of one body always win, so
+it now compares those first, and only looks across bodies when no body has such a pair. It also looks up the density
+of a material once instead of once per body. With 1,000 components, on an idle laptop:
+
+| | Before | After |
+|---|---:|---:|
+| Query for all 16,000 faces | 0.30 s | 0.19 s |
+| Query for all 39,000 edges | 0.72 s | 0.37 s |
+| `verify_battery` | 2.1 s | 0.6 s |
+| `describe_part` | 1.3 s | 0.7 s |
+| `describe_scene` | 1.5 s | 0.9 s |
+
+All 350 answers that were compared, on two parts and three assemblies, are the same, and so is the chosen pair of faces
+for 6,000 random sets.
 
 ### Curvature and CAM reading of parts with many holes
 

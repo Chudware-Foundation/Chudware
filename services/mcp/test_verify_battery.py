@@ -1131,6 +1131,17 @@ def test_adapt_measure_between_runs_with_derived_queries(monkeypatch):
     assert seen["a"] != seen["b"]
 
 
+def test_measured_pair_prefers_one_body_over_a_wider_span(monkeypatch):
+    from services.verify import battery as bat
+
+    faces = [{**_probe_face(sid, z, up), "body_id": body} for sid, z, up, body in (
+        ("Flow", 0, -1, 1), ("Fmid", 4, 1, 2), ("Funder", 1, -1, 2), ("Ftop", 90, 1, 3))]
+    monkeypatch.setattr(bat, "_query_geometry_faces", lambda doc_id: faces)
+    assert bat._derive_measure_face_pair("d") == ({"sid": "Fmid", "body_id": 2}, {"sid": "Funder", "body_id": 2})
+    del faces[1]  # no body spans anything any more: the widest pair across bodies
+    assert bat._derive_measure_face_pair("d") == ({"sid": "Flow", "body_id": 1}, {"sid": "Ftop", "body_id": 3})
+
+
 def test_adapt_dim_coverage_skip_no_drawing(monkeypatch):
     from services.verify import battery as bat
 
