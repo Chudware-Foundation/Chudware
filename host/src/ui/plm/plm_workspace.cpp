@@ -256,10 +256,8 @@ bool navItem(const Destination& d, bool selected, bool slim) {
                             Palette::toU32(palette.accent));
     }
     kit::rowEnd();
-    if (hovered) {
-        const std::string tip = slim ? std::string(d.label) + "\n" + d.help : std::string(d.help);
-        ImGui::SetTooltip("%s", tip.c_str());
-    }
+    // With labels showing, the page's own subtitle says the rest.
+    if (hovered && slim) ImGui::SetTooltip("%s\n%s", d.label, d.help);
     return clicked;
 }
 
