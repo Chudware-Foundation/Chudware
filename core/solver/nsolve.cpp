@@ -357,6 +357,7 @@ Result System::solve(const std::optional<Eigen::VectorXd>& x0, double tol,
     const double deadline =
         time_budget_ms ? t_start + (*time_budget_ms) / 1e3 : -1.0;
 
+    split_step_ = false;
     Eigen::VectorXd x = x0_or_init(x0);
     if (n_rows_ == 0) {
         Result res;
@@ -377,15 +378,54 @@ Result System::solve(const std::optional<Eigen::VectorXd>& x0, double tol,
         res.iterations = iters;
         res.max_residual = maxr;
         res.budget_exceeded = budget_hit(deadline, conv);
+        res.split_step = split_step_;
         return res;
     }
 
     return drag_solve(x, tol, max_iter, deadline);
 }
 
+std::vector<System::StepGroup> System::step_groups(const BlockSet& bs,
+                                                   std::vector<int>& group_of_row,
+                                                   std::vector<int>& local_row) const {
+    std::vector<int> parent(n_vars());
+    for (int c = 0; c < n_vars(); ++c) parent[c] = split_groups_ ? c : 0;
+    const auto root = [&](int c) {
+        while (parent[c] != c) c = parent[c] = parent[parent[c]];
+        return c;
+    };
+    for (const Block* b : bs.blocks)
+        for (int c : b->var_idx) parent[root(c)] = root(b->var_idx.front());
+
+    std::vector<StepGroup> groups;
+    std::vector<int> number(n_vars(), -1);  // by root
+    for (int c = 0; c < n_vars(); ++c) {
+        int& group = number[root(c)];
+        if (group < 0) {
+            group = static_cast<int>(groups.size());
+            groups.emplace_back();
+        }
+        groups[group].vars.push_back(c);
+    }
+    std::vector<int> rows(groups.size());
+    for (std::size_t k = 0; k < groups.size(); ++k) rows[k] = static_cast<int>(groups[k].vars.size());
+    for (const Block* b : bs.blocks) {
+        const int group = b->var_idx.empty() ? 0 : number[root(b->var_idx.front())];
+        for (int k = 0; k < b->m; ++k) {
+            group_of_row.push_back(group);
+            local_row.push_back(rows[group]++);
+        }
+    }
+    for (std::size_t k = 0; k < groups.size(); ++k) {
+        groups[k].A.resize(rows[k], static_cast<int>(groups[k].vars.size()));
+        groups[k].rhs.setZero(rows[k]);
+    }
+    return groups;
+}
+
 Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                            double tol, int max_iter, double deadline,
-                           int& iters_out, double& maxr_out) const {
+                           int& iters_out, double& maxr_out) {
     Eigen::VectorXd x = x_in;
     if (bs.n_rows == 0) {
         iters_out = 0;
@@ -412,21 +452,20 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
     const bool sparse_step = n_vars() >= 128 &&
         static_cast<double>(potential_entries) < 0.25 * bs.n_rows * n_vars();
     std::vector<Eigen::Triplet<double>> entries;
-    Eigen::SparseMatrix<double> sparse_jacobian;
-    Eigen::VectorXd sparse_rhs;
     Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, int> order;
     Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::NaturalOrdering<int>> sparse_qr;
+    std::vector<StepGroup> groups;
+    std::vector<int> group_of_row, local_row, local_column(n_vars());
     if (sparse_step) {
-        entries.reserve(potential_entries + n_vars());
-        sparse_jacobian.resize(bs.n_rows + n_vars(), n_vars());
-        sparse_rhs.setZero(bs.n_rows + n_vars());
+        entries.reserve(potential_entries);
+        groups = step_groups(bs, group_of_row, local_row);
     }
     Eigen::VectorXd damping_floor = Eigen::VectorXd::Constant(n_vars(), 1e-12);
     if (damp_free_ && step_limit_.size() == n_vars() && step_limit_.minCoeff() > 0.0)
         damping_floor = (step_limit_.maxCoeff() / step_limit_.array()).square();
     for (it = 1; it <= max_iter; ++it) {
         Eigen::MatrixXd JtJ;
-        Eigen::VectorXd g, diag;
+        Eigen::VectorXd g, diag, column_sq;
         if (sparse_step) {
             // Mate blocks touch only their participating components. Do not
             // allocate or multiply a mostly-zero global dense Jacobian.
@@ -451,7 +490,6 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                 }
                 row += block->m;
             }
-            sparse_rhs.tail(bs.n_rows) = -r;
             // SparseQR pivots column k on row k and never moves a row. Under the Jacobian a
             // pivot row belongs to an unrelated constraint, and a closed chain of 284 arcs
             // filled 650,000 entries from 4,800. So order the columns here and put the
@@ -459,15 +497,24 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
             Eigen::SparseMatrix<double> jacobian(bs.n_rows, n_vars());
             jacobian.setFromTriplets(entries.begin(), entries.end());
             Eigen::COLAMDOrdering<int>()(jacobian, order);
-            for (auto& e : entries)
-                e = {n_vars() + e.row(), order.indices()(e.col()), e.value()};
+            const auto before = [&](int a, int b) { return order.indices()(a) < order.indices()(b); };
+            for (StepGroup& group : groups) {
+                group.entries.clear();
+                std::sort(group.vars.begin(), group.vars.end(), before);
+                for (std::size_t k = 0; k < group.vars.size(); ++k)
+                    local_column[group.vars[k]] = static_cast<int>(k);
+            }
+            for (const auto& e : entries)
+                groups[group_of_row[e.row()]].entries.emplace_back(
+                    local_row[e.row()], local_column[e.col()], e.value());
+            for (int i = 0; i < bs.n_rows; ++i) groups[group_of_row[i]].rhs(local_row[i]) = -r(i);
+            column_sq = diag;
         } else {
             Eigen::MatrixXd J = jacobian_of(bs, x);
             JtJ = J.transpose() * J;
             g = J.transpose() * r;
             diag = JtJ.diagonal();
         }
-        const std::size_t jacobian_entries = entries.size();
         const double largest_diagonal = diag.maxCoeff();
         diag = diag.cwiseMax(damping_floor);  // scale-invariant damping basis
         // FreeCAD-planegcs-style initial damping: normalize the opening step to the
@@ -491,31 +538,46 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                 // [sqrt(lambda * diag); J] step = [0; -r] is the same damped
                 // least-squares problem, without losing weak rotation directions
                 // to the squared spectrum of J^T J.
-                entries.resize(jacobian_entries);
-                for (int c = 0; c < n_vars(); ++c)
-                    entries.emplace_back(order.indices()(c), order.indices()(c),
-                                         std::sqrt(lam * diag(c)));
-                sparse_jacobian.setFromTriplets(entries.begin(), entries.end());
-                sparse_qr.setPivotThreshold(std::numeric_limits<double>::epsilon() *
-                    sparse_jacobian.rows() * std::sqrt((1.0 + lam) * diag.maxCoeff()));
-                sparse_qr.compute(sparse_jacobian);
-                bool solved = false;
-                if (sparse_qr.info() == Eigen::Success && sparse_qr.rank() == n_vars()) {
-                    step = sparse_qr.solve(sparse_rhs);
-                    solved = step.allFinite();
+                const Eigen::VectorXd damping = lam * diag;
+                const double epsilon = std::numeric_limits<double>::epsilon() *
+                                       (bs.n_rows + n_vars());
+                sparse_qr.setPivotThreshold(epsilon * std::sqrt((1.0 + lam) * diag.maxCoeff()));
+                step.resize(n_vars());
+                const auto take = [&](const StepGroup& group, const Eigen::VectorXd& part) {
+                    for (std::size_t c = 0; c < group.vars.size(); ++c)
+                        step(group.vars[c]) = part(static_cast<Eigen::Index>(c));
+                };
+                bool solved = true;
+                for (StepGroup& group : groups) {
+                    const std::size_t jacobian_entries = group.entries.size();
+                    const int columns = static_cast<int>(group.vars.size());
+                    for (int c = 0; c < columns; ++c)
+                        group.entries.emplace_back(c, c, std::sqrt(damping(group.vars[c])));
+                    group.A.setFromTriplets(group.entries.begin(), group.entries.end());
+                    group.entries.resize(jacobian_entries);
+                    if (!solved) continue;
+                    sparse_qr.compute(group.A);
+                    solved = sparse_qr.info() == Eigen::Success && sparse_qr.rank() == columns;
+                    if (solved) take(group, sparse_qr.solve(group.rhs));
                 }
-                if (!solved) {
+                if (!solved || !step.allFinite()) {
                     // A rank-deficient QR basic solution is not minimum-norm.
                     // Solve the augmented system itself: forming its normal
                     // matrix squares the spectrum and discards weak constrained
                     // directions merely because another coordinate is free.
-                    Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod;
-                    cod.setThreshold(std::numeric_limits<double>::epsilon() *
-                                     sparse_jacobian.rows());
-                    cod.compute(Eigen::MatrixXd(sparse_jacobian));
-                    step = cod.solve(sparse_rhs);
+                    // Every group takes part, with one cutoff relative to the largest column
+                    // of all: pivoting finds dependent columns that the sparse QR lets pass.
+                    split_step_ = split_step_ || groups.size() > 1;
+                    const Eigen::VectorXd augmented_sq = column_sq + damping;
+                    for (const StepGroup& group : groups) {
+                        double group_sq = 0.0;
+                        for (int var : group.vars) group_sq = std::max(group_sq, augmented_sq(var));
+                        Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod;
+                        cod.setThreshold(epsilon * std::sqrt(augmented_sq.maxCoeff() / group_sq));
+                        cod.compute(Eigen::MatrixXd(group.A));
+                        take(group, cod.solve(group.rhs));
+                    }
                 }
-                step = order.transpose() * step;
             } else {
                 Eigen::MatrixXd A = JtJ;
                 A.diagonal() += lam * diag;
@@ -693,6 +755,7 @@ Result System::drag_solve(Eigen::VectorXd x, double tol, int max_iter,
     res.iterations = total_it;
     res.max_residual = hard_maxr;
     res.budget_exceeded = budget_hit(deadline, conv);
+    res.split_step = split_step_;
     return res;
 }
 

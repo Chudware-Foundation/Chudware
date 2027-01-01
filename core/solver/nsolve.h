@@ -18,6 +18,7 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <Eigen/SparseCore>
 
 #include <functional>
 #include <memory>
@@ -46,6 +47,8 @@ struct Result {
     // cutoff from a genuine non-convergence (conflict / singular). x is always the
     // best finite iterate either way.
     bool budget_exceeded = false;
+    // True iff a step without a unique solution was solved by groups (see set_split_groups).
+    bool split_step = false;
 };
 
 // Outcome of analyze() — drives the under/fully/over-defined UI states.
@@ -148,6 +151,13 @@ public:
         damp_free_ = damp_free;
     }
 
+    // Solve the steps of a large system one group at a time, a group being the variables that
+    // residuals tie together. When one group cannot reach its tolerance, the damping falls until
+    // free variables no longer fix a unique step, and that takes a dense factorization: of each
+    // small group with this, of the whole system without. Such a step is the same only up to
+    // rounding, which free variables can amplify. Every other step is the same bit for bit.
+    void set_split_groups(bool on) { split_groups_ = on; }
+
     // Levenberg-Marquardt solve with adaptive damping. x0 empty uses the
     // registered initial guess; pass the previous solution to warm-start. tol is
     // the convergence threshold on the max absolute residual. time_budget_ms, if
@@ -194,7 +204,20 @@ private:
         int n_rows = 0;
     };
 
+    // Variables whose sparse LM step does not depend on any other group's, with the rows
+    // [sqrt(damping); J] and right-hand side [0; -r] of that step.
+    struct StepGroup {
+        std::vector<int> vars;
+        std::vector<Eigen::Triplet<double>> entries;  // of J
+        Eigen::SparseMatrix<double> A;
+        Eigen::VectorXd rhs;
+    };
+
     void finalize_rows();
+    // The groups, without values, and where each row of J goes. One group of everything unless
+    // split_groups_.
+    std::vector<StepGroup> step_groups(const BlockSet& bs, std::vector<int>& group_of_row,
+                                       std::vector<int>& local_row) const;
     Eigen::VectorXd x0_or_init(const std::optional<Eigen::VectorXd>& x0) const;
     BlockSet make_block_set(bool want_soft) const;  // want_soft=false -> hard only
     Eigen::VectorXd sub(const Eigen::VectorXd& x, const std::vector<int>& idx) const;
@@ -206,7 +229,7 @@ private:
     // count in seconds (negative = none). Writes back iterations and max_residual.
     Eigen::VectorXd lm(const Eigen::VectorXd& x, const BlockSet& bs, double tol,
                        int max_iter, double deadline, int& iters_out,
-                       double& maxr_out) const;
+                       double& maxr_out);
 
     Result drag_solve(Eigen::VectorXd x, double tol, int max_iter,
                       double deadline);
@@ -228,6 +251,8 @@ private:
     bool interactive_ = false;
     Eigen::VectorXd step_limit_;  // per-variable trust region; empty = unlimited
     bool damp_free_ = false;      // see set_step_limits
+    bool split_groups_ = false;   // see set_split_groups
+    bool split_step_ = false;     // Result::split_step of the solve under way
 };
 
 }  // namespace chudware::solver
