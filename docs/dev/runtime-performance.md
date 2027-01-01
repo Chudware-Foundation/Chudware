@@ -1089,6 +1089,12 @@ CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
 through the floor, depths a hair apart, several bodies, four deflections) and 16 imported parts at
 two deflections gave the same replies as before, with 1,226 pockets.
 
+Pockets were also missed: a point of the floor was taken close to a corner, and had to lie inside the
+outline. Near a rounded corner it can lie between the arc and the chords of the outline. Which loop
+surrounds a floor, and what lies over it, is now told at points well inside the floor, from outlines
+within 0.005 mm of the part. The returned outlines keep the requested deflection. At the default
+deflection of 0.1, 276 of 513 random plates with known pockets had missing or wrong ones; now none has.
+
 ### Text pictures of an open part
 
 `render_ascii` sent the feature tree to `doc_drawing_views`, which built the whole part again for one view. It now
