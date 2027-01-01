@@ -61,10 +61,7 @@
 #include <STEPControl_StepModelType.hxx>
 #include "util/exchange_init.h"
 #include <STEPControl_Writer.hxx>
-#include <Message_Messenger.hxx>
 #include <Transfer_FinderProcess.hxx>
-#include <XSControl_TransferWriter.hxx>
-#include <XSControl_WorkSession.hxx>
 #include <TopAbs.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopExp_Explorer.hxx>
@@ -90,13 +87,6 @@ namespace chudware::doc {
 using nlohmann::json;
 
 namespace {
-// Drops every printer from the writer's transfer messenger (stdout by default).
-void quiet_step_writer(STEPControl_Writer& writer) {
-    Handle(Message_Messenger) quiet = new Message_Messenger();
-    quiet->ChangePrinters().Clear();
-    writer.WS()->TransferWriter()->FinderProcess()->SetMessenger(quiet);
-}
-
 constexpr const char* kContainer = "aicad.step+/1";
 constexpr const char* kAppVersion = "Chudware/M1";
 // Serialize the final stamp check and rename against every in-process native
@@ -2079,10 +2069,10 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
     if (bodies.empty()) return std::string();
     try {
         chudware::init_exchange_translators();
+        auto tables = chudware::lock_step_tables();
         STEPControl_Writer writer;
-        // One transfer per solid prints OCCT's "Statistics on Transfer" banner each time
-        // (thousands per assembly save) to stdout; this writer reports nothing useful there.
-        quiet_step_writer(writer);
+        isolate_step_writer(writer);
+        tables = {};
         // Pin the contracted schema + unit on the transfer instead of relying on the
         // process-wide Interface_Static defaults: the container promises AP214 in mm, and a
         // host that set write.step.schema for an interchange export must not be able to
@@ -2121,12 +2111,14 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
             for (std::size_t i = 0; i < units.size(); ++i) {
                 const StepUnit unit = step_units.get(units[i]);
                 params.WriteSurfaceCurMode = unit.pcurves;
+                choose_step_preparation(writer, {unit.shape});
                 if (writer.Transfer(unit.shape, STEPControl_AsIs, params,
                                     i + 1 == units.size()) != IFSelect_RetDone)
                     return std::string();
             }
         }
         std::ostringstream os(std::ios::binary);
+        tables = chudware::lock_step_tables();
         if (writer.WriteStream(os) != IFSelect_RetDone) return std::string();
         return os.str();
     } catch (...) {

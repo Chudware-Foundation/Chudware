@@ -23,29 +23,22 @@
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Interface_Static.hxx>
-#include <Message_Messenger.hxx>
 #include <Quantity_Color.hxx>
-#include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
-#include <ShapeProcess.hxx>
 #include <TColStd_SequenceOfReal.hxx>
 #include <TDF_Label.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopTools_DataMapOfShapeInteger.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
-#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Wire.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
-#include <XSControl_TransferWriter.hxx>
-#include <XSControl_WorkSession.hxx>
 #include <gp.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -54,6 +47,7 @@
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
+#include "doc/formats.h"
 #include "ecad/ops.h"
 #include "ecad/schema.h"
 #include "util/exchange_init.h"
@@ -454,26 +448,6 @@ Board3d build_board_3d(const json& board) {
     return model;
 }
 
-namespace {
-
-// Whether two loops of one face meet in a corner.
-bool loops_touch(const TopoDS_Shape& shape) {
-    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
-        TopTools_DataMapOfShapeInteger loop_of;
-        int loop = 0;
-        for (TopoDS_Iterator wire(face.Current()); wire.More(); wire.Next(), ++loop)
-            for (TopExp_Explorer corner(wire.Value(), TopAbs_VERTEX); corner.More();
-                 corner.Next()) {
-                const int* other = loop_of.Seek(corner.Current());
-                if (other && *other != loop) return true;
-                loop_of.Bind(corner.Current(), loop);
-            }
-    }
-    return false;
-}
-
-}  // namespace
-
 void write_board_step(const Board3d& model, const std::string& path) {
     // Registers OCCT's STEP tables once, under a lock: concurrent first use corrupts the heap.
     chudware::init_exchange_translators();
@@ -495,25 +469,18 @@ void write_board_step(const Board3d& model, const std::string& path) {
                                                Quantity_TOC_RGB),
                          XCAFDoc_ColorSurf);
     }
+    auto tables = chudware::lock_step_tables();
     STEPCAFControl_Writer writer;
-    // By default the writer also compares every two loops of a face to separate those that share a
-    // corner, which takes the square of the number of holes. Leave that out when none do.
-    if (std::none_of(model.bodies.begin(), model.bodies.end(),
-                     [](const BoardBody& body) { return loops_touch(body.shape); })) {
-        // All STEP writers of the process take their steps from one controller: use another.
-        writer.ChangeWriter().WS()->SetController(new STEPCAFControl_Controller);
-        ShapeProcess::OperationsFlags steps;
-        steps.set(ShapeProcess::Operation::DirectFaces);
-        writer.SetShapeProcessFlags(steps);
-    }
-    // OCCT prints transfer statistics to stdout by default; nothing there is useful here.
-    Handle(Message_Messenger) quiet = new Message_Messenger();
-    quiet->ChangePrinters().Clear();
-    writer.ChangeWriter().WS()->TransferWriter()->FinderProcess()->SetMessenger(quiet);
+    doc::isolate_step_writer(writer.ChangeWriter());
+    tables = {};
+    std::vector<TopoDS_Shape> bodies;
+    for (const BoardBody& body : model.bodies) bodies.push_back(body.shape);
+    doc::choose_step_preparation(writer.ChangeWriter(), bodies);
     writer.SetNameMode(Standard_True);
     writer.SetColorMode(Standard_True);
     if (!writer.Transfer(doc, STEPControl_AsIs))
         throw OpError("io_error", "ecad_to_3d: STEP transfer failed", {{"path", path}});
+    tables = chudware::lock_step_tables();
     if (writer.Write(path.c_str()) != IFSelect_RetDone)
         throw OpError("io_error", "ecad_to_3d: cannot write the STEP file", {{"path", path}});
 }
