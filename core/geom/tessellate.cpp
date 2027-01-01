@@ -282,6 +282,22 @@ bool meshed_as_requested(const Handle(Poly_Triangulation)& tri, const IMeshTools
            std::abs(made->Angle() - params.Angle) <= 1.0e-9;
 }
 
+// Does the face carry the triangles of the mesh it was imported from? Those have normals and a
+// deflection of zero, which fits any request, and its edges have no nodes on them. BRepMesh
+// keeps such a face as it is, and learns so from a model of the face that takes ten kilobytes
+// for a single triangle.
+bool keeps_imported_mesh(const TopoDS_Face& face) {
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation)& tri = BRep_Tool::Triangulation(face, loc);
+    if (tri.IsNull() || !tri->HasNormals() || tri->Deflection() != 0.0 ||
+        !tri->Parameters().IsNull() || tri->NbTriangles() == 0)
+        return false;
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next())
+        if (!BRep_Tool::PolygonOnTriangulation(TopoDS::Edge(ex.Current()), tri, loc).IsNull())
+            return false;
+    return true;
+}
+
 // Boundary-node estimate of a face, without discretizing anything. BRepMesh steps a
 // circular edge by half the angular deflection.
 int estimate_boundary_nodes(const TopoDS_Face& face, double ang) {
@@ -1004,6 +1020,8 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params,
         all_planar &= planar;
         if (planar && estimate_boundary_nodes(face, params.Angle) >= kPlanarFastPathMinNodes)
             heavy.push_back(face);
+        else if (keeps_imported_mesh(face))
+            current.Add(face);
         else
             rest.push_back(face);
     }
@@ -1074,7 +1092,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params,
         if (ready[i]) {
             attach_planar_face(planar[i], params.Deflection);
             current.Add(heavy[i]);
-        } else {
+        } else if (!keeps_imported_mesh(heavy[i])) {
             declined.push_back(heavy[i]);
         }
     }

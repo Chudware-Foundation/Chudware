@@ -1343,6 +1343,34 @@ The elapsed time fell in the same way, for 250 holes from 31 to 9 s. 300 random 
 holes; also with noise, moved holes, flipped or missing triangles, other units and two bodies) and
 STL exports of 16 imported parts gave the same bodies, volumes, checks and messages as before.
 
+#### Memory
+
+An imported mesh became a face per triangle, or per flat side, and then took eleven kilobytes of memory
+per triangle at the peak. Most of it was spent on nothing:
+
+- The display mesh went through BRepMesh, which models every face and edge before it finds that the
+  face has its triangles already. `mesh_changed_faces` now leaves out a face that carries the triangles
+  of its import (`keeps_imported_mesh`), and passes it only as the neighbour of a face that is meshed.
+- The solid is stored in the document as text, and up to seven copies of that text were alive at once:
+  for the feature, the edit, the compiler, its normalized feature, the hash of the feature, the decoder
+  and the reply. The text is now moved, read in place, hashed while it is written, and written and read
+  in pieces. `import_part` asks for a reply without it (`compact_tree`).
+
+Plates with round holes, memory above the start in MB, in a new engine service with tcmalloc as in the
+releases, and in the process that asks it for the import:
+
+| | Triangles | | Peak before | Peak after | CPU seconds |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 400 holes, STL | 59,212 | engine service | 572 | 292 | 10.1 → 8.8 |
+| | | caller | 93 | 0 | |
+| 1,600 holes, 3MF | 236,812 | engine service | 2,467 | 908 | 41.9 → 34.4 |
+| | | caller | 389 | 0 | |
+
+The service still holds its peak when the import ends, before and after this change.
+
+400 random STL, 3MF, OBJ, GLB and PLY meshes (holes, noise, missing triangles, two bodies) and the
+meshes of 15 imported parts, each then cut, exported in four formats, saved and opened again, gave the same replies, display meshes and files.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

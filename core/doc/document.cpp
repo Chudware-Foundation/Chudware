@@ -280,6 +280,27 @@ static bool placed_sketch_constraints(const json& feature) {
                        [](const json& c) { return c.is_object() && c.contains("placement"); });
 }
 
+// cc_fnv1a of value.dump() without building the text, which can be a hundred megabytes for an
+// imported mesh.
+static uint64_t cc_hash_json(const json& value, uint64_t seed) {
+    struct Hash : std::streambuf {
+        uint64_t at;
+        explicit Hash(uint64_t from) : at(from) {}
+        std::streamsize xsputn(const char* text, std::streamsize size) override {
+            for (std::streamsize i = 0; i < size; ++i) at = cc_fnv1a_byte(at, text[i]);
+            return size;
+        }
+        int_type overflow(int_type c) override {
+            if (!traits_type::eq_int_type(c, traits_type::eof()))
+                at = cc_fnv1a_byte(at, traits_type::to_char_type(c));
+            return traits_type::not_eof(c);
+        }
+    } hash(seed);
+    std::ostream out(&hash);
+    out << value;
+    return hash.at;
+}
+
 // `fillet_effective` is persisted derived output, not a feature input, and a sketch
 // dimension's label `placement` is presentation. Use the same canonical hash for both
 // prefix and suffix dependencies, so neither can invalidate geometry checkpoints; a
@@ -291,7 +312,7 @@ uint64_t cc_hash_feature(const json& feature, uint64_t seed) {
         json& owner = params != input.end() && params->is_object() ? *params : input;
         for (json& c : owner["constraints"])
             if (c.is_object()) c.erase("placement");
-        return cc_fnv1a(input.dump(), seed);
+        return cc_hash_json(input, seed);
     }
     auto data = feature.is_object() ? feature.find("data") : feature.end();
     if (feature.is_object() && feature.value("type", std::string()) == "fillet" &&
@@ -300,9 +321,9 @@ uint64_t cc_hash_feature(const json& feature, uint64_t seed) {
         json input = feature;
         input["data"].erase("fillet_effective");
         if (input["data"].empty()) input.erase("data");
-        return cc_fnv1a(input.dump(), seed);
+        return cc_hash_json(input, seed);
     }
-    return cc_fnv1a(feature.dump(), seed);
+    return cc_hash_json(feature, seed);
 }
 
 // Above this many features we skip checkpointing (memory guard; a doc this deep is
@@ -401,10 +422,7 @@ namespace document_detail {
 // FNV-1a over a string, chainable through `seed` (h[i+1] = fnv(feature_json, h[i])).
 uint64_t cc_fnv1a(const std::string& s, uint64_t seed) {
     uint64_t h = seed;
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 1099511628211ULL;
-    }
+    for (char c : s) h = cc_fnv1a_byte(h, c);
     return h;
 }
 
@@ -583,6 +601,7 @@ json normalize_feature(const json& raw) {
     // 1. Copy top-level scalar/other keys (the flat shape & metadata like id/type).
     for (auto it = raw.begin(); it != raw.end(); ++it) {
         if (it.key() == "params" || it.key() == "refs") continue;
+        if (it.key() == "embedded_brep" && type == "import") continue;
         f[it.key()] = it.value();
     }
     // 2. Merge canonical params -> top level. A param named "type" (the sm_hem
@@ -594,6 +613,7 @@ json normalize_feature(const json& raw) {
                 f["hem_type"] = it.value();
                 continue;
             }
+            if (it.key() == "embedded_brep" && type == "import") continue;  // build_import's
             f[it.key()] = it.value();
         }
     }
@@ -1934,7 +1954,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
                        type == "cone" || type == "torus") {
                 build_primitive(feat, id, type, st);
             } else if (type == "import") {
-                build_import(feat, id, st);
+                build_import(feat, raw, id, st);
             } else if (type == "split") {
                 build_split(feat, id, st);
             } else if (type == "extrude") {
