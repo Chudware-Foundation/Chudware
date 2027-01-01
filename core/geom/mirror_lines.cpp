@@ -1,4 +1,5 @@
 #include "geom/mirror_lines.h"
+#include "geom/tessellate.h"
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
@@ -7,6 +8,7 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <IMeshTools_Parameters.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -42,8 +44,17 @@ MirrorLines mirror_lines(const TopoDS_Shape& body, const gp_Ax2& plane, int coun
     BRepBndLib::Add(shape, bounds, Standard_False);
     if (bounds.IsVoid() || bounds.IsOpen()) throw std::runtime_error("body_unbounded");
     const double diagonal = std::sqrt(bounds.SquareExtent());
-    BRepMesh_IncrementalMesh(shape, diagonal * deflection, Standard_False,
-                             0.2, parallel);
+    IMeshTools_Parameters params;
+    params.Deflection = diagonal * deflection;
+    params.Angle = 0.2;
+    params.InParallel = parallel;
+    ::geom::mesh_with_flat_faces_apart(
+        shape, params, [](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+            BRepMesh_IncrementalMesh mesher;
+            mesher.SetShape(part);
+            mesher.ChangeParameters() = asked;
+            mesher.Perform();
+        });
 
     gp_Trsf to_plane;  // the plane becomes z = 0
     to_plane.SetTransformation(gp_Ax3(plane));

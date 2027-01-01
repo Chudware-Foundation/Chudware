@@ -1115,6 +1115,23 @@ alternating runs. Other work was running, so only the ratios count:
 | OBJ | 2,577 | 588 |
 | CAM reading | 5,449 | 3,173 |
 
+Three more callers mesh a copy or new faces and now use the same method: the lines of the symmetry
+check, the regions of a sketch and the overlap meshes of `eval_interference`. Square plates with n x n
+through holes, CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
+
+| | 15 x 15 | 23 x 23 | 30 x 30 |
+| --- | ---: | ---: | ---: |
+| Symmetry check | 2.72 → 0.84 | 9.02 → 1.41 | 23.33 → 2.15 |
+| Sketch regions | 0.44 → 0.16 | 1.67 → 0.42 | 3.47 → 0.61 |
+| Clash check of two plates, with overlap mesh | 3.25 → 2.65 | 14.95 → 10.56 | 33.47 → 25.55 |
+
+600 random plates with round, slotted and polygonal holes, upright and tilted, and 16 imported parts
+at four deflections gave the same nodes (to 1e-12 mm), triangle counts, areas and volumes as the
+kernel, and identical curved faces. Of 180 plates with holes less than 0.001 mm apart, the kernel left gaps in the
+mesh of 22, in some over most of the face, and this method in none. `face_points` and
+`eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
+mesh that is there and this method would replace it.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

@@ -82,6 +82,9 @@ const std::vector<Bnd_Box>& body_bounds_for_solve(
     Session& s, const std::vector<TopoDS_Shape>& shapes, int body_id = 0);
 double sim_bbox_diag(const TopoDS_Shape& shape);
 void mesh_for_analysis(const TopoDS_Shape& shape, double deflection);
+// The same for faces without a mesh: this replaces the mesh of a large flat face, even a finer
+// one. Much faster on a flat face with many holes.
+void mesh_new_faces_for_analysis(const TopoDS_Shape& shape, double deflection);
 [[noreturn]] void throw_no_bodies(const std::string& doc_id, const CompileResult& r,
                                          const char* action);
 const TopoDS_Shape& eval_active_shape(const CompileResult& r, const std::string& doc_id,
