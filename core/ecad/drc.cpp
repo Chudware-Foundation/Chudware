@@ -1788,31 +1788,25 @@ json run_drc(const json& board, const json& airwires) {
 }
 
 json pour_islands(const json& board, const json& airwires) {
-    auto inside = [](const json& poly, double x, double y) {
+    // Whether a pad is joined to a pour: its centre is inside, or an edge of the pour passes
+    // within `reach` of it. A thermal relief leaves a gap that its spokes cross, and a filler
+    // that fractures holes (KiCad) leaves the pad's centre in a hole of the polygon.
+    auto joined = [](const std::vector<Point>& poly, double x, double y, double reach) {
+        const double far = reach + 1e-6;  // rules edges out by their box, clear of rounding
         bool in = false;
-        const std::size_t n = poly.size();
-        for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
-            const double xi = poly[i][0].get<double>(), yi = poly[i][1].get<double>();
-            const double xj = poly[j][0].get<double>(), yj = poly[j][1].get<double>();
+        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+            const auto [xi, yi] = poly[i];
+            const auto [xj, yj] = poly[j];
             if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) in = !in;
+            if (std::max(yi, yj) < y - far || std::min(yi, yj) > y + far ||
+                std::max(xi, xj) < x - far || std::min(xi, xj) > x + far)
+                continue;
+            const double dx = xi - xj, dy = yi - yj, l2 = dx * dx + dy * dy;
+            double t = l2 > 0 ? ((x - xj) * dx + (y - yj) * dy) / l2 : 0.0;
+            t = std::max(0.0, std::min(1.0, t));
+            if (std::hypot(x - xj - t * dx, y - yj - t * dy) <= reach) return true;
         }
         return in;
-    };
-    // How far a pad's edge may sit from its pour and still be joined: a thermal relief leaves
-    // a gap that its spokes cross, and a filler that fractures holes (KiCad) leaves the pad's
-    // centre in a hole of the polygon.
-    auto edge_dist = [](const json& poly, double x, double y) {
-        double best = std::numeric_limits<double>::max();
-        const std::size_t n = poly.size();
-        for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
-            const double ax = poly[j][0].get<double>(), ay = poly[j][1].get<double>();
-            const double bx = poly[i][0].get<double>(), by = poly[i][1].get<double>();
-            const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
-            double t = l2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0.0;
-            t = std::max(0.0, std::min(1.0, t));
-            best = std::min(best, std::hypot(x - ax - t * dx, y - ay - t * dy));
-        }
-        return best;
     };
     constexpr double kThermalReach = 1.0;  // mm past the pad's own extent
     // the net's pads and vias, by where they sit and on which layers
@@ -1861,10 +1855,12 @@ json pour_islands(const json& board, const json& airwires) {
         for (const json& poly : z["filled_polys"]) {
             if (!poly.is_array() || poly.size() < 3) continue;
             rec["islands"] = rec["islands"].get<int>() + 1;
+            std::vector<Point> ring;
+            ring.reserve(poly.size());
+            for (const json& p : poly) ring.push_back({p[0].get<double>(), p[1].get<double>()});
             int on = 0;
             for (const Spot& s : spots[net])
-                if ((s.all || s.layers.count(layer)) &&
-                    (inside(poly, s.x, s.y) || edge_dist(poly, s.x, s.y) <= s.r + kThermalReach))
+                if ((s.all || s.layers.count(layer)) && joined(ring, s.x, s.y, s.r + kThermalReach))
                     ++on;
             if (on == 0) rec["islands_without_pads"] = rec["islands_without_pads"].get<int>() + 1;
             rec["pads_on_pour"] = rec["pads_on_pour"].get<int>() + on;
