@@ -22,10 +22,12 @@ import numpy as np
 MAX_INSTANCED_BYTES = 4 << 30
 
 
-def read_aicm(data: bytes, *, copy: bool = True) -> dict:
+def read_aicm(data: bytes, *, copy: bool = True, normals: bool = True) -> dict:
     """Parse AICM binary, returning a structured dict.
 
-    With ``copy=False`` the arrays are read-only views of ``data``.
+    With ``copy=False`` the arrays are read-only views of ``data`` and keep all of it alive:
+    for a caller that copies what it needs and drops the rest. ``normals=False`` leaves each
+    ``nrm`` None, which saves rotating them for every placed copy of a mesh.
 
     Returns::
 
@@ -131,7 +133,7 @@ def read_aicm(data: bytes, *, copy: bool = True) -> dict:
             metallic = _f32()
             roughness = _f32()
             source = prototypes[_u32()]
-            instanced_bytes += (source["pos"].nbytes + source["nrm"].nbytes
+            instanced_bytes += (2 * source["pos"].nbytes  # and as much for the normals
                                 + source["edge_pts"].nbytes + 64 * len(source["verts"]))
             if instanced_bytes > MAX_INSTANCED_BYTES:
                 raise ValueError("AICM instances exceed the mesh size limit")
@@ -151,7 +153,8 @@ def read_aicm(data: bytes, *, copy: bool = True) -> dict:
                     "metallic": metallic,
                     "roughness": roughness,
                     "pos": _place(source["pos"]),
-                    "nrm": (source["nrm"].astype(np.float64) @ rot.T).astype(np.float32),
+                    "nrm": ((source["nrm"].astype(np.float64) @ rot.T).astype(np.float32)
+                            if normals else None),
                     "edge_pts": _place(source["edge_pts"]),
                     "verts": [
                         {
@@ -187,7 +190,7 @@ def read_aicm(data: bytes, *, copy: bool = True) -> dict:
                 "n_verts": n_verts,
                 "n_tris": n_tris,
                 "pos": pos,
-                "nrm": nrm,
+                "nrm": nrm if normals else None,
                 "idx": idx,
                 "faces": [],
                 "edges": [],
