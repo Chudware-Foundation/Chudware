@@ -5871,7 +5871,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress
         off, up or down, and min_fos with it. Quote it with them. Above 10 a peak_stress_coarse
-        warning asks for smaller elements; null means that the mesh is too coarse to tell. A
+        warning asks for smaller elements; null means that the mesh is too coarse to tell, or with the
+        warning clamp_beside_bolt that no mesh can: fix the part farther from the bolt. A
         margin_within_mesh_error warning means that the part passes by less than that: do not call
         it safe, solve again with smaller elements.
         summary.inner_corner has the same shape and appears when a scalar lies at a sharp inner

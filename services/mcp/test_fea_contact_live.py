@@ -1215,17 +1215,25 @@ def test_overloaded_metal_between_two_bolt_holes_is_not_passed(tools, tmp_path):
     assert (loose_elements.elsewhere(peaks[36000.0], "min_fos") or 0.0) < 1.0, peaks
 
 
+def _plate_over_the_edge(tools, gap, size=None):
+    """A 10 mm plate, bolted down at one end, that 300 N bend over the sharp end of the plate below. That one is held `gap` mm from the nut."""
+    left = 6.5 + gap
+    doc = _drilled(tools, f"over_the_edge_live_{gap}_{size}", [(40 + left, 40, 10, -5), (100 + left, 40, 10, 5)], [(0, 0)],
+                   at=[((40 - left) / 2, 0), ((100 - left) / 2, 0)])
+    out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+        fixtures=[{"near": [-left, 0, -5]}], load={"face": {"near": [100, 0, 5]}, "force": [0, 0, -300]},
+        material={"name": "steel_a36", "E_mpa": 200000, "nu": 0.3, "yield_mpa": 250}, interface_size_mm=size, doc_id=doc,
+        bolts=[{"head": [0, 0, 10], "nut": [0, 0, -10], "size": "M8", "grade": "8.8"}])))
+    assert out.get("ok"), out.get("error")
+    return out
+
+
 def test_the_edge_that_a_bolted_plate_bends_over_is_set_aside(tools):
-    """A plate bolted down at one end bends over the sharp end of the plate below. The stress there has no limit: 193, 112 and 408 MPa with
-    elements of 2.4, 1.6 and 1.2 mm where the plates touch. The bolt presses 20 times as hard, and the edge has to be found beside it."""
-    doc = _drilled(tools, "over_the_edge_live", [(61.5, 40, 10, -5), (121.5, 40, 10, 5)], [(0, 0)], at=[(9.25, 0), (39.25, 0)])
+    """The stress there has no limit: 193, 112 and 408 MPa with elements of 2.4, 1.6 and 1.2 mm where the plates touch. The bolt presses 20
+    times as hard, and the edge has to be found beside it."""
     rest = {}
     for size in (2.4, None):
-        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
-            fixtures=[{"near": [-21.5, 0, -5]}], load={"face": {"near": [100, 0, 5]}, "force": [0, 0, -300]},
-            material={"name": "steel_a36", "E_mpa": 200000, "nu": 0.3, "yield_mpa": 250}, interface_size_mm=size, doc_id=doc,
-            bolts=[{"head": [0, 0, 10], "nut": [0, 0, -10], "size": "M8", "grade": "8.8"}])))
-        assert out.get("ok"), out.get("error")
+        out = _plate_over_the_edge(tools, 15, size)
         summary = out["summary"]
         assert any(w.startswith("contact_edge_") for w in out["warnings"]), out["warnings"]
         assert out["contact"]["edge_force_fraction"] < 0.2
@@ -1234,6 +1242,13 @@ def test_the_edge_that_a_bolted_plate_bends_over_is_set_aside(tools):
         rest[size] = block["elsewhere"]["max_von_mises_mpa"]
         assert summary["peak_stress_mesh_error_percent"] < 35, summary
     assert rest[2.4] == pytest.approx(rest[None], rel=0.15)
+
+
+def test_a_clamp_right_beside_a_bolt_gives_no_mesh_error(tools):
+    """Its stress is read in metal that the bolt squeezes: 275 and 175 MPa on two meshes."""
+    out = _plate_over_the_edge(tools, 1)
+    assert out["summary"]["peak_stress_mesh_error_percent"] is None
+    assert any(w.startswith("clamp_beside_bolt") for w in out["warnings"]), out["warnings"]
 
 
 # Linear elements read bending too low: 32 MPa here at 4 mm, 46 at 2 mm. Quadratic ones read 49 at 4 mm.

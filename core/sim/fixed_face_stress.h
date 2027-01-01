@@ -20,6 +20,7 @@ struct FixedFaceStress {
     double tension_mpa = 0.0;    // the largest pull in any direction there or elsewhere on a fixed face (tension_of)
     double min_fos = 15.0;       // lowest yield over stress, 0 to 15
     std::vector<std::pair<int, double>> from;  // the nodes it was read from, and how often an error of the stress there counts in it
+    std::array<double, 3> nearer{};  // the nearer of the two points it was read at
     double curve = 1.0;          // the stress there on a curve through a third distance over von_mises_mpa, 1 at least
     // The stress at the edge of a fixed face that the forces of the clamp give, 0 where they give none, with its node, pull
     // and lowest safety factor. See clamp_force_stress in the .cpp.

@@ -146,6 +146,9 @@ struct TightJoint {
     std::vector<Bolt> bolts;
 };
 
+// Whether a point lies in the metal that a tight bolt presses together: under the head and nut and in the cone that opens from there.
+bool pressed_by_bolt(const Eigen::Vector3d& at, const std::vector<BoltSpec>& specs);
+
 // The same springs with the clamped faces held together wherever they lie on each other, also where the bolts leave them
 // free or let them slide. Real faces are never quite flat, so a joint is stiffer than `springs` and softer than this.
 std::vector<RowSpring> joined_all_over(const TightJoint& joint);

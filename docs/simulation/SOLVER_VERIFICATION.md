@@ -1886,8 +1886,13 @@ edge counts where it takes more than three quarters of the force within three el
 
 The rest is the metal just outside the bolt, and its stress still rises with a finer mesh, as the stated error says.
 
+**A clamp right beside a bolt** is another matter. The stress at a fixed face is read further in, and there the squeeze of the bolt counts and not
+the clamp. With the clamp 2.5 mm from the nut the same joint read 180, 137 and 173 MPa with elements of 2.4, 1.6 and 1.3 mm, and with 1 mm between them 275 and 175.
+No stated error covers that. So where the reading starts in the cone of metal that the bolt presses together, the result gives none and
+says with `clamp_beside_bolt` to hold the part farther away. With 8 mm between clamp and nut, a little less than the plates are thick, it gives one again.
+
 To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it", and
-`services/mcp/test_fea_contact_live.py::test_the_edge_that_a_bolted_plate_bends_over_is_set_aside`.
+`services/mcp/test_fea_contact_live.py::test_the_edge_that_a_bolted_plate_bends_over_is_set_aside` and `::test_a_clamp_right_beside_a_bolt_gives_no_mesh_error`.
 
 ### The metal under a tight bolt
 

@@ -8053,6 +8053,12 @@ static nlohmann::json fea_run_static_impl(
             out["summary"]["peak_stress_mesh_error_percent"] = nullptr;
             texts.push_back("peak_stress_coarse: the peak stress is at a fixed face where the elements are larger than "
                             "the part is thick, so it can be far off. Use smaller elements, at most half the thickness");
+        } else if (read_at_face && !at_fixture.from.empty() && pressed_by_bolt(Eigen::Vector3d::Map(at_fixture.nearer.data()), bolt_specs)) {
+            out["summary"]["peak_stress_mesh_error_percent"] = nullptr;
+            texts.push_back("clamp_beside_bolt: the highest stress is at a fixed face so close to a bolt that the clamp and the squeeze of the "
+                            "bolt act on the same metal. On other meshes it came out a third higher or lower, so the safety factor is not "
+                            "reliable. Fix the part farther from the bolt, by at least the thickness of the clamped parts, or add the part that "
+                            "holds it there");
         } else if (std::isfinite(error)) {
             out["summary"]["peak_stress_mesh_error_percent"] = round_nd(error, 2);
             if (error > 10.0)

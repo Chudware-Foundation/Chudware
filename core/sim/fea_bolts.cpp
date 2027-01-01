@@ -395,6 +395,14 @@ static std::array<std::vector<double>, 6> find_squeeze(const std::vector<double>
     return out;
 }
 
+bool pressed_by_bolt(const Eigen::Vector3d& at, const std::vector<BoltSpec>& specs) {
+    return std::any_of(specs.begin(), specs.end(), [&](const BoltSpec& bolt) {
+        const Eigen::Vector3d axis = (bolt.nut - bolt.head).normalized();
+        const double along = (at - bolt.head).dot(axis), deep = std::min(along, (bolt.nut - at).dot(axis)), tol = 0.05 * bolt.d;
+        return deep >= -tol && (at - bolt.head - along * axis).norm() < bolt.seat_radius + tol + kPressedCone * std::max(deep, 0.0);
+    });
+}
+
 std::vector<RowSpring> joined_all_over(const TightJoint& joint) {
     std::vector<RowSpring> out = joint.springs;
     for (const TightJoint::Point& p : joint.points) {

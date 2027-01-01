@@ -298,6 +298,7 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                     out.node = n;
                     out.astray = astray;
                     out.from.clear();
+                    Vec::Map(out.nearer.data()) = from + near * along;
                     for (const auto& [depth, counts] : {std::pair{near, far / (far - near)}, std::pair{far, near / (far - near)}}) {
                         NodeShares shares;
                         field.read(from + depth * along, n, shares);
