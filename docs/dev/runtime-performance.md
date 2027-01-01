@@ -1811,8 +1811,9 @@ While reading a STEP file, the kernel repairs each solid, one after another. Tha
 half of the reading, for imports and for the read-back that proves every export.
 `step_solids_together` has the reader leave the repair out and then runs the same one, with the
 same tolerances, on several solids at once. A file with anything but separate solids, or with
-fewer than four, is still read the old way. After a rebuild with eight or more new bodies, their
-validity checks also run at the same time (`exact_geometry_stats`).
+fewer than four of which none has a face with many holes, is still read the old way. After a
+rebuild with eight or more new bodies, their validity checks also run at the same time
+(`exact_geometry_stats`).
 
 Best time in seconds on a 22-thread Windows laptop, three alternating rounds of four imports and
 two of the exports:
@@ -1840,6 +1841,39 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
 
+### Saving and exporting parts with many holes
+
+Three steps took the square of the number of holes in a face:
+
+* **Writing STEP**, in every save, autosave and export: the kernel's `SplitCommonVertex` compares
+  every two loops of a face. `choose_step_preparation` leaves it out when no two of them share a
+  corner, where it does nothing. That was half of a save.
+* **Checking the export.** `check_solids` uses `geom::brep_valid`, as a rebuild does. That was four
+  fifths of an export.
+* **Reading the export back.** `step_solids_together` now also takes a file with few solids when a
+  face in it has more than 32 loops.
+
+The kernel keeps the settings of its STEP writers in one controller for the whole process.
+`isolate_step_writer` gives each writer its own, so nothing set for one file reaches another. Make
+every STEP reader and writer, and write every file, under `lock_step_tables`. Each new reader or
+writer resets a table that a thread writing a file looks things up in, and that crashed the engine.
+
+Processor time in seconds for plates with n round holes, middle of three alternating runs on a
+12-thread Linux laptop busy with other work:
+
+| | 100 holes | 400 holes | 900 holes | 2,000 holes |
+| ---: | ---: | ---: | ---: | ---: |
+| Save or autosave, before | 0.07 | 0.41 | 1.37 | 5.3 |
+| after | 0.06 | 0.24 | 0.59 | 1.4 |
+| STEP export, before | 0.38 | 3.96 | 18.2 | 92.9 |
+| after | 0.22 | 0.94 | 2.5 | 7.4 |
+| STEP export of 4 different plates, before | 1.53 | 15.4 | 70.5 | |
+| after | 0.89 | 3.9 | 10.2 | |
+
+Apart from the time and the numbers in names the kernel makes up, the files are the same to the
+byte: 440 generated parts, half of them with loops that share a corner, 372 documents, and 16 real
+models.
+
 ### 3D models of circuit boards
 
 `ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
@@ -1849,8 +1883,7 @@ In both steps the kernel took the square of the number of holes in the board:
   `RememberedReplacements` answers from memory until something is replaced. It is used for a solid
   with more than 32 wires in one face, in any STEP file.
 * Writing, `SplitCommonVertex` compares every two loops of a face. `write_board_step` leaves it out
-  when no two loops of the board share a corner. The kernel keeps these steps in one controller for
-  all STEP writers of the process, so the board's writer has its own.
+  when no two loops of the board share a corner (see the section above).
 
 The import also measured every body exactly, for values the reply does not contain.
 
