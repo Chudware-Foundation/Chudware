@@ -1428,13 +1428,13 @@ For each corner and teardrop `ecad_optimize_traces` went through all tracks seve
 near it, for the next free track number and to sort the list. `_Guard` now keeps the bounds of all copper in
 arrays and compares a change with them at once, and its checks leave out the airwires, which are not errors.
 The teardrops are numbered by counting and sorted together at the end. Processor time without the KiCad
-check that follows, in alternating runs on a busy Linux laptop:
+check that follows, middle of three alternating runs on a busy Linux laptop:
 
 | Board | Before | After |
 |---|---:|---:|
 | 241 parts, 1,140 tracks | 3.1 s | 0.8 s |
-| 485 parts, 2,332 tracks | 11.9 s | 1.9 s |
-| 993 parts, 4,898 tracks | 62.9 s | 4.7 s |
+| 485 parts, 2,332 tracks | 11.8 s | 1.9 s |
+| 993 parts, 4,898 tracks | 52.8 s | 4.7 s |
 
 1,000 generated boards (arcs, locked tracks, differential pairs, impedance targets, 978 with errors before the
 start) gave the same tracks in the same order and the same report, also in a second pass.
