@@ -5584,11 +5584,36 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // Wider than this reads a round peak lower, narrower lets the ripple through
             // (Hertz case in test_fea_verification.cpp).
             constexpr double kRadius = 0.75;  // of the element
+            // The points less than `radius` from one, in their order. Cells of about that size hold them, so nobody reads through a whole strip.
+            std::vector<double> lengths;
+            for (const Push& at : points_in) lengths.push_back(at.h);
+            std::nth_element(lengths.begin(), lengths.begin() + static_cast<std::ptrdiff_t>(lengths.size() / 2), lengths.end());
+            constexpr double kWidest = 3.5;  // elements, of all readings below
+            const double cell = std::max(kWidest * lengths[lengths.size() / 2], 1e-9 * (1.0 + points_in.back().at.norm()));
+            using Cell = std::array<long long, 3>;
+            const auto cell_of = [&](const Eigen::Vector3d& at) {
+                return Cell{static_cast<long long>(std::floor(at(0) / cell)), static_cast<long long>(std::floor(at(1) / cell)),
+                            static_cast<long long>(std::floor(at(2) / cell))};
+            };
+            std::map<Cell, std::vector<int>> cells;
+            for (std::size_t i = 0; i < points_in.size(); ++i) cells[cell_of(points_in[i].at)].push_back(static_cast<int>(i));
+            const auto near_to = [&](const Push& centre, double radius) {
+                std::vector<int> found;
+                const Eigen::Vector3d reach = Eigen::Vector3d::Constant(radius);
+                const Cell low = cell_of(centre.at - reach), high = cell_of(centre.at + reach);
+                for (long long x = low[0]; x <= high[0]; ++x)
+                    for (long long y = low[1]; y <= high[1]; ++y)
+                        for (auto it = cells.lower_bound({x, y, low[2]}); it != cells.end() && it->first <= Cell{x, y, high[2]}; ++it)
+                            for (const int i : it->second)
+                                if ((points_in[static_cast<std::size_t>(i)].at - centre.at).norm() < radius) found.push_back(i);
+                std::sort(found.begin(), found.end());
+                return found;
+            };
             struct Reading {
                 double fitted = 0.0, average = 0.0, one_sided = 0.0;  // the last: 0 inside a face, 1 at its rim
                 double slope = 0.0;                                   // MPa per mm
             };
-            const auto pressure = [&](const Push& centre, double radius) -> Reading {
+            const auto pressure = [&](const Push& centre, double radius, const std::vector<int>& around) -> Reading {
                 if (!(radius > 0.0)) {  // hand-built springs carry no element size
                     const double at_point = centre.area > 0.0 ? centre.force / centre.area : 0.0;
                     return {at_point, at_point};
@@ -5596,9 +5621,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 double force = 0.0, area = 0.0;
                 Eigen::Vector3d force_at = Eigen::Vector3d::Zero(), area_at = Eigen::Vector3d::Zero();
                 Eigen::Matrix3d spread = Eigen::Matrix3d::Zero();
-                for (auto it = std::lower_bound(points_in.begin(), points_in.end(), centre.at(0) - radius,
-                                                [](const Push& e, double x) { return e.at(0) < x; });
-                     it != points_in.end() && it->at(0) <= centre.at(0) + radius; ++it) {
+                for (const int i : around) {
+                    const Push* it = &points_in[static_cast<std::size_t>(i)];
                     Eigen::Vector3d away = (it->at - centre.at) / radius;
                     const double weight = 1.0 - away.norm();
                     if (weight <= 0.0) continue;
@@ -5621,15 +5645,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // Ten-node elements carry a pressure that bends within a few of them, so a curved surface is fitted, over a zone
             // wide enough to even out the scatter from point to point. Straight fits read a ball on a block 3 % low, or the
             // rim of a bolt hole 1 to 2 % high by picking the highest of many scattered points.
-            const auto curved = [&](const Push& centre, double radius) -> std::optional<Reading> {
+            const auto curved = [&](const Push& centre, double radius, const std::vector<int>& around) -> std::optional<Reading> {
                 const Eigen::Vector3d u = centre.normal.normalized().unitOrthogonal(), v = centre.normal.normalized().cross(u);
                 using Terms = Eigen::Matrix<double, 6, 1>;  // 1, x, y, x^2, x y, y^2
                 Eigen::Matrix<double, 6, 6> spread = Eigen::Matrix<double, 6, 6>::Zero();
                 Terms force = Terms::Zero(), terms;
                 double pressed = 0.0;
-                for (auto it = std::lower_bound(points_in.begin(), points_in.end(), centre.at(0) - radius,
-                                                [](const Push& e, double x) { return e.at(0) < x; });
-                     it != points_in.end() && it->at(0) <= centre.at(0) + radius; ++it) {
+                for (const int i : around) {
+                    const Push* it = &points_in[static_cast<std::size_t>(i)];
                     const Eigen::Vector3d away = (it->at - centre.at) / radius;
                     const double weight = 1.0 - away.norm();
                     if (weight <= 0.0) continue;
@@ -5644,32 +5667,37 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 // As above: what the points cannot tell stays zero.
                 spread.diagonal().tail<5>().array() += 1e-5 * spread(0, 0);
                 const Terms fit = spread.ldlt().solve(force);
-                return Reading{std::max(0.0, fit(0)), 0.0, pressure(centre, radius).one_sided, std::hypot(fit(1), fit(2)) / radius};
+                return Reading{std::max(0.0, fit(0)), 0.0, pressure(centre, radius, around).one_sided, std::hypot(fit(1), fit(2)) / radius};
             };
             // Elsewhere, and in contacts of few elements, the slope serves. The points right at a rim stand for hardly any area
             // and scatter by several percent, so they get theirs from twice the width.
-            const auto read = [&](const Push& at) {
+            const auto read = [&](const Push& at, const std::vector<int>& around) {
                 if (tet10 && at.h > 0.0)
-                    for (const double wide : {3.5, 3.0, 2.5, 2.0, 1.5})  // elements
-                        if (const auto found = curved(at, wide * at.h)) return *found;
-                const Reading near_by = pressure(at, kRadius * at.h);
-                return near_by.one_sided > 0.0 ? pressure(at, kRadius * (1.0 + near_by.one_sided) * at.h) : near_by;
+                    for (const double wide : {kWidest, 3.0, 2.5, 2.0, 1.5})  // elements
+                        if (const auto found = curved(at, wide * at.h, around)) return *found;
+                const Reading near_by = pressure(at, kRadius * at.h, around);
+                return near_by.one_sided > 0.0 ? pressure(at, kRadius * (1.0 + near_by.one_sided) * at.h, around) : near_by;
             };
-            const Push* top = nullptr;
-            for (const Push& at : points_in) {
-                if (!(at.force > 0.0)) continue;
-                const double here = read(at).fitted;
-                if (here > g.max_contact_pressure_mpa) g.max_contact_pressure_mpa = here, top = &at;
+            std::vector<double> reads(points_in.size(), 0.0);
+            const int n_points = static_cast<int>(points_in.size()), threads = fea_assembly_threads(n_points);
+#pragma omp parallel for schedule(dynamic, 64) num_threads(threads) if (threads > 1)
+            for (int i = 0; i < n_points; ++i) {
+                const Push& at = points_in[static_cast<std::size_t>(i)];
+                if (at.force > 0.0) reads[static_cast<std::size_t>(i)] = read(at, near_to(at, kWidest * at.h)).fitted;
             }
+            const Push* top = nullptr;
+            for (std::size_t i = 0; i < points_in.size(); ++i)
+                if (reads[i] > g.max_contact_pressure_mpa) g.max_contact_pressure_mpa = reads[i], top = &points_in[i];
             // A round peak loses in proportion to the area averaged, so twice the area shows the loss. A rise towards a rim
             // the elements smooth away: bolted discs lacked what the pressure changes over up to 0.37 of an element.
             if (top) {
                 constexpr double kSmoothed = 0.4;  // of the element
-                const Reading close = pressure(*top, kRadius * top->h);
-                const double fall = close.average - pressure(*top, kRadius * std::sqrt(2.0) * top->h).average;
+                const std::vector<int> around = near_to(*top, kWidest * top->h);
+                const Reading close = pressure(*top, kRadius * top->h, around);
+                const double fall = close.average - pressure(*top, kRadius * std::sqrt(2.0) * top->h, around).average;
                 const double peak = g.max_contact_pressure_mpa, full = close.average + std::max(0.0, fall);
                 const double round = full > 0.0 ? std::max(0.0, 1.0 - peak / full) : 0.0;
-                const Reading at_top = read(*top);
+                const Reading at_top = read(*top, around);
                 const double rising = kSmoothed * top->h * at_top.slope / peak;
                 g.peak_pressure_loss = std::min(1.0, (1.0 - at_top.one_sided) * round + at_top.one_sided * rising);
             }
