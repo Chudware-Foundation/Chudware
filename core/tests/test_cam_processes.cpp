@@ -19,6 +19,7 @@
 #include "cam/stock_sim.h"
 #include "cam/turn/plan.h"
 #include "cam/turn/process.h"
+#include "util/thread_pool.h"
 
 using namespace chudware::cam;
 
@@ -677,6 +678,33 @@ TEST_CASE("nest: small parts go into the hole of a frame (part in part)") {
     REQUIRE(r["unplaced"].size() == 1);
     CHECK(r["unplaced"][0]["part_id"] == "tab");
     CHECK(r["unplaced"][0]["count"] == 4);
+}
+
+TEST_CASE("nest: the threads that make no-fit polygons do not change the layout") {
+    json parts = json::array();
+    for (int i = 0; i < 9; ++i) {
+        const double r = 20 + 3 * i;
+        Path2 star;
+        for (int k = 0; k < 10 + 2 * i; ++k) {
+            const double a = 2 * M_PI * k / (10 + 2 * i), q = k % 2 ? 0.6 * r : r;
+            star.push_back({q * std::cos(a), q * std::sin(a)});
+        }
+        json contours = json::array({path_json(star)});
+        if (i % 3 == 0) contours.push_back(path_json(rect_path(-r / 4, -r / 4, r / 4, r / 4)));
+        parts.push_back({{"id", "s" + std::to_string(i)}, {"quantity", 1 + i % 2}, {"contours", contours}});
+    }
+    const json req{{"spacing", 2}, {"margin", 5}, {"rotation_step_deg", 45}, {"allow_mirror", true},
+                   {"parts", parts},
+                   {"sheets", json::array({json{{"width", 180}, {"height", 120}, {"quantity", 6}}})}};
+    const json threaded = cam_nest(req);
+    REQUIRE(threaded["ok"] == true);
+    CHECK(threaded["complete"] == true);
+    CHECK(threaded["placements"].size() == 13);
+    CHECK(threaded["sheets"].size() > 1);
+    // A pool worker makes them one after the other itself.
+    json serial;
+    chudware::pool::shared().submit([&] { serial = cam_nest(req); }).get();
+    CHECK(serial.dump() == threaded.dump());
 }
 
 TEST_CASE("nest: rotation, multiple sheets, quantities and unplaced reasons") {

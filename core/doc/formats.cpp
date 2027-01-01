@@ -149,6 +149,7 @@
 #include <gp_Ax2.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include "geom/booleans.h"
 #include "geom/repeated_rims.h"
 #include "geom/tessellate.h"
 #include "util/exchange_init.h"
@@ -3821,7 +3822,7 @@ TopoDS_Shape mesh_to_shape(const MeshData& mesh, std::size_t max_sewn_triangles)
     // check -> 14,290 faces, against 8.1 s of sewing -> 26,496 faces, same volume.
     try {
         const TopoDS_Shape solid = closed_mesh_solid(mesh, sn);
-        if (!solid.IsNull() && BRepCheck_Analyzer(solid).IsValid()) return solid;
+        if (!solid.IsNull() && ::geom::brep_valid(solid)) return solid;
     } catch (const Standard_Failure&) {
         // fall through to sewing
     }

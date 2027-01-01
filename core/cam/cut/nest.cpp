@@ -26,6 +26,7 @@
 #include "cam/geometry.h"
 #include "clipper2/clipper.h"
 #include "clipper2/clipper.minkowski.h"
+#include "util/thread_pool.h"
 
 namespace chudware::cam::cut {
 namespace {
@@ -137,7 +138,7 @@ struct SheetKind {
     cl::Paths64 usable;              // shrunk outline minus grown exclusions
     cl::Paths64 raw;                 // outline minus exclusions (reporting)
     double area = 0;
-    std::map<int, cl::Paths64> ifp;  // shape -> inner-fit polygon
+    std::vector<cl::Paths64> ifp;    // inner-fit polygon of each shape
 };
 
 struct Placed {
@@ -370,18 +371,20 @@ NestResult nest(const std::vector<NestPart>& parts, const std::vector<NestSheet>
         res.reason = "nest_no_sheets";
         return res;
     }
-    auto ifp = [&](SheetKind& k, int shape) -> const cl::Paths64& {
-        auto it = k.ifp.find(shape);
-        if (it == k.ifp.end()) it = k.ifp.emplace(shape, inner_fit(k.usable, shapes[static_cast<size_t>(shape)])).first;
-        return it->second;
-    };
+    for (SheetKind& k : kinds) {
+        k.ifp.resize(shapes.size());
+        pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
+            const size_t shape = static_cast<size_t>(i);
+            k.ifp[shape] = inner_fit(k.usable, shapes[shape]);
+        });
+    }
 
     // Parts too big for every sheet are reported, not retried on each sheet.
     std::vector<bool> fits_some_sheet(prep.size(), false);
     for (size_t p = 0; p < prep.size(); ++p)
-        for (SheetKind& k : kinds)
+        for (const SheetKind& k : kinds)
             for (int s : prep[p].shapes)
-                if (!ifp(k, s).empty()) fits_some_sheet[p] = true;
+                if (!k.ifp[static_cast<size_t>(s)].empty()) fits_some_sheet[p] = true;
 
     // ── instance order: largest first, then input order ──
     struct Instance { int part; int copy; };
@@ -396,14 +399,23 @@ NestResult nest(const std::vector<NestPart>& parts, const std::vector<NestSheet>
         for (int c = 0; c < prep[static_cast<size_t>(p)].src->quantity; ++c) pending.push_back({p, c});
     }
 
-    std::map<std::pair<int, int>, cl::Paths64> nfp_cache;
-    auto nfp = [&](int a, int b) -> const cl::Paths64& {
-        const auto key = std::make_pair(a, b);
-        auto it = nfp_cache.find(key);
-        if (it == nfp_cache.end())
-            it = nfp_cache.emplace(key, no_fit(shapes[static_cast<size_t>(a)], shapes[static_cast<size_t>(b)],
-                                                opt.part_in_part)).first;
-        return it->second;
+    // The no-fit polygons take nearly all the time. They do not depend on each other, so those
+    // that a part needs are made together before it is placed.
+    std::map<std::pair<int, int>, cl::Paths64> nfp;
+    auto make_nfps = [&](const SheetKind& kind, const std::vector<Placed>& placed, const Prepared& part) {
+        std::vector<std::pair<const std::pair<int, int>, cl::Paths64>*> missing;
+        for (int s : part.shapes) {
+            if (kind.ifp[static_cast<size_t>(s)].empty()) continue;
+            for (const Placed& pl : placed) {
+                const auto [it, fresh] = nfp.try_emplace({pl.shape, s});
+                if (fresh) missing.push_back(&*it);
+            }
+        }
+        pool::shared().parallel_for(static_cast<int>(missing.size()), [&](int i) {
+            auto& [key, polygon] = *missing[static_cast<size_t>(i)];
+            polygon = no_fit(shapes[static_cast<size_t>(key.first)], shapes[static_cast<size_t>(key.second)],
+                             opt.part_in_part);
+        });
     };
 
     // ── fill sheets in order ──
@@ -418,13 +430,14 @@ NestResult nest(const std::vector<NestPart>& parts, const std::vector<NestSheet>
             for (const Instance& inst : pending) {
                 if (part_failed[static_cast<size_t>(inst.part)]) { left_over.push_back(inst); continue; }
                 Candidate best;
+                make_nfps(kind, placed, prep[static_cast<size_t>(inst.part)]);
                 for (int s : prep[static_cast<size_t>(inst.part)].shapes) {
-                    const cl::Paths64& fit = ifp(kind, s);
+                    const cl::Paths64& fit = kind.ifp[static_cast<size_t>(s)];
                     if (fit.empty()) continue;
                     const cl::Rect64 fit_box = cl::GetBounds(fit);
                     cl::Paths64 clips;
                     for (const Placed& pl : placed) {
-                        const cl::Paths64& f = nfp(pl.shape, s);
+                        const cl::Paths64& f = nfp.at({pl.shape, s});
                         cl::Rect64 fb = cl::GetBounds(f);
                         fb.left += pl.t.x; fb.right += pl.t.x; fb.top += pl.t.y; fb.bottom += pl.t.y;
                         if (!boxes_overlap(fb, fit_box)) continue;

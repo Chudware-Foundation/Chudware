@@ -1372,7 +1372,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                               f"'{to_ref}', '{b_pins[0] if b_pins else '1'}')"],
                 reason=e.code, detail=e.detail)
         doc = session.doc
-        nl = netlist_mod.build_netlist(doc)
+        nl = netlist_mod.compiled(session, doc)  # from the reply to the edit
         # which net did this pin land on?
         by_pin = nl.get("by_pin", {})
         net = (by_pin.get(f"{a.get('id')}.{from_number}") or
@@ -1468,11 +1468,13 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                 next_actions=["ecad_status()  # list the placed refs and their pins",
                               "ecad_wire('R1', '1', 'R2', '2')"])
         single = len(specs) == 1
-        results = [_wire_one(session, s, attach_readback=single) for s in specs]
         if single:
+            result = _wire_one(session, specs[0], attach_readback=True)
             if notes:
-                results[0]["interpreted"] = notes
-            return _dumps(results[0])
+                result["interpreted"] = notes
+            return _dumps(result)
+        with ecad_session.batch(session):
+            results = [_wire_one(session, s, attach_readback=False) for s in specs]
         made = [r for r in results if r.get("ok")]
         failed = [{"from": f"{s['from_ref']}.{s['from_pin']}",
                    "to": f"{s['to_ref']}.{s['to_pin']}", "error": r.get("error"),

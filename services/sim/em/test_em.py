@@ -260,6 +260,22 @@ class TestModeSolverAgainstExact(unittest.TestCase):
             for got, ref in zip(found, exact):
                 self.assertAlmostEqual(got["fc_hz"] / ref["fc_hz"], 1.0, delta=limit)
 
+    def test_rounding_does_not_decide_between_te11_and_tm11(self):
+        from unittest import mock
+
+        from services.sim.em import fdfd
+        solve = fdfd.spla.eigsh
+
+        def tm_slightly_low(A, **kwargs):
+            vals, vecs = solve(A, **kwargs)
+            return (vals if kwargs["sigma"] < 0 else vals * (1 - 1e-13)), vecs
+
+        with mock.patch.object(fdfd.spla, "eigsh", tm_slightly_low):
+            both = fdfd.solve_eigenmodes("rectangular", 0.1, 0.01, 13, 80)["modes"]
+            cut = fdfd.solve_eigenmodes("rectangular", 0.1, 0.01, 12, 80)["modes"]
+        self.assertEqual([md["name"] for md in both[-2:]], ["TE11", "TM11"])
+        self.assertEqual(cut[-1]["name"], "TE11")
+
 
 class TestOpenEmsPipeline(unittest.TestCase):
     """Mock-proven: everything except the FDTD binary itself."""

@@ -948,7 +948,7 @@ def _assembly_display(d: str, target=None, highlight=None):
     by_id = all(isinstance(t, str) and COMPONENT_KEY_RE.fullmatch(t) for t in targets)
     selection = None
     if highlight is None and by_id and _sp._doc_kind_word(d) == "assembly":
-        snapshot = cb.call("doc_tree", {"doc_id": d})
+        snapshot = cb.call("doc_tree", {"doc_id": d, "keys": ["components"]})
         hidden = {c["id"] for c in snapshot["tree"].get("components", [])
                   if c.get("hidden") and not c.get("suppressed")}
         hidden.difference_update(targets)
