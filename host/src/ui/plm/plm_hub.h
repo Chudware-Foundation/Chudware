@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json_fwd.hpp>
+
 struct AppState;
 struct ImFont;
 namespace core { struct RpcResult; }
@@ -47,6 +49,7 @@ struct PlmEntryRow {
 };
 // What happened, in one line: "Released Base plate, rev A", else the note, else the summary.
 std::string plmEntryHeadline(const PlmEntryRow& e);
+PlmEntryRow plmParseEntry(const nlohmann::json& e);   // one entry of a plm_history reply
 
 struct PlmTaskRow {
     std::string id, title, status, priority, assignee, milestoneId;
@@ -321,9 +324,6 @@ extern PlmHubState g_plmHub;
 // each one now forwards to ui::kit — the Project Hub paints no header, empty state,
 // chip or spinner of its own. Defined in plm_workspace.cpp.
 
-// A background-only row pill. Unlike ui::kit::row it does NOT reserve or hit-test the
-// row: the caller draws the content from the same cursor and owns the interaction.
-void plmRowPill(bool sel = false, float rows = 1.0f);
 // Accent title with an optional atlas icon lined up to its left. No underline and no
 // baked trailing gap — callers place the gap beneath deliberately.
 void plmSectionHeader(const char* label, const char* icon = nullptr);

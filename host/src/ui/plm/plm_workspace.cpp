@@ -43,9 +43,6 @@ PlmHubState g_plmHub;  // shared across the hub page TUs (plm_hub.h)
 // survives in each wrapper is only the PLM default the kit deliberately does not
 // carry.
 
-// The kit's resting row wash (kit.cpp kRowBaseA). plmRowPill cannot call the kit's
-// row painter at all (see below), so it mirrors the one number that sets the look.
-constexpr float kPlmRowWashA = 0.16f;
 // Hub empty states own a whole page, so they sit a third of the way down the pane
 // instead of hugging its top edge.
 constexpr float kPlmEmptyDropFrac = 0.30f;
@@ -57,19 +54,6 @@ constexpr float kSupersededDimA = 0.62f;
 // radius but not the height.
 inline float kPlmChipH() {
     return ImGui::GetTextLineHeight() + ui::metrics::U(1.0f);
-}
-
-void plmRowPill(bool sel, float rows) {
-    // Background ONLY: the caller draws the row's content from this same cursor and
-    // owns its hit test, so this cannot forward to kit::rowBegin — that reserves the
-    // row with its own InvisibleButton and would swallow the caller's clicks. It does
-    // take the kit's row geometry and wash, so the hub's pills cannot drift from it.
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 p1(p0.x + ImGui::GetContentRegionAvail().x,
-                    p0.y + ImGui::GetFrameHeight() * rows);
-    ui::glassRowBackground(ImGui::GetWindowDrawList(), p0, p1,
-                           kit::rowRound() / ui::metrics::scale(), false, sel,
-                           kPlmRowWashA);
 }
 
 void plmSectionHeader(const char* label, const char* icon) {

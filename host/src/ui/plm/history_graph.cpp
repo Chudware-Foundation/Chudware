@@ -15,6 +15,7 @@
 #include "core/app_state.h"
 #include "core/async_rpc.h"
 #include "graph_thumbs.h"
+#include "plm_compare.h"
 #include "plm_hub.h"
 #include "plm_ui.h"
 #include "ui/metrics.h"
@@ -128,11 +129,7 @@ std::string searched() {
 }
 
 bool matches(const PlmVersionNodeRow& n, const std::string& want) {
-    const auto has = [&want](const std::string& hay) {
-        return std::search(hay.begin(), hay.end(), want.begin(), want.end(), [](char a, char b) {
-            return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
-        }) != hay.end();
-    };
+    const auto has = [&want](const std::string& hay) { return plmContains(hay, want); };
     if (has(headline(n)) || has(n.entry.author) || has(n.entry.summary) ||
         n.entry.commit.rfind(want, 0) == 0)
         return true;
@@ -324,61 +321,25 @@ void askContents(AppState& st, FileChange& f, const std::string& from) {
     }, 600000);
 }
 
-// A unified diff without its file header: added lines green, removed lines red.
-void drawTextDiff(AppState& st, const std::string& text) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kit::toneVec(kit::Tone::Neutral, 0.06f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, metrics::px(340)));
-    ImGui::BeginChild("##text", ImVec2(0, 0),
-                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
-                      ImGuiWindowFlags_HorizontalScrollbar);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, metrics::px(4)));
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImGui::PushFont(st.fonts.mono);
-    const float lineH = ImGui::GetTextLineHeightWithSpacing(), lead = metrics::px(2);
-    size_t at = 0;
-    bool first = true;
-    while (at <= text.size()) {
-        const size_t end = std::min(text.find('\n', at), text.size());
-        const std::string line = text.substr(at, end - at);
-        at = end + 1;
-        if (line.rfind("---", 0) == 0 || line.rfind("+++", 0) == 0) continue;
-        if (line.rfind("@@", 0) == 0) {
-            if (!first) ImGui::Separator();
-            first = false;
-            continue;
-        }
-        const char sign = line.empty() ? ' ' : line[0];
-        const float* ink = sign == '+' ? palette.diffAdd : sign == '-' ? palette.diffDel
-                                                                       : palette.textDim;
-        if (sign == '+' || sign == '-') {
-            float wash[4];
-            Palette::withAlpha(ink, wash, 0.12f);
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            dl->AddRectFilled(ImVec2(ImGui::GetWindowPos().x, p.y - lead),
-                              ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
-                                     p.y - lead + lineH),
-                              Palette::toU32(wash));
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ink[0], ink[1], ink[2], 1.0f));
-        ImGui::TextUnformatted(line.c_str());
-        ImGui::PopStyleColor();
-    }
-    ImGui::PopFont();
-    ImGui::PopStyleVar();
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+// A version in one line, for the Compare page.
+std::string versionLabel(const std::string& commit) {
+    const auto* n = findNode(commit);
+    return n ? headline(*n) + ", " + plmWhen(n->entry.authoredAt) : shortId(commit);
 }
 
-void drawContents(AppState& st, const FileChange& f) {
+void drawContents(AppState& st, const FileChange& f, const std::string& from) {
     if (f.loading) { kit::spinner("Comparing the two versions"); return; }
     if (!f.err.empty()) { plmError(f.err); return; }
-    if (!f.text.empty()) { drawTextDiff(st, f.text); return; }
+    if (!f.text.empty()) { plmDrawTextDiff(st, f.text, metrics::px(340)); return; }
     if (!f.image) { kit::dimText("There is no picture of this change."); return; }
     const float w = ImGui::GetContentRegionAvail().x;
     const float scale = std::min(w / (float)f.imageW, metrics::px(320) / (float)f.imageH);
     ImGui::Image((ImTextureID)(intptr_t)f.image,
                  ImVec2((float)f.imageW * scale, (float)f.imageH * scale));
     kit::dimText("Green was added, red was removed.");
+    if (kit::secondaryButton("Open in Compare"))
+        plmOpenCompare(f.itemId, from, view().diff.to, versionLabel(from),
+                       versionLabel(view().diff.to));
 }
 
 void drawFileChange(AppState& st, FileChange& f, const std::string& from) {
@@ -417,7 +378,7 @@ void drawFileChange(AppState& st, FileChange& f, const std::string& from) {
     if (ImGui::IsMouseHoveringRect(mn, mx) && ImGui::IsWindowHovered())
         ImGui::SetTooltip("%s%s%s", f.path.c_str(), cut ? "\n" : "", cut ? f.summary.c_str() : "");
     kit::rowEnd();
-    if (f.open) drawContents(st, f);
+    if (f.open) drawContents(st, f, from);
     ImGui::PopID();
 }
 

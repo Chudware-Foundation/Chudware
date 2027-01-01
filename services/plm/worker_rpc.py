@@ -527,7 +527,7 @@ def _plm_compare(params: dict, _emit: Callable) -> dict:
             str((params or {}).get("item_id", "")))
         sem = compare_mod.semantic_compare(doc_a, doc_b)
         out: dict[str, Any] = {"ok": True, "doc_diff": sem["doc_diff"],
-                               "summary": sem["summary"]}
+                               "summary": sem["summary"], "changes": sem["changes"]}
         if bool((params or {}).get("visual")):
             od = str((params or {}).get("out_dir", "") or "")
             od = od or compare_mod.new_compare_dir()

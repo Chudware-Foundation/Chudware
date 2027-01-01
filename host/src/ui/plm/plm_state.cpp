@@ -70,7 +70,9 @@ PlmItemRow parseItem(const nlohmann::json& it) {
     return r;
 }
 
-PlmEntryRow parseEntry(const nlohmann::json& e) {
+}  // namespace
+
+PlmEntryRow plmParseEntry(const nlohmann::json& e) {
     PlmEntryRow r;
     r.commit     = getStr(e, "commit");
     r.kind       = getStr(e, "kind");
@@ -89,9 +91,11 @@ PlmEntryRow parseEntry(const nlohmann::json& e) {
     return r;
 }
 
+namespace {
+
 PlmVersionNodeRow parseVersionNode(const nlohmann::json& e) {
     PlmVersionNodeRow r;
-    r.entry = parseEntry(e);
+    r.entry = plmParseEntry(e);
     r.pin   = e.value("pin", false);
     if (auto p = e.find("parents"); p != e.end() && p->is_array())
         for (const auto& parent : *p)
@@ -398,7 +402,7 @@ void plmEnsureOverview(AppState& st) {
         if (auto d = res.find("dirty_items"); d != res.end() && d->is_array())
             for (const auto& it : *d) ov.dirtyItems.push_back(parseItem(it));
         if (auto e = res.find("recent_entries"); e != res.end() && e->is_array())
-            for (const auto& en : *e) ov.recent.push_back(parseEntry(en));
+            for (const auto& en : *e) ov.recent.push_back(plmParseEntry(en));
         if (auto t = res.find("open_tasks"); t != res.end() && t->is_array())
             for (const auto& tk : *t) ov.tasks.push_back(parseTask(tk));
         if (auto m = res.find("next_milestone"); m != res.end() && m->is_object()) {
@@ -460,7 +464,7 @@ void plmEnsureHistory(AppState& st) {
         H.history.clear();
         ++H.historyRevision;
         if (auto e = r.result.find("entries"); e != r.result.end() && e->is_array())
-            for (const auto& en : *e) H.history.push_back(parseEntry(en));
+            for (const auto& en : *e) H.history.push_back(plmParseEntry(en));
     });
 }
 

@@ -865,3 +865,6 @@ without a choice keeps dst's side and is still returned in `conflicts` (C.6).
 
 **K.6 Sharing.** Only `main` is shared. `plm_sync` on another branch answers
 `{ok:false, reason:"on_branch"}`: its history would become the shared project's latest version.
+
+**K.7 Every change of a design.** `plm_compare` adds `changes:[string]` for a CAD document: one
+plain-language line per change, without the cap `summary` has.

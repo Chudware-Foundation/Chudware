@@ -54,8 +54,10 @@ def semantic_compare(doc_a: dict[str, Any], doc_b: dict[str, Any]) -> dict[str, 
 
     diff = doc_diff(doc_a, doc_b)
     if ecad_diff_mod.is_ecad_schema(doc_a) or ecad_diff_mod.is_ecad_schema(doc_b):
-        return {"doc_diff": diff, "summary": ecad_diff_mod.summarize_ecad_diff(diff)}
-    return {"doc_diff": diff,
+        return {"doc_diff": diff, "summary": ecad_diff_mod.summarize_ecad_diff(diff),
+                "changes": [rec["summary"] for rows in diff.values() if isinstance(rows, list)
+                            for rec in rows if isinstance(rec, dict) and rec.get("summary")]}
+    return {"doc_diff": diff, "changes": summarize.change_list(diff, doc_a, doc_b),
             "summary": summarize.summarize_diff(diff, doc_a, doc_b)}
 
 
