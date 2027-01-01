@@ -162,6 +162,8 @@ struct DrawingSession {
     json doc;             // the aicad.drawing/1 document
     json source_doc;      // the source part tree (initial snapshot / inline fallback)
     json source_env;      // equation env for the source compile
+    std::string source_path;  // a closed source's file, for the link in the drawing's own file
+    std::string source_base;  // folder of a closed assembly's relative component paths
     long revision = 0;
     long source_revision = 0;
     long saved_revision = -1, saved_source_revision = -1;
@@ -384,7 +386,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
     json env = s.source_env;
     long rev = s.source_revision;
     std::string ref = "inline";
-    std::string component_base;  // folder for relative component sources (live source only)
+    std::string component_base = s.source_base;  // folder for relative component sources
     if (!s.source_ref_id.empty()) {
         json live = doc_live_source(s.source_ref_id);
         if (live.is_object() && live.contains("tree")) {
@@ -392,6 +394,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
             env = live.value("env", json::object());
             rev = live.value("revision", 0L);
             ref = s.source_ref_id;
+            component_base.clear();
             if (live.contains("component_source_base") &&
                 live["component_source_base"].is_string())
                 component_base = live["component_source_base"].get<std::string>();
@@ -3269,6 +3272,8 @@ json drawing_set_source(const std::string& doc_id, const json& source_doc, const
         s.source_env = env.is_null() ? json::object() : env;
         s.doc["source"] = doc_id;
         s.source_ref_id.clear();
+        s.source_path.clear();
+        s.source_base.clear();
         s.owns_source = false;
         s.source_missing = false;
         s.source_state = "live";
@@ -4260,7 +4265,8 @@ void drawing_note_client_use(const std::string& doc_id) {
 }
 
 void drawings_source_closed(const std::string& source_doc_id, const json& source_doc,
-                            const json& source_env, long source_revision) {
+                            const json& source_env, long source_revision,
+                            const std::string& source_path, const std::string& source_base) {
     DrawingLock lk;
     for (auto it = g_drawings.begin(); it != g_drawings.end();) {
         auto& [id, s] = *it;
@@ -4280,6 +4286,8 @@ void drawings_source_closed(const std::string& source_doc_id, const json& source
         s.source_doc = source_doc;
         s.source_env = source_env;
         s.source_revision = source_revision;
+        s.source_path = source_path;
+        s.source_base = source_base;
         // Registration can observe the source already removed while this callback
         // is waiting for DrawingLock. Still capture and project its final tree.
         s.source_missing = false;
@@ -4359,6 +4367,26 @@ json register_restored_drawing(const json& drawing_doc, const std::string& sourc
     return response;
 }
 
+// A drawing file's link to its model, portable across machines and OSes
+// (contracts/doc_ops.md §45). A model without a file has none.
+static json drawing_source_ref(const std::string& schema, const std::string& source_path,
+                               const std::string& drawing_path) {
+    json source_ref = {{"kind", "embedded"}, {"source_doc_schema", schema}};
+    if (source_path.empty()) return source_ref;
+    namespace fs = std::filesystem;
+    const auto model = chudware::platform::onDiskSpelling(
+        fs::absolute(fs::u8path(source_path)).lexically_normal());
+    const auto folder = chudware::platform::onDiskSpelling(
+        fs::absolute(fs::u8path(drawing_path)).parent_path().lexically_normal());
+    source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
+    const auto root = chudware::util::findProjectRoot(folder);
+    if (const auto in_project = chudware::util::projectRef(model, root); !in_project.empty()) {
+        source_ref["project_path"] = in_project;
+        source_ref["project_root"] = chudware::util::projectClimb(folder, root);
+    }
+    return source_ref;
+}
+
 json drawing_save_standalone(const std::string& drawing_id, const std::string& path) {
     if (path.empty())
         throw OpError("io_error", "drawing_save_standalone: path is required",
@@ -4373,7 +4401,7 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
         DrawingSession& s = require_session(drawing_id);
         std::map<std::string, std::string> extra = s.standalone_extra;
         json source, source_env, source_ref;
-        bool staged_source = false;
+        bool staged_ref = false, staged_source = false;
         bool archive_written = false;
 
         if (!s.source_missing) {
@@ -4391,35 +4419,26 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
                               "drawing_save_standalone: drawing has no serializable part/assembly source",
                               {{"drawing_id", drawing_id}, {"source_schema", schema}});
 
-            source_ref = {{"kind", "embedded"}, {"source_doc_schema", schema}};
-            if (live.is_object() && live.contains("path") && live["path"].is_string()) {
-                const std::string source_path = live["path"].get<std::string>();
-                if (!source_path.empty()) {
-                    // Portable across machines and OSes (contracts/doc_ops.md §45).
-                    namespace fs = std::filesystem;
-                    const auto model = chudware::platform::onDiskSpelling(
-                        fs::absolute(fs::u8path(source_path)).lexically_normal());
-                    const auto folder = chudware::platform::onDiskSpelling(
-                        fs::absolute(fs::u8path(path)).parent_path().lexically_normal());
-                    source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
-                    const auto root = chudware::util::findProjectRoot(folder);
-                    if (const auto in_project = chudware::util::projectRef(model, root);
-                        !in_project.empty()) {
-                        source_ref["project_path"] = in_project;
-                        source_ref["project_root"] = chudware::util::projectClimb(folder, root);
-                    }
-                }
-            }
+            source_ref = drawing_source_ref(
+                schema, live.is_object() && live.contains("path") && live["path"].is_string()
+                            ? live["path"].get<std::string>() : std::string(), path);
             source_env = live.is_object() ? live.value("env", json::object()) : s.source_env;
             extra["source/document.json"] = editable_document_json(source);
             // Stage the captured tree for projection. Restore the prior drawing
             // state if serialization or the archive write fails.
-            s.doc.at("source").swap(source_ref);
             s.source_doc.swap(source);
             s.source_env.swap(source_env);
             staged_source = true;
         } else {
             extra.erase("source/document.json");
+            // First saved after its model closed: without the link it could never find it again.
+            if (!s.source_path.empty())
+                source_ref = drawing_source_ref(s.source_doc.value("schema", std::string()),
+                                                s.source_path, path);
+        }
+        if (!source_ref.is_null()) {
+            s.doc.at("source").swap(source_ref);
+            staged_ref = true;
         }
 
         try {
@@ -4437,8 +4456,8 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
                         {"path", written}, {"source_state", s.source_state},
                         {"saved_revision", s.saved_revision}};
         } catch (...) {
+            if (staged_ref && !archive_written) s.doc.at("source").swap(source_ref);
             if (staged_source && !archive_written) {
-                s.doc.at("source").swap(source_ref);
                 s.source_doc.swap(source);
                 s.source_env.swap(source_env);
             }
