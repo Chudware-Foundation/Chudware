@@ -277,7 +277,8 @@ def test_item_timeline_and_version_graph_keep_their_answers(tmp_path):
         assert first["commit"] not in _commits(v.history(item_id=a))
         nodes = {n["commit"]: n for n in v.version_graph()["nodes"]}
         assert nodes[first["commit"]]["pin"] and not nodes[first["release_commit"]]["pin"]
-        assert nodes[first["release_commit"]]["release"] == {"item_id": a, "rev": "A"}
+        assert nodes[first["release_commit"]]["release"] == {
+            "item_id": a, "path": "A.step+", "rev": "A"}
     finally:
         v.close()
 
