@@ -733,3 +733,44 @@ def test_version_diff_names_what_was_added_changed_and_deleted(tmp_path):
         assert diff(**{"from": seed, "to": seed}) == []
     finally:
         v.close()
+
+
+def test_version_names_are_whatever_a_person_types(tmp_path):
+    from services.plm import versions
+
+    v = _open_seeded(tmp_path, _part())
+    try:
+        names = ["Demo for the fair", "1.0", "50% lighter?", ".hidden", "Größe ~2"]
+        for name in names:
+            assert v.tag_version(name=name)["name"] == name
+        assert {row["name"] for row in versions.list_versions(v)} == set(names)
+        with pytest.raises(VaultError):
+            v.tag_version(name="Demo for the fair")
+    finally:
+        v.close()
+
+
+def test_both_sides_can_add_to_the_same_design():
+    def doc(*added):
+        return {"id": "doc-1", "features": [{"id": "f1", "type": "box", "params": {}}, *added]}
+
+    base = doc()
+    src = {**doc({"id": "f2", "type": "sketch", "params": {}},
+                 {"id": "f3", "type": "extrude", "refs": {"sketch": "f2"}}), "id": "doc-7"}
+    dst = doc({"id": "f2", "type": "cylinder", "params": {"radius": 4}})
+    merged, conflicts = branches.merge_document(base, src, dst)
+    assert conflicts == []
+    assert [(f["id"], f["type"]) for f in merged["features"]] == [
+        ("f1", "box"), ("f2", "cylinder"), ("f4", "sketch"), ("f3", "extrude")]
+    assert merged["features"][3]["refs"] == {"sketch": "f4"}
+    assert merged["id"] == "doc-1" and src["features"][1]["id"] == "f2"
+
+    # An id inside a longer string could mean anything: leave it alone and ask.
+    src["features"][2]["refs"] = {"edge": "f2#3"}
+    merged, conflicts = branches.merge_document(base, src, dst)
+    assert [c["id"] for c in conflicts] == ["f2"]
+    assert merged["features"][1]["type"] == "cylinder"
+
+    # The same addition on both sides is one addition.
+    merged, conflicts = branches.merge_document(base, dst, {**dst, "id": "doc-9"})
+    assert conflicts == [] and len(merged["features"]) == 2

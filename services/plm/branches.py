@@ -785,6 +785,53 @@ def _merge_field(base: Any, src: Any, dst: Any) -> tuple[Any, bool]:
     return out, clash
 
 
+# Lists whose ids count up (f1, f2, ...), so two branches hand out the same next one.
+_COUNTED_LISTS = ("features", "components", "mates")
+_COUNTED_ID = re.compile(r"([A-Za-z_]+)(\d+)")
+
+
+def _separate_new_ids(base: dict[str, Any], src: dict[str, Any],
+                      dst: dict[str, Any]) -> dict[str, Any]:
+    """*src* with fresh ids for what it added under an id *dst* gave to something else.
+
+    The engine refers to an element by exactly its id, so only whole strings are rewritten.
+    When the id also appears inside a longer string its meaning is unknown: that element
+    keeps its id, and the merge reports the clash.
+    """
+    def mentions(value: Any, pattern: re.Pattern[str]) -> bool:
+        if isinstance(value, dict):
+            return any(mentions(k, pattern) or mentions(v, pattern) for k, v in value.items())
+        if isinstance(value, list):
+            return any(mentions(v, pattern) for v in value)
+        return isinstance(value, str) and pattern.search(value) is not None \
+            and not pattern.fullmatch(value)
+
+    fresh: dict[str, str] = {}
+    for key in _COUNTED_LISTS:
+        old, theirs, ours = (_index_by_id(doc.get(key) or []) for doc in (base, src, dst))
+        taken = {*old, *theirs, *ours}
+        for iid, entry in theirs.items():
+            form = _COUNTED_ID.fullmatch(iid)
+            if (not form or iid in old or iid not in ours
+                    or _canonical_entry(entry) == _canonical_entry(ours[iid])
+                    or mentions(src, re.compile(rf"(?<![A-Za-z0-9_]){iid}(?![0-9])"))):
+                continue
+            prefix = form.group(1)
+            n = max(int(m.group(2)) for t in taken
+                    if (m := _COUNTED_ID.fullmatch(t)) and m.group(1) == prefix) + 1
+            fresh[iid] = f"{prefix}{n}"
+            taken.add(fresh[iid])
+
+    def renamed(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {fresh.get(k, k): renamed(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [renamed(v) for v in value]
+        return fresh.get(value, value) if isinstance(value, str) else value
+
+    return renamed(src) if fresh else src
+
+
 def merge_document(
     base_doc: dict[str, Any] | None,
     src_doc: dict[str, Any] | None,
@@ -805,6 +852,7 @@ def merge_document(
         return copy.deepcopy(dst_doc), []
 
     base_doc = base_doc if isinstance(base_doc, dict) else {}
+    src_doc = _separate_new_ids(base_doc, src_doc, dst_doc)
     # start from dst (active) and overlay id-list merges
     merged = copy.deepcopy(dst_doc)
     conflicts: list[dict[str, Any]] = []
@@ -836,7 +884,7 @@ def merge_document(
     # scalar / non-list keys: take dst unless only src changed
     all_keys = set(base_doc) | set(src_doc) | set(dst_doc)
     for key in all_keys:
-        if key in keys:
+        if key in keys or key == "id":   # the document's own id is new each time it is opened
             continue
         b = base_doc.get(key)
         s = src_doc.get(key)

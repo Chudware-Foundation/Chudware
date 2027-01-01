@@ -176,7 +176,7 @@ during a form. Equations can also be popped out; `view_prefs.equations_float` re
 
 PLM opens on Home, which answers whether the work is saved, what is in the project and what
 to do next. A sidebar names every page in three groups: Design (Files, Product map, History,
-Releases), Plan (Planning, Team) and More (Compare, Version map, Source control, Project
+Releases), Plan (Planning, Team) and More (Compare, Source control, Project
 settings). It keeps only its icons when the pane is narrow. The shell
 (`plm_workspace.cpp`) draws each page's title and one line of help, so a page body starts with
 its own content. Pages name, picture and date things through `plm_ui.h` rather than printing

@@ -5,8 +5,10 @@
 // g_plmHub.generation; each ensureX refetches when its cached generation is stale.
 // All calls pass {"path": st.plmProjectPath()} — the vault worker is path-addressed.
 #include "plm_hub.h"
+#include "plm_ui.h"
 #include <cmath>
 #include <algorithm>
+#include <filesystem>
 #include <cstdio>
 #include <ctime>
 #include <string>
@@ -89,37 +91,14 @@ PlmEntryRow parseEntry(const nlohmann::json& e) {
 
 PlmVersionNodeRow parseVersionNode(const nlohmann::json& e) {
     PlmVersionNodeRow r;
-    r.commit       = getStr(e, "commit");
-    r.kind         = getStr(e, "kind");
-    r.scope        = getStr(e, "scope");
-    r.authoredAt   = getStr(e, "authored_at");
-    r.message      = getStr(e, "message");
-    r.summary      = getStr(e, "summary");
-    r.thumbnailRef = getStr(e, "thumbnail_ref");
-    r.pin           = e.value("pin", false);
+    r.entry = parseEntry(e);
+    r.pin   = e.value("pin", false);
     if (auto p = e.find("parents"); p != e.end() && p->is_array())
         for (const auto& parent : *p)
             if (parent.is_string()) r.parents.push_back(parent.get<std::string>());
-    if (auto a = e.find("author"); a != e.end() && a->is_object()) {
-        r.author.kind = getStr(*a, "kind");
-        r.author.id = getStr(*a, "id");
-        r.author.display = getStr(*a, "display");
-    }
-    if (auto a = e.find("ai"); a != e.end() && a->is_object()) {
-        r.ai.provider = getStr(*a, "provider");
-        r.ai.model = getStr(*a, "model");
-        r.ai.runId = getStr(*a, "run_id");
-    }
     if (auto refs = e.find("refs"); refs != e.end() && refs->is_array())
-        for (const auto& ref : *refs) {
-            if (!ref.is_object()) continue;
-            r.refs.push_back({getStr(ref, "type"), getStr(ref, "name")});
-        }
-    if (auto release = e.find("release"); release != e.end() && release->is_object()) {
-        r.hasRelease = true;
-        r.release.itemId = getStr(*release, "item_id");
-        r.release.rev = getStr(*release, "rev");
-    }
+        for (const auto& ref : *refs)
+            if (ref.is_object()) r.refs.push_back({getStr(ref, "type"), getStr(ref, "name")});
     return r;
 }
 
@@ -131,7 +110,7 @@ PlmVersionNodeRow parseVersionNode(const nlohmann::json& e) {
 void collapseReleasePins(std::vector<PlmVersionNodeRow>& nodes) {
     std::unordered_map<std::string, std::vector<std::string>> pinParents;
     for (const auto& n : nodes)
-        if (n.pin && !n.parents.empty()) pinParents[n.commit] = n.parents;
+        if (n.pin && !n.parents.empty()) pinParents[n.entry.commit] = n.parents;
     for (auto& n : nodes) {
         if (n.pin) continue;
         std::vector<std::string> rewritten;
@@ -148,26 +127,13 @@ void collapseReleasePins(std::vector<PlmVersionNodeRow>& nodes) {
     for (const auto& n : nodes) {
         if (!n.pin || n.refs.empty()) continue;
         for (auto& target : nodes) {
-            if (target.pin || n.parents.empty() || target.commit != n.parents.front()) continue;
+            if (target.pin || n.parents.empty() || target.entry.commit != n.parents.front()) continue;
             for (const auto& ref : n.refs) target.refs.push_back(ref);
         }
     }
     nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
                                [](const PlmVersionNodeRow& n) { return n.pin; }),
                 nodes.end());
-}
-
-bool versionRpcAbsent(const core::RpcResult& r) {
-    if (!r.ok)
-        return r.err.find("unknown") != std::string::npos ||
-               r.err.find("not found") != std::string::npos ||
-               r.err.find("method") != std::string::npos;
-    if (!r.result.is_object()) return false;
-    const std::string code = r.result.value("code", std::string());
-    const std::string reason = r.result.value("reason", std::string());
-    return code == "unknown_method" || code == "method_not_found" ||
-           code == "not_implemented" || reason == "unknown_method" ||
-           reason == "method_not_found" || reason == "not_implemented";
 }
 
 PlmTaskRow parseTask(const nlohmann::json& t) {
@@ -428,6 +394,7 @@ void plmEnsureOverview(AppState& st) {
             ov.openMilestones = c->value("open_milestones", 0);
         }
         ov.aiMode = getStr(res, "ai_mode");
+        ov.branch = getStr(res, "branch");
         if (auto d = res.find("dirty_items"); d != res.end() && d->is_array())
             for (const auto& it : *d) ov.dirtyItems.push_back(parseItem(it));
         if (auto e = res.find("recent_entries"); e != res.end() && e->is_array())
@@ -532,30 +499,23 @@ void plmEnsureWhereUsed(AppState& st) {
 
 void plmEnsureVersionGraph(AppState& st) {
     auto& V = g_plmHub.versionsGraph;
-    if (!V.available || V.loading || V.gen == g_plmHub.generation) return;
+    if (V.loading || V.gen == g_plmHub.generation) return;
     V.loading = true;
     const int gen = g_plmHub.generation;
-    const int scope = V.scope;
-    // Project switches reset V and can start a replacement before this reply.
+    // A project switch resets V and can start a replacement before this reply.
     static unsigned long long latestRequest = 0;
     const auto request = ++latestRequest;
     nlohmann::json p = pathParam(st);
-    p["limit"] = 400;
-    p["scope"] = (V.scope == 0) ? "design" : (V.scope == 1) ? "planning" : "all";
-    st.rpc.call("plm_version_graph", p, [gen, scope, request](const core::RpcResult& r) {
+    p["limit"] = V.limit;
+    st.rpc.call("plm_version_graph", p, [gen, request](const core::RpcResult& r) {
         auto& V = g_plmHub.versionsGraph;
         if (request != latestRequest) return;
         V.loading = false;
-        if (gen != g_plmHub.generation || scope != V.scope) return;
+        if (gen != g_plmHub.generation) return;
         V.gen = gen;
-        if (versionRpcAbsent(r)) {
-            V.available = false;
-            V.err = "Versions are not supported by this service.";
-            return;
-        }
         if (!plmOk(r, V.err)) return;
         V.err.clear();
-        V.head = getStr(r.result, "head");
+        ++V.revision;
         V.activeBranch = getStr(r.result, "active_branch");
         V.truncated = r.result.value("truncated", false);
         V.nodes.clear();
@@ -566,33 +526,31 @@ void plmEnsureVersionGraph(AppState& st) {
         collapseReleasePins(V.nodes);
         if (auto branches = r.result.find("branches");
             branches != r.result.end() && branches->is_array())
-            for (const auto& b : *branches) {
-                if (!b.is_object()) continue;
-                PlmVersionBranchRow row;
-                row.name = getStr(b, "name");
-                row.head = getStr(b, "head");
-                row.current = b.value("current", false);
-                row.createdAt = getStr(b, "created_at");
-                row.from = getStr(b, "from");
-                row.ahead = b.value("ahead", 0);
-                row.behind = b.value("behind", 0);
-                row.mergeBase = getStr(b, "merge_base");
-                V.branches.push_back(std::move(row));
-            }
+            for (const auto& b : *branches)
+                if (b.is_object())
+                    V.branches.push_back({getStr(b, "name"), b.value("current", false),
+                                          b.value("ahead", 0)});
         if (auto versions = r.result.find("versions");
             versions != r.result.end() && versions->is_array())
-            for (const auto& v : *versions) {
-                if (!v.is_object()) continue;
-                PlmNamedVersionRow row;
-                row.name = getStr(v, "name");
-                row.commit = getStr(v, "commit");
-                row.createdAt = getStr(v, "created_at");
-                row.author = getStr(v, "author");
-                row.message = getStr(v, "message");
-                V.versions.push_back(std::move(row));
-            }
-        if (V.selected.empty() && !V.nodes.empty()) V.selected = V.nodes.front().commit;
+            for (const auto& v : *versions)
+                if (v.is_object())
+                    V.versions.push_back({getStr(v, "name"), getStr(v, "message")});
     });
+}
+
+bool plmDesignsAreSaved(AppState& st) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::u8path(st.plmProjectPath()).lexically_normal();
+    std::string names;
+    for (const auto& tab : st.docTabs) {
+        if (!tab.dirty || tab.path.empty()) continue;
+        const fs::path rel = fs::u8path(tab.path).lexically_normal().lexically_relative(root);
+        if (rel.empty() || *rel.begin() == "..") continue;
+        names += (names.empty() ? "" : ", ") + plmItemName(tab.path);
+    }
+    if (names.empty()) return true;
+    st.toast(ui::ToastLevel::Warn, "Save your open designs first: " + names);
+    return false;
 }
 
 void plmEnsurePlanning(AppState& st) {

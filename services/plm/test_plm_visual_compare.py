@@ -158,6 +158,15 @@ def test_visual_compare_without_engine_degrades(monkeypatch, tmp_path):
     assert "diff_3d" not in res
 
 
+def test_compared_revisions_stay_out_of_the_app_and_are_closed(monkeypatch, tmp_path):
+    engine = _StubEngine()
+    _use(monkeypatch, engine)
+    assert compare_mod.visual_compare(_part(3.0), _part(5.0), tmp_path / "out")["diff_3d"]
+    opened = [p for m, p in engine.calls if m == "doc_new"]
+    assert len(opened) == 2 and all(p["internal"] for p in opened)
+    assert [p["doc_id"] for m, p in engine.calls if m == "doc_close"] == ["d1", "d2"]
+
+
 def test_visual_compare_unsupported_kind_degrades(monkeypatch, tmp_path):
     _use(monkeypatch, _NoEngine())
     doc = {"schema": "aicad.cam/1", "id": "u", "name": "Job"}

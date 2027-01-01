@@ -962,6 +962,8 @@ class Vault:
     def overview(self, *, mine: dict[str, Any] | None = None) -> dict[str, Any]:
         """One round trip for the hub dashboard: unsaved items, recent design
         activity, open tasks/issues, and the next milestone."""
+        from services.plm import branches as branches_mod
+
         m = self.manifest()
         dirty = self._dirty_items(m)
         head = self._bind.head_commit()
@@ -985,6 +987,7 @@ class Vault:
         return {
             "head": head,
             "ai_mode": m.get("ai_mode", "assisted"),
+            "branch": branches_mod.active_branch(self),
             "dirty_items": [items_mod.item_view(it) for d in dirty
                             if (it := manifest.find_item(m, d)) is not None],
             "recent_entries": self.history(limit=5, scope=hist.SCOPE_DESIGN),
@@ -1294,6 +1297,7 @@ class Vault:
                     if commit:
                         release_by_commit[commit] = {
                             "item_id": item.get("item_id", ""),
+                            "path": item.get("path", ""),
                             "rev": released.get("rev", ""),
                         }
                         decorations.setdefault(commit, []).append(
@@ -1326,7 +1330,9 @@ class Vault:
                 },
                 "parents": parents,
                 "refs": decorations.get(commit, []),
-                "release": release_by_commit.get(commit),
+                # The manifest knows only what was released on this branch.
+                "release": {**(entry.get("release") or {}),
+                            **release_by_commit.get(commit, {})} or None,
                 "pin": pin,
             })
         return {

@@ -6,11 +6,20 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from services.plm.vault import Vault, VaultError, _user_author
 
 _REF_PREFIX = "refs/aicad/versions/"
 _NUMERIC = re.compile(r"^V(\d+)$")
+
+
+def _ref(name: str) -> str:
+    """The ref a version is kept under. Refs allow no spaces, a name a person types does."""
+    safe = quote(name, safe="").replace("~", "%7E")
+    if safe.startswith(".") or ".." in safe or safe.endswith((".", ".lock")):
+        safe = safe.replace(".", "%2E")
+    return _REF_PREFIX + safe
 
 
 def _meta_path(vault: Vault) -> Path:
@@ -40,7 +49,7 @@ def list_versions(vault: Vault) -> list[dict[str, Any]]:
     refs = vault._bind.list_refs(_REF_PREFIX)
     out: list[dict[str, Any]] = []
     for full_name, target in refs.items():
-        name = full_name[len(_REF_PREFIX):]
+        name = unquote(full_name[len(_REF_PREFIX):])
         info = data.get(name, {})
         out.append({
             "name": name,
@@ -82,6 +91,6 @@ def tag_version(
             "author": author, "message": str(message or "")}
     data = _read_meta(vault)
     data["versions"][name] = item
-    vault._bind.set_ref(_REF_PREFIX + name, target)
+    vault._bind.set_ref(_ref(name), target)
     _write_meta(vault, data)
     return item

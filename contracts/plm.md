@@ -842,7 +842,8 @@ and does not rewrite a file that is the same on both. If a file cannot be writte
 stays on its branch with its files as they were: `{ok:false, reason:"write_failed"}`.
 
 **K.4 Merging.** An item only one side changed is taken whole. An item both changed is merged by
-element id; pictures and save times never count as a change. New items come along, under
+element id; what both sides added under the same counted id (`f7`, `f7`) is kept twice, the
+source's under a fresh id, unless that id is mentioned inside a longer string. Pictures and save times never count as a change. New items come along, under
 `name (branch).ext` when the path is taken and with a fresh part number when theirs is. Tasks,
 issues and milestones merge by id, the later edit winning. An edit to an item the target has
 released since is a conflict (`reason:"released"`).
