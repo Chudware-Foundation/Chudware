@@ -1360,6 +1360,29 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
 
+### Placing many symbols in one call
+
+`ecad_place_symbol` applies each symbol of a batch as its own edit, so each is an
+undo step with its own revision, and a bad entry leaves the others in place. For
+each one it also read the whole schematic back four times and wrote the recovery
+snapshot besides the file. `ecad_session.batch` now leaves the reading back and the
+snapshot to the end. The check before an edit asks for the status only, and the pin
+list comes from the reply to the edit. Equal resistors, recovery snapshots on, CPU
+seconds of the process, median of three runs taken in turns (one at 400):
+
+| Symbols | Before | After |
+|---:|---:|---:|
+| 50 | 0.85 | 0.40 |
+| 100 | 2.7 | 1.1 |
+| 200 | 10.1 | 4.2 |
+| 400 | 41 | 18 |
+
+The file is still saved after each symbol. Saving is what gives a symbol its KiCad
+UUID, and the undo steps keep the UUIDs the document had when they were taken: with
+one save at the end, undoing one symbol gave all the others new UUIDs in the file,
+which breaks their links to the board. Making the batch linear needs an engine call
+that applies the operations as separate undo steps and replies once.
+
 ### KiCad catalog
 
 Three fresh processes per build ran `--kicad-catalog` in alternating
