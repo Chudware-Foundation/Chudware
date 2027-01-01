@@ -27,20 +27,29 @@ namespace chudware::doc {
 // sketches use the source face's own plane_frame); a caller comparing two independently
 // positioned solids must align them itself first.
 //
-// Normal return (both booleans converged):
-//   {ok:true, degraded:false, volume_a_mm3, volume_b_mm3, common_mm3, missing_mm3, extra_mm3,
+// Normal return:
+//   {ok:true, degraded:false, method:"boolean"|"lines", volume_a_mm3, volume_b_mm3, common_mm3, missing_mm3, extra_mm3,
 //    match_pct, residual_regions:[{side:"missing"|"extra", volume_mm3, center:[x,y,z],
 //    size:[dx,dy,dz]}, ...] (volume desc, capped at 10, < 1e-3 mm^3 dropped), summary}
 // match_pct = 100 * common_mm3 / max(volume_a_mm3, volume_b_mm3) (100 when both volumes are
 // ~0 — two empty/degenerate shapes are trivially "identical").
 //
-// Degraded return (a boolean threw or failed to converge — OCCT booleans are weakest on
-// near-identical/coincident geometry, exactly the case this RPC exists to handle):
+// OCCT booleans are weakest on near-identical geometry, exactly the case this RPC exists to
+// handle: they can lose most of a body and still report success. So the volumes are checked
+// along a grid of lines (geom/line_volumes.h). If they are wrong, if the boolean fails, or if
+// the two bodies have more than 1000 faces, the volumes and regions come from the lines:
+// method:"lines", estimates, usually within 0.1% of the volume.
+//
+// Degraded return (no boolean to trust, and the lines cannot measure the bodies either):
 //   {ok:true, degraded:true, match_pct:null, volume_a_mm3, volume_b_mm3, volume_ratio,
 //    bbox_a, bbox_b, centroid_dist_mm, summary}
 // Never throws: a totally unusable pair of shapes (null) degrades rather than raising, so the
 // RE loop always gets a signal (even if "no signal").
 nlohmann::json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b);
+
+// True when the volumes of a split (A^B, A-B, B-A) do not add up, or contradict the lines.
+bool split_is_wrong(const TopoDS_Shape& a, const TopoDS_Shape& b, double common, double only_a,
+                    double only_b);
 
 // C2 — convert-entities primitive. Converts one PLANAR face's boundary wires into doc-schema
 // §3.1 sketch entities expressed in the face's own 2D plane frame (origin = area centroid,

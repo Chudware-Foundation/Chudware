@@ -1597,7 +1597,7 @@ parts give the same mesh, deflection and stress from either file.
 
 `eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
 faces: on an imported part the Boolean ran for minutes inside one face pair, and on others it lost
-most of the volume and still reported success. `geom/mirror_lines` measures the same volume
+most of the volume and still reported success. `geom/line_volumes` measures the same volume
 without a Boolean. Along a line square to the plane, mirroring only flips the stretches inside the
 body, so one grid of lines gives both the body and its image. The check uses it alone for bodies
 with more than 150 faces when the verdict is clear (with the error of the mesh, below the
@@ -1605,6 +1605,21 @@ tolerance or above three times the tolerance), and to check the Boolean otherwis
 
 Cutting the body at the plane first and comparing one half with the image of the other saves only
 20% and is no more reliable.
+
+### Comparing two parts
+
+`eval_compare` and `render_diff` split two bodies with Booleans. When the bodies nearly coincide the
+kernel can lose most of the volume: of ten imported parts compared with themselves moved by 0.5 mm,
+five matched 0% instead of 95 to 99%. Usually shared and missing volume then do not add up to the
+body, but one result added up and was 14% off. `geom/line_volumes` measures the same volumes along
+lines, in about 0.1 s for a part with 100 faces. Wrong volumes are replaced by those of the lines,
+and bodies with more than 1000 faces together go straight to them: a pair that did not finish in
+60 s takes 3 s.
+
+Only the curved faces are meshed for this. The kernel's mesher takes quadratic time on a flat face
+with many holes (10 s for 900 holes), so a flat face is filled row by row from its outline, which has
+the same points as the curved faces beside it. The volumes are the same to rounding; two plates with
+900 holes each take 0.4 s instead of 19 s. The symmetry check uses the same lines.
 
 ### Disassembly check
 

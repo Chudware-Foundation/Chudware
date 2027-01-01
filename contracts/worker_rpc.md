@@ -5794,3 +5794,11 @@ grid of lines through a fine mesh, used when the body has more than 150 faces an
 clear, or when the Boolean fails or is plainly wrong. Its `deviation_mm3` is an estimate, usually
 within 1%. When the Boolean contradicts the lines and the lines cannot settle it, the call fails
 with `symmetry_failed` instead of returning a verdict.
+
+## How two parts were compared (append-only, 2027-01-01)
+
+`eval_compare` also returns `method:"boolean"|"lines"`. The volumes of the Boolean are checked
+along a grid of lines through a fine mesh. If they are wrong or the Boolean fails, and for bodies
+with more than 1000 faces together, the volumes and `residual_regions` come from the lines; they are
+estimates then, usually within 0.1% of the volume. The reply is `degraded` only when neither can be
+trusted. `render_diff` reports `boolean_failed` when its volumes fail the same check.
