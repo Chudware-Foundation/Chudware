@@ -1780,6 +1780,21 @@ A pour that was never filled is filled in Python for this check. That now tests 
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
 
+The solver needs about a kilobyte for each cell of copper. The arrays that built its matrix, and two
+earlier copies of the matrix, stayed in memory beside it, and so did the 16 samples of every cell side.
+They are now freed before it starts. Generated four-layer board with 400 parts, ground net, memory
+above the start in a fresh process:
+
+| Cells of copper | Peak before | Peak after |
+|---:|---:|---:|
+| 343,000 (0.25 mm) | 657 MB | 503 MB |
+| 930,000 (0.15 mm) | 1,951 MB | 1,431 MB |
+| `ecad_run_pdn` at its own 0.1 mm | 4,621 MB | 3,457 MB |
+
+The rest is the factors of the solver, which keep growing faster than the board. Another order of elimination
+would take a fifth less, but changes the last digits of the result. The reports for 60 nets of a 100-part
+board and 80 nets of the 400-part board are the same as before.
+
 ### Filling copper pours
 
 Filling the pours of a board took longer with every pad, track and pour, although the

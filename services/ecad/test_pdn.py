@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import time
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -316,6 +317,32 @@ def test_pour_board_solves_inside_budget():
     assert r["ok"], r
     assert dt < 10.0, f"solve took {dt:.1f}s"
     assert all(d["within_tolerance"] for d in r["drops"] if d["v_min"] is not None)
+
+
+def test_only_the_solvers_own_matrix_is_held_while_it_solves(monkeypatch):
+    """The solver takes gigabytes for a large plane, so the arrays that built the matrix must
+    be gone by then. What stays is a few numbers per node and edge for the report."""
+    b = _board()
+    poly = [[0, 0], [50, 0], [50, 50], [0, 50]]
+    b["zones"].append({"id": "z1", "layer": "F.Cu", "net": "+5V",
+                       "polygon": poly, "filled_polys": [poly], "fill": "solid"})
+    b["footprints"] = [_fp("J1", 2.0, 2.0, "+5V"), _fp("U1", 40.0, 25.0, "+5V", eng=_rail_eng(1.0))]
+    held = []
+    solve = pdn.spla.spsolve
+
+    def measured(matrix, rhs):
+        own = matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
+        held.append(tracemalloc.get_traced_memory()[0] / own)
+        return solve(matrix, rhs)
+
+    pdn.solve_pdn(b, "+5V", vsrc=5.0, source_refs=["J1"], resolution_mm=1.0)    # its imports
+    monkeypatch.setattr(pdn.spla, "spsolve", measured)
+    tracemalloc.start()
+    try:
+        assert pdn.solve_pdn(b, "+5V", vsrc=5.0, source_refs=["J1"], resolution_mm=0.2)["ok"]
+    finally:
+        tracemalloc.stop()
+    assert len(held) == 1 and held[0] < 6.0, held     # 13.7 with the arrays of the assembly
 
 
 def test_a_pour_with_thousands_of_corners_is_solved_in_seconds():
