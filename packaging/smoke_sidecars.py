@@ -150,14 +150,19 @@ def check_simulation(worker: Sidecar, tmp: Path) -> str:
 
 
 def check_parts(worker: Sidecar, _tmp: Path) -> str:
-    """The Parts Library searches vendors through the browser in this package: it must find it."""
+    """The Parts Library searches vendors through the browser in this package: it must be
+    found and start. What the vendor answers, or whether it can be reached, does not matter."""
     started = rpc(worker, "parts_search_live_start",
-                  {"query": "608", "category_id": "vendors.metals_stock.metalsdepot", "limit": 1}, START_S)
-    assert started.get("ok"), started
-    missing = [n for n in started["notices"] if n["reason"] == "cef_unavailable"]
-    assert not missing, f"the package's browser was not found: {missing}"
-    assert started["sites"] == ["metalsdepot"], started
-    return "vendor search started"
+                  {"query": "608", "category_id": "vendors.cad_models.traceparts", "limit": 1}, START_S)
+    assert started.get("ok") and started["token"], started
+    deadline = time.monotonic() + 90
+    while not (state := rpc(worker, "parts_search_live_poll", {"token": started["token"], "cursor": 0}))["done"]:
+        assert time.monotonic() < deadline, f"the search never ended: {state}"
+        time.sleep(0.5)
+    broken = [n for n in state["notices"] if n["reason"] in ("cef_unavailable", "browser_unavailable")]
+    assert not broken, f"the package's browser does not work: {broken}"
+    assert started["sites"] == ["traceparts"], started
+    return f"vendor searched; {[n['reason'] for n in state['notices']] or 'it answered'}"
 
 
 def check_search(mcp: Sidecar, tmp: Path) -> str:
