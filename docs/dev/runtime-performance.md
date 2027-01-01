@@ -1593,6 +1593,25 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
 
+### Disassembly check
+
+`eval_removal_clearance` does not join the space that a part sweeps into one solid. That join took
+most of the time and often failed on imported parts. Each piece of the sweep (the part, and the
+prism of each face that looks along the move) is intersected with the other members by itself;
+pieces whose box misses a member cost nothing. The pieces can overlap each other, so their
+overlaps are only added to prove a member clear. `measure_overlap:false` skips the exact volume,
+which `disassembly_check` does not use.
+
+On Linux, 12 random assemblies (294 directions, equal verdicts) went from 15 to 3.8 s. Five
+imported parts, each with one block beside it, took 1.2, 32, 7, 5 and 35 s, with 12 of 30
+directions answered, and now take 4.5, 1.4, 1.0, 0.5 and 1.3 s with all 30 answered.
+
+OCCT can return a prism that is inside out, or has no volume, and call it valid. Check that its
+infinite point is outside and that points the face passes are inside. Check verdicts against rays
+shot back along the move, with obstacles in every path: an obstacle on one side leaves most
+directions trivially clear. Do not use the solid classifier as the reference for an invalid solid;
+it can report points outside the bounding box as inside.
+
 ### Parts with many bodies
 
 After a rebuild the display meshed the new bodies of a part one after another. For an imported file this was often
