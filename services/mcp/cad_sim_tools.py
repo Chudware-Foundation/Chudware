@@ -5847,6 +5847,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         15.0 cap, reported in "fos_note" — a capped value means "at least this", not
         "exactly this".
 
+        summary.buckling_load_factor : at how many times this load a perfect part buckles. min_fos knows nothing of
+        buckling. null means far off (100 or more) or never. Not there: not looked for (contact, bolts, plasticity).
+        Below 10 the warning near_buckling asks for run_fea_buckling, whose design_load_factor and yield_load_factor
+        are what to judge the part by. At 1 or below the part buckles under this load and min_fos is null.
+
         summary.loose_elements appears when a scalar lies on or beside mesh elements that
         hang on the part by their corners only, where stress and movement can be false.
         The scalar keeps its value and gets "<key>_note" beside it; loose_elements.elsewhere

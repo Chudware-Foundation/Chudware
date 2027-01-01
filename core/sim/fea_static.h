@@ -138,7 +138,11 @@ struct FeaIterativeReport {
     std::string admission_stage;
 };
 
+struct SteadyLoad;  // load_stiffness.h
+
 struct FeaStaticResult {
+    // With `pressed`: the load factor at which the part buckles, infinity where that is far off. Empty when it was not found.
+    std::optional<double> buckles_at;
     std::vector<double> displacement;    // n*3, row-major (node i -> [3i,3i+1,3i+2]) mm
     std::vector<double> disp_magnitude;  // n,  ||u|| per node, mm
     std::vector<double> von_mises;       // n,  node-averaged von Mises stress, MPa
@@ -694,6 +698,8 @@ struct FeaPlasticReport {
 // materials overrides the scalar E_mpa/nu/yield_mpa when its table is non-empty.
 // All table entries require finite E>0, -1<nu<0.5 and yield>0; at most 65536 entries.
 // Heterogeneous solves bypass the prepared-system cache.
+// `pressed` is the same load as `nodal_forces`, with where it comes from. With it the result also says at which multiple of the load the part
+// buckles (ten-node tets only).
 // Never throws: a degenerate/unsolvable model returns ok=false with an error string.
 FeaStaticResult fea_static_solve(const std::vector<double>& points,
                                  const std::vector<int>& tets, double E_mpa, double nu,
@@ -703,7 +709,7 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points,
                                  const std::vector<BondSpring>& bond_springs = {},
                                  const SimCancelToken& cancel_token = {},
                                  const FeaMaterials& materials = {},
-                                 const std::vector<int>& roller_dofs = {});
+                                 const std::vector<int>& roller_dofs = {}, const SteadyLoad* pressed = nullptr);
 
 // Same linear-elastic kernel, plus an ACTIVE-SET loop over `contact_springs`:
 //

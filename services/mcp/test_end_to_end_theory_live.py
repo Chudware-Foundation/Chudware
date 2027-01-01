@@ -699,6 +699,23 @@ def test_a_load_along_a_beam_changes_its_frequency(tools):
     assert not gone["ok"] and "buckles under this load" in json.dumps(gone)
 
 
+@pytest.mark.parametrize("share, load_case", [(0.05, "far"), (0.5, "near"), (1.1, "over"), (-0.5, "pull")])
+def test_a_static_study_says_when_a_column_is_about_to_buckle(tools, share, load_case):
+    """Euler: a post held at its foot buckles at pi^2 E I / (4 L^2). The stress of a static study does not show it."""
+    length, side = 300.0, 20.0
+    doc = _part(tools, f"e2e static post {load_case}", _box("Post", (side, side, length), (0, 0, length / 2)))
+    euler = math.pi**2 * E * side**4 / 12 / (4 * length**2)
+    out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-z"], loads=[{"face": "+z", "force": [0, 0, -share * euler]}])
+    summary, warnings = out["summary"], " ".join(out.get("warnings") or [])
+    if load_case == "pull":
+        assert summary["buckling_load_factor"] is None
+    else:
+        assert summary["buckling_load_factor"] == pytest.approx(1 / share, rel=0.01)
+    assert ("near_buckling" in warnings) == (load_case == "near")
+    assert ("buckles_under_this_load" in warnings) == (load_case == "over")
+    assert (summary["min_fos"] is None) == (load_case == "over")
+
+
 def test_a_beam_whose_far_end_slides_in_its_support(tools):
     """Clamped and pinned (Euler-Bernoulli): f = 3.9266^2 / (2 pi L^2) sqrt(E I / (rho A)), and as a column 4.4934^2 E I / L^2."""
     length, side = 300.0, 10.0

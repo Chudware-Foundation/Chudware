@@ -5028,7 +5028,7 @@ static nlohmann::json fea_run_static_impl(
                 return element_materials.materials.empty()
                     ? fea_density(scalar_material) : element_materials.materials[element_materials.elem_material[e]].density_g_cm3;
             },
-            nodal_forces, body_load);
+            nodal_forces, body_load, &pressure_report.arms);
         !bad.empty())
         return json{{"ok", false}, {"error", "fea_static: " + bad}};
     HeatLoad heat;
@@ -6563,6 +6563,8 @@ static nlohmann::json fea_run_static_impl(
     FeaContactReport contact_report, tightened_report;
     json bolt_report;
     chudware::sim::FeaPlasticReport plastic_report;
+    // The stress is that of the part as it stands unloaded. One that is pressed hard gives way sideways first, and the stress does not show it.
+    const SteadyLoad pressed{solved_forces, pressure_report.facets, pressure_report.arms, Eigen::Vector3d::Zero(), element_materials.held_heat_mpa};
     // Three routes, ONE kernel: the plastic one subsumes contact (its active-set loop
     // runs inside each load increment), so an elastic-plastic contact study is a
     // single call and not a contact solve with a material pass bolted on.
@@ -6589,7 +6591,7 @@ static nlohmann::json fea_run_static_impl(
                                               job.token(), element_materials, {}, roller_dofs)
                    : fea_static_solve(solved_points, tets, E_mpa, nu, yield_mpa, solved_fixed,
                                       solved_forces, nodes_per_elem, solved_springs,
-                                      job.token(), element_materials, roller_dofs));
+                                      job.token(), element_materials, roller_dofs, &pressed));
     };
     FeaStaticResult r;
     if (iterative_first) {
@@ -7278,7 +7280,10 @@ static nlohmann::json fea_run_static_impl(
         if (contact_enabled || interfaces_enabled) refused["contact"] = contact_json();
         return refused;
     }
-    const bool gives_factor = !movement.no_margin() && loose_at.no_verdict.empty() && no_yield.empty() &&
+    const std::optional<double> buckles_at = r.buckles_at;
+    const bool buckled = buckles_at && *buckles_at <= 1.0;
+    constexpr const char* kBuckles = "Not valid: the part buckles under this load";
+    const bool gives_factor = !movement.no_margin() && !buckled && loose_at.no_verdict.empty() && no_yield.empty() &&
                               nodes_per_elem != 4;
     // Where no line behind a fixed face could be read, nobody can tell how much of the stress in
     // the left-out rows is real. Say so with both numbers and the place.
@@ -8031,7 +8036,8 @@ static nlohmann::json fea_run_static_impl(
         for (const auto& [key, from] : {std::pair{"directional_fos", "fos"}, {"directional_fos_raw", "fos_raw"}})
             out["summary"][key] = block.value("all_judged", false) ? block[from] : json();
         if (const std::string why = !loose_at.no_verdict.empty() ? loose_at.no_verdict
-                                    : movement.no_margin() ? "Not valid: the part moves more than its own size" : ""; !why.empty()) {
+                                    : movement.no_margin() ? "Not valid: the part moves more than its own size"
+                                    : buckled ? kBuckles : ""; !why.empty()) {
             for (const char* key : {"directional_fos", "directional_fos_raw"}) out["summary"][key] = nullptr;
             for (const char* key : {"fos", "fos_raw", "governed_by", "all_judged"}) block.erase(key);
             for (json& row : block["stresses"]) row.erase("fos");
@@ -8043,6 +8049,32 @@ static nlohmann::json fea_run_static_impl(
     if (few_points_error >= 0.0)
         withhold_safety_factor(out, "Not valid: the parts touch at too few points of the mesh");
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
+    // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways (EN 1993-1-1, 5.2.1).
+    constexpr double kFarFromBuckling = 10.0;
+    if (buckles_at) out["summary"]["buckling_load_factor"] = *buckles_at < 100.0 ? json(round_nd(*buckles_at, 3)) : json();
+    if (buckles_at && *buckles_at < kFarFromBuckling && !movement.no_margin()) {
+        char text[640];
+        if (buckled) {
+            withhold_safety_factor(out, kBuckles);
+            std::snprintf(text, sizeof text,
+                          "buckles_under_this_load: the part gives way sideways at %.3g times this load. The stress and movement are those of a "
+                          "part that stays straight, so no safety factor is given. Make it stiffer or shorter, or hold it in more places. A buckling "
+                          "study shows how it gives way.",
+                          *buckles_at);
+        } else {
+            // A load beside the axis of a column bends it sec(pi/2 sqrt(x)) times as much, x = 1 / factor: at most (1 + 0.273 x) / (1 - x).
+            const double percent = 127.3 / (*buckles_at - 1.0);
+            char more[48] = "several times larger";
+            if (percent < 200.0) std::snprintf(more, sizeof more, "up to about %.0f %% larger", percent);
+            std::snprintf(text, sizeof text,
+                          "near_buckling: a perfect part buckles at %.3g times this load, and a real one sooner. The safety factor does not count that. "
+                          "Where the load bends the part, the bending is %s than shown. Judge it by design_load_factor and yield_load_factor "
+                          "of a buckling study.",
+                          *buckles_at, more);
+        }
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back(text);
+    }
     if (movement.no_margin()) {
         withhold_safety_factor(out, "Not valid: the part moves more than its own size");
         if (!out.contains("warnings") || !out["warnings"].is_array())

@@ -158,7 +158,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /127: smaller elements beside sharp inner corners stand on the surface of the part, not on its display triangles.
 // /128: the design load of a buckling study also counts metal that yields beside the shapes that were found.
 // /129: the yield and design loads of a buckling study count bending that grows faster than the load.
-constexpr const char* kCacheSchema = "chudware-simcache/129";
+// /130: a static study also finds the load at which the part buckles, and gives no safety factor above it.
+constexpr const char* kCacheSchema = "chudware-simcache/130";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

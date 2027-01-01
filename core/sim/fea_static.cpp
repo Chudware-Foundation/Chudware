@@ -10,6 +10,7 @@
 
 #include "sim/fea_static.h"
 #include "sim/fea_element.h"
+#include "sim/first_buckling.h"
 #include "sim/tet10_jacobian.h"
 #include "sim/supernodal_llt.h"
 #include "sim/two_level.h"
@@ -1954,6 +1955,8 @@ public:
         coarsen(nodes_per_elem == 10 ? TwoLevel::Coarse::Corners : TwoLevel::Coarse::Groups, K);
     }
 
+    TwoLevel* coarser() { return levels_.get(); }  // null when the last solve did without
+
     // `more` is what the matrix of the equations has beside K, kept out of the preconditioner.
     bool solve(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs,
                Eigen::VectorXd& u, const SimCancelToken& token, FeaStaticResult& res, const LowRank& more = {}) {
@@ -2200,7 +2203,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                  const SimCancelToken& cancel_token,
                                  const FeaMaterials& materials,
                                  const std::vector<int>& roller_dofs,
-                                 const std::vector<FeaBolt>& bolts = {}) {
+                                 const std::vector<FeaBolt>& bolts = {},
+                                 const SteadyLoad* pressed = nullptr) {
     FeaProf prof;
     FeaStaticResult res;
     const bool iterative = fea_static_uses_iccg();
@@ -2634,6 +2638,19 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // so the solve returns u = 0 there and the other two DOFs slide freely.
     std::vector<char> roller(static_cast<std::size_t>(n_dof), 0);
     for (int d : roller_dofs) roller[static_cast<std::size_t>(d)] = 1;
+    // Once `uf` is known: the load factor at which the part buckles, with the factor or the coarser model that the solve just used.
+    const auto find_buckling = [&](const std::vector<int>& dofs, const auto&... by) {
+        if (!pressed || !tet10) return;
+        std::vector<int> free = dofs;
+        for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
+        std::vector<double> moved(static_cast<std::size_t>(n_dof), 0.0);
+        for (int d = 0; d < n_dof; ++d)
+            if (free[d] >= 0) moved[d] = uf(free[d]);
+        const PressedPart part(points, tets, std::move(free), n_free, *pressed, [&](int e) { return element_material(e).C; }, moved,
+                               fea_solver_threads(n_free));
+        res.buckles_at = part.buckles_at(by..., cancelled);
+        prof.mark("buckling check");
+    };
     if (prepared) {
         // ── Cache hit: only rebuild RHS and back-substitute ──────────────────
         const auto& dofs = prepared->reduced;
@@ -2653,6 +2670,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         {
             std::lock_guard<std::mutex> solve_lock(prepared->solve_mtx);
             uf = prepared->solver->solve(ff);
+            if (uf.size() == n_free) find_buckling(dofs, [&](const Eigen::VectorXd& r) { return prepared->solver->solve(r); });
         }
         if (uf.size() == n_free) {
             solved = true;
@@ -5154,8 +5172,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 IccgSolver iccg(points, tets, nodes_per_elem, reduced, Kff);
                 if (!iccg.solve(Kff, ff, uf, cancel_token, res)) return res;
                 label = res.solver;
+                if (iccg.coarser())
+                    find_buckling(reduced, Kff, [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { iccg.coarser()->apply(Kff, r, z); });
             } else {
                 built = factor_and_solve(Kff, ff, uf, label, spd_rejected);
+                if (built && !spd_rejected) find_buckling(reduced, [&](const Eigen::VectorXd& r) { return built->solve(r); });
             }
             prof.mark("analyze+factorize+solve");
             if (!iterative && !built) {
@@ -6097,10 +6118,10 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points, const std::v
                                  const std::vector<BondSpring>& bond_springs,
                                  const SimCancelToken& cancel_token,
                                  const FeaMaterials& materials,
-                                 const std::vector<int>& roller_dofs) {
+                                 const std::vector<int>& roller_dofs, const SteadyLoad* pressed) {
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, {}, FeaContactOptions{}, nullptr,
-                      nullptr, nullptr, cancel_token, materials, roller_dofs);
+                      nullptr, nullptr, cancel_token, materials, roller_dofs, {}, pressed);
 }
 
 void append_couplings(const ContactSpring& spring, std::vector<std::array<int, 2>>& out) {
