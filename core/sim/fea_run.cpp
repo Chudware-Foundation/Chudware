@@ -9316,12 +9316,12 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         if (job.cancelled()) return fail("fea_buckling: cancelled");
         const SupportGround ground = ground_supports(supports.soft, points, tets, nodes_per_elem);
         if (!ground.error.empty()) return fail("fea_buckling: " + ground.error);
+        const SteadyLoad load{ground.extended(nodal_forces, 3), pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa};
         const auto solve = [&](int modes) {
             chudware::prof::phases::PhaseScope phase("solve");
             FeaBucklingResult found = fea_buckling_solve(
-                ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes),
-                {ground.extended(nodal_forces, 3), pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa},
-                modes, nodes_per_elem, max_load_factor, job.token(), supports.roller_dofs, ground.springs);
+                ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes), load, modes, nodes_per_elem, max_load_factor,
+                job.token(), supports.roller_dofs, ground.springs);
             if (!found.ok) return found;
             ground.take_off(found.mode_shapes, 3);
             ground.take_off(found.reference_displacement, 3);
@@ -9421,6 +9421,16 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                 result.n_modes = kept;
                 result.load_factors.resize(static_cast<std::size_t>(kept));
                 result.mode_shapes.resize(static_cast<std::size_t>(kept) * mode_size);
+            }
+            // The shapes are those of an elastic part. Where its metal softens, it can give way in one that is not among them: a stocky limb
+            // yields beside a slender one that buckles first.
+            if (yields_at > 0.0 && design > 0.5 * yields_at) {
+                chudware::prof::phases::PhaseScope phase("solve");
+                const double softened = fea_buckling_softened_load(ground.points(points), tets, E_mpa, nu, yield_mpa, ground.fixed(supports.fixed_nodes), load,
+                                                                   ground.extended(result.reference_displacement, 3), result.pressure_turns, design,
+                                                                   nodes_per_elem, job.token(), supports.roller_dofs, ground.springs);
+                if (job.cancelled()) return fail("fea_buckling: cancelled");
+                if (softened < design) design = softened, worst.reset();
             }
             if (worst)
                 out["curved_wall"] = json{{"mode", worst_mode}, {"radius_mm", round_nd(worst->radius_mm, 2)}, {"thickness_mm", round_nd(worst->thickness_mm, 3)},

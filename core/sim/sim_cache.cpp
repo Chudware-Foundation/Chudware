@@ -156,7 +156,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /120: accelerometers read at their own place instead of at the nearest node.
 // /126: a plain tube with a wall thinner than half an element is swept with one row of elements through its wall.
 // /127: smaller elements beside sharp inner corners stand on the surface of the part, not on its display triangles.
-constexpr const char* kCacheSchema = "chudware-simcache/127";
+// /128: the design load of a buckling study also counts metal that yields beside the shapes that were found.
+constexpr const char* kCacheSchema = "chudware-simcache/128";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
