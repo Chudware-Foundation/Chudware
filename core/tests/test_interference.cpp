@@ -31,8 +31,9 @@
 #include "doc/session.h"
 #include "doc/formats.h"
 #include "doc/validate.h"
+#include "doc/recon.h"
 #include "geom/minimum_distance.h"
-#include "geom/mirror_lines.h"
+#include "geom/line_volumes.h"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
@@ -52,6 +53,9 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepTools.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <gp_Circ.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shell.hxx>
@@ -3500,7 +3504,84 @@ TEST_CASE("lines measure how far a body is from its mirror image") {
     const auto beside = mirror_lines(one_sided, gp_Ax2(gp_Pnt(50, 0, 0), gp_Dir(1, 0, 0)), 500, 1e-4, false);
     CHECK(beside.deviation == doctest::Approx(2 * (4000 - 45 * pi)).epsilon(0.005));
 
+    // Square holes whose corners nearly touch: the kernel leaves part of such a face without
+    // triangles, and the lines through that part missed the body.
+    const double cell = 50, reach = cell / 2 - 2e-7;
+    BRepBuilderAPI_MakeFace sieve(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 8 * cell, 0, 8 * cell);
+    for (int i = 0; i < 64; ++i) {
+        const gp_Pnt at((i / 8 + 0.5) * cell, (i % 8 + 0.5) * cell, 0);
+        BRepBuilderAPI_MakePolygon square;
+        for (int k = 0; k < 4; ++k) {
+            const double angle = 0.3 * (i / 8 + i % 8) + k * pi / 2;
+            square.Add(at.Translated(gp_Vec(reach * std::cos(angle), reach * std::sin(angle), 0)));
+        }
+        square.Close();
+        sieve.Add(TopoDS::Wire(square.Wire().Reversed()));
+    }
+    const auto grid = mirror_lines(BRepPrimAPI_MakePrism(sieve.Face(), gp_Vec(0, 0, 40)).Shape(),
+                                   gp_Ax2(gp_Pnt(4 * cell, 0, 0), gp_Dir(0, 0, 1)), 500, 1e-4, false);
+    CHECK(grid.bad == 0);
+    CHECK(grid.volume == doctest::Approx(40 * 64 * (cell * cell - 2 * reach * reach)).epsilon(0.001));
+
     // An open shell has lines that enter and do not leave.
     TopExp_Explorer face(plate, TopAbs_FACE);
     CHECK(mirror_lines(face.Current(), gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 100, 1e-4, false).bad == 1);
+}
+
+TEST_CASE("lines measure what two bodies share and where they differ") {
+    const auto block = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 30, 20, 10).Shape();
+    const auto moved = BRepPrimAPI_MakeBox(gp_Pnt(0.5, 0, 0), 30, 20, 10).Shape();
+    const auto shift = chudware::geom::pair_lines(block, moved, 500, 1e-4, false);
+    CHECK(shift.common == doctest::Approx(5900).epsilon(0.002));
+    CHECK(shift.only_a == doctest::Approx(100).epsilon(0.02));
+    CHECK(shift.only_b == doctest::Approx(100).epsilon(0.02));
+    CHECK(shift.volume_a == doctest::Approx(6000).epsilon(0.002));
+    REQUIRE(shift.regions.size() == 2);
+    for (const auto& region : shift.regions) {
+        CHECK(region.volume == doctest::Approx(100).epsilon(0.02));
+        CHECK(region.min[0] == doctest::Approx(region.only_a ? 0 : 30).epsilon(0.01));
+        CHECK(region.max[0] == doctest::Approx(region.only_a ? 0.5 : 30.5).epsilon(0.01));
+        CHECK(region.max[1] - region.min[1] == doctest::Approx(20).epsilon(0.02));
+    }
+    const auto same = chudware::geom::pair_lines(block, block, 200, 1e-4, false);
+    CHECK(same.only_a + same.only_b == 0);
+    CHECK(same.regions.empty());
+
+    // A split that does not add up is wrong, and so is one that does but lost a difference.
+    using chudware::doc::split_is_wrong;
+    CHECK_FALSE(split_is_wrong(block, moved, 5900, 100, 100));
+    CHECK(split_is_wrong(block, moved, 0, 100, 6000));
+    CHECK(split_is_wrong(block, moved, 0, 6000, 6000));
+    CHECK(split_is_wrong(block, moved, 5950, 50, 50));
+}
+
+TEST_CASE("bodies with many faces are compared along lines") {
+    const auto plate = [](bool blind) {
+        const auto hole = [](int i, int j, double z) {
+            return gp_Ax2(gp_Pnt(2.5 + 5 * i, 2.5 + 5 * j, z), gp_Dir(0, 0, 1));
+        };
+        BRepBuilderAPI_MakeFace face(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 115, 0, 115);
+        for (int i = 0; i < 23; ++i) for (int j = 0; j < 23; ++j) {
+            if (blind && i == 4 && j == 7) continue;
+            const auto edge = BRepBuilderAPI_MakeEdge(gp_Circ(hole(i, j, 0), 1)).Edge();
+            face.Add(TopoDS::Wire(BRepBuilderAPI_MakeWire(edge).Wire().Reversed()));
+        }
+        const TopoDS_Shape body = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 4)).Shape();
+        if (!blind) return body;
+        return TopoDS_Shape(BRepAlgoAPI_Cut(body, BRepPrimAPI_MakeCylinder(hole(4, 7, 2), 1, 6).Shape()).Shape());
+    };
+    const auto through = plate(false), blind = plate(true);
+    const json same = chudware::doc::compare_shapes(through, plate(false));
+    CHECK(same["method"] == "lines");
+    CHECK(same["match_pct"].get<double>() == doctest::Approx(100).epsilon(1e-4));
+    CHECK(same["residual_regions"].empty());
+    const json differ = chudware::doc::compare_shapes(through, blind);
+    CHECK(differ["method"] == "lines");
+    REQUIRE(differ["residual_regions"].size() == 1);
+    const json& floor = differ["residual_regions"][0];
+    CHECK(floor["side"] == "extra");
+    CHECK(floor["volume_mm3"].get<double>() == doctest::Approx(2 * std::acos(-1)).epsilon(0.05));
+    CHECK(floor["center"][0].get<double>() == doctest::Approx(22.5).epsilon(0.01));
+    CHECK(floor["center"][1].get<double>() == doctest::Approx(37.5).epsilon(0.01));
+    CHECK(floor["center"][2].get<double>() == doctest::Approx(1).epsilon(0.1));
 }

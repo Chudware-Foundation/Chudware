@@ -1139,6 +1139,23 @@ alternating runs. Other work was running, so only the ratios count:
 | OBJ | 2,577 | 588 |
 | CAM reading | 5,449 | 3,173 |
 
+Three more callers mesh a copy or new faces and now use the same method: the lines of the symmetry
+check, the regions of a sketch and the overlap meshes of `eval_interference`. Square plates with n x n
+through holes, CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
+
+| | 15 x 15 | 23 x 23 | 30 x 30 |
+| --- | ---: | ---: | ---: |
+| Symmetry check | 2.72 → 0.84 | 9.02 → 1.41 | 23.33 → 2.15 |
+| Sketch regions | 0.44 → 0.16 | 1.67 → 0.42 | 3.47 → 0.61 |
+| Clash check of two plates, with overlap mesh | 3.25 → 2.65 | 14.95 → 10.56 | 33.47 → 25.55 |
+
+600 random plates with round, slotted and polygonal holes, upright and tilted, and 16 imported parts
+at four deflections gave the same nodes (to 1e-12 mm), triangle counts, areas and volumes as the
+kernel, and identical curved faces. Of 180 plates with holes less than 0.001 mm apart, the kernel left gaps in the
+mesh of 22, in some over most of the face, and this method in none. `face_points` and
+`eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
+mesh that is there and this method would replace it.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
@@ -1621,7 +1638,7 @@ parts give the same mesh, deflection and stress from either file.
 
 `eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
 faces: on an imported part the Boolean ran for minutes inside one face pair, and on others it lost
-most of the volume and still reported success. `geom/mirror_lines` measures the same volume
+most of the volume and still reported success. `geom/line_volumes` measures the same volume
 without a Boolean. Along a line square to the plane, mirroring only flips the stretches inside the
 body, so one grid of lines gives both the body and its image. The check uses it alone for bodies
 with more than 150 faces when the verdict is clear (with the error of the mesh, below the
@@ -1629,6 +1646,20 @@ tolerance or above three times the tolerance), and to check the Boolean otherwis
 
 Cutting the body at the plane first and comparing one half with the image of the other saves only
 20% and is no more reliable.
+
+### Comparing two parts
+
+`eval_compare` and `render_diff` split two bodies with Booleans. When the bodies nearly coincide the
+kernel can lose most of the volume: of ten imported parts compared with themselves moved by 0.5 mm,
+five matched 0% instead of 95 to 99%. Usually shared and missing volume then do not add up to the
+body, but one result added up and was 14% off. `geom/line_volumes` measures the same volumes along
+lines, in about 0.1 s for a part with 100 faces. Wrong volumes are replaced by those of the lines,
+and bodies with more than 1000 faces together go straight to them: a pair that did not finish in
+60 s takes 3 s.
+
+Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
+on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
+lines.
 
 ### Disassembly check
 

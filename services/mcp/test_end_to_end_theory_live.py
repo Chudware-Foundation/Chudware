@@ -583,19 +583,90 @@ def _free_end_share(radius, wall, height, nu=0.3) -> float:
     return min(found)
 
 
-@pytest.mark.parametrize("flange", [False, True])
-def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, flange):
+@pytest.mark.parametrize("flange, little_memory", [(False, False), (True, False), (True, True)])
+def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, monkeypatch, flange, little_memory):
     # Nachbar and Hoff, Quarterly of Applied Mathematics 20 (1962): 0.38 where the other end is far away.
     assert _free_end_share(1.0, 1 / 2000, 1.0) == pytest.approx(0.380, abs=0.002)
     # Wall 1/300 of the radius, at the element size that Chudware picks. Tubes this thin once took minutes to mesh, or had no mesh at all.
+    # That size gets larger where the computer has little free memory, and the stated error grows with it.
+    if little_memory:
+        monkeypatch.setenv("CHUDWARE_MEM_CAP_GB", "3")
     radius, wall, height, area = 150.0, 0.5, 45.0, 2 * math.pi * 150.0 * 0.5
     foot = [_rod("Flange", radius + 10.0, 8.0, -8.0, "add")] if flange else []
-    doc = _part(tools, "thin tube", _rod("Body", radius + wall / 2, height), *foot,
+    doc = _part(tools, f"thin tube {flange} {little_memory}", _rod("Body", radius + wall / 2, height), *foot,
                 _rod("Bore", radius - wall / 2, height + 20.0, -10.0, "cut"))
     out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, load=[{"face": "+z", "force": [0, 0, -area]}],
                material={"E_mpa": 7e4, "nu": 0.3, "yield_mpa": 250.0})
     theory = _free_end_share(radius, wall, height) * 7e4 * wall / (radius * math.sqrt(3 * (1 - 0.3**2)))
-    assert out["critical_load_factor"] == pytest.approx(theory, rel=0.02), out["mesh_error_percent"]
+    off = out["critical_load_factor"] / theory - 1
+    assert -0.005 < off < out["mesh_error_percent"] / 100
+    coarser = flange and out["n_dof"] < 300_000  # 337,590 with enough memory. The plain tube keeps its size down to 3 GB
+    assert off < (0.03 if coarser else 0.02), out["mesh_error_percent"]
+    assert coarser or not little_memory
+
+
+def _collapse(young, yields, width, height, offset, curve) -> float:
+    """Highest mean stress of a square post that is clamped below and pressed `offset` beside its axis above, from fibres along it: the post is followed
+    from its free end down, and holds a load when some tilt of that end leaves the clamp upright. `curve` gives stress over yield stress, for the strain that
+    would give an elastic fibre that many times the yield stress."""
+    across = (np.arange(201) + 0.5) / 201 - 0.5
+    bends = np.concatenate([[0.0], np.geomspace(1e-3, 60, 260)])[:, None]  # difference of strain over the width
+
+    def holds(mean):
+        low, high = -2 - bends, 40 + bends
+        for _ in range(60):
+            middle = (low + high) / 2
+            less = curve(middle + bends * across).mean(1, keepdims=True) < mean
+            low, high = np.where(less, middle, low), np.where(less, high, middle)
+        moment = (curve(low + bends * across) * across).mean(1)
+        tilt, step = np.linspace(0, 0.2, 2001), height / width / 150
+        aside, whole = np.full_like(tilt, offset / width), np.ones_like(tilt, bool)
+        for _ in range(150):
+            whole &= mean * aside < moment[-1]
+            tilt = tilt - np.interp(mean * aside, moment, bends[:, 0]) * yields / young * step
+            aside = aside + tilt * step
+        return bool((whole & (tilt >= 0)).any())
+
+    low, high = 0.0, 1.0
+    for _ in range(14):
+        middle = (low + high) / 2
+        low, high = (middle, high) if holds(middle) else (low, middle)
+    return low * yields
+
+
+@pytest.mark.parametrize("height, offset", [(300.0, 10.0), (150.0, 10.0 / 3)])
+def test_a_load_beside_the_axis_of_a_post_bends_it_more_than_in_proportion(tools, height, offset):
+    """The secant formula gives the load at which the post begins to yield. What it carries in the end comes from fibres along it, with metal that
+    softens by the rule behind Johnson's parabola, and for the real collapse with metal that is elastic until it yields."""
+    young, yields, width = 2e5, 250.0, 20.0
+    doc = _part(tools, f"post of {height:.0f} mm", _box("Post", (width, width, height), (-width / 2, -width / 2, 0)))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, material={"E_mpa": young, "nu": 0.3, "yield_mpa": yields},
+               load=[{"face": "+z", "force": [0, 0, -width**2], "at": [offset, 0, height]}])
+    euler = math.pi**2 * young * width**2 / (48 * height**2)
+    first = out["yield_load_factor"]
+    assert first * (1 + 6 * offset / width / math.cos(math.pi / 2 * math.sqrt(first / euler))) == pytest.approx(yields, rel=0.015)
+    softens = _collapse(young, yields, width, height, offset, lambda e: np.sign(e) * np.where(abs(e) < 0.5, abs(e), 1 / (1 + np.exp(2 - 4 * abs(e)))))
+    real = _collapse(young, yields, width, height, offset, lambda e: np.clip(e, -1, 1))
+    assert out["design_load_factor"] == pytest.approx(softens, rel=0.015)
+    assert 0.9 * real < out["design_load_factor"] < real
+
+
+def test_a_stocky_post_that_yields_is_found_beside_a_slender_one(tools):
+    """Two posts of soft metal on one base. Johnson: the slender one gives way at 9.1 times its load, the stocky one at 2.1 times. The slender one buckles first
+    while both are elastic, at 10 times, and only that shape was asked for."""
+    young, yields, tall = 7e4, 50.0, 200.0
+
+    def johnson(width, force):
+        euler = math.pi**2 * young * width**2 / (48 * tall**2)
+        return (euler if euler < yields / 2 else yields * (1 - yields / (4 * euler))) * width**2 / force
+
+    doc = _part(tools, "two posts", _box("Base", (160, 60, 20), (-40, -30, -20)), _box("Slender", (10, 10, tall), (-5, -5, 0), "add"),
+                _box("Stocky", (30, 30, tall), (65, -15, 0), "add"))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, material={"E_mpa": young, "nu": 0.3, "yield_mpa": yields},
+               load=[{"face": {"near": [0, 0, tall]}, "force": [0, 0, -360.0]}, {"face": {"near": [80, 0, tall]}, "force": [0, 0, -20800.0]}])
+    assert out["critical_load_factor"] > 4 * johnson(30, 20800.0)
+    assert johnson(30, 20800.0) < johnson(10, 360.0)
+    assert out["design_load_factor"] == pytest.approx(johnson(30, 20800.0), rel=0.02)
 
 
 def test_a_tube_that_bends_first_is_still_judged_by_its_wall(tools):

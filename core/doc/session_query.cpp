@@ -10,6 +10,7 @@
 #include "geom/dress.h"
 #include "geom/edge_analysis.h"
 #include "geom/face_normal.h"
+#include "geom/tessellate.h"
 #include "geom/fit.h"
 #include "geom/joint_finder.h"
 #include "geom/optimal_box.h"
@@ -369,6 +370,21 @@ static double sim_coarse_bbox_diag(const TopoDS_Shape& shape) {
 void mesh_for_analysis(const TopoDS_Shape& shape, double deflection) {
     BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, 0.5, Standard_True);
     if (!mesher.IsDone() || (mesher.GetStatusFlags() & IMeshData_Failure)) mesher.Perform();
+}
+
+void mesh_new_faces_for_analysis(const TopoDS_Shape& shape, double deflection) {
+    IMeshTools_Parameters params;
+    params.Deflection = deflection;
+    params.Angle = 0.5;
+    params.InParallel = Standard_True;
+    ::geom::mesh_with_flat_faces_apart(
+        shape, params, [](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+            BRepMesh_IncrementalMesh mesher;
+            mesher.SetShape(part);
+            mesher.ChangeParameters() = asked;
+            mesher.Perform();
+            if (!mesher.IsDone() || (mesher.GetStatusFlags() & IMeshData_Failure)) mesher.Perform();
+        });
 }
 
 // Sample a face's triangulation nodes in WORLD space — port of bridge.py::

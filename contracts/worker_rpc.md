@@ -5803,3 +5803,11 @@ against the same unchanged document, and replies `{ok:true, source_revision, res
 same time, each in its own process, and share one deadline, so `budget_ms` must be positive. Where
 processes cannot be isolated, every entry is `skipped:"isolation_unavailable"`. `ops` is ignored
 beside `batches`.
+
+## How two parts were compared (append-only, 2027-01-01)
+
+`eval_compare` also returns `method:"boolean"|"lines"`. The volumes of the Boolean are checked
+along a grid of lines through a fine mesh. If they are wrong or the Boolean fails, and for bodies
+with more than 1000 faces together, the volumes and `residual_regions` come from the lines; they are
+estimates then, usually within 0.1% of the volume. The reply is `degraded` only when neither can be
+trusted. `render_diff` reports `boolean_failed` when its volumes fail the same check.

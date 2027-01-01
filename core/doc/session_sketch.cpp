@@ -882,7 +882,7 @@ void reg_face_descriptor(const TopoDS_Face& face, const chudware::geom::SketchPl
 json reg_region_triangles_2d(const TopoDS_Face& face, const chudware::geom::SketchPlane& pl) {
     json out = json::array();
     try {
-        mesh_for_analysis(face, 0.25);
+        mesh_new_faces_for_analysis(face, 0.25);
         TopLoc_Location loc;
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
         if (tri.IsNull()) return out;

@@ -4366,6 +4366,9 @@ json doc_render_diff(const nlohmann::json& params) {
             if (split.common.IsNull()) bool_fail = "A^B common did not converge";
             else if (split.a_minus_b.IsNull()) bool_fail = "A-B cut did not converge";
             else if (split.b_minus_a.IsNull()) bool_fail = "B-A cut did not converge";
+            else if (split_is_wrong(shape_a, shape_b, vol_of(split.common), vol_of(split.a_minus_b),
+                                    vol_of(split.b_minus_a)))
+                bool_fail = "the kernel lost part of the volume";
             else {
                 common_s = std::move(split.common);
                 removed_s = std::move(split.a_minus_b);
