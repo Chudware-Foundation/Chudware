@@ -1515,6 +1515,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
     geom/minimum_distance.cpp
+    geom/common_check.cpp
     geom/line_volumes.cpp
     geom/same_boundary.cpp
     geom/hull_gap.cpp
