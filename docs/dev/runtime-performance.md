@@ -1447,7 +1447,7 @@ singular values are counted as before. A plate and its pins, nothing fixed, CPU 
 |---:|---:|---:|
 | 75 | 1.9 | 0.3 |
 | 150 | 20 | 0.9 |
-| 300 | not run | 2.4 |
+| 300 | not run | 1.6 |
 
 Eigen's `BDCSVD` must not decide such a count, or give a null space, unchecked. It is wrong for some
 matrices with independent or equal blocks (`core/solver/row_space.h`).
