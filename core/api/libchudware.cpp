@@ -4145,7 +4145,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 try {
                     const json imported = chudware::doc::doc_import_file(
                         step_path, params.value("into_doc_id", std::string()),
-                        /*as_solid=*/false, "step");
+                        /*as_solid=*/false, "step", json{{"with_exact", false}});
                     const std::string part = imported.at("doc_id").get<std::string>();
                     result["part_doc_id"] = part;
                     result["doc_id"] = part;

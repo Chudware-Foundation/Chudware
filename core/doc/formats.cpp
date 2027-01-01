@@ -180,6 +180,8 @@
 #include <StepRepr_GlobalUnitAssignedContext.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
 #include <StepShape_ManifoldSolidBrep.hxx>
+#include <DE_ShapeFixParameters.hxx>
+#include <ShapeBuild_ReShape.hxx>
 #include <ShapeFix.hxx>
 #include <StepShape_EdgeBasedWireframeModel.hxx>
 #include <StepShape_FaceBasedSurfaceModel.hxx>
@@ -5071,6 +5073,75 @@ TopoDS_Shape repaired_parts(const TopoDS_Shape& shape) {
     return out;
 }
 
+// The kernel's list of the parts a repair replaces. The repair of a face asks it once per wire for
+// the face with those parts replaced, which walks every wire of the face again, so a board with
+// thousands of holes took the square of their number. Here a face in which nothing is replaced is
+// walked once, until the next replacement.
+class RememberedReplacements : public ShapeBuild_ReShape {
+public:
+    using ShapeBuild_ReShape::Apply;
+    TopoDS_Shape Apply(const TopoDS_Shape& shape, const TopAbs_ShapeEnum until) override {
+        if (shape.IsNull() || shape.ShapeType() != TopAbs_FACE)
+            return ShapeBuild_ReShape::Apply(shape, until);
+        if (until == until_ && shape.IsEqual(unchanged_) && shape.NbChildren() == wires_) {
+            myStatus = ShapeExtend::EncodeStatus(ShapeExtend_OK);
+            return shape;
+        }
+        TopoDS_Shape result = ShapeBuild_ReShape::Apply(shape, until);
+        if (result.IsEqual(shape)) {
+            unchanged_ = shape;
+            until_ = until;
+            wires_ = shape.NbChildren();
+        }
+        return result;
+    }
+    void Clear() override {
+        unchanged_.Nullify();
+        ShapeBuild_ReShape::Clear();
+    }
+
+protected:
+    void replace(const TopoDS_Shape& shape, const TopoDS_Shape& by,
+                 const TReplacementKind kind) override {
+        unchanged_.Nullify();
+        ShapeBuild_ReShape::replace(shape, by, kind);
+    }
+
+private:
+    TopoDS_Shape unchanged_;
+    TopAbs_ShapeEnum until_ = TopAbs_SHAPE;
+    int wires_ = 0;
+};
+
+// The repair the kernel's STEP reader makes (its "FixShape" step with the reader's defaults) on a
+// solid with very many wires in one face. As there, a solid whose repair fails is given back.
+TopoDS_Shape repaired_many_holed(const TopoDS_Shape& solid, double precision, double most) {
+    const DE_ShapeFixParameters defaults;
+    ShapeFix_Shape fix;
+    fix.SetPrecision(precision);
+    fix.SetMinTolerance(defaults.MinTolerance3d);
+    fix.SetMaxTolerance(most);
+    fix.FixSolidTool()->CreateOpenSolidMode() = false;
+    fix.FixWireTool()->FixSameParameterMode() = 0;
+    Handle(ShapeBuild_ReShape) replaced = new RememberedReplacements;
+    replaced->ModeConsiderLocation() = true;
+    fix.SetContext(replaced);
+    try {
+        fix.Init(solid);
+        fix.Perform();
+        return fix.Shape();
+    } catch (const Standard_Failure&) {
+        return solid;
+    }
+}
+
+bool many_wires_in_a_face(const TopoDS_Shape& solid) {
+    constexpr int kManyWires = 32;
+    for (TopExp_Explorer face(solid, TopAbs_FACE); face.More(); face.Next())
+        if (face.Current().NbChildren() > kManyWires) return true;
+    return false;
+}
+
 // The bodies of a STEP file that holds nothing but solids, as TransferRoots gives them. The
 // kernel repairs each solid while it reads, one after another, which takes more than half of the
 // time. Here they are all read first and then repaired at the same time, in the kernel's own
@@ -5160,12 +5231,16 @@ std::vector<std::pair<std::string, TopoDS_Shape>> step_solids_together(STEPContr
     const double smooth = Interface_Static::RVal("read.encoderegularity.angle");
     chudware::pool::shared().parallel_for(static_cast<int>(solids.size()), [&](int i) {
         auto& [shape, precision] = solids[i];
-        XSAlgo_ShapeProcessor::ParameterMap params = defaults;
-        XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", precision, true, params);
-        XSAlgo_ShapeProcessor::SetParameter(
-            "FixShape.MaxTolerance3d",
-            std::max(precision, model->InternalParameters.ReadMaxPrecisionVal), true, params);
-        shape = XSAlgo_ShapeProcessor(params).ProcessShape(shape, repairs, Message_ProgressRange());
+        const double most = std::max(precision, model->InternalParameters.ReadMaxPrecisionVal);
+        if (many_wires_in_a_face(shape)) {
+            shape = repaired_many_holed(shape, precision, most);
+        } else {
+            XSAlgo_ShapeProcessor::ParameterMap params = defaults;
+            XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", precision, true, params);
+            XSAlgo_ShapeProcessor::SetParameter("FixShape.MaxTolerance3d", most, true, params);
+            shape = XSAlgo_ShapeProcessor(params).ProcessShape(shape, repairs,
+                                                               Message_ProgressRange());
+        }
         if (smooth > 0) ShapeFix::EncodeRegularity(shape, smooth);
     });
     for (auto& [name, body] : bodies) {

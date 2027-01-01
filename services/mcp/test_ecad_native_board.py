@@ -8,6 +8,7 @@ Run:  .venv-mcp/bin/python -m pytest services/mcp/test_ecad_native_board.py -q
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 
@@ -177,6 +178,31 @@ def test_board_to_3d_builds_natively(tmp_path) -> None:
     assert imports, tree["features"]
     bad = _call(tools, "ecad_to_3d", engine="kicad", path=str(tmp_path / "k.step"))
     assert not bad["ok"] and "native" in json.dumps(bad), bad
+
+
+def test_cutouts_that_meet_in_a_corner_keep_their_own_corners_in_step(tmp_path) -> None:
+    """Separating them is left out for a board where no two loops meet. That must not carry over
+    to the next STEP file: OCCT keeps the writer's steps in one object for the whole process."""
+    tools = _tools()
+
+    def corners(name: str, second: float) -> int:
+        session = ecad_session.get_session(_call(tools, "ecad_new_pcb", name=name)["doc_id"])
+        loops = [((0, 0), (20, 20)), ((3, 3), (6, 6)), ((second, second), (9, 9))]
+        lines = [{"type": "line", "p1": list(a), "p2": list(b)}
+                 for (x, y), (u, v) in loops
+                 for a, b in itertools.pairwise([(x, y), (u, y), (u, v), (x, v), (x, y)])]
+        ecad_session.apply_ops(session, session.revision, [
+            {"op": "pcb_set_outline", "shapes": lines, "closed": True}])
+        out = tmp_path / f"{name}.step"
+        r = _call(tools, "ecad_to_3d", doc_id=session.doc_id, path=str(out))
+        assert r["ok"], r
+        return out.read_text().count("VERTEX_POINT(")
+
+    apart = corners("apart", 7)
+    assert apart == 24
+    assert corners("meeting", 6) == apart
+    assert corners("apart_again", 7) == apart
+    assert corners("meeting_again", 6) == apart
 
 
 def test_kicad_only_exports_name_the_native_alternative() -> None:

@@ -1475,6 +1475,32 @@ comes from a pivoted QR; singular values are only computed when a pivot is near 
 That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
 and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
+### One conflicting mate in a large assembly
+
+When a mate cannot hold, the damping of every attempt falls until the directions the mates leave
+free no longer have a unique step. Each such step used to take a dense factorization of the whole
+assembly, and one solve makes up to eight attempts. Parts that no mate ties together, except
+through a fixed part, are now factored separately. A plate with n pins, each concentric and seated,
+and a distance that contradicts one of them, in seconds of CPU time per tool call (median of three
+runs; the old build with 300 pins ran once):
+
+| Pins | Add the conflicting mate | Solve again | Drag a pin |
+|---:|---:|---:|---:|
+| 75 | 5.4 to 0.23 | 2.7 to 0.17 | 2.6 to 0.09 |
+| 150 | 47 to 0.56 | 23 to 0.40 | 24 to 0.19 |
+| 300 | 463 to 1.5 | 210 to 1.0 | 238 to 0.50 |
+
+Without the conflict the times are as before. An attempt that succeeds after a step without a unique
+solution is repeated with all parts together, because rounding in such a step can move a part within
+its freedom. Every pose was therefore the same bit for bit in the 931 of 2,740 random assemblies
+that solve. Of the other 1,809, 152 ended in another pose, 35 of them with another status for some
+mate. The worst residual grew in 16 and shrank in 31. In the two sets where it was tried, moving the
+mate points by one rounding step changed statuses and residuals of the old build more often than
+that. Sketches do not use the separate groups.
+
+Parts in one large connected group are still factored together, and finding which of their mates are
+redundant takes longer than that: about 7 s for a free plate with 75 pins, with or without a conflict.
+
 ### Defining a new sketch
 
 `add_features` adds relations and dimensions to every new sketch until it is fully defined, once in
@@ -1519,6 +1545,56 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
 
+### Placing parts on a board
+
+`services/ecad/place.py` seats each part at the first free position of a spiral
+around its target. It tried every position against every part already placed, so
+a crowded board of 100 parts took 143 million box tests in Python. Now arrays
+rule positions out, one placed part at a time, by a margin above their rounding.
+What is left goes through the exact test in the same order, so the same position
+wins. Once a free position off the board is known, the search also ends where the
+board is out of reach. `drc.ratsnest` measured every pair of terminals again for
+each airwire; each terminal outside the tree now keeps its nearest one inside.
+
+CPU seconds in `place_board` on generated boards: mixed packages (left) and
+equal resistors with few nets (right).
+
+| Parts | Mixed before | Mixed after | Resistors before | Resistors after |
+|---:|---:|---:|---:|---:|
+| 50 | 0.27 | 0.03 | 0.16 | 0.02 |
+| 100 | 29 | 0.15 | 14.8 | 0.10 |
+| 200 | 348 | 0.5 | 340 | 0.5 |
+| 400 | not run | 2.3 | not run | 2.5 |
+
+Another board of 100 parts, with 190 pads on the ground net, went from 7.4 to
+0.14 s. 330 boards of 5 to 60 parts, with fixed parts, holes, keepouts, parts
+on both sides and outlines too small for them, came out identical, as did the
+routed documents and saved files of the whole flow. Routing is now what takes
+the time from 100 connected parts on.
+
+### Placing many symbols in one call
+
+`ecad_place_symbol` applies each symbol of a batch as its own edit, so each is an
+undo step with its own revision, and a bad entry leaves the others in place. For
+each one it also read the whole schematic back four times and wrote the recovery
+snapshot besides the file. `ecad_session.batch` now leaves the reading back and the
+snapshot to the end. The check before an edit asks for the status only, and the pin
+list comes from the reply to the edit. Equal resistors, recovery snapshots on, CPU
+seconds of the process, median of three runs taken in turns (one at 400):
+
+| Symbols | Before | After |
+|---:|---:|---:|
+| 50 | 0.85 | 0.40 |
+| 100 | 2.7 | 1.1 |
+| 200 | 10.1 | 4.2 |
+| 400 | 41 | 18 |
+
+The file is still saved after each symbol. Saving is what gives a symbol its KiCad
+UUID, and the undo steps keep the UUIDs the document had when they were taken: with
+one save at the end, undoing one symbol gave all the others new UUIDs in the file,
+which breaks their links to the board. Making the batch linear needs an engine call
+that applies the operations as separate undo steps and replies once.
+
 ### Power check of a filled board
 
 `ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
@@ -1540,6 +1616,23 @@ running exactly through the points, gave the same answer, and so did the whole r
 A pour that was never filled is filled in Python for this check. That now tests only the cells near
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
+
+### Cleaning up the traces of a large board
+
+For each corner and teardrop `ecad_optimize_traces` went through all tracks several times: for the copper
+near it, for the next free track number and to sort the list. `_Guard` now keeps the bounds of all copper in
+arrays and compares a change with them at once, and its checks leave out the airwires, which are not errors.
+The teardrops are numbered by counting and sorted together at the end. Processor time without the KiCad
+check that follows, middle of three alternating runs on a busy Linux laptop:
+
+| Board | Before | After |
+|---|---:|---:|
+| 241 parts, 1,140 tracks | 3.1 s | 0.8 s |
+| 485 parts, 2,332 tracks | 11.8 s | 1.9 s |
+| 993 parts, 4,898 tracks | 52.8 s | 4.7 s |
+
+1,000 generated boards (arcs, locked tracks, differential pairs, impedance targets, 978 with errors before the
+start) gave the same tracks in the same order and the same report, also in a second pass.
 
 ### KiCad catalog
 
@@ -1814,6 +1907,40 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
+
+### 3D models of circuit boards
+
+`ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
+In both steps the kernel took the square of the number of holes in the board:
+
+* Reading, the repair of a face asks the list of replaced parts for the whole face once per wire.
+  `RememberedReplacements` answers from memory until something is replaced. It is used for a solid
+  with more than 32 wires in one face, in any STEP file.
+* Writing, `SplitCommonVertex` compares every two loops of a face. `write_board_step` leaves it out
+  when no two loops of the board share a corner. The kernel keeps these steps in one controller for
+  all STEP writers of the process, so the board's writer has its own.
+
+The import also measured every body exactly, for values the reply does not contain.
+
+Middle time of three alternating runs on a 12-thread Linux laptop busy with other work, processor time
+including the process that reads the file:
+
+| Board | Before | After | Processor time before | After |
+|---|---:|---:|---:|---:|
+| 241 parts, 390 vias | 2.25 s | 1.95 s | 4.4 s | 3.9 s |
+| 485 parts, 792 vias | 6.7 s | 4.8 s | 10.2 s | 8.1 s |
+| 993 parts, 1,643 vias | 19.7 s | 14.0 s | 26.8 s | 19.5 s |
+| 932 parts, 2,040 pad holes | 23.8 s | 16.1 s | 34.0 s | 24.2 s |
+| 1,000 resistors, no holes | 6.7 s | 5.6 s | 7.9 s | 7.1 s |
+
+239 generated boards (cutouts, slots, both sides, open and round outlines, no parts) gave the same
+document, bodies, names, colours, mass properties and STEP geometry both ways. A component without a
+reference gets a product name with a running number, which now starts again in each file. 390 pairs of
+plates with crossing, touching and damaged loops read the same as with the kernel's own reader.
+
+Most of the rest is the kernel's Boolean cut (a quarter), its STEP parser and its search for crossing
+loops. The cut cannot be replaced by building the drilled board directly, because the order of its
+faces and holes would change.
 
 ### Symmetry check
 

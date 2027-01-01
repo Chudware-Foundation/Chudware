@@ -25,16 +25,20 @@
 #include <Interface_Static.hxx>
 #include <Message_Messenger.hxx>
 #include <Quantity_Color.hxx>
+#include <STEPCAFControl_Controller.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
+#include <ShapeProcess.hxx>
 #include <TColStd_SequenceOfReal.hxx>
 #include <TDF_Label.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_DataMapOfShapeInteger.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Wire.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_ColorTool.hxx>
@@ -450,6 +454,26 @@ Board3d build_board_3d(const json& board) {
     return model;
 }
 
+namespace {
+
+// Whether two loops of one face meet in a corner.
+bool loops_touch(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+        TopTools_DataMapOfShapeInteger loop_of;
+        int loop = 0;
+        for (TopoDS_Iterator wire(face.Current()); wire.More(); wire.Next(), ++loop)
+            for (TopExp_Explorer corner(wire.Value(), TopAbs_VERTEX); corner.More();
+                 corner.Next()) {
+                const int* other = loop_of.Seek(corner.Current());
+                if (other && *other != loop) return true;
+                loop_of.Bind(corner.Current(), loop);
+            }
+    }
+    return false;
+}
+
+}  // namespace
+
 void write_board_step(const Board3d& model, const std::string& path) {
     // Registers OCCT's STEP tables once, under a lock: concurrent first use corrupts the heap.
     chudware::init_exchange_translators();
@@ -472,6 +496,16 @@ void write_board_step(const Board3d& model, const std::string& path) {
                          XCAFDoc_ColorSurf);
     }
     STEPCAFControl_Writer writer;
+    // By default the writer also compares every two loops of a face to separate those that share a
+    // corner, which takes the square of the number of holes. Leave that out when none do.
+    if (std::none_of(model.bodies.begin(), model.bodies.end(),
+                     [](const BoardBody& body) { return loops_touch(body.shape); })) {
+        // All STEP writers of the process take their steps from one controller: use another.
+        writer.ChangeWriter().WS()->SetController(new STEPCAFControl_Controller);
+        ShapeProcess::OperationsFlags steps;
+        steps.set(ShapeProcess::Operation::DirectFaces);
+        writer.SetShapeProcessFlags(steps);
+    }
     // OCCT prints transfer statistics to stdout by default; nothing there is useful here.
     Handle(Message_Messenger) quiet = new Message_Messenger();
     quiet->ChangePrinters().Clear();

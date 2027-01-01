@@ -1200,8 +1200,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         if sym is None:
             return _rs.err_envelope("placed symbol but could not locate it (internal)",
                                     hint="Call ecad_status() to inspect the document.")
-        pins = _placed_pins(doc, sym)
-        nl = netlist_mod.build_netlist(doc)
+        nl = netlist_mod.compiled(session, doc)  # from the reply to the edit
+        pins = _placed_pins(doc, sym, nl)
         unconnected = _unconnected_pins(doc, nl)
         this_unconnected = [p for p in unconnected if p["ref"] == sym.get("ref")]
         warnings = ref_warnings + list(resp.get("warnings", []))
@@ -1282,9 +1282,10 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                 next_actions=["ecad_find_part('resistor')  # get a real libid",
                               "ecad_place_symbol('Device:R', x=0, y=0, value='1k')"])
         single = len(specs) == 1
-        results = [_place_one(session, s, attach_readback=single) for s in specs]
         if single:
-            return _dumps(results[0])
+            return _dumps(_place_one(session, specs[0], attach_readback=True))
+        with ecad_session.batch(session):
+            results = [_place_one(session, s, attach_readback=False) for s in specs]
         placed = [r for r in results if r.get("ok")]
         failed = [{"libid": s["libid"], "error": r.get("error"),
                    "reason": r.get("reason"), "detail": r.get("detail")}
