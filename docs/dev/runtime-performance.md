@@ -1291,6 +1291,34 @@ mesh of 22, in some over most of the face, and this method in none. `face_points
 `eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
 mesh that is there and this method would replace it.
 
+### Importing meshes of plates with many holes
+
+An STL, 3MF, OBJ, GLB or 3DM import turns a closed mesh into a solid, in which each flat side of a
+plate is one face with a wire of short edges around every hole. Two steps grew with the square of
+the edges of such a face:
+
+- BRepCheck looks for each corner among all edges of the face. The import now uses `brep_valid`,
+  which checks a flat face with many holes in parts. It does so from 17 holes on when the face has
+  more than 512 edges, because faceted holes are neither few nor simple, and ends a part after 128
+  edges, or twice those of the outer wire.
+- `exact_volume` integrates the edges of a large face in batches, and loading the face for a batch
+  walks all its edges. A face is now split into at most 48 batches.
+
+Plates with round holes saved as STL, CPU seconds, medians of alternating runs on a busy 12-core
+Linux machine:
+
+| Holes | Triangles | Before | After |
+| ---: | ---: | ---: | ---: |
+| 30 | 4,392 | 1.00 | 0.78 |
+| 60 | 8,772 | 2.4 | 1.4 |
+| 125 | 18,260 | 5.7 | 2.7 |
+| 250 | 36,512 | 16.3 | 6.0 |
+| 500 | 73,012 | 54.9 | 12.9 |
+
+The elapsed time fell in the same way, for 250 holes from 31 to 9 s. 300 random meshes (up to 70
+holes; also with noise, moved holes, flipped or missing triangles, other units and two bodies) and
+STL exports of 16 imported parts gave the same bodies, volumes, checks and messages as before.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

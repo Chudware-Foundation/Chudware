@@ -83,6 +83,7 @@
 #include "doc/dwg.h"
 #include "doc/dwg_native.h"
 #include "doc/formats.h"
+#include "geom/exact_volume.h"
 #include "doc/session.h"
 #include "doc/sldprt_native.h"
 #include "environment_test_support.h"
@@ -1229,6 +1230,73 @@ TEST_CASE("mesh sewing preserves disconnected solids and nested cavities") {
         CHECK(chudware::doc::split_import_bodies(shape).size() == 1);
         CHECK(vol(shape) == doctest::Approx(936.0).epsilon(1e-8));
     }
+}
+
+// The flat sides of a perforated plate become one face each, with every hole of facets in it. The
+// kernel's check of such a face looks for each corner among all its edges, more than twenty
+// thousand here, which took over a minute.
+TEST_CASE("mesh_to_shape checks a plate with hundreds of faceted holes in seconds") {
+    constexpr int kCells = 18, kSides = 64, kQuarter = kSides / 4;
+    constexpr double kPitch = 10.0, kR = 3.0, kH = 5.0, kPi = 3.14159265358979323846;
+    chudware::doc::MeshData mesh;
+    const auto corner = [&](int i, int j, int top) {
+        return static_cast<std::uint32_t>(2 * (i * (kCells + 1) + j) + top);
+    };
+    for (int i = 0; i <= kCells; ++i)
+        for (int j = 0; j <= kCells; ++j)
+            for (const double z : {0.0, kH})
+                mesh.verts.insert(mesh.verts.end(), {i * kPitch, j * kPitch, z});
+    const auto add = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c, bool flip) {
+        mesh.tris.insert(mesh.tris.end(), {a, flip ? c : b, flip ? b : c});
+    };
+    for (int i = 0; i < kCells; ++i)
+        for (int j = 0; j < kCells; ++j) {
+            const std::uint32_t rim = static_cast<std::uint32_t>(mesh.verts.size() / 3);
+            for (int k = 0; k < kSides; ++k) {
+                const double a = 2.0 * kPi * k / kSides;
+                for (const double z : {0.0, kH})
+                    mesh.verts.insert(mesh.verts.end(), {(i + 0.5) * kPitch + kR * std::cos(a),
+                                                         (j + 0.5) * kPitch + kR * std::sin(a), z});
+            }
+            const auto at = [&](int k, int top) {
+                return rim + static_cast<std::uint32_t>(2 * (k % kSides) + top);
+            };
+            for (int top = 0; top < 2; ++top) {
+                const std::uint32_t corners[4] = {corner(i + 1, j + 1, top), corner(i, j + 1, top),
+                                                  corner(i, j, top), corner(i + 1, j, top)};
+                for (int k = 0; k < kSides; ++k) {
+                    const int q = k / kQuarter;
+                    add(corners[q], at(k + 1, top), at(k, top), top == 0);
+                    if (k % kQuarter == 0) add(corners[(q + 3) % 4], corners[q], at(k, top), top == 0);
+                }
+            }
+            for (int k = 0; k < kSides; ++k) {
+                add(at(k, 0), at(k, 1), at(k + 1, 0), false);
+                add(at(k + 1, 0), at(k, 1), at(k + 1, 1), false);
+            }
+        }
+    const auto side = [&](std::uint32_t a, std::uint32_t b) {  // a -> b with the plate on the left
+        add(a, b, b + 1, false);
+        add(a, b + 1, a + 1, false);
+    };
+    for (int i = 0; i < kCells; ++i) {
+        side(corner(i, 0, 0), corner(i + 1, 0, 0));
+        side(corner(kCells, i, 0), corner(kCells, i + 1, 0));
+        side(corner(i + 1, kCells, 0), corner(i, kCells, 0));
+        side(corner(0, i + 1, 0), corner(0, i, 0));
+    }
+
+    const std::clock_t begin = std::clock();
+    const TopoDS_Shape shape = chudware::doc::mesh_to_shape(mesh);
+    const double volume = geom::exact_volume(shape);
+    const double seconds = double(std::clock() - begin) / CLOCKS_PER_SEC;
+    int faces = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces;
+    CHECK(faces == 6 + kCells * kCells * kSides);
+    const double hole = 0.5 * kSides * std::sin(2.0 * kPi / kSides) * kR * kR;
+    CHECK(volume == doctest::Approx(kCells * kCells * (kPitch * kPitch - hole) * kH).epsilon(1e-6));
+    MESSAGE("processor seconds: ", seconds);
+    CHECK(seconds < 25.0);
 }
 
 // The sewing limit only applies to soups that need sewing: a closed tetrahedron over the limit
