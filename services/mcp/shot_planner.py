@@ -541,11 +541,13 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     np.rint(grid, out=grid)
     whole = grid.astype(np.int64)       # the products may wrap: only equal ones matter
     mixed = whole[:, 0] * 73856093 + whole[:, 1] * 83492791000003 + whole[:, 2] * 6364136223846793005
+    del whole
     order = np.argsort(mixed)
     mixed = mixed[order]
     run_start = np.empty(len(order), dtype=bool)
     run_start[0] = True
     np.not_equal(mixed[1:], mixed[:-1], out=run_start[1:])
+    del mixed
     sorted_grid = grid[order]
     differs = np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1)
     if np.any(differs & ~run_start[1:]):
@@ -555,7 +557,7 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     run_start[1:] = differs
     point = np.empty(len(order), dtype=np.int64)
     point[order] = np.cumsum(run_start) - 1
-    del grid, whole, mixed, order, sorted_grid, differs, run_start
+    del grid, order, sorted_grid, differs, run_start
     vert_point, edge_point = point[:n_verts], point[n_verts:]
 
     # Filter on edge positions before expanding face IDs. A finely
@@ -1376,11 +1378,13 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     seen_mask = _uf.seen_faces(metrics, chosen)
     unseen = sorted((i for i in range(len(faces)) if not seen_mask[i]),
                     key=lambda i: (-float(faces[i].get("area_mm2") or 0.0), i))
+    coverage = _uf.set_coverage(metrics, chosen, roles)
+    _uf.forget(metrics)
     return {
         "views": views,
         "model": model_name,
         "model_note": note,
-        "coverage": _uf.set_coverage(metrics, chosen, roles),
+        "coverage": coverage,
         "unseen": [faces[i].get("sid") or f"face#{faces[i].get('topo')}" for i in unseen],
         "candidates_scored": len(metrics.get("views") or []),
         "pinned_count": len(pins),
@@ -1460,6 +1464,7 @@ def sections_for_views(doc_id: str, matches: list, target_bbox: dict, dirs: list
         footprint = max(pixels(whole, 4), pixels(whole - 1, 4))
         least = 0.0 if force else max(shown(whole), _CUT_SHOWS_ENOUGH * footprint)
         out.append(cands[best]["section"] if shown(best) > least else None)
+    _uf.forget(metrics)
     return out
 
 
