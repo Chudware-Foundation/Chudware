@@ -318,6 +318,7 @@
       "test_usage_rings"
     ],
     "parts": [
+      "test_graph_model",
       "test_graph_thumbnail"
     ],
     "platform": [
