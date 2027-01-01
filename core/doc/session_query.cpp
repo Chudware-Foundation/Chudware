@@ -1084,7 +1084,8 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
             } else if (stype == GeomAbs_Cone) {
                 const gp_Cone cone = ad_face.Cone();
                 const gp_Pnt apex = cone.Apex();
-                const gp_Dir a = cone.Axis().Direction();
+                gp_Dir a = cone.Axis().Direction();
+                if (cone.SemiAngle() < 0.0) a.Reverse();  // from the tip towards the wide end
                 surface_desc = {{"type", "cone"},
                                 {"origin", {apex.X(), apex.Y(), apex.Z()}},
                                 {"axis", {a.X(), a.Y(), a.Z()}},
