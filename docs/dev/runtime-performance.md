@@ -976,6 +976,28 @@ Milliseconds on a Windows laptop, fastest of at least nine calls, lower of two a
 | 100 countersunk holes | 459 | 125 |
 | 400 plain holes | 1,394 | 301 |
 
+### Reading the pockets of a part
+
+`cam_extract` with `kind="pockets"`, `cam_program_from_part` and the CAM panel's pocket operations
+look at each level face that opens upward and cut the part just above it to get the outline. That
+cut took about nine tenths of the time, and was made again for every floor. Pockets in one part
+share a few depths, so each height is now cut once. The test for material above a floor also
+loaded every face of the part again per floor; it now loads them once.
+
+CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 20 rounded pockets | 1.20 | 0.10 |
+| 55 rounded pockets | 10.1 | 0.44 |
+| 110 rounded pockets | 48.3 | 1.38 |
+| 125 round holes, every second one blind | 4.1 | 0.30 |
+| 250 round holes, every second one blind | 18.4 | 1.03 |
+
+260 random parts (rounded, stepped, open, tilted, touching and covered pockets, islands, holes
+through the floor, depths a hair apart, several bodies, four deflections) and 16 imported parts at
+two deflections gave the same replies as before, with 1,226 pockets.
+
 ### Text pictures of an open part
 
 `render_ascii` sent the feature tree to `doc_drawing_views`, which built the whole part again for one view. It now
