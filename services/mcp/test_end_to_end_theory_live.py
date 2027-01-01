@@ -583,12 +583,15 @@ def _free_end_share(radius, wall, height, nu=0.3) -> float:
     return min(found)
 
 
-def test_a_very_thin_tube_buckles_first_at_its_free_end(tools):
+@pytest.mark.parametrize("flange", [False, True])
+def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, flange):
     # Nachbar and Hoff, Quarterly of Applied Mathematics 20 (1962): 0.38 where the other end is far away.
     assert _free_end_share(1.0, 1 / 2000, 1.0) == pytest.approx(0.380, abs=0.002)
     # Wall 1/300 of the radius, at the element size that Chudware picks. Tubes this thin once took minutes to mesh, or had no mesh at all.
     radius, wall, height, area = 150.0, 0.5, 45.0, 2 * math.pi * 150.0 * 0.5
-    doc = _part(tools, "thin tube", _rod("Body", radius + wall / 2, height), _rod("Bore", radius - wall / 2, height + 2, -1.0, "cut"))
+    foot = [_rod("Flange", radius + 10.0, 8.0, -8.0, "add")] if flange else []
+    doc = _part(tools, "thin tube", _rod("Body", radius + wall / 2, height), *foot,
+                _rod("Bore", radius - wall / 2, height + 20.0, -10.0, "cut"))
     out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, load=[{"face": "+z", "force": [0, 0, -area]}],
                material={"E_mpa": 7e4, "nu": 0.3, "yield_mpa": 250.0})
     theory = _free_end_share(radius, wall, height) * 7e4 * wall / (radius * math.sqrt(3 * (1 - 0.3**2)))

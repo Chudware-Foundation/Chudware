@@ -18,6 +18,7 @@
 #include <doctest/doctest.h>
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
@@ -165,7 +166,7 @@ TEST_CASE("a tube with a wall far thinner than its elements bends at a clamp as 
     const MeshOut mesh = mesh_step(step, options);
     std::filesystem::remove(step);
     REQUIRE_MESSAGE(mesh.ok, mesh.error);
-    CHECK_MESSAGE(mesh.note.find("swept tube") != std::string::npos, mesh.note);
+    CHECK_MESSAGE(mesh.note.find("rings fitted to a thin round wall") != std::string::npos, mesh.note);
     REQUIRE(mesh.nodes_per_elem == 10);
 
     const auto& x = mesh.points;
@@ -181,8 +182,8 @@ TEST_CASE("a tube with a wall far thinner than its elements bends at a clamp as 
     CHECK(highest < outer + 1e-6);
     // An even pressure on a six-node triangle pushes on its middle nodes alone, a third each.
     std::vector<double> forces(x.size(), 0.0);
-    constexpr int faces[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 8, 7}, {1, 2, 3, 5, 9, 8}, {0, 2, 3, 6, 9, 7}};
-    double area = 0.0;
+    constexpr int faces[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 9, 7}, {1, 2, 3, 5, 8, 9}, {0, 2, 3, 6, 8, 7}};
+    double area = 0.0, farthest = 0.0;
     for (std::size_t e = 0; e < mesh.tets.size(); e += 10)
       for (const auto& face : faces) {
         const int a = mesh.tets[e + face[0]], b = mesh.tets[e + face[1]], c = mesh.tets[e + face[2]];
@@ -193,9 +194,11 @@ TEST_CASE("a tube with a wall far thinner than its elements bends at a clamp as 
         area += one;
         for (int i = 3; i < 6; ++i) {
           const int n = mesh.tets[e + face[i]];
+          farthest = std::max(farthest, radius(n));
           for (int d = 0; d < 2; ++d) forces[3 * n + d] += p * one / 3.0 * x[3 * n + d] / radius(n);
         }
       }
+    REQUIRE(farthest < inner + 1e-6);  // every loaded node is on the bore
     REQUIRE(area == doctest::Approx(2 * M_PI * inner * length).epsilon(0.002));  // the whole bore, and nothing else
 
     const FeaStaticResult out = fea_static_solve(x, mesh.tets, E, nu, 1e3, held, forces, 10);
@@ -211,4 +214,48 @@ TEST_CASE("a tube with a wall far thinner than its elements bends at a clamp as 
     MESSAGE("wall " << wall << " mm, " << mesh.tets.size() / 10 << " elements: at most " << 100 * off << " % of the widening off, at bz = " << where);
     CHECK(off < allowed);
   }
+}
+
+TEST_CASE("a very thin tube with a flange gets rings of elements too") {
+  constexpr double wall = 0.25, bore = 100.0, height = 40.0, rim = 108.0, thick = 6.0;
+  const auto rod = [](double x, double radius, double low, double high) {
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 0, low), gp_Dir(0, 0, 1)), radius, high - low).Shape();
+  };
+  const auto write = [](const TopoDS_Shape& shape) {
+    const auto path = std::filesystem::temp_directory_path() / "chudware_thin_flanged_tube.step";
+    STEPControl_Writer writer;
+    REQUIRE(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
+    REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+    return path.string();
+  };
+  const TopoDS_Shape outside = BRepAlgoAPI_Fuse(rod(0, bore + wall, 0, height), rod(0, rim, 0, thick)).Shape();
+  MeshOptions options;
+  options.order = 2;
+  options.inner_corner_ratio = 4.0;
+  const MeshOut mesh = mesh_step(write(BRepAlgoAPI_Cut(outside, rod(0, bore, -1, height + 1)).Shape()), options);
+  REQUIRE_MESSAGE(mesh.ok, mesh.error);
+  CHECK_MESSAGE(mesh.note.find("rings fitted to a thin round wall") != std::string::npos, mesh.note);
+  CHECK(mesh.connected_components == 1);
+  // Finer elements beside the flange once stood up to half a wall away from it, and the thinned wall buckled far too soon.
+  double off = 0.0, lowest = height;
+  for (std::size_t e = 0; e < mesh.tets.size(); e += 10)
+    for (int i = 0; i < 4; ++i) {
+      const double* p = &mesh.points[3 * mesh.tets[e + i]];
+      if (p[2] < thick + 1e-6) continue;
+      const double r = std::hypot(p[0], p[1]);
+      off = std::max(off, std::min(std::abs(r - bore), std::abs(r - bore - wall)));
+      lowest = std::min(lowest, p[2] - thick);
+    }
+  CHECK(off < 1e-9);
+  CHECK(lowest < 0.5);  // the layers get thinner towards the flange
+  double volume = 0.0;
+  for (std::size_t e = 0; e < mesh.tets.size(); e += 10) {
+    const double* p[4];
+    for (int i = 0; i < 4; ++i) p[i] = &mesh.points[3 * mesh.tets[e + i]];
+    double a[3], b[3], c[3];
+    for (int d = 0; d < 3; ++d) a[d] = p[1][d] - p[0][d], b[d] = p[2][d] - p[0][d], c[d] = p[3][d] - p[0][d];
+    volume += std::abs(a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
+  }
+  const double exact = M_PI * ((rim * rim - bore * bore) * thick + (std::pow(bore + wall, 2) - bore * bore) * (height - thick));
+  CHECK(volume == doctest::Approx(exact).epsilon(5e-4));
 }

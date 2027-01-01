@@ -3488,43 +3488,22 @@ bool fits_plate(const FlatPlate &plate, double layers, double vertices, double t
 
 Eigen::Vector3d xyz(const gp_XYZ &v) { return {v.X(), v.Y(), v.Z()}; }
 
-// A tube with a wall thinner than its elements. Quadratic elements bend well even when they are much wider than the wall,
-// so one row of them follows it like a plate. Where a side would bulge by more than 0.065 of the wall, or the wall is
-// not thin beside the radius, this is no sheet.
-bool rolled_sheet(const FlatPlate &plate, double h) {
-  const double wall = plate.outer - plate.inner;
-  return plate.tube() && h > 2.0 * wall && plate.inner > 10.0 * wall && h * h < 0.8 * plate.inner * wall;
-}
-// The slanted sides are the widest. Steps smaller by kFiner make them about as long as the size asked for. Where Chudware
-// picks the size itself, the steps also follow the waves of a thin round wall, which are some root of radius times wall
-// long: on a wall of 0.5 mm and radius 150 the buckling load read 2.4 % too high with 3.2 mm, and 0.9 % with 2.6. Both only as far as the
-// study still fits into the memory of a common computer, and into half of what a linear study could use on this one.
-double sheet_pitch(const FlatPlate &plate, double h, bool automatic, double element_limit) {
-  constexpr double kFiner = 1.25, kOfWave = 0.3, kMostElements = 120000;
-  const double wave = kOfWave * std::sqrt(plate.inner * (plate.outer - plate.inner));
-  const double wanted = automatic ? std::min(h / kFiner, wave) : h / kFiner;
-  const double most = element_limit > 0 ? std::min(kMostElements, element_limit / 2) : kMostElements;
-  return std::clamp(std::sqrt(6 * kPlateTurn * plate.inner * plate.height / most), wanted, h);
-}
-
-bool circular_section(const FlatPlate &plate, double pitch, bool sheet, double layers, int order,
+bool circular_section(const FlatPlate &plate, double pitch, double layers, int order,
                       const pm::pipeline::ResolvedMeshSize &limits,
                       pm::fea::NodalMesh &mesh, Section &section) {
   const double width = plate.outer - plate.inner;
   // Hoop stress changes fastest near the bore. Add two radial intervals
   // and grade toward the inside. With 32 sides even the linear perimeter
   // differs from the circle by less than 0.2%.
-  const bool tube = plate.tube() && !sheet;
-  const double rows = sheet ? 1.0 : std::max(2.0, std::ceil(width / pitch)) + (tube ? 2 : 0);
+  const bool tube = plate.tube();
+  const double rows = std::max(2.0, std::ceil(width / pitch)) + (tube ? 2 : 0);
   const double bore = plate.inner > 0.0
-                          ? std::max(plate.tube() ? 32.0 : 12.0, std::ceil(kPlateTurn * plate.inner / pitch))
+                          ? std::max(tube ? 32.0 : 12.0, std::ceil(kPlateTurn * plate.inner / pitch))
                           : 0.0;
-  // Each ring adds six sectors, keeping the chord near the radial step. Across a rolled sheet the nodes stand
-  // behind each other instead: a shift by part of an element would slant it by many walls.
+  // Each ring adds six sectors, keeping the chord near the radial step.
   // Count the section's vertices and triangles before allocating.
-  const uint32_t more = sheet ? 0 : 6;
-  const double vertices = (rows + 1) * (bore + more / 2 * rows) + (bore == 0 ? 1 : 0);
-  const double triangles = 2 * rows * (bore + more / 2 * rows);
+  const double vertices = (rows + 1) * (bore + 3 * rows) + (bore == 0 ? 1 : 0);
+  const double triangles = 2 * rows * (bore + 3 * rows);
   if (!fits_plate(plate, layers, vertices, triangles, order, limits)) return false;
   const auto nr = static_cast<uint32_t>(rows);
   section.reserve(static_cast<size_t>(triangles));
@@ -3537,7 +3516,7 @@ bool circular_section(const FlatPlate &plate, double pitch, bool sheet, double l
     const double t = static_cast<double>(i) / nr;
     const double r = plate.inner + (tube ? width * t * (1 + 2 * t) / 3 : width * i / nr);
     const auto start = static_cast<uint32_t>(mesh.nodes.size());
-    const auto n = std::max(1u, static_cast<uint32_t>(bore) + more * i);
+    const auto n = std::max(1u, static_cast<uint32_t>(bore) + 6 * i);
     for (uint32_t j = 0; j < n; ++j) {
       const double a = kPlateTurn * j / n;
       mesh.nodes.push_back(center + (r * std::cos(a)) * xyz(axes.XDirection().XYZ()) +
@@ -3712,18 +3691,17 @@ bool bored_section(const FlatPlate &plate, double pitch, double layers, int orde
 
 // The prism diagonal spans one in-plane pitch and one axial interval.
 // Keep two layers through the thickness even on a coarse bending study.
-bool sweep_plate(const FlatPlate &plate, double h, bool automatic, double element_limit, int order,
+bool sweep_plate(const FlatPlate &plate, double h, int order,
                  const pm::pipeline::ResolvedMeshSize &limits,
                  pm::fea::NodalMesh &mesh) {
   // An axial interval much longer than the radial steps produces slivers.
   // Keep the graded volume fill for requests coarser than the wall or bore.
-  const bool sheet = order == 2 && rolled_sheet(plate, h);
-  if (plate.tube() && !sheet && h > std::min(plate.inner, plate.outer - plate.inner)) return false;
-  const double pitch = sheet ? sheet_pitch(plate, h, automatic, element_limit) : h / std::sqrt(2.0);
+  if (plate.tube() && h > std::min(plate.inner, plate.outer - plate.inner)) return false;
+  const double pitch = h / std::sqrt(2.0);
   const double layers = std::max(2.0, std::ceil(plate.height / pitch));
   Section section;
   if (plate.outer > 0.0) {
-    if (!circular_section(plate, pitch, sheet, layers, order, limits, mesh, section))
+    if (!circular_section(plate, pitch, layers, order, limits, mesh, section))
       return false;
   } else if (!bored_section(plate, pitch, layers, order, limits, mesh, section)) {
     return false;
@@ -3881,13 +3859,190 @@ bool mesh_thin_steps(const LoadedModel &loaded, double h, int order,
   return volume > 0 && std::abs(props.Mass() - volume) < 1e-8 * volume;
 }
 
+// A tube with a wall far thinner than its elements, plain or with rings and flanges round it. The graded fill takes minutes
+// over such a wall or is refused. Quadratic elements bend well even when they are much wider than the wall, so one row of
+// them follows it like a plate, on a grid of rings: every cylinder and every flat face of the part is a grid surface, so one
+// sample inside classifies a whole ring. Parts with other faces, a hole in a flange for one, keep the graded fill.
+bool mesh_thin_rings(const LoadedModel &loaded, double h, bool automatic, double corner_ratio, int order,
+                     const pm::pipeline::ResolvedMeshSize &limits, pm::fea::NodalMesh &mesh) {
+  if (order != 2 || !loaded.model.cad || !loaded.model.cad->shape_handle()) return false;
+  const auto &shape = *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
+  TopExp_Explorer solids(shape, TopAbs_SOLID);
+  if (!solids.More()) return false;
+  const TopoDS_Shape solid = solids.Current();
+  solids.Next();
+  if (solids.More()) return false;
+
+  std::optional<gp_Ax3> axes;
+  std::vector<double> radii, levels;
+  std::vector<gp_Pln> planes;
+  for (TopExp_Explorer it(solid, TopAbs_FACE); it.More(); it.Next()) {
+    const BRepAdaptor_Surface face(TopoDS::Face(it.Current()));
+    if (face.GetType() == GeomAbs_Plane) {
+      planes.push_back(face.Plane());
+      continue;
+    }
+    if (face.GetType() != GeomAbs_Cylinder ||
+        std::abs(face.LastUParameter() - face.FirstUParameter() - kPlateTurn) > 1e-9)
+      return false;
+    const gp_Cylinder wall = face.Cylinder();
+    if (!axes) axes = wall.Position();
+    if (!axes->Direction().IsParallel(wall.Axis().Direction(), 1e-10) ||
+        gp_Lin(axes->Axis()).Distance(wall.Location()) > 1e-7)
+      return false;
+    radii.push_back(wall.Radius());
+  }
+  if (!axes || planes.size() > 64 || radii.size() > 64) return false;
+  const gp_Dir axis = axes->Direction();
+  for (const gp_Pln &plane : planes) {
+    if (!axis.IsParallel(plane.Axis().Direction(), 1e-10)) return false;
+    levels.push_back(gp_Vec(axes->Location(), plane.Location()).Dot(gp_Vec(axis)));
+  }
+  for (auto *cuts : {&radii, &levels}) {
+    std::sort(cuts->begin(), cuts->end());
+    cuts->erase(std::unique(cuts->begin(), cuts->end(), [](double a, double b) { return b - a < 1e-7; }), cuts->end());
+    if (cuts->size() < 2) return false;
+  }
+  const std::size_t nr = radii.size() - 1, nz = levels.size() - 1;
+  const Eigen::Vector3d origin = xyz(axes->Location().XYZ()), up = xyz(axis.XYZ());
+  const Eigen::Vector3d ex = xyz(axes->XDirection().XYZ()), ey = xyz(axes->YDirection().XYZ());
+  BRepClass3d_SolidClassifier classifier(solid);
+  const auto state = [&](double r, std::size_t k) {
+    const Eigen::Vector3d p = origin + r * (std::cos(0.3) * ex + std::sin(0.3) * ey) + 0.5 * (levels[k] + levels[k + 1]) * up;
+    classifier.Perform(gp_Pnt(p.x(), p.y(), p.z()), 1e-7);
+    return classifier.State();
+  };
+
+  // The thinnest wall sets the steps. A wall counts where all of it is thin beside its radius.
+  std::vector<char> inside(nr * nz, 0), thin(nz, 0);
+  double wall = std::numeric_limits<double>::infinity(), radius = 0.0, volume = 0.0;
+  for (std::size_t k = 0; k < nz; ++k) {
+    if (state(0.5 * radii.front(), k) != TopAbs_OUT) return false;  // closed by a full disc
+    for (std::size_t i = 0, first = 0; i < nr; ++i) {
+      const auto found = state(0.5 * (radii[i] + radii[i + 1]), k);
+      if (found != TopAbs_IN && found != TopAbs_OUT) return false;
+      inside[k * nr + i] = found == TopAbs_IN;
+      if (found == TopAbs_OUT) {
+        first = i + 1;
+        continue;
+      }
+      volume += 0.5 * kPlateTurn * (radii[i + 1] - radii[i]) * (radii[i + 1] + radii[i]) * (levels[k + 1] - levels[k]);
+      if (i + 1 < nr && state(0.5 * (radii[i + 1] + radii[i + 2]), k) == TopAbs_IN) continue;
+      const double width = radii[i + 1] - radii[first];
+      // The automatic size may come from the rings, or from the outline of the part, and says nothing about the wall.
+      if (automatic ? radii[first] <= 80.0 * width : h <= 2.0 * width || radii[first] <= 10.0 * width) continue;
+      if (levels[k + 1] - levels[k] <= 2.0 * width) continue;
+      thin[k] = 1;
+      if (width < wall) wall = width, radius = radii[first];
+    }
+  }
+  // Steps this long still bulge by less than 0.065 of the wall. Far smaller rings would get slivers.
+  if (automatic) h = std::min(h, 0.89 * std::sqrt(radius * wall));
+  if (radius == 0.0 || h * h >= 0.8 * radius * wall || radii.front() < 0.5 * radius) return false;
+  for (const auto *cuts : {&radii, &levels})
+    for (std::size_t i = 1; i < cuts->size(); ++i)
+      if ((*cuts)[i] - (*cuts)[i - 1] < 0.5 * wall) return false;
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(solid, props);
+  if (std::abs(props.Mass() - volume) > 1e-8 * volume) return false;
+
+  // The slanted sides are the widest. Steps smaller by kFiner make them about as long as the size asked for. Where Chudware
+  // picks the size itself, the steps also follow the waves of a thin round wall, which are some root of radius times wall
+  // long: on a wall of 0.5 mm and radius 150 the buckling load read 2.4 % too high with 3.2 mm, and 0.9 % with 2.6. Both
+  // only as far as the study still fits into the memory of a common computer, and into half of what a linear study could
+  // use on this one. Thick rings bend little, so their cells are up to kWide steps wide.
+  constexpr double kFiner = 1.25, kOfWave = 0.3, kWide = 2.5;
+  double most = 120000;
+  if (loaded.band.element_limit > 0) most = std::min(most, 0.5 * static_cast<double>(loaded.band.element_limit));
+  // The layers of a thin wall get thinner towards a ring, where the wall bends in a sharp inner corner.
+  const auto layers_of = [&](std::size_t k, double pitch) {
+    const double low = levels[k], high = levels[k + 1];
+    std::vector<double> up, down;
+    const auto towards = [&](bool ring, std::vector<double> &steps) {
+      if (!thin[k] || !ring || !(corner_ratio > 1.0)) return;
+      for (double step = pitch / corner_ratio, sum = step; step < pitch && sum < 0.4 * (high - low); step *= 1.5, sum += step)
+        steps.push_back(step);
+    };
+    towards(k > 0 && !thin[k - 1], up);
+    towards(k + 1 < nz && !thin[k + 1], down);
+    std::vector<double> at;
+    double from = low, to = high;
+    for (const double step : up) at.push_back(from += step);
+    for (const double step : down) to -= step;
+    const double rest = std::ceil((to - from) / (thin[k] ? pitch : kWide * pitch));
+    for (int j = 1; j <= static_cast<int>(rest); ++j) at.push_back(from + (to - from) * j / rest);
+    for (std::size_t j = down.size(); j-- > 0;) at.push_back(to += down[j]);
+    at.back() = high;
+    return at;
+  };
+  double pitch = automatic ? std::min(h / kFiner, kOfWave * std::sqrt(radius * wall)) : h / kFiner;
+  std::vector<std::vector<double>> across(nr), along(nz);
+  double around = 0.0, elements = 0.0;
+  for (;; pitch = std::min(1.02 * pitch, h)) {
+    around = std::max(32.0, std::ceil(kPlateTurn * radius / pitch));
+    for (std::size_t i = 0; i < nr; ++i) {
+      const double count = std::ceil((radii[i + 1] - radii[i]) / (kWide * pitch));
+      across[i].assign(1, radii[i + 1]);
+      for (int j = static_cast<int>(count); --j > 0;)
+        across[i].insert(across[i].begin(), radii[i] + (radii[i + 1] - radii[i]) * j / count);
+    }
+    for (std::size_t k = 0; k < nz; ++k) along[k] = layers_of(k, pitch);
+    elements = 0.0;
+    for (std::size_t k = 0; k < nz; ++k)
+      for (std::size_t i = 0; i < nr; ++i)
+        if (inside[k * nr + i]) elements += 6.0 * around * static_cast<double>(across[i].size() * along[k].size());
+    if (elements <= most || pitch >= h) break;
+  }
+  // No tetrahedral mesh of this kind has more than two nodes for an element.
+  if (elements > limits.element_ceiling || 6.0 * elements > limits.dof_ceiling) return false;
+
+  const auto join = [](double first, const std::vector<std::vector<double>> &blocks, std::vector<std::size_t> &block) {
+    std::vector<double> at{first};
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+      at.insert(at.end(), blocks[i].begin(), blocks[i].end());
+      block.insert(block.end(), blocks[i].size(), i);
+    }
+    return at;
+  };
+  std::vector<std::size_t> ring, layer;
+  const std::vector<double> r = join(radii.front(), across, ring), z = join(levels.front(), along, layer);
+  const auto turn = static_cast<std::size_t>(around);
+  std::vector<uint32_t> ids(r.size() * turn * z.size(), UINT32_MAX);
+  const auto at = [&](std::size_t i, std::size_t j, std::size_t k) {
+    j %= turn;
+    auto &id = ids[(k * turn + j) * r.size() + i];
+    if (id == UINT32_MAX) {
+      id = static_cast<uint32_t>(mesh.nodes.size());
+      const double a = kPlateTurn * static_cast<double>(j) / around;
+      mesh.nodes.push_back(origin + r[i] * (std::cos(a) * ex + std::sin(a) * ey) + z[k] * up);
+    }
+    return id;
+  };
+  mesh.elements.reserve(static_cast<std::size_t>(elements));
+  for (std::size_t k = 0; k < layer.size(); ++k)
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+      if (!inside[layer[k] * nr + ring[i]]) continue;
+      for (std::size_t j = 0; j < turn; ++j) {
+        // Six tetrahedra round the same diagonal in every cell, so neighbours split their common face alike.
+        const uint32_t a = at(i, j, k), b = at(i + 1, j + 1, k + 1);
+        const uint32_t rim[] = {at(i + 1, j, k), at(i + 1, j + 1, k), at(i, j + 1, k),
+                                at(i, j + 1, k + 1), at(i, j, k + 1), at(i + 1, j, k + 1)};
+        for (int c = 0; c < 6; ++c) {
+          const Tet t = oriented(mesh, {a, b, rim[c], rim[(c + 1) % 6]});
+          mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
+        }
+      }
+    }
+  return true;
+}
+
 // A later adaptive pass still starts from the fitted section. Refine the
 // cells near the error marks on that background, without switching back to
 // a lattice with different rims. The hard interface-size contract keeps
 // its own fill path.
 void adapt_plate(const pm::mesh::SizeFieldFn &field, double h, int order,
                  const pm::pipeline::ResolvedMeshSize &limits,
-                 const pm::geom::TriSurface &surface,
+                 const pm::geom::TriSurface *surface,
                  pm::fea::NodalMesh &mesh) {
   if (!field) return;
   std::vector<Tet> cells;
@@ -3903,7 +4058,7 @@ void adapt_plate(const pm::mesh::SizeFieldFn &field, double h, int order,
   if (marks.empty() || cells.size() + marks.size() > limits.element_ceiling)
     return;
   auto refined = pm::mesh::local_refine_tets(
-      mesh.nodes, std::move(cells), marks, nullptr, &surface, nullptr,
+      mesh.nodes, std::move(cells), marks, nullptr, surface, nullptr,
       kMaxProjectionSagFraction);
   // A tetrahedron has at most six previously unseen edges.
   const size_t nodes =
@@ -4046,15 +4201,15 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
                            progress.cells_total, progress.sub_phase);
     };
   }
+  bool ringed = false;  // finer beside its corners already
   const pm::pipeline::VolumeMeshOutput volume = [&] {
     chudware::prof::phases::PhaseScope phase("generate");
     FlatPlate plate;
     if (!options.local_refine.active() && plain_plate(loaded, plate)) {
       pm::pipeline::VolumeMeshOutput swept;
-      if (sweep_plate(plate, h, options.target_size_mm <= 0.0, static_cast<double>(loaded.band.element_limit),
-                      options.order, resolved, swept.mesh)) {
+      if (sweep_plate(plate, h, options.order, resolved, swept.mesh)) {
         adapt_plate(effective_field, h, options.order, resolved,
-                    loaded.model.surface, swept.mesh);
+                    &loaded.model.surface, swept.mesh);
         if (plate.tube())
           swept.mesher_note = "swept tube with conforming rims";
         else
@@ -4068,8 +4223,17 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
       pm::pipeline::VolumeMeshOutput fitted;
       if (mesh_thin_steps(loaded, h, options.order, resolved, fitted.mesh)) {
         adapt_plate(effective_field, h, options.order, resolved,
-                    loaded.model.surface, fitted.mesh);
+                    &loaded.model.surface, fitted.mesh);
         fitted.mesher_note = "orthogonal grid fitted to thin walls";
+        return fitted;
+      }
+      if (mesh_thin_rings(loaded, h, options.target_size_mm <= 0.0, options.inner_corner_ratio, options.order, resolved,
+                          fitted.mesh)) {
+        // New nodes stay on the chords, at most 0.065 of the wall from the circle. The triangles of the surface can
+        // be further off: pulled onto them, nodes stood 0.12 mm away from a wall of 0.25 mm.
+        adapt_plate(effective_field, h, options.order, resolved, nullptr, fitted.mesh);
+        ringed = true;
+        fitted.mesher_note = "rings fitted to a thin round wall";
         return fitted;
       }
     }
@@ -4108,7 +4272,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   }
   if (options.local_refine.active())
     report_progress("mesh_interface_band_extract", nodal.elements.size());
-  refine_inner_corners(loaded, options, h, resolved, nodal, out.note);
+  if (!ringed) refine_inner_corners(loaded, options, h, resolved, nodal, out.note);
   // Right-handed before anything reads the sign: the quadratic promotion
   // refuses a left-handed cell, and the fill emits a few on sharp edges.
   out.reoriented_elems = orient_tets_right_handed(nodal);

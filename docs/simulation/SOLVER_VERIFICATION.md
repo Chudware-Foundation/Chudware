@@ -2335,18 +2335,21 @@ The values were read from figures 8 and 9 of the report, to about 2 to 5 %, and 
 over `0.605 E t/r`, against Donnell's equations solved for the same tube. A rim that nothing holds lowers the load far below 1: Nachbar and Hoff
 found 0.38 for a long tube ([1962](https://www.ams.org/qam/1962-20-03/S0033-569X-1962-0140215-9)), and the same solution gives 0.380 there.
 
-| Radius over wall | Theory | Chudware | Off by | Stated mesh error |
+| Radius over wall | Theory | Plain tube, clamped at its end | Tube standing on a flange | Stated mesh error |
 |---|---|---|---|---|
-| 100 | 0.399 | 0.393 | -1.6 % | 3.3 % |
-| 150 | 0.394 | 0.391 | -0.7 % | 3.3 % |
-| 200 | 0.391 | 0.390 | -0.2 % | 3.3 % |
-| 300 | 0.386 | 0.389 | +0.7 % | 3.9 % |
-| 460 | 0.383 | 0.393 | +2.6 % | 6.5 % |
+| 100 | 0.399 | 0.393, -1.6 % | 0.392, -1.8 % | 3.3 % |
+| 150 | 0.394 | 0.391, -0.7 % | 0.390, -0.9 % | 3.3 % |
+| 200 | 0.391 | 0.390, -0.2 % | 0.389, -0.4 % | 3.3 % |
+| 300 | 0.386 | 0.389, +0.7 % | 0.390, +0.9 % | 4.0 and 4.7 % |
+| 460 | 0.383 | 0.393, +2.6 % | 0.393, +2.6 % | 6.5 % |
 
-The equations are made for walls with many waves and read about 2 % high at 7 waves, which is the first row. A tube with a wall thinner than half an
-element gets one row of quadratic elements through the wall, laid out in rings. Under pressure inside, the bend at a clamp follows shell theory within 2.2 % of
-the widening with elements of 3 mm on a wall of 0.5 mm, 1.0 % with 2 mm and 0.5 % with 1.4 mm. Tubes with end rings, flanges or holes do not get this
-mesh: one with end rings and a wall of 1/460 of the radius was refused
+The equations are made for walls with many waves and read about 2 % high at 7 waves, which is the first row. Between two end rings, as in the tests
+above, a wall of 1/455 of the radius gives 1.01 of `0.605 E t/r`, and a design load of 81 % of the weakest of the four tests.
+
+Such a wall gets one row of quadratic elements, laid out in rings, with thinner layers beside a flange. Under pressure inside, the bend at a clamp follows
+shell theory within 2.2 % of the widening with elements of 3 mm on a wall of 0.5 mm, 1.0 % with 2 mm and 0.5 % with 1.4 mm. It works for parts made of
+full cylinders round one axis and flat faces across it. A hole in a flange or a cone leaves the part to the general mesher, which takes long over walls
+this thin, can refuse them, and can place elements beside sharp inner corners up to half such a wall off the surface
 (`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
 
 **Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
