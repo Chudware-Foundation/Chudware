@@ -7414,9 +7414,12 @@ static nlohmann::json fea_run_static_impl(
         return refused;
     }
     const std::optional<double> buckles_at = r.buckles_at;
-    const bool buckled = buckles_at && *buckles_at <= 1.0;
-    // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways (EN 1993-1-1, 5.2.1).
-    constexpr double kFarFromBuckling = 10.0;
+    // Yielding and buckling together bring a part down sooner than either alone. Rankine's rule for that: 1 / both = 1 / buckling + 1 / collapse.
+    const double brought_down = buckles_at && plastic_report.collapse_factor > 0.0 ? 1.0 / (1.0 / *buckles_at + 1.0 / plastic_report.collapse_factor) : 0.0;
+    const bool buckled = buckles_at && (*buckles_at <= 1.0 || (brought_down > 0.0 && brought_down <= 1.0 && plastic_report.collapse_factor > 1.0));
+    // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways, or a fifteenth where the metal may
+    // yield (EN 1993-1-1, 5.2.1).
+    const double kFarFromBuckling = plastic_enabled ? 15.0 : 10.0;
     const bool stretches = chudware::sim::counts(r.large, buckles_at);
     constexpr const char* kBuckles = "Not valid: the part buckles under this load";
     const bool gives_factor = !movement.no_margin() && !buckled && loose_at.no_verdict.empty() && no_yield.empty() &&
@@ -8197,7 +8200,18 @@ static nlohmann::json fea_run_static_impl(
     if (buckles_at) out["summary"]["buckling_load_factor"] = *buckles_at < 100.0 ? json(round_nd(*buckles_at, 3)) : json();
     if (buckles_at && *buckles_at < kFarFromBuckling && !movement.no_margin()) {
         char text[640];
-        if (buckled) {
+        if (plastic_enabled) {
+            if (buckled) withhold_safety_factor(out, kBuckles);
+            char both[200] = "";
+            if (brought_down > 0.0)
+                std::snprintf(both, sizeof both, "By Rankine's rule yielding and buckling together bring it down at about %.3g times this load. ", brought_down);
+            std::snprintf(text, sizeof text,
+                          "%s: the part buckles at %.3g times this load if its metal does not yield, and sooner if it does. %s%sJudge it by design_load_factor and "
+                          "yield_load_factor of a buckling study%s.",
+                          buckled ? "buckles_under_this_load" : "near_buckling", *buckles_at, both,
+                          buckled ? "So no safety factor is given. Make it stiffer or shorter, or hold it in more places. " : "",
+                          contact_enabled ? " of the parts joined to one solid" : "");
+        } else if (buckled) {
             withhold_safety_factor(out, kBuckles);
             std::snprintf(text, sizeof text,
                           "buckles_under_this_load: the part gives way sideways at %.3g times this load. The stress and movement are those of a "
@@ -8296,8 +8310,8 @@ static nlohmann::json fea_run_static_impl(
                           plastic_report.unloads_elastically
                               ? "" : " (an estimate, because the metal yields again as the load comes off)");
         std::snprintf(text, sizeof text,
-                      "yielded: the part carries this load, but %.3g %% of it yields. %s%s, because the stress "
-                      "in yielded metal hardly exceeds the yield strength.",
+                      "yielded: %s%.3g %% of it yields. %s%s, because the stress "
+                      "in yielded metal hardly exceeds the yield strength.", buckled ? "" : "the part carries this load, but ",
                       100.0 * plastic_report.plastic_fraction, stays, collapse);
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();

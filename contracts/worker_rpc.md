@@ -5875,3 +5875,10 @@ A bolted study without heat and solved friction whose joints have no gap to clos
 `friction_needed_n` and `slip_safety_factor` of its clamped faces then count the pull of a cover that
 stretches. A part that moves less than the linear result says is judged down to three times below its
 buckling load, any other down to ten. `contact.max_iterations` defaults to 100, before 25.
+
+## Buckling of metal that yields (append-only, 2027-01-01)
+
+A static study with `plasticity` on ten-node elements gives `summary.buckling_load_factor` too, for metal that
+does not yield. Below 15 a warning starts with `near_buckling:` or `buckles_under_this_load:`. With the
+collapse factor known it also says where yielding and buckling together bring the part down, and
+`min_fos` is null when that is at or below this load.

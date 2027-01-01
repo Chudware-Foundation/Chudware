@@ -675,6 +675,23 @@ def test_parts_that_touch_or_are_bolted_say_when_they_buckle(tools, joint):
     assert any(text.startswith("buckles_under_this_load") for text in then["warnings"])
 
 
+@pytest.mark.parametrize("length", [200, 300, 500])
+def test_a_post_that_yields_says_when_it_buckles(tools, length):
+    """Rankine's rule for yielding and buckling together against column curve c of EN 1993-1-1."""
+    load, side, metal = 5e4, 20, {"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 250}
+    out = _run(tools, "run_fea_static", doc_id=_part(tools, f"yielding post {length}", _box("Post", (side, side, length), (0, 0, 0))), material=metal,
+               fixtures=["-z"], loads=[{"face": "+z", "force": [0, 0, -load]}], plasticity=True)
+    buckles, yields = math.pi**2 * 2e5 * side**4 / 12 / (4 * length**2) / load, side**2 * 250 / load
+    assert out["summary"]["buckling_load_factor"] == pytest.approx(buckles, rel=0.01)
+    slender = math.sqrt(yields / buckles)
+    by = 0.5 * (1 + 0.49 * (slender - 0.2) + slender**2)
+    allowed = yields / (by + math.sqrt(by**2 - slender**2))
+    warning, = [text for text in out["warnings"] if "Rankine" in text]
+    together = float(warning.split("at about ")[1].split()[0])
+    assert 0.9 * allowed < together < 1.03 * allowed
+    assert (out["summary"]["min_fos"] is None) == (allowed < 1) == warning.startswith("buckles_under_this_load")
+
+
 # Exact answers for large movements: von Karman's equations for the round plate and the strip, the elastica for the arm, each solved to five
 # digits. Linear theory gives 0.5332, 1.600, 1.422, 7.109 and 25.00 mm.
 @pytest.mark.parametrize("part, load, exact_mm, within, pull_n", [

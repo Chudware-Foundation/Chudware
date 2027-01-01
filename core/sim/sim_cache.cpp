@@ -164,7 +164,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /133: a static study says how far a part that leaves the linear theory really moves.
 // /134: studies with contact or bolts also find the load at which the parts buckle.
 // /135: a bolted study counts the pull of a cover that stretches, and a contact study takes up to 100 steps.
-constexpr const char* kCacheSchema = "chudware-simcache/135";
+// /136: studies with yielding metal also find the load at which the part buckles.
+constexpr const char* kCacheSchema = "chudware-simcache/136";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

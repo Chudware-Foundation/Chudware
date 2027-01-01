@@ -5849,7 +5849,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         summary.buckling_load_factor : at how many times this load a perfect part buckles. min_fos knows nothing of
         buckling. null means far off (100 or more) or never. With contact or
-        bolts it holds for the faces that touch under this load. Not there: not looked for (plasticity, friction).
+        bolts it holds for the faces that touch under this load, with plasticity for metal that does not yield: then
+        the warning gives the load at which yielding and buckling together bring the part down. Not there: not looked
+        for (friction that is solved for).
         Below 10 the warning near_buckling asks for run_fea_buckling, whose design_load_factor and yield_load_factor
         are what to judge the part by. At 1 or below the part buckles under this load and min_fos is null.
 

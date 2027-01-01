@@ -3955,6 +3955,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                       yield_used, newton_total);
 
             const std::vector<double> u_elastic = u_cur;
+            // That step has just factored the stiffness of the metal before it yields, so the load at which such a part buckles costs little.
+            // Metal that yields is softer, and the part then buckles sooner.
+            if (contact_options.pressed && tet10 && solver_label == solver->label()) {
+                std::vector<int> free = reduced;
+                for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
+                const PressedPart part(points, tets, std::move(free), n_free, *contact_options.pressed, [&](int e) { return element_material(e).C; }, u_elastic,
+                                       fea_solver_threads(n_free));
+                res.buckles_at = part.buckles_at([&](const Eigen::VectorXd& r) { return Eigen::VectorXd(solver->solve(r)); }, cancelled);
+                prof.mark("buckling check");
+            }
             double lambda = 0.0;
             int increments_done = 0;
             bool full_load = false, contact_settled = true;
