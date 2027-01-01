@@ -1431,7 +1431,7 @@ mate points by one rounding step changed statuses and residuals of the old build
 that. Sketches do not use the separate groups.
 
 Parts in one large connected group are still factored together: a free plate with 150 pins and a
-conflict takes about 13 s, 12 of them in those steps.
+conflict takes 10 to 13 s, nearly all of it in 32 dense factorizations of all 906 unknowns.
 
 ### Redundant mates in a large free group
 
@@ -1445,8 +1445,8 @@ singular values are counted as before. A plate and its pins, nothing fixed, CPU 
 
 | Pins | Before | Now |
 |---:|---:|---:|
-| 75 | 2.2 | 0.3 |
-| 150 | 25 | 1.1 |
+| 75 | 1.9 | 0.3 |
+| 150 | 20 | 0.9 |
 | 300 | not run | 2.4 |
 
 Eigen's `BDCSVD` must not decide such a count, or give a null space, unchecked. It is wrong for some

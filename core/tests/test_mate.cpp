@@ -616,7 +616,7 @@ json free_plate(int pins) {
 }
 
 // The plate moves as a whole, and each of its pins turns in its hole. Counting the singular
-// values of the whole assembly for every one of its mates took 25 s with 150 pins.
+// values of the whole assembly for every one of its mates took 20 s with 150 pins.
 TEST_CASE("a free plate of pins has six motions and one for each pin") {
     for (const int pins : {25, 39, 43, 65, 150}) {
         const json in = free_plate(pins);
