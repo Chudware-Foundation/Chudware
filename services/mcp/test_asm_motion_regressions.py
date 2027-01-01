@@ -131,6 +131,31 @@ def test_mate_readers_reused_until_their_assembly_closes(tmp_path, monkeypatch, 
     assert closed == ["assembly-a", first, "assembly-b", other]
 
 
+def test_mate_readers_close_after_quiet_minutes_and_open_again(tmp_path, monkeypatch):
+    from services.mcp import idle_memory
+
+    path = tmp_path / "part.step+"
+    path.touch()
+    opened, closed = [], []
+
+    def dispatch(method, args):
+        if method == "doc_open":
+            opened.append(f"reader-{len(opened)}")
+            return {"doc_id": opened[-1]}
+        if method == "doc_close":
+            closed.append(args["doc_id"])
+        return {"docs": [], "tree": {"schema": "aicad.part/1"}}
+
+    monkeypatch.setattr(cb, "_dispatch_call", dispatch)
+    monkeypatch.setattr(cb, "active_daemon_mode", lambda: False)
+    for reader in ("reader-0", "reader-1"):
+        for _ in range(2):
+            with asm._asm_component_doc(str(path), "assembly") as doc:
+                assert doc == reader
+        idle_memory.drop_geometry()
+    assert closed == ["reader-0", "reader-1"]
+
+
 @pytest.mark.parametrize("assembly", [None, "assembly"])
 def test_mate_source_prefers_open_unsaved_document(monkeypatch, tmp_path, assembly):
     monkeypatch.setattr(asm, "component_source_base", lambda doc: None)

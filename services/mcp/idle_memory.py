@@ -3,7 +3,8 @@
 A client keeps the server for a whole session, most of it between calls. Two quiet seconds
 after a call the C heap returns its free pages, and after two quiet minutes the geometry kept
 for the last document goes too: the next picture reads it again. That also covers a document
-that the app or another client closed, which this process is not told about.
+that the app or another client closed, which this process is not told about. The engine closes
+the parts that it opened to read the faces of mates.
 """
 from __future__ import annotations
 
@@ -47,9 +48,11 @@ def return_free_pages() -> None:
 
 
 def drop_geometry() -> None:
-    from services.mcp.cad_common import drop_geometry_caches
+    from services.mcp.cad_common import drop_geometry_caches, release_asm_query_docs
 
     drop_geometry_caches()
+    with contextlib.suppress(Exception):  # the engine may be gone
+        release_asm_query_docs()
     gc.collect()
     return_free_pages()
 
