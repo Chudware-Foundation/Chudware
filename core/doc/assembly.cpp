@@ -1408,6 +1408,8 @@ std::optional<int> unchanged_mate_ref(const json& selector,
     };
     for (std::size_t i = 0; i < infos.size(); ++i) {
         const TopoInfo& info = infos[i];
+        // Nearly every subshape fails here. A caller that asks why gets the checks in order.
+        if (!failure && (info.centroid - centroid).norm() > 2e-5) continue;
         if (selector.contains("surf") && selector["surf"].is_string() &&
             (!info.surf || *info.surf != selector["surf"].get<std::string>())) {
             rejected(info, 0, "surface type"); continue;
@@ -2137,8 +2139,9 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                 if (!load_path.empty() && load_path != c["source"].value("path", std::string()))
                     components.back()["source"]["path"] = load_path;
             }
-    const json mates = (doc.contains("mates") && doc["mates"].is_array())
-                           ? doc["mates"] : json::array();
+    // Mates can hold long selectors: read them in place.
+    static const json kNone, kEmpty = json::array();
+    const json& mates = doc.contains("mates") && doc["mates"].is_array() ? doc["mates"] : kEmpty;
 
     std::map<std::string, std::set<std::string>> mate_components;
     for (const auto& mate : mates) {
@@ -2258,15 +2261,13 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
     for (const json& mate : mates) {
         if (mate.value("suppressed", false)) continue;
         const std::string mid = mate.value("id", std::string());
-        const json refs = mate.contains("refs") && mate["refs"].is_array() ? mate["refs"]
-                                                                           : json::array();
+        const json& refs = mate.contains("refs") && mate["refs"].is_array() ? mate["refs"] : kEmpty;
         for (int i = 0; i < static_cast<int>(refs.size()); ++i) {
             const json& ref = refs[i];
             const std::string cid = ref.is_object() ? ref.value("component", std::string())
                                                     : std::string();
             auto lit = loaded.find(cid);
-            const json sel_obj = ref.is_object() && ref.contains("selector") ? ref["selector"]
-                                                                            : json(nullptr);
+            const json& sel_obj = ref.is_object() && ref.contains("selector") ? ref["selector"] : kNone;
             // A lock holds two components in the relative pose they already have and never
             // reads the picked geometry, so an edit that removes the picked face or edge
             // must not release it.

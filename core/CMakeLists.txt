@@ -1519,6 +1519,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/swept_mesh.cpp
     geom/minimum_distance.cpp
     geom/common_check.cpp
+    geom/near_part.cpp
     geom/line_volumes.cpp
     geom/same_boundary.cpp
     geom/hull_gap.cpp

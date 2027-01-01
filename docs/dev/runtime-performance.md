@@ -875,6 +875,24 @@ The time was and is linear in the length of the file. All replies for these file
 programs are the same, and so is everything that is read from them. What is left is reading the lines, about 4 s for a
 million, and sampling the lines of each layer.
 
+### Clearing around many islands
+
+Pocket and adaptive clearing check every 0.2 mm of each move between two rings that the cutter stays out of the
+islands. Each point was tested against the outline of every island, 95% of the time of the operation. `RegionIndex`
+keeps a box around each island, sorted by height, and only runs the same exact test for islands whose box holds the
+point. Processor seconds for a plate with n holes and a 3 mm cutter, medians of three alternating runs (500: one run):
+
+| | Before | Now |
+| --- | ---: | ---: |
+| `pocket2d`, 125 islands | 1.53 | 0.08 |
+| `pocket2d`, 250 islands | 6.96 | 0.18 |
+| `pocket2d`, 500 islands | 28.0 | 0.25 |
+| `adaptive2d`, 125 islands | 1.67 | 0.08 |
+| `adaptive2d`, 250 islands | 7.30 | 0.17 |
+
+Every digit of the toolpaths (23 million moves) and of the G-code for four controllers is the same for 800 random
+operations and for 172 on sections of 15 imported parts.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
@@ -1601,6 +1619,44 @@ and gave up to 0.8 mm too much. It also called six pairs touching that are up to
 the other nine differ by about 1e-6 mm. Dense samples of the surfaces agree with the new values.
 Gaps between spline edges and faces that no hull rules out are still slow.
 
+**Plates with many fasteners.** A Boolean goes through every face of both solids, also of those
+far from the other one. With 300 pins in one plate that was 300 times 300 holes. Before the
+Common of two solids, `core/geom/near_part.h` leaves out the holes, pockets and bosses of each
+that lie away from the other. It cuts the faces apart at the inner wires of flat faces; a group
+whose whole border is such wires can go, and the flat faces simply continue there. A group
+stays when anything else of the part passes through the space that would change. When the
+Boolean of what is left fails or has a warning, the whole parts are used as before.
+
+**Asking again.** The material that two parts share does not depend on the clearance asked for, so
+the document now keeps it when the request changes: `describe_assembly` and then
+`check_interference`, or two minimum clearances, intersect the parts once. The faces around an
+overlap are kept as well.
+
+Medians of three alternating runs on Linux while other work used the machine, in seconds (CPU
+seconds in brackets). "Asked again" is the same document asked with another clearance:
+
+| Assembly | | Before | After |
+|---|---|---:|---:|
+| plate with 75 seated pins | first check | 0.97 (1.4) | 0.46 (0.4) |
+| | asked again | 1.1 (1.5) | 0.11 (0.1) |
+| plate with 150 seated pins | first check | 3.1 (5.0) | 0.56 (0.9) |
+| | asked again | 2.5 (5.3) | 0.33 (0.2) |
+| plate with 300 seated pins | first check | 9.2 (19.1) | 1.5 (2.3) |
+| | asked again | 10.8 (19.4) | 1.2 (0.5) |
+| 300 brackets, 1,170 clashes | first check | 11.8 (19.3) | 11.7 (19.5) |
+| | asked again | 12.3 (18.8) | 0.75 (1.1) |
+| | the same check again | 1.1 (1.5) | 0.25 (0.1) |
+| 300 parts, 50 copies of one unit | first check | 1.7 (2.9) | 2.0 (3.0) |
+| | asked again | 2.3 (3.2) | 0.33 (0.4) |
+
+The replies of 500 random assemblies and of 136 pairs of imported parts are the same but for the
+last bit. In 34 of the assemblies the faces of an overlap come in another order, so their sum
+rounds differently, by at most 1e-14 of the value.
+
+A result is not reused for copies of the same two parts elsewhere in the assembly. It would be
+exact only where the relative placement agrees to the last bit, and the location of the overlap
+would be rounded differently. 300 parts made of 50 copies of one unit take about 1 s in all.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds
@@ -1736,6 +1792,36 @@ opening a board of 100, 200 and 400 parts went from 188, 404 and 826 ms to 19, 4
 the answer into the editor. Going back to the board of 400 parts took one frame of 82 to 85 ms and
 now none above 22 ms; an ordinary frame of that board takes 17 to 19 ms. `CHUDWARE_SHOT=docstall`
 checks both.
+
+### Motion studies of large assemblies
+
+`simulate_motion` and `sweep_envelope` already reuse the result of a pair that did not move
+relative to each other. In an assembly of 300 parts with one moving, that is nearly every pair in
+every frame, and what was left was bookkeeping:
+
+* Each frame wrote a row for all 45,000 pairs, though a study reads only overlaps and gaps that are
+  too small. The other pairs are now counted without a row.
+* Each solve copied the selectors of all mates, and compared every face of a part with every mate
+  on it, looking up the selector's fields again for each face. Selectors are read in place, and the
+  centre is compared first.
+
+A plate with seated pins, one of them driven through 24 steps. Medians of three alternating runs on
+Linux, in seconds (CPU seconds in brackets):
+
+| Parts | Check | Before | After |
+|---|---|---:|---:|
+| 76 | none | 0.37 (0.28) | 0.23 (0.15) |
+| | overlaps | 1.5 (2.2) | 1.3 (1.8) |
+| | 1 mm clearance | 1.8 (2.5) | 1.2 (2.0) |
+| 151 | none | 1.4 (0.86) | 0.42 (0.35) |
+| | overlaps | 3.8 (7.9) | 2.8 (6.7) |
+| | 1 mm clearance | 5.1 (8.8) | 3.1 (6.7) |
+| 301 | none | 2.0 (2.0) | 0.73 (0.73) |
+| | overlaps | 9.9 (41.8) | 6.0 (35.8) |
+| | 1 mm clearance | 10.9 (42.5) | 6.4 (39.3) |
+
+Most of the remaining time is the first frame, which intersects every pin with the plate. The
+complete replies of 160 random mechanisms, seven studies each, are identical.
 
 ### Large sketches and mate solves
 
