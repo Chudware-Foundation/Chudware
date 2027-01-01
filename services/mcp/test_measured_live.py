@@ -175,3 +175,14 @@ def test_the_walls_of_short_columns_buckle_a_little_above_the_tests_and_their_de
         buckled, failed = walls.mean(column["buckled_ksi"]), walls.mean(column["failed_ksi"])
         assert 0.0 < ksi / buckled - 1 < high, (shape, ksi, buckled)
         assert -0.19 < design / buckled - 1 < 0.12 and design < 0.9 * failed, (shape, design, buckled, failed)
+
+
+def test_no_measured_thin_cylinder_carried_less_than_its_design_load():
+    from benchmarks.measured import thin_cylinders as cylinders
+
+    for solved, long in cylinders.QUICK:
+        group = next(g for g in cylinders.DATA["groups"] if g["solved"] == solved and long in g["long"])
+        perfect, design, out = cylinders.collapse(solved, long, group["radius_in"])
+        assert perfect > 1.6 * group["highest"], (solved, perfect)  # what a perfect cylinder would carry says little about a real one
+        assert 0.6 < design / group["lowest"] < 1.0, (solved, design)
+        assert out["curved_wall"]["rule"].startswith("compression"), out["curved_wall"]

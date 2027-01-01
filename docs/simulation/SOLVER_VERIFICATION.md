@@ -2313,6 +2313,24 @@ error is 1.1 to 1.6 %. The rest of the 7 % lies in the test: real walls are not 
 `yield_load_factor` is no measure of these columns. It goes by the peak at the clamped ends: for H 11 it says 32 ksi, and the column
 buckled at 51 and failed at 52.
 
+**Against measured cylinders.** 45 cylinders of aluminium sheet, pressed between stiff bulkheads until they collapsed
+([NACA Report 473](https://archive.org/details/NASA_NTRS_Archive_19930091547), 1933). Stress over modulus, times 10⁴:
+
+| Radius over wall | Length over radius | Tests | Weakest to strongest | Perfect cylinder | `design_load_factor` | Of the weakest |
+|---|---|---|---|---|---|---|
+| 358 | 0.5 and 1 | 5 | 7.45 to 9.0 | 18.2 and 17.5 | 6.8 and 6.6 | 92 and 88 % |
+| 455 | 1 | 4 | 5.55 to 7.2 | 13.7 | 4.6 | 83 % |
+| 625 to 687 | 0.5 to 3 | 21 | 2.95 to 5.65 | 9.2 to 10.1 | 2.5 to 2.9 | 61 to 86 % |
+| 670 and 749 | 0.5 to 1.5 | 7 | 3.4 to 4.25 | 8.5 to 9.4 | 2.2 to 2.6 | 65 to 68 % |
+| 920 | 1 | 2 | 2.1 to 2.25 | 6.8 | 1.6 | 76 % |
+| 1290 | 0.25 | 1 | 2.0 | 5.2 | 1.0 | 50 % |
+| 1400 and 1415 | 0.5 to 1 | 5 | 1.0 to 1.3 | 4.4 to 4.5 | 0.8 | 69 to 83 % |
+
+None carried less than its `design_load_factor` says. The perfect cylinder comes out 3 to 10 % above the formula `0.605 t/r`, and the stated mesh error
+is 3 to 6.5 %. The rule may have been drawn from these tests among others, so this checks the calculation around it more than the rule itself.
+The values were read from figures 8 and 9 of the report, to about 2 to 5 %, and the elements were laid out by the script: the mesher does not
+manage walls this thin yet ([README](../../benchmarks/measured/README.md)).
+
 **Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
 
 | Part | Theory of the perfect wall | Chudware | Share for a real wall | `design_load_factor` |
@@ -2326,7 +2344,8 @@ The formula for torsion lets the ends turn, and here both are clamped. For the l
 and clamped ones. Both were solved with elements of 4 mm: the stated mesh error is 1.4 and 1.2 %. With the size that Chudware picks it is 4 % for
 the long tube, and 18 % for the capped tube with a wall of 0.6 mm; the result warns of both.
 
-To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`, `python -m benchmarks.measured.local_buckling`.
+To run it again: `test_fea_buckling`, `test_end_to_end_theory_live.py`, `python -m benchmarks.measured.local_buckling`,
+`python -m benchmarks.measured.thin_cylinders`.
 
 ### Yielding
 
