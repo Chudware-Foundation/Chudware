@@ -2684,10 +2684,11 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         legal planes.
 
         Mirrors the chosen body across the plane and measures the symmetric-difference volume.
-        Returns {symmetric: bool, deviation_mm3, volume_mm3, tolerance_mm3, body_id, plane:
-        {origin, normal}}: symmetric is True when the leftover volume is within 1e-3 of the body
-        volume. If the mirror or its Boolean cannot complete, or the body has no volume, the
-        call is an ERROR (code symmetry_failed) — never an "asymmetric" verdict. Handy to
+        Returns {symmetric: bool, deviation_mm3, deviation_method, volume_mm3, tolerance_mm3,
+        body_id, plane: {origin, normal}}: symmetric is True when the leftover volume is within
+        1e-3 of the body volume. deviation_method is "boolean" (exact) or "lines" (a body with
+        many faces: measured along a fine grid of lines, usually within 1%). If the volume cannot
+        be measured reliably, or the body has none, the call is an ERROR (code symmetry_failed) — never an "asymmetric" verdict. Handy to
         confirm a feature you meant to place symmetrically really is, or to pick a mirror plane.
         """
         d = None

@@ -1593,6 +1593,19 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
 
+### Symmetry check
+
+`eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
+faces: on an imported part the Boolean ran for minutes inside one face pair, and on others it lost
+most of the volume and still reported success. `geom/mirror_lines` measures the same volume
+without a Boolean. Along a line square to the plane, mirroring only flips the stretches inside the
+body, so one grid of lines gives both the body and its image. The check uses it alone for bodies
+with more than 150 faces when the verdict is clear (with the error of the mesh, below the
+tolerance or above three times the tolerance), and to check the Boolean otherwise.
+
+Cutting the body at the plane first and comparing one half with the image of the other saves only
+20% and is no more reliable.
+
 ### Disassembly check
 
 `eval_removal_clearance` does not join the space that a part sweeps into one solid. That join took
