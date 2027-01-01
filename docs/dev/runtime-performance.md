@@ -2148,8 +2148,14 @@ has 600 components and is edited, measured and drawn in five rounds. The 36 part
 | Assembly still open after 125 quiet seconds | 319 | 125 |
 | 36 parts: 3 s after the last one closed | 201, 180 | 116, 115 |
 
-With the assembly open, 69 MB of this is its mesh and 16 MB its face list. The time of the calls did not change by more
-than it varies between runs. Reading the mesh of a plate with 599 pins, 1.2 million vertices, takes 71 ms instead of
+With the assembly open, 69 MB of this is its mesh and 16 MB its face list.
+
+The heap limits cost CPU time, because large arrays are mapped anew each time. Four pictures and descriptions at once of a
+290-part assembly, after each of four edits, took 9.7 to 10.3 s with them and 8.1 to 10.0 s without (three runs each in
+turn). They peaked at 336 to 348 MB instead of 436 to 478, and kept 153 to 159 MB instead of 169 to 268 once the free
+pages were returned. Limits of 8 and 4 MB took about 0.6 s less than 2 and 4 MB and kept about 14 MB more.
+
+Reading the mesh of a plate with 599 pins, 1.2 million vertices, takes 71 ms instead of
 650, because the normals of each placed copy are no longer rotated and then dropped. Right after an edit it peaks at
 106 MB instead of 222. Finding the faces at its edges peaks at 135 MB instead of 153. A question about an unchanged
 document still takes 4 ms there, nearly all of it asking the daemon for the revision.
