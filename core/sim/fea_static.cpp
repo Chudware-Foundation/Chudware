@@ -5151,6 +5151,46 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const double most = moves(std::numeric_limits<double>::infinity(), movement_rate);
                 bool closes = false;
                 for (std::size_t p = 0; p < pairs.size(); ++p) closes = closes || (contact_active[p] && pairs[p].gap0 > tol_g);
+                // The matrix is still that of the parts as they touch under the load. Stress from tight bolts and from before a gap closed does
+                // not grow with the load. With m the factor for all stress and l that for the stress of more load alone, K + G + s G' has no
+                // buckled shape below s = l (1 - 1/m), and exactly there when both stresses are the same.
+                if (contact_options.pressed && tet10 && most > 0.0) {
+                    const int nthreads = fea_solver_threads(n_free);
+                    std::vector<int> free = reduced;
+                    for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
+                    const auto stiffness = [&](int e) { return element_material(e).C; };
+                    const auto factor_for = [&](const std::vector<double>& moved) -> std::optional<double> {
+                        const PressedPart part(points, tets, free, n_free, *contact_options.pressed, stiffness, moved, nthreads);
+                        if (iterative) {
+                            if (!iccg->coarser()) return std::nullopt;
+                            return part.buckles_at(Kff, [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { iccg->coarser()->apply(Kff, r, z); },
+                                                   cancelled);
+                        }
+                        if (solver_label != solver->label()) return std::nullopt;
+                        // Each bolt holds a sample of the nodes under its head here, as stiff as it is. `uf` has the whole of them.
+                        return part.buckles_at([&](const Eigen::VectorXd& r) { return Eigen::VectorXd(solver->solve(r)); }, cancelled);
+                    };
+                    std::vector<double> moved(static_cast<std::size_t>(n_dof), 0.0);
+                    for (int d = 0; d < n_dof; ++d)
+                        if (free[d] >= 0) moved[d] = uf(free[d]);
+                    res.buckles_at = factor_for(moved);
+                    if ((closes || !bolts.empty()) && res.buckles_at && *res.buckles_at > 1.0) {
+                        const double all = *res.buckles_at;
+                        res.buckles_at = factor_for(movement_rate);
+                        if (res.buckles_at) *res.buckles_at = 1.0 + *res.buckles_at * (1.0 - 1.0 / all);
+                    }
+                    prof.mark("buckling check");
+                    // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
+                    if (!bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
+                        const auto again = [&](const Eigen::VectorXd& r) -> Eigen::VectorXd {
+                            if (!iterative) return solver->solve(r);
+                            return solve_by_steps(Kff, [&](const Eigen::MatrixXd& b, Eigen::MatrixXd& x) { iccg->coarser()->apply(Kff, b, x); }, r, cancelled,
+                                                  nthreads);
+                        };
+                        res.large = large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads);
+                        prof.mark("large-movement check");
+                    }
+                }
                 if (!closes) movement_rate_start = movement_rate;
                 else if (!(moves(tol_g, movement_rate_start) < 1e3 * most)) movement_rate_start.clear();
                 prof.mark("contact-stress-rate");

@@ -580,7 +580,7 @@ struct FeaKeptFactor;
 std::shared_ptr<FeaKeptFactor> make_kept_factor();
 
 struct FeaContactOptions {
-    int max_iterations = 25;
+    int max_iterations = 100;  // a thin lid on two bolts took 33
     // At 1e-4 it held up to 0.8 % of the load of a sound pin on a coarse mesh, close to the
     // 2.4 % left over on a plate pushed off its pin. The first falls with this value, the
     // second does not, so a small value is what tells a held part from a loose one.
@@ -609,6 +609,8 @@ struct FeaContactOptions {
     std::vector<std::vector<double>> change_from;
     // Also report how the stress goes on when the load grows. Not with friction.
     bool stress_rate = false;
+    // With stress_rate: also look for the load factor at which the parts buckle, FeaStaticResult::buckles_at.
+    const SteadyLoad* pressed = nullptr;
     FeaFrictionStart friction_start;
     // Which springs touched in an earlier solve of the same parts, one per spring: a guess to start from that only saves
     // rounds. Not with friction.

@@ -836,7 +836,29 @@ with that factor. Where it used the iterative solver, by improving four shapes a
 `−φᵀGφ / φᵀKφ` of the shapes they have seen, which is never above `−μ₁`. So the reported factor is never below `λ₁` of the mesh: stopping early can hide a
 lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 10, where EN 1993-1-1 asks for the bending that grows with the load, a warning
 says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
-`(1 + 0.273 x)/(1 − x)`. Studies with contact, bolts or yielding metal do not look for it.
+`(1 + 0.273 x)/(1 − x)`. Studies with friction that is solved for or with yielding metal do not look for it.
+
+**With contact and bolts** the stress does not grow with the load: tight bolts press before there is any, and a gap that closes changes the way the load goes. A small
+movement sideways leaves the faces that press on each other in touch, so the stiffness at the solved load is `K` with the springs of those faces and of the bolts. Let
+`G` belong to all stress there and `G'` to the stress of more load alone, with `m` and `l` the lowest factors of `K + m G` and `K + l G'`. For every shape
+`−φᵀGφ ≤ φᵀKφ/m` and `−φᵀG'φ ≤ φᵀKφ/l`, so
+
+```
+φᵀ(K + G + s G')φ ≥ (1 − 1/m − s/l) φᵀKφ > 0   for   s < l (1 − 1/m)
+```
+
+and the parts do not buckle below `1 + l (1 − 1/m)` times the load, as long as the same faces touch. Where stress follows the load, `m = l`, this is `m` itself. At `m ≤ 1` they
+have buckled already, and `m` is reported. Checked by loading the same parts with the factor times the load, which must give 1:
+
+| Parts | Load | Said | Then, at that many times the load |
+|---|---|---|---|
+| Post of 20 x 20 x 300 mm that stands loose on a base plate | 20 kN | 3.48; Euler on a rigid base 3.66 | |
+| The same with a flange and four M8 bolts | 20 kN | 3.516; in one piece 3.519 | |
+| Post of 8 x 8 x 120 mm with two M5 bolts, drawn up with 15 kN | 3 kN | 3.728 | 1.000 |
+| Post of 6 x 6 x 150 mm that leans on a stop after 0.05 mm | 1.5 kN | 5.449 | 1.000 |
+| The same, where only an edge touches so far | 0.3 kN | 23.5 | 1.158: more faces touch by then |
+
+On the four-bolt post with a million unknowns it takes 23 s of 220.
 
 | Load | Unknowns | Buckling study | Static study |
 |---|---|---|---|
@@ -1512,11 +1534,32 @@ Step 2 can only lower the energy of the stretch, so where that is next to nothin
 The linear result of the strip has no pull at all. Screws that hold a thin cover are sized by it. The stress is not given: computed from the same movement it read up to
 22 % too low where the sheet stretches much. The linear stress is mostly too high there, but 2 % too low on a strip that has just begun to stretch.
 
-A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
-no safety factor when it moves more than its size. Not covered: studies with contact, bolts, yielding or heat, and parts within ten times of their buckling
-load, where `near_buckling` speaks. The pressure is taken to keep its direction.
+**Thin lids on blocks or bolts.** The feet of a lid lie below its middle. In the linear result they turn outwards, push the blocks apart and press the lid lengthwise,
+so it even seems near buckling. The real lid pulls. CalculiX 2.23 with large movement (CPE8, 4 elements through the lid) against a static study of the
+same lid, 100 mm between its feet, 20 mm wide and 1 mm thick, on two blocks in one piece with it:
 
-To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k really_moves`.
+| Pressure | Sag: linear | CalculiX | Said | Pull on a block: linear | CalculiX | Said | Buckling factor |
+|---|---|---|---|---|---|---|---|
+| 0.02 MPa | 0.297 mm | 0.287 | 0.286 | −12 N | 62.8 | 62.5 | over 100 |
+| 0.05 MPa | 0.743 mm | 0.615 | 0.616 | −31 N | 316 | 316 | 44.6 |
+| 0.1 MPa | 1.485 mm | 0.966 | 0.968 | −62 N | 799 | 798 | 22.3 |
+| 0.3 MPa | 4.456 mm | 1.677 | 1.677 | −187 N | 2457 | 2401 | 7.4 |
+| 0.5 MPa | 7.427 mm | 2.083 | 2.079 | −312 N | 3819 | 3670 | 4.5 |
+
+The floor of a can, radius 50 mm and 0.5 mm thick, with a wall as thin and 60 mm high, aluminium, against CalculiX 2.23 (CAX8): at 0.01 MPa 0.866 mm for 0.834, where
+the linear result has 1.37, and at 0.05 MPa, where that one has 6.86 mm or 14 times the thickness, 1.95 for 1.84.
+
+With a bolt through each foot the faces under it have to hold that pull by friction. At 0.1 MPa the linear result asks for 127 N and a slip safety factor of 7.5. With
+the pull it is 792 N and 1.2. So a bolted study makes the same check, with the stiffness of the joint as it touches under the load, and adds the movement beside the
+linear one to what each pressed face has to grip. The pull and the side force of each bolt itself stay those of the linear result: while the faces
+grip they change little.
+
+A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
+no safety factor when it moves more than its size. Not covered: contact without bolts, a gap between bolted parts that closes, yielding, friction that is solved for, and
+heat. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+`near_buckling` speaks alone. The pressure is taken to keep its direction.
+
+To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k "really_moves or thin_lid"`.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 
