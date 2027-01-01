@@ -3504,6 +3504,25 @@ TEST_CASE("lines measure how far a body is from its mirror image") {
     const auto beside = mirror_lines(one_sided, gp_Ax2(gp_Pnt(50, 0, 0), gp_Dir(1, 0, 0)), 500, 1e-4, false);
     CHECK(beside.deviation == doctest::Approx(2 * (4000 - 45 * pi)).epsilon(0.005));
 
+    // Square holes whose corners nearly touch: the kernel leaves part of such a face without
+    // triangles, and the lines through that part missed the body.
+    const double cell = 50, reach = cell / 2 - 2e-7;
+    BRepBuilderAPI_MakeFace sieve(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 8 * cell, 0, 8 * cell);
+    for (int i = 0; i < 64; ++i) {
+        const gp_Pnt at((i / 8 + 0.5) * cell, (i % 8 + 0.5) * cell, 0);
+        BRepBuilderAPI_MakePolygon square;
+        for (int k = 0; k < 4; ++k) {
+            const double angle = 0.3 * (i / 8 + i % 8) + k * pi / 2;
+            square.Add(at.Translated(gp_Vec(reach * std::cos(angle), reach * std::sin(angle), 0)));
+        }
+        square.Close();
+        sieve.Add(TopoDS::Wire(square.Wire().Reversed()));
+    }
+    const auto grid = mirror_lines(BRepPrimAPI_MakePrism(sieve.Face(), gp_Vec(0, 0, 40)).Shape(),
+                                   gp_Ax2(gp_Pnt(4 * cell, 0, 0), gp_Dir(0, 0, 1)), 500, 1e-4, false);
+    CHECK(grid.bad == 0);
+    CHECK(grid.volume == doctest::Approx(40 * 64 * (cell * cell - 2 * reach * reach)).epsilon(0.001));
+
     // An open shell has lines that enter and do not leave.
     TopExp_Explorer face(plate, TopAbs_FACE);
     CHECK(mirror_lines(face.Current(), gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 100, 1e-4, false).bad == 1);
