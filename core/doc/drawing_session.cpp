@@ -162,6 +162,7 @@ struct DrawingSession {
     json doc;             // the aicad.drawing/1 document
     json source_doc;      // the source part tree (initial snapshot / inline fallback)
     json source_env;      // equation env for the source compile
+    std::string source_base;  // folder of a closed assembly's relative component paths
     long revision = 0;
     long source_revision = 0;
     long saved_revision = -1, saved_source_revision = -1;
@@ -362,6 +363,16 @@ json blank_drawing(const std::string& name, const std::string& source_doc_id) {
     };
 }
 
+// Forget the projections of a source ("doc-a:") or of one state of it, apart from those of the
+// state `keep`.
+void forget_projections(const std::string& prefix, const std::string& keep = {}) {
+    std::lock_guard<std::mutex> lock(g_projection_mtx);
+    for (auto it = g_projection_cache.lower_bound(prefix);
+         it != g_projection_cache.end() && it->first.compare(0, prefix.size(), prefix) == 0;)
+        if (!keep.empty() && it->first.compare(0, keep.size(), keep) == 0) ++it;
+        else it = g_projection_cache.erase(it);
+}
+
 // ----------------------------------------------------------------- source geometry
 // Compile the source tree into its surviving solid bodies (drawing.py _source_shapes).
 // When the drawing references a LIVE source session (source_ref_id), re-pull that
@@ -384,7 +395,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
     json env = s.source_env;
     long rev = s.source_revision;
     std::string ref = "inline";
-    std::string component_base;  // folder for relative component sources (live source only)
+    std::string component_base = s.source_base;  // folder for relative component sources
     if (!s.source_ref_id.empty()) {
         json live = doc_live_source(s.source_ref_id);
         if (live.is_object() && live.contains("tree")) {
@@ -392,13 +403,18 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
             env = live.value("env", json::object());
             rev = live.value("revision", 0L);
             ref = s.source_ref_id;
+            component_base.clear();
             if (live.contains("component_source_base") &&
                 live["component_source_base"].is_string())
                 component_base = live["component_source_base"].get<std::string>();
         }
     }
-    const std::string key = ref + ":" + std::to_string(rev) + ":" +
-                            std::to_string(std::hash<std::string>{}(tree.dump() + env.dump()));
+    const std::string state = ":" + std::to_string(rev) + ":" +
+                              std::to_string(std::hash<std::string>{}(tree.dump() + env.dump()));
+    // A source that closed as the drawing last saw it: its bodies and lines still hold.
+    if (ref == "inline" && !s.source_ref_id.empty() && s.source_ref_id + state == s.shapes_key)
+        ref = s.source_ref_id;
+    const std::string key = ref + state;
     if (!components && key == s.shapes_key) return s.shapes_cache;
     std::vector<TopoDS_Shape> out;
     std::map<std::string, std::pair<int, gp_Trsf>> places;
@@ -468,6 +484,8 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                                 std::pair{entry[0].get<int>(), entry[1].get<int>()}, feature);
     s.shapes_key = key;
     s.shapes_cache = out;
+    // No drawing of this source asks for its older states again.
+    if (ref != "inline") forget_projections(ref + ":", key + "|");
     return out;
 }
 
@@ -3269,6 +3287,7 @@ json drawing_set_source(const std::string& doc_id, const json& source_doc, const
         s.source_env = env.is_null() ? json::object() : env;
         s.doc["source"] = doc_id;
         s.source_ref_id.clear();
+        s.source_base.clear();
         s.owns_source = false;
         s.source_missing = false;
         s.source_state = "live";
@@ -4226,6 +4245,11 @@ bool dirty_drawing_count(std::uint64_t& count) {
     return true;
 }
 
+bool drawings_open() {
+    std::unique_lock<std::mutex> lock(g_mtx, std::try_to_lock);
+    return !lock.owns_lock() || !g_drawings.empty();
+}
+
 void drawings_saved(const DrawingSaveRevisions& revisions) {
     DrawingLock lock;
     for (const auto& [id, revision] : revisions) {
@@ -4260,7 +4284,8 @@ void drawing_note_client_use(const std::string& doc_id) {
 }
 
 void drawings_source_closed(const std::string& source_doc_id, const json& source_doc,
-                            const json& source_env, long source_revision) {
+                            const json& source_env, long source_revision,
+                            const std::string& source_base) {
     DrawingLock lk;
     for (auto it = g_drawings.begin(); it != g_drawings.end();) {
         auto& [id, s] = *it;
@@ -4280,11 +4305,13 @@ void drawings_source_closed(const std::string& source_doc_id, const json& source
         s.source_doc = source_doc;
         s.source_env = source_env;
         s.source_revision = source_revision;
+        s.source_base = source_base;
         // Registration can observe the source already removed while this callback
         // is waiting for DrawingLock. Still capture and project its final tree.
         s.source_missing = false;
         // The registry no longer exposes the source. Project its final captured tree
-        // once, then freeze it as the existing stale-view path does for a missing file.
+        // once, then freeze it as the existing stale-view path does for a missing file. A
+        // drawing that already shows that state keeps its bodies and lines (source_shapes).
         try {
             s.cached_views = drawing_get_locked_unsafe(id);
         } catch (...) {
@@ -4295,8 +4322,17 @@ void drawings_source_closed(const std::string& source_doc_id, const json& source
         s.source_state = "closed";
         s.source_missing = true;
         ++s.revision;
+        // What only another projection would use. An edit works these out again.
+        s.lines_key.clear();
+        s.lines_cache.clear();
+        s.cuts_cache.clear();
+        s.topology_key.clear();
+        s.topology_cache = {};
+        s.body_edges.clear();
+        forget_projections(s.shapes_key + "|");
         ++it;
     }
+    forget_projections(source_doc_id + ":");  // an id is never given out again
 }
 
 
@@ -6262,7 +6298,14 @@ bool drawing_close(const std::string& doc_id) {
         auto it = g_drawings.find(doc_id);
         if (it == g_drawings.end()) return false;
         if (it->second.owns_source) owned_source = it->second.source_ref_id;
+        // An open source keeps its projections for its other drawings, and forgets them itself.
+        const bool source_open = !it->second.source_ref_id.empty() && !it->second.source_missing;
+        const std::string state = it->second.shapes_key;
         g_drawings.erase(it);
+        if (!source_open && !state.empty() &&
+            std::none_of(g_drawings.begin(), g_drawings.end(),
+                         [&](const auto& d) { return d.second.shapes_key == state; }))
+            forget_projections(state + "|");
         doc_dep_unregister(doc_id, "drawing");
     }
     if (!owned_source.empty()) {

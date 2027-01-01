@@ -51,6 +51,9 @@
 #else
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <cerrno>
 #include <cstring>
 #endif
@@ -751,6 +754,14 @@ int main(int argc, char** argv) {
                      "       chudware-hostd --cell --gateway-listen-fd N --cell-state DIR --cell-work DIR\n");
         return 2;
     }
+
+#if defined(__linux__) && defined(__GLIBC__)
+    // Each thread that worked on geometry keeps the free end of its own heap, which even
+    // malloc_trim leaves alone. By default glibc raises the size it keeps to as much as
+    // 64 MB a thread, so an engine with a dozen of them held hundreds of MB for nothing.
+    ::mallopt(M_TRIM_THRESHOLD, 2 * 1024 * 1024);
+    ::mallopt(M_MMAP_THRESHOLD, 4 * 1024 * 1024);
+#endif
 
     const std::filesystem::path executable = selfPath();
     if (!cell) chudware::platform::usePrivateTempFolder();  // a cell has its own

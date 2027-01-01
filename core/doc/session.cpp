@@ -2130,6 +2130,7 @@ bool session_detail::doc_close_with_path_lock(const std::string& doc_id, long ex
     json source_tree = pin->doc;
     json source_env = env_from_doc(pin->doc);
     const long source_revision = pin->revision;
+    const std::string source_base = pin->is_assembly() ? component_source_base(*pin) : std::string();
     {
         std::lock_guard<std::mutex> reg(g_registry_mtx);
         auto it = g_sessions.find(doc_id);
@@ -2154,7 +2155,7 @@ bool session_detail::doc_close_with_path_lock(const std::string& doc_id, long ex
     }
     // With neither the doc nor registry lock held, drawings can safely project the
     // final snapshot and flag their views stale before this close returns.
-    drawings_source_closed(doc_id, source_tree, source_env, source_revision);
+    drawings_source_closed(doc_id, source_tree, source_env, source_revision, source_base);
     // Session teardown happens when `pin` goes out of scope below.
     wipe_undo_journal(doc_id);
     // Free AICM shared-memory objects for this doc (all revisions).

@@ -194,8 +194,7 @@ std::size_t load_cache_bytes(const LoadCacheEntry& entry) {
 
 // Caller holds g_cache_mtx. Drop the least recently used idle loads past the count or
 // byte limit. Dropping a nested assembly can make its children idle, hence the rescan.
-void trim_idle_loads() {
-    const std::size_t budget = idle_component_cache_budget();
+void trim_idle_loads(std::size_t budget) {
     for (;;) {
         std::size_t idle_bytes = 0;
         auto oldest = g_load_cache.end();
@@ -232,7 +231,7 @@ void trim_load_cache(const std::string& path) {
         else
             ++it;
     }
-    trim_idle_loads();
+    trim_idle_loads(idle_component_cache_budget());
     if (g_component_disk_states.size() > 2 * kComponentCacheLimit) {
         for (auto it = g_component_disk_states.begin(); it != g_component_disk_states.end();) {
             const bool retained = std::any_of(g_load_cache.begin(), g_load_cache.end(),
@@ -874,8 +873,7 @@ struct ComponentDocument {
 std::map<std::string, ComponentDocument> g_component_documents;  // g_cache_mtx
 
 // Caller holds g_cache_mtx.
-void trim_component_documents() {
-    const std::size_t budget = idle_component_cache_budget();
+void trim_component_documents(std::size_t budget) {
     for (;;) {
         std::size_t idle_bytes = 0;
         auto oldest = g_component_documents.end();
@@ -912,7 +910,7 @@ std::shared_ptr<const json> component_document(const std::string& path, const st
     if (component_file_stamp(path) == stamp) {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
         cache[path] = {stamp, doc, ++clock, bytes};  // replaces the superseded stamp
-        trim_component_documents();
+        trim_component_documents(idle_component_cache_budget());
     }
     return doc;
 }
@@ -1219,10 +1217,10 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
 
 }  // namespace
 
-void trim_component_caches() {
+void trim_component_caches(std::size_t budget) {
     std::lock_guard<std::mutex> lock(g_cache_mtx);
-    trim_idle_loads();
-    trim_component_documents();
+    trim_idle_loads(budget);
+    trim_component_documents(budget);
 }
 
 void retry_failed_components() {
@@ -3010,6 +3008,15 @@ bool same_probe(const TopoProbe& a, const TopoProbe& b, double diag) {
            a.centroid.Distance(b.centroid) <= 1e-6 * std::max(1.0, diag);
 }
 }  // namespace
+
+void drop_component_copies() {
+    {
+        std::lock_guard<std::mutex> lock(g_owner_mtx);
+        g_owner_cache.clear();
+    }
+    std::lock_guard<std::mutex> lock(g_scaled_mtx);
+    g_scaled_copies.clear();
+}
 
 std::shared_ptr<CompileCache> component_saved_checkpoints(const std::string& abspath,
                                                           const json& doc,

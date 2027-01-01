@@ -31,6 +31,7 @@
 namespace chudware::doc {
 
 bool dirty_drawing_count(std::uint64_t& count);  // nonblocking, false = unknown
+bool drawings_open();                            // nonblocking, true = open or busy
 using DrawingSaveRevisions = std::map<std::string, std::pair<long, long>>;
 void drawings_saved(const DrawingSaveRevisions& revisions);
 
@@ -44,7 +45,8 @@ std::map<std::string, std::string> drawings_for_source(
 // Freeze associated drawings on its final tree/env, flag them stale and unlink.
 void drawings_source_closed(const std::string& source_doc_id,
                             const nlohmann::json& source_doc,
-                            const nlohmann::json& source_env, long source_revision);
+                            const nlohmann::json& source_env, long source_revision,
+                            const std::string& source_base);
 
 // register_restored_drawing: re-register a saved drawing (its serialized aicad.drawing/1
 // doc) as a FRESH session whose live source is re-pointed to `source_doc_id` (the just-
