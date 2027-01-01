@@ -205,6 +205,11 @@ private:
             needsDurable_.erase(base + ".json");
             it = owned_.erase(it);
         }
+        // A kept chat that was not submitted stays in its file alone: drop its bytes too.
+        for (const auto& stem : snapshot.keep) {
+            const auto path = snapshot.directory + "/" + stem + ".json";
+            if (!snapshot.files.count(path)) durable_.erase(path);
+        }
         for (const auto& name : snapshot.removeFiles) {
             const fs::path file = fs::path(snapshot.directory) / name;
             std::error_code ec;

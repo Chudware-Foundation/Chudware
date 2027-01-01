@@ -214,7 +214,7 @@ void Overlays::ensureCommonProgram() {
     }
 }
 
-bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
+bool Overlays::setDoc(const DocMesh& doc, std::string& err, const IdPass* shared) {
     ++docGeneration_;
     int linked = 0;
     glGetProgramiv(prog_, GL_LINK_STATUS, &linked);
@@ -240,11 +240,12 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
     // Each body's vertices followed by its edge lines; the indices are relative to its vertices.
     std::vector<BufferSlice> geometry, indices;
     std::vector<std::vector<float>> flattened;
-    std::vector<size_t> bodyStart;  // byte offset of each body in the shared vertex buffer
+    std::vector<size_t> bodyStart;  // byte offset of each body in the vertex buffer
     size_t geometryBytes = 0, indexCount = 0;
     flattened.reserve(doc.bodies.size());
 
-    for (const auto& b : doc.bodies) {
+    for (size_t docIndex = 0; docIndex < doc.bodies.size(); ++docIndex) {
+        const auto& b = doc.bodies[docIndex];
         if (b.pos.empty()) continue;
         const size_t bodyIndex = bodies_.size();
         bodies_.emplace_back();
@@ -253,29 +254,37 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
         body.faceCounts.reserve(b.faces.size());
         body.faceOffsets.reserve(b.faces.size());
 
-        // Parsed documents already carry the flattened edge lines from the loader thread.
-        // Keep the same flattening for CPU-created documents without derived data.
-        if (!doc.derivedReady) {
-            std::vector<float>& fallbackLines = flattened.emplace_back();
-            size_t lineFloats = 0;
-            for (const auto& es : b.edges)
-                if (es.pt_count >= 2) lineFloats += (size_t)(es.pt_count - 1) * 6;
-            fallbackLines.reserve(lineFloats);
-            for (const auto& es : b.edges) {
-                for (uint32_t i = 0; i + 1 < es.pt_count; ++i) {
-                    const float* a = &b.edge_pts[(size_t)(es.first_pt + i) * 3];
-                    const float* c = a + 3;
-                    fallbackLines.insert(fallbackLines.end(), {a[0], a[1], a[2],
-                                                               c[0], c[1], c[2]});
+        int firstVertex = (int)(b.pos.size() / 3);
+        if (shared) {
+            const auto& range = shared->bodyRanges()[docIndex];
+            bodyStart.push_back(range.firstVertex * 3 * sizeof(float));
+            indexCount = range.firstIndex;
+            firstVertex = (int)(range.firstLineVertex - range.firstVertex);
+        } else {
+            // Parsed documents already carry the flattened edge lines from the loader thread.
+            // Keep the same flattening for CPU-created documents without derived data.
+            if (!doc.derivedReady) {
+                std::vector<float>& fallbackLines = flattened.emplace_back();
+                size_t lineFloats = 0;
+                for (const auto& es : b.edges)
+                    if (es.pt_count >= 2) lineFloats += (size_t)(es.pt_count - 1) * 6;
+                fallbackLines.reserve(lineFloats);
+                for (const auto& es : b.edges) {
+                    for (uint32_t i = 0; i + 1 < es.pt_count; ++i) {
+                        const float* a = &b.edge_pts[(size_t)(es.first_pt + i) * 3];
+                        const float* c = a + 3;
+                        fallbackLines.insert(fallbackLines.end(), {a[0], a[1], a[2],
+                                                                   c[0], c[1], c[2]});
+                    }
                 }
             }
+            const auto& lines = doc.derivedReady ? b.edgeLines : flattened.back();
+            bodyStart.push_back(geometryBytes);
+            geometry.push_back(bufferSlice(b.pos, b.contentKey, 0));
+            geometry.push_back(bufferSlice(lines, b.contentKey, 1));
+            geometryBytes += (b.pos.size() + lines.size()) * sizeof(float);
+            indices.push_back(bufferSlice(b.idx, b.contentKey, 0));
         }
-        const auto& lines = doc.derivedReady ? b.edgeLines : flattened.back();
-        bodyStart.push_back(geometryBytes);
-        geometry.push_back(bufferSlice(b.pos, b.contentKey, 0));
-        geometry.push_back(bufferSlice(lines, b.contentKey, 1));
-        geometryBytes += (b.pos.size() + lines.size()) * sizeof(float);
-        indices.push_back(bufferSlice(b.idx, b.contentKey, 0));
 
         for (const auto& fr : b.faces) {
             if (fr.tri_count == 0) continue;
@@ -293,7 +302,6 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
                 body.faceOffsets.push_back(reinterpret_cast<const void*>(offset));
             }
         }
-        int firstVertex = (int)(b.pos.size() / 3);
         for (const auto& es : b.edges) {
             if (es.pt_count < 2) continue;
             const int count = (int)(es.pt_count - 1) * 2;
@@ -304,16 +312,16 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
             verts_[key(b.body_id, v.vertex_id)] = {v.xyz[0], v.xyz[1], v.xyz[2]};
         indexCount += b.idx.size();
     }
-    bodyVbo_.upload(GL_ARRAY_BUFFER, geometry);
+    bodyVbo_.upload(GL_ARRAY_BUFFER, geometry);   // nothing, and released, when shared
     bodyEbo_.upload(GL_ELEMENT_ARRAY_BUFFER, indices);
     for (size_t i = 0; i < bodies_.size(); ++i) {
         glGenVertexArrays(1, &bodies_[i].vao);
         glBindVertexArray(bodies_[i].vao);
-        glBindBuffer(GL_ARRAY_BUFFER, bodyVbo_.id);
+        glBindBuffer(GL_ARRAY_BUFFER, shared ? shared->positionBuffer() : bodyVbo_.id);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
                               reinterpret_cast<const void*>(bodyStart[i]));
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bodyEbo_.id);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, shared ? shared->indexBuffer() : bodyEbo_.id);
     }
     glBindVertexArray(0);
     return true;

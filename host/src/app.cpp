@@ -110,6 +110,7 @@ inline void wasmBootReady() {
 
 #include "app_commands.h" // ribbon command router (dispatchCmd family table)
 #include "bootstrap.h"
+#include "core/heap_trim.h"
 #include "mesh.h"
 #include "renderer.h"
 #include "render/backdrop_text.h"
@@ -5887,6 +5888,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         --postInputFrames;
       ui::anim::beginFrame();
       ui::anim::setBrandMotion(st.settings.brandMotion);
+      if (!st.animActive && st.rebuildsInFlight == 0 && !st.rpc.interactionBusy() &&
+          glfwGetTime() - lastInputAt > 2.0)
+        core::trimFreedHeap();
     }
 #ifndef __EMSCRIPTEN__
     // A second launch stood down and handed us its turn (single-instance guard, main.cpp). The

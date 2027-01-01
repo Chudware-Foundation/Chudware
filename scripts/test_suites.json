@@ -312,6 +312,7 @@
       "test_omp_session_actions",
       "test_output_speed",
       "test_provider_stop",
+      "test_saved_sessions",
       "test_stream_rows",
       "test_switch_hold",
       "test_tool_panel_catalog",
