@@ -83,6 +83,7 @@ class BrowserCatalogAdapter:
             "stock": _stock(hit.get("stock")),
             "material": hit.get("material"),
             "kind": hit.get("kind"),
+            "description": hit.get("description"),
             "model_formats": hit.get("model_formats") or model.get("formats"),
             "model_available": hit.get("model_available", model.get("available")),
             "datasheet_url": abs_url(hit.get("url", ""), hit.get("datasheet_url") or hit.get("datasheet")),

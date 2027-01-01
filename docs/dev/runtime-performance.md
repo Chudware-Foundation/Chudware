@@ -1089,6 +1089,12 @@ CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
 through the floor, depths a hair apart, several bodies, four deflections) and 16 imported parts at
 two deflections gave the same replies as before, with 1,226 pockets.
 
+Pockets were also missed: a point of the floor was taken close to a corner, and had to lie inside the
+outline. Near a rounded corner it can lie between the arc and the chords of the outline. Which loop
+surrounds a floor, and what lies over it, is now told at points well inside the floor, from outlines
+within 0.005 mm of the part. The returned outlines keep the requested deflection. At the default
+deflection of 0.1, 276 of 513 random plates with known pockets had missing or wrong ones; now none has.
+
 ### Text pictures of an open part
 
 `render_ascii` sent the feature tree to `doc_drawing_views`, which built the whole part again for one view. It now
@@ -2188,6 +2194,13 @@ and bodies with more than 1000 faces together go straight to them: a pair that d
 Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
+
+A picture of the difference needs the pieces, so `render_diff` still asks the kernel. The largest
+imported part (663 faces) against itself moved by 0.01 mm took it 344 s, and then the volume was
+wrong. Each of its two Booleans now stops after 60 s, as in the clash check. The reply then has the
+volumes of the lines and a grey picture of the newer part. The limit is wall time: at 0.1 mm the
+same part takes 41 s in all on a quiet computer, but on a very busy one it ran into the limit.
+A comparison of two revisions asks for four pictures, and now stops at the first that fails.
 
 ### Rebuilding a part from its shape
 

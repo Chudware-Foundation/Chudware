@@ -1792,14 +1792,14 @@ json pour_islands(const json& board, const json& airwires) {
     // within `reach` of it. A thermal relief leaves a gap that its spokes cross, and a filler
     // that fractures holes (KiCad) leaves the pad's centre in a hole of the polygon.
     auto joined = [](const std::vector<Point>& poly, double x, double y, double reach) {
-        const double far = reach + 1e-6;  // rules edges out by their box, clear of rounding
+        const double reach_out = reach + 1e-6;  // rules edges out by their box, clear of rounding
         bool in = false;
         for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
             const auto [xi, yi] = poly[i];
             const auto [xj, yj] = poly[j];
             if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) in = !in;
-            if (std::max(yi, yj) < y - far || std::min(yi, yj) > y + far ||
-                std::max(xi, xj) < x - far || std::min(xi, xj) > x + far)
+            if (std::max(yi, yj) < y - reach_out || std::min(yi, yj) > y + reach_out ||
+                std::max(xi, xj) < x - reach_out || std::min(xi, xj) > x + reach_out)
                 continue;
             const double dx = xi - xj, dy = yi - yj, l2 = dx * dx + dy * dy;
             double t = l2 > 0 ? ((x - xj) * dx + (y - yj) * dy) / l2 : 0.0;

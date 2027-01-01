@@ -388,7 +388,11 @@ def _family_size_options(records: list[dict]) -> None:
 
 
 def _cef_unavailable() -> bool:
-    """Inspect the selected binary without spawning a desktop or CEF process."""
+    """True only on proof that this build has no browser to search vendors with.
+
+    Anything less is left to the search itself: a browser that will not start then fails
+    with its own reason, while a wrong guess here would silence every vendor at once.
+    """
     from services.browser.driver import headless_backend
     if headless_backend() != "cef":
         return False
@@ -403,8 +407,12 @@ def _cef_unavailable() -> bool:
             return True
         if "CHUDWARE_ENABLE_CEF:BOOL=ON" in config:
             return False
-    with binary.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        return b"this build has no CEF backend" in image or b"--cef-daemon" not in image
+    try:
+        with binary.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            # Printed by host/src/main.cpp. mmap has no substring ``in``: it compares single bytes.
+            return image.find(b"this build has no CEF backend") >= 0
+    except (OSError, ValueError):  # unreadable or empty
+        return False
 
 
 def _printables_file_names(hits: list[dict]) -> dict[str, str]:
@@ -468,7 +476,7 @@ def _community_records(site: str, query: str) -> list[dict]:
 def _category_terms(node: dict) -> list[list[str]]:
     """Use this category's own hints and descendants, not broad ancestor hints."""
     terms = []
-    for phrase in node.get("query_terms") or []:
+    for phrase in [*(node.get("query_terms") or []), *(node.get("match_terms") or [])]:
         words = re.findall(r"[a-z0-9]+", str(phrase).lower())
         if words:
             terms.append(words)
@@ -476,6 +484,29 @@ def _category_terms(node: dict) -> list[list[str]]:
         if isinstance(child, dict):
             terms.extend(_category_terms(child))
     return terms
+
+
+def _browse_query(category_id: str) -> str:
+    """What to ask a vendor for when a category is browsed without a search.
+
+    Hints are alternatives, so one is used: its ``browse_term``, else its first hint, else the
+    first below it, else its parent's. Joined ("fastener nut t-nut tee nut") they match
+    nothing at most vendors. "" when there is none, as for a vendor's own entry.
+    """
+    from .taxonomy import get_node, parent_of
+
+    def first_hint(node: dict) -> str:
+        for hint in [node.get("browse_term"), *(node.get("query_terms") or [])]:
+            if hint and str(hint).strip():
+                return str(hint).strip()
+        return next((hint for child in node.get("children") or [] if (hint := first_hint(child))), "")
+
+    node = get_node(category_id)
+    while node is not None:
+        if hint := first_hint(node):
+            return hint
+        node = parent_of(str(node.get("id") or ""))
+    return ""
 
 
 def _matches_category(rec: dict, rt: dict) -> bool:
@@ -493,7 +524,14 @@ def _matches_category(rec: dict, rt: dict) -> bool:
                      *(str(alias) for alias in rec.get("aliases") or []),
                      *(str(value) for value in params.values())]).lower()
     words = set(re.findall(r"[a-z0-9]+", text))
-    return any(all(word in words or word + "s" in words for word in phrase) for phrase in terms)
+
+    def said(word: str) -> bool:
+        return bool({word, word + "s", word + "es", word.removesuffix("s")} & words)
+
+    # The first and last words of a long name carry it, and a short one may be written as one
+    # word: vendors say "Socket Head Screw" and "Locknut".
+    return any(said("".join(phrase)) or
+               all(map(said, phrase if len(phrase) < 3 else (phrase[0], phrase[-1]))) for phrase in terms)
 
 
 def _compute_routing(p: dict) -> dict:
@@ -507,7 +545,6 @@ def _compute_routing(p: dict) -> dict:
     domain: str | list[str] | None = None
     site: str | None = None
     route_sites: list[str] = []
-    query_terms: list[str] = []
     facet_defs: list[dict] = []
     category_terms: list[list[str]] = []
     inferred = ""
@@ -520,8 +557,11 @@ def _compute_routing(p: dict) -> dict:
         category_terms = _category_terms(node)
         routing = _tax.route(category_id)
         domain = routing["domains"] or None
-        route_sites = routing["sites"]
-        query_terms = routing["query_terms"]
+        # The category's own vendors before the broad ones its parents add. A vendor's own
+        # entry means that vendor, not its whole group.
+        own_sites = node.get("sites") or []
+        vendor_entry = bool(own_sites) and category_id.startswith("vendors.")
+        route_sites = list(dict.fromkeys(own_sites if vendor_entry else [*own_sites, *routing["sites"]]))
         facet_defs = _tax.effective_facets(category_id)
     elif category.startswith("catalog:"):
         # Legacy flat-category vocabulary (kept working verbatim).
@@ -542,7 +582,7 @@ def _compute_routing(p: dict) -> dict:
             inferred = infer_category(query)
             if inferred:
                 domain = route(inferred)["domains"] or None
-    elif query and route_sites and domain != "catalog":
+    elif query and route_sites and domain != "catalog" and not vendor_entry:
         from .taxonomy import prioritize_sites
         route_sites = prioritize_sites(route_sites)
 
@@ -558,9 +598,7 @@ def _compute_routing(p: dict) -> dict:
     if len(route_sites) > 1:
         route_sites = sorted(route_sites, key=lambda key: key not in US_DISTRIBUTION)
 
-    # Category hints are alternatives for browsing an empty category, not terms
-    # to append to an already precise designation search.
-    vendor_query = query or " ".join(t for t in query_terms if t).strip()
+    vendor_query = query or (_browse_query(category_id) if category_id else "")
     return {"query": query, "category_id": category_id, "domain": domain, "site": site,
             "route_sites": route_sites, "facet_defs": facet_defs,
             "category_terms": category_terms, "vendor_query": vendor_query,
@@ -891,6 +929,21 @@ _LIVE_JOB_CAP = 8  # retain at most this many tokens per client
 # Shared with the hub so concurrent GUI and agent searches obey the same cap.
 from .hub import _LIVE_FETCH_CONCURRENCY, _live_fetch_slots, _live_slot_held
 
+# A vendor's browser profile serves one page at a time and refuses a second request
+# outright. A newer search waits here for the one it replaced instead of failing.
+_site_turns: dict[str, threading.Lock] = {}
+
+
+def _wait_for_turn(site: str, job: dict) -> threading.Lock | None:
+    """This vendor's lock, held; None when the search was replaced while it waited."""
+    with _live_lock:
+        turn = _site_turns.setdefault(site, threading.Lock())
+    while not turn.acquire(timeout=0.2):
+        with _live_lock:
+            if job.get("cancelled"):
+                return None
+    return turn
+
 # ---- live vendor result cache -----------------------------------------------------
 #
 # A live fan-out is seconds per vendor. Re-running the same query 30s later used to
@@ -1130,20 +1183,27 @@ def _run_live_site_inner(site: str, rt: dict, limit: int, p: dict, job: dict) ->
         elif site == "printables":
             recs = _community_records(site, rt["vendor_query"])
         else:
-            with _live_fetch_slots:
-                with _live_lock:
-                    cancelled = job.get("cancelled")
-                if cancelled:
-                    site_status = "cancelled"
-                    return
-                token = _live_slot_held.set(True)
-                try:
-                    if site in _COMMUNITY_SITES:
-                        recs = _community_records(site, rt["vendor_query"])
-                    else:
-                        recs = _search(rt["vendor_query"], domain="catalog", limit=limit, sites=[site])
-                finally:
-                    _live_slot_held.reset(token)
+            turn = _wait_for_turn(site, job)
+            if turn is None:
+                site_status = "cancelled"
+                return
+            try:
+                with _live_fetch_slots:
+                    with _live_lock:
+                        cancelled = job.get("cancelled")
+                    if cancelled:
+                        site_status = "cancelled"
+                        return
+                    token = _live_slot_held.set(True)
+                    try:
+                        if site in _COMMUNITY_SITES:
+                            recs = _community_records(site, rt["vendor_query"])
+                        else:
+                            recs = _search(rt["vendor_query"], domain="catalog", limit=limit, sites=[site])
+                    finally:
+                        _live_slot_held.reset(token)
+            finally:
+                turn.release()
         with _live_lock:
             if job.get("cancelled"):
                 site_status = "cancelled"
@@ -1216,6 +1276,9 @@ def _parts_search_live_start(params: dict, _emit: Callable) -> dict:
         except ValueError as exc:
             return {"ok": False, "reason": "unknown_category", "hint": str(exc)}
         requested = list(dict.fromkeys(rt["route_sites"])) if p.get("include_live", True) else []
+        needs_query = bool(requested) and not rt["vendor_query"]
+        if needs_query:
+            requested = []
         cef_off = bool(requested) and _cef_unavailable()
         sites = [s for s in requested if not cef_off or s == "printables"]
         skipped = [s for s in requested if s not in sites]
@@ -1226,6 +1289,9 @@ def _parts_search_live_start(params: dict, _emit: Callable) -> dict:
                "pending": len(sites), "done": not sites, "cancelled": False,
                "vendors": vendors, "_owner": owner_key(),
                "_client": (owner_key(), str(p["client"])) if p.get("client") else None}
+        if needs_query:
+            job["notices"].append({"site": "", "reason": "query_required",
+                                   "hint": "Type what you need to search this source."})
         if skipped:
             job["notices"].append({
                 "site": "browser", "reason": "cef_unavailable",

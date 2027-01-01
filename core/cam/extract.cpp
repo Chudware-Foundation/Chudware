@@ -8,6 +8,7 @@
 #include <bitset>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -15,14 +16,11 @@
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
-#include <BRepClass_FaceClassifier.hxx>
-#include <BRepIntCurveSurface_Inter.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
-#include <GeomAdaptor_Curve.hxx>
-#include <Geom_Line.hxx>
+#include <IntCurvesFace_Intersector.hxx>
 #include <BRep_Tool.hxx>
 #include <TopoDS_Wire.hxx>
 #include <Bnd_Box.hxx>
@@ -177,14 +175,24 @@ bool point_in_loop(double px, double py, const json& o) {
     return in;
 }
 
+using Polyline = std::vector<std::array<double, 2>>;
+
+Polyline flat(const std::vector<std::array<double, 3>>& pts) {
+    Polyline line;
+    for (const auto& p : pts) line.push_back({p[0], p[1]});
+    return line;
+}
+
 // chain section edges (at constant Z) into closed XY loops, each {outer, holes:[]}.
 // A chain that does not close is never returned as a loop: it is counted in *open_chains
 // so the caller can say the section is incomplete instead of handing back a cut-off outline.
+// `finer` gets the same loops at the deflection `near_defl`, for tests of what lies inside them.
 json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double defl,
-                   int* open_chains = nullptr) {
+                   int* open_chains = nullptr, std::vector<Polyline>* finer = nullptr,
+                   double near_defl = 0) {
     json loops = json::array();
     gp_Pln plane(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1));
-    std::vector<std::vector<std::array<double, 2>>> segs;
+    std::vector<Polyline> segs, near_segs;
     for (auto& s : shapes) {
         BRepAlgoAPI_Section sec(s, plane, Standard_False);
         sec.ComputePCurveOn1(Standard_False);
@@ -195,14 +203,14 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
         for (; ex.More(); ex.Next()) {
             auto pts = edge_points(TopoDS::Edge(ex.Current()), defl);
             if (pts.size() < 2) continue;
-            std::vector<std::array<double, 2>> poly;
-            for (auto& p : pts) poly.push_back({p[0], p[1]});
-            segs.push_back(std::move(poly));
+            segs.push_back(flat(pts));
+            if (finer) near_segs.push_back(flat(edge_points(TopoDS::Edge(ex.Current()), near_defl)));
         }
     }
     // Chain segments end-to-end (at either end of the growing chain) into closed loops.
-    // Section edges share exact vertices; the tolerance only absorbs approximation noise.
-    const double tol = std::max(1e-3, 0.5 * defl);
+    // Section edges share exact vertices; the tolerance only absorbs approximation noise. With a
+    // coarse deflection it can exceed a short edge, and a pocket then loses its rounded corners.
+    const double tol = finer ? std::clamp(0.5 * defl, 1e-3, 0.05) : std::max(1e-3, 0.5 * defl);
     auto dist = [](const std::array<double, 2>& a, const std::array<double, 2>& b) {
         return std::hypot(a[0] - b[0], a[1] - b[1]);
     };
@@ -211,24 +219,28 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
     for (size_t i = 0; i < segs.size(); ++i) {
         if (used[i] || segs[i].size() < 2) continue;
         used[i] = true;
-        std::vector<std::array<double, 2>> chain = segs[i];
+        Polyline chain = segs[i], near_chain;
+        if (finer) near_chain = near_segs[i];
+        // Each way to join a segment, for the chain and for its finer copy.
+        const auto append = [](Polyline& to, const Polyline& sg) { to.insert(to.end(), sg.begin() + 1, sg.end()); };
+        const auto append_reversed = [](Polyline& to, const Polyline& sg) { to.insert(to.end(), sg.rbegin() + 1, sg.rend()); };
+        const auto prepend = [](Polyline& to, const Polyline& sg) { to.insert(to.begin(), sg.begin(), sg.end() - 1); };
+        const auto prepend_reversed = [](Polyline& to, const Polyline& sg) { to.insert(to.begin(), sg.rbegin(), sg.rend() - 1); };
         bool extended = true;
         while (extended && dist(chain.front(), chain.back()) >= tol) {
             extended = false;
             for (size_t j = 0; j < segs.size(); ++j) {
                 if (used[j]) continue;
                 const auto& sg = segs[j];
-                if (dist(chain.back(), sg.front()) < tol) {
-                    chain.insert(chain.end(), sg.begin() + 1, sg.end());
-                } else if (dist(chain.back(), sg.back()) < tol) {
-                    chain.insert(chain.end(), sg.rbegin() + 1, sg.rend());
-                } else if (dist(chain.front(), sg.back()) < tol) {
-                    chain.insert(chain.begin(), sg.begin(), sg.end() - 1);
-                } else if (dist(chain.front(), sg.front()) < tol) {
-                    chain.insert(chain.begin(), sg.rbegin(), sg.rend() - 1);
-                } else {
-                    continue;
-                }
+                const auto join = [&](const auto& how) {
+                    how(chain, sg);
+                    if (finer) how(near_chain, near_segs[j]);
+                };
+                if (dist(chain.back(), sg.front()) < tol) join(append);
+                else if (dist(chain.back(), sg.back()) < tol) join(append_reversed);
+                else if (dist(chain.front(), sg.back()) < tol) join(prepend);
+                else if (dist(chain.front(), sg.front()) < tol) join(prepend_reversed);
+                else continue;
                 used[j] = true;
                 extended = true;
                 if (dist(chain.front(), chain.back()) < tol) break;
@@ -236,10 +248,15 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
         }
         if (dist(chain.front(), chain.back()) >= tol) { ++open; continue; }
         chain.pop_back();  // closing point repeats the first
+        if (finer) {
+            near_chain.pop_back();
+            if (chain.size() < 3) chain = near_chain;  // smaller than the deflection, but there
+        }
         if (chain.size() < 3) continue;
         json outer = json::array();
         for (auto& p : chain) outer.push_back(json::array({p[0], p[1]}));
         loops.push_back(json{{"outer", outer}, {"holes", json::array()}});
+        if (finer) finer->push_back(std::move(near_chain));
     }
     if (open_chains) *open_chains += open;
     return loops;
@@ -282,15 +299,100 @@ json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double d
     return result;
 }
 
+// An outline, or one edge of it, followed closely enough to tell what lies inside.
+struct Outline {
+    Polyline points;
+    bool closed = true;
+    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+    double area = 0;
+    std::array<double, 2> deep{};  // a point well inside
+
+    Outline(Polyline line, bool closes) : points(std::move(line)), closed(closes) {
+        for (const auto& p : points) {
+            x0 = std::min(x0, p[0]); x1 = std::max(x1, p[0]);
+            y0 = std::min(y0, p[1]); y1 = std::max(y1, p[1]);
+        }
+    }
+    template <class F> void each_segment(const F& f) const {
+        for (size_t i = closed ? 0 : 1; i < points.size(); ++i) f(points[i], points[i ? i - 1 : points.size() - 1]);
+    }
+
+    // Where the outline crosses the level `y`. Between an odd crossing and the next is inside.
+    void crossings(double y, std::vector<double>& xs) const {
+        if (y < y0 || y > y1) return;
+        each_segment([&](const auto& a, const auto& b) {
+            if ((a[1] > y) != (b[1] > y)) xs.push_back((b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]);
+        });
+    }
+    bool contains(const std::array<double, 2>& p) const {
+        if (p[0] < x0 || p[0] > x1 || p[1] < y0 || p[1] > y1) return false;
+        bool in = false;
+        each_segment([&](const auto& a, const auto& b) {
+            if ((a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0])
+                in = !in;
+        });
+        return in;
+    }
+    bool within(const std::array<double, 2>& p, double reach) const {
+        if (p[0] < x0 - reach || p[0] > x1 + reach || p[1] < y0 - reach || p[1] > y1 + reach) return false;
+        return distance(p) < reach;
+    }
+    double distance(const std::array<double, 2>& p) const {
+        double best = 1e300;
+        each_segment([&](const auto& a, const auto& b) {
+            const double ux = a[0] - b[0], uy = a[1] - b[1], vx = p[0] - b[0], vy = p[1] - b[1];
+            const double uu = ux * ux + uy * uy;
+            const double t = uu > 0 ? std::clamp((ux * vx + uy * vy) / uu, 0.0, 1.0) : 0.0;
+            best = std::min(best, std::hypot(vx - t * ux, vy - t * uy));
+        });
+        return best;
+    }
+};
+
+// Levels across [y0, y1], off the round fractions where a part tends to have its edges.
+constexpr int kLevels = 16;
+double level(double y0, double y1, int k) { return y0 + (y1 - y0) * (k + 0.4871) / kLevels; }
+
+// A closed outline with its area and a point well inside.
+Outline make_loop(Polyline points) {
+    Outline o(std::move(points), true);
+    o.each_segment([&](const auto& a, const auto& b) { o.area += 0.5 * (b[0] * a[1] - a[0] * b[1]); });
+    o.area = std::fabs(o.area);
+    double best = -1;
+    std::vector<double> xs;
+    for (int k = 0; k < kLevels; ++k) {
+        const double y = level(o.y0, o.y1, k);
+        xs.clear();
+        o.crossings(y, xs);
+        std::sort(xs.begin(), xs.end());
+        for (size_t i = 0; i + 1 < xs.size(); i += 2) {
+            const std::array<double, 2> p{0.5 * (xs[i] + xs[i + 1]), y};
+            if (0.5 * (xs[i + 1] - xs[i]) <= best) continue;
+            const double room = o.distance(p);
+            if (room > best) { best = room; o.deep = p; }
+        }
+    }
+    return o;
+}
+
 // Enclosed pockets that open upward. Each has a flat floor facing +Z with nothing above it; its
 // boundary is the void loop around that floor just above it, and material left standing inside
 // the loop is an island. A hole through the floor is void too, so it needs no island.
+//
+// What lies inside what is told from outlines within 0.005 mm of the part, whatever the deflection
+// of the returned ones, at points well inside the floor. Near a rounded corner a point of the floor
+// can lie outside the chords of a coarse outline, and the pocket was missed.
 json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double defl) {
-    constexpr double EPS = 0.02;  // mm above the floor, clear of the coplanar face itself
+    constexpr double EPS = 0.02;    // mm above the floor, clear of the coplanar face itself
+    constexpr double kNear = 0.005;
+    constexpr double kClear = 0.01;  // mm from any outline, where the side of a point is certain
+    const double near_defl = std::min(defl, kNear);
     json pockets = json::array();
+    std::vector<Outline> pocket_outlines;
     // Cutting the part takes most of the time, and pockets often share a depth.
     struct Section {
         json loops;
+        std::vector<Outline> outlines;
         std::vector<int> depth;  // how many others each loop lies in
     };
     std::map<double, Section> sections;
@@ -298,18 +400,42 @@ json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double d
         const auto [it, fresh] = sections.try_emplace(z);
         Section& cut = it->second;
         if (!fresh) return cut;
-        cut.loops = section_loops(shapes, z + EPS, defl);
-        const json& loops = cut.loops;
-        cut.depth.assign(loops.size(), 0);
-        for (size_t a = 0; a < loops.size(); ++a)
-            for (size_t b = 0; b < loops.size(); ++b)
-                if (a != b && point_in_loop(loops[a]["outer"][0][0], loops[a]["outer"][0][1],
-                                            loops[b]["outer"]))
+        std::vector<Polyline> finer;
+        cut.loops = section_loops(shapes, z + EPS, defl, nullptr, &finer, near_defl);
+        for (Polyline& points : finer) cut.outlines.push_back(make_loop(std::move(points)));
+        cut.depth.assign(cut.outlines.size(), 0);
+        for (size_t a = 0; a < cut.outlines.size(); ++a)
+            for (size_t b = 0; b < cut.outlines.size(); ++b)
+                if (a != b && cut.outlines[b].area > cut.outlines[a].area &&
+                    cut.outlines[b].contains(cut.outlines[a].deep))
                     ++cut.depth[a];
         return cut;
     };
-    std::vector<BRepIntCurveSurface_Inter> above(shapes.size());
-    for (size_t i = 0; i < shapes.size(); ++i) above[i].Load(shapes[i], 1e-6);
+    struct Roof {
+        TopoDS_Face face;
+        double x0, x1, y0, y1, top;
+        std::unique_ptr<IntCurvesFace_Intersector> hits;
+    };
+    std::vector<Roof> roofs;
+    for (const auto& s : shapes)
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            Bnd_Box box;
+            BRepBndLib::Add(ex.Current(), box);
+            if (box.IsVoid()) continue;
+            Roof& r = roofs.emplace_back();
+            r.face = TopoDS::Face(ex.Current());
+            double bottom;
+            box.Get(r.x0, r.y0, bottom, r.x1, r.y1, r.top);
+        }
+    const auto covered = [&](const std::array<double, 2>& p, double z) {
+        for (Roof& r : roofs) {
+            if (r.top <= z + EPS || p[0] < r.x0 || p[0] > r.x1 || p[1] < r.y0 || p[1] > r.y1) continue;
+            if (!r.hits) r.hits = std::make_unique<IntCurvesFace_Intersector>(r.face, 1e-6);
+            r.hits->Perform(gp_Lin(gp_Pnt(p[0], p[1], z), gp_Dir(0, 0, 1)), EPS, r.top - z + 1.0);
+            if (r.hits->IsDone() && r.hits->NbPnt() > 0) return true;
+        }
+        return false;
+    };
     for (auto& s : shapes) {
         for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
             const TopoDS_Face f = TopoDS::Face(ex.Current());
@@ -322,49 +448,74 @@ json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double d
             const double z = pln.Location().Z();
             if (n.Z() < 0.9999 || z > zmax - 2 * EPS) continue;
 
-            double u0, u1, v0, v1;
-            BRepTools::UVBounds(f, u0, u1, v0, v1);
-            bool found = false;
-            gp_Pnt p;
-            constexpr int N = 24;
-            for (int i = 0; i < N && !found; ++i)
-                for (int j = 0; j < N && !found; ++j) {
-                    const gp_Pnt2d uv(u0 + (u1 - u0) * (i + 0.5) / N, v0 + (v1 - v0) * (j + 0.5) / N);
-                    if (BRepClass_FaceClassifier(f, uv, 1e-6).State() != TopAbs_IN) continue;
-                    p = surf.Value(uv.X(), uv.Y());
-                    found = true;
-                }
-            if (!found) continue;
-
-            bool covered = false;
-            const GeomAdaptor_Curve up(new Geom_Line(p, gp_Dir(0, 0, 1)));
-            for (BRepIntCurveSurface_Inter& hit : above) {
-                for (hit.Init(up); hit.More(); hit.Next())
-                    if (hit.W() > EPS) { covered = true; break; }
-                if (covered) break;
+            // The floor's edges one by one: to tell inside from outside they need no order.
+            std::vector<Outline> edges;
+            double y0 = 1e300, y1 = -1e300;
+            for (TopExp_Explorer e(f, TopAbs_EDGE); e.More(); e.Next()) {
+                if (e.Current().Orientation() == TopAbs_INTERNAL) continue;
+                edges.emplace_back(flat(edge_points(TopoDS::Edge(e.Current()), near_defl)), false);
+                y0 = std::min(y0, edges.back().y0);
+                y1 = std::max(y1, edges.back().y1);
             }
-            if (covered) continue;
 
-            const auto& [loops, depth] = section_above(z);
-            int wall = -1;  // innermost loop around the floor; odd depth = void inside material
-            for (size_t a = 0; a < loops.size(); ++a)
-                if (point_in_loop(p.X(), p.Y(), loops[a]["outer"]) &&
-                    (wall < 0 || depth[a] > depth[wall]))
-                    wall = static_cast<int>(a);
-            if (wall < 0 || depth[wall] % 2 == 0) continue;  // an open step, not a pocket
+            // The stretches of floor between outlines at some levels, by the innermost loop around
+            // them. Bodies that stand on a floor can part it into several pockets.
+            struct Stretch { double y, x0, x1; };
+            std::map<size_t, std::vector<Stretch>> floors;
+            const Section& cut = section_above(z);
+            const auto& [loops, outlines, depth] = cut;
+            std::vector<double> ends, cuts;
+            for (int k = 0; k < kLevels; ++k) {
+                const double y = level(y0, y1, k);
+                ends.clear();
+                for (const Outline& e : edges) e.crossings(y, ends);
+                std::sort(ends.begin(), ends.end());
+                cuts = ends;
+                for (const Outline& o : outlines) o.crossings(y, cuts);
+                std::sort(cuts.begin(), cuts.end());
+                for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+                    if (cuts[i + 1] - cuts[i] < 2 * kClear) continue;
+                    const std::array<double, 2> p{0.5 * (cuts[i] + cuts[i + 1]), y};
+                    if ((std::lower_bound(ends.begin(), ends.end(), p[0]) - ends.begin()) % 2 == 0) continue;
+                    int wall = -1;  // innermost loop; odd depth = void inside material
+                    for (size_t a = 0; a < outlines.size(); ++a)
+                        if (outlines[a].contains(p) && (wall < 0 || depth[a] > depth[wall]))
+                            wall = static_cast<int>(a);
+                    if (wall >= 0 && depth[wall] % 2) floors[wall].push_back({y, cuts[i], cuts[i + 1]});
+                }
+            }  // what is left over is an open step or lies under another body
 
-            const json& outer = loops[wall]["outer"];
-            bool known = false;  // several floor faces can share one pocket
-            for (auto& k : pockets)
-                if (std::fabs(k["z"].get<double>() - z) < 1e-4 &&
-                    point_in_loop(p.X(), p.Y(), k["outer"])) { known = true; break; }
-            if (known) continue;
-            json islands = json::array();
-            for (size_t a = 0; a < loops.size(); ++a)
-                if (depth[a] == depth[wall] + 1 &&
-                    point_in_loop(loops[a]["outer"][0][0], loops[a]["outer"][0][1], outer))
-                    islands.push_back(loops[a]["outer"]);
-            pockets.push_back(json{{"outer", outer}, {"holes", islands}, {"z", z}});
+            for (const auto& [wall, stretches] : floors) {
+                const Outline& around = outlines[wall];
+                bool known = false;  // several floor faces can share one pocket
+                for (size_t k = 0; k < pockets.size() && !known; ++k)
+                    known = std::fabs(pockets[k]["z"].get<double>() - z) < 1e-4 &&
+                            std::fabs(pocket_outlines[k].area - around.area) < 1e-3 * around.area &&
+                            pocket_outlines[k].contains(around.deep);
+                if (known) continue;
+
+                bool tested = false, blocked = false;
+                for (const Stretch& t : stretches) {
+                    const double in = std::min(0.5 * (t.x1 - t.x0), std::max(2 * kClear, 0.03 * (t.x1 - t.x0)));
+                    for (const double x : {0.5 * (t.x0 + t.x1), t.x0 + in, t.x1 - in}) {
+                        const std::array<double, 2> p{x, t.y};
+                        const auto touches = [&](const Outline& o) { return o.within(p, kClear); };
+                        if (blocked || std::any_of(edges.begin(), edges.end(), touches) ||
+                            std::any_of(outlines.begin(), outlines.end(), touches))
+                            continue;
+                        tested = true;
+                        blocked = covered(p, z);
+                    }
+                }
+                if (!tested || blocked) continue;
+
+                json islands = json::array();
+                for (size_t a = 0; a < loops.size(); ++a)
+                    if (depth[a] == depth[wall] + 1 && around.contains(outlines[a].deep))
+                        islands.push_back(loops[a]["outer"]);
+                pockets.push_back(json{{"outer", loops[wall]["outer"]}, {"holes", islands}, {"z", z}});
+                pocket_outlines.push_back(around);
+            }
         }
     }
     // Shallowest first: the stock over a low island goes before the pocket around it.

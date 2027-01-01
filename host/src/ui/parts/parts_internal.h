@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "source_problems.h"
+
 struct AppState;
 
 namespace ui {
@@ -106,12 +108,6 @@ struct Thumb {
     int w = 0, h = 0;
     std::string provenance;  // cad_render | product_image; empty for unknown
     double lastUse = 0.0;   // ImGui::GetTime() at the last draw lookup — LRU eviction key
-};
-
-// parts_search "notices" — per-site skip reasons (login_required etc.) so stubbed vendors
-// surface as a hint line instead of blank rows.
-struct Notice {
-    std::string site, reason, hint;
 };
 
 // vendors_health_status result row.
@@ -284,6 +280,8 @@ void doSearch(AppState& st);
 void loadMoreParts(AppState& st);
 void startLiveSearch(AppState& st);
 void pollLiveSearch(AppState& st);
+// Friendly name for a vendor's site key.
+std::string vendorLabelFor(const std::string& site);
 void pollQueue(AppState& st);
 void queueDownload(AppState& st, const PartsItem& item);
 void importQueuedArtifact(AppState& st, const std::string& id, const std::string& artifactPath);
@@ -307,6 +305,9 @@ void drawTaxonomyPane(AppState& st, float paneW);   // parts_taxonomy_pane.cpp (
 void drawFiltersBlock(AppState& st, float paneW);   // parts_filters.cpp (right pane + vendor strip)
 void drawResultsList(AppState& st);                 // parts_results.cpp
 void drawResultsGrid(AppState& st);                 // parts_results.cpp
+// One line above the results: how many web sources could not be searched, with the reasons
+// on hover and a Retry. Nothing when every source answered.
+void drawSourceProblemsLine(AppState& st);          // parts_results.cpp
 void drawPartDetails(AppState& st);
 void handlePartsSelectionKeys(AppState& st);
 int activeFilterCount();

@@ -37,6 +37,7 @@ smoke() {  # image, setup commands, path of AppRun
             root=\$(dirname '$3')
             sed -e \"s|^HERE=.*|HERE=\$root|\" -e '/--mcp/,\$d' '$3' > /tmp/apprun-env.sh
             . /tmp/apprun-env.sh
+            python3 -B /packaging/smoke_sidecars.py --payload \"\$root/usr/bin\" --only parts
             python3 -B /packaging/smoke_copilot.py --payload \"\$root/usr/bin\""; then
         echo "==> $1: OK"
     else

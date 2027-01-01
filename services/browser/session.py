@@ -235,6 +235,8 @@ def _exception_reason(exc: Exception) -> tuple[str, bool]:
                  or (isinstance(exc, OSError) and exc.errno in {
                      errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, socket.EAI_AGAIN})
                  or "net::ERR_CONNECTION_" in message)
+    if getattr(exc, "reason", "") in ("browser_helper_missing", "browser_helper_exited", "spawn_timeout"):
+        return "browser_unavailable", False  # our browser did not start: not the vendor's fault
     if timeout:
         return "timeout", True
     if (transient or isinstance(exc, (CefDaemonError, ImportError, socket.gaierror, ssl.SSLError))

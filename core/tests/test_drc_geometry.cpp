@@ -336,7 +336,7 @@ TEST_CASE("pour_islands counts the pads in a pour or within reach of its edge") 
         for (int i = 0; i < 40; ++i) {
             const double x = at(random), y = at(random);
             add_pad(b, pad("p" + std::to_string(i), "GND", x, y), "fp" + std::to_string(i));
-            bool inside = false, near = false;
+            bool inside = false, close = false;
             for (size_t e = 0; e < ring.size(); ++e) {
                 const double ax = ring[e][0], ay = ring[e][1];
                 const double bx = ring[(e + 1) % 12][0], by = ring[(e + 1) % 12][1];
@@ -345,9 +345,9 @@ TEST_CASE("pour_islands counts the pads in a pour or within reach of its edge") 
                 edge.kind = "seg";
                 edge.p1 = {ax, ay};
                 edge.p2 = {bx, by};
-                near = near || point_shape_distance(edge, {x, y}) <= std::hypot(0.4, 0.4) / 2.0 + 1.0;
+                close = close || point_shape_distance(edge, {x, y}) <= std::hypot(0.4, 0.4) / 2.0 + 1.0;
             }
-            expected += inside || near;
+            expected += inside || close;
         }
         REQUIRE(pour_islands(b, json::array())["GND"]["pads_on_pour"] == expected);
     }

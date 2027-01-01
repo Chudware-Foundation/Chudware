@@ -135,3 +135,10 @@ def test_socket_path_none_without_binary(monkeypatch):
 
 def test_client_singleton():
     assert cef_client.client() is cef_client.client()
+
+
+@pytest.mark.parametrize("reason", ["browser_helper_missing", "browser_helper_exited", "spawn_timeout"])
+def test_a_browser_that_will_not_start_is_not_the_vendors_fault(reason):
+    from services.browser import session
+    error = cef_client.CefDaemonError(f"{reason}: it timed out", reason)
+    assert session._exception_reason(error) == ("browser_unavailable", False)
