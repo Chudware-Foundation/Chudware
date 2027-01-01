@@ -30,6 +30,12 @@ std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<doub
                                                           double E_mpa, double nu, const FeaMaterials& materials,
                                                           const double* u, std::vector<double>* scatter = nullptr);
 
+// Von Mises stress of xx, yy, zz and three shears.
+inline double von_mises_of(const Eigen::Matrix<double, 6, 1>& s) {
+    return std::sqrt(0.5 * ((s[0] - s[1]) * (s[0] - s[1]) + (s[1] - s[2]) * (s[1] - s[2]) + (s[2] - s[0]) * (s[2] - s[0])) +
+                     3.0 * s.tail<3>().squaredNorm());
+}
+
 // Zienkiewicz-Zhu estimate of what a tet10 mesh leaves out of each shape in `shapes` (one after the
 // other, three values per node): the strain energy of the difference between its stress and the same
 // stress averaged at the nodes, over its own strain energy. About this fraction of a frequency squared
