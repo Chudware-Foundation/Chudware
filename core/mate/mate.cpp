@@ -15,6 +15,7 @@
 #include <functional>
 #include <set>
 #include <memory>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <sstream>
@@ -1516,25 +1517,202 @@ struct NullBlock {
     int rank = 0;
 };
 
+// The constraint rows of a group of mates, over the group's own columns.
+using Rows = Eigen::SparseMatrix<double, Eigen::RowMajor>;
+
+// Whether the smallest singular value of `rows` is certainly above `limit`. True is proven;
+// false only means that this test cannot tell.
+bool rows_independent(const Rows& rows, double limit) {
+    if (rows.rows() == 0) return true;
+    // Scaled, lengths and angles weigh the same. Shrinking columns only lowers singular values,
+    // and stretching rows by up to `stretch` raises them by at most that factor.
+    VectorXd shrink = VectorXd::Ones(rows.cols());
+    for (int r = 0; r < rows.outerSize(); ++r)
+        for (Rows::InnerIterator it(rows, r); it; ++it)
+            shrink(it.col()) = std::min(shrink(it.col()), 1.0 / std::abs(it.value()));
+    Rows even = rows * shrink.asDiagonal();
+    double stretch = 0.0;
+    for (int r = 0; r < even.outerSize(); ++r) {
+        const double length = even.row(r).norm();
+        stretch = std::max(stretch, 1.0 / length);
+        even.row(r) /= length;
+    }
+    // If this has a Cholesky factor, every eigenvalue of the Gram matrix exceeds `floor`. Its
+    // trace is the number of rows, which bounds the rounding.
+    const double n = static_cast<double>(rows.rows());
+    const double floor = std::max(std::pow(limit * stretch, 2),
+                                  n * n * Eigen::NumTraits<double>::epsilon());
+    MatrixXd gram = even * Rows(even.transpose());
+    gram.diagonal().array() -= floor;
+    return Eigen::LLT<Eigen::Ref<MatrixXd>>(gram).info() == Eigen::Success;
+}
+
+// The smallest singular values of `rows`, as many as `weak` has columns less those that are
+// zero. Motions in the space of `free` change only the rows `at`, by `weak`, and all others
+// change some row by at least `firm` times their length. Each free motion is combined with the
+// firm one that cancels most of its change. Empty if that was not accurate.
+VectorXd weak_singular_values(const Rows& rows, const std::vector<int>& at, const MatrixXd& weak,
+                              const MatrixXd& free, double firm) {
+    const Eigen::SparseMatrix<double> across = rows.transpose();
+    Eigen::SparseMatrix<double> normal = across * rows;
+    for (int i = 0; i < normal.cols(); ++i) normal.coeffRef(i, i) += 1e-2 * firm;
+    const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(normal);
+    if (ldlt.info() != Eigen::Success) return {};
+    MatrixXd left = MatrixXd::Zero(rows.rows(), at.size());
+    for (size_t i = 0; i < at.size(); ++i) left(at[i], i) = 1.0;
+    for (int pass = 0; pass < 50; ++pass) {
+        MatrixXd pull = across * left;
+        pull -= free * (free.transpose() * pull);
+        if (pull.norm() <= 1e-2 * firm * left.colwise().norm().minCoeff())
+            return Eigen::JacobiSVD<MatrixXd>(
+                       Eigen::HouseholderQR<MatrixXd>(left).matrixQR().topRows(at.size())
+                           .template triangularView<Eigen::Upper>() * weak)
+                .singularValues();
+        left -= rows * ldlt.solve(pull);
+    }
+    return {};
+}
+
 // Return the same accepted constraint rank used to classify redundant/conflicting mates.
 // When `blocks` is given it receives the final constraint blocks, whose rows' null space is
 // the free motion the rank leaves over.
-int classify_mates(std::vector<Builders>& builders, const VectorXd& x, double tol,
-                   std::vector<std::string>& redundant,
-                   std::vector<std::string>& conflicting,
-                   std::vector<NullBlock>* blocks = nullptr) {
+//
+// The rank of a group is the number of singular values of its rows above a fixed tolerance.
+// With `quick` most of them are counted without a factorization: a row that clearly moves
+// something the rows before it leave free adds one. nullopt if that could not be proven.
+std::optional<int> classify_mates(const std::vector<Builders>& builders, const VectorXd& x,
+                                  double tol, bool quick, std::vector<std::string>& redundant,
+                                  std::vector<std::string>& conflicting,
+                                  std::vector<NullBlock>* blocks) {
     const double rtol = std::max(1e-6, 1e3 * tol);
     const double rank_tol = std::max(1e-9, tol);
+    constexpr double kClear = 1e-3;
+    const double firm = std::max(1e-5, 100 * rank_tol);
+    using RowId = std::pair<int, int>;  // mate, row of its Jacobian
     struct Group {
         std::vector<int> columns;  // sorted global variable indices
-        MatrixXd rows;
+        std::vector<int> mates;    // the accepted ones, whose rows are stacked in this order
         int rank = 0;
+        // quick only
+        std::vector<RowId> clear;  // independent rows
+        std::vector<RowId> weak;   // rows that barely move anything the clear ones leave free
+        MatrixXd free;             // what those leave free: orthonormal columns
+        double noise = 0.0;        // squared length of the other rows along `free`
     };
     std::vector<Group> groups;
     groups.reserve(builders.size());
     std::vector<int> owner(x.size(), -1);
     std::vector<int> local_column(x.size(), -1);
-    for (auto& b : builders) {
+    std::vector<MatrixXd> jacobians(builders.size());
+    const auto number_columns = [&](const std::vector<int>& columns) {
+        for (size_t i = 0; i < columns.size(); ++i) local_column[columns[i]] = static_cast<int>(i);
+    };
+    const auto stacked = [&](const Group& group) {
+        number_columns(group.columns);
+        Eigen::Index row = 0;
+        for (int mate : group.mates) row += jacobians[mate].rows();
+        MatrixXd out = MatrixXd::Zero(row, group.columns.size());
+        row = 0;
+        for (int mate : group.mates) {
+            const std::vector<int>& idx = builders[mate].builder->idx();
+            for (size_t i = 0; i < idx.size(); ++i)
+                out.col(local_column[idx[i]]).segment(row, jacobians[mate].rows())
+                    = jacobians[mate].col(static_cast<int>(i));
+            row += jacobians[mate].rows();
+        }
+        return out;
+    };
+    const auto sparse = [&](const std::vector<RowId>& ids, const std::vector<int>& columns) {
+        number_columns(columns);
+        std::vector<Eigen::Triplet<double>> entries;
+        for (size_t r = 0; r < ids.size(); ++r) {
+            const auto [mate, row] = ids[r];
+            const std::vector<int>& idx = builders[mate].builder->idx();
+            for (size_t i = 0; i < idx.size(); ++i)
+                if (jacobians[mate](row, i) != 0.0)
+                    entries.emplace_back(r, local_column[idx[i]], jacobians[mate](row, i));
+        }
+        Rows out(ids.size(), columns.size());
+        out.setFromTriplets(entries.begin(), entries.end());
+        return out;
+    };
+    // Adds the rows of the last mate of `group`, made of the groups `touched`, to its rank.
+    const auto add_quickly = [&](Group& group, const std::vector<int>& touched) {
+        const int mate = group.mates.back(), before = group.rank;
+        const int n = static_cast<int>(group.columns.size());
+        number_columns(group.columns);
+        group.free = MatrixXd::Zero(n, n - static_cast<int>(group.clear.size()));
+        Eigen::Index at = 0;
+        for (int id : touched) {
+            const Group& part = groups[id];
+            for (size_t i = 0; i < part.columns.size(); ++i)
+                group.free.row(local_column[part.columns[i]]).segment(at, part.free.cols())
+                    = part.free.row(static_cast<int>(i));
+            at += part.free.cols();
+        }
+        for (int column : group.columns)
+            if (owner[column] < 0) group.free(local_column[column], at++) = 1.0;
+
+        std::vector<RowId> added;
+        for (int r = 0; r < jacobians[mate].rows(); ++r) added.emplace_back(mate, r);
+        const MatrixXd along = sparse(added, group.columns) * group.free;
+        if (!along.allFinite()) return false;
+        int cleared = 0;
+        if (along.cols() > 0) {
+            const Eigen::ColPivHouseholderQR<MatrixXd> qr(along.transpose());
+            const Eigen::Index most = std::min(along.rows(), along.cols());
+            while (cleared < most && std::abs(qr.matrixQR()(cleared, cleared)) > kClear) ++cleared;
+            const auto& order = qr.colsPermutation().indices();
+            for (int i = 0; i < along.rows(); ++i)
+                (i < cleared ? group.clear : group.weak).emplace_back(mate, order(i));
+            if (cleared > 0) {
+                group.free.applyOnTheRight(qr.householderQ().setLength(cleared));
+                group.free = group.free.rightCols(group.free.cols() - cleared).eval();
+            }
+        }
+        MatrixXd weak = sparse(group.weak, group.columns) * group.free;
+        std::vector<RowId> kept;
+        for (size_t i = 0; i < group.weak.size(); ++i) {
+            const double length2 = weak.row(i).squaredNorm();
+            if (length2 <= std::pow(1e-2 * rank_tol, 2)) {
+                group.noise += length2;
+                continue;
+            }
+            weak.row(kept.size()) = weak.row(i).eval();
+            kept.push_back(group.weak[i]);
+        }
+        group.weak = std::move(kept);
+        weak.conservativeResize(group.weak.size(), Eigen::NoChange);
+        if (group.noise > std::pow(0.1 * rank_tol, 2)) return false;
+        group.rank = static_cast<int>(group.clear.size());
+        if (weak.norm() > 0.5 * rank_tol) {
+            std::vector<RowId> all;
+            std::vector<int> place;
+            for (int m : group.mates)
+                for (int r = 0; r < jacobians[m].rows(); ++r) {
+                    if (std::find(group.weak.begin(), group.weak.end(), RowId(m, r)) != group.weak.end())
+                        place.push_back(static_cast<int>(all.size()));
+                    all.emplace_back(m, r);
+                }
+            // `weak` in the order of `place`
+            std::vector<RowId> in_order;
+            for (int r : place) in_order.push_back(all[r]);
+            weak = sparse(in_order, group.columns) * group.free;
+            const VectorXd values = weak_singular_values(sparse(all, group.columns), place, weak,
+                                                         group.free, firm);
+            bool sure = values.size() > 0;
+            for (double value : values) {
+                if (value > 0.7 * rank_tol && value < 1.4 * rank_tol) sure = false;
+                if (value > rank_tol) ++group.rank;
+            }
+            if (!sure) group.rank = matrix_rank_abs(stacked(group), rank_tol);
+        }
+        // The final check covers the clear rows of accepted mates only.
+        return group.rank > before || cleared == 0
+            || rows_independent(sparse(group.clear, group.columns), firm);
+    };
+    for (size_t k = 0; k < builders.size(); ++k) {
+        const Builders& b = builders[k];
         if (b.builder->idx_size() == 0) continue;
         const std::vector<int>& idx = b.builder->idx();
         // sub-vector x[idx]
@@ -1548,42 +1726,34 @@ int classify_mates(std::vector<Builders>& builders, const VectorXd& x, double to
             if (owner[column] >= 0) touched.push_back(owner[column]);
         std::sort(touched.begin(), touched.end());
         touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
-        std::vector<int> columns(idx.begin(), idx.end());
-        Eigen::Index prior_rows = 0;
-        int base_rank = 0;
+        Group joined;
+        joined.columns.assign(idx.begin(), idx.end());
+        const auto append = [](auto& to, const auto& from) {
+            to.insert(to.end(), from.begin(), from.end());
+        };
         for (int id : touched) {
             const Group& group = groups[id];
-            columns.insert(columns.end(), group.columns.begin(), group.columns.end());
-            prior_rows += group.rows.rows();
-            base_rank += group.rank;
+            append(joined.columns, group.columns);
+            append(joined.mates, group.mates);
+            append(joined.clear, group.clear);
+            append(joined.weak, group.weak);
+            joined.rank += group.rank;
+            joined.noise += group.noise;
         }
-        std::sort(columns.begin(), columns.end());
-        columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
-        MatrixXd candidate;
-        int new_rank = base_rank;
+        std::sort(joined.columns.begin(), joined.columns.end());
+        joined.columns.erase(std::unique(joined.columns.begin(), joined.columns.end()),
+                             joined.columns.end());
+        joined.mates.push_back(static_cast<int>(k));
+        const int base_rank = joined.rank;
         // Rank cannot exceed the number of columns. Once these groups already
         // span every variable, this mate cannot add rank; only its residual can
         // distinguish redundant from conflicting. Rejected mates change no group.
-        if (base_rank < static_cast<int>(columns.size())) {
-            const MatrixXd Jb = b.jfunc(xsub);
-            for (size_t i = 0; i < columns.size(); ++i)
-                local_column[columns[i]] = static_cast<int>(i);
-
-            candidate = MatrixXd::Zero(prior_rows + Jb.rows(), columns.size());
-            Eigen::Index row = 0;
-            for (int id : touched) {
-                const Group& group = groups[id];
-                for (size_t i = 0; i < group.columns.size(); ++i)
-                    candidate.col(local_column[group.columns[i]]).segment(row, group.rows.rows())
-                        = group.rows.col(static_cast<int>(i));
-                row += group.rows.rows();
-            }
-            for (size_t i = 0; i < idx.size(); ++i)
-                candidate.col(local_column[idx[i]]).tail(Jb.rows()) = Jb.col(static_cast<int>(i));
-            new_rank = matrix_rank_abs(candidate, rank_tol);
+        if (base_rank < static_cast<int>(joined.columns.size())) {
+            jacobians[k] = b.jfunc(xsub);
+            if (!quick) joined.rank = matrix_rank_abs(stacked(joined), rank_tol);
+            else if (!add_quickly(joined, touched)) return std::nullopt;
         }
-        const int gained = new_rank - base_rank;
-        if (gained <= 0) {
+        if (joined.rank <= base_rank) {
             const VectorXd rb = b.rfunc(xsub);
             if (rb.size() > 0 && rb.cwiseAbs().maxCoeff() > rtol)
                 conflicting.push_back(b.mid);
@@ -1594,24 +1764,18 @@ int classify_mates(std::vector<Builders>& builders, const VectorXd& x, double to
             // Rejected mates must not merge groups or contribute rows later.
             const int accepted = touched.empty() ? static_cast<int>(groups.size()) : touched.front();
             if (touched.empty()) groups.emplace_back();
-            for (int id : touched) {
-                if (id == accepted) continue;
-                groups[id].columns.clear();
-                groups[id].rows.resize(0, 0);
-                groups[id].rank = 0;
-            }
-            Group& group = groups[accepted];
-            group.columns = std::move(columns);
-            group.rows = std::move(candidate);
-            group.rank = new_rank;
-            for (int column : group.columns) owner[column] = accepted;
+            for (int id : touched) groups[id] = Group{};
+            for (int column : joined.columns) owner[column] = accepted;
+            groups[accepted] = std::move(joined);
         }
     }
     int rank = 0;
-    for (Group& group : groups) {
+    for (const Group& group : groups) {
+        // Rows that are independent together were so without the later ones too.
+        if (quick && !rows_independent(sparse(group.clear, group.columns), firm)) return std::nullopt;
         rank += group.rank;
         if (blocks && !group.columns.empty())
-            blocks->push_back({std::move(group.columns), std::move(group.rows), group.rank});
+            blocks->push_back({group.columns, stacked(group), group.rank});
     }
     return rank;
 }
@@ -2414,8 +2578,15 @@ MateSolveResult solve_mates(const json& components, const json& mates,
         // A separate relative QR cutoff on the mixed mm/radian Jacobian discarded
         // weak pivots of offset rigid chains and invented free motion. Reuse the
         // classifier's accepted rank, without another global Jacobian/factorization.
-        dof -= classify_mates(builders, x, eff_tol, redundant, conflicting,
-                              free_motion ? &null_blocks : nullptr);
+        std::vector<NullBlock>* blocks = free_motion ? &null_blocks : nullptr;
+        auto rank = classify_mates(builders, x, eff_tol, true, redundant, conflicting, blocks);
+        if (!rank) {
+            redundant.clear();
+            conflicting.clear();
+            null_blocks.clear();
+            rank = classify_mates(builders, x, eff_tol, false, redundant, conflicting, blocks);
+        }
+        dof -= *rank;
     }
 
     auto in_set = [](const std::vector<std::string>& s, const std::string& v) {
