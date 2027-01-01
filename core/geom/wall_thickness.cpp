@@ -59,7 +59,7 @@ struct TouchingBall {
     const double* p;
     const double* normal;
     double start;
-    std::vector<Near>& near;
+    std::vector<Near>& close;
     double center[3] = {}, radius2 = 0;
     double reach = 0;
     int64_t best = -1;
@@ -67,8 +67,8 @@ struct TouchingBall {
     double open = std::numeric_limits<double>::infinity();
 
     TouchingBall(const double* point, const double* n, double r, std::vector<Near>& found)
-        : p(point), normal(n), start(r), near(found) {
-        near.clear();
+        : p(point), normal(n), start(r), close(found) {
+        close.clear();
         shrink(start);
     }
 
@@ -84,13 +84,13 @@ struct TouchingBall {
         if (id == best || !(nd > 1e-12)) return;
         const double r = dot3(d, d) / (2.0 * nd);
         if (r > reach) return;
-        if (near.size() == kMostNear) {
-            near.erase(std::remove_if(near.begin(), near.end(), [&](const Near& sample) {
+        if (close.size() == kMostNear) {
+            close.erase(std::remove_if(close.begin(), close.end(), [&](const Near& sample) {
                 return sample.radius > reach;
-            }), near.end());
-            if (near.size() > kMostNear / 2) return give_up();
+            }), close.end());
+            if (close.size() > kMostNear / 2) return give_up();
         }
-        near.push_back({id, q, r});
+        close.push_back({id, q, r});
         if (r >= best_radius) return;
         best = id;
         best_radius = r;
@@ -112,7 +112,7 @@ struct TouchingBall {
 
     // Whether the shrinking ball ends at `best`.
     bool certain() const {
-        return open <= reach && std::count_if(near.begin(), near.end(), [&](const Near& sample) {
+        return open <= reach && std::count_if(close.begin(), close.end(), [&](const Near& sample) {
             return sample.radius <= open;
         }) == 1;
     }
@@ -675,9 +675,9 @@ public:
     }
 
     // nearest() among the samples that touching() found.
-    int64_t nearest_of(const std::vector<TouchingBall::Near>& near, const double q[3], double best2) const {
+    int64_t nearest_of(const std::vector<TouchingBall::Near>& close, const double q[3], double best2) const {
         int64_t best = -1;
-        for (const auto& sample : near) {
+        for (const auto& sample : close) {
             const double d = distance2(sample.pos, q);
             if (d < best2 || (d == best2 && best >= 0 &&
                               std::pair(membership_[sample.id], int64_t{sample.id}) <
@@ -1104,7 +1104,7 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
         const NormalBins blockers(blocker_pos, blocker_nrm, separation);
         struct Search {
             int64_t wall = -1;  // a sample across from the one before
-            std::vector<TouchingBall::Near> near;
+            std::vector<TouchingBall::Near> close;
             int skip = 0;  // the samples around one in a round wall are in it too
         };
         for_chunks<Search>(nq, [&](std::size_t at, Search& last) {
@@ -1116,7 +1116,7 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
             for (double& c : n) c /= nl;
             NormalBins::Cells cells;
             blockers.candidates(n, separation, cells);
-            TouchingBall ball(p, n, r0, last.near);
+            TouchingBall ball(p, n, r0, last.close);
             if (last.skip > 0) {
                 --last.skip;
                 ball.give_up();
@@ -1136,7 +1136,7 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
                 const double c[3] = {p[0] - n[0] * r, p[1] - n[1] * r, p[2] - n[2] * r};
                 const double inside2 = r * r * kInside * kInside;
                 const int64_t k = exact && r <= ball.reach
-                    ? blockers.nearest_of(ball.near, c, inside2)
+                    ? blockers.nearest_of(ball.close, c, inside2)
                     : blockers.nearest(c, inside2, cells, n, cos_sep, last.wall);
                 if (k < 0) break;
                 const float* q = &blocker_pos[3 * static_cast<std::size_t>(k)];
