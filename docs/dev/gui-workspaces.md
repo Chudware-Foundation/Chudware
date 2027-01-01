@@ -146,7 +146,8 @@ during a form. Equations can also be popped out; `view_prefs.equations_float` re
   and a steer the agent already read stays put with a toast. Queued messages offer Edit / Send
   now / Cancel. The actions are always drawn at a resting ink and brighten on hover.
 - Scenarios: `copilot_ui`, `copilot_showcase`, `chat_inline`, `chat_evidence`, `composer_spell`,
-  `projectchat`, `steerstatus`, `toolnest` (the nested sub-agent / Eval transcript). Run them with
+  `projectchat`, `steerstatus`, `toolnest` (the nested sub-agent / Eval transcript), `chatstore` (chats
+  that stay in their session files until they are opened; self-checking). Run them with
   `CHUDWARE_ENGINE_DAEMON=0` and isolated
   `HOME`/XDG paths; parallel runs need distinct `CHUDWARE_SESSIONS_DIR` values and displays.
 - `copilot_showcase` is the offline visual tour of the column (transcript rows, pinned queued

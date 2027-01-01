@@ -27,7 +27,10 @@ public:
     ~Overlays();
 
     // (Re)build GPU buffers from the document tessellation. Requires a current GL context.
-    bool setDoc(const DocMesh& doc, std::string& err);
+    // `shared`, when given, has just been set from the same document: the highlights draw from its
+    // buffers instead of uploading the geometry again. Its next setDoc() must be followed by one
+    // here.
+    bool setDoc(const DocMesh& doc, std::string& err, const IdPass* shared = nullptr);
     // Goes up with every setDoc: the same face keys may now stand for other geometry.
     uint64_t docGeneration() const { return docGeneration_; }
 
@@ -151,7 +154,7 @@ private:
         std::vector<int> faceCounts;
         std::vector<const void*> faceOffsets;
     };
-    BatchBuffer bodyVbo_, bodyEbo_;  // geometry of every body
+    BatchBuffer bodyVbo_, bodyEbo_;  // geometry of every body; empty while an IdPass shares its own
     void appendFaceRange(const FaceBuf& face);
     void drawFaceRanges(const BodyBuf& body, const std::vector<int>& counts,
                         const std::vector<const void*>& offsets);

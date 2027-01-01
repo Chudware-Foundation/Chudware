@@ -431,6 +431,131 @@ bool projectChatEndFrame(AppState& st, int dw, int dh, const char* screenshotPat
     return true;
 }
 
+// CHUDWARE_SHOT=chatstore: saved chats stay in their session files until something needs them
+// (ui/copilot/saved_sessions.h). Seeds a private store, then checks what is in memory, that
+// opening, changing, renaming, forking and deleting behave as if everything were, and that no
+// session file is written without a reason. One tick; a failed check exits non-zero.
+void chatStoreTick(AppState& st) {
+    static bool done = false;
+    const char* mode = std::getenv("CHUDWARE_SHOT");
+    if (done || !st.shot || !mode || std::strcmp(mode, "chatstore") != 0 || st.frame < 5) return;
+    done = true;
+    namespace fs = std::filesystem;
+    bool failed = false;
+    auto check = [&](const char* name, bool ok) {
+        std::printf("chatstore: %s %s\n", ok ? "PASS" : "FAIL", name);
+        failed |= !ok;
+    };
+    auto finish = [&] {
+        std::printf("chatstore: %s\n", failed ? "FAILED" : "ok");
+        std::fflush(nullptr);
+        if (failed) std::_Exit(EXIT_FAILURE);
+    };
+    if (std::getenv("CHUDWARE_SESSIONS_DIR")) {   // the checks rewrite the store
+        check("private_store", false);
+        return finish();
+    }
+    const std::string store = ui::chatSessionsDir();
+    auto path = [&](const std::string& id) { return store + "/" + id + ".json"; };
+    auto read = [&](const std::string& id) {
+        std::ifstream in(path(id), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto find = [&](const std::string& id) -> Conversation* {
+        const int i = pchatConvIndex(st, id);
+        return i < 0 ? nullptr : &st.conversations[i];
+    };
+    auto onDisk = [&](const std::string& id) { const auto* c = find(id); return c && c->onDisk; };
+    auto open = [&](const std::string& id) { ui::switchConversation(st, pchatConvIndex(st, id)); };
+    auto tick = [&] { ui::maybePersistChatHistoryDebounced(st, false); };
+
+    const std::vector<std::string> ids = {"cs1", "cs2", "cs3", "cs4", "cs5"};
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const double ts = 1.7e9 + 100.0 * (double)i;
+        nlohmann::json reply = {{"u", false}, {"t", "Done, part " + ids[i] + "."}, {"ts", ts + 5},
+                                {"activity", nlohmann::json::array({{{"rk", 3}, {"stage", "tool"},
+                                    {"title", "add_features"}, {"status", "done"}}})}};
+        std::ofstream(path(ids[i]), std::ios::trunc) << nlohmann::json{
+            {"id", ids[i]}, {"title", "Part " + ids[i]}, {"project", store},
+            {"msgs", nlohmann::json::array({{{"u", true}, {"t", "Make " + ids[i]}, {"ts", ts}}, reply})}}
+            .dump(1);
+    }
+    std::ofstream(store + "/index.json", std::ios::trunc)
+        << nlohmann::json{{"version", 3}, {"active", "cs1"}, {"order", ids}, {"session_seq", 5}}.dump();
+
+    ui::loadChatHistory(st);
+    check("files_in_another_form_are_loaded", !onDisk("cs2") && find("cs2")->msgs.size() == 2);
+    ui::flushChatPersistence(st);   // brings every file into the app's own form
+    std::map<std::string, std::string> before;
+    for (const auto& id : ids) before[id] = read(id);
+
+    for (const char* name : {"read_then_left_in_files", "left_in_files_from_the_cache"}) {
+        ui::loadChatHistory(st);
+        const auto* c = find("cs2");
+        check(name, !onDisk("cs1") && onDisk("cs2") && onDisk("cs5") && c->msgs.empty() &&
+                        c->diskMsgs == 2 && c->diskLastTs == 1.7e9 + 105 && st.chat.size() == 2);
+        ui::flushChatPersistence(st);
+    }
+    {   // A number only the cache can have given: an unchanged file is not read again.
+        const std::string cache = store + "/saved_sessions.cache";
+        std::ifstream in(cache);
+        auto root = nlohmann::json::parse(in, nullptr, false);
+        in.close();
+        if (root.is_object() && root.contains("sessions") && root["sessions"].contains("cs3")) {
+            root["sessions"]["cs3"]["messages"] = 77;
+            std::ofstream(cache, std::ios::trunc) << root.dump();
+        }
+        ui::loadChatHistory(st);
+        check("unchanged_file_is_not_read", onDisk("cs3") && find("cs3")->diskMsgs == 77);
+        ui::flushChatPersistence(st);
+    }
+    check("nothing_rewritten", std::all_of(ids.begin(), ids.end(),
+                                           [&](const auto& id) { return read(id) == before[id]; }));
+
+    open("cs2");
+    check("opening_reads_the_messages", st.chat.size() == 2 && st.chat[1].text == "Done, part cs2." &&
+                                            st.chat[1].activity.size() == 1);
+    open("cs3");
+    tick();
+    check("unchanged_chat_goes_back_to_its_file", onDisk("cs2") && onDisk("cs1"));
+
+    open("cs2");
+    st.chat[1].activity[0].expanded = true;   // shown, but not part of the file
+    open("cs3");
+    tick();
+    check("opened_row_is_kept", !onDisk("cs2") && find("cs2")->msgs[1].activity[0].expanded);
+    if (auto* msgs = conversationMsgs(st, "cs4")) msgs->back().text += " Late.";
+    tick();
+    ui::flushChatPersistence(st);
+    check("late_change_is_saved", !onDisk("cs4") && read("cs4").find("part cs4. Late.") != std::string::npos);
+
+    ui::renameConversation(st, pchatConvIndex(st, "cs5"), "Renamed");
+    ui::flushChatPersistence(st);
+    const auto renamed = nlohmann::json::parse(read("cs5"), nullptr, false);
+    check("rename_keeps_the_messages", renamed.value("title", std::string()) == "Renamed" &&
+                                           renamed["msgs"] == nlohmann::json::parse(before["cs5"])["msgs"]);
+
+    ui::loadChatHistory(st);
+    { std::ofstream(path("cs2"), std::ios::trunc) << "{\"broken"; }
+    const std::string active = st.activeConvId();
+    open("cs2");
+    ui::flushChatPersistence(st);
+    check("unreadable_chat_is_refused_and_left_alone",
+          st.activeConvId() == active && onDisk("cs2") && read("cs2") == "{\"broken");
+    { std::ofstream(path("cs2"), std::ios::trunc) << before["cs2"]; }
+
+    const int fork = ui::forkConversation(st, pchatConvIndex(st, "cs4"));
+    check("fork_copies_the_messages", fork >= 0 && st.chat.size() == 2 &&
+                                          st.chat[1].text == "Done, part cs4. Late.");
+    ui::closeConversation(st, pchatConvIndex(st, "cs5"));
+    ui::flushChatPersistence(st);
+    check("delete_removes_the_file", !fs::exists(path("cs5")) && !find("cs5"));
+    ui::loadChatHistory(st);
+    check("the_rest_is_still_there", find("cs1") && find("cs2") && find("cs3") && find("cs4") &&
+                                         !find("cs5") && read("cs1") == before["cs1"]);
+    finish();
+}
+
 // Drive the real per-conversation event/result drain without a provider. The injected
 // envelopes are the translated OMP manual_compaction_start/end and context_update frames.
 static struct CompactUiShot {

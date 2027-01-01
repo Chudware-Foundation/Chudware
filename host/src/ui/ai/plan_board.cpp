@@ -65,12 +65,7 @@ const std::vector<ChatMsg>* pbMsgsForConv(const AppState& st, const std::string&
 }
 
 std::vector<ChatMsg>* pbMsgsForConv(AppState& st, const std::string& convId) {
-    if (st.activeConv >= 0 && st.activeConv < (int)st.conversations.size() &&
-        st.conversations[st.activeConv].id == convId)
-        return &st.chat;
-    for (auto& c : st.conversations)
-        if (c.id == convId) return &c.msgs;
-    return nullptr;
+    return conversationMsgs(st, convId);
 }
 
 // The "current" plan = the newest message carrying one (later turns supersede).
