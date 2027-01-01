@@ -190,6 +190,10 @@ void featureTreeSetSavedPath(AppState& st, const std::string& docId, const std::
 std::string featureTreeOpenProgress();
 // Per frame: keep the status line's "Opening …  N s" readout counting while an open builds.
 void featureTreeTickOpenProgress(AppState& st);
+// The same readout for an open that another panel runs (a KiCad file). Ending it puts the status
+// line back; the caller reports the outcome.
+uint64_t featureTreeBeginOpen(AppState& st, const std::string& path);
+void featureTreeEndOpen(AppState& st, uint64_t ticket);
 
 // Explicitly discard a conflicting legacy mirror and replace it with its published snapshot.
 void reloadLegacyHandoffConflict(AppState& st, const std::string& docId, const std::string& path);
