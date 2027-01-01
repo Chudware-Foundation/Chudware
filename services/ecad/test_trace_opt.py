@@ -396,6 +396,60 @@ def test_drc_measures_every_pair_that_is_too_close():
         assert len(found) == len(close) and set(found) == close
 
 
+def test_the_guard_finds_what_a_check_of_the_whole_board_finds():
+    """It compares a change with arrays of bounds, which must follow the changes that stay."""
+    rng = random.Random(7)
+    verdicts = set()
+    for _ in range(12):
+        pick = lambda: [rng.uniform(1, 19), rng.uniform(1, 19)]  # noqa: E731
+        b = _board_with_corner_and_z0()
+        b["rules"]["clearance"] = 0.3
+        b["tracks"] = [_seg(f"t{i}", pick(), pick(), rng.choice("ABCD"), 0.1) for i in range(6)]
+        guard = trace_opt._Guard(b)
+        for n in range(6, 40):
+            old = rng.sample(b["tracks"], rng.choice([0, 1, 2]))
+            at = pick()
+            new = [{**t, rng.choice(["p1", "p2"]): pick()} for t in old]
+            new.append(_seg(f"t{n}", at, [at[0] + rng.uniform(-2, 2), at[1]], rng.choice("ABCD"), 0.1))
+            kept = [t for t in b["tracks"] if all(t is not o for o in old)]
+            keys = [{trace_opt._viol_key(v) for v in _error_drc({**b, "tracks": tracks})}
+                    for tracks in (b["tracks"], kept + new)]
+            worse = bool(keys[1] - keys[0])
+            assert guard.new_errors(old, new) == worse
+            verdicts.add(worse)
+            if not worse or rng.random() < 0.3:
+                guard.keep(old, new)
+                b["tracks"] = kept + new
+    assert verdicts == {True, False}
+
+
+def test_teardrops_on_a_large_board_do_not_go_through_every_track_each_time(monkeypatch):
+    """Each teardrop measured, numbered and sorted all tracks again: 9 s for 500 parts."""
+    def board(n: int) -> dict:
+        b = schema.new_board("many")
+        b["footprints"] = [_fp(f"f{i}", [4.0 * i, 0], [_smd_pad(f"p{i}", [0, 0], f"N{i}")])
+                           for i in range(n)]
+        b["tracks"] = [_seg(f"t{i + 1}", [4.0 * i, 0], [4.0 * i, 9], f"N{i}") for i in range(n)]
+        return b
+
+    calls = 0
+    measure = trace_opt._Guard._measure
+
+    def counted(t):
+        nonlocal calls
+        calls += 1
+        return measure(t)
+
+    monkeypatch.setattr(trace_opt._Guard, "_measure", staticmethod(counted))
+    ids = []
+    monkeypatch.setattr(schema, "next_id", lambda doc, prefix, real=schema.next_id:
+                        ids.append(prefix) or real(doc, prefix))
+    result = optimize_traces(board(150))
+    assert result["report"]["teardrops"] == 150
+    assert [t["id"] for t in result["doc"]["tracks"]] == sorted(f"t{i + 1}" for i in range(300))
+    assert calls <= 4 * 150 and len(ids) <= 2
+
+
 if __name__ == "__main__":
     # Allow `python -m services.ecad.test_trace_opt` without pytest.
     test_corner_rounding_and_drc()

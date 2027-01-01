@@ -630,11 +630,12 @@ def ratsnest(board: dict) -> list[dict]:
 
 # ── main entry point ───────────────────────────────────────────────────────────────
 
-def run_drc(board: dict) -> list[dict]:
+def run_drc(board: dict, unrouted: bool = True) -> list[dict]:
     """Run the DRC rule catalog (``pcb_schema.md`` §6) over a board document.
 
     Pure + advisory: returns a deterministic, sorted list of violations; never raises on a bad
     board, never mutates the input. Net-aware: same-net copper never raises a clearance violation.
+    ``unrouted=False`` leaves out the warnings for the airwires, which take the most time.
     """
     out: list[dict] = []
     if not schema.is_board(board):
@@ -758,7 +759,7 @@ def run_drc(board: dict) -> list[dict]:
                     f"(< {edge_min:.4g}mm)"))
 
     # ── unrouted: one warning per remaining ratsnest airwire ──
-    for air in ratsnest(board):
+    for air in ratsnest(board) if unrouted else ():
         out.append(_violation(
             "unrouted", "warning",
             [(air["p1"][0], air["p1"][1], "F.Cu"), (air["p2"][0], air["p2"][1], "F.Cu")],
