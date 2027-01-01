@@ -773,6 +773,7 @@ void sketchStallTick(AppState& st) {
             return;
         }
         if (!heldFor(settled(st), 20)) { timedOut("the Fillet form"); return; }
+        if (!st.renderer->reusedFrame()) { fail("an idle form redraws the 3D view every frame"); return; }
         enter("pm_pick", FormPick, /*gate=*/false);
         return;
 

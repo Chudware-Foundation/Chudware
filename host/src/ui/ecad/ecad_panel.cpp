@@ -1482,6 +1482,11 @@ void ecadEditorLoadResponse(const nlohmann::json& resp) {
     }
 }
 
+int ecadLoadedRevision(const std::string& docId) {
+    const EcadEditorState* es = stateForDoc(docId);
+    return es && es->mirror.hasDoc() ? es->mirror.revision() : -1;
+}
+
 // Called from layout.cpp's Electronics branch of drawLeftPane, BEFORE drawEcadEditor runs this same
 // frame — so route state() to the active ECAD tab here too (drawEcadEditor does it again a few lines
 // later; both are idempotent, g_app just needs to point at the live AppState before state() is used).

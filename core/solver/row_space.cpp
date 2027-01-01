@@ -1,6 +1,7 @@
 #include "row_space.h"
 
 #include <Eigen/OrderingMethods>
+#include <Eigen/SVD>
 
 #include <algorithm>
 #include <cmath>
@@ -8,6 +9,71 @@
 #include <utility>
 
 namespace chudware::solver {
+
+Svd checked_svd(const Eigen::MatrixXd& A, unsigned options) {
+    const auto parts = [&](const auto& svd) {
+        return Svd{svd.computeU() ? Eigen::MatrixXd(svd.matrixU()) : Eigen::MatrixXd(),
+                   svd.matrixV(), svd.singularValues()};
+    };
+    if (A.size() == 0) return parts(Eigen::JacobiSVD<Eigen::MatrixXd>(A, options));
+    Svd fast = parts(Eigen::BDCSVD<Eigen::MatrixXd>(A, options));
+    const Eigen::Index k = fast.S.size();
+    const double slack = 1e-12 * fast.S(0);
+    // Written so that a value that is not a number fails.
+    const auto orthonormal = [](const Eigen::MatrixXd& Q) {
+        return (Q.transpose() * Q - Eigen::MatrixXd::Identity(Q.cols(), Q.cols())).norm() <= 1e-12;
+    };
+    const auto right = [&] {
+        if (!orthonormal(fast.V)) return false;
+        const Eigen::MatrixXd image = A * fast.V.leftCols(k);
+        if (fast.U.size())
+            return orthonormal(fast.U)
+                && (image - fast.U.leftCols(k) * fast.S.asDiagonal()).norm() <= slack;
+        // Without U: the columns of A V are at right angles, and as long as S says.
+        const Eigen::MatrixXd products = image.transpose() * image;
+        const Eigen::VectorXd length = products.diagonal().cwiseSqrt();
+        for (Eigen::Index j = 0; j < k; ++j) {
+            if (!(std::abs(length(j) - fast.S(j)) <= slack)) return false;
+            for (Eigen::Index i = 0; i < j; ++i)
+                if (!(std::abs(products(i, j)) <= slack * std::max(length(i), length(j))))
+                    return false;
+        }
+        return true;
+    };
+    return right() ? fast : parts(Eigen::JacobiSVD<Eigen::MatrixXd>(A, options));
+}
+
+int singular_values_above(const Eigen::MatrixXd& M, double limit) {
+    if (M.size() == 0) return 0;
+    if (std::min(M.rows(), M.cols()) >= 128 && M.allFinite()) {
+        // Orthogonal steps make M bidiagonal. With zeros between them, its entries are then the
+        // off-diagonal of a symmetric tridiagonal matrix whose eigenvalues are plus and minus the
+        // singular values. Those above t are the positive pivots of that matrix less t.
+        const Eigen::MatrixXd tall = M.rows() < M.cols() ? Eigen::MatrixXd(M.transpose()) : M;
+        auto band = Eigen::internal::UpperBidiagonalization<Eigen::MatrixXd>(tall).bidiagonal();
+        const Eigen::VectorXd diagonal = band.diagonal(), above = band.diagonal<1>();
+        const auto count = [&](double t) {
+            int positive = 0;
+            double pivot = -t;
+            for (Eigen::Index i = 0; i < 2 * diagonal.size() - 1; ++i) {
+                const double entry = i % 2 ? above(i / 2) : diagonal(i / 2);
+                if (std::abs(pivot) < 1e-300) pivot = -1e-300;
+                pivot = -t - entry * (entry / pivot);
+                if (pivot > 0.0) ++positive;
+            }
+            return positive;
+        };
+        // The rounding of those steps, generously.
+        const double guard = 8 * Eigen::NumTraits<double>::epsilon()
+                           * std::sqrt(static_cast<double>(tall.rows())) * M.norm();
+        if (guard < limit) {
+            const int certain = count(limit + guard);
+            if (certain == count(limit - guard)) return certain;
+        }
+    }
+    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(M);
+    return static_cast<int>((svd.singularValues().array() > limit).count());
+}
 
 std::optional<RowSpace> RowSpace::of(const Eigen::MatrixXd& J, double tol) {
     return of(Eigen::SparseMatrix<double>(J.sparseView()), tol);
