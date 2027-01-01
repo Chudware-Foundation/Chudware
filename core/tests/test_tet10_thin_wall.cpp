@@ -25,13 +25,17 @@
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "sim/fea_run.h"
+#include "sim/fea_static.h"
 #include "sim/mesher.h"
 
 using namespace chudware::sim;
@@ -47,14 +51,14 @@ constexpr double kLength = 120.0;
 // Deliberately coarser than the wall: this is the regime the projection folds.
 constexpr double kTargetSize = 6.0;
 
-std::string write_tube_step() {
+std::string write_tube_step(double outer_radius = kOuterRadius, double wall = kWall, double length = kLength) {
   const TopoDS_Shape outer =
       BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)),
-                               kOuterRadius, kLength)
+                               outer_radius, length)
           .Shape();
   const TopoDS_Shape bore =
       BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -1.0), gp_Dir(0, 0, 1)),
-                               kInnerRadius, kLength + 2.0)
+                               outer_radius - wall, length + 2.0)
           .Shape();
   const TopoDS_Shape tube = BRepAlgoAPI_Cut(outer, bore).Shape();
   const auto path =
@@ -143,4 +147,68 @@ TEST_CASE("tet10 survives mid-edge projection on a 4 mm tube wall") {
   const double displacement = result["summary"]["max_disp_mm"].get<double>();
   CHECK(displacement > 0.0);
   CHECK(displacement == doctest::Approx(expected).epsilon(0.03));
+}
+
+// Flügge, Stresses in Shells: a long tube under pressure p widens by w = p R^2 / (E t) away from its ends. Clamped at z = 0
+// it bends there, and the wall follows w (1 - e^(-b z) (cos b z + sin b z)) with b^4 = 3 (1 - nu^2) / (R t)^2.
+TEST_CASE("a tube with a wall far thinner than its elements bends at a clamp as shell theory says") {
+  constexpr double E = 2e5, nu = 0.3, p = 0.1, length = 60.0;
+  // The error falls with the square of the element size: 2.2 % at 3 mm, 1.0 % at 2 mm, 0.5 % at 1.4 mm (181,440 elements).
+  for (const auto [wall, size, allowed] : {std::array{2.0, 5.0, 0.015}, std::array{0.5, 3.0, 0.025},
+                                           std::array{0.5, 2.0, 0.0125}, std::array{0.2, 1.8, 0.025}}) {
+    CAPTURE(wall);
+    const double outer = 100.0 + wall / 2, inner = 100.0 - wall / 2;
+    MeshOptions options;
+    options.order = 2;
+    options.target_size_mm = size;
+    const std::string step = write_tube_step(outer, wall, length);
+    const MeshOut mesh = mesh_step(step, options);
+    std::filesystem::remove(step);
+    REQUIRE_MESSAGE(mesh.ok, mesh.error);
+    CHECK_MESSAGE(mesh.note.find("swept tube") != std::string::npos, mesh.note);
+    REQUIRE(mesh.nodes_per_elem == 10);
+
+    const auto& x = mesh.points;
+    const auto radius = [&](int n) { return std::hypot(x[3 * n], x[3 * n + 1]); };
+    std::vector<int> held;
+    double lowest = 1e30, highest = 0.0;
+    for (int n = 0; n < static_cast<int>(x.size() / 3); ++n) {
+      lowest = std::min(lowest, radius(n));
+      highest = std::max(highest, radius(n));
+      if (std::abs(x[3 * n + 2]) < 1e-6) held.push_back(n);
+    }
+    CHECK(lowest > inner - 0.065 * wall);  // a side between two nodes of the bore, left straight
+    CHECK(highest < outer + 1e-6);
+    // An even pressure on a six-node triangle pushes on its middle nodes alone, a third each.
+    std::vector<double> forces(x.size(), 0.0);
+    constexpr int faces[4][6] = {{0, 1, 2, 4, 5, 6}, {0, 1, 3, 4, 8, 7}, {1, 2, 3, 5, 9, 8}, {0, 2, 3, 6, 9, 7}};
+    double area = 0.0;
+    for (std::size_t e = 0; e < mesh.tets.size(); e += 10)
+      for (const auto& face : faces) {
+        const int a = mesh.tets[e + face[0]], b = mesh.tets[e + face[1]], c = mesh.tets[e + face[2]];
+        if (std::max({radius(a), radius(b), radius(c)}) > inner + 1e-6) continue;
+        const double u[3] = {x[3 * b] - x[3 * a], x[3 * b + 1] - x[3 * a + 1], x[3 * b + 2] - x[3 * a + 2]};
+        const double v[3] = {x[3 * c] - x[3 * a], x[3 * c + 1] - x[3 * a + 1], x[3 * c + 2] - x[3 * a + 2]};
+        const double one = 0.5 * std::hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]);
+        area += one;
+        for (int i = 3; i < 6; ++i) {
+          const int n = mesh.tets[e + face[i]];
+          for (int d = 0; d < 2; ++d) forces[3 * n + d] += p * one / 3.0 * x[3 * n + d] / radius(n);
+        }
+      }
+    REQUIRE(area == doctest::Approx(2 * M_PI * inner * length).epsilon(0.002));  // the whole bore, and nothing else
+
+    const FeaStaticResult out = fea_static_solve(x, mesh.tets, E, nu, 1e3, held, forces, 10);
+    REQUIRE_MESSAGE(out.ok, out.error);
+    double off = 0.0, where = 0.0;
+    const double wide = p * inner * 100.0 / (E * wall), bend = std::pow(3 * (1 - nu * nu), 0.25) / std::sqrt(100.0 * wall);
+    for (std::size_t n = 0; n < x.size() / 3; ++n) {
+      const int i = static_cast<int>(n);
+      const double z = bend * x[3 * n + 2];
+      const double moved = (out.displacement[3 * n] * x[3 * n] + out.displacement[3 * n + 1] * x[3 * n + 1]) / radius(i);
+      if (const double o = std::abs(moved / wide - (1 - std::exp(-z) * (std::cos(z) + std::sin(z)))); o > off) off = o, where = z;
+    }
+    MESSAGE("wall " << wall << " mm, " << mesh.tets.size() / 10 << " elements: at most " << 100 * off << " % of the widening off, at bz = " << where);
+    CHECK(off < allowed);
+  }
 }

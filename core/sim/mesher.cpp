@@ -3488,22 +3488,43 @@ bool fits_plate(const FlatPlate &plate, double layers, double vertices, double t
 
 Eigen::Vector3d xyz(const gp_XYZ &v) { return {v.X(), v.Y(), v.Z()}; }
 
-bool circular_section(const FlatPlate &plate, double pitch, double layers, int order,
+// A tube with a wall thinner than its elements. Quadratic elements bend well even when they are much wider than the wall,
+// so one row of them follows it like a plate. Where a side would bulge by more than 0.065 of the wall, or the wall is
+// not thin beside the radius, this is no sheet.
+bool rolled_sheet(const FlatPlate &plate, double h) {
+  const double wall = plate.outer - plate.inner;
+  return plate.tube() && h > 2.0 * wall && plate.inner > 10.0 * wall && h * h < 0.8 * plate.inner * wall;
+}
+// The slanted sides are the widest. Steps smaller by kFiner make them about as long as the size asked for. Where Chudware
+// picks the size itself, the steps also follow the waves of a thin round wall, which are some root of radius times wall
+// long: on a wall of 0.5 mm and radius 150 the buckling load read 2.4 % too high with 3.2 mm, and 0.9 % with 2.6. Both only as far as the
+// study still fits into the memory of a common computer, and into half of what a linear study could use on this one.
+double sheet_pitch(const FlatPlate &plate, double h, bool automatic, double element_limit) {
+  constexpr double kFiner = 1.25, kOfWave = 0.3, kMostElements = 120000;
+  const double wave = kOfWave * std::sqrt(plate.inner * (plate.outer - plate.inner));
+  const double wanted = automatic ? std::min(h / kFiner, wave) : h / kFiner;
+  const double most = element_limit > 0 ? std::min(kMostElements, element_limit / 2) : kMostElements;
+  return std::clamp(std::sqrt(6 * kPlateTurn * plate.inner * plate.height / most), wanted, h);
+}
+
+bool circular_section(const FlatPlate &plate, double pitch, bool sheet, double layers, int order,
                       const pm::pipeline::ResolvedMeshSize &limits,
                       pm::fea::NodalMesh &mesh, Section &section) {
   const double width = plate.outer - plate.inner;
   // Hoop stress changes fastest near the bore. Add two radial intervals
   // and grade toward the inside. With 32 sides even the linear perimeter
   // differs from the circle by less than 0.2%.
-  const bool tube = plate.tube();
-  const double rows = std::max(2.0, std::ceil(width / pitch)) + (tube ? 2 : 0);
+  const bool tube = plate.tube() && !sheet;
+  const double rows = sheet ? 1.0 : std::max(2.0, std::ceil(width / pitch)) + (tube ? 2 : 0);
   const double bore = plate.inner > 0.0
-                          ? std::max(tube ? 32.0 : 12.0, std::ceil(kPlateTurn * plate.inner / pitch))
+                          ? std::max(plate.tube() ? 32.0 : 12.0, std::ceil(kPlateTurn * plate.inner / pitch))
                           : 0.0;
-  // Each ring adds six sectors, keeping the chord near the radial step.
+  // Each ring adds six sectors, keeping the chord near the radial step. Across a rolled sheet the nodes stand
+  // behind each other instead: a shift by part of an element would slant it by many walls.
   // Count the section's vertices and triangles before allocating.
-  const double vertices = (rows + 1) * (bore + 3 * rows) + (bore == 0 ? 1 : 0);
-  const double triangles = 2 * rows * (bore + 3 * rows);
+  const uint32_t more = sheet ? 0 : 6;
+  const double vertices = (rows + 1) * (bore + more / 2 * rows) + (bore == 0 ? 1 : 0);
+  const double triangles = 2 * rows * (bore + more / 2 * rows);
   if (!fits_plate(plate, layers, vertices, triangles, order, limits)) return false;
   const auto nr = static_cast<uint32_t>(rows);
   section.reserve(static_cast<size_t>(triangles));
@@ -3516,7 +3537,7 @@ bool circular_section(const FlatPlate &plate, double pitch, double layers, int o
     const double t = static_cast<double>(i) / nr;
     const double r = plate.inner + (tube ? width * t * (1 + 2 * t) / 3 : width * i / nr);
     const auto start = static_cast<uint32_t>(mesh.nodes.size());
-    const auto n = std::max(1u, static_cast<uint32_t>(bore) + 6 * i);
+    const auto n = std::max(1u, static_cast<uint32_t>(bore) + more * i);
     for (uint32_t j = 0; j < n; ++j) {
       const double a = kPlateTurn * j / n;
       mesh.nodes.push_back(center + (r * std::cos(a)) * xyz(axes.XDirection().XYZ()) +
@@ -3691,17 +3712,18 @@ bool bored_section(const FlatPlate &plate, double pitch, double layers, int orde
 
 // The prism diagonal spans one in-plane pitch and one axial interval.
 // Keep two layers through the thickness even on a coarse bending study.
-bool sweep_plate(const FlatPlate &plate, double h, int order,
+bool sweep_plate(const FlatPlate &plate, double h, bool automatic, double element_limit, int order,
                  const pm::pipeline::ResolvedMeshSize &limits,
                  pm::fea::NodalMesh &mesh) {
   // An axial interval much longer than the radial steps produces slivers.
   // Keep the graded volume fill for requests coarser than the wall or bore.
-  if (plate.tube() && h > std::min(plate.inner, plate.outer - plate.inner)) return false;
-  const double pitch = h / std::sqrt(2.0);
+  const bool sheet = order == 2 && rolled_sheet(plate, h);
+  if (plate.tube() && !sheet && h > std::min(plate.inner, plate.outer - plate.inner)) return false;
+  const double pitch = sheet ? sheet_pitch(plate, h, automatic, element_limit) : h / std::sqrt(2.0);
   const double layers = std::max(2.0, std::ceil(plate.height / pitch));
   Section section;
   if (plate.outer > 0.0) {
-    if (!circular_section(plate, pitch, layers, order, limits, mesh, section))
+    if (!circular_section(plate, pitch, sheet, layers, order, limits, mesh, section))
       return false;
   } else if (!bored_section(plate, pitch, layers, order, limits, mesh, section)) {
     return false;
@@ -4029,7 +4051,8 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
     FlatPlate plate;
     if (!options.local_refine.active() && plain_plate(loaded, plate)) {
       pm::pipeline::VolumeMeshOutput swept;
-      if (sweep_plate(plate, h, options.order, resolved, swept.mesh)) {
+      if (sweep_plate(plate, h, options.target_size_mm <= 0.0, static_cast<double>(loaded.band.element_limit),
+                      options.order, resolved, swept.mesh)) {
         adapt_plate(effective_field, h, options.order, resolved,
                     loaded.model.surface, swept.mesh);
         if (plate.tube())

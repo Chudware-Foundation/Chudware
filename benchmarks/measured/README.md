@@ -97,8 +97,9 @@ What to know before quoting these:
   many laboratories, and these may well be among them. So the comparison shows that the wall is found, measured and judged rightly from the
   elements up, and not that the rule holds for tests it has never seen. The values were read from printed figures, to about 2 to 5 %. The shortest
   cylinder, a quarter of its radius long, carried twice its design load: its ends hold it, and the rule does not count that.
-- **Chudware's own mesher does not manage these cylinders yet.** With a wall of 1/460 of the radius it refuses the size that it picks itself, and
-  with elements of 4 and 6 mm it had not finished after nine minutes. That is why the script lays out the elements.
+- **The script lays out the elements of the thin cylinders itself.** Chudware's own mesher does a plain tube this thin: for a wall of 1/455 of the
+  radius and the automatic size it gives a perfect load of 13.3 and a design load of 4.5 (times 10⁻⁴ of the modulus), where the script gives 13.7 and 4.6.
+  A tube with end rings, flanges or holes is still refused or takes very long when its wall is that thin.
 - **These are test pieces, not your part.** They show how well the equations describe simple metal parts. They say
   nothing about your loads, joints, material or supports.
 

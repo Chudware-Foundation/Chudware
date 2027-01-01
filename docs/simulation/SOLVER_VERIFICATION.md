@@ -2328,8 +2328,26 @@ buckled at 51 and failed at 52.
 
 None carried less than its `design_load_factor` says. The perfect cylinder comes out 3 to 10 % above the formula `0.605 t/r`, and the stated mesh error
 is 3 to 6.5 %. The rule may have been drawn from these tests among others, so this checks the calculation around it more than the rule itself.
-The values were read from figures 8 and 9 of the report, to about 2 to 5 %, and the elements were laid out by the script: the mesher does not
-manage walls this thin yet ([README](../../benchmarks/measured/README.md)).
+The values were read from figures 8 and 9 of the report, to about 2 to 5 %, and the elements were laid out by the script
+([README](../../benchmarks/measured/README.md)).
+
+**Very thin tubes on Chudware's own mesh,** at the size it picks: radius 100 and 100 mm long, clamped below and pressed on the free rim above. Load
+over `0.605 E t/r`, against Donnell's equations solved for the same tube. A rim that nothing holds lowers the load far below 1: Nachbar and Hoff
+found 0.38 for a long tube ([1962](https://www.ams.org/qam/1962-20-03/S0033-569X-1962-0140215-9)), and the same solution gives 0.380 there.
+
+| Radius over wall | Theory | Chudware | Off by | Stated mesh error |
+|---|---|---|---|---|
+| 100 | 0.399 | 0.393 | -1.6 % | 3.3 % |
+| 150 | 0.394 | 0.391 | -0.7 % | 3.3 % |
+| 200 | 0.391 | 0.390 | -0.2 % | 3.3 % |
+| 300 | 0.386 | 0.389 | +0.7 % | 3.9 % |
+| 460 | 0.383 | 0.393 | +2.6 % | 6.5 % |
+
+The equations are made for walls with many waves and read about 2 % high at 7 waves, which is the first row. A tube with a wall thinner than half an
+element gets one row of quadratic elements through the wall, laid out in rings. Under pressure inside, the bend at a clamp follows shell theory within 2.2 % of
+the widening with elements of 3 mm on a wall of 0.5 mm, 1.0 % with 2 mm and 0.5 % with 1.4 mm. Tubes with end rings, flanges or holes do not get this
+mesh: one with end rings and a wall of 1/460 of the radius was refused
+(`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
 
 **Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
 
