@@ -853,6 +853,19 @@ three about fifteen times slower. For 1,000 components with 3.1 million triangle
 instead of 11.5 s on an idle laptop. Forty-four answers in five directions, for plastic and metal, are the same, and so
 are the rays through 1,800 random meshes with slivers and nearly vertical edges.
 
+The checks made temporary arrays for all triangles at once: edge vectors, corner bounds, and the slopes of every edge for
+the rays. They now go through the triangles in blocks of 16,384. The crossings of all blocks are sorted together as before,
+so the answers are the same to the last bit. Centres and bounds of triangles are made only for the checks that read them.
+
+| `dfm_check`, peak above its start | Before | After |
+|---|---:|---:|
+| 600 components, 1.8 million triangles, FDM | 1,057 MB | 809 MB |
+| plate with 1,600 holes, FDM or resin | 419 MB | 366 MB |
+| plate with 1,600 holes, milling | 379 MB | 239 MB |
+
+These are the engine and the checks together, in one process; in the app they are two. The time is the same. What is left
+are the triangles themselves with their normals, in Python and again in the engine, and the index of the wall measurement.
+
 ### Print orientation of a large assembly
 
 `optimize_print_orientation`, which `slice_part` also uses, tries up to about 40 build directions. For each one it
