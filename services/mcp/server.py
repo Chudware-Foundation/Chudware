@@ -40,6 +40,10 @@ def _reexec_with_fast_malloc() -> None:
     already-resolved glibc malloc — LD_PRELOAD before the process allocates is the only reliable
     way, hence this early self-reexec. Opt out with CHUDWARE_NO_FAST_MALLOC=1. Loop-guarded + fully
     best-effort: any problem just continues on the default allocator.
+
+    With the shared daemon, which links tcmalloc itself, this process runs Python only: the
+    preload gained no time there and held 20-28 MB more. Then only the processes started from
+    here get it, since a simulation job runs an engine of its own.
     """
     global _MALLOC_CHECKED
     if _MALLOC_CHECKED:
@@ -68,11 +72,12 @@ def _reexec_with_fast_malloc() -> None:
         lib = found
     if not lib:
         return
+    os.environ["LD_PRELOAD"] = (lib + (":" + pre if pre else ""))
+    os.environ["_CHUDWARE_MALLOC_REEXEC"] = "1"  # sentinel: never re-exec twice
+    if os.environ.get("CHUDWARE_ENGINE_DAEMON", "1") != "0":
+        return
     try:
-        env = dict(os.environ)
-        env["LD_PRELOAD"] = (lib + (":" + pre if pre else ""))
-        env["_CHUDWARE_MALLOC_REEXEC"] = "1"  # sentinel: never re-exec twice
-        os.execve(sys.executable, [sys.executable] + sys.argv, env)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
     except Exception:  # noqa: BLE001
         pass  # exec failed -> fall through and run on the default allocator
 

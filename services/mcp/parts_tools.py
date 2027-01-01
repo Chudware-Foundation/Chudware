@@ -45,11 +45,10 @@ import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Annotated, Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Optional
 from urllib.parse import unquote, urljoin, urlparse
 
 from pydantic import Field
-from mcp.server.fastmcp import FastMCP
 
 # Ensure repo root is on sys.path so engine_oracle is importable from the MCP server process.
 _REPO = Path(__file__).resolve().parent.parent.parent
@@ -61,6 +60,10 @@ from services.mcp import result_serving as _rs
 from services.mcp._envelopes import reason_err
 from services.mcp.tool_registry import model_selectors, result_contract
 from .cad_common import coerce_json_or_repr
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
+
 
 def _ok(payload) -> str:
     return json.dumps({"ok": True, **payload} if isinstance(payload, dict) else {"ok": True, "result": payload},

@@ -242,8 +242,8 @@ def _get_fn(module_key: str, fn_name: str):
     # Extend the battery's cache for additional families.
     from services.verify.battery import _PRIVATE_MCP
     if module_key not in _PRIVATE_MCP:
-        from services.mcp.lazy_tools import function_registry
-        _mcp = function_registry(f"battery-{module_key}")
+        from services.mcp.function_registry import FunctionRegistry
+        _mcp = FunctionRegistry()
         if module_key == "firmware":
             try:
                 from services.mcp.firmware_tools import register_firmware_tools
@@ -271,11 +271,10 @@ def _get_fn(module_key: str, fn_name: str):
                 pass  # [~] RE wave not merged / backend absent
         _PRIVATE_MCP[module_key] = _mcp
 
-    mcp = _PRIVATE_MCP[module_key]
-    tool = mcp._tool_manager._tools.get(fn_name)
-    if tool is None:
+    fn = _PRIVATE_MCP[module_key].get(fn_name)
+    if fn is None:
         raise KeyError(f"Tool {fn_name!r} not found in module_key={module_key!r}")
-    return tool.fn
+    return fn
 
 
 # ---------------------------------------------------------------------------

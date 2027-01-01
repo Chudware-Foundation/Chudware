@@ -49,14 +49,15 @@ import tempfile
 import time
 from collections import defaultdict
 from contextvars import ContextVar
-from typing import Optional, Union
-
-from mcp.server.fastmcp import FastMCP
+from typing import TYPE_CHECKING, Optional, Union
 
 from services.mcp import core_bridge as cb
-from services.mcp.cad_tools import _CUR, _doc, _dumps, _err, _publish_current, _read_prompt
-from services.mcp.gsl_tools import _axis_order
+from services.mcp.cad_common import _CUR, _doc, _dumps, _err, _publish_current
+from services.mcp.cad_guide import _read_prompt
 from services.mcp import recon_nx_hints
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 # What the source CAD file itself recorded about its features (recon_nx_hints, an NX part's
 # chudware.nx_hints/1 document): set by import_part around its reverse_engineer call, never an
@@ -1326,6 +1327,8 @@ def _recognize(ref_doc_id: str) -> dict:
                                      "radius": ring["radius"],
                                      "count": len(idxs), "holes": idxs, "seed": idxs[0]})
             continue
+        from services.mcp.gsl_tools import _axis_order  # noqa: PLC0415 - loads the CAD tool modules
+
         rot = _axis_order(members)
         if rot and rot.get("order") == len(idxs):
             plan["patterns"].append({"type": "circular", "axis": rot["axis"],
