@@ -152,7 +152,7 @@ gate. Only the `app` part on `master` saves a new archive, including after a fai
 Pull requests reuse the shared cache and recompile their own changes on
 subsequent pushes. This leaves more space for both platforms' shared caches.
 The older that archive, the more every run compiles: the core took 5 to 13
-minutes with one from the same day and 15 to 24 minutes with one five days old.
+minutes with one from the same day and 14 to 24 minutes with one five days old.
 A run on `master` after a batch of merges renews it.
 
 Hosted Windows builds restore `windows-gate-ccache-*` through
