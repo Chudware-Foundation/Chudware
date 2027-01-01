@@ -1166,6 +1166,26 @@ def vendor_cache_purge(site: str | None = None) -> int:
         return 0
 
 
+def _own_search_page(site: str, query: str) -> str:
+    """This search on the vendor's own site, for the user to open; "" when it has no such page."""
+    import sys
+    from services.browser.adapters import get_adapter, quote_query
+    adapter = get_adapter(site)
+    if adapter is None or not query.strip():
+        return ""
+    template = getattr(sys.modules[type(adapter).__module__], "SEARCH_URL_TMPL", "")
+    if hasattr(adapter, "search_url"):
+        url = str(adapter.search_url(query))
+    elif "{query}" in template:
+        url = template.replace("{query}", quote_query(query))
+    else:
+        return ""
+    # "+" means a space only after the "?".
+    path, mark, rest = url.partition("?")
+    url = path.replace("+", "%20") + mark + rest
+    return url if url.startswith("https://") else ""
+
+
 def _run_live_site_inner(site: str, rt: dict, limit: int, p: dict, job: dict) -> None:
     site_status = "done"
     try:
@@ -1215,6 +1235,10 @@ def _run_live_site_inner(site: str, rt: dict, limit: int, p: dict, job: dict) ->
             if not rec.get("site") and not rec.get("part_id"):
                 rec["site"] = site
         clean, notices = _split_notices(recs)
+        page = _own_search_page(site, rt["vendor_query"]) if notices else ""
+        for notice in notices:
+            if page and notice["site"] == site:
+                notice["search_url"] = page
         clean = [rec for rec in clean
                  if _live_relevant(rec, rt.get("query") or rt["vendor_query"])]
         for rec in clean:

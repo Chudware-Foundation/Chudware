@@ -234,14 +234,28 @@ void requestVisible(AppState& st, int first, int end, int margin) {
     for (int i = end; i < std::min(count, end + margin); ++i) requestThumb(st, S().results[i]);
 }
 
+constexpr const char* kVendorSitesPopup = "##vendor_sites";
+
+// The user's own search on the site of a vendor that refused ours, in their normal browser.
+// Same ID scope as the button that opens it.
+void drawVendorSitesPopup(AppState& st, const SourceProblems& problems) {
+    if (!ImGui::BeginPopup(kVendorSitesPopup)) return;
+    for (const SiteLink& link : problems.links)
+        if (ImGui::MenuItem(link.name.c_str()) && !ui::openExternalHttpUrl(link.url))
+            st.toast(ui::ToastLevel::Error, "Could not open " + link.name);
+    ImGui::EndPopup();
+}
+
 // The buttons under an empty state, centred beneath its text. Stacked when the pane is too
 // narrow to hold them side by side.
-void emptyStateActions(AppState& st, bool offerSources) {
+void emptyStateActions(AppState& st, const SourceProblems& problems = {}) {
     struct Item { const char* label; void (*run)(AppState&); };
     std::vector<Item> items{{"Retry", [](AppState& s) { doSearch(s); }}};
     if (activeFilterCount() > 0)
         items.push_back({"Clear filters", [](AppState&) { clearPartFilters(); }});
-    if (offerSources)
+    if (!problems.links.empty())
+        items.push_back({"Open on site", [](AppState&) { ImGui::OpenPopup(kVendorSitesPopup); }});
+    if (problems.needsUser)
         items.push_back({"Open sources", [](AppState&) { S().vendorsPopupOpen = true; }});
 
     const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -269,6 +283,7 @@ void emptyStateActions(AppState& st, bool offerSources) {
             pressed = items[i].run;
     }
     if (pressed) pressed(st);
+    drawVendorSitesPopup(st, problems);
 }
 
 // "3 of 7 web sources could not be searched", or without the total when it is unknown.
@@ -287,7 +302,7 @@ bool resultsPreamble(AppState& st) {
     }
     if (!S().searchErr.empty()) {
         emptyState("cancel_x", "Parts search unavailable", S().searchErr.c_str());
-        emptyStateActions(st, false);
+        emptyStateActions(st);
         return true;
     }
     if (!S().searchDone) {
@@ -306,7 +321,7 @@ bool resultsPreamble(AppState& st) {
             ? failedCountText(problems.failed) + ".\n" + problems.text() : problems.text();
         emptyState("cancel_x", anyAnswered ? "No matching parts" : "Web sources could not be searched",
                    body.c_str());
-        emptyStateActions(st, problems.needsUser);
+        emptyStateActions(st, problems);
         return true;
     }
     if (S().searchBuf[0] || !S().selectedCategory.empty() || activeFilterCount())
@@ -316,7 +331,7 @@ bool resultsPreamble(AppState& st) {
         emptyState("parts_all", "No indexed parts", "Search or choose a category to explore other sources.");
     else
         emptyState("parts_all", "The catalog is empty", "Try a web search or check your sources.");
-    emptyStateActions(st, false);
+    emptyStateActions(st);
     return true;
 }
 
@@ -396,14 +411,25 @@ void drawSourceProblemsLine(AppState& st) {
     const SourceProblems problems = describeProblems(S().notices, vendorLabelFor);
     if (problems.failed == 0) return;
     ImGui::AlignTextToFramePadding();
-    const float button = ImGui::CalcTextSize("Retry").x + 2.0f * ImGui::GetStyle().FramePadding.x +
-                         ImGui::GetStyle().ItemSpacing.x + ui::metrics::px(ui::kChatScrollbarLane);
+    const auto buttonWidth = [](const char* label) {
+        return ImGui::CalcTextSize(label).x + 2.0f * ImGui::GetStyle().FramePadding.x +
+               ImGui::GetStyle().ItemSpacing.x;
+    };
+    const float button = buttonWidth("Retry") + (problems.links.empty() ? 0.0f : buttonWidth("Open on site")) +
+                         ui::metrics::px(ui::kChatScrollbarLane);
     const std::string text = failedCountText(problems.failed);
     const std::string shown = ui::kit::elide(
         text.c_str(), std::max(1.0f, ImGui::GetContentRegionAvail().x - button));
     ImGui::TextDisabled("%s", shown.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", problems.text().c_str());
     ImGui::SameLine();
+    if (!problems.links.empty()) {
+        if (ImGui::SmallButton("Open on site##sources")) ImGui::OpenPopup(kVendorSitesPopup);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Open this search on the vendor's own site, in your browser.");
+        drawVendorSitesPopup(st, problems);
+        ImGui::SameLine();
+    }
     if (ImGui::SmallButton("Retry##sources")) doSearch(st);
 }
 

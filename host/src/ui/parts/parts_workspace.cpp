@@ -398,6 +398,7 @@ static void collectNotices(const nlohmann::json& res) {
             nt.site   = n.value("site",   "");
             nt.reason = n.value("reason", "");
             nt.hint   = n.value("hint",   "");
+            nt.searchUrl = n.value("search_url", "");
             // De-dupe against notices already shown (live polls re-send the full set).
             bool dup = false;
             for (const auto& e : S().notices)

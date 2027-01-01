@@ -583,7 +583,8 @@ class TestLiveVendorConcurrency:
         assert job["done"] is True
         assert job["vendors"]["grainger"]["status"] == "error"
         assert job["notices"] == [
-            {"site": "grainger", "reason": "bot_walled", "hint": "HTTP 403"}
+            {"site": "grainger", "reason": "bot_walled", "hint": "HTTP 403",
+             "search_url": "https://www.grainger.com/search?searchQuery=bearing"}
         ]
 
 class TestDomainListSearch:

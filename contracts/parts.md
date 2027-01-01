@@ -567,3 +567,7 @@ it is browsed without text and plays no part in matching or inheritance.
 `query_terms`, they count for the categories above. They are never sent to a vendor and are
 not inherited. A phrase matches when the result has all its words, or has it as one word
 ("Locknut"); of three words or more, the first and last are enough ("Socket Head Screw").
+
+A notice about a vendor carries `search_url` when that vendor has a search page: the same
+search on its own site, over https, for the user to open in their browser. The panel offers
+it as "Open on site". `url` stays the page that failed, which can be a human check.
