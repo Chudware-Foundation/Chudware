@@ -31,6 +31,7 @@
 namespace chudware::doc {
 
 bool dirty_drawing_count(std::uint64_t& count);  // nonblocking, false = unknown
+bool drawings_open();                            // nonblocking, true = open or busy
 using DrawingSaveRevisions = std::map<std::string, std::pair<long, long>>;
 void drawings_saved(const DrawingSaveRevisions& revisions);
 

@@ -1556,6 +1556,48 @@ project folder once per source file, in every parent folder, though only an asse
 need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
 5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
 
+### Memory after the last document closes
+
+An engine that had closed everything kept hundreds of MB, for three reasons.
+
+* glibc gives each thread its own heap and keeps the free end of it, up to 64 MB a thread once a large
+  block was freed. `malloc_trim` returns free pages inside a heap but not that end. The daemon now keeps 2 MB
+  (`M_TRIM_THRESHOLD`), and maps blocks from 4 MB on their own. Fewer heaps (`M_ARENA_MAX`) saved less and cost
+  5% CPU on a clash check. These two settings cost none there, when drawing 24 parts or editing a plate.
+* Projected drawing views stayed in a cache of 48 entries after their source closed, though a document ID is never
+  used twice. Opening, drawing and closing an assembly of 50 pins ten times left 117 MB in use, now 21 MB.
+  An edit of the source also forgets the views of its older states.
+* Closing an assembly with a drawing open compiled it and hid its lines again, to show the drawing as it was. A
+  drawing that already shows the final state now keeps its lines. The other build also lost the folder of a saved
+  assembly, whose component paths are relative to it, so its drawing turned empty when the assembly closed.
+
+Anonymous and shared memory of one engine process in MB, 46 at the start, and after `malloc_trim`:
+
+| Workload | Open | Closed, before | Closed, after | Time to close |
+|---|---:|---:|---:|---:|
+| Plate with 900 holes, 20 edits | 859 | 192-382 | 35 | 0.4-0.5 s either way |
+| 300 pins, clash checks and a drawing | 307 | 280 | 63 | 6.7 s before, 0.14 s after |
+
+The daemon itself starts at 10 MB. With the 300 pins it went from 242 to 48 MB within half a second of the last close.
+Before it stayed at 246 MB until its timer, and then at 165 MB.
+
+The daemon returns free pages within half a second of a close, an edit, a large reply or any request of a second
+or more, once no engine call is running, and every 15 s in any case. It used to do so between two requests of the same
+client, and after a clash check or a drawing only on the timer. Returning 580 MB took 0.08 s. Thirty edits
+of a plate with 625 holes take the same CPU time, and a second after closing it the daemon has 24-28 MB instead of
+124-144 MB.
+
+Parts of a closed assembly stay loaded within the limits under [What the caches retain](#what-the-caches-retain),
+so reopening it is quick. Two minutes after the last document or drawing closed, they go too, with the owner
+builds of picks, scaled copies and prepared studies.
+
+Ten rounds of opening, working and closing leave the memory in use level for parts, assemblies, drawings, boards,
+their 3D models, schematics and CAM jobs. Ten different assemblies add their parts to the cache (1.2 MB each
+here), up to its limit.
+
+Windows has no `malloc_trim`, and its heap returns large free blocks by itself. The drawing and cache changes apply
+there too.
+
 ### The 3D view with a form open
 
 The app keeps the finished picture of the 3D view and shows it again while nothing in it changed. It did
@@ -2397,7 +2439,8 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 |---|---|
 | Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
-| Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
+| Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 128 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries, and so does having no document open for two minutes. |
+| Drawings | Up to 48 projected views, for the current state of each open source. An edit or the close of the source drops the older ones. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
 | Local IPC | Readers scan only new bytes and release excess input capacity after consuming large frames. Ordinary buffers can keep 64 KiB. A partial line or queued replies can still require more space. The Windows worker pipe uses 64 KiB buffers. |
 | Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. Lists of references and solid order can still grow quadratically up to the 1,024-feature limit. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |
