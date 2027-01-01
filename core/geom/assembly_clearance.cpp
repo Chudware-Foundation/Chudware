@@ -20,8 +20,10 @@
 #include <GeomAbs_SurfaceType.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_MapOfOrientedShape.hxx>
 #include <TopoDS.hxx>
@@ -38,14 +40,19 @@
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <exception>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "geom/booleans.h"
+#include "geom/swept_mesh.h"
 
 namespace chudware::geom::clearance {
 namespace {
@@ -275,6 +282,7 @@ struct SweptPiece {
     std::string reason;
     Bnd_Box box;              // holds the piece, built or not
     std::vector<gp_Pnt> within;  // some points inside the prism
+    int face = -1;            // that it is swept from, in the order of TopExp::MapShapes
 };
 // Together the pieces are exactly the space passed: a point that the part passes lies in the
 // part, or ahead of a boundary face that looks along the move. Faces that look back would only
@@ -295,8 +303,11 @@ std::vector<SweptPiece> swept_pieces(const TopoDS_Shape& part, const gp_Vec& dis
     const bool oriented = BRepCheck_Analyzer(shape).IsValid();
     gp_Trsf there;
     there.SetTranslation(displacement);
-    const auto add = [&](const TopoDS_Face& face, const std::vector<FacePoint>& points) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    const auto add = [&](const TopoDS_Face& face, const std::vector<FacePoint>& points, int of) {
         SweptPiece piece;
+        piece.face = of;
         const auto refuse = [&](std::string reason) {
             piece.solid.Nullify();
             piece.reason = std::move(reason);
@@ -343,12 +354,17 @@ std::vector<SweptPiece> swept_pieces(const TopoDS_Shape& part, const gp_Vec& dis
             if (oriented && outline && !points.empty() &&
                 std::max_element(points.begin(), points.end(), [](const auto& a, const auto& b) {
                     return std::abs(a.forward) < std::abs(b.forward); })->forward < 0) continue;
-            add(piece_face, points);
+            add(piece_face, points, faces.FindIndex(face) - 1);
         }
     }
     return pieces;
 }
 struct Overlap { double volume = 0; bool minimum = false; };  // minimum: it may be larger
+// The overlaps with some pieces are not known. The others are within the limit together.
+struct Undecided : std::runtime_error {
+    Undecided(const std::string& reason, std::vector<int> open) : std::runtime_error(reason), pieces(std::move(open)) {}
+    std::vector<int> pieces;  // the face of each one
+};
 // The overlap of a member with a move. Joining all pieces into one solid first is slow, and the
 // kernel often fails at it, but the verdict does not need that: nothing is in the way when the
 // overlaps with the pieces add up to no more than the limit, and something is when one of them
@@ -357,30 +373,41 @@ Overlap piecewise_overlap(const std::vector<SweptPiece>& pieces, const TopoDS_Sh
                           const Bnd_Box& box, double limit, bool measure) {
     std::vector<TopoDS_Shape> shared;
     std::string unknown;
+    std::vector<int> open;
+    bool failed = false;
     double most = 0, sum = 0;
     std::optional<BRepClass3d_SolidClassifier> inside;
     const bool bounded = !box.IsVoid() && !box.IsWhole();
     for (const SweptPiece& piece : pieces) {
         if (bounded && !piece.box.IsVoid() && piece.box.IsOut(box)) continue;
-        if (piece.solid.IsNull()) { unknown = piece.reason; continue; }
-        const TopoDS_Shape common = ::geom::common(piece.solid, member);
-        if (common.IsNull()) { unknown = "common_failed"; continue; }
-        const double v = volume(common);
+        const auto leave_open = [&](std::string reason) { unknown = std::move(reason); open.push_back(piece.face); };
+        if (piece.solid.IsNull()) { leave_open(piece.reason); continue; }
+        TopoDS_Shape common;
+        double v = 0;
+        try {
+            common = ::geom::common(piece.solid, member);
+            if (common.IsNull()) { leave_open("common_failed"); continue; }
+            v = volume(common);
+        } catch (const Standard_Failure& e) { leave_open(error_message(e)); failed = true; continue; }
+          catch (const std::runtime_error& e) { leave_open(e.what()); failed = true; continue; }
         if (v <= 0) {  // an empty overlap can also be a silent failure
             if (!inside) inside.emplace(member);
             for (const gp_Pnt& p : piece.within) {
                 if (bounded && box.IsOut(p)) continue;
                 inside->Perform(p, 0.01);
-                if (inside->State() == TopAbs_IN) { unknown = "common_incomplete"; break; }
+                if (inside->State() == TopAbs_IN) { leave_open("common_incomplete"); break; }
             }
             continue;
         }
         shared.push_back(common);
         most = std::max(most, v);
         sum += v;
-        if (most > limit && !measure) return {most, true};
+        if (most > limit && !measure && !failed) return {most, true};
     }
-    if (most <= limit && !unknown.empty()) throw std::runtime_error(unknown);
+    if (failed || (most <= limit && !open.empty())) {
+        if (sum > limit) throw std::runtime_error(unknown);
+        throw Undecided(unknown, std::move(open));
+    }
     if (sum <= limit || shared.size() == 1) return {sum, !unknown.empty()};
     try {
         TopoDS_Shape joined = shared.front();
@@ -394,27 +421,105 @@ Overlap piecewise_overlap(const std::vector<SweptPiece>& pieces, const TopoDS_Sh
     if (most <= limit) throw std::runtime_error("overlap_fuse_failed");
     return {most, true};
 }
-// A move as the pieces it passes, seen from the start, and from the end where that fails: the
-// way back passes the same space, but is made from other faces.
-struct Move {
-    const TopoDS_Shape& part;
-    gp_Vec displacement;
-    std::optional<std::vector<SweptPiece>> there, back;
+// Meshes of the members, made when a move needs them.
+struct Meshes {
+    explicit Meshes(const std::vector<Member>& input) : members(input), made(input.size()) {}
+    struct Made { bool tried = false; std::unique_ptr<BoundedMesh> mesh; };
+    const std::vector<Member>& members;
+    std::vector<std::array<Made, 2>> made;
 
-    Overlap overlap(const TopoDS_Shape& member, const Bnd_Box& box, double limit, bool measure) {
-        if (!has_solid(part)) throw std::runtime_error("missing_solid");
+    const BoundedMesh* of(std::size_t member, std::size_t fine) {
+        Made& m = made[member][fine];
+        if (std::exchange(m.tried, true)) return m.mesh.get();
         try {
-            if (!there) there = swept_pieces(part, displacement);
-            return piecewise_overlap(*there, member, box, limit, measure);
+            const TopoDS_Shape& shape = members[member].shape;
+            double deflection = 0;
+            if (fine) {
+                // The box of a shape with free-form faces can be far too large; its mesh is not.
+                const BoundedMesh* coarse = of(member, 0);
+                if (!coarse) return nullptr;
+                deflection = 1e-4 * coarse->size();
+            } else {
+                Bnd_Box box;
+                BRepBndLib::Add(shape, box, Standard_False);
+                if (box.IsVoid() || box.IsOpen()) return nullptr;
+                deflection = 1e-3 * std::sqrt(box.SquareExtent());
+            }
+            m.mesh = std::make_unique<BoundedMesh>(shape, deflection);
         } catch (const Standard_Failure&) {
         } catch (const std::runtime_error&) {
         }
-        if (!back) {
-            gp_Trsf end;
-            end.SetTranslation(displacement);
-            back = swept_pieces(BRepBuilderAPI_Transform(part, end, true).Shape(), displacement.Reversed());
+        return m.mesh.get();
+    }
+};
+// A move of one member. Coarse meshes prove most answers without a Boolean. What is too close for
+// them is left to the pieces that the move passes, seen from the start, and from the end where that
+// fails: the way back passes the same space, but is made from other faces. Fine meshes get the
+// pieces that the kernel cannot build or intersect.
+struct Move {
+    std::size_t moving;
+    Meshes& meshes;
+    gp_Vec displacement;
+    std::optional<std::vector<SweptPiece>> there, back;
+
+    Overlap overlap(std::size_t member, const Bnd_Box& box, double limit, bool measure) {
+        const TopoDS_Shape &part = meshes.members[moving].shape, &other = meshes.members[member].shape;
+        if (!has_solid(part)) throw std::runtime_error("missing_solid");
+        const auto misses = [&](const SweptParts& parts, std::size_t fine) {
+            const BoundedMesh *a = meshes.of(moving, fine), *b = a ? meshes.of(member, fine) : nullptr;
+            return a && b && sweep_misses(*a, parts, displacement, *b);
+        };
+        const auto hits = [&](std::size_t fine) {
+            const BoundedMesh *a = meshes.of(moving, fine), *b = a ? meshes.of(member, fine) : nullptr;
+            return a && b ? sweep_hits(*a, displacement, *b, limit) : 0;
+        };
+        if (misses(swept_parts(nullptr), 0)) return {};
+        const double least = hits(0);
+        if (least > 0 && !measure) return {least, true};
+        const auto at_least = [&](const Overlap& found) { return found.volume < least ? Overlap{least, true} : found; };
+        std::vector<SweptParts> open;
+        try {
+            if (!there) there = swept_pieces(part, displacement);
+            return at_least(piecewise_overlap(*there, other, box, limit, measure));
+        } catch (const Undecided& e) { open.push_back(swept_parts(&e.pieces));
+        } catch (const Standard_Failure&) { open.push_back(swept_parts(nullptr));
+        } catch (const std::runtime_error&) { open.push_back(swept_parts(nullptr));
         }
-        return piecewise_overlap(*back, member, box, limit, measure);
+        if (misses(open.back(), 0)) return {};
+        std::exception_ptr failure;
+        try {
+            if (!back) {
+                gp_Trsf end;
+                end.SetTranslation(displacement);
+                back = swept_pieces(BRepBuilderAPI_Transform(part, end, true).Shape(), displacement.Reversed());
+            }
+            return at_least(piecewise_overlap(*back, other, box, limit, measure));
+        } catch (const Undecided& e) {
+            failure = std::current_exception();
+            // The part itself is then the one at the end of the way, which swept_parts does not mean.
+            if (std::find(e.pieces.begin(), e.pieces.end(), -1) == e.pieces.end()) open.push_back(swept_parts(&e.pieces));
+        } catch (const Standard_Failure&) { failure = std::current_exception();
+        } catch (const std::runtime_error&) { failure = std::current_exception();
+        }
+        if (least > 0) return {least, true};
+        if (open.size() > 1 && misses(open.back(), 0)) return {};
+        for (const SweptParts& parts : open) if (misses(parts, 1)) return {};
+        if (const double found = hits(1); found > 0) return {found, true};
+        std::rethrow_exception(failure);
+    }
+private:
+    // The parts of the sweep that these pieces are made from, or all of them.
+    SweptParts swept_parts(const std::vector<int>* pieces) const {
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(meshes.members[moving].shape, TopAbs_FACE, faces);
+        SweptParts parts{!pieces, std::vector<bool>(faces.Extent(), false)};
+        if (pieces) for (const int f : *pieces) {
+            if (f < 0) parts.start = true;
+            else parts.faces[f] = true;
+        }
+        else for (int f = 0; f < faces.Extent(); ++f)
+            parts.faces[f] = !slides(BRepAdaptor_Surface(TopoDS::Face(faces(f + 1)), Standard_False), displacement);
+        return parts;
     }
 };
 const Member& find_member(const std::vector<Member>& members, const std::string& id) {
@@ -460,6 +565,7 @@ json removal_report(const std::vector<Member>& members, const json& params) {
     require(!params.contains("measure_overlap") || params["measure_overlap"].is_boolean(), "measure_overlap must be boolean");
     const bool measure = params.value("measure_overlap", true);
     OverlapChecks checks(members);
+    Meshes meshes(members);
     json results = json::array();
     bool complete = true;
     for (const auto& q : params["queries"]) {
@@ -471,7 +577,7 @@ json removal_report(const std::vector<Member>& members, const json& params) {
         for (const auto& dir_json : q["directions"]) {
             const gp_Dir dir = direction(dir_json, "direction");
             json row = {{"component", moving.id}, {"name", moving.name}, {"direction", {dir.X(), dir.Y(), dir.Z()}}, {"distance_mm", distance}, {"blockers", json::array()}, {"failed", json::array()}};
-            Move move{moving.shape, gp_Vec(dir) * distance, {}, {}};
+            Move move{static_cast<std::size_t>(&moving - members.data()), meshes, gp_Vec(dir) * distance, {}, {}};
             if (!has_solid(moving.shape))
                 row["failed"].push_back({{"component", moving.id}, {"reason", "missing_solid"}});
             else for (std::size_t i = 0; i < members.size(); ++i) {
@@ -480,7 +586,7 @@ json removal_report(const std::vector<Member>& members, const json& params) {
                 try {
                     // Void means put off until a second look. A move has many pieces: look now.
                     checks.box_of(i);
-                    const Overlap found = move.overlap(other.shape, checks.box_of(i), limit, measure);
+                    const Overlap found = move.overlap(i, checks.box_of(i), limit, measure);
                     if (found.volume > limit) {
                         json blocker = {{"component", other.id}, {"name", other.name}, {"overlap_mm3", found.volume}};
                         if (found.minimum) blocker["overlap_is_minimum"] = true;

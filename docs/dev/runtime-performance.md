@@ -963,6 +963,33 @@ of a material once instead of once per body. With 1,000 components, on an idle l
 All 350 answers that were compared, on two parts and three assemblies, are the same, and so is the chosen pair of faces
 for 6,000 random sets.
 
+### Interface check of an assembly
+
+`interface_check` measures the contact of every pair of mated parts. Each measurement described
+every face of both parts to find the two it was given, then integrated over each found face twice
+more for its position and its description. With many pins in one plate this was the whole plate
+for every pin. The engine now keeps the faces of each placed body, and the description of the last
+planes, until the part or assembly is solved again. Spheres and splines are still described each
+time, because their normal comes from bounds that change once they have a display mesh. The check
+also reads the faces of 32 bodies per query instead of one.
+
+Seconds for one plate with a hole for each pin, medians of six calls in alternating runs on a busy
+12-thread Linux desktop:
+
+| Pins | CPU before | CPU after | Elapsed before | Elapsed after |
+|---:|---:|---:|---:|---:|
+| 75 | 1.5 | 0.4 | 1.9 | 0.5 |
+| 150 | 5.5 | 1.1 | 7.6 | 1.6 |
+| 300 | 20.5 | 4.0 | 31.7 | 7.7 |
+
+What remains still grows faster than the assembly: the closest distance from a pin to the top of
+the plate looks at every hole in it.
+
+The replies for 360 random assemblies and multibody parts are the same: 16,560 measurements and
+1,440 checks, before and after parts were moved, turned, renamed, suppressed, added, deleted,
+edited in their own file or undone, with references from before the edit as well. So are 640
+measurements on 16 imported parts.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
@@ -1430,6 +1457,29 @@ comes from a pivoted QR; singular values are only computed when a pivot is near 
 That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
 and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
+### Defining a new sketch
+
+`add_features` adds relations and dimensions to every new sketch until it is fully defined, once in
+the dry run and once for real. In a grid of plates only one line in each row and column gets its own
+horizontal or vertical; the others are collinear with it. Each of those was still given an angle to
+the axis. No such angle can be kept, and a solve with one of 0 or 180 degrees does not converge, so
+the batch was halved again and again, with a failed solve each time. A line that is exactly
+horizontal or vertical no longer gets one. `sketch_fully_define` on plates with a hole each,
+processor time on a busy machine:
+
+| Lines and circles | Before | After |
+|---:|---:|---:|
+| 25 | 0.6 s | 0.03 s |
+| 50 | 2.1 s | 0.05 s |
+| 100 | 20 s | 0.13 s |
+| 200 | not finished after 7 minutes | 0.35 s |
+
+2,000 random sketches (plates, slots, chains, circles; square, turned, mirrored and slightly crooked)
+were defined by both builds. None kept a different number of degrees of freedom and 1,981 gave
+identical constraints. In 13 only label positions or a rounded angle moved, by at most 0.006 mm and
+0.13 degrees. In 6 crooked ones an angle of 0, 90 or 180 degrees became another dimension that fixes
+the same line.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
@@ -1450,6 +1500,28 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 845 to 29 ms. Editing 100 notes in separate requests took 6.30 s before
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
+
+### Power check of a filled board
+
+`ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
+cell. For a pour it tested each of those points against each edge of the filled outline, and a pour
+has a few edges around every pad it clears. Each edge is now only looked at in the rows it spans.
+Generated four-layer boards, +3V3 net with one filled plane, processor time on a busy machine:
+
+| Parts | Before | After |
+|---:|---:|---:|
+| 60 | 50 s | 1.2 s |
+| 125 | 314 s | 2.4 s |
+| 250 | not finished after 30 s | 4.8 s |
+
+The tool gives up waiting after 30 s, so before this it never answered directly on these boards (60 parts
+took 50 s or more).
+The sparse solve is now most of what is left. 5.6 million points against 6,000 random outlines, some
+running exactly through the points, gave the same answer, and so did the whole report for two nets of the 60-part board and one of the 125-part board.
+
+A pour that was never filled is filled in Python for this check. That now tests only the cells near
+each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
+plane of the 60-part board. 2,100 random boards gave the same outlines.
 
 ### KiCad catalog
 
@@ -1496,6 +1568,26 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### Contours of a large terrain
+
+Joining the segments of a contour searched a growing list for every point of it, so the time rose
+with the square of the contour's length. Every level also looked at every triangle; each triangle
+is now listed once under the levels it reaches.
+
+CPU seconds on a busy 12-thread Linux desktop, medians of three alternating runs (one for the last
+row), random heights between 0 and 20 m:
+
+| Points | Interval | Before | After |
+|---:|---:|---:|---:|
+| 2,000 | 1 m | 1.5 | 0.4 |
+| 4,000 | 1 m | 5.8 | 0.8 |
+| 8,000 | 1 m | 23.2 | 2.5 |
+| 8,000 | 0.1 m | 232 | 26 |
+
+The contours of 1,200 random surfaces are the same, including the order of the lines and of their
+points. 529 of them have points exactly on a level, 247 have flat triangles on one, and 588 have
+holes or missing triangles.
+
 ### Internal pipe flow
 
 The built-in solver is a steady finite-volume solver on cut cells. It budgets
@@ -1530,6 +1622,27 @@ pressure profile, mass balance, step count and convergence status. A turbulent
 bend or contraction is refused by this solver. The native `test_sim` tests also
 cover thread counts, cancellation and low memory. Accuracy is measured by
 `benchmarks/pipe_flow/verify_pipe_flow.py`.
+
+### Water networks and fire flow
+
+The available fire flow comes from about 35 solutions of the whole network. Each hydraulic
+iteration computed the head loss of every pipe again for the step it had just accepted, and once
+more at the start of the next iteration. It also worked out the constants of each pipe, and one
+power twice, every time. The accepted step is now kept until a valve, pump or check valve changes
+state, and the constants are computed once per solution.
+
+CPU seconds for the available fire flow at the far corner of a square grid, on a busy 12-thread
+Linux desktop, medians of alternating runs:
+
+| Junctions | Before | After |
+|---:|---:|---:|
+| 400 | 3.9 | 2.0 |
+| 900 | 13.4 | 6.3 |
+
+The time still rises faster than the network, because larger grids need more iterations (10 per
+solution for 400 junctions, 15 for 900) and more trial steps in each. All 1,800 replies for 600 random networks are the same to the last digit: one solution,
+one given fire flow and one available fire flow each, with both head-loss formulas, pumps, valves,
+tanks, check valves, pressure-driven demands and extended periods.
 
 ### Selecting faces for finite element analysis
 
@@ -1749,6 +1862,28 @@ shot back along the move, with obstacles in every path: an obstacle on one side 
 directions trivially clear. Do not use the solid classifier as the reference for an invalid solid;
 it can report points outside the bounding box as inside.
 
+Meshes of both bodies now go first (`geom/swept_mesh`), and they answer most directions without a
+Boolean. Each triangle carries a bound on how far the surface can be from it. A direction is clear
+when every triangle, swept along the move, keeps more than both bounds away from the other body.
+It is blocked when a ball that lies deep enough in the part passes through the other body. Anything
+closer goes to the prisms as before. Faces whose prism fails are then decided by the same test on
+meshes ten times finer, so most slanted rings and free-form faces get an answer too.
+
+Moving 15 imported parts in 8 directions with 24 blocks around each (2,880 answers):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Not evaluated | 112 | 41 |
+| CPU seconds | 644 | 182 |
+
+No other verdict changed, and rays agree with all 71 new ones. The 41 are on one invalid solid whose
+three tube faces have a wrong boundary. The mesh takes more of the surface for such a face, which
+can prove a direction clear but never blocked. 12 random assemblies take 0.6 s instead of 5.8 s.
+
+Two free-form bodies a few micrometres apart gain the least: they need the fine meshes and often
+the prisms too, and can still end as `not_evaluated`. With `measure_overlap:false` the overlap of a
+blocker is mostly that of the ball, far below the real one.
+
 ### Parts with many bodies
 
 After a rebuild the display meshed the new bodies of a part one after another. For an imported file this was often
@@ -1864,7 +1999,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 
 | Resource | Retention and invalidation |
 |---|---|
-| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. |
+| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
 | Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |

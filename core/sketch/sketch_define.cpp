@@ -925,6 +925,11 @@ class Definer {
         for (const auto& id : ids_) {
             const auto& e = solved_.entities.at(id);
             if (!selected(id) || !free.count(id) || !line_curve(e) || orientation_fixed.count(id)) continue;
+            // infer_relations tried horizontal or vertical on a line that is exactly so, and it
+            // was redundant: other relations give the direction. The angle would be redundant
+            // as well, and a solve with one of 0 or 180 degrees does not converge.
+            const Point d = direction(e);
+            if (opt_.relations && std::min(std::abs(d.x), std::abs(d.y)) <= 1e-6 * d.norm()) continue;
             Point a = point(e["p1"]);
             dimension(candidates, "angle", {"axis.h", id}, {a.x + 6, a.y + 6});
         }
