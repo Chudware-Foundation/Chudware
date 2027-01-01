@@ -906,11 +906,20 @@ def sync(project_dir: str | os.PathLike, remote: str = "origin") -> dict[str, An
     """
     project_dir = Path(project_dir)
     try:
+        from services.plm import branches
         v = Vault.open(project_dir)
         try:
             m = v.manifest()
+            active = str(branches._read_meta(v)["active"])   # a refused sync writes nothing
         finally:
             v.close()
+        # Everyone shares one line of history. Sent from a branch, its unfinished
+        # work would become the shared project's latest version.
+        if active != branches.DEFAULT_BRANCH:
+            return _err(
+                "on_branch",
+                f"You are working on the branch {active}. Only {branches.DEFAULT_BRANCH} is "
+                f"shared: switch to it, or merge {active} into it, then sync.")
 
         entry = _remote_entry_by_name(m, remote)
         if entry is None and remote == "origin":

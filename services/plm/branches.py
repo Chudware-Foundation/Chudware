@@ -12,16 +12,24 @@ Merge strategy is format-aware:
   a structured list (never silent).
 * ECAD boards: net / component (footprint) id-based merge, same rule.
 * Binary / unknown paths: whole-file; conflict when both sides modified.
+* A file only one side changed is taken whole, with its picture. A file both sides
+  changed in the same place needs an answer: ``choices`` maps its item id to ``src``
+  or ``dst`` and that side's version of the file wins.
+
+Nothing unsaved is lost: switching away from a branch, and merging into the branch
+being worked on, first save the working files as an automatic version there.
 
 AI-VC checkpoints stay per-branch: the store root is
 ``.aicadvault/ai_vc/<branch>/``.
 
 RPC surface (worker)::
 
-    plm_branch_create  {path, name, from?}
+    plm_branch_create  {path, name, from?, switch?}
     plm_branch_list    {path}
     plm_branch_switch  {path, name}
-    plm_branch_merge   {path, src, dst}  → {ok, conflicts:[…], commit?}
+    plm_branch_merge   {path, src, dst?, preview?, choices?}
+                       → {ok, conflicts:[…], changes:[…], conflict_items:[…], commit?}
+    plm_branch_delete  {path, name}
 """
 from __future__ import annotations
 
@@ -32,7 +40,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from services.plm import gitbind, history as hist, manifest as manifest_mod, snapshot
+from services.plm import (
+    doctypes, generic_snapshot, gitbind, history as hist, manifest as manifest_mod, snapshot,
+)
 from services.plm.vault import Vault, VaultError, _now_iso, _user_author
 
 # ---------------------------------------------------------------------------
@@ -47,10 +57,6 @@ _BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$")
 _LIST_KEYS_STEP = ("features",)
 _LIST_KEYS_ECAD = ("nets", "components", "footprints", "tracks", "vias", "zones", "pads")
 
-# Paths that are PLM bookkeeping (per-entry meta/summary) — always take dst and
-# never surface as user-facing merge conflicts.
-_BOOKKEEPING_SUFFIXES = ("/meta.json", "/summary.txt", "meta.json", "summary.txt")
-
 _LIST_KEYS_ASM = ("components", "mates")
 _LIST_KEYS_DRAWING = ("views", "dims", "dimensions", "annotations")
 
@@ -60,7 +66,7 @@ _LIST_KEYS_DRAWING = ("views", "dims", "dimensions", "annotations")
 # ---------------------------------------------------------------------------
 
 def _normalize_name(name: str) -> str:
-    n = str(name or "").strip()
+    n = "-".join(str(name or "").split())   # "Lighter arm" is a fine thing to type
     if not n:
         raise VaultError("invalid_mode", "give the branch a name")
     if n in (".", "..") or n.startswith("/") or n.endswith("/"):
@@ -422,6 +428,16 @@ def switch_branch(vault: Vault, name: str, *, materialize: bool = True) -> dict[
     if tip is None:
         raise VaultError("not_found", f"branch {name!r} has no history yet")
 
+    if name == cur:
+        return {"ok": True, "name": name, "head": tip, "active": name, "saved": False}
+    saved = False
+    if materialize and head:
+        saved = _save_unsaved(vault)
+        head = vault._bind.head_commit()
+        _set_branch_tip(vault._bind, cur, head)
+        # Files first: if one cannot be written, the project stays on its branch.
+        _put_working_files(vault, vault._bind.read_tree(tip), vault._bind.read_tree(head))
+
     _set_head_to(vault._bind, tip)
     meta["active"] = name
     if name not in meta.setdefault("branches", {}):
@@ -436,44 +452,142 @@ def switch_branch(vault: Vault, name: str, *, materialize: bool = True) -> dict[
     except Exception:  # noqa: BLE001
         pass
 
-    if materialize:
-        _materialize_head(vault)
-
     # re-bind AI-VC store to the new branch
     try:
         bind_ai_vc_to_branch(vault, name)
     except Exception:  # noqa: BLE001
         pass
 
-    return {"ok": True, "name": name, "head": tip, "active": name}
+    return {"ok": True, "name": name, "head": tip, "active": name, "saved": saved}
 
 
-def _materialize_head(vault: Vault) -> None:
-    """Rewrite working containers from HEAD (branch tip)."""
-    head = vault._bind.head_commit()
-    if not head:
-        return
-    tree = vault._bind.read_tree(head)
-    m_raw = tree.get("manifest.json")
-    if not m_raw:
-        return
-    m = manifest_mod.loads(m_raw)
-    for it in m.get("items") or []:
-        iid = it.get("item_id")
-        if not iid:
+def _start_branch_here(vault: Vault, name: str) -> dict[str, Any]:
+    """Create *name* at the latest version and make it active, working files as they are."""
+    made = create_branch(vault, name)
+    return {**made, **switch_branch(vault, made["name"], materialize=False)}
+
+
+def delete_branch(vault: Vault, name: str) -> dict[str, Any]:
+    """Remove a branch whose versions are all part of another branch.
+
+    A branch with versions of its own is refused: dropping its name would hide work
+    that exists nowhere else, and history is never lost (contract §8.3).
+    """
+    name = _normalize_name(name)
+    meta = ensure_default_branch(vault)
+    tip = _get_branch_tip(vault._bind, name)
+    if tip is None or (name not in (meta.get("branches") or {})
+                       and _ref_key(name) not in vault._bind._repo.refs):
+        raise VaultError("not_found", f"no branch named {name!r}")
+    if name == DEFAULT_BRANCH:
+        raise VaultError("invalid_mode", f"{DEFAULT_BRANCH} is the project's main line and stays")
+    if name == str(meta.get("active")):
+        raise VaultError("invalid_mode", f"switch to another branch before deleting {name}")
+    kept: set[str] = set()
+    for other in list_branches(vault)["branches"]:
+        if other["name"] != name and other["head"]:
+            kept |= _ancestor_set(vault._bind, other["head"])
+    own = len(_ancestor_set(vault._bind, tip) - kept)
+    if own:
+        raise VaultError(
+            "not_merged",
+            f"{name} has {own} version{'s' if own != 1 else ''} that no other branch has. "
+            "Merge it first, so that work is kept.")
+    del vault._bind._repo.refs[_ref_key(name)]
+    (meta.get("branches") or {}).pop(name, None)
+    _write_meta(vault, meta)
+    return {"ok": True, "name": name}
+
+
+# ---------------------------------------------------------------------------
+# working files
+# ---------------------------------------------------------------------------
+
+def _save_unsaved(vault: Vault) -> bool:
+    """Save working changes as an automatic version; True when there were any."""
+    m = vault.manifest()
+    changes: dict[str, str] = {}
+    dirty = vault._dirty_items(m, changes=changes)
+    tracked = {it["path"] for it in m["items"]}
+    new = any(p.relative_to(vault.project_dir).as_posix() not in tracked
+              for p in vault._project_containers())
+    # A deleted design counts; a deleted document is carried along by every save.
+    gone = any(changes.get(it["item_id"]) == "D" and not it.get("doc_type") for it in m["items"])
+    if not (dirty or new or gone):
+        return False
+    vault.save(hist.KIND_AUTO)
+    return True
+
+
+def _tree_manifest(tree: dict[str, bytes]) -> dict[str, Any]:
+    raw = tree.get("manifest.json")
+    return manifest_mod.loads_local(raw) if raw else {"items": []}
+
+
+def _stored_files(item: dict[str, Any], tree: dict[str, bytes]) -> set[str]:
+    """Project-relative paths *tree* holds content for, for one item."""
+    prefix = snapshot.item_prefix(item["item_id"])
+    store = doctypes.storage_form(item["doc_type"]) if item.get("doc_type") else "container"
+    if store == "link":
+        return set()
+    if store == "tree":
+        root = item["path"].rstrip("/") + "/"
+        return {root + path[len(prefix) + 5:] for path in tree if path.startswith(prefix + "tree/")}
+    marker = prefix + ("document.json" if store == "container" else "file/")
+    return {item["path"]} if any(path.startswith(marker) for path in tree) else set()
+
+
+def _write_working_files(vault: Vault, tree: dict[str, bytes], previous: dict[str, bytes]) -> None:
+    root = vault.project_dir
+    written: set[str] = set()
+    before = {it["item_id"]: it for it in _tree_manifest(previous)["items"]}
+    for it in _tree_manifest(tree)["items"]:
+        files = _stored_files(it, tree)
+        written |= files
+        iid = it["item_id"]
+        # An identical file is left alone, so a design that is open is not reloaded.
+        if (iid in before and before[iid]["path"] == it["path"]
+                and _item_content(tree, iid) == _item_content(previous, iid)
+                and all(generic_snapshot.contained_path(root, rel).is_file() for rel in files)):
             continue
-        path = it.get("path") or ""
-        try:
-            exploded = snapshot.read_item_from_tree(tree, iid)
-        except KeyError:
-            continue
-        try:
-            container = snapshot.reassemble_container(exploded)
-            dest = vault.project_dir / path
+        if it.get("doc_type") and it["doc_type"] not in doctypes.CONTAINER_DOC_TYPES:
+            generic_snapshot.materialize(it, tree, root)
+        elif files:
+            dest = generic_snapshot.contained_path(root, it["path"])
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(container)
-        except Exception:  # noqa: BLE001
-            continue
+            dest.write_bytes(snapshot.reassemble_container(
+                snapshot.read_item_from_tree(tree, iid)))
+    # Compared without letter case: on Windows both spellings are the same file.
+    keep = {rel.casefold() for rel in written}
+    for it in before.values():
+        for rel in _stored_files(it, previous):
+            if rel.casefold() in keep:
+                continue
+            path = generic_snapshot.contained_path(root, rel)
+            path.unlink(missing_ok=True)
+            for parent in path.parents:
+                if parent == root.resolve() or any(parent.iterdir()):
+                    break
+                parent.rmdir()
+
+
+def _put_working_files(vault: Vault, tree: dict[str, bytes], previous: dict[str, bytes]) -> None:
+    """Make the tracked working files those of *tree*; all of them or none.
+
+    *previous* is what they hold now. Files of it that *tree* lacks are removed; files
+    nobody tracks are never touched.
+    """
+    try:
+        _write_working_files(vault, tree, previous)
+    except OSError as exc:
+        try:
+            _write_working_files(vault, previous, tree)
+        except OSError:
+            pass
+        raise VaultError(
+            "write_failed",
+            f"{Path(exc.filename).name if exc.filename else 'a file'} could not be written. "
+            "Close it in other programs and try again.") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -652,6 +766,25 @@ def merge_id_list(
     return merged, conflicts
 
 
+def _merge_field(base: Any, src: Any, dst: Any) -> tuple[Any, bool]:
+    """3-way merge of one value; ``(value, clash)``. Objects merge key by key."""
+    if src == dst or src == base:
+        return copy.deepcopy(dst), False
+    if dst == base:
+        return copy.deepcopy(src), False
+    if not (isinstance(src, dict) and isinstance(dst, dict)):
+        return copy.deepcopy(dst), True
+    known = base if isinstance(base, dict) else {}
+    out: dict[str, Any] = {}
+    clash = False
+    for key in sorted(set(known) | set(src) | set(dst)):
+        value, hit = _merge_field(known.get(key), src.get(key), dst.get(key))
+        clash |= hit
+        if value is not None or key in dst:
+            out[key] = value
+    return out, clash
+
+
 def merge_document(
     base_doc: dict[str, Any] | None,
     src_doc: dict[str, Any] | None,
@@ -711,10 +844,9 @@ def merge_document(
         if s == d:
             merged[key] = copy.deepcopy(d)
             continue
-        s_mod = s != b
-        d_mod = d != b
-        if s_mod and d_mod:
-            # for non-list structured values that look like feature maps, still conflict
+        value, clash = _merge_field(b, s, d)
+        merged[key] = value
+        if clash:
             conflicts.append({
                 "path": f"{path}:{key}",
                 "kind": "field",
@@ -724,11 +856,6 @@ def merge_document(
                 "src": s,
                 "dst": d,
             })
-            merged[key] = copy.deepcopy(d)
-        elif s_mod:
-            merged[key] = copy.deepcopy(s)
-        else:
-            merged[key] = copy.deepcopy(d)
 
     if not any_list and not keys:
         # pure binary-ish document with no known list keys — whole-doc conflict if both changed
@@ -788,10 +915,167 @@ def _hash_hex(data: bytes) -> str:
 
 
 
-def _is_bookkeeping(path: str) -> bool:
-    if path in ("meta.json", "summary.txt", "manifest.json"):
-        return True
-    return path.endswith("/meta.json") or path.endswith("/summary.txt")
+# Rewritten on every save, so two saves of anything differ here; never a clash.
+_DERIVED = ("thumbnail.png", "extra/meta.json", "tree.index.json")
+
+
+def _item_content(tree: dict[str, bytes], iid: str) -> dict[str, bytes]:
+    """An item's stored content by path inside the item, without per-version notes."""
+    prefix = snapshot.item_prefix(iid)
+    return {path[len(prefix):]: data for path, data in tree.items() if path.startswith(prefix)
+            and path[len(prefix):] not in ("meta.json", "summary.txt", "geometry.step")}
+
+
+def _merge_item(iid: str, base: dict[str, bytes], src: dict[str, bytes],
+                dst: dict[str, bytes]) -> tuple[dict[str, bytes], list[dict[str, Any]]]:
+    """3-way merge of one item's content (see :func:`_item_content`)."""
+    def authored(content: dict[str, bytes]) -> dict[str, bytes]:
+        return {k: v for k, v in content.items() if k not in _DERIVED}
+
+    b, s, d = authored(base), authored(src), authored(dst)
+    if s == d or s == b:
+        return dst, []
+    if d == b:
+        return src, []
+    if not s or not d:   # deleted on one side, changed on the other: keep the work
+        side = "src" if not s else "dst"
+        other = "dst" if not s else "src"
+        return (src or dst), [{
+            "path": snapshot.item_prefix(iid), "kind": "item", "id": None,
+            "reason": f"deleted_{side}_modified_{other}",
+            "base_hash": None, "src_hash": None, "dst_hash": None}]
+    prefix = snapshot.item_prefix(iid)
+    out, conflicts = _merge_trees(*({prefix + k: v for k, v in t.items()} for t in (b, s, d)))
+    merged = {k[len(prefix):]: v for k, v in out.items()}
+    if "extra/meta.json" in dst:
+        merged["extra/meta.json"] = dst["extra/meta.json"]
+    if "tree.index.json" in dst:
+        index = {**json.loads(src.get("tree.index.json", b"{}")),
+                 **json.loads(dst["tree.index.json"])}
+        names = {k[len("tree/"):] for k in merged if k.startswith("tree/")}
+        index = {k: v for k, v in index.items() if v.get("skipped")}
+        for name in names:
+            data = merged["tree/" + name]
+            index[name] = {"size": len(data), "sha": generic_snapshot._sha(data)}
+        merged["tree.index.json"] = json.dumps(index, indent=2, sort_keys=True).encode("utf-8")
+    # No picture: neither side's shows the combined design. It is drawn again when asked for.
+    return merged, conflicts
+
+
+def _merge_planning(path: str, base: bytes | None, src: bytes | None,
+                    dst: bytes | None) -> bytes | None:
+    """Tasks, issues and milestones merge by id; the later edit of one wins."""
+    if src is None or dst is None or src == dst or src == base:
+        return dst if dst is not None else src
+    b, s, d = (json.loads(raw) if raw else {} for raw in (base, src, dst))
+    out = dict(d)
+    for key, rows in d.items():
+        if not isinstance(rows, list):
+            continue
+        merged, conflicts = merge_id_list(b.get(key), s.get(key), rows, path=path, kind="plan")
+        newer = {c["id"]: c["src"] for c in conflicts if c["src"] and c["dst"]
+                 and str(c["src"].get("updated_at", "")) > str(c["dst"].get("updated_at", ""))}
+        out[key] = [newer.get(str(row.get("id")), row) for row in merged]
+    return json.dumps(out, indent=2, sort_keys=True).encode("utf-8")
+
+
+def _beside(path: str, label: str) -> str:
+    """``parts/Arm.step+`` -> ``parts/Arm (label).step+``."""
+    folder, _, name = path.rpartition("/")
+    stem, dot, suffix = name.partition(".")
+    return f"{folder}/" * bool(folder) + f"{stem} ({label.replace('/', '-')}){dot}{suffix}"
+
+
+def _merge_projects(
+    base_tree: dict[str, bytes], src_tree: dict[str, bytes], dst_tree: dict[str, bytes],
+    *, src_name: str, choices: dict[str, str],
+) -> tuple[dict[str, bytes], list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Merge two whole project snapshots.
+
+    Returns ``(tree, open conflicts, conflicts by item)``; the last includes those
+    *choices* settled. Per-version notes (``meta.json``/``summary.txt``) are left to
+    the caller. An open conflict keeps dst's side.
+    """
+    base_m, src_m, dst_m = (_tree_manifest(t) for t in (base_tree, src_tree, dst_tree))
+    base_i, src_i, dst_i = ({it["item_id"]: it for it in m["items"]}
+                            for m in (base_m, src_m, dst_m))
+    out: dict[str, bytes] = {}
+    items: list[dict[str, Any]] = []
+    unsettled: list[dict[str, Any]] = []
+    by_item: dict[str, list[dict[str, Any]]] = {}
+
+    for iid in [*dst_i, *(i for i in src_i if i not in dst_i)]:
+        b, s, d = base_i.get(iid), src_i.get(iid), dst_i.get(iid)
+        bc, sc, dc = (_item_content(t, iid) for t in (base_tree, src_tree, dst_tree))
+        # No longer tracked on one side and untouched on the other: it goes.
+        if (s is None and b is not None and dc == bc) or (d is None and b is not None and sc == bc):
+            continue
+        content, conflicts = _merge_item(iid, bc, sc if s else {}, dc if d else {})
+        item = copy.deepcopy(d or s)
+        if s and d:
+            item, _ = _merge_field(b, s, d)
+            revs = {rr["rev"]: rr for rr in [*(s.get("released_revs") or []),
+                                            *(d.get("released_revs") or [])]}
+            item["released_revs"] = [revs[k] for k in sorted(revs, key=lambda x: (len(x), x))]
+            released = manifest_mod.LIFECYCLE_RELEASED
+            if (not conflicts and content != dc and d["lifecycle"] == released
+                    and item["lifecycle"] == released and item.get("rev") == d.get("rev")):
+                # dst froze this revision; src's edit may not slip into it.
+                content = dc
+                conflicts = [{"path": snapshot.item_prefix(iid), "kind": "item", "id": None,
+                              "reason": "released", "base_hash": None, "src_hash": None,
+                              "dst_hash": None}]
+        if conflicts:
+            by_item[iid] = conflicts
+            side = choices.get(iid)
+            if side == "src":
+                if not sc:
+                    continue
+                content = sc
+                if d and d["lifecycle"] == manifest_mod.LIFECYCLE_RELEASED:
+                    item["lifecycle"] = manifest_mod.LIFECYCLE_IN_WORK
+            elif side == "dst":
+                if not dc:
+                    continue
+                content = dc
+            else:
+                unsettled.extend(conflicts)
+        items.append(item)
+        out.update({snapshot.item_prefix(iid) + k: v for k, v in content.items()})
+
+    # New files from src may want a name or a part number dst has given away meanwhile.
+    merged_m, _ = _merge_field({**base_m, "items": []}, {**src_m, "items": []},
+                               {**dst_m, "items": []})
+    freezes = {(f.get("assembly_item"), f.get("rev")): f
+               for f in [*(src_m.get("bom_freezes") or []), *(dst_m.get("bom_freezes") or [])]}
+    merged_m["bom_freezes"] = list(freezes.values())
+    merged_m["items"] = items
+    paths = {it["path"].casefold() for it in items if it["item_id"] in dst_i}
+    numbers = {it.get("part_number") for it in items if it["item_id"] in dst_i}
+    for it in items:
+        if it["item_id"] in dst_i:
+            continue
+        if it["path"].casefold() in paths:
+            old = it["path"]
+            it["path"] = _beside(old, src_name)
+            stored = snapshot.item_prefix(it["item_id"]) + "file/"
+            if (blob := out.pop(stored + old.rpartition("/")[2], None)) is not None:
+                out[stored + it["path"].rpartition("/")[2]] = blob
+        if it.get("part_number") in numbers:
+            it["part_number"] = manifest_mod.next_part_number(merged_m)
+        paths.add(it["path"].casefold())
+        numbers.add(it.get("part_number"))
+
+    for path in sorted({p for t in (base_tree, src_tree, dst_tree) for p in t}):
+        if path.startswith("items/") or path == "manifest.json":
+            continue
+        trio = (base_tree.get(path), src_tree.get(path), dst_tree.get(path))
+        blob = (_merge_planning(path, *trio) if path.startswith("planning/")
+                else merge_blob(*trio, path=path)[0])
+        if blob is not None:
+            out[path] = blob
+    out["manifest.json"] = manifest_mod.dumps(merged_m)
+    return out, unsettled, by_item
 
 
 def _merge_trees(
@@ -799,7 +1083,7 @@ def _merge_trees(
     src_tree: dict[str, bytes],
     dst_tree: dict[str, bytes],
 ) -> tuple[dict[str, bytes], list[dict[str, Any]]]:
-    """Merge two shadow trees; document.json paths get semantic merge."""
+    """Merge content path by path; document.json paths get semantic merge."""
     paths = set(base_tree) | set(src_tree) | set(dst_tree)
     out: dict[str, bytes] = {}
     conflicts: list[dict[str, Any]] = []
@@ -825,15 +1109,6 @@ def _merge_trees(
                             ensure_ascii=False,
                         ).encode("utf-8")
                 continue
-        # PLM bookkeeping: prefer dst, fall back to src; never conflict
-        if _is_bookkeeping(path):
-            if d is not None:
-                out[path] = d
-            elif s is not None:
-                out[path] = s
-            elif b is not None:
-                out[path] = b
-            continue
         # non-document: whole-file
         if s is None and d is None:
             continue
@@ -879,21 +1154,26 @@ def _merge_trees(
 def merge_branches(
     vault: Vault,
     src: str,
-    dst: str,
+    dst: str = "",
     *,
     message: str = "",
+    preview: bool = False,
+    choices: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Merge *src* into *dst*. On conflicts, still writes dst tip with dst-favored
-    resolution and returns the structured conflict list (never silent)."""
-    src = _normalize_name(src)
-    dst = _normalize_name(dst)
-    meta = ensure_default_branch(vault)
+    """Merge *src* into *dst* (default: the branch being worked on).
 
-    # sync active tip first
-    head = vault._bind.head_commit()
+    ``changes`` lists what the merge brings to each file and ``conflict_items`` the
+    files both branches changed in the same place. ``preview`` returns those and
+    changes nothing. ``choices`` settles a file for ``src`` or ``dst``; one left open
+    keeps dst's side and stays in ``conflicts`` (never silent).
+    """
+    src = _normalize_name(src)
+    meta = ensure_default_branch(vault)
     active = str(meta.get("active") or DEFAULT_BRANCH)
-    if head and active:
-        _set_branch_tip(vault._bind, active, head)
+    dst = _normalize_name(dst or active)
+    for iid, side in (choices or {}).items():
+        if side not in ("src", "dst"):
+            raise VaultError("invalid_mode", f"unknown choice {side!r} for {iid}")
 
     src_tip = _get_branch_tip(vault._bind, src)
     dst_tip = _get_branch_tip(vault._bind, dst)
@@ -902,71 +1182,104 @@ def merge_branches(
     if not dst_tip:
         raise VaultError("not_found", f"no branch named {dst!r}")
 
-    if src_tip == dst_tip:
-        return {
-            "ok": True,
-            "src": src,
-            "dst": dst,
-            "commit": dst_tip,
-            "conflicts": [],
-            "conflict_count": 0,
-            "already_up_to_date": True,
-        }
-
+    result: dict[str, Any] = {
+        "ok": True, "src": src, "dst": dst, "commit": dst_tip, "base": None, "conflicts": [],
+        "conflict_count": 0, "already_up_to_date": False, "changes": [], "conflict_items": [],
+        "saved": False, "preview": bool(preview),
+    }
     base = _merge_base(vault._bind, src_tip, dst_tip)
+    if base == src_tip:
+        return {**result, "base": base, "already_up_to_date": True}
+
+    if dst == active and not preview and _save_unsaved(vault):
+        result["saved"] = True
+        dst_tip = vault._bind.head_commit()
+        _set_branch_tip(vault._bind, dst, dst_tip)
+
     base_tree = vault._bind.read_tree(base) if base else {}
     src_tree = vault._bind.read_tree(src_tip)
     dst_tree = vault._bind.read_tree(dst_tip)
+    merged_tree, conflicts, by_item = _merge_projects(
+        base_tree, src_tree, dst_tree, src_name=src, choices=choices or {})
 
-    merged_tree, conflicts = _merge_trees(base_tree, src_tree, dst_tree)
+    described = vault.describe_changes(merged_tree, dst_tree)
+    result.update({
+        "base": base,
+        "conflicts": conflicts,
+        "conflict_count": len(conflicts),
+        "changes": [row for row in described if row["change"]],
+    })
+    known = {it["item_id"]: it for t in (src_tree, dst_tree) for it in _tree_manifest(t)["items"]}
+    for iid, found in by_item.items():
+        parts = [c.get("dst") or c.get("src") or {} for c in found]
+        names = [str(p.get("name") or c["id"]) if isinstance(p, dict) else str(c["id"])
+                 for p, c in zip(parts, found) if c.get("id")]
+        result["conflict_items"].append({
+            "item_id": iid, "path": known[iid]["path"], "kind": known[iid]["kind"],
+            "doc_type": known[iid].get("doc_type") or "", "reason": found[0]["reason"],
+            "parts": list(dict.fromkeys(names)), "choice": (choices or {}).get(iid, ""),
+        })
+    if preview:
+        return result
 
     author = _user_author()
     msg = message or f"Merged {src} into {dst}"
     if conflicts:
         msg = f"{msg} ({len(conflicts)} conflict{'s' if len(conflicts) != 1 else ''})"
+    records = {it["item_id"]: it for it in _tree_manifest(merged_tree)["items"]}
+    for row in described:
+        if row["change"] == "D":
+            continue
+        it, prefix = records[row["item_id"]], snapshot.item_prefix(row["item_id"])
+        merged_tree[prefix + "summary.txt"] = row["summary"].encode("utf-8")
+        merged_tree[prefix + "meta.json"] = hist.make_meta(
+            item_id=row["item_id"], entry_kind=hist.KIND_MERGE, authored_at=_iso_now(),
+            author_kind=author.get("kind", "user"), author_id=author["id"],
+            author_display=author["display"], message=msg, doc_uuid=it.get("doc_uuid", ""),
+            rev=it.get("rev"), lifecycle=it["lifecycle"])
     emeta = gitbind.EntryMeta(
         kind=hist.KIND_MERGE,
         message=msg,
         author_name=author["display"],
         author_email=f'{author["id"]}@aicad.local',
     )
-    # land merge on dst: temporarily set HEAD to dst tip, commit with 2 parents
-    _set_head_to(vault._bind, dst_tip)
-    commit = _commit_with_parents(vault._bind, merged_tree, emeta, [dst_tip, src_tip])
-    _set_branch_tip(vault._bind, dst, commit)
-
-    # if dst is active, materialize working tree
-    if active == dst:
-        meta["active"] = dst
-        _write_meta(vault, meta)
-        _materialize_head(vault)
+    if dst == active:
+        _put_working_files(vault, merged_tree, dst_tree)
+        commit = _commit_with_parents(vault._bind, merged_tree, emeta, [dst_tip, src_tip])
     else:
-        # restore HEAD to the active branch tip
-        act_tip = _get_branch_tip(vault._bind, active) or head
-        if act_tip:
-            _set_head_to(vault._bind, act_tip)
-        _write_meta(vault, meta)
-
-    return {
-        "ok": True,
-        "src": src,
-        "dst": dst,
-        "commit": commit,
-        "base": base,
-        "conflicts": conflicts,
-        "conflict_count": len(conflicts),
-        "already_up_to_date": False,
-    }
+        # Commit on top of dst, then put HEAD back where the user is working.
+        here = vault._bind.head_commit()
+        _set_head_to(vault._bind, dst_tip)
+        try:
+            commit = _commit_with_parents(vault._bind, merged_tree, emeta, [dst_tip, src_tip])
+        finally:
+            _set_head_to(vault._bind, here or dst_tip)
+    _set_branch_tip(vault._bind, dst, commit)
+    return {**result, "commit": commit}
 
 
 # ---------------------------------------------------------------------------
 # Vault-facing convenience (used by RPCs)
 # ---------------------------------------------------------------------------
 
-def branch_create(project_dir: str | Path, name: str, from_ref: str | None = None) -> dict[str, Any]:
+def branch_create(project_dir: str | Path, name: str, from_ref: str | None = None,
+                  *, switch: bool = False) -> dict[str, Any]:
+    """Create a branch and, with *switch*, go straight to work on it."""
     v = Vault.open(project_dir)
     try:
-        return create_branch(v, name, from_ref=from_ref)
+        if switch and not from_ref:
+            # Unsaved work belongs to the new branch; starting there must not save it here.
+            return _start_branch_here(v, name)
+        made = create_branch(v, name, from_ref=from_ref)
+        return {**made, **switch_branch(v, made["name"])} if switch else made
+    finally:
+        v.close()
+
+
+def branch_delete(project_dir: str | Path, name: str) -> dict[str, Any]:
+    v = Vault.open(project_dir)
+    try:
+        return delete_branch(v, name)
     finally:
         v.close()
 
@@ -988,10 +1301,11 @@ def branch_switch(project_dir: str | Path, name: str) -> dict[str, Any]:
 
 
 def branch_merge(
-    project_dir: str | Path, src: str, dst: str, *, message: str = "",
+    project_dir: str | Path, src: str, dst: str = "", *, message: str = "",
+    preview: bool = False, choices: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     v = Vault.open(project_dir)
     try:
-        return merge_branches(v, src, dst, message=message)
+        return merge_branches(v, src, dst, message=message, preview=preview, choices=choices)
     finally:
         v.close()
