@@ -797,9 +797,20 @@ struct InterferenceSweepCache {
     struct Pair {
         TopoDS_Shape a, b;
         gp_Trsf relative;
-        json result;
+        json result;  // null: a gap that needs no row
         Kind kind = Kind::none;
+
+        // Whether the result is the one of these two members.
+        bool holds(const TopoDS_Shape& first, const TopoDS_Shape& second) const {
+            return kind != Kind::none && interference_same_topology(a, first) &&
+                   interference_same_topology(b, second) && interference_rigid_shape(first) &&
+                   interference_rigid_shape(second) &&
+                   interference_same_transform(relative, relative_placement(first, second));
+        }
     };
+    static gp_Trsf relative_placement(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+        return a.Location().Transformation().Inverted() * b.Location().Transformation();
+    }
     std::vector<Member> members;
     std::vector<Pair> pairs;
 
@@ -1073,6 +1084,11 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
     };
     const auto check_pair = [&](const PairCandidate& candidate) -> PairOutcome {
         const std::size_t i = candidate.i, j = candidate.j;
+        if (sweep_cache && usable[i] && usable[j]) {
+            const auto& known = sweep_cache->pairs[candidate.index];
+            if (known.result.is_null() && known.holds(members[i].second, members[j].second))
+                return PairOutcome{known.kind, nullptr, {}, true};
+        }
         json pair = {{"a", members[i].first}, {"b", members[j].first},
                      {"component_a", component_id(i)}, {"component_b", component_id(j)}};
         auto* cached = sweep_cache ? &sweep_cache->pairs[candidate.index] : nullptr;
@@ -1099,28 +1115,21 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                                    known.overlap, true};
             }
         }
-        const bool cacheable = cached &&
-            interference_rigid_shape(members[i].second) &&
-            interference_rigid_shape(members[j].second);
-        gp_Trsf relative;
-        if (cacheable) {
-            relative = members[i].second.Location().Transformation().Inverted() *
-                       members[j].second.Location().Transformation();
-            if (cached->kind != InterferenceKind::none &&
-                interference_same_topology(cached->a, members[i].second) &&
-                interference_same_topology(cached->b, members[j].second) &&
-                interference_same_transform(cached->relative, relative)) {
-                json reused = cached->result;
-                reused.update(pair);
-                reused["reused"] = true;
-                return PairOutcome{cached->kind, std::move(reused), {}, true};
-            }
+        if (cached && cached->holds(members[i].second, members[j].second)) {
+            json reused = cached->result;
+            reused.update(pair);
+            reused["reused"] = true;
+            return PairOutcome{cached->kind, std::move(reused), {}, true};
         }
         auto remember = [&](InterferenceKind kind) {
-            if (!cacheable) return;
+            // A study lists no gap that is large enough, so it needs no row for one.
+            if (sweep_cache && kind == InterferenceKind::clearance && !pair.contains("warning"))
+                pair = nullptr;
+            if (!cached || !interference_rigid_shape(members[i].second) ||
+                !interference_rigid_shape(members[j].second)) return;
             cached->a = members[i].second;
             cached->b = members[j].second;
-            cached->relative = relative;
+            cached->relative = InterferenceSweepCache::relative_placement(cached->a, cached->b);
             cached->result = pair;
             cached->kind = kind;
         };
@@ -1482,7 +1491,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                                                   std::pair(gap, candidates[k].index));
                    }()) {
             ++clearances_unlisted;
-        } else {
+        } else if (!outcome.row.is_null()) {
             clearances.push_back(std::move(outcome.row));
         }
     }

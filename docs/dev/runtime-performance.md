@@ -1369,6 +1369,36 @@ project folder once per source file, in every parent folder, though only an asse
 need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
 5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
 
+### Motion studies of large assemblies
+
+`simulate_motion` and `sweep_envelope` already reuse the result of a pair that did not move
+relative to each other. In an assembly of 300 parts with one moving, that is nearly every pair in
+every frame, and what was left was bookkeeping:
+
+* Each frame wrote a row for all 45,000 pairs, though a study reads only overlaps and gaps that are
+  too small. The other pairs are now counted without a row.
+* Each solve copied the selectors of all mates, and compared every face of a part with every mate
+  on it, looking up the selector's fields again for each face. Selectors are read in place, and the
+  centre is compared first.
+
+A plate with seated pins, one of them driven through 24 steps. Medians of three alternating runs on
+Linux, in seconds (CPU seconds in brackets):
+
+| Parts | Check | Before | After |
+|---|---|---:|---:|
+| 76 | none | 0.37 (0.28) | 0.23 (0.15) |
+| | overlaps | 1.5 (2.2) | 1.3 (1.8) |
+| | 1 mm clearance | 1.8 (2.5) | 1.2 (2.0) |
+| 151 | none | 1.4 (0.86) | 0.42 (0.35) |
+| | overlaps | 3.8 (7.9) | 2.8 (6.7) |
+| | 1 mm clearance | 5.1 (8.8) | 3.1 (6.7) |
+| 301 | none | 2.0 (2.0) | 0.73 (0.73) |
+| | overlaps | 9.9 (41.8) | 6.0 (35.8) |
+| | 1 mm clearance | 10.9 (42.5) | 6.4 (39.3) |
+
+Most of the remaining time is the first frame, which intersects every pin with the plate. The
+complete replies of 160 random mechanisms, seven studies each, are identical.
+
 ### Large sketches and mate solves
 
 Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
