@@ -2659,10 +2659,9 @@ closed, two runs each, with the engine in the app's process, glibc for both and 
 | Assembly, 300 members | 611-640 MB | 425-443 MB |
 | Board, 8,000 tracks | 330-344 MB | 253-254 MB |
 
-A release gains less than this table: its engine is a process of its own, whose memory the app cannot return.
-That engine also uses tcmalloc, where `malloc_trim` does nothing. With tcmalloc loaded into the measured
-process, closing the same plates and the assembly returned nothing, before or now (579-1,237 MB). The app
-itself uses glibc in a release, so its own meshes, buffers and chats do go back.
+A release gains less than this table: its engine is a process of its own, which returns its memory itself
+(`core/hostd/tcmalloc_trim.cpp`). The app uses glibc in a release, so its own meshes, buffers and chats go back
+this way.
 
 Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
 which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
