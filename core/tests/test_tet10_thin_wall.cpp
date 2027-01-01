@@ -298,3 +298,23 @@ TEST_CASE("finer elements beside a flange stay on a round wall") {
   MESSAGE("farthest node from the wall: " << off << " mm, " << mesh.tets.size() / 10 << " elements");
   CHECK(off < 1e-3);
 }
+
+TEST_CASE("a size given by hand makes the same mesh of a thin tube however much memory is free") {
+  const auto elements = [](const char* gigabytes) {
+#ifdef _WIN32
+    _putenv_s("CHUDWARE_MEM_CAP_GB", gigabytes);
+#else
+    setenv("CHUDWARE_MEM_CAP_GB", gigabytes, 1);
+#endif
+    MeshOptions options;
+    options.order = 2;
+    options.target_size_mm = 1.8;
+    const std::string step = write_tube_step(100.1, 0.2, 60.0);
+    const MeshOut mesh = mesh_step(step, options);
+    std::filesystem::remove(step);
+    REQUIRE_MESSAGE(mesh.ok, mesh.error);
+    return mesh.tets.size() / 10;
+  };
+  const std::size_t scarce = elements("6"), plenty = elements("0");  // 0: no cap
+  CHECK(scarce == plenty);
+}
