@@ -2282,13 +2282,26 @@ MateSolveResult solve_mates(const json& components, const json& mates,
         system.set_step_limits(limits);
     }
 
+    // One mate that cannot hold makes every attempt fail, however many parts it leaves alone,
+    // so attempts solve independent groups of parts separately. Where that could move a part
+    // within its freedom, a solution is found again with all parts together: the same
+    // assembly keeps the same poses.
+    const auto attempt = [&](const std::optional<VectorXd>& start) {
+        system.set_split_groups(true);
+        const auto split = system.solve(start, eff_tol, max_iter, time_budget_ms);
+        system.set_split_groups(false);
+        if (!split.converged || !split.split_step) return split;
+        const auto whole = system.solve(start, eff_tol, max_iter, time_budget_ms);
+        return whole.converged ? whole : split;
+    };
+
     VectorXd x;
     bool res_converged = true;
     double max_res = 0.0;
     if (system.n_vars() == 0) {
         x = VectorXd::Zero(0);
     } else {
-        auto res = system.solve(std::nullopt, eff_tol, max_iter, time_budget_ms);
+        auto res = attempt(std::nullopt);
         x = res.x;
         res_converged = res.converged;
         max_res = res.max_residual;
@@ -2298,7 +2311,7 @@ MateSolveResult solve_mates(const json& components, const json& mates,
             // A part turned away from its mate can run off along a direction nothing
             // controls. Same start again with those directions damped.
             system.set_step_limits(limits, true);
-            const auto damped = system.solve(std::nullopt, eff_tol, max_iter);
+            const auto damped = attempt(std::nullopt);
             system.set_step_limits(limits);
             if (damped.converged) {
                 x = damped.x;
@@ -2337,7 +2350,7 @@ MateSolveResult solve_mates(const json& components, const json& mates,
                     VectorXd x0 = x0_base;
                     // numpy rng.normal(scale=0.6, size=N) = standard_normal() * 0.6, in order.
                     for (int wi : w_indices) x0(wi) += 0.6 * rng.standard_normal();
-                    auto r2 = system.solve(x0, eff_tol, max_iter);
+                    auto r2 = attempt(x0);
                     if (r2.converged || r2.max_residual < 0.5 * best.max_residual) best = r2;
                     if (best.converged) break;
                 }

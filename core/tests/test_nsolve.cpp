@@ -165,6 +165,12 @@ TEST_CASE("large under-defined solve preserves free coordinates and minimum-norm
     for (int i = pairs * 2; i < variables; ++i)
         CHECK(result.x(i) == doctest::Approx(initial[i]).epsilon(1e-12));
 
+    // Nor must solving the pairs one at a time.
+    s.set_split_groups(true);
+    const auto split_result = s.solve();
+    REQUIRE(split_result.converged);
+    CHECK((split_result.x - result.x).cwiseAbs().maxCoeff() < 1e-12);
+
     // Grouping the same equations into one residual must not change the motion.
     System grouped;
     const auto grouped_ids = grouped.add_vars(variables, initial);

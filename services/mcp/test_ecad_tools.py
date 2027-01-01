@@ -3078,6 +3078,43 @@ def test_place_duplicate_ref_auto_assigns(tools: dict) -> None:
     print("  [place_duplicate_ref_auto_assigns] PASS")
 
 
+def test_symbol_batch_reads_the_document_once_and_keeps_every_undo_step(
+        tools: dict, tmp_path, monkeypatch) -> None:
+    from services.mcp import core_bridge as cb
+    from services.mcp.ecad_common import _rpc
+    path = tmp_path / "batch.kicad_sch"
+    doc_id = _call(tools, "ecad_new_schematic", name="batch", path=str(path))["doc_id"]
+    whole_reads = []
+    real = cb.call
+
+    def call(method, params=None, *args, **kwargs):
+        reply = real(method, params, *args, **kwargs)
+        if method == "ecad_tree" and "tree" in reply:
+            whole_reads.append(reply["revision"])
+        return reply
+
+    monkeypatch.setattr(cb, "call", call)
+    batch = [{"libid": "Device:R", "pos": [10 * i, 0], "value": "1k"} for i in range(12)]
+    batch[6] = {"libid": "Nope:Nothing", "pos": [60, 0]}
+    placed = _call(tools, "ecad_place_symbol", libid=batch, doc_id=doc_id)
+    monkeypatch.undo()
+    assert len(whole_reads) <= 4, whole_reads
+
+    # A bad entry is reported and the ones around it stand, each its own revision.
+    assert placed["ok"] is False and placed["count"] == 11 and len(placed["failed"]) == 1
+    assert placed["reason"] == "unknown_libid"
+    good = [p for p in placed["placed"] if p["ok"]]
+    assert [p["revision"] for p in good] == list(range(1, 12))
+    assert [p["total_unconnected"] for p in good] == list(range(2, 24, 2))
+
+    # Undo takes one symbol off at a time, and the others keep their identity in the file.
+    saved = {s["ref"]: s["uuid"] for s in _rpc("ecad_tree", {"doc_id": doc_id})["tree"]["symbols"]}
+    assert len(saved) == 11 and all(uuid in path.read_text(encoding="utf-8")
+                                    for uuid in saved.values())
+    left = _rpc("ecad_undo", {"doc_id": doc_id})["tree"]["symbols"]
+    assert {s["ref"]: s["uuid"] for s in left} == {k: v for k, v in saved.items() if k != "R11"}
+
+
 def test_place_duplicate_ref_in_one_batch(tools: dict) -> None:
     """Two identical refs inside ONE batch call must both land, not collide."""
     _call(tools, "ecad_new_schematic", name="dupbatch")

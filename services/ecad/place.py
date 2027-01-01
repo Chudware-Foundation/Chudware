@@ -34,7 +34,10 @@ import copy
 import math
 import re
 import zlib
+from functools import lru_cache
 from typing import Any
+
+import numpy as np
 
 from services.ecad import schema
 from services.ecad.drc import ratsnest
@@ -448,20 +451,20 @@ def _set_pos(fp: dict, xy: list[float]) -> None:
     fp["pos"] = [float(xy[0]), float(xy[1])]
 
 
-def _spiral_candidates(cx: float, cy: float, seed: int, key: str,
-                       step: float = _SPIRAL_STEP_MM,
-                       rings: int = _SPIRAL_MAX_RINGS, first_ring: int = 1):
-    """Yield candidate positions in a deterministic spiral around (cx, cy)."""
-    if first_ring <= 1:
-        yield (cx, cy)
-    # Phase offset from seed+key so different parts don't all try the same ray first.
-    phase = ((_stable_hash(seed, key) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
-    for ring in range(max(1, first_ring), rings + 1):
-        r = ring * step
-        n = max(6, int(round(2.0 * math.pi * ring)))
-        for k in range(n):
-            ang = phase + (2.0 * math.pi * k) / n
-            yield (cx + r * math.cos(ang), cy + r * math.sin(ang))
+def _ring_count(ring: int) -> int:
+    """Positions tried on one ring of the search spiral."""
+    return max(6, int(round(2.0 * math.pi * ring)))
+
+
+@lru_cache(maxsize=24)
+def _ring_block(first: int, last: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(starts, dx, dy)`` of the spiral positions on rings first..last in search order:
+    the index each ring starts at, and the offsets before the part's own turn."""
+    counts = [_ring_count(ring) for ring in range(first, last + 1)]
+    starts = np.cumsum([0] + counts[:-1])
+    r = np.repeat(np.arange(first, last + 1), counts) * _SPIRAL_STEP_MM
+    ang = 2.0 * np.pi * (np.arange(len(r)) - np.repeat(starts, counts)) / np.repeat(counts, counts)
+    return starts, r * np.cos(ang), r * np.sin(ang)
 
 
 def _collides(box: tuple[float, float, float, float], sides: frozenset,
@@ -476,33 +479,83 @@ def _find_free(cx: float, cy: float, rel: tuple[float, float, float, float],
                sides: frozenset,
                placed: list[tuple[tuple[float, float, float, float], frozenset]],
                seed: int, key: str,
-               bbox: tuple[float, float, float, float] | None = None,
-               prefer_inside: bool = True, overhang: bool = False,
+               bbox: tuple[float, float, float, float], overhang: bool = False,
                pad_rel: tuple[float, float, float, float] | None = None,
                edge: float = 0.0) -> tuple[float, float]:
     """The free position nearest (cx, cy) on a spiral: inside the board when there is room,
     else the nearest free one outside it. Never a spot where the part lands on another.
     With `overhang` (an edge connector) the part may hang over the edge up to its middle."""
-    xmin, ymin, xmax, ymax = bbox if bbox else (-1e9, -1e9, 1e9, 1e9)
+    xmin, ymin, xmax, ymax = bbox
     best_outside: tuple[float, float] | None = None
     # search out to the far side of the board, then past it until a free spot turns up
-    span = max(xmax - xmin, ymax - ymin) if bbox else 0.0
+    span = max(xmax - xmin, ymax - ymin)
     rings = max(_SPIRAL_MAX_RINGS, int(math.ceil(2.0 * span / _SPIRAL_STEP_MM)) + 4)
+    # Phase offset from seed+key so different parts don't all try the same ray first.
+    phase = ((_stable_hash(seed, key) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
+    cos_p, sin_p = math.cos(phase), math.sin(phase)
+    walls = np.array([other for other, other_sides in placed if sides & other_sides],
+                     dtype=float).reshape(-1, 4)
+    # where the part's position must be for it to lie on the board, and where it hits a wall
+    lo, hi = (xmin - rel[0], ymin - rel[1]), (xmax - rel[2], ymax - rel[3])
+    if overhang:
+        mid = ((rel[0] + rel[2]) / 2.0, (rel[1] + rel[3]) / 2.0)
+        lo, hi = (xmin - mid[0], ymin - mid[1]), (xmax - mid[0], ymax - mid[1])
+    if pad_rel is not None:
+        pad_lo = (xmin + edge - pad_rel[0], ymin + edge - pad_rel[1])
+        pad_hi = (xmax - edge - pad_rel[2], ymax - edge - pad_rel[3])
+        lo = pad_lo if overhang else (max(lo[0], pad_lo[0]), max(lo[1], pad_lo[1]))
+        hi = pad_hi if overhang else (min(hi[0], pad_hi[0]), min(hi[1], pad_hi[1]))
+    board_reach = math.hypot(max(abs(lo[0] - cx), abs(hi[0] - cx)),
+                             max(abs(lo[1] - cy), abs(hi[1] - cy)))
+
+    def _try(x: float, y: float) -> bool:
+        """Whether (x, y) is the answer; remembers the first free position off the board."""
+        nonlocal best_outside
+        if _collides(_box_at(rel, x, y), sides, placed):
+            return False
+        if _fits((rel, pad_rel), x, y, bbox, edge, overhang):
+            return True
+        if best_outside is None:
+            best_outside = (x, y)
+        return False
+
+    if _try(cx, cy):
+        return (cx, cy)
     first = 1
     while True:
-        for (x, y) in _spiral_candidates(cx, cy, seed, key, rings=rings, first_ring=first):
-            box = _box_at(rel, x, y)
-            if _collides(box, sides, placed):
+        last = min(rings, 2 * first + 6, first + 31)
+        starts, dx, dy = _ring_block(first, last)
+        px, py = cx + cos_p * dx - sin_p * dy, cy + sin_p * dx + cos_p * dy
+        # Arrays only rule positions out, by a margin above their rounding; what is left is
+        # tried one by one with the exact test, so the first good position still wins.
+        reach = last * _SPIRAL_STEP_MM
+        eps = 1e-9 * (1.0 + abs(cx) + abs(cy) + reach + max(map(abs, rel)))
+        inside = ((px >= lo[0] - eps) & (px <= hi[0] + eps)
+                  & (py >= lo[1] - eps) & (py <= hi[1] + eps))
+        left = np.flatnonzero(inside) if best_outside else np.arange(len(px))
+        px, py = px[left], py[left]
+        near = walls[(walls[:, 0] - rel[2] < cx + reach) & (walls[:, 2] - rel[0] > cx - reach)
+                     & (walls[:, 1] - rel[3] < cy + reach) & (walls[:, 3] - rel[1] > cy - reach)]
+        for x0, y0, x1, y1 in near.tolist():
+            if not len(left):
+                break
+            free = ~((px > x0 - rel[2] + eps) & (px < x1 - rel[0] - eps)
+                     & (py > y0 - rel[3] + eps) & (py < y1 - rel[1] - eps))
+            left, px, py = left[free], px[free], py[free]
+        for i in left.tolist():
+            if best_outside and not inside[i]:
                 continue
-            inside = _fits((rel, pad_rel), x, y, (xmin, ymin, xmax, ymax), edge, overhang)
-            if prefer_inside and not inside:
-                if best_outside is None:
-                    best_outside = (x, y)
-                continue
-            return (x, y)
-        if best_outside is not None:
+            at = int(np.searchsorted(starts, i, side="right")) - 1
+            r = (first + at) * _SPIRAL_STEP_MM
+            ang = phase + (2.0 * math.pi * (i - int(starts[at]))) / _ring_count(first + at)
+            x, y = cx + r * math.cos(ang), cy + r * math.sin(ang)
+            if _try(x, y):
+                return (x, y)
+        first = last + 1
+        if best_outside is not None and (first > rings or reach > board_reach + eps):
             return best_outside
-        first, rings = rings + 1, rings * 2
+        if first > rings:
+            rings *= 2
 
 
 def _edge_slot(bbox: tuple[float, float, float, float], index: int, n_edge: int,

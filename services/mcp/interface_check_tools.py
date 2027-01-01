@@ -208,11 +208,29 @@ def _round_faces_for_body(cb, doc_id: str, body_id: int) -> list[dict]:
     return [m for m in r.get("matches", []) if m.get("surf") == "cylinder"]
 
 
-def _planar_faces_for_body(cb, doc_id: str, body_id: int) -> list[dict]:
-    """Planar faces of ONE body, in world coords, via doc_query body_id."""
-    r = cb.call("doc_query", {"doc_id": doc_id,
-                              "query": {"of": "face", "surf": "flat", "body_id": body_id}})
-    return [m for m in r.get("matches", []) if m.get("surf") in ("plane", "flat")]
+_BODIES_PER_QUERY = 32
+
+
+class _BodyFaces:
+    """Faces of one surf word, by body, in world coords. The engine places the whole assembly
+    for each query, so the bodies that will be asked for are read several at a time."""
+
+    def __init__(self, cb, doc_id: str, surf: str, body_ids):
+        self.call = lambda **which: cb.call("doc_query", {
+            "doc_id": doc_id, "query": {"of": "face", "surf": surf, **which}})
+        self.waiting = dict.fromkeys(body_ids)
+        self.known: dict[int, list[dict]] = {}
+
+    def get(self, body_id: int) -> list[dict]:
+        if body_id in self.waiting:
+            batch = [body_id] + [i for i in self.waiting if i != body_id][:_BODIES_PER_QUERY - 1]
+            for i in batch:
+                del self.waiting[i]
+            self.known.update((row["body_id"], row["matches"])
+                              for row in self.call(body_ids=batch)["bodies"] if "matches" in row)
+        if body_id not in self.known:  # not foreseen, or refused: asking for it alone says why
+            self.known[body_id] = self.call(body_id=body_id).get("matches", [])
+        return self.known[body_id]
 
 
 def _cylinders_from_faces(round_faces: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -728,20 +746,23 @@ def run_interface_check(
 
         # Cache per-body geometry. Cylinders are split once into (bores, bosses):
         # bores drive hole-pattern + fastener checks, bores AND bosses drive coaxiality.
+        # Only a body with a mate or contact_faces is asked for its planes.
         cyl_cache: dict[int, tuple[list, list]] = {}
-        planes_cache: dict[int, list] = {}
+        mated = {r.get("component") for m in tree.get("mates") or [] if isinstance(m, dict)
+                 for r in m.get("refs") or [] if isinstance(r, dict)}
+        used = [meta for pair in pairs_to_check for meta in pair]
+        rounds = _BodyFaces(cb, d, "round", [m["query_body_id"] for m in used])
+        planes = _BodyFaces(cb, d, "flat", [m["query_body_id"] for m in used if m["id"] in mated])
 
         def cylinders_for(meta):
             bid = meta["query_body_id"]
             if bid not in cyl_cache:
-                cyl_cache[bid] = _interface_cylinders(_round_faces_for_body(cb, d, bid))
+                cyl_cache[bid] = _interface_cylinders(
+                    [f for f in rounds.get(bid) if f.get("surf") == "cylinder"])
             return cyl_cache[bid]
 
         def planes_for(meta):
-            bid = meta["query_body_id"]
-            if bid not in planes_cache:
-                planes_cache[bid] = _planar_faces_for_body(cb, d, bid)
-            return planes_cache[bid]
+            return planes.get(meta["query_body_id"])
 
         def contact_reference(a, b):
             if contact_faces is not None:
