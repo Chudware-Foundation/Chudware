@@ -10,6 +10,7 @@
 #include <vector>
 
 struct AppState;
+struct ImFont;
 namespace core { struct RpcResult; }
 
 namespace ui {
@@ -142,6 +143,7 @@ struct PlmOverview {
     std::vector<PlmEntryRow> recent;
     std::vector<PlmTaskRow>  tasks;       // open tasks
     std::string nextMilestone;            // title of the next open milestone ("" = none)
+    std::string nextMilestoneDue;         // its due date, ISO ("" = none set)
 };
 
 struct PlmVersionRefRow {
@@ -197,6 +199,8 @@ struct PlmVersionsState {
 // ---- the hub state ------------------------------------------------------------
 
 struct PlmHubState {
+    ImFont*     titleFont = nullptr;      // box titles (AppState::fonts.h2, set by the shell)
+    ImFont*     numberFont = nullptr;     // large figures and page titles (fonts.h1)
     int         planningSection = 0;
     PlmPage     page = PlmPage::Overview;
     std::string projectDir;               // the folder currently shown (mirrors plmProjectPath)
@@ -390,7 +394,7 @@ void plmLiveTick(AppState& st);
 
 // ---- page bodies (defined in plm_pages.cpp) -----------------------------------
 
-void plmDrawOverviewPage(AppState& st);
+void plmDrawOverviewPage(AppState& st);   // home_page.cpp
 void plmDrawFilesPage(AppState& st);
 void plmDrawHistoryPage(AppState& st);
 void plmDrawReleasesPage(AppState& st);

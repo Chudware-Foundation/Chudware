@@ -5073,6 +5073,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       ui::plmSelectVersionsPage();
     else if (pg && std::strcmp(pg, "releases") == 0)
       ui::plmSelectReleasesPage();
+    else if (pg && std::strcmp(pg, "settings") == 0)
+      ui::plmSelectSettingsPage();
     else if (pg && std::strcmp(pg, "tour") == 0) {
       ui::plmSelectOverviewPage();
       ui::plmStartGuidedTour();
@@ -9745,7 +9747,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       static int plmShotAt = -1;
       if (wantPlmGraphShot) {
         if (plmShotAt < 0 && ui::plmGraphLoaded()) plmShotAt = st.frame + 120;
-      } else if (plmShotAt < 0 && st.frame > 20 && !ui::plmBusy()) {
+      } else if (plmShotAt < 0 && st.frame > 20 && st.workerStarted && !ui::plmBusy()) {
         plmShotAt = st.frame + 10;   // settled: a few frames to repaint
       }
       // Hard ceiling so a wedged fetch fails as a visible spinner shot rather

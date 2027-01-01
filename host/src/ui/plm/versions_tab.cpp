@@ -693,7 +693,6 @@ void plmVersionsOnProjectChanged() {
 void plmDrawVersionsPage(AppState& st) {
     auto& G = g_plmHub.versionsGraph;
     plmEnsureVersionGraph(st);
-    plmSectionHeader("Version map", "history");
     drawToolbar(st);
     ImGui::Dummy(ImVec2(0.0f, px(4.0f)));
     drawLegend();

@@ -1,7 +1,7 @@
 // PLM Project Hub — full-viewport body for the PLM title-bar tab.
 //
-// The everyday workflow uses labeled destinations. Secondary views share one
-// menu and the same labels remain available when the window is too narrow.
+// A sidebar names every page, grouped by what it is for, and keeps just the icons when the
+// pane is narrow. The shell draws each page's title and one line of help.
 //
 // All backend calls are async (st.rpc + per-frame drain) and pass {"path":
 // st.plmProjectPath()} — the vault worker methods are path-addressed. No sync
@@ -10,7 +10,9 @@
 #include "plm_workspace.h"
 #include "plm_hub.h"
 #include "graph_tab.h"
+#include "graph_thumbs.h"
 #include "plm_compare.h"
+#include "plm_ui.h"
 #include "versions_tab.h"
 
 #include <algorithm>
@@ -168,70 +170,141 @@ bool plmConfirmAction(const char* id, const char* label, const char* message, co
 
 namespace {
 
-struct Destination { PlmPage page; const char* label; const char* help; };
-constexpr Destination kMain[] = {
-    {PlmPage::Overview, "Overview", "Check project status and save a checkpoint."},
-    {PlmPage::Files, "Files", "Open files and choose what to track."},
-    {PlmPage::History, "History", "Find a previous version or restore the project."},
-    {PlmPage::Releases, "Releases", "Freeze a revision when a design is ready."},
-    {PlmPage::Planning, "Planning", "Organize tasks, report issues and set milestones."},
-    {PlmPage::Team, "Team", "Connect a shared project and exchange changes."},
+struct Destination { PlmPage page; const char* label; const char* icon; const char* help; };
+struct NavGroup { const char* label; const Destination* items; int count; };
+
+constexpr Destination kNavHome[] = {
+    {PlmPage::Overview, "Home", "app", "Where the project stands and what to do next."},
 };
-constexpr Destination kMore[] = {
-    {PlmPage::Compare, "Compare", "See the differences between two versions."},
-    {PlmPage::Versions, "Version map", "Explore how versions and branches connect."},
-    {PlmPage::Graph, "File links", "See which designs depend on each other."},
-    {PlmPage::Git, "Source control", "Work with a separate Git repository."},
-    {PlmPage::Settings, "Settings", "Choose how your project saves changes."},
+constexpr Destination kNavDesign[] = {
+    {PlmPage::Files, "Files", "body_folder", "Every design and document in this project."},
+    {PlmPage::Graph, "Product map", "isolate", "See which designs are built from which others."},
+    {PlmPage::History, "History", "history", "Look back at earlier versions and restore one."},
+    {PlmPage::Releases, "Releases", "spec_check", "Mark a design as finished and freeze that revision."},
+};
+constexpr Destination kNavPlan[] = {
+    {PlmPage::Planning, "Planning", "plan_board", "Tasks, issues and milestones."},
+    {PlmPage::Team, "Team", "team", "Share this project and exchange changes."},
+};
+constexpr Destination kNavMore[] = {
+    {PlmPage::Compare, "Compare", "copy", "Put two versions side by side and see what changed."},
+    {PlmPage::Versions, "Version map", "display_relations", "How versions and branches connect."},
+    {PlmPage::Git, "Source control", "git", "Work with a separate Git repository."},
+    {PlmPage::Settings, "Project settings", "settings", "How this project saves and numbers its designs."},
+};
+constexpr NavGroup kNav[] = {
+    {nullptr, kNavHome, IM_ARRAYSIZE(kNavHome)},
+    {"Design", kNavDesign, IM_ARRAYSIZE(kNavDesign)},
+    {"Plan", kNavPlan, IM_ARRAYSIZE(kNavPlan)},
+    {"More", kNavMore, IM_ARRAYSIZE(kNavMore)},
 };
 
-static void drawTopNav(float availW) {
+const Destination& currentDestination() {
+    const PlmPage page = g_plmHub.page == PlmPage::Issues ? PlmPage::Planning : g_plmHub.page;
+    for (const auto& g : kNav)
+        for (int i = 0; i < g.count; ++i)
+            if (g.items[i].page == page) return g.items[i];
+    return kNavHome[0];
+}
+
+bool destinationAvailable(PlmPage page) {
+    if (page == PlmPage::Graph) return plmGraphAvailable();
+    if (page == PlmPage::Versions) return plmVersionsAvailable();
+    return true;
+}
+
+// The number a destination carries: work waiting there, never a total.
+int destinationBadge(PlmPage page) {
+    const PlmOverview& ov = g_plmHub.overview;
+    if (page == PlmPage::Files) return ov.dirtyCount;
+    if (page == PlmPage::Planning) return ov.openTasks + ov.openIssues;
+    return 0;
+}
+
+// One sidebar entry. `slim` drops the label and leaves the icon with a tooltip.
+bool navItem(const Destination& d, bool selected, bool slim) {
+    const float h = metrics::px(34);
+    const bool clicked = kit::rowBegin(d.label, h, selected);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 ink = Palette::toU32(selected ? palette.accent : palette.text);
+    const float cy = (mn.y + mx.y) * 0.5f, icon = metrics::px(18);
+    const float ix = slim ? (mn.x + mx.x) * 0.5f : mn.x + metrics::px(18);
+    plmDrawIcon(dl, d.icon, ImVec2(ix, cy), icon, ink);
+    const int badge = destinationBadge(d.page);
+    if (!slim) {
+        float right = mx.x - metrics::px(10);
+        if (badge > 0) {
+            const std::string n = badge > 99 ? "99+" : std::to_string(badge);
+            const float bh = metrics::px(18);
+            const float bw = std::max(bh, ImGui::CalcTextSize(n.c_str()).x + metrics::px(10));
+            float fill[4];
+            Palette::withAlpha(palette.accent, fill, 0.18f);
+            dl->AddRectFilled(ImVec2(right - bw, cy - bh * 0.5f), ImVec2(right, cy + bh * 0.5f),
+                              Palette::toU32(fill), bh * 0.5f);
+            kit::inkCenteredText(dl, ImGui::GetFont(), ImGui::GetFontSize() * 0.85f,
+                                 ImVec2(right - bw * 0.5f, cy), Palette::toU32(palette.accent),
+                                 n.c_str());
+            right -= bw + metrics::px(6);
+        }
+        const float tx = mn.x + metrics::px(36);
+        plmTextAt(dl, nullptr, ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f), ink, d.label,
+                  right - tx);
+    } else if (badge > 0) {
+        dl->AddCircleFilled(ImVec2(ix + icon * 0.55f, cy - icon * 0.45f), metrics::px(3.5f),
+                            Palette::toU32(palette.accent));
+    }
+    kit::rowEnd();
+    // With labels showing, the page's own subtitle says the rest.
+    if (hovered && slim) ImGui::SetTooltip("%s\n%s", d.label, d.help);
+    return clicked;
+}
+
+void navGroupLabel(AppState& st, const char* label, bool slim) {
+    ImGui::Dummy(ImVec2(0, metrics::px(slim ? 6 : 10)));
+    if (!label || slim) return;
+    ImGui::Indent(metrics::px(10));
+    ImGui::PushFont(st.fonts.medium);
+    ImGui::PushStyleColor(ImGuiCol_Text, kit::toneVec(kit::Tone::Neutral));
+    ImGui::TextUnformatted(label);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::Unindent(metrics::px(10));
+}
+
+void drawSidebar(AppState& st, bool slim) {
     auto& page = g_plmHub.page;
-    const char* current = nullptr;
-    for (const auto& d : kMore) if (page == d.page) current = d.label;
-    const auto width = [](const char* label) {
-        return ImGui::CalcTextSize(label).x + 2.0f * std::max(kit::padX(), ImGui::GetStyle().FramePadding.x)
-               + ImGui::GetStyle().ItemSpacing.x + metrics::px(6);
-    };
-    float needed = width("More...");
-    for (const auto& d : kMain) needed += width(d.label);
-    const bool compact = needed + (current ? width(current) : 0.0f) > availW;
-    if (!compact) {
-        for (const auto& d : kMain) {
-            if (page == d.page ? kit::primaryButton(d.label) : kit::secondaryButton(d.label))
+    const Destination& current = currentDestination();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                        ImVec2(ImGui::GetStyle().ItemSpacing.x, metrics::px(2)));
+    for (const auto& g : kNav) {
+        if (g.label) navGroupLabel(st, g.label, slim);
+        for (int i = 0; i < g.count; ++i) {
+            const Destination& d = g.items[i];
+            if (destinationAvailable(d.page) && navItem(d, d.page == current.page, slim))
                 page = d.page;
-            kit::itemTooltip(d.help);
-            ImGui::SameLine();
         }
-    } else {
-        for (const auto& d : kMain) if (page == d.page) current = d.label;
     }
-    const char* menu = compact ? "Pages..." : "More...";
-    if (current ? kit::primaryButton(menu) : kit::secondaryButton(menu))
-        ImGui::OpenPopup("##project_pages");
-    kit::itemTooltip("Compare versions, explore file links, change settings or start a guided tour.");
-    if (current && (width(menu) + width(current)) < availW) {
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(current);
-    }
-    if (ImGui::BeginPopup("##project_pages")) {
-        auto choice = [&](const Destination& d) {
-            if (d.page == PlmPage::Graph && !plmGraphAvailable()) return;
-            if (d.page == PlmPage::Versions && !plmVersionsAvailable()) return;
-            if (ImGui::MenuItem(d.label, nullptr, page == d.page)) page = d.page;
-            kit::itemTooltip(d.help);
-        };
-        if (compact) {
-            for (const auto& d : kMain) choice(d);
-            ImGui::Separator();
-        }
-        for (const auto& d : kMore) choice(d);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Start guided tour")) plmStartGuidedTour();
-        ImGui::EndPopup();
-    }
-    ImGui::Separator();
+    static constexpr Destination kTour{PlmPage::Overview, "Guided tour", "ask",
+                                       "A short walk through the everyday steps."};
+    ImGui::Dummy(ImVec2(0, metrics::px(10)));
+    if (navItem(kTour, false, slim)) plmStartGuidedTour();
+    ImGui::PopStyleVar();
+}
+
+// Title and one line of help, the same on every page. Home carries the project's own name.
+void drawPageHeader(AppState& st) {
+    const Destination& d = currentDestination();
+    const bool home = d.page == PlmPage::Overview;
+    const std::string title = home ? plmProjectName(st) : std::string(d.label);
+    ImGui::PushFont(st.fonts.h1);
+    const std::string shown = kit::elide(title.c_str(), ImGui::GetContentRegionAvail().x);
+    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PopFont();
+    if (home) kit::itemTooltip(g_plmHub.projectDir.c_str());
+    kit::dimText(d.help);
+    ImGui::Dummy(ImVec2(0, metrics::px(8)));
 }
 
 // ---- guided tour ----------------------------------------------------------------
@@ -273,7 +346,7 @@ static void drawGuidedTour(AppState& st) {
          haveFiles, haveProject ? "" : "Needs a project first."},
         {"Save a checkpoint", "save",
          "A checkpoint records the whole project as a version you can compare "
-         "and restore — use the box on the Overview page.",
+         "and restore — use the box on the Home page.",
          haveProject && checkpointed,
          haveFiles ? "" : "Needs a project with a tracked design or document."},
         {"Release", "ok_badge",
@@ -298,7 +371,7 @@ static void drawGuidedTour(AppState& st) {
     const char* go = nullptr;
     PlmPage goPage = PlmPage::Overview;
     if (s_tourStep == 1) { go = "Go to Files";    goPage = PlmPage::Files; }
-    if (s_tourStep == 2) { go = "Go to Overview"; goPage = PlmPage::Overview; }
+    if (s_tourStep == 2) { go = "Go to Home"; goPage = PlmPage::Overview; }
     if (s_tourStep == 3) { go = "Go to Releases"; goPage = PlmPage::Releases; }
     if (go && haveProject) {
         ImGui::SameLine();
@@ -385,6 +458,7 @@ void plmSelectHistoryPage() { g_plmHub.page = PlmPage::History; }
 void plmSelectGraphPage() { g_plmHub.page = PlmPage::Graph; }
 void plmSelectVersionsPage() { g_plmHub.page = PlmPage::Versions; }
 void plmSelectComparePage() { g_plmHub.page = PlmPage::Compare; }
+void plmSelectSettingsPage() { g_plmHub.page = PlmPage::Settings; }
 void plmSelectReleasesPage() { g_plmHub.page = PlmPage::Releases; }
 
 void plmStartGuidedTour() {
@@ -396,7 +470,9 @@ void plmStartGuidedTour() {
 // gate visible content count — this is the headless capture's "settled" signal.
 bool plmBusy() {
     const PlmHubState& H = g_plmHub;
-    if (H.itemsLoading || H.histLoading || H.versionsGraph.loading || H.outsideLoading) return true;
+    if (H.itemsLoading || H.histLoading || H.versionsGraph.loading || H.outsideLoading ||
+        graphThumbsBusy())
+        return true;
     switch (H.page) {
         case PlmPage::Overview: return H.ovLoading;
         case PlmPage::Planning:
@@ -406,6 +482,7 @@ bool plmBusy() {
         case PlmPage::History:  return H.histLoading || H.itemsLoading;
         case PlmPage::Git:      return H.gitLoading || H.gitDetailsLoading;
         case PlmPage::Team:     return H.teamLoading;
+        case PlmPage::Settings: return H.setLoading;
         case PlmPage::Compare:  return plmCompareBusy();
         case PlmPage::Versions: return H.versionsGraph.loading;
         default:                return false;
@@ -460,35 +537,49 @@ void drawPlmWorkspace(AppState& st) {
     }
     if (proj.empty()) { drawOnboarding(st); return; }
 
-    // If an optional RPC is gone, fall back to Overview.
+    // If an optional RPC is gone, fall back to Home.
     if ((g_plmHub.page == PlmPage::Graph && !plmGraphAvailable()) ||
         (g_plmHub.page == PlmPage::Versions && !plmVersionsAvailable()))
         g_plmHub.page = PlmPage::Overview;
 
+    g_plmHub.titleFont = st.fonts.h2;
+    g_plmHub.numberFont = st.fonts.h1;
+    graphThumbsPump(st);     // pictures of designs, on whichever page shows them
     plmEnsureOverview(st);   // records changes made outside Chudware when binding a project
 
-    // Outer margin so neither the nav nor the page hugs the main window border.
-    const float M = 10.0f * S;
-    ImGui::Dummy(ImVec2(0, 3 * S));  // tighter top margin — nav sits closer to the box top
-    ImGui::Indent(M);                // left margin
-
-    // Horizontal PROJECT nav above the page views (was a left side rail). It gets
-    // the same right margin the page body keeps (-M below) so it never runs past it.
-    drawTopNav(ImGui::GetContentRegionAvail().x - M);
-    ImGui::Dummy(ImVec2(0, 2 * S));  // tighter gap between nav and page body
+    // Sidebar on the left, page on the right. In a narrow pane the sidebar keeps only its
+    // icons so the page never loses its width to navigation.
+    const float M = metrics::px(12);
+    const float paneW = ImGui::GetContentRegionAvail().x;
+    const bool slim = paneW < metrics::px(860);
+    const float navW = metrics::px(slim ? 46 : 184);
+    ImGui::Dummy(ImVec2(0, metrics::px(4)));
+    ImGui::Indent(M);
+    // The shell sits on the workspace's own background; only cards and panels are raised.
+    const auto bareChild = [](const char* id, const ImVec2& size, ImGuiWindowFlags flags = 0) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild(id, size, ImGuiChildFlags_None, flags);
+        ImGui::PopStyleColor();
+    };
+    bareChild("##plm_nav", ImVec2(navW, -M));
+    drawSidebar(st, slim);
+    ImGui::EndChild();
+    ImGui::SameLine(0.0f, metrics::px(slim ? 12 : 20));
+    const ImVec2 split = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(
+        ImVec2(split.x - metrics::px(slim ? 6 : 10), split.y),
+        ImVec2(split.x - metrics::px(slim ? 6 : 10),
+               split.y + ImGui::GetContentRegionAvail().y - M),
+        controlBorderU32(0.5f), metrics::stroke(1.0f));
+    ImGui::PushID(proj.c_str());
+    bareChild("##plm_main", ImVec2(-M, -M),
+              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    drawPageHeader(st);
     if (g_plmHub.outsideLoading)
         kit::spinner("Recording outside changes");
     kit::inlineStatus(g_plmHub.outsideErr.c_str(), kit::Tone::Warn);
-
-    // One generous, uniform content margin for every page body — so the Overview,
-    // Planning band, Team & Sync and the board all share the same left edge instead
-    // of each element hugging the border by a different amount.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * S, 6 * S));
-    // -M width/height leaves a matching right + bottom margin from the window edge.
-    ImGui::PushID(proj.c_str());
     ImGui::PushID(static_cast<int>(g_plmHub.page));
-    ImGui::BeginChild("##plm_page", ImVec2(-M, -M), ImGuiChildFlags_None);
-    ImGui::PopStyleVar();
+    bareChild("##plm_page", ImVec2(0, 0));
     switch (g_plmHub.page) {
         case PlmPage::Overview: plmDrawOverviewPage(st); break;
         case PlmPage::History:  plmDrawHistoryPage(st); break;
@@ -509,6 +600,7 @@ void drawPlmWorkspace(AppState& st) {
         plmGraphPrefetch(st);
     ImGui::EndChild();
     ImGui::PopID();
+    ImGui::EndChild();
     ImGui::PopID();
     ImGui::Unindent(M);
 }

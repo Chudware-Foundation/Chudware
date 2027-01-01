@@ -401,6 +401,8 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/parts/parts_browser_panel.cpp
   src/ui/web_panel.cpp   # "Web" title-bar chip: full-window in-app browser overlay
   src/ui/plm/plm_workspace.cpp
+  src/ui/plm/plm_ui.cpp      # names, pictures, people and dates shared by the hub pages
+  src/ui/plm/home_page.cpp   # PLM Home page: project state, designs, activity
   src/ui/plm/plm_pages.cpp   # plmDraw*Page implementations (split out of plm_workspace)
   src/ui/plm/plm_state.cpp   # plmInvalidate/plmEnsureOverview/plmProjectName
   src/ui/plm/versions_tab.cpp # PLM Versions and history commit DAG
