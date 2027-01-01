@@ -189,20 +189,33 @@ def test_offline_gui_search_never_starts_live_provider(monkeypatch):
     assert started["ok"] and started["done"] and started["sites"] == []
 
 
-@pytest.mark.parametrize("image, missing", [
-    (b"\x7fELF...--cef-daemon\0...", False),
-    (b"\x7fELF...--cef-daemon\0...this build has no CEF backend\0", True),
-    (b"\x7fELF... nothing about a browser", True),
-])
-def test_an_installed_build_finds_its_own_browser(monkeypatch, tmp_path, image, missing):
+@pytest.mark.parametrize("files, missing", [
+    ({"chudware": b"\x7fELF...--cef-daemon\0..."}, False),
+    ({"chudware": b"\x7fELF...this build has no CEF backend\0"}, True),
+    ({"chudware": b"\x7fELF...--cef-daemon\0...this build has no CEF backend\0"}, True),
+    ({"chudware.exe": b"MZ... a launcher", "chudware.dll": b"MZ...--cef-daemon\0..."}, False),
+    ({"chudware.exe": b"MZ...this build has no CEF backend\0"}, True),
+], ids=["linux", "linux-no-cef", "both-texts", "windows-launcher", "windows-no-cef"])
+def test_an_installed_build_finds_its_own_browser(monkeypatch, tmp_path, files, missing):
     """An installed app has no CMakeCache.txt beside it, so the program itself is read."""
     from services.browser import cef_client, driver
-    binary = tmp_path / "usr" / "bin" / "chudware"
-    binary.parent.mkdir(parents=True)
-    binary.write_bytes(image)
+    folder = tmp_path / "usr" / "bin"
+    folder.mkdir(parents=True)
+    for name, image in files.items():
+        (folder / name).write_bytes(image)
+    binary = folder / next(iter(files))
     monkeypatch.setattr(driver, "headless_backend", lambda: "cef")
     monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: binary)
     assert gui_rpc._cef_unavailable() is missing
+
+
+def test_windows_searches_with_the_installed_browser(monkeypatch):
+    """Edge or Chrome does the searching there, so the program is never inspected."""
+    from services.browser import cef_client, driver
+    monkeypatch.delenv(driver.ENV_PW_BACKEND, raising=False)
+    monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: pytest.fail("looked for CEF"))
+    monkeypatch.setattr(driver.sys, "platform", "win32")
+    assert gui_rpc._cef_unavailable() is False
 
 
 def test_browsing_a_category_asks_vendors_for_one_thing():

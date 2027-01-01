@@ -403,7 +403,10 @@ def _cef_unavailable() -> bool:
             return True
         if "CHUDWARE_ENABLE_CEF:BOOL=ON" in config:
             return False
-    with binary.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as image:
+    # On Windows with CEF, chudware.exe only launches the app, which is chudware.dll.
+    library = binary.with_suffix(".dll")
+    program = library if library.is_file() else binary
+    with program.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as image:
         # mmap has no substring ``in``: it compares single bytes and never matches.
         return (image.find(b"this build has no CEF backend") >= 0
                 or image.find(b"--cef-daemon") < 0)
