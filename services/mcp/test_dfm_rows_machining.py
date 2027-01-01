@@ -171,6 +171,47 @@ def test_pocket_width_uses_concave_floor_and_opposed_wall_distance(monkeypatch):
     assert result["regions"][0]["faces"] == ["floor", "left", "right"]
 
 
+def test_only_walls_that_can_be_the_narrowest_pair_are_measured(monkeypatch):
+    """A floor with a row of pads: every left side faces every right side farther on."""
+    from services.mcp import core_bridge as cb
+    floor = {"sid": "floor", "surf": "plane", "normal": [0, 0, 1], "centroid": [0, 0, 0]}
+    faces, vertices, info = [floor], [], []
+
+    def wall(sid, x, y, facing, bow=0):
+        corners = [[x, y, 0], [x, y + 4, 0], [x, y + 4, 5], [x, y, 5]]
+        vertices.extend([corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]])
+        faces.append({"sid": sid, "surf": "plane", "normal": [facing, 0, 0], "body": 1,
+                      "area_or_len": 20 + bow, "centroid": [x, y + 2, 2.5]})
+        info.append(FaceInfo(sid, 1, 0, None))
+
+    for k in range(20):
+        wall(f"right{k}", 10 * k, 0, 1)
+        wall(f"left{k}", 10 * k + 7 - 0.1 * (k == 13), 0, -1)
+    wall("aside", 2, 30, -1)           # 2 mm from a plane, but 26 mm from the wall in it
+    wall("bulging", 133, 30, -1, bow=1)  # the same, but its triangles do not show all of it
+    measured = []
+
+    def call(method, params):
+        assert method == "eval_measure"
+        a, b = params["refs"]
+        assert a["body_id"] == b["body_id"] == 1
+        measured.append((a["sid"], b["sid"]))
+        (xa, ya, _), (xb, yb, _) = a["centroid"], b["centroid"]
+        return {"distance": float(np.hypot(xa - xb, max(0, abs(ya - yb) - 4)))}
+
+    monkeypatch.setattr(cb, "call", call)
+    ctx = context(faces=faces, options={"tool_diameter_mm": 8},
+                  edges=[{"kind": "concave", "faces": ["floor", f["sid"]]} for f in faces[1:]])
+    triangles = np.arange(len(vertices)).reshape(-1, 3)
+    ctx._cache["mesh"] = PrintMesh(np.array(vertices, dtype=float), triangles,
+                                   np.repeat(np.arange(len(info)), 2), info)
+    result = one(ctx, "pocket_depth_width")
+    assert result["regions"][0]["faces"] == ["floor", "left13", "right13"]
+    assert result["regions"][0]["pocket_width_mm"] == 6.9
+    assert ("right13", "bulging") in measured and not any("aside" in pair for pair in measured)
+    assert len(measured) < 30  # of 210 pairs that face each other
+
+
 @pytest.mark.parametrize("check", [
     "pocket_depth_width", "hole_edge_distance", "countersink_fastener",
 ])

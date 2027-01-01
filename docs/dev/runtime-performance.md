@@ -720,9 +720,25 @@ instead of 4.0-8.2 s, which is waiting time and not CPU time. They also share th
 that never finishes no longer keeps the others from being tried. Only the forks take turns: two at once hang in a process
 that has loaded OpenBLAS. What is left for FDM is mostly the two rib trials and the wall measurement of each copy.
 
+The milling check measured the gap between every two walls that face each other across a floor, and kept only the
+narrowest pair of each floor. A floor full of ribs and pads has hundreds of such pairs. The extents of the walls in
+the mesh now give a distance that no pair can undercut, so the pairs are measured nearest first until the rest are
+farther apart. Each wall is also looked up in its own body instead of in all of them. CPU time of a milling check,
+medians of three alternating runs on a busy computer:
+
+| Imported part | Pairs measured before | Now | Time before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| 276 faces, two floors | 1,223 | 59 | 47.1 s | 3.6 s |
+| one floor | 132 | 2 | 13.1 s | 1.3 s |
+
+Most of the other 14 imported parts have up to seven pairs and gain little. What is left there is the wall measurement and
+the rebuilds of the trial fixes. All 1,064 replies for 300 generated parts with pockets, islands and slots and the 16
+imported ones are the same, for milling with several cutters and directions and for turning. Before, equally narrow pairs
+were named in an order that changed from run to run; now it is the order of the edges.
+
 The replies for 219 generated parts and 16 imported ones, 11 processes each, are the same except where a check ran
 out of its 60 s for trials, and for one part with several equally narrow pockets: which of them the milling check
-names changes from run to run, before and after.
+names changed from run to run at that time.
 
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
@@ -762,6 +778,26 @@ components with 612,000 triangles the search takes 2.4 s instead of 15.7 s, for 
 of 0.6 s. With four threads it needs about 0.5 GB more memory; meshes of more than a million triangles get fewer.
 The rankings of 306 random meshes with different beds, goals and load directions have the same digits as before.
 
+### Checking G-code
+
+`verify_gcode`, which `slice_part` also runs, puts every layer on a grid of 0.2 mm cells to see what it rests on. For a
+part as large as the bed that is a million cells, and each layer had a distance map over all of them and two or more
+dilations. Lines are at most a few cells wide, so the grid is now shifted that many times and combined (`_grow`), and a
+distance is only looked up for the samples that have nothing below them (`_beyond`). A move written the way slicers write
+it is recognized by one pattern and skips the search for unsafe commands. CPU time for files from PrusaSlicer, medians
+of three alternating runs on a busy computer:
+
+| File | Lines | Layers | Before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| tray, 200 x 180 mm, with supports | 725,000 | 320 | 26.0 s | 8.6 s |
+| four copies of a part | 317,000 | 92 | 6.0 s | 2.0 s |
+| detailed part with supports | 1,555,000 | 365 | 12.9 s | 7.3 s |
+| tall part | 642,000 | 754 | 11.5 s | 5.8 s |
+
+The time was and is linear in the length of the file. All replies for these files and 660 generated
+programs are the same, and so is everything that is read from them. What is left is reading the lines, about 4 s for a
+million, and sampling the lines of each layer.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
@@ -782,6 +818,20 @@ The edges themselves were analyzed one body after another, and each page of a lo
 assembly and then named the faces of the bodies on it. Both now run on all threads. With 1,000 components on an idle
 laptop a page takes 0.28 s instead of 1.0 s, and the first page with ligaments 0.6 s instead of 1.2 s. The 80 answers
 compared, for four documents with different limits, pages, kinds and angles, are the same.
+
+The fixes on a page are tried in one call now (`doc_dry_run_ops` with `batches`), side by side, instead of one after
+another. This saves waiting time, not CPU time. Medians of three alternating runs on a busy computer, whole call:
+
+| Imported part | Fixes tried | Before | Now |
+| --- | ---: | ---: | ---: |
+| long page of fillets | 8 | 11.9 s | 4.7 s |
+| one fillet runs out of its 5 s | 5 | 15.7 s | 10.6 s |
+| blocky part | 8 | 5.2 s | 1.8 s |
+| small part | 8 | 1.5 s | 1.0 s |
+
+Every fix still has about 5 s of a core: with more fixes than cores the shared limit is that much longer. The 765 replies
+for 239 generated parts and 16 imported ones are the same, also where a fix ran out of time. One slow fix still
+decides how long a page takes.
 
 ### Contact sheets of a large assembly
 
