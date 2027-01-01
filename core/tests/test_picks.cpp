@@ -1560,7 +1560,15 @@ TEST_CASE("cached queries filter the whole shape and count shared SIDs before re
     REQUIRE(restricted.shared_sids.size() == 1);
     CHECK(restricted.shared_sids.begin()->second == 2);
     const auto faces = cache.faces;
-    CHECK(compare(pair, {{"of", "face"}}, nullptr).faces.size() == 12);
+    const auto every = compare(pair, {{"of", "face"}}, nullptr);
+    CHECK(every.faces.size() == 12);
+    for (const json& face : every.selectors) {  // a sid is looked up in the same measurements
+        const auto at = face_sid_centroid(pair, face["sid"], cache);
+        REQUIRE(at);
+        for (int k = 0; k < 3; ++k) CHECK((*at)[k] == doctest::Approx(face["centroid"][k].get<double>()));
+    }
+    CHECK_FALSE(face_sid_centroid(pair, "F000000", cache));
+    CHECK(cache.faces == faces);
     compare(pair, {{"of", "edge"}, {"parallel", "x"}}, nullptr);
     compare(pair, {{"side", "top"}, {"near", {1, 2, 30}}}, nullptr);
     TopoDS_Compound wrapper, swapped;

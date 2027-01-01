@@ -137,6 +137,10 @@ nlohmann::json doc_mesh_ref_mesh(const std::string& doc_id, const nlohmann::json
 // Zero preserves the complete unbudgeted modeler/fixer validation path.
 nlohmann::json doc_dry_run_ops(const std::string& doc_id, const nlohmann::json& ops,
                                 int budget_ms = 0);
+// Independent dry runs of the same document, several at a time: {ok, source_revision, results},
+// one doc_dry_run_ops reply per entry of `batches`, in order. They share one deadline.
+nlohmann::json doc_dry_run_batches(const std::string& doc_id, const nlohmann::json& batches,
+                                   int budget_ms);
 
 // `sketch_session` as for doc_apply_ops: undo/redo inside an interactive sketch session
 // compile only up to its sketch.

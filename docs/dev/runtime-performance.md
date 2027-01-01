@@ -700,6 +700,30 @@ that can grow in two directions is refused at the second web found; it used to f
 whole body first. The two rib trials of that part take 5.4 s instead of 13.6 s, and the whole `dfm_check`
 13-14 s instead of 20-22 s. The reports of 32 trial edits and 59 random edits on imported parts are the same.
 
+The milling and turning checks ask for the wires of each face by its id, and every such call measured all faces of
+the part again. They now use the measurements that the document keeps for `doc_query`. A moulding or casting trial
+that leaves a sharp corner is refused before the wall of the copy is measured, because no wall thickness makes a sharp
+corner pass. CPU time of one `dfm_check`, the best of three alternating runs on a busy computer:
+
+| Part | Process | Before | Now |
+| --- | --- | ---: | ---: |
+| imported, 663 faces | milling | 20.8 s | 6.1 s |
+| imported, 663 faces | turning | 21.0 s | 5.9 s |
+| imported, 663 faces | moulding | 14.9 s | 15.2 s |
+| imported, 663 faces | FDM | 37.7 s | 37.8 s |
+| bored disc with a hub | moulding | 18.7 s | 3.8 s |
+| milled block | moulding | 5.4 s | 1.3 s |
+
+Moulding does not gain on the large part, because its five trial fillets do not build and so were never measured. For
+FDM the trial fillets of one check now run at the same time (`doc_dry_run_ops` with `batches`): five take 1.5-2.3 s
+instead of 4.0-8.2 s, which is waiting time and not CPU time. They also share the time limit of a check, so one fillet
+that never finishes no longer keeps the others from being tried. Only the forks take turns: two at once hang in a process
+that has loaded OpenBLAS. What is left for FDM is mostly the two rib trials and the wall measurement of each copy.
+
+The replies for 219 generated parts and 16 imported ones, 11 processes each, are the same except where a check ran
+out of its 60 s for trials, and for one part with several equally narrow pockets: which of them the milling check
+names changes from run to run, before and after.
+
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
 Each reported cluster also worked out the bounds of every triangle again; they are now kept. For 240 components
@@ -1817,6 +1841,28 @@ infinite point is outside and that points the face passes are inside. Check verd
 shot back along the move, with obstacles in every path: an obstacle on one side leaves most
 directions trivially clear. Do not use the solid classifier as the reference for an invalid solid;
 it can report points outside the bounding box as inside.
+
+Meshes of both bodies now go first (`geom/swept_mesh`), and they answer most directions without a
+Boolean. Each triangle carries a bound on how far the surface can be from it. A direction is clear
+when every triangle, swept along the move, keeps more than both bounds away from the other body.
+It is blocked when a ball that lies deep enough in the part passes through the other body. Anything
+closer goes to the prisms as before. Faces whose prism fails are then decided by the same test on
+meshes ten times finer, so most slanted rings and free-form faces get an answer too.
+
+Moving 15 imported parts in 8 directions with 24 blocks around each (2,880 answers):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Not evaluated | 112 | 41 |
+| CPU seconds | 644 | 182 |
+
+No other verdict changed, and rays agree with all 71 new ones. The 41 are on one invalid solid whose
+three tube faces have a wrong boundary. The mesh takes more of the surface for such a face, which
+can prove a direction clear but never blocked. 12 random assemblies take 0.6 s instead of 5.8 s.
+
+Two free-form bodies a few micrometres apart gain the least: they need the fine meshes and often
+the prisms too, and can still end as `not_evaluated`. With `measure_overlap:false` the overlap of a
+blocker is mostly that of the ball, far below the real one.
 
 ### Parts with many bodies
 

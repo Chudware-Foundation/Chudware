@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -48,6 +49,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <iterator>
 #include <map>
@@ -2854,20 +2856,9 @@ static json dry_run_scratch(Session& scratch, const json& ops) {
     }
 }
 
-json doc_dry_run_ops(const std::string& doc_id, const json& ops, int budget_ms) {
-    if (budget_ms < 0) throw OpError("invalid_op", "budget_ms must be non-negative");
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(budget_ms);
-    // Unregistered scratch state: no journal, mesh publication, or dependency
-    // notifications. Capture the frozen prefix while holding the source lock,
-    // then release it BEFORE forking. No child ever acquires a live session.
-    Session scratch;
-    {
-        DocLock lk;
-        seed_cached_scratch(scratch, require_session(doc_id));
-        // Existing modeler/fixer validation keeps its complete in-process behavior.
-        if (budget_ms == 0) return dry_run_scratch(scratch, ops);
-    }
+// One dry run in a forked child, which alone changes `scratch`.
+static json isolated_dry_run(Session& scratch, const json& ops, int budget_ms,
+                             std::chrono::steady_clock::time_point deadline) {
     const long source_revision = scratch.revision;
     auto isolated = util::isolate_task([&] {
         return dry_run_scratch(scratch, ops).dump();
@@ -2885,6 +2876,48 @@ json doc_dry_run_ops(const std::string& doc_id, const json& ops, int budget_ms) 
                 {"error", timed_out ? "native preflight rebuild budget exceeded; child terminated and reaped" :
                           unavailable ? "bounded native preflight isolation unavailable on this platform or failed to start" :
                                         "isolated native preflight failed without geometry diagnostics"}};
+}
+
+json doc_dry_run_ops(const std::string& doc_id, const json& ops, int budget_ms) {
+    if (budget_ms < 0) throw OpError("invalid_op", "budget_ms must be non-negative");
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(budget_ms);
+    // Unregistered scratch state: no journal, mesh publication, or dependency
+    // notifications. Capture the frozen prefix while holding the source lock,
+    // then release it BEFORE forking. No child ever acquires a live session.
+    Session scratch;
+    {
+        DocLock lk;
+        seed_cached_scratch(scratch, require_session(doc_id));
+        // Existing modeler/fixer validation keeps its complete in-process behavior.
+        if (budget_ms == 0) return dry_run_scratch(scratch, ops);
+    }
+    return isolated_dry_run(scratch, ops, budget_ms, deadline);
+}
+
+json doc_dry_run_batches(const std::string& doc_id, const json& batches, int budget_ms) {
+    if (!batches.is_array()) throw OpError("invalid_op", "batches must be a list of op lists");
+    if (budget_ms <= 0) throw OpError("invalid_op", "batches need a positive budget_ms");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
+    Session scratch;
+    {
+        DocLock lk;
+        seed_cached_scratch(scratch, require_session(doc_id));
+    }
+    // Each child builds on one core and is waited for by the thread that forked it. These
+    // threads do nothing else, so a child never inherits a kernel lock from one of them.
+    std::vector<json> results(batches.size());
+    std::atomic<std::size_t> next{0};
+    const auto work = [&] {
+        for (std::size_t i; (i = next++) < results.size();)
+            results[i] = isolated_dry_run(scratch, batches[i], budget_ms, deadline);
+    };
+    std::vector<std::future<void>> threads;
+    const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    for (std::size_t i = 0; i < std::min({results.size(), cores, std::size_t{8}}); ++i)
+        threads.push_back(std::async(std::launch::async, work));
+    for (std::future<void>& thread : threads) thread.get();
+    return {{"ok", true}, {"source_revision", scratch.revision}, {"results", std::move(results)}};
 }
 
 bool session_detail::is_mesh_ref_member(const std::string& name) {
