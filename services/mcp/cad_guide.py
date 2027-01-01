@@ -68,6 +68,8 @@ build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","sid
 run_fea_static(fixtures, loads, material) — linear static stress.
   min_fos goes by stress alone. summary.buckling_load_factor says at how many times the load a perfect part buckles
   (null: far off). With the warning near_buckling judge the part by run_fea_buckling.
+  With the warning large_movement the part leaves the linear theory: summary.max_disp_large_movement_mm is how far it
+  really moves, and reactions.supports[].stretch_force_n the pull on supports that the linear result lacks.
   fixtures : list of face queries that are held fixed (encastre). e.g. ["bottom"].
              A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
              world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and

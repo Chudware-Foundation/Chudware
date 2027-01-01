@@ -572,3 +572,56 @@ TEST_CASE("buckling: flat and thick walls have no share to lose") {
     const std::vector<double> box{0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 0.1}, still(12, 0.0);
     CHECK(chudware::sim::CurvedWalls(box, {0, 1, 2, 3}, 4, 0.3, still, {}, 200000).least_factor() == 1.0);
 }
+
+// A strip 200 mm long and 1 mm thick between two walls, under an even load. Von Karman's equation for it has an exact solution: a beam
+// under the load and the pull S that the longer way along the strip asks for.
+TEST_CASE("a static study says how far a sheet really sags, with both of its solvers") {
+    using namespace chudware::sim;
+    Column c = column(true, 0.0);
+    const int nodes = static_cast<int>(c.points.size() / 3);
+    std::vector<int> walls, sides;  // no strain across the strip
+    std::vector<double> share(static_cast<std::size_t>(nodes), 0.0);
+    for (int n = 0; n < nodes; ++n) {
+        double* p = &c.points[3 * static_cast<std::size_t>(n)];
+        p[0] *= 0.1;
+        if (p[2] == 0.0 || p[2] == 200.0) walls.push_back(n);
+        else if (p[1] == 0.0 || p[1] == 10.0) sides.push_back(3 * n + 1);
+    }
+    const double each = 1.0 / static_cast<double>(c.tets.size() / 10);  // the elements are all alike
+    for (std::size_t i = 0; i < c.tets.size(); ++i) share[static_cast<std::size_t>(c.tets[i])] += each * (i % 10 < 4 ? -0.05 : 0.2);
+    const auto sag = [&](double mpa, const FeaMaterials& materials) {
+        SteadyLoad load{std::vector<double>(c.points.size(), 0.0), {}};
+        for (int n = 0; n < nodes; ++n) load.nodal_forces[3 * static_cast<std::size_t>(n)] = mpa * 2000.0 * share[static_cast<std::size_t>(n)];
+        auto r = fea_static_solve(c.points, c.tets, 200000.0, 0.3, 250.0, walls, load.nodal_forces, 10, {}, {}, materials, sides, &load);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        REQUIRE(r.large.has_value());
+        return r;
+    };
+    FeaMaterials two;  // the same material twice
+    two.materials = {{200000.0, 0.3, 250.0}, {200000.0, 0.3, 250.0}};
+    for (std::size_t e = 0; e < c.tets.size() / 10; ++e) two.elem_material.push_back(static_cast<int>(e % 2));
+    struct Exact { double mpa, linear_mm, mm, pull_n; };
+    for (const Exact& exact : {Exact{0.00625, 1.42188, 0.89685, 107.929}, Exact{0.05, 11.375, 2.32226, 738.696}}) {
+        std::vector<FeaStaticResult> results{sag(exact.mpa, {}), sag(exact.mpa, {}), sag(exact.mpa, two)};
+        {
+            const FeaIterativeSolverScope iterative(500);
+            results.push_back(sag(exact.mpa, {}));
+        }
+        CHECK(results.back().solver == "CG(two-level)");
+        for (const FeaStaticResult& r : results) {
+            double pull = 0.0;
+            for (const int n : walls)
+                if (c.points[3 * static_cast<std::size_t>(n) + 2] == 0.0) pull -= r.large->held_force_n[3 * static_cast<std::size_t>(n) + 2];
+            std::printf("strip under %g MPa, %s: %.4f mm, really %.4f (exact %.4f), pull %.2f N (exact %.2f)\n", exact.mpa, r.solver.c_str(), r.max_disp_mm,
+                        r.large->share * r.max_disp_mm, exact.mm, pull, exact.pull_n);
+            CHECK(r.max_disp_mm == doctest::Approx(exact.linear_mm).epsilon(0.01));
+            CHECK(r.large->share * r.max_disp_mm == doctest::Approx(exact.mm).epsilon(0.02));
+            CHECK(pull == doctest::Approx(exact.pull_n).epsilon(0.03));
+            CHECK(r.large->share == doctest::Approx(results[0].large->share).epsilon(1e-4));
+        }
+    }
+    // A small load needs no second solve and changes nothing.
+    const FeaStaticResult little = sag(1e-6, {});
+    CHECK(little.large->share == 1.0);
+    CHECK(little.large->held_force_n.empty());
+}

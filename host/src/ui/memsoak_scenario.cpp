@@ -11,14 +11,21 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "stb_image_write.h"
 
 #include "../core/app_state.h"
 #include "../core/frame_stats.h"
+#include "anim.h"
 #include "copilot/copilot_internal.h"
+#include "feature_tree.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -32,8 +39,9 @@ namespace ui {
 namespace {
 
 struct ProcMem {
-    double privateMb = 0;   // commit charge (Windows) / RSS (elsewhere)
+    double privateMb = 0;   // commit charge (Windows) / anonymous, shared and swapped pages (elsewhere)
     double workingSetMb = 0;
+    double liveMb = 0;      // glibc: bytes handed out by malloc and not freed
 };
 
 ProcMem sampleProcessMemory() {
@@ -51,9 +59,14 @@ ProcMem sampleProcessMemory() {
     while (status >> key) {
         double kb = 0;
         if (key == "VmRSS:" && status >> kb) m.workingSetMb = kb / 1024.0;
-        else if (key == "RssAnon:" && status >> kb) m.privateMb = kb / 1024.0;
+        else if ((key == "RssAnon:" || key == "RssShmem:" || key == "VmSwap:") && status >> kb)
+            m.privateMb += kb / 1024.0;
         status.ignore(4096, '\n');
     }
+#endif
+#ifdef __GLIBC__
+    const auto heap = mallinfo2();
+    m.liveMb = (heap.uordblks + heap.hblkhd) / 1048576.0;
 #endif
     return m;
 }
@@ -78,6 +91,7 @@ struct Soak {
     bool docs = true, chat = true, images = true;
     int iters = 40, convEvery = 5;
     int iter = 0, step = 0, settle = 0, waitFrames = 0;
+    std::vector<std::string> files;   // CHUDWARE_MEMSOAK_FILES: measure these instead of the loop
     std::string dir;
     nlohmann::json report;
     std::chrono::steady_clock::time_point started;
@@ -156,14 +170,14 @@ void sample(AppState& st, const char* phase) {
     for (const auto& c : st.conversations) msgs += c.msgs.size();
     g_soak.report["samples"].push_back({
         {"iter", g_soak.iter}, {"phase", phase},
-        {"private_mb", m.privateMb}, {"working_set_mb", m.workingSetMb},
+        {"private_mb", m.privateMb}, {"working_set_mb", m.workingSetMb}, {"live_mb", m.liveMb},
         {"transcript_mb", transcriptMb(st)}, {"messages", msgs},
         {"conversations", st.conversations.size()}, {"doc_tabs", st.docTabs.size()},
         {"retired_sessions", st.retiredSessions.size()},
         {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                                   g_soak.started).count()}});
-    std::printf("memsoak: iter=%d %s private=%.1fMB ws=%.1fMB transcript=%.2fMB msgs=%zu\n",
-                g_soak.iter, phase, m.privateMb, m.workingSetMb, transcriptMb(st), msgs);
+    std::printf("memsoak: iter=%d %s private=%.1fMB ws=%.1fMB live=%.1fMB transcript=%.2fMB msgs=%zu\n",
+                g_soak.iter, phase, m.privateMb, m.workingSetMb, m.liveMb, transcriptMb(st), msgs);
     std::fflush(stdout);
 }
 
@@ -177,6 +191,55 @@ double slopeMbPerIter(const nlohmann::json& samples, int from) {
     }
     if (n < 2 || n * sxx - sx * sx == 0) return 0;
     return (n * sxy - sx * sy) / (n * sxx - sx * sx);
+}
+
+// CHUDWARE_MEMSOAK_FILES: open each file in its own tab the way Recent does, save the chats, visit
+// every tab once more, close them all. One sample after each of these, each taken two seconds after
+// the app has settled.
+void filesTick(AppState& st) {
+    Soak& s = g_soak;
+    ui::anim::requestFrames();
+    static std::chrono::steady_clock::time_point quiet;
+    const int files = (int)s.files.size();
+    const bool opening = s.iter > 0 && s.iter <= files;
+    const auto tabOf = [&](const std::string& path) {
+        for (int i = 0; i < (int)st.docTabs.size(); ++i)
+            if (st.docTabs[i].path == path) return i;
+        return -1;
+    };
+    const auto now = std::chrono::steady_clock::now();
+    if (!st.requestOpenPath.empty() || st.rebuildsInFlight || st.rpc.interactionBusy() ||
+        !featureTreeOpenProgress().empty() || (opening && tabOf(s.files[s.iter - 1]) < 0)) {
+        quiet = now;
+        if (opening && ++s.waitFrames > 40000) soakFail("did not open " + s.files[s.iter - 1]);
+        return;
+    }
+    // Closed documents are freed, and the heap trimmed (core/heap_trim.h), a little later.
+    if (std::chrono::duration<double>(now - quiet).count() < (s.iter == files + 3 ? 5.0 : 2.0)) return;
+    quiet = now;
+    s.waitFrames = 0;
+    if (s.iter == 0) sample(st, "empty");
+    else if (opening) sample(st, ("open " + std::filesystem::path(s.files[s.iter - 1]).filename().string()).c_str());
+    else if (s.iter == files + 1) sample(st, "chats saved");
+    else if (s.step < (int)st.docTabs.size() && s.iter == files + 2) {
+        st.switchToTab(s.step++);   // stays in this iteration until every tab was on screen
+        return;
+    } else if (s.iter == files + 2) sample(st, "tabs visited");
+    else if (s.iter == files + 3) sample(st, "closed");
+    else {
+#ifdef __GLIBC__
+        malloc_trim(0);
+        sample(st, "trimmed");
+#endif
+        s.report["ok"] = true;
+        s.done = true;
+        return;
+    }
+    ++s.iter;
+    if (s.iter <= files) st.requestOpenPath = s.files[s.iter - 1];
+    else if (s.iter == files + 1) markChatHistoryDirty();
+    else if (s.iter == files + 3)
+        while (!st.docTabs.empty()) st.closeDocTab((int)st.docTabs.size() - 1);
 }
 
 }  // namespace
@@ -196,6 +259,11 @@ void memSoakTick(AppState& st) {
             s.chat = phases.find("chat") != std::string::npos;
             s.images = phases.find("noimg") == std::string::npos;
         }
+        if (const char* v = std::getenv("CHUDWARE_MEMSOAK_FILES")) {
+            std::stringstream list(v);
+            for (std::string file; std::getline(list, file, '|');)
+                if (!file.empty()) s.files.push_back(file);
+        }
         const char* out = std::getenv("CHUDWARE_MEMSOAK_OUT");
         const char* repo = std::getenv("CHUDWARE_REPO");
         s.dir = out && *out ? std::string(out) : std::string(repo ? repo : ".") + "/scratch/memsoak";
@@ -211,6 +279,7 @@ void memSoakTick(AppState& st) {
     }
     if (!s.want || s.done) return;
     if (!st.workerStarted || st.frame < 5) return;
+    if (std::getenv("CHUDWARE_MEMSOAK_FILES")) { filesTick(st); return; }
     if (s.settle > 0) { --s.settle; return; }
     // Background metadata polls (model catalog, usage) may stay in flight; only document work
     // has to settle between steps.

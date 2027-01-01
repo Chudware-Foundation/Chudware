@@ -885,6 +885,14 @@ set_target_properties(test_chat_deletion PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_chat_deletion COMMAND test_chat_deletion)
 
+# Which chats may stay in their session files, and that a save leaves those files alone.
+add_executable(test_saved_sessions tests/test_saved_sessions.cpp)
+target_include_directories(test_saved_sessions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_saved_sessions PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+set_target_properties(test_saved_sessions PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_saved_sessions COMMAND test_saved_sessions)
+
 # PM field validation, readiness, serialization and unit transitions use the shared
 # field implementation without desktop lifecycle/rendering dependencies.
 add_executable(test_property_manager

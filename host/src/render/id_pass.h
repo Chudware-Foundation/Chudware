@@ -124,6 +124,14 @@ public:
     // current GL context. Returns false (err set) on shader/FBO failure.
     bool setDoc(const DocMesh& doc, std::string& err);
 
+    // Where setDoc() put each body of the document (same order as DocMesh::bodies) in the buffers
+    // below: its vertices, its edge line list and its triangle indices. The highlights draw from
+    // them too (Overlays::setDoc). Valid until the next setDoc().
+    struct BodyRange { size_t firstVertex = 0, firstLineVertex = 0, firstIndex = 0; };
+    const std::vector<BodyRange>& bodyRanges() const { return bodyRanges_; }
+    unsigned int positionBuffer() const { return vboPos_.id; }
+    unsigned int indexBuffer() const { return ebo_.id; }
+
     // Render at cam.vpWidth x cam.vpHeight (final viewport pixels). Full-topology and face-only
     // targets have independent caches, so a face-only click cannot invalidate ordinary hover.
     bool render(const Renderer::CameraXform& cam, bool facesOnly = false);
@@ -232,6 +240,7 @@ private:
         uint32_t body_id = 0;  // for the hidden-body skip
     };
     BatchBuffer vboPos_, vboId_, ebo_;  // positions, encoded id per vertex, indices
+    std::vector<BodyRange> bodyRanges_;
     unsigned int thinVao_ = 0;
     std::vector<BodyDraw> faceDraws_;  // one per body (all face ranges batched, id per vertex)
     std::vector<BodyDraw> edgeDraws_;  // one per body (all edge polylines batched as a line list)

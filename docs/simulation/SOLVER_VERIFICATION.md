@@ -1488,9 +1488,35 @@ against the exact bending curve:
 | 0.5 | 22 % | 12 % |
 | 1.0 | 66 % | 34 % |
 
-A static result says `large_movement` when the part moves more than a tenth of its own size, and gives
-no safety factor when it moves more than its size. The table is for bending. Parts under pressure or
-near buckling can go wrong sooner.
+A sheet that is held around its edge leaves the linear theory much sooner: once it sags about half its own thickness it also stretches, which makes it stiffer and pulls
+on its supports. So a static study measures what its own movement `u` does, after Koiter:
+
+1. The full strain is `ε(u) + η(u)` with `η = ½ ∇uᵀ∇u`. The linear solve leaves `η` out.
+2. The part moves by `a u + a² v`. `v` is the movement that relieves the stretch `η` most while it does no work with the load: one more solve with the same
+   stiffness, `K v = −∫Bᵀ C η − ∫ σ(u) ∇u · ∇N + μ K u`. A cantilever gets rid of all its stretch in this way, a sheet between walls of none that counts.
+3. The energy is then a polynomial in `a`, and the load is in balance where `a + c₂ a² + c₃ a³ = 1`, with `c₂ = 3/2 · u·G u / u·K u` from the stress of the load and
+   `c₃ = 4 (½∫η:C η − ½ v·K v) / u·K u` from the stretch that is left.
+
+Step 2 can only lower the energy of the stretch, so where that is next to nothing without `v`, as in any stiff part, there is no second solve. Against exact solutions:
+
+| Part, steel | Linear | Exact | Said | Pull on a support: exact, said |
+|---|---|---|---|---|
+| Strip between walls, 100 mm long, 1 mm thick, 0.02 MPa | 0.284 mm | 0.270 | 0.270 | 78.1, 78.2 N |
+| The same, 0.1 MPa | 1.42 mm | 0.897 | 0.904 | 863, 877 N |
+| The same, 0.5 MPa | 7.09 mm | 1.927 | 1.946 | 4042, 4069 N |
+| Round plate held around its edge, radius 50, 1 mm thick, 0.1 MPa | 0.533 mm | 0.475 | 0.481 | |
+| The same, 0.3 MPa | 1.60 mm | 1.014 | 1.051 | |
+| Cantilever 100 × 4 × 1 mm, 5 N | 24.9 mm | 23.6 | 23.8 | |
+| The same, 10 N | 49.8 mm | 41.1 | 43.5 | |
+
+The linear result of the strip has no pull at all. Screws that hold a thin cover are sized by it. The stress is not given: computed from the same movement it read up to
+22 % too low where the sheet stretches much. The linear stress is mostly too high there, but 2 % too low on a strip that has just begun to stretch.
+
+A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
+no safety factor when it moves more than its size. Not covered: studies with contact, bolts, yielding or heat, and parts within ten times of their buckling
+load, where `near_buckling` speaks. The pressure is taken to keep its direction.
+
+To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k really_moves`.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 

@@ -2676,6 +2676,50 @@ Best time in seconds on a 22-thread Windows laptop, three alternating rounds of 
 82 exports and 82 imports gave the same results both ways, except for the time of day in the
 file's header.
 
+### Chats kept in their files
+
+The app read every saved chat at start and kept it until it closed, with a second copy to notice changes,
+the encoded form of each message and the bytes of the whole file: about five times the size of the files. A
+chat whose file holds exactly what the app would write now stays in that file. The Sessions list needs its
+title, its number of messages and its time; opening the chat reads the rest, and a chat that is left again
+unchanged is dropped again. A small list in `<data>/cache/chat_sessions.json` names such files with their
+size and time, so that a start reads only files that changed since. Without it, or after an update, the
+start reads every file once. A chat changed in this run stays in memory, because the file does not hold
+everything that is on screen, such as opened rows. The code is in `host/src/ui/copilot/saved_sessions.h`
+and `conversations.cpp`; `CHUDWARE_SHOT=chatstore` checks it.
+
+Measured with 220 chats of 50 MB, nothing open, the engine in the app's process and OpenGL in software,
+where an app without chats takes 246 to 260 MB:
+
+| | Before | Now |
+|---|---|---|
+| Memory once the chats were saved | 504-507 MB | 246 MB |
+| Reading the chats at start, on a busy computer | 0.5-1.6 s | 0.02-0.07 s |
+| Opening another chat, median | 6-15 ms | 1.1-1.2 ms |
+| Opening another chat, longest | 94-123 ms | 70-112 ms |
+
+The first start after an update reads every file as before. Files that an older version wrote in another form
+are written again once, and those chats stay in memory in that run.
+
+glibc keeps freed memory in the process. Two seconds after a tab was closed or a chat dropped, and when
+nobody is using the app, the app hands it back to the system (`host/src/core/heap_trim.h`). That takes 20 to
+85 ms once. Windows has no such call, so nothing changes there. Memory of the process after everything was
+closed, two runs each, with the engine in the app's process, glibc for both and OpenGL in software:
+
+| Opened and closed | Before | Now |
+|---|---:|---:|
+| Plate, 1,000 faces | 700-721 MB | 419-456 MB |
+| Plate, 3,000 faces | 879-1,018 MB | 362-629 MB |
+| Assembly, 300 members | 611-640 MB | 425-443 MB |
+| Board, 8,000 tracks | 330-344 MB | 253-254 MB |
+
+A release gains less than this table: its engine is a process of its own, which returns its memory itself
+(`core/hostd/tcmalloc_trim.cpp`). The app uses glibc in a release, so its own meshes, buffers and chats go back
+this way.
+
+Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
+which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
+
 ## CPU and memory limits
 
 The automatic solver budget starts with the CPUs available to the process.
@@ -2748,6 +2792,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Simulation overlays | Identical plots share a publication after byte comparison. At most 32 live shared mappings together use the smaller of 64 MiB and 1/32 of the engine budget. Further distinct results go to temporary files so earlier studies can still be displayed. |
 | Camera measurements | Each worker reuses one depth buffer for the raster and visibility passes. The main pixel arrays use 16 bytes per pixel, or 17 when processing sections. Scene data, per-face arrays and the result are additional. |
 | Preview worker | Surface samples stay in packed arrays. Closing a document clears its mesh and face data. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
+| Chats | A chat stays in its session file until it is opened or changed (see "Chats kept in their files"). The open chat, and any chat changed in this run, stay in memory until the app closes. |
 | Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry and picking buffer budget. Their mirror and path survive eviction. |
 | Loading | The reader stops preloading when two parsed results are waiting, including pending uploads. Visible and synchronous loads can proceed, falling back to the caller if a worker cannot start. Thumbnails validate the packet and skip the picking buffers and simulation fields. The renderer borrows geometry only during upload. |
 

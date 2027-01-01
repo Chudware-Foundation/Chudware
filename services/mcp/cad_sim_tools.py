@@ -5852,6 +5852,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         Below 10 the warning near_buckling asks for run_fea_buckling, whose design_load_factor and yield_load_factor
         are what to judge the part by. At 1 or below the part buckles under this load and min_fos is null.
 
+        summary.max_disp_large_movement_mm : only where it differs by more than 2 %, with the warning large_movement: how
+        far the part moves once its own movement counts. A cover or sheet held around its edge begins to stretch when it
+        sags about half its thickness; max_disp_mm is then too large, and its supports are pulled inwards by
+        reactions.supports[].stretch_force_n, which force_n does not contain. Size screws and welds there for both.
+
         summary.loose_elements appears when a scalar lies on or beside mesh elements that
         hang on the part by their corners only, where stress and movement can be false.
         The scalar keeps its value and gets "<key>_note" beside it; loose_elements.elsewhere
