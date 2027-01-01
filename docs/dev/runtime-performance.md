@@ -1468,6 +1468,18 @@ and a pick draw it once, as before. Toolpath playback, the exploded view, piping
 measurements and drags still draw every frame. `CHUDWARE_SHOT=sketchstall` fails if an idle form
 redraws the view.
 
+### Opening a board in the app
+
+Opening a KiCad file held up the whole app until the engine had read it. The app now keeps running
+and the status line counts the seconds, as for a part. Going back to the tab of a schematic or board
+fetched and parsed the whole document each time. The app now names the revision it shows, and the
+engine sends the document only if it has moved on. The longest GUI-thread frame, in CPU time, when
+opening a board of 100, 200 and 400 parts went from 188, 404 and 826 ms to 19, 43 and 82 ms (up to
+98 in a second run), and a schematic of 400 resistors from 150 to 20 ms. Most of what is left reads
+the answer into the editor. Going back to the board of 400 parts took one frame of 82 to 85 ms and
+now none above 22 ms; an ordinary frame of that board takes 17 to 19 ms. `CHUDWARE_SHOT=docstall`
+checks both.
+
 ### Large sketches and mate solves
 
 Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
@@ -1617,18 +1629,6 @@ UUID, and the undo steps keep the UUIDs the document had when they were taken: w
 one save at the end, undoing one symbol gave all the others new UUIDs in the file,
 which breaks their links to the board. Making the batch linear needs an engine call
 that applies the operations as separate undo steps and replies once.
-
-### Opening a board in the app
-
-Opening a KiCad file held up the whole app until the engine had read it. The app now keeps running
-and the status line counts the seconds, as for a part. Going back to the tab of a schematic or board
-fetched and parsed the whole document each time. The app now names the revision it shows, and the
-engine sends the document only if it has moved on. The longest GUI-thread frame, in CPU time, when
-opening a board of 100, 200 and 400 parts went from 188, 404 and 826 ms to 19, 43 and 82 ms (up to
-98 in a second run), and a schematic of 400 resistors from 150 to 20 ms. Most of what is left reads
-the answer into the editor. Going back to the board of 400 parts took one frame of 82 to 85 ms and
-now none above 22 ms; an ordinary frame of that board takes 17 to 19 ms. `CHUDWARE_SHOT=docstall`
-checks both.
 
 ### Power check of a filled board
 
