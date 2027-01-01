@@ -618,19 +618,25 @@ def _measured_pockets(ctx):
             continue
         pair = edge.get("faces") or []
         if len(pair) == 2:
-            neighbors.setdefault(pair[0], set()).add(pair[1])
-            neighbors.setdefault(pair[1], set()).add(pair[0])
+            # In edge order, so that equally narrow pockets are named the same way each time.
+            neighbors.setdefault(pair[0], {})[pair[1]] = None
+            neighbors.setdefault(pair[1], {})[pair[0]] = None
     pockets = []
 
-    def tall(wall):
-        """How far the wall reaches along the tool axis."""
+    def extent(wall, normal):
+        """``(lowest, highest, whole, height)`` of a wall: its reach across it, along it and along the
+        tool axis, whether its triangles cover all of it, as they do between straight edges, and how tall it is."""
         mesh = ctx.mesh()
         own = [i for i, info in enumerate(mesh.faces)
                if info.sid == wall.get("sid") and info.body == (wall.get("body") or 1)]
-        along = mesh.vertices[mesh.triangles[np.isin(mesh.tri_face, own)].reshape(-1)] @ np.asarray(ctx.direction, dtype=float)
-        if not len(along):
+        corners = mesh.vertices[mesh.triangles[np.isin(mesh.tri_face, own)]]
+        if not len(corners):
             raise DfmEvidenceError(f"pocket wall {wall.get('sid')} has no measurable height")
-        return float(np.ptp(along))
+        points, up = corners.reshape(-1, 3), np.asarray(ctx.direction, dtype=float)
+        along = (points - mesh.vertices[0]) @ np.array([normal, np.cross(up, normal), up]).T
+        area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1).sum() / 2
+        whole = math.isclose(area, num(wall.get("area_or_len")) or 0, rel_tol=1e-4)
+        return along.min(axis=0), along.max(axis=0), whole, float(np.ptp(points @ up))
 
     for floor_sid, sides in neighbors.items():
         floor = faces.get(floor_sid, {})
@@ -647,29 +653,47 @@ def _measured_pockets(ctx):
             except (ValueError, TypeError, KeyError):
                 continue
             walls.append((sid, wall, normal, center))
-        for i, (sid_a, a, na, ca) in enumerate(walls):
-            for sid_b, b, nb, cbp in walls[i + 1:]:
-                if sum(x*y for x, y in zip(na, nb)) > -1 + 1e-6:
-                    continue
-                if sum((y-x)*n for x, y, n in zip(ca, cbp, na)) <= 0:
-                    continue
-                try:
-                    answer = cb.call("eval_measure", {"doc_id": ctx.doc_id, "refs": [a, b]}) or {}
-                    width = num(answer.get("distance"))
-                except Exception as exc:
-                    raise DfmEvidenceError(f"pocket side separation unavailable: {exc}") from exc
-                if width is None or width <= 0:
-                    raise DfmEvidenceError("pocket side separation was not measured")
-                center = [(x+y)/2 for x, y in zip(ca, cbp)]
-                depth = min(tall(a), tall(b))
-                pockets.append({"floor": floor_sid, "width": width, "depth": depth, "region": region(faces=[floor_sid, sid_a, sid_b],
-                    built_by=[floor.get("owner_feature"), a.get("owner_feature"), b.get("owner_feature")],
-                    centroid=center, pocket_width_mm=width, pocket_depth_mm=depth)})
-    # A floor between two pairs of walls is one pocket; its narrow side limits the cutter.
-    narrowest = {}
-    for pocket in sorted(pockets, key=lambda p: p["width"]):
-        narrowest.setdefault(pocket["floor"], pocket)
-    return list(narrowest.values())
+        pairs = [(i, j) for i, (_, _, na, ca) in enumerate(walls)
+                 for j, (_, _, nb, cbp) in enumerate(walls[i + 1:], i + 1)
+                 if sum(x*y for x, y in zip(na, nb)) <= -1 + 1e-6
+                 and sum((y-x)*n for x, y, n in zip(ca, cbp, na)) > 0]
+        if not pairs:
+            continue
+        # A floor between two pairs of walls is one pocket; its narrow side limits the cutter. A wall can face
+        # hundreds of others across a floor, so those that are farther apart than the best pair are not measured.
+        extents = {i: extent(walls[i][1], walls[i][2]) for i in sorted({i for pair in pairs for i in pair})}
+        # Covers the chords of the mesh and walls up to 1.5 mrad from parallel.
+        slack = 0.05 + 2e-3 * float(np.linalg.norm(np.ptp(ctx.mesh().vertices, axis=0)))
+
+        def at_least(i, j):
+            """No more than the distance between two walls. The second one faces the other way."""
+            (lo, hi, whole, _), (lo_j, hi_j, whole_j, _) = extents[i], extents[j]
+            turn = np.array([-1, -1, 1])
+            other = np.sort([lo_j * turn, hi_j * turn], axis=0)
+            gaps = np.maximum(0, np.maximum(other[0] - hi, lo - other[1]))
+            return float(np.linalg.norm(gaps) if whole and whole_j else gaps[0]) - slack
+
+        narrowest = None
+        for least, i, j in sorted((at_least(i, j), i, j) for i, j in pairs):
+            if narrowest and least > narrowest[0]:
+                break
+            try:
+                # With its body named, the engine looks for a wall only there.
+                answer = cb.call("eval_measure", {"doc_id": ctx.doc_id, "refs": [
+                    {**wall, "body_id": wall.get("body") or 1} for wall in (walls[i][1], walls[j][1])]}) or {}
+                width = num(answer.get("distance"))
+            except Exception as exc:
+                raise DfmEvidenceError(f"pocket side separation unavailable: {exc}") from exc
+            if width is None or width <= 0:
+                raise DfmEvidenceError("pocket side separation was not measured")
+            narrowest = min(narrowest or (width, i, j), (width, i, j))
+        width, i, j = narrowest
+        (sid_a, a, _, ca), (sid_b, b, _, cbp) = walls[i], walls[j]
+        depth = min(extents[i][3], extents[j][3])
+        pockets.append({"floor": floor_sid, "width": width, "depth": depth, "region": region(faces=[floor_sid, sid_a, sid_b],
+            built_by=[floor.get("owner_feature"), a.get("owner_feature"), b.get("owner_feature")],
+            centroid=[(x+y)/2 for x, y in zip(ca, cbp)], pocket_width_mm=width, pocket_depth_mm=depth)})
+    return sorted(pockets, key=lambda p: p["width"])
 
 
 def _pocket_width(ctx):

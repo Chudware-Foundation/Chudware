@@ -720,9 +720,25 @@ instead of 4.0-8.2 s, which is waiting time and not CPU time. They also share th
 that never finishes no longer keeps the others from being tried. Only the forks take turns: two at once hang in a process
 that has loaded OpenBLAS. What is left for FDM is mostly the two rib trials and the wall measurement of each copy.
 
+The milling check measured the gap between every two walls that face each other across a floor, and kept only the
+narrowest pair of each floor. A floor full of ribs and pads has hundreds of such pairs. The extents of the walls in
+the mesh now give a distance that no pair can undercut, so the pairs are measured nearest first until the rest are
+farther apart. Each wall is also looked up in its own body instead of in all of them. CPU time of a milling check,
+medians of three alternating runs on a busy computer:
+
+| Imported part | Pairs measured before | Now | Time before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| 276 faces, two floors | 1,223 | 59 | 47.1 s | 3.6 s |
+| one floor | 132 | 2 | 13.1 s | 1.3 s |
+
+Most of the other 14 imported parts have up to seven pairs and gain little. What is left there is the wall measurement and
+the rebuilds of the trial fixes. All 1,064 replies for 300 generated parts with pockets, islands and slots and the 16
+imported ones are the same, for milling with several cutters and directions and for turning. Before, equally narrow pairs
+were named in an order that changed from run to run; now it is the order of the edges.
+
 The replies for 219 generated parts and 16 imported ones, 11 processes each, are the same except where a check ran
 out of its 60 s for trials, and for one part with several equally narrow pockets: which of them the milling check
-names changes from run to run, before and after.
+names changed from run to run at that time.
 
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
