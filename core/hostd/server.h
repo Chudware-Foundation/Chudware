@@ -210,7 +210,8 @@ private:
     // reap otherwise leaves dirty documents open).
     bool gcCloseDoc(const std::string& docId, const char* reason = "gc",
                     int clientId = 0, const std::string& clientKind = "daemon",
-                    const char* method = "gc", bool explicitDiscard = false);
+                    const char* method = "gc", bool explicitDiscard = false,
+                    int closer = 0);
     void sendEventTo(int clientId, const std::string& line);
     void sendEventToAll(const std::string& line);
     // Live agent-event streaming (transparency): push one emitted run event to a client as a

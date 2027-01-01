@@ -1392,7 +1392,7 @@ void Server::run(int lingerSecs) {
 
 bool Server::gcCloseDoc(const std::string& docId, const char* reason, int clientId,
                         const std::string& clientKind, const char* method,
-                        bool explicitDiscard) {
+                        bool explicitDiscard, int closer) {
     if (status_.engineState.load() != 1) return false;
     // A discard gets two seconds for calls of its own turn that are still running, such as a
     // render of the part; they do not hold it, but the engine will not close it under them.
@@ -1400,7 +1400,7 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
     std::pair<long, long> retiredAt{-1, -1};
     for (int attempt = 0; attempt < attempts; ++attempt) {
         std::uint64_t token = 0;
-        if (!registry_.reapToken(docId, token, explicitDiscard)) return false;
+        if (!registry_.reapToken(docId, token, explicitDiscard, closer)) return false;
         json docs;
         std::string err;
         if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
@@ -1411,7 +1411,7 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             if (d.is_object() && d.value("doc_id", std::string()) == docId) { row = d; break; }
         if (!row.is_object()) {
             if (!registry_.closeAbandoned(docId, token, reason, [] { return true; },
-                                          explicitDiscard))
+                                          explicitDiscard, closer))
                 return false;
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=unknown preservation=absent",
                        docId.c_str(), clientId, clientKind.c_str(), method, reason);
@@ -1458,7 +1458,7 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             if (!ok && result.is_object() && result.value("code", "") == "stale_revision")
                 changed = true;
             return ok;
-        }, explicitDiscard);
+        }, explicitDiscard, closer);
         if (closed) {
             if (autosave_) autosave_->onDocClosed(docId);
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=%s preservation=%s",
@@ -2044,7 +2044,9 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
             isError = true;
             return json{{"code", "invalid_params"}, {"message", "doc_id required"}};
         }
-        bool blocked = registry_.closeBlockedBy(docId, c.id);
+        // An MCP server has one connection per worker thread; its close_part closes for all.
+        const bool ownProcess = method == "doc_close" && params.value("own_process", false);
+        bool blocked = registry_.closeBlockedBy(docId, c.id, ownProcess);
         // An agent discarding its own scratch or AI part is not kept open by the app's
         // read-only mirror tab or by the agent's own turn: the mirror hears doc.closed.
         // A writer, an edit hold, another turn or a user's document still keeps it open.
@@ -2081,7 +2083,8 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
         registry_.handleMethod(c.id, c.kind, "detach_doc", params, det, de);
         const bool closed = !blocked && gcCloseDoc(docId,
                             method == "doc_discard" ? "discarded" : "closed",
-                            c.id, c.kind, method.c_str(), released);
+                            c.id, c.kind, method.c_str(), released,
+                            ownProcess ? c.id : 0);
         if (released && !closed) registry_.restoreAfterDiscard(docId);
         json out{{"ok", true}, {"detached", !closed}};
         if (method == "doc_discard") {
