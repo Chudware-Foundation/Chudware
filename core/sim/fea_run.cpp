@@ -9355,23 +9355,63 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         const double critical_load_n = result.load_factors.front() * reference_load_n;
         if (!std::isfinite(critical_load_n))
             return fail("fea_buckling: critical resultant magnitude overflows");
+        const std::vector<double> ground_displacement = ground.extended(result.reference_displacement, 3);
+        const auto loaded_part = [&] {  // made where it is needed, because its factor takes as much memory as the one of a solve
+            return std::make_unique<LoadedPart>(ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes), load, ground_displacement,
+                                                result.pressure_turns, nodes_per_elem, job.token(), supports.roller_dofs, ground.springs);
+        };
         // The factors hold only while the part stays elastic, and a stocky part yields first. As in a
         // static study, the stress is read clear of fixtures, loose elements and sharp inner corners.
         const auto loose =
             chudware::sim::loose_zone(mesh_quality.loose_tets, tets, nodes_per_elem, n_nodes);
         const auto corner = chudware::sim::inner_corner_zone(
             mesh_quality.inner_edges, points, tets, nodes_per_elem, result.reference_von_mises);
+        const auto counts = [&](std::size_t i) { return result.summary_node[i] && (loose.empty() || !loose[i]) && (corner.edge.empty() || corner.edge[i] < 0); };
         double stress = 0.0;
         for (std::size_t i = 0; i < n_nodes; ++i)
-            if (result.summary_node[i] && (loose.empty() || !loose[i]) &&
-                (corner.edge.empty() || corner.edge[i] < 0))
-                stress = std::max(stress, result.reference_von_mises[i]);
+            if (counts(i)) stress = std::max(stress, result.reference_von_mises[i]);
         out["reference_max_von_mises_mpa"] = stress;
         out["yield_load_factor"] = nullptr;
         const double yield_mpa = material.contains("yield_mpa") && material["yield_mpa"].is_number()
                                      ? material["yield_mpa"].get<double>() : 0.0;
         if (yield_mpa > 0.0 && stress > 0.0 && loose_at.no_verdict.empty()) {
-            const double yields_at = yield_mpa / stress;
+            double yields_at = yield_mpa / stress;
+            // Bending grows faster than the load that stands beside the axis of a slender part. So the stress is that of the part as it
+            // stands bent under the load, up to a little below the load at which it buckles.
+            if (const double top = std::min(yields_at, 0.95 * result.load_factors.front()); nodes_per_elem == 10) {
+                chudware::prof::phases::PhaseScope phase("solve");
+                const auto loaded = loaded_part();
+                FeaMaterials heated_part;
+                heated_part.held_heat_mpa = held_mpa;
+                const auto peak = [&](const std::vector<double>& moved) {
+                    const auto at = fea_nodal_stress(points, tets, E_mpa, nu, heated_part, moved.data());
+                    double most = 0.0;
+                    for (std::size_t i = 0; i < at.size(); ++i)
+                        if (counts(i)) most = std::max(most, von_mises_of(at[i]));
+                    return most;
+                };
+                const double straight = peak(result.reference_displacement);
+                // The stress at `factor` times the load over the yield stress. Above 1 also when the part buckles below.
+                const auto reaches = [&](double factor) {
+                    std::vector<double> moved = loaded->movement(factor);
+                    if (moved.empty()) return std::numeric_limits<double>::infinity();
+                    ground.take_off(moved, 3);
+                    return factor * stress / yield_mpa * peak(moved) / straight;
+                };
+                if (double high = top, above = straight > 0.0 ? reaches(top) - 1.0 : 0.0; above > 0.005) {
+                    // The stress rises ever faster, so the straight line between two loads meets the yield stress too low, and halves help where
+                    // the part buckles in between.
+                    double low = 0.0, below = -1.0;
+                    while (high - low > 4e-3 * high) {
+                        const double line = std::isfinite(above) ? low + (high - low) * below / (below - above) : 0.5 * (low + high);
+                        const double at = std::clamp(line + 1e-3 * high, low + 1e-3 * high, high - 1e-3 * high), over = reaches(at) - 1.0;
+                        if (over < 0.0) low = at, below = over, above *= 0.5;
+                        else high = at, above = over;
+                        if (std::abs(over) < 2e-3) { low = high = at; break; }
+                    }
+                    yields_at = 0.5 * (low + high);
+                }
+            }
             out["yield_load_factor"] = yields_at;
         }
         // The factors are those of a perfect elastic part. This is the one to judge a real part by.
@@ -9426,9 +9466,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             // yields beside a slender one that buckles first.
             if (yields_at > 0.0 && design > 0.5 * yields_at) {
                 chudware::prof::phases::PhaseScope phase("solve");
-                const double softened = fea_buckling_softened_load(ground.points(points), tets, E_mpa, nu, yield_mpa, ground.fixed(supports.fixed_nodes), load,
-                                                                   ground.extended(result.reference_displacement, 3), result.pressure_turns, design,
-                                                                   nodes_per_elem, job.token(), supports.roller_dofs, ground.springs);
+                const double softened = loaded_part()->gives_way_at(yield_mpa, design);
                 if (job.cancelled()) return fail("fea_buckling: cancelled");
                 if (softened < design) design = softened, worst.reset();
             }
