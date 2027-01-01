@@ -121,9 +121,10 @@ void collect_residual_regions(const TopoDS_Shape& diff_shape, const char* side,
     }
 }
 
-std::optional<chudware::geom::PairLines> lines_of(const TopoDS_Shape& a, const TopoDS_Shape& b, int count) {
+std::optional<chudware::geom::PairLines> lines_of(const TopoDS_Shape& a, const TopoDS_Shape& b, int count,
+                                                  double deflection) {
     try {
-        return chudware::geom::pair_lines(a, b, count, 1e-4, !chudware::pool::in_forked_child());
+        return chudware::geom::pair_lines(a, b, count, deflection, !chudware::pool::in_forked_child());
     } catch (const Standard_Failure&) {
     } catch (const std::runtime_error&) {
     }
@@ -141,12 +142,17 @@ bool split_is_wrong(const TopoDS_Shape& a, const TopoDS_Shape& b, double common,
     const double vol_a = volume_or_zero(a), vol_b = volume_or_zero(b), most = std::max(vol_a, vol_b);
     if (std::abs(common + only_a - vol_a) > 3e-4 * most || std::abs(common + only_b - vol_b) > 3e-4 * most)
         return true;
-    // The parts can add up and still be wrong.
-    const auto lines = lines_of(a, b, 300);
-    if (!lines) return false;
-    const double off = std::max({std::abs(common - lines->common), std::abs(only_a - lines->only_a),
-                                 std::abs(only_b - lines->only_b)});
-    return off > lines->error + 1e-3 * most + 0.02 * std::max(only_a, only_b) + 5 * lines->bad * most;
+    // The parts can add up and still be wrong. A coarse mesh is enough to agree with them.
+    double off = 0, error = 0;
+    for (const double deflection : {5e-4, 1e-4}) {
+        const auto lines = lines_of(a, b, 300, deflection);
+        if (!lines) return false;
+        off = std::max(std::abs(only_a - lines->only_a), std::abs(only_b - lines->only_b)) -
+              1e-3 * most - 0.02 * std::max(only_a, only_b) - 5 * lines->bad * most;
+        error = lines->error;
+        if (off <= 0) return false;
+    }
+    return off > error;
 }
 
 json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
@@ -217,7 +223,7 @@ json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
         return {};
     }();
     if (!trouble.empty()) {
-        const auto lines = lines_of(a, b, 1000);
+        const auto lines = lines_of(a, b, 1000, 1e-4);
         if (!lines || lines->bad > 0.005 || std::abs(lines->volume_a - vol_a) > 0.01 * vol_a ||
             std::abs(lines->volume_b - vol_b) > 0.01 * vol_b)
             return degrade(trouble);
