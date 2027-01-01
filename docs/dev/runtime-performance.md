@@ -1549,6 +1549,23 @@ A pour that was never filled is filled in Python for this check. That now tests 
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
 
+### Cleaning up the traces of a large board
+
+For each corner and teardrop `ecad_optimize_traces` went through all tracks several times: for the copper
+near it, for the next free track number and to sort the list. `_Guard` now keeps the bounds of all copper in
+arrays and compares a change with them at once, and its checks leave out the airwires, which are not errors.
+The teardrops are numbered by counting and sorted together at the end. Processor time without the KiCad
+check that follows, middle of three alternating runs on a busy Linux laptop:
+
+| Board | Before | After |
+|---|---:|---:|
+| 241 parts, 1,140 tracks | 3.1 s | 0.8 s |
+| 485 parts, 2,332 tracks | 11.8 s | 1.9 s |
+| 993 parts, 4,898 tracks | 52.8 s | 4.7 s |
+
+1,000 generated boards (arcs, locked tracks, differential pairs, impedance targets, 978 with errors before the
+start) gave the same tracks in the same order and the same report, also in a second pass.
+
 ### KiCad catalog
 
 Three fresh processes per build ran `--kicad-catalog` in alternating
@@ -1822,6 +1839,40 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
+
+### 3D models of circuit boards
+
+`ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
+In both steps the kernel took the square of the number of holes in the board:
+
+* Reading, the repair of a face asks the list of replaced parts for the whole face once per wire.
+  `RememberedReplacements` answers from memory until something is replaced. It is used for a solid
+  with more than 32 wires in one face, in any STEP file.
+* Writing, `SplitCommonVertex` compares every two loops of a face. `write_board_step` leaves it out
+  when no two loops of the board share a corner. The kernel keeps these steps in one controller for
+  all STEP writers of the process, so the board's writer has its own.
+
+The import also measured every body exactly, for values the reply does not contain.
+
+Middle time of three alternating runs on a 12-thread Linux laptop busy with other work, processor time
+including the process that reads the file:
+
+| Board | Before | After | Processor time before | After |
+|---|---:|---:|---:|---:|
+| 241 parts, 390 vias | 2.25 s | 1.95 s | 4.4 s | 3.9 s |
+| 485 parts, 792 vias | 6.7 s | 4.8 s | 10.2 s | 8.1 s |
+| 993 parts, 1,643 vias | 19.7 s | 14.0 s | 26.8 s | 19.5 s |
+| 932 parts, 2,040 pad holes | 23.8 s | 16.1 s | 34.0 s | 24.2 s |
+| 1,000 resistors, no holes | 6.7 s | 5.6 s | 7.9 s | 7.1 s |
+
+239 generated boards (cutouts, slots, both sides, open and round outlines, no parts) gave the same
+document, bodies, names, colours, mass properties and STEP geometry both ways. A component without a
+reference gets a product name with a running number, which now starts again in each file. 390 pairs of
+plates with crossing, touching and damaged loops read the same as with the kernel's own reader.
+
+Most of the rest is the kernel's Boolean cut (a quarter), its STEP parser and its search for crossing
+loops. The cut cannot be replaced by building the drilled board directly, because the order of its
+faces and holes would change.
 
 ### Symmetry check
 
