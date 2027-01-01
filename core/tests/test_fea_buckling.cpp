@@ -353,6 +353,51 @@ TEST_CASE("buckling: a column whose metal softens gives way at Johnson's load") 
     }
 }
 
+TEST_CASE("a static study finds the buckling load that a buckling study finds, with both of its solvers") {
+    using namespace chudware::sim;
+    const auto compare = [](const char* name, const std::vector<double>& points, const std::vector<int>& tets, double E, double nu,
+                            const std::vector<int>& fixed, const SteadyLoad& load, const std::vector<int>& rollers) {
+        const auto right = fea_buckling_solve(points, tets, E, nu, fixed, load, 1, 10, 1e4, {}, rollers);
+        REQUIRE_MESSAGE(right.ok, right.error);
+        FeaMaterials two;  // the same material twice
+        two.materials = {{E, nu, 250.0}, {E, nu, 250.0}};
+        for (std::size_t e = 0; e < tets.size() / 10; ++e) two.elem_material.push_back(static_cast<int>(e % 2));
+        const auto solve = [&](const FeaMaterials& materials) {
+            auto r = fea_static_solve(points, tets, E, nu, 250.0, fixed, load.nodal_forces, 10, {}, {}, materials, rollers, &load);
+            REQUIRE_MESSAGE(r.ok, r.error);
+            REQUIRE(r.buckles_at.has_value());
+            return r;
+        };
+        const auto first = solve({}), again = solve({}), mixed = solve(two);
+        FeaStaticResult without_factor;
+        {
+            const FeaIterativeSolverScope iterative(500);
+            without_factor = solve({});
+        }
+        CHECK(without_factor.solver == "CG(two-level)");
+        std::printf("%s: buckling study %.5f, static %.5f, again %.5f, two materials %.5f, %s %.5f\n", name, right.load_factors[0], *first.buckles_at,
+                    *again.buckles_at, *mixed.buckles_at, without_factor.solver.c_str(), *without_factor.buckles_at);
+        for (const auto* r : std::array<const FeaStaticResult*, 4>{&first, &again, &mixed, &without_factor}) {
+            CHECK(*r->buckles_at == doctest::Approx(right.load_factors[0]).epsilon(2e-3));
+            CHECK(*r->buckles_at > right.load_factors[0] * (1.0 - 1e-5));
+        }
+    };
+    const Column c = column(true, -1000.0);
+    compare("column", c.points, c.tets, 200000.0, 0.3, c.fixed, {c.forces, {}}, {});
+    std::vector<int> guided;
+    for (int n = 0; n < static_cast<int>(c.points.size() / 3); ++n)
+        if (c.points[3 * static_cast<std::size_t>(n) + 2] == 200.0) guided.push_back(3 * n), guided.push_back(3 * n + 1);
+    compare("column with a guided end", c.points, c.tets, 200000.0, 0.3, c.fixed, {c.forces, {}}, guided);
+    const Tube t = tube(25.0, 2.0, 400.0, 32, 40);
+    compare("tube under outside pressure", t.points, t.tets, 200000.0, 0.3, t.fixed, {t.forces, t.outside}, {});
+
+    const Column pulled = column(true, 1000.0);
+    const SteadyLoad pull{pulled.forces, {}};
+    const auto straight = fea_static_solve(pulled.points, pulled.tets, 200000.0, 0.3, 250.0, pulled.fixed, pull.nodal_forces, 10, {}, {}, {}, {}, &pull);
+    REQUIRE(straight.buckles_at.has_value());
+    CHECK(std::isinf(*straight.buckles_at));
+}
+
 TEST_CASE("buckling: a column under a load beside its axis moves as the secant formula says") {
     Column c = column(true, -100.0);
     const double offset = 2.0, length = 200.0, width = 10.0;

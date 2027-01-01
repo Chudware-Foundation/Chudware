@@ -403,6 +403,7 @@ add_library(chudware_sim STATIC
   sim/supernodal_llt.cpp
   sim/two_level.cpp
   sim/block_modes.cpp
+  sim/first_buckling.cpp
   sim/mesh_matrix.cpp
   sim/fea_modal.cpp
   sim/directional_material.cpp

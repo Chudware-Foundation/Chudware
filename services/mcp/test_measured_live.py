@@ -2,6 +2,7 @@
 README.md there reports and explains; a change that moves a result past them changes what we tell people."""
 from __future__ import annotations
 
+import math
 import numpy as np
 import pytest
 
@@ -125,6 +126,22 @@ def test_facings_wrinkle_later_than_judged():
     # A mesh so coarse that it chips the edges of the facings must not lose the check, nor call more load safe.
     for r, good in zip(wrinkling.compare(40.0), fine):
         assert r["facings"] == 2 and r["safe_mpa"] < 1.03 * good["safe_mpa"], r
+
+
+@pytest.mark.parametrize("core_mm", [12.7, 25.4])
+def test_a_pressed_panel_with_a_free_end_buckles_as_a_whole(core_mm):
+    """A column of two facings on a core that shears (Allen, 1969): 1 / P = 1 / (pi^2 E I / (4 L^2)) + 1 / S, with S = G b d^2 / c."""
+    from benchmarks.measured import facing_wrinkling as wrinkling
+
+    (length, width), skin = wrinkling.DATA["panel_mm"], wrinkling.DATA["facing"]
+    thick, apart = skin["thickness_mm"], core_mm + skin["thickness_mm"]
+    bends = math.pi**2 * skin["E_mpa"] * width * thick * apart**2 / 2 / (4 * length**2)
+    shears = wrinkling.DATA["core"]["G13_mpa"] * width * apart**2 / core_mm
+    factor = 1 / (1 / bends + 1 / shears) / (2 * wrinkling.PRESSED_MPA * width * thick)
+    out = wrinkling.judge(wrinkling.register(), core_mm, sides_held=False)
+    assert out["summary"]["buckling_load_factor"] == pytest.approx(factor, rel=0.02)
+    assert (out["summary"].get("fos_note") == "Not valid: the part buckles under this load") == (factor < 1)
+    assert all(("fos" in r) == (factor > 1) for r in out["directional"]["stresses"] if r["direction"] == "wrinkling")
 
 
 def test_a_panel_with_thin_facings_gets_a_mesh_that_solves_without_a_size():

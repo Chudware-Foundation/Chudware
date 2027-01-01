@@ -817,7 +817,27 @@ of step 1: a dent above the shapes that were found, in a thin curved wall that a
 | One tube | 4 | 0.209 | 0.209 |
 | Two such tubes on a foot | 4 | 0.274 | 0.229 |
 
+**Static studies look for it too.** The stress of a static study is that of a part that stays straight, so its safety factor does not show that the part
+buckles. Each linear static study on ten-node elements therefore also finds `λ₁ = −1/μ₁`, as `summary.buckling_load_factor`. Where it factored `K`, by Lanczos
+with that factor. Where it used the iterative solver, by improving four shapes at a time with the same coarser model. Both keep the highest
+`−φᵀGφ / φᵀKφ` of the shapes they have seen, which is never above `−μ₁`. So the reported factor is never below `λ₁` of the mesh: stopping early can hide a
+lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 10, where EN 1993-1-1 asks for the bending that grows with the load, a warning
+says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
+`(1 + 0.273 x)/(1 − x)`. Studies with contact, bolts or yielding metal do not look for it.
+
+| Load | Unknowns | Buckling study | Static study |
+|---|---|---|---|
+| Post of 20 x 20 x 300 mm, pressed on its end | 7,809 | 3.267 | 3.267 |
+| The same, force 60 mm above the end and 10 mm beside the axis | 7,809 | 2.283 | 2.283 |
+| Bar of 10 x 10 x 300 mm between two walls, 100 degrees warmer | 2,715 | 2.986 | 2.986 |
+| Tube of radius 50, wall 4 and length 120 mm under outside pressure | 74,163 | 3.913 | 3.914 |
+
+It counts parts of several materials and of materials with directions too. The honeycomb panels [below](#honeycomb-cores-and-fibres-that-run-one-way) with one end free, pressed with 200 MPa in the
+facings, against a column that bends and shears, `1/P = 4L²/(π²EI) + c/(G b d²)`: 0.308 against 0.306 with a core of 12.7 mm, 1.145 against 1.146 with 25.4 mm
+(`test_a_pressed_panel_with_a_free_end_buckles_as_a_whole`).
+
 **Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`,
+`a static study finds the buckling load that a buckling study finds, with both of its solvers`,
 `buckling: a tube under outside pressure fails at von Mises' load`,
 `buckling: flat and thick walls have no share to lose`,
 `buckling: pressure on the end of a column does not hold it up`,

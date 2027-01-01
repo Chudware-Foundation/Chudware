@@ -17,8 +17,8 @@ DATA = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"
 PRESSED_MPA = 200.0
 
 
-def judge(tools, core_mm, size=20.0):
-    """The result for a panel whose facings carry PRESSED_MPA along the ribbon of its core."""
+def judge(tools, core_mm, size=20.0, sides_held=True):
+    """The result for a panel whose facings carry PRESSED_MPA along the ribbon of its core. Its sides stand on simple supports, as in the test."""
     (length, width), skin, middle = DATA["panel_mm"], DATA["facing"], DATA["core"]
     facing = skin["thickness_mm"]
     doc = ask(tools, "new_part", name=f"pressed panel {next(BUILDS)}")["doc_id"]
@@ -30,12 +30,13 @@ def judge(tools, core_mm, size=20.0):
     def end(x, z):
         return {"of": "face", "near": [x, 0, z]}
 
+    sides = [{"face": {"of": "face", "near": [0, side * width / 2, 0]}, "dofs": [2]} for side in (-1, 1)] if sides_held else []
     metal = {"name": "facing", "E_mpa": skin["E_mpa"], "nu": skin["nu"], "density_g_cm3": skin["density_g_cm3"], "yield_mpa": skin["strength_mpa"]}
     honeycomb = {"name": "honeycomb", "E1_mpa": 1, "E2_mpa": 1, "G12_mpa": 1, "nu12": 0.3, "nu13": 0, "nu23": 0, "axis1": [1, 0, 0], "axis3": [0, 0, 1], **middle}
     return ask(tools, "run_fea_static", doc_id=doc, mesh_size_mm=size, interfaces={"default": "bonded"},
                # The report divides the load by the area. So the ends are held along it only, which keeps the stress even, and
                # a weak spring at the core stops the panel from drifting sideways.
-               fixtures=[{"face": end(-length / 2, z), "dofs": [0]} for z, _ in heights.values() if z] + [{"face": end(-length / 2, 0), "stiffness_n_mm": 1.0}],
+               fixtures=[{"face": end(-length / 2, z), "dofs": [0]} for z, _ in heights.values() if z] + [{"face": end(-length / 2, 0), "stiffness_n_mm": 1.0}] + sides,
                loads=[{"face": end(length / 2, z), "force": [-PRESSED_MPA * width * facing, 0, 0]} for z, thickness in heights.values() if thickness == facing],
                material={"per_body": {"1": metal, "2": honeycomb, "3": metal}})
 
