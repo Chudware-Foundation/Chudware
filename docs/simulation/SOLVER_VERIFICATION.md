@@ -764,15 +764,35 @@ fraction of this load. `design_load_factor` is an estimate of what a real part c
    dividing `λ = 4 λe s (1 − s)` by `s` gives Johnson's parabola `λ = λy (1 − λy/(4 λe))` with `λy = σy/σ`: a quarter below both limits where
    they are equal. A peak of stress counts by how much the shape bends the part there. At the clamped ends of a short column that is little.
 
-Step 2 keeps the shape of the elastic part. One that yields may find an easier shape, so by itself the step reads a little high. It also says
-nothing about a place that yields without bending in the shape. So `design_load_factor` can lie above `yield_load_factor`, which goes by the
-highest stress anywhere, and both have to be checked. Every shape that was found goes through both steps and the lowest load counts.
+3. *Yielding in any shape.* Step 2 keeps the shapes of the elastic part. One whose metal softens can find an easier shape, or give way in a limb that
+   the elastic shapes do not bend at all: a stocky post that yields beside a slender one that buckles first. So the stiffness is built again with
+   the softened metal. At load `λ` each integration point keeps `τ(λσ/σy)` of its elastic stiffness and at least 2 %, about what metals harden by, and
+   an element presses on the part with its yield stress at most. Call these `K(λ)` and `G(λ)`. The part holds the load while
+   `φᵀ(K(λ) + λ G(λ))φ > 0` for every shape `φ`, which is when a Cholesky factorization exists, as in step 4 of the proof. The load where that ends
+   is found by halving, to 0.4 %.
+
+Every shape that was found goes through steps 1 and 2, step 3 stands for all the others, and the lowest load counts.
+
+*Step 3 is never above step 2* for a shape that loses nothing in step 1, as long as no point is within 0.5 % of its yield stress or above it. For the
+elastic shape `φ` with the energy `φᵀKφ = 1`, `φᵀGφ = −1/λe`, so `φᵀ(K(λ) + λG)φ = Σ w τ(λσ/σy) − λ/λe`. Step 2 is the load where this is zero. So at
+that load there is a shape that the part does not hold up, and step 3 ends there or sooner. ∎
+
+*Under even stress it is Johnson's parabola too.* `K(λ) = τK` there, so the softened part buckles at `τ λe`, and `λ = τ(λσ/σy) λe` is the equation of step 2.
+
+| Posts of 200 mm, E 70 GPa, yield 50 MPa, clamped below | Elastic | Johnson | Step 3 |
+|---|---|---|---|
+| 10 mm square | 36.0 MPa | 32.7 | 32.7 |
+| 20 mm square | 143.5 MPa | 45.7 | 45.8 |
+| 30 mm square | 320.4 MPa | 48.1 | 48.2 |
+| 10 and 30 mm on one base under 3.6 and 23.1 MPa, one shape asked for: load factor | 9.73 | 2.08, the thick one | 2.08. Steps 1 and 2 alone: 8.93 |
+
+`design_load_factor` can still lie above `yield_load_factor`, which goes by the highest stress anywhere, and both have to be checked.
 
 A part that bends first can hide a dent of a thin wall above the shapes that were asked for, and the dent can still give way first. So the search goes on:
 let `κ` be the lowest share that any wall of the part can get, read from its radius and thickness at up to 300 places on its round surfaces. A shape
 with the elastic factor `λ` keeps at least `κλ` of step 1, so once `κλ` of the highest shape found reaches the lowest load so far, no higher one can lower it by
-step 1. It ends at 40 shapes with the warning `wall_dents_not_all_judged` if that is not reached. Step 2 is not in this bound: a higher shape that bends the part only where it yields
-early can be missed. A tube of radius 20, wall 0.4 and length 378 mm in plastic (E 2000 MPa), held at one end and pressed on the other, bends at 0.273 of
+step 1. It ends at 40 shapes with the warning `wall_dents_not_all_judged` if that is not reached. Step 3 covers higher shapes that yield, but without the share
+of step 1: a dent above the shapes that were found, in a thin curved wall that also nears yielding, can still be judged up to that share too high. A tube of radius 20, wall 0.4 and length 378 mm in plastic (E 2000 MPa), held at one end and pressed on the other, bends at 0.273 of
 0.605 E t/R and its rim dents at 0.308, of which tests leave 0.678:
 
 | | Shapes asked for | `design_load_factor` without the search | With it |
@@ -789,6 +809,9 @@ early can be missed. A tube of radius 20, wall 0.4 and length 378 mm in plastic 
 `the work of a force on a rigid arm is exact to second order in the tilt of its face`,
 `buckling: yielding takes from the load well before the part yields as a whole`,
 `buckling: a peak of stress lowers the load by how much the shape bends the part there`,
+`buckling: a column whose metal softens gives way at Johnson's load`,
+`buckling: a stocky post that yields is found beside a slender one that buckles first`,
+`buckling: a tube that yields under outside pressure collapses at Johnson's load, and sooner when the pressure turns with the wall`,
 `buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not`.
 Measured in [section 4](#buckling).
 
@@ -2306,9 +2329,10 @@ The tube with the 1 mm wall:
 | Columns | Elastic load factor | The lower of that and yielding at the average stress | `design_load_factor` |
 |---|---|---|---|
 | 9 sizes that buckle below 40 ksi, well under the yield strength of 58.3 | 2 to 11 % above the test, 7 % on average | the same | 4 % below to 11 % above, 3 % above on average |
-| The other 34 | up to 2.6 times the test | 5 % below to 17 % above | 8 to 18 % below, 15 % on average |
+| The other 34 | up to 2.6 times the test | 5 % below to 17 % above | 8 to 19 % below, 15 % on average |
 
-Every column carried more than its `design_load_factor` says before it failed, the weakest of each size at least 12 % more. The stated mesh
+Every column carried more than its `design_load_factor` says before it failed, the weakest of each size at least 12 % more. Step 3 of P14 takes up to 3.6 % from the
+design load of these columns. That is a little further below the tests, whose metal softens later than the rule assumes. The stated mesh
 error is 1.1 to 1.6 %. The rest of the 7 % lies in the test: real walls are not flat, and the calculation holds the ends rigidly.
 `yield_load_factor` is no measure of these columns. It goes by the peak at the clamped ends: for H 11 it says 32 ksi, and the column
 buckled at 51 and failed at 52.

@@ -8137,7 +8137,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         A factor below one predicts instability below the applied reference load.
         yield_load_factor is the multiple of the load at which the most stressed spot yields.
         design_load_factor is the one to judge buckling of a real part by. It is lower than critical_load_factor, that of a
-        perfect elastic part, where the metal that bends nears yielding, and thin curved walls, which are never
+        perfect elastic part, where metal nears yielding, also beside the shapes that are given, and thin curved walls, which are never
         perfectly round, get the lowest share of the load that tests gave. It can lie above yield_load_factor when only a
         small spot yields that early: then check the strength with run_fea_static too. curved_wall then gives the wall, that share
         (factor) and the source (rule). It is an estimate for design, not a prediction. A dent of such a wall above the n_modes shapes is

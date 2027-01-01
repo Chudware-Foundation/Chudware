@@ -36,4 +36,13 @@ FeaBucklingResult fea_buckling_solve(
     int nodes_per_elem = 4, double max_load_factor = 1e4,
     const SimCancelToken& cancel_token = {}, const std::vector<int>& roller_dofs = {},
     const std::vector<BondSpring>& ties = {});
+
+// The lowest load factor, `most` or less, at which the part gives way when its metal softens wherever the stress is above half of `yield_mpa`,
+// by the rule of buckling_with_yielding. That one asks how much each elastic shape loses; here the shape is free, so this finds a stocky limb
+// that yields beside a slender one that buckles first. `reference_displacement` and `pressure_turns` are those of fea_buckling_solve, for the
+// same arguments. Throws std::runtime_error when there is no answer, also when cancelled.
+double fea_buckling_softened_load(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu, double yield_mpa,
+                                  const std::vector<int>& fixed_nodes, const SteadyLoad& load, const std::vector<double>& reference_displacement,
+                                  bool pressure_turns, double most, int nodes_per_elem, const SimCancelToken& cancel_token = {},
+                                  const std::vector<int>& roller_dofs = {}, const std::vector<BondSpring>& ties = {});
 }

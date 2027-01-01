@@ -307,7 +307,7 @@ run_fea_buckling(fixtures, load, material, n_modes, size_mm=None, vtu_path=None,
   modes contain load_factor and participation; critical_load_factor<1 buckles below the
   reference load. Read critical_load_n, mesh_quality and provenance.solver="engine".
   yield_load_factor is the multiple at which the most stressed spot yields. Judge buckling of a real part by
-  design_load_factor: it is lower than critical_load_factor where the metal that bends nears yielding, and where a thin
+  design_load_factor: it is lower than critical_load_factor where metal nears yielding, in any shape, and where a thin
   curved wall buckles, which real tubes and tanks do well below the load of a perfect one. Below 1, yield_load_factor
   fails the part too. curved_wall then gives the wall, the share of the load and its source. When a dent above
   the n_modes shapes sets the factor, more shapes come back than asked for.
