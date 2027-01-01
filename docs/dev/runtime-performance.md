@@ -1661,6 +1661,24 @@ Flat faces with many holes are meshed as for display, because the kernel's meshe
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
 
+### Rebuilding a part from its shape
+
+`reverse_engineer` compares the rebuilt body with the source after every batch of features. The
+comparison took most of the time, and the one that found an exact match took longest, because a
+Boolean is slowest when all faces coincide. `geom/same_boundary` now recognizes two such bodies by
+their faces: the flat and round surfaces must pair up, and the outlines on each must cancel
+when one body's are followed backwards, however the faces are split. It answers only for planes,
+cylinders, cones, spheres and tori bounded by lines, circles and ellipses; for everything else the
+Boolean runs. The report also repeats the comparison of the last batch kept instead of making it again.
+
+| Plate with | before | after | CPU before | CPU after |
+|---|---:|---:|---:|---:|
+| 60 holes | 1.6 s | 0.7 s | 2.0 s | 1.0 s |
+| 120 holes | 3.1 s | 1.4 s | 3.9 s | 1.9 s |
+| 240 holes | 8.2 s | 3.3 s | 8.7 s | 3.5 s |
+
+Parts that cannot be rebuilt exactly gain only the last comparison.
+
 ### Disassembly check
 
 `eval_removal_clearance` does not join the space that a part sweeps into one solid. That join took
