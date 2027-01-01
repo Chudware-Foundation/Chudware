@@ -295,8 +295,14 @@ long long plmIsoToUnix(const std::string& iso) {
     const unsigned yoe = (unsigned)(y - era * 400);
     const unsigned doy = (153u * (unsigned)(mo + (mo > 2 ? -3 : 9)) + 2) / 5 + (unsigned)d - 1;
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    // Git writes the author's own offset from UTC where the vault writes "Z".
+    int offset = 0, oh = 0, om = 0;
+    char sign = 0;
+    if (iso.size() > 6 && std::sscanf(iso.c_str() + iso.size() - 6, "%c%2d:%2d", &sign, &oh, &om) == 3 &&
+        (sign == '+' || sign == '-'))
+        offset = (sign == '-' ? -1 : 1) * (oh * 3600 + om * 60);
     return ((long long)era * 146097 + (long long)doe - 719468) * 86400LL +
-           h * 3600LL + mi * 60LL + s;
+           h * 3600LL + mi * 60LL + s - offset;
 }
 
 bool plmLockLive(const PlmLockRow& l) {

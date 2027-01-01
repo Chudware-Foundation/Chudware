@@ -172,7 +172,7 @@ constexpr Destination kNavPlan[] = {
 };
 constexpr Destination kNavMore[] = {
     {PlmPage::Compare, "Compare", "copy", "Put two versions side by side and see what changed."},
-    {PlmPage::Git, "Source control", "git", "Work with a separate Git repository."},
+    {PlmPage::Git, "Source control", "git", "Commit and sync this project's Git repository. History keeps its own versions."},
     {PlmPage::Settings, "Project settings", "settings", "How this project saves and numbers its designs."},
 };
 constexpr NavGroup kNav[] = {

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -60,6 +61,50 @@ def test_status_untracked_then_staged(repo):
     assert gitscm.stage(repo, ["a.txt"])["ok"]
     st2 = gitscm.status(repo)
     assert any(f["path"] == "a.txt" and f["staged"] for f in st2["files"])
+
+
+def _paths(repo, **want):
+    return {f["path"] for f in gitscm.status(repo)["files"]
+            if all(f[k] == v for k, v in want.items())}
+
+
+def test_select_all_leaves_the_apps_own_folders_out(repo):
+    p = Path(repo)
+    for rel in (".aicadvault/objects/x", ".plm/thumbs/a.png", "cad/.plm/b", "cad/a part é.txt",
+                "b.txt"):
+        (p / rel).parent.mkdir(parents=True, exist_ok=True)
+        (p / rel).write_text("x\n")
+    assert _paths(repo) == {"cad/", "b.txt"}
+
+    assert gitscm.stage(repo)["ok"]
+    assert _paths(repo) == _paths(repo, staged=True) == {"cad/a part é.txt", "b.txt"}
+    # Before the first commit there is no HEAD to restore from.
+    assert gitscm.unstage(repo, ["b.txt"])["ok"]
+    assert _paths(repo, staged=True) == {"cad/a part é.txt"}
+    assert gitscm.unstage(repo)["ok"]
+    assert _paths(repo, staged=True) == set()
+
+
+def test_select_all_keeps_a_tracked_app_folder(repo):
+    p = Path(repo)
+    (p / ".plm").mkdir()
+    (p / ".plm" / "graph_links.json").write_text("1\n")
+    subprocess.run(["git", "add", "-f", ".plm"], cwd=repo, check=True)
+    assert gitscm.commit(repo, "init")["ok"]
+    (p / ".plm" / "graph_links.json").write_text("2\n")
+    assert _paths(repo, staged=False) == {".plm/graph_links.json"}
+    assert gitscm.stage(repo)["ok"]
+    assert _paths(repo, staged=True) == {".plm/graph_links.json"}
+
+
+def test_status_names_a_renamed_file(repo):
+    (Path(repo) / "old name.txt").write_text("same content\n")
+    gitscm.stage(repo)
+    gitscm.commit(repo, "init")
+    subprocess.run(["git", "mv", "old name.txt", "new name.txt"], cwd=repo, check=True)
+    (Path(repo) / "other.txt").write_text("x\n")
+    rows = {f["path"]: f["xy"] for f in gitscm.status(repo)["files"]}
+    assert rows == {"new name.txt": "R.", "other.txt": "??"}
 
 
 def test_commit_and_log(repo):

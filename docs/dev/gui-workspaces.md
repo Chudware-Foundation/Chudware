@@ -182,6 +182,13 @@ settings). It keeps only its icons when the pane is narrow. The shell
 its own content. Pages name, picture and date things through `plm_ui.h` rather than printing
 file paths, type codes or timestamps.
 
+Source control shows the folder's own Git repository (`services/plm/gitscm.py`). Markdown files
+open as a page with a Source view beside it: `ui/markdown_doc.*` parses (no ImGui, tested by
+`test_markdown_doc`) and `ui/widgets/markdown_view.*` draws. Links and pictures resolve inside the
+repository only, and pictures on the web show their description instead of being downloaded.
+Untracked `.aicadvault/` and `.plm/` folders are the app's own, so they are not listed as changes
+and Select all leaves them out.
+
 ## Reverse Engineering
 
 - Start with Scan or Reference. Scan puts photos first and offers Mesh and Gaussian splat

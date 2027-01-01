@@ -389,6 +389,8 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/widgets/sketch_relations_strip.cpp  # Sketch-ribbon existing/add relations strip
   src/ui/widgets/web_view_backend.cpp  # IWebViewBackend factory → CEF, WebView2 or NullWebView
   src/ui/widgets/interwebz.cpp
+  src/ui/markdown_doc.cpp            # Markdown files read into blocks (headless)
+  src/ui/widgets/markdown_view.cpp   # draws them: the PLM Source control page
   src/ui/ribbon_def.cpp
   # --- end C14 ---
   # --- [parts-plm sources] workspace bodies (parts-port agent appends here) ---
@@ -1541,6 +1543,14 @@ target_include_directories(test_graph_model PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 set_target_properties(test_graph_model PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_graph_model COMMAND test_graph_model)
+
+add_executable(test_markdown_doc
+  tests/test_markdown_doc.cpp
+  src/ui/markdown_doc.cpp)
+target_include_directories(test_markdown_doc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_markdown_doc PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_markdown_doc COMMAND test_markdown_doc)
 
 add_executable(test_aicm_bounds
   tests/test_aicm_bounds.cpp
