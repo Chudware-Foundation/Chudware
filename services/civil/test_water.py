@@ -362,6 +362,20 @@ def test_pump_open_control_resets_speed_per_epanet():
     assert net["pumps"][0]["speed"] == 0.5
 
 
+def test_an_accepted_trial_step_is_not_evaluated_again(monkeypatch):
+    evaluated = []
+    delivered = water._delivered
+    monkeypatch.setattr(water, "_delivered", lambda *a: (evaluated.append(1), delivered(*a))[1])
+    net = _single()
+    net["junctions"].append({"id": "K", "elevation": 0, "demand_m3s": 0.005})
+    net["pipes"] += [_pipe("RK", "R", "K", diameter=0.1), _pipe("KJ", "K", "J", length=300)]
+    step = _first(net)
+    # Every step in this loop is accepted at full length: the start, one trial per iteration,
+    # and the demands of the answer.
+    assert step["iterations"] > 2
+    assert len(evaluated) == step["iterations"]+2
+
+
 def test_fire_flow_below_residual_baseline_has_no_available_increment():
     net = _single()
     result = water.fire_flow(net, "J", residual_min_m=59)

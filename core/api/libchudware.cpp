@@ -2619,6 +2619,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("preview_through", std::string())),
                             out_json, 0);
             }
+            if (m == "doc_dry_run_ops" && params.contains("batches"))
+                return emit(chudware::doc::doc_dry_run_batches(
+                                params.value("doc_id", std::string()), params["batches"],
+                                params.value("budget_ms", 0)),
+                            out_json, 0);
             if (m == "doc_dry_run_ops")
                 return emit(chudware::doc::doc_dry_run_ops(
                                 params.value("doc_id", std::string()),
@@ -4140,7 +4145,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 try {
                     const json imported = chudware::doc::doc_import_file(
                         step_path, params.value("into_doc_id", std::string()),
-                        /*as_solid=*/false, "step");
+                        /*as_solid=*/false, "step", json{{"with_exact", false}});
                     const std::string part = imported.at("doc_id").get<std::string>();
                     result["part_doc_id"] = part;
                     result["doc_id"] = part;

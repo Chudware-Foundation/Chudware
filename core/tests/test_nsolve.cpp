@@ -478,6 +478,47 @@ TEST_CASE("a half-repeated relation is partial, and a relation that says nothing
     }
 }
 
+// Four independent copies of one 4x4 block. BDCSVD gives 3.17, 3.17, 3.17 and 3.01 for the largest
+// value, which is there four times, and is off as much for the others.
+TEST_CASE("the singular value decomposition of equal blocks is right") {
+    const Eigen::Matrix4d block{{1, 0, 0, 0}, {0, 0, 2, -1}, {2, 0, 0, 2}, {0, 0, 2, 0}};
+    Eigen::MatrixXd M = Eigen::MatrixXd::Zero(16, 16);
+    for (int i = 0; i < 16; i += 4) M.block<4, 4>(i, i) = block;
+    const Eigen::VectorXd each = Eigen::JacobiSVD<Eigen::Matrix4d>(block).singularValues();
+    for (const unsigned options : {unsigned(Eigen::ComputeThinU | Eigen::ComputeThinV),
+                                   unsigned(Eigen::ComputeFullV)}) {
+        const auto svd = chudware::solver::checked_svd(M, options);
+        for (int i = 0; i < 16; ++i) CHECK(std::abs(svd.S(i) - each(i / 4)) < 1e-12);
+        CHECK((svd.V.transpose() * svd.V - Eigen::MatrixXd::Identity(16, 16)).norm() < 1e-12);
+        const Eigen::MatrixXd image = M * svd.V;
+        for (int i = 0; i < 16; ++i) CHECK(std::abs(image.col(i).norm() - svd.S(i)) < 1e-12);
+        if (svd.U.size()) CHECK((image - svd.U * svd.S.asDiagonal()).norm() < 1e-12);
+    }
+}
+
+// The same small part joined again and again to one other part: every copy adds two independent
+// rows and a zero one. BDCSVD counts up to three too many, or one too few, among these.
+TEST_CASE("singular values above a limit are counted right for many equal parts") {
+    const Eigen::Matrix3d part{{1, 0, -1}, {0, 1, 1}, {0, 0, 0}};
+    for (int copies = 40; copies <= 50; ++copies) {
+        Eigen::MatrixXd M = Eigen::MatrixXd::Zero(3 * copies, 3 * copies + 3);
+        for (int i = 0; i < copies; ++i) {
+            M.block<3, 3>(3 * i, 0) = -part;
+            M.block<3, 3>(3 * i, 3 * i + 3) = part;
+        }
+        CAPTURE(copies);
+        CHECK(chudware::solver::singular_values_above(M, 1e-9) == 2 * copies);
+        CHECK(chudware::solver::singular_values_above(M.transpose(), 1e-9) == 2 * copies);
+    }
+    // A value on the limit, and one on either side of it.
+    Eigen::MatrixXd D = Eigen::MatrixXd::Identity(130, 130);
+    D(7, 7) = 1e-9;
+    D(60, 60) = 1.01e-9;
+    D(90, 90) = 0.99e-9;
+    CHECK(chudware::solver::singular_values_above(D, 1e-9) == 128);
+    CHECK(chudware::solver::singular_values_above(Eigen::MatrixXd::Zero(200, 150), 1e-9) == 0);
+}
+
 // Large sparse systems get their rank, dependent rows and free variables from RowSpace. It
 // must say what the singular values say, or nothing.
 TEST_CASE("sparse row analysis agrees with singular values") {

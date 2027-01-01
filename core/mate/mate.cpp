@@ -5,6 +5,7 @@
 
 #include "sim/numpy_rng.h"
 #include "solver/nsolve.h"
+#include "solver/row_space.h"
 
 #include <Eigen/Sparse>
 
@@ -1422,34 +1423,6 @@ std::string dof_summary(int dof, bool over, int n_comp, int n_fixed) {
            + " components, " + std::to_string(n_fixed) + " fixed)";
 }
 
-// numpy.linalg.matrix_rank with an explicit absolute tol: count singular values > tol.
-int matrix_rank_abs(const MatrixXd& M, double tol) {
-    if (M.size() == 0) return 0;
-    if (std::min(M.rows(), M.cols()) >= 128 && M.allFinite()) {
-        Eigen::BDCSVD<MatrixXd> fast(M);
-        if (fast.info() == Eigen::Success) {
-            const auto& values = fast.singularValues();
-            // Keep the existing absolute cutoff. Near it, retain the original Jacobi
-            // calculation rather than letting a different SVD's roundoff decide rank.
-            const double guard = 8 * Eigen::NumTraits<double>::epsilon()
-                               * static_cast<double>(std::max(M.rows(), M.cols())) * M.norm();
-            bool decisive = values.allFinite() && std::isfinite(guard);
-            int rank = 0;
-            for (int i = 0; i < values.size(); ++i) {
-                if (std::abs(values(i) - tol) <= guard) decisive = false;
-                if (values(i) > tol) ++rank;
-            }
-            if (decisive) return rank;
-        }
-    }
-    Eigen::JacobiSVD<MatrixXd> svd(M);
-    const auto& sv = svd.singularValues();
-    int r = 0;
-    for (int i = 0; i < sv.size(); ++i)
-        if (sv(i) > tol) ++r;
-    return r;
-}
-
 // Per-mate redundant/conflicting classification (mate-granular). Direct port of
 // mate_solver._classify_mates.
 struct Builders {
@@ -1748,10 +1721,23 @@ std::optional<int> classify_mates(const std::vector<Builders>& builders, const V
         // Rank cannot exceed the number of columns. Once these groups already
         // span every variable, this mate cannot add rank; only its residual can
         // distinguish redundant from conflicting. Rejected mates change no group.
-        if (base_rank < static_cast<int>(joined.columns.size())) {
-            jacobians[k] = b.jfunc(xsub);
-            if (!quick) joined.rank = matrix_rank_abs(stacked(joined), rank_tol);
-            else if (!add_quickly(joined, touched)) return std::nullopt;
+        if (base_rank < static_cast<int>(columns.size())) {
+            const MatrixXd Jb = b.jfunc(xsub);
+            for (size_t i = 0; i < columns.size(); ++i)
+                local_column[columns[i]] = static_cast<int>(i);
+
+            candidate = MatrixXd::Zero(prior_rows + Jb.rows(), columns.size());
+            Eigen::Index row = 0;
+            for (int id : touched) {
+                const Group& group = groups[id];
+                for (size_t i = 0; i < group.columns.size(); ++i)
+                    candidate.col(local_column[group.columns[i]]).segment(row, group.rows.rows())
+                        = group.rows.col(static_cast<int>(i));
+                row += group.rows.rows();
+            }
+            for (size_t i = 0; i < idx.size(); ++i)
+                candidate.col(local_column[idx[i]]).tail(Jb.rows()) = Jb.col(static_cast<int>(i));
+            new_rank = solver::singular_values_above(candidate, rank_tol);
         }
         if (joined.rank <= base_rank) {
             const VectorXd rb = b.rfunc(xsub);
@@ -1807,8 +1793,7 @@ MatrixXd block_null_basis(const NullBlock& blk) {
     if (nullity <= 0) return MatrixXd::Zero(cols, 0);
     MatrixXd V;
     if (std::min(blk.rows.rows(), blk.rows.cols()) >= 64 && blk.rows.allFinite()) {
-        Eigen::BDCSVD<MatrixXd> svd(blk.rows, Eigen::ComputeFullV);
-        V = svd.matrixV();
+        V = solver::checked_svd(blk.rows, Eigen::ComputeFullV).V;
     } else {
         Eigen::JacobiSVD<MatrixXd> svd(blk.rows, Eigen::ComputeFullV);
         V = svd.matrixV();

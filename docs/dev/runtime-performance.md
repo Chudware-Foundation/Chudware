@@ -700,6 +700,30 @@ that can grow in two directions is refused at the second web found; it used to f
 whole body first. The two rib trials of that part take 5.4 s instead of 13.6 s, and the whole `dfm_check`
 13-14 s instead of 20-22 s. The reports of 32 trial edits and 59 random edits on imported parts are the same.
 
+The milling and turning checks ask for the wires of each face by its id, and every such call measured all faces of
+the part again. They now use the measurements that the document keeps for `doc_query`. A moulding or casting trial
+that leaves a sharp corner is refused before the wall of the copy is measured, because no wall thickness makes a sharp
+corner pass. CPU time of one `dfm_check`, the best of three alternating runs on a busy computer:
+
+| Part | Process | Before | Now |
+| --- | --- | ---: | ---: |
+| imported, 663 faces | milling | 20.8 s | 6.1 s |
+| imported, 663 faces | turning | 21.0 s | 5.9 s |
+| imported, 663 faces | moulding | 14.9 s | 15.2 s |
+| imported, 663 faces | FDM | 37.7 s | 37.8 s |
+| bored disc with a hub | moulding | 18.7 s | 3.8 s |
+| milled block | moulding | 5.4 s | 1.3 s |
+
+Moulding does not gain on the large part, because its five trial fillets do not build and so were never measured. For
+FDM the trial fillets of one check now run at the same time (`doc_dry_run_ops` with `batches`): five take 1.5-2.3 s
+instead of 4.0-8.2 s, which is waiting time and not CPU time. They also share the time limit of a check, so one fillet
+that never finishes no longer keeps the others from being tried. Only the forks take turns: two at once hang in a process
+that has loaded OpenBLAS. What is left for FDM is mostly the two rib trials and the wall measurement of each copy.
+
+The replies for 219 generated parts and 16 imported ones, 11 processes each, are the same except where a check ran
+out of its 60 s for trials, and for one part with several equally narrow pockets: which of them the milling check
+names changes from run to run, before and after.
+
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
 Each reported cluster also worked out the bounds of every triangle again; they are now kept. For 240 components
@@ -888,6 +912,33 @@ of a material once instead of once per body. With 1,000 components, on an idle l
 
 All 350 answers that were compared, on two parts and three assemblies, are the same, and so is the chosen pair of faces
 for 6,000 random sets.
+
+### Interface check of an assembly
+
+`interface_check` measures the contact of every pair of mated parts. Each measurement described
+every face of both parts to find the two it was given, then integrated over each found face twice
+more for its position and its description. With many pins in one plate this was the whole plate
+for every pin. The engine now keeps the faces of each placed body, and the description of the last
+planes, until the part or assembly is solved again. Spheres and splines are still described each
+time, because their normal comes from bounds that change once they have a display mesh. The check
+also reads the faces of 32 bodies per query instead of one.
+
+Seconds for one plate with a hole for each pin, medians of six calls in alternating runs on a busy
+12-thread Linux desktop:
+
+| Pins | CPU before | CPU after | Elapsed before | Elapsed after |
+|---:|---:|---:|---:|---:|
+| 75 | 1.5 | 0.4 | 1.9 | 0.5 |
+| 150 | 5.5 | 1.1 | 7.6 | 1.6 |
+| 300 | 20.5 | 4.0 | 31.7 | 7.7 |
+
+What remains still grows faster than the assembly: the closest distance from a pin to the top of
+the plate looks at every hole in it.
+
+The replies for 360 random assemblies and multibody parts are the same: 16,560 measurements and
+1,440 checks, before and after parts were moved, turned, renamed, suppressed, added, deleted,
+edited in their own file or undone, with references from before the edit as well. So are 640
+measurements on 16 imported parts.
 
 ### Curvature and CAM reading of parts with many holes
 
@@ -1426,6 +1477,56 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
 
+### Placing parts on a board
+
+`services/ecad/place.py` seats each part at the first free position of a spiral
+around its target. It tried every position against every part already placed, so
+a crowded board of 100 parts took 143 million box tests in Python. Now arrays
+rule positions out, one placed part at a time, by a margin above their rounding.
+What is left goes through the exact test in the same order, so the same position
+wins. Once a free position off the board is known, the search also ends where the
+board is out of reach. `drc.ratsnest` measured every pair of terminals again for
+each airwire; each terminal outside the tree now keeps its nearest one inside.
+
+CPU seconds in `place_board` on generated boards: mixed packages (left) and
+equal resistors with few nets (right).
+
+| Parts | Mixed before | Mixed after | Resistors before | Resistors after |
+|---:|---:|---:|---:|---:|
+| 50 | 0.27 | 0.03 | 0.16 | 0.02 |
+| 100 | 29 | 0.15 | 14.8 | 0.10 |
+| 200 | 348 | 0.5 | 340 | 0.5 |
+| 400 | not run | 2.3 | not run | 2.5 |
+
+Another board of 100 parts, with 190 pads on the ground net, went from 7.4 to
+0.14 s. 330 boards of 5 to 60 parts, with fixed parts, holes, keepouts, parts
+on both sides and outlines too small for them, came out identical, as did the
+routed documents and saved files of the whole flow. Routing is now what takes
+the time from 100 connected parts on.
+
+### Placing many symbols in one call
+
+`ecad_place_symbol` applies each symbol of a batch as its own edit, so each is an
+undo step with its own revision, and a bad entry leaves the others in place. For
+each one it also read the whole schematic back four times and wrote the recovery
+snapshot besides the file. `ecad_session.batch` now leaves the reading back and the
+snapshot to the end. The check before an edit asks for the status only, and the pin
+list comes from the reply to the edit. Equal resistors, recovery snapshots on, CPU
+seconds of the process, median of three runs taken in turns (one at 400):
+
+| Symbols | Before | After |
+|---:|---:|---:|
+| 50 | 0.85 | 0.40 |
+| 100 | 2.7 | 1.1 |
+| 200 | 10.1 | 4.2 |
+| 400 | 41 | 18 |
+
+The file is still saved after each symbol. Saving is what gives a symbol its KiCad
+UUID, and the undo steps keep the UUIDs the document had when they were taken: with
+one save at the end, undoing one symbol gave all the others new UUIDs in the file,
+which breaks their links to the board. Making the batch linear needs an engine call
+that applies the operations as separate undo steps and replies once.
+
 ### Power check of a filled board
 
 `ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
@@ -1447,6 +1548,23 @@ running exactly through the points, gave the same answer, and so did the whole r
 A pour that was never filled is filled in Python for this check. That now tests only the cells near
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
+
+### Cleaning up the traces of a large board
+
+For each corner and teardrop `ecad_optimize_traces` went through all tracks several times: for the copper
+near it, for the next free track number and to sort the list. `_Guard` now keeps the bounds of all copper in
+arrays and compares a change with them at once, and its checks leave out the airwires, which are not errors.
+The teardrops are numbered by counting and sorted together at the end. Processor time without the KiCad
+check that follows, middle of three alternating runs on a busy Linux laptop:
+
+| Board | Before | After |
+|---|---:|---:|
+| 241 parts, 1,140 tracks | 3.1 s | 0.8 s |
+| 485 parts, 2,332 tracks | 11.8 s | 1.9 s |
+| 993 parts, 4,898 tracks | 52.8 s | 4.7 s |
+
+1,000 generated boards (arcs, locked tracks, differential pairs, impedance targets, 978 with errors before the
+start) gave the same tracks in the same order and the same report, also in a second pass.
 
 ### KiCad catalog
 
@@ -1493,6 +1611,26 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### Contours of a large terrain
+
+Joining the segments of a contour searched a growing list for every point of it, so the time rose
+with the square of the contour's length. Every level also looked at every triangle; each triangle
+is now listed once under the levels it reaches.
+
+CPU seconds on a busy 12-thread Linux desktop, medians of three alternating runs (one for the last
+row), random heights between 0 and 20 m:
+
+| Points | Interval | Before | After |
+|---:|---:|---:|---:|
+| 2,000 | 1 m | 1.5 | 0.4 |
+| 4,000 | 1 m | 5.8 | 0.8 |
+| 8,000 | 1 m | 23.2 | 2.5 |
+| 8,000 | 0.1 m | 232 | 26 |
+
+The contours of 1,200 random surfaces are the same, including the order of the lines and of their
+points. 529 of them have points exactly on a level, 247 have flat triangles on one, and 588 have
+holes or missing triangles.
+
 ### Internal pipe flow
 
 The built-in solver is a steady finite-volume solver on cut cells. It budgets
@@ -1527,6 +1665,27 @@ pressure profile, mass balance, step count and convergence status. A turbulent
 bend or contraction is refused by this solver. The native `test_sim` tests also
 cover thread counts, cancellation and low memory. Accuracy is measured by
 `benchmarks/pipe_flow/verify_pipe_flow.py`.
+
+### Water networks and fire flow
+
+The available fire flow comes from about 35 solutions of the whole network. Each hydraulic
+iteration computed the head loss of every pipe again for the step it had just accepted, and once
+more at the start of the next iteration. It also worked out the constants of each pipe, and one
+power twice, every time. The accepted step is now kept until a valve, pump or check valve changes
+state, and the constants are computed once per solution.
+
+CPU seconds for the available fire flow at the far corner of a square grid, on a busy 12-thread
+Linux desktop, medians of alternating runs:
+
+| Junctions | Before | After |
+|---:|---:|---:|
+| 400 | 3.9 | 2.0 |
+| 900 | 13.4 | 6.3 |
+
+The time still rises faster than the network, because larger grids need more iterations (10 per
+solution for 400 junctions, 15 for 900) and more trial steps in each. All 1,800 replies for 600 random networks are the same to the last digit: one solution,
+one given fire flow and one available fire flow each, with both head-loss formulas, pumps, valves,
+tanks, check valves, pressure-driven demands and extended periods.
 
 ### Selecting faces for finite element analysis
 
@@ -1681,6 +1840,40 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
 
+### 3D models of circuit boards
+
+`ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
+In both steps the kernel took the square of the number of holes in the board:
+
+* Reading, the repair of a face asks the list of replaced parts for the whole face once per wire.
+  `RememberedReplacements` answers from memory until something is replaced. It is used for a solid
+  with more than 32 wires in one face, in any STEP file.
+* Writing, `SplitCommonVertex` compares every two loops of a face. `write_board_step` leaves it out
+  when no two loops of the board share a corner. The kernel keeps these steps in one controller for
+  all STEP writers of the process, so the board's writer has its own.
+
+The import also measured every body exactly, for values the reply does not contain.
+
+Middle time of three alternating runs on a 12-thread Linux laptop busy with other work, processor time
+including the process that reads the file:
+
+| Board | Before | After | Processor time before | After |
+|---|---:|---:|---:|---:|
+| 241 parts, 390 vias | 2.25 s | 1.95 s | 4.4 s | 3.9 s |
+| 485 parts, 792 vias | 6.7 s | 4.8 s | 10.2 s | 8.1 s |
+| 993 parts, 1,643 vias | 19.7 s | 14.0 s | 26.8 s | 19.5 s |
+| 932 parts, 2,040 pad holes | 23.8 s | 16.1 s | 34.0 s | 24.2 s |
+| 1,000 resistors, no holes | 6.7 s | 5.6 s | 7.9 s | 7.1 s |
+
+239 generated boards (cutouts, slots, both sides, open and round outlines, no parts) gave the same
+document, bodies, names, colours, mass properties and STEP geometry both ways. A component without a
+reference gets a product name with a running number, which now starts again in each file. 390 pairs of
+plates with crossing, touching and damaged loops read the same as with the kernel's own reader.
+
+Most of the rest is the kernel's Boolean cut (a quarter), its STEP parser and its search for crossing
+loops. The cut cannot be replaced by building the drilled board directly, because the order of its
+faces and holes would change.
+
 ### Symmetry check
 
 `eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
@@ -1708,6 +1901,25 @@ Flat faces with many holes are meshed as for display, because the kernel's meshe
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
 
+### Overlaps of bodies that nearly coincide
+
+`check_interference` called two copies of a part that lie 0.1 mm apart clear: the Common came back
+empty, valid and without a warning. Of 75 such pairs made from 15 imported parts (moved by 0.01 to
+0.5 mm or turned by 0.01 rad), 10 lost the whole overlap, one lost a part of it, and 15 did not
+finish in 60 s. Adding up the volumes does not show it: the Cuts of the same pair keep the lost
+material, so common and cut still make the whole body. Nor does a retry with a fuzzy tolerance or
+with the operands swapped help.
+
+`geom/common_check` takes up to six points just inside the faces of either body. One that lies in
+both bodies must lie in the Common. Only when one does not is the pair measured along lines
+(`geom/line_volumes`), and only a difference above three times their error replaces the result. In
+263 pairs six points found all 23 Commons that had lost material; four points missed one. When one
+body has more than four times as many faces as the other, only its points are tested, in the smaller
+body: that finds the same 23 and keeps the cost for 64 screws in two plates at 1 to 6% of the CPU
+time. A Common that holds too much is not found (one pair, 1.6% too large). On the 199 pairs whose
+Common was right or nearly so the lines differ from it by 0.02% in the median, and by up to 13% where
+the overlap is only about 2 mm^3.
+
 ### Disassembly check
 
 `eval_removal_clearance` does not join the space that a part sweeps into one solid. That join took
@@ -1726,6 +1938,28 @@ infinite point is outside and that points the face passes are inside. Check verd
 shot back along the move, with obstacles in every path: an obstacle on one side leaves most
 directions trivially clear. Do not use the solid classifier as the reference for an invalid solid;
 it can report points outside the bounding box as inside.
+
+Meshes of both bodies now go first (`geom/swept_mesh`), and they answer most directions without a
+Boolean. Each triangle carries a bound on how far the surface can be from it. A direction is clear
+when every triangle, swept along the move, keeps more than both bounds away from the other body.
+It is blocked when a ball that lies deep enough in the part passes through the other body. Anything
+closer goes to the prisms as before. Faces whose prism fails are then decided by the same test on
+meshes ten times finer, so most slanted rings and free-form faces get an answer too.
+
+Moving 15 imported parts in 8 directions with 24 blocks around each (2,880 answers):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Not evaluated | 112 | 41 |
+| CPU seconds | 644 | 182 |
+
+No other verdict changed, and rays agree with all 71 new ones. The 41 are on one invalid solid whose
+three tube faces have a wrong boundary. The mesh takes more of the surface for such a face, which
+can prove a direction clear but never blocked. 12 random assemblies take 0.6 s instead of 5.8 s.
+
+Two free-form bodies a few micrometres apart gain the least: they need the fine meshes and often
+the prisms too, and can still end as `not_evaluated`. With `measure_overlap:false` the overlap of a
+blocker is mostly that of the ball, far below the real one.
 
 ### Parts with many bodies
 
@@ -1842,7 +2076,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 
 | Resource | Retention and invalidation |
 |---|---|
-| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. |
+| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
 | Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
