@@ -3448,6 +3448,10 @@ Hostd-specific registry and recovery behavior does not apply to direct in-proces
   in a cell too) and those clients receive `doc.closed`. A read-write attachment, an
   edit hold, another agent turn, a revert to the saved file, or a `gui`-origin
   document still keeps it open as above.
+* `doc_close {doc_id,own_process:true}` closes for the caller's whole process: outside a
+  cell, the other connections of its `writer_group` are then not another attachment (an
+  MCP server has one connection per worker thread). A close that is refused or fails
+  leaves them attached. Without it each connection counts, as above.
 
 ### Recovery and daemon identity
 
