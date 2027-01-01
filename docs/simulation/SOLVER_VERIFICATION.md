@@ -1546,6 +1546,9 @@ same lid, 100 mm between its feet, 20 mm wide and 1 mm thick, on two blocks in o
 | 0.3 MPa | 4.456 mm | 1.677 | 1.677 | −187 N | 2457 | 2401 | 7.4 |
 | 0.5 MPa | 7.427 mm | 2.083 | 2.079 | −312 N | 3819 | 3670 | 4.5 |
 
+The floor of a can, radius 50 mm and 0.5 mm thick, with a wall as thin and 60 mm high, aluminium, against CalculiX 2.23 (CAX8): at 0.01 MPa 0.866 mm for 0.834, where
+the linear result has 1.37, and at 0.05 MPa, where that one has 6.86 mm or 14 times the thickness, 1.95 for 1.84.
+
 With a bolt through each foot the faces under it have to hold that pull by friction. At 0.1 MPa the linear result asks for 127 N and a slip safety factor of 7.5. With
 the pull it is 792 N and 1.2. So a bolted study makes the same check, with the stiffness of the joint as it touches under the load, and adds the movement beside the
 linear one to what each pressed face has to grip. The pull and the side force of each bolt itself stay those of the linear result: while the faces
