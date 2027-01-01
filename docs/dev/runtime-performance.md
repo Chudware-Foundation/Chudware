@@ -783,6 +783,20 @@ assembly and then named the faces of the bodies on it. Both now run on all threa
 laptop a page takes 0.28 s instead of 1.0 s, and the first page with ligaments 0.6 s instead of 1.2 s. The 80 answers
 compared, for four documents with different limits, pages, kinds and angles, are the same.
 
+The fixes on a page are tried in one call now (`doc_dry_run_ops` with `batches`), side by side, instead of one after
+another. This saves waiting time, not CPU time. Medians of three alternating runs on a busy computer, whole call:
+
+| Imported part | Fixes tried | Before | Now |
+| --- | ---: | ---: | ---: |
+| long page of fillets | 8 | 11.9 s | 4.7 s |
+| one fillet runs out of its 5 s | 5 | 15.7 s | 10.6 s |
+| blocky part | 8 | 5.2 s | 1.8 s |
+| small part | 8 | 1.5 s | 1.0 s |
+
+Every fix still has about 5 s of a core: with more fixes than cores the shared limit is that much longer. The 765 replies
+for 239 generated parts and 16 imported ones are the same, also where a fix ran out of time. One slow fix still
+decides how long a page takes.
+
 ### Contact sheets of a large assembly
 
 To pick its views, `contact_sheet` looks for axes of symmetry. Nearly all faces of an assembly share a few

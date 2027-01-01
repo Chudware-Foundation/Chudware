@@ -62,12 +62,14 @@ def _mock_engine(monkeypatch, *, dry_revision=7):
                     "minimum_sample": {"at": [0, 0, 0], "opposite_at": [0, 0, 1], "face_id": 8},
                     "measurement_basis": {"method": "inscribed_sphere", "spacing_mm": 0.2}}
         if method == "doc_dry_run_ops":
-            return {"ok": True, "source_revision": dry_revision, "rebuild": {"ok": True,
-                    "feature_status": [{"id": "f99", "ok": True, "rolled_back": False,
-                                        "data": {"fillet": {"requested": {"radius": 0.25},
-                                                            "effective": {"radius": 0.2},
-                                                            "adjustment": "upper", "selected_edges": 1,
-                                                            "covered_edges": 1}}}]}}
+            assert params["budget_ms"] >= 5000
+            return {"ok": True, "source_revision": dry_revision, "results": [
+                {"ok": True, "source_revision": dry_revision, "rebuild": {"ok": True,
+                 "feature_status": [{"id": "f99", "ok": True, "rolled_back": False,
+                                     "data": {"fillet": {"requested": {"radius": 0.25},
+                                                         "effective": {"radius": 0.2},
+                                                         "adjustment": "upper", "selected_edges": 1,
+                                                         "covered_edges": 1}}}]}} for _ in params["batches"]]}
         raise AssertionError(method)
 
     monkeypatch.setattr(st.cb, "call", call)
@@ -303,10 +305,29 @@ def test_real_fillet_dry_run_and_filleted_bracket_comparison(tools, monkeypatch)
     ({"ok": False, "error": "revision unknown"}, None),
 ])
 def test_dry_run_build_verdict_distinguishes_failure_from_unknown(monkeypatch, response, expected):
-    monkeypatch.setattr(st.cb, "call", lambda method, params: response)
-    proposal = {"ops": []}
-    st._verify("d", proposal, 7)
+    built = {"ok": True, "source_revision": 7, "rebuild": {"ok": True, "feature_status": [
+        {"ok": True, "data": {"fillet": {"effective": {"radius": 1}, "selected_edges": 1, "covered_edges": 1}}}]}}
+    monkeypatch.setattr(st.cb, "call", lambda method, params: {"results": [response, built]})
+    proposal, other = {"ops": [{"op": "a"}]}, {"ops": [{"op": "b"}]}
+    st._verify("d", [proposal, other], 7)
     assert proposal["verification"]["builds"] is expected
+    assert other["verification"]["builds"] is True  # one failure says nothing about the rest
+
+
+def test_fixes_without_process_isolation_are_tried_one_at_a_time(monkeypatch):
+    calls = []
+
+    def call(method, params):
+        calls.append(params)
+        if "batches" in params:
+            return {"results": [{"ok": False, "skipped": "isolation_unavailable"} for _ in params["batches"]]}
+        return {"ok": False, "source_revision": 7, "error": params["ops"][0]["op"]}
+
+    monkeypatch.setattr(st.cb, "call", call)
+    proposals = [{"ops": [{"op": name}]} for name in "ab"]
+    st._verify("d", proposals, 7)
+    assert [p["verification"]["error"] for p in proposals] == ["a", "b"]
+    assert [p.get("ops") for p in calls[1:]] == [p["ops"] for p in proposals]
 
 
 def test_ligament_world_point_fix_uses_measured_axis_and_verifies_own_feature(tools, monkeypatch):
@@ -325,10 +346,13 @@ def test_ligament_world_point_fix_uses_measured_axis_and_verifies_own_feature(to
         if method == "doc_tree":
             return {"revision": 7, "tree": {"features": [{"id": "hole_feature", "type": "hole",
                     "params": {"world_points": [[0, 0, 5]]}}]}}
-        if method == "doc_dry_run_ops" and params["ops"][0]["op"] == "edit_feature":
-            return {"ok": True, "source_revision": 7, "rebuild": {"ok": True, "feature_status": [
-                {"id": "hole_feature", "ok": True}, {"id": "later_feature", "ok": True}]}}
-        return original_call(method, params)
+        result = original_call(method, params)
+        if method == "doc_dry_run_ops":
+            for ops, run in zip(params["batches"], result["results"]):
+                if ops[0]["op"] == "edit_feature":
+                    run["rebuild"]["feature_status"] = [
+                        {"id": "hole_feature", "ok": True}, {"id": "later_feature", "ok": True}]
+        return result
     monkeypatch.setattr(st.cb, "call", call)
     out = json.loads(tools["find_stress_risers"](doc_id="d"))
     row = next(r for r in out["findings"] if r["kind"] == "hole_ligament_candidate")
@@ -484,11 +508,13 @@ def test_verified_pages_attempt_every_fix_and_advance_effective_limit(tools, mon
     assert len(first["findings"]) == 8 and first["next_offset"] == 8
     first_fixes = [r["fix"] for r in first["findings"] if r.get("fix")]
     assert first_fixes and all(f["verification"]["status"] != "not_run" for f in first_fixes)
-    assert sum(method == "doc_dry_run_ops" for method, _ in calls) == len(first_fixes)
+    # All fixes of a page are tried in one call, side by side.
+    assert [len(p["batches"]) for method, p in calls if method == "doc_dry_run_ops"] == [len(first_fixes)]
     second = json.loads(fn(doc_id="d", limit=100, offset=first["next_offset"], verify_fixes=True))
     second_fixes = [r["fix"] for r in second["findings"] if r.get("fix")]
     assert second_fixes and all(f["verification"]["status"] != "not_run" for f in second_fixes)
-    assert sum(method == "doc_dry_run_ops" for method, _ in calls) == len(first_fixes) + len(second_fixes)
+    assert [len(p["batches"]) for method, p in calls if method == "doc_dry_run_ops"] == [
+        len(first_fixes), len(second_fixes)]
     assert not ({r["id"] for r in first["findings"]} & {r["id"] for r in second["findings"]})
     unverified = json.loads(fn(doc_id="d", limit=100, verify_fixes=False))
     assert unverified["effective_limit"] == 100 and unverified["next_offset"] is None
