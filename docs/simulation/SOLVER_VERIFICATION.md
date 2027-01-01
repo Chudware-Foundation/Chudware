@@ -1728,7 +1728,7 @@ its middle lies inside the outline of the CAD face, and it looks outwards on the
 | Pressure inside a tube, radius 100, wall 1, hole of 10 mm: share of the face | 1 | 0.79 | 1.000 |
 | The same: movement, for a free tube without a hole 0.50 µm | | 1.92 µm | 0.70 |
 | Radius 100, wall 10, with a hole and a slot, outside: share of the face | 1 | 0.85 to 0.88 | 1.000 |
-| Floor of a can, 0.5 mm thick, elements of 6 mm: force of the pressure inside | 78 N | about 4 | 78 |
+| Floor of a can, 0.5 mm thick, elements of 6 mm: force of the pressure inside | 78 N | 23 | 78 |
 | The same: movement (1.37 mm with fine elements) | | 0.04 mm | 1.11 |
 
 The last row is what such wide elements are worth, and the result says so. Bores, cones, dimples, grooves and bosses, mirrored and read from STEP, are covered to 0.1 %.

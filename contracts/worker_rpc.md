@@ -5849,6 +5849,6 @@ away from the axis or centre of `surface` (the middle of the tube for a torus), 
 other way. A `surface` without `cylinder_trim` carries `trim`, the outline of the face:
 `{x, y, z: [3], from: [angle, place], edges: [[[angle, place], …], …]}`. The angle counts in radians about
 `z` from `x` towards `y`. The place is the height in mm above `surface.origin` along `z` for a cylinder or
-cone, and for a sphere or the tube of a torus the angle from the equator. `from` is the least of each on
-the face; all edges are given, seams and poles too. Studies accept both fields in a faceset, and one
+cone, and for a sphere or the tube of a torus the angle from the equator. `from` is the least of each
+angle on the face, and 0 for a height; all edges are given, seams and poles too. Studies accept both fields in a faceset, and one
 without them is resolved as before. `trim` is left out when an edge carries no curve on the face.
