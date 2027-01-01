@@ -10807,7 +10807,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                    if isinstance(e, dict) and e.get("doc_id") == d), None)
             drawings_before = open_drawings(d)
             method = "doc_discard" if discard and cb.active_daemon_mode() else "doc_close"
-            r = cb.call(method, {"doc_id": d})
+            # The agent is done with the part: a connection that another tool call of this
+            # server used does not keep it open.
+            r = cb.call(method, {"doc_id": d, **({"own_process": True} if method == "doc_close"
+                                                 and cb.active_daemon_mode() else {})})
             if r.get("ok") is False:
                 return _dumps({**r, "doc_id": d})
             # A completed close (including daemon detach while another client keeps the

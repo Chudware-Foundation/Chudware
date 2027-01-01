@@ -98,7 +98,7 @@ def test_a_released_field_is_asked_for_again_unless_the_part_changed(monkeypatch
         return handle
 
     monkeypatch.setattr(aicm_handoff, "read_handoff", read_handoff)
-    monkeypatch.setattr(aicm_read, "read_aicm", lambda data: {"data": data})
+    monkeypatch.setattr(aicm_read, "read_aicm", lambda data, copy: {"data": data})
     monkeypatch.setattr(tools.cb, "call", lambda method, params: (
         asked.append((method, params)) or {**reply, "aicm_path": "new"}))
     params = {"doc_id": "d", "body": 3}

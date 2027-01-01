@@ -142,10 +142,10 @@ def best_bed_yaw(geom: BuildGeometry, params: PrintParams, outline=None) -> tupl
 
 def _support_metrics(geom, params):
     nz = geom.normals[:, 2]
-    bed = (geom.triangle_bounds[1][2] <= _BED_TOL) & (nz < -0.999)
+    bed = (geom.triangle_tops <= _BED_TOL) & (nz < -0.999)
     downward = (nz < -math.sin(math.radians(params.overhang_limit_deg)) - 1e-10) & ~bed
     ids = np.flatnonzero(downward)
-    heights = geom.centroids[ids, 2].copy()
+    heights = geom.centroids_of(ids)[:, 2].copy()
     active = np.ones(len(ids), dtype=bool)
     if len(ids):
         footprint = geom.size[:2]

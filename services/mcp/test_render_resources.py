@@ -66,6 +66,66 @@ def test_closed_document_releases_only_its_preview_data(monkeypatch):
         assert set(cache) == {"other"}
 
 
+def _packet():
+    """Two bodies with a face and an edge each, the second with an odd name length."""
+    import struct
+
+    def chunk(kind, payload):
+        return kind + struct.pack("<Q", len(payload)) + payload
+
+    out = [b"AICM", struct.pack("<II", 1, 6)]
+    for body, name in ((3, b"ab"), (7, b"odd")):
+        pos = np.arange(9, dtype="<f4") + body
+        out += [chunk(b"BODY", struct.pack("<IH", body, len(name)) + name
+                      + struct.pack("<3fII", 1, 1, 1, 3, 1) + pos.tobytes() + pos.tobytes()
+                      + np.array([0, 1, 2], dtype="<u4").tobytes()),
+                chunk(b"FACE", struct.pack("<IIIIB", 1, 1, 0, 1, 0)),
+                chunk(b"EDGE", struct.pack("<IIIIBI", 1, 1, 0, 2, 0, 2) + pos[:6].tobytes())]
+    return b"".join(out)
+
+
+def test_mesh_joins_bodies_from_views_of_the_packet(monkeypatch):
+    from services import aicm_handoff
+
+    monkeypatch.setattr(cc, "_MESH_CACHE", {"other": ("old", {})})
+    monkeypatch.setattr(cc.cb, "call", lambda *_: {"tess": {"aicm_path": "h"}, "revision": 1})
+
+    def read(_handle):
+        assert not cc._MESH_CACHE  # the previous mesh is gone before the next is read
+        return _packet()
+
+    monkeypatch.setattr(aicm_handoff, "read_handoff", read)
+    mesh = cc._doc_mesh("doc")
+    first, second = np.arange(9.).reshape(3, 3) + 3, np.arange(9.).reshape(3, 3) + 7
+    np.testing.assert_array_equal(mesh["pos"], np.concatenate([first, second]))
+    np.testing.assert_array_equal(mesh["idx"], [[0, 1, 2], [3, 4, 5]])
+    assert mesh["pos"].dtype == np.float64 and mesh["idx"].dtype == np.int32
+    assert mesh["tri_face"].tolist() == [0, 1] and mesh["last_body"] == 7
+    assert [(f["body"], f["first_tri"]) for f in mesh["faces"]] == [(3, 0), (7, 1)]
+    for edge, points in zip(mesh["edges"], (first, second)):
+        np.testing.assert_array_equal(edge["pts"], points[:2])
+
+
+def test_faces_are_read_again_when_only_their_owner_changed(monkeypatch):
+    """Revisions with the same mesh share its handle. Suppressing a hole and showing its twin
+    left the faces credited to the suppressed one."""
+    for name in ("_MESH_CACHE", "_TOPO_CACHE", "_FACE_CLOUD_CACHE"):
+        monkeypatch.setattr(cc, name, {})
+    state = {"revision": 1, "owner": "f4"}
+
+    def call(method, params):
+        if method == "doc_activate":
+            return {"tess": {"aicm_path": "same"}, "revision": state["revision"]}
+        return {"matches": [{"sid": "F1", "owner_feature": state["owner"]}]}
+
+    monkeypatch.setattr(cc.cb, "call", call)
+    before, cloud = cc._doc_topo_maps("doc"), cc._face_cloud_memo("doc")
+    assert cc._doc_topo_maps("doc") is before and cc._face_cloud_memo("doc") is cloud
+    state.update(revision=2, owner="f6")
+    assert cc._doc_topo_maps("doc")["face"][0]["owner_feature"] == "f6"
+    assert cc._face_cloud_memo("doc") is not cloud
+
+
 def test_coincident_faces_with_more_than_one_batch_of_edge_samples():
     # Each point is incident on 256 faces. The long edge exceeds the pair
     # budget on its own. The last point of the short edge has no owner.

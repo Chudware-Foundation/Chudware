@@ -951,10 +951,17 @@ std::size_t count_refined(const ThicknessMesh& mesh, const std::vector<double>& 
     return spent() ? limit : count.load();
 }
 
-ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::size_t max_vertices) {
-    ThicknessMesh out;
-    out.pos = mesh.pos;
-    out.nrm = mesh.nrm;
+// Refines `mesh` in place and returns how many vertices that takes, 0 for more than `max_vertices`.
+// With more than `wanted` the mesh stays as it was. `expected` is the number as far as it is known.
+std::size_t refine_limited(ThicknessMesh& mesh, double spacing, std::size_t max_vertices,
+                           double wanted, std::size_t expected = 0) {
+    const std::size_t before = mesh.pos.size();
+    for (std::vector<float>* values : {&mesh.pos, &mesh.nrm}) values->reserve(3 * expected);
+    const auto give_up = [&] {
+        mesh.pos.resize(before);
+        mesh.nrm.resize(before);
+        return std::size_t{0};
+    };
     struct Tri {
         uint32_t v[3];
         uint32_t group;
@@ -976,11 +983,11 @@ ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::siz
         const auto midpoint = [&](uint32_t a, uint32_t b) {
             const auto [it, fresh] = mids.try_emplace(edge_key(a, b), 0u);
             if (!fresh) return it->second;
-            const auto m = lifted_midpoint(sample(out, a), sample(out, b));
-            const auto id = static_cast<uint32_t>(out.pos.size() / 3);
+            const auto m = lifted_midpoint(sample(mesh, a), sample(mesh, b));
+            const auto id = static_cast<uint32_t>(mesh.pos.size() / 3);
             for (int k = 0; k < 3; ++k) {
-                out.pos.push_back(m.p[k]);
-                out.nrm.push_back(m.n[k]);
+                mesh.pos.push_back(m.p[k]);
+                mesh.nrm.push_back(m.n[k]);
             }
             it->second = id;
             return id;
@@ -998,18 +1005,18 @@ ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::siz
                     next.push_back(t);
                     continue;
                 }
-                const int k = split_edge(&out.pos[3 * t.v[0]], &out.pos[3 * t.v[1]],
-                                         &out.pos[3 * t.v[2]], h2);
+                const int k = split_edge(&mesh.pos[3 * t.v[0]], &mesh.pos[3 * t.v[1]],
+                                         &mesh.pos[3 * t.v[2]], h2);
                 if (k < 0) {
                     next.push_back(t);
                     next.back().settled = true;
                     continue;
                 }
-                if (!remaining_splits) return {};
+                if (!remaining_splits) return give_up();
                 --remaining_splits;
                 const uint32_t a = t.v[k], b = t.v[(k + 1) % 3], c = t.v[(k + 2) % 3];
                 const uint32_t m = midpoint(a, b);
-                if (out.n_verts() > max_vertices) return {};
+                if (mesh.n_verts() > max_vertices) return give_up();
                 next.push_back(Tri{{a, m, c}, t.group});
                 next.push_back(Tri{{m, b, c}, t.group});
                 changed = true;
@@ -1018,19 +1025,27 @@ ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::siz
             if (!changed) break;
         }
     }
-    out.idx.reserve(3 * tris.size());
-    out.tri_group.reserve(tris.size());
-    for (const Tri& t : tris) {
-        out.idx.insert(out.idx.end(), t.v, t.v + 3);
-        out.tri_group.push_back(t.group);
+    const std::size_t count = mesh.n_verts();
+    if (static_cast<double>(count) > wanted) {
+        give_up();
+        return count;
     }
-    return out;
+    mesh.idx.resize(3 * tris.size());
+    mesh.tri_group.resize(tris.size());
+    for (std::size_t t = 0; t < tris.size(); ++t) {
+        std::copy_n(tris[t].v, 3, &mesh.idx[3 * t]);
+        mesh.tri_group[t] = tris[t].group;
+    }
+    return count;
 }
 
 }  // namespace
 
 ThicknessMesh refine_mesh(const ThicknessMesh& mesh, double spacing) {
-    return refine_limited(mesh, spacing, std::numeric_limits<uint32_t>::max());
+    ThicknessMesh refined = mesh;
+    refine_limited(refined, spacing, std::numeric_limits<uint32_t>::max(),
+                   std::numeric_limits<double>::infinity());
+    return refined;
 }
 
 ThicknessMesh refine_to_budget(ThicknessMesh base, double requested, double& h) {
@@ -1050,13 +1065,10 @@ ThicknessMesh refine_to_budget(ThicknessMesh base, double requested, double& h) 
         auto count = count_refined(base, longest2, h, 16 * kMaxSamples);
         if (count == base.n_verts()) return base;
         if (count <= limit && (static_cast<double>(count) <= keep || attempt == 4)) {
-            auto mesh = refine_limited(base, h, limit);
-            if (mesh.n_verts() == 0 && base.n_verts() != 0) {
-                count = limit;
-            } else {
-                count = mesh.n_verts();
-                if (static_cast<double>(count) <= keep || attempt == 4) return mesh;
-            }
+            const double wanted = attempt == 4 ? std::numeric_limits<double>::infinity() : keep;
+            const auto refined = refine_limited(base, h, limit, wanted, count);
+            if (refined > 0 && static_cast<double>(refined) <= wanted) return base;
+            count = refined > 0 ? refined : limit;
         }
         h *= 1.05 * std::sqrt(static_cast<double>(count) / target);
     }
