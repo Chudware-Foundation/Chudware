@@ -1356,6 +1356,29 @@ comes from a pivoted QR; singular values are only computed when a pivot is near 
 That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
 and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
+### Defining a new sketch
+
+`add_features` adds relations and dimensions to every new sketch until it is fully defined, once in
+the dry run and once for real. In a grid of plates only one line in each row and column gets its own
+horizontal or vertical; the others are collinear with it. Each of those was still given an angle to
+the axis. No such angle can be kept, and a solve with one of 0 or 180 degrees does not converge, so
+the batch was halved again and again, with a failed solve each time. A line that is exactly
+horizontal or vertical no longer gets one. `sketch_fully_define` on plates with a hole each,
+processor time on a busy machine:
+
+| Lines and circles | Before | After |
+|---:|---:|---:|
+| 25 | 0.6 s | 0.03 s |
+| 50 | 2.1 s | 0.05 s |
+| 100 | 20 s | 0.13 s |
+| 200 | not finished after 7 minutes | 0.35 s |
+
+2,000 random sketches (plates, slots, chains, circles; square, turned, mirrored and slightly crooked)
+were defined by both builds. None kept a different number of degrees of freedom and 1,981 gave
+identical constraints. In 13 only label positions or a rounded angle moved, by at most 0.006 mm and
+0.13 degrees. In 6 crooked ones an angle of 0, 90 or 180 degrees became another dimension that fixes
+the same line.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
@@ -1376,6 +1399,28 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 845 to 29 ms. Editing 100 notes in separate requests took 6.30 s before
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
+
+### Power check of a filled board
+
+`ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
+cell. For a pour it tested each of those points against each edge of the filled outline, and a pour
+has a few edges around every pad it clears. Each edge is now only looked at in the rows it spans.
+Generated four-layer boards, +3V3 net with one filled plane, processor time on a busy machine:
+
+| Parts | Before | After |
+|---:|---:|---:|
+| 60 | 50 s | 1.2 s |
+| 125 | 314 s | 2.4 s |
+| 250 | not finished after 30 s | 4.8 s |
+
+The tool gives up waiting after 30 s, so before this it never answered directly on these boards (60 parts
+took 50 s or more).
+The sparse solve is now most of what is left. 5.6 million points against 6,000 random outlines, some
+running exactly through the points, gave the same answer, and so did the whole report for two nets of the 60-part board and one of the 125-part board.
+
+A pour that was never filled is filled in Python for this check. That now tests only the cells near
+each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
+plane of the 60-part board. 2,100 random boards gave the same outlines.
 
 ### KiCad catalog
 

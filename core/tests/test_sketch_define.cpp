@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <iostream>
 #include <string>
 
@@ -378,6 +379,31 @@ TEST_CASE("fully define dimensions a sloped line with an angle rather than coord
     CHECK(count(result, "distance") == 3);
     CHECK(count(result, "fix") == 0);
     check_result(input, result);
+}
+
+TEST_CASE("fully define a grid of plates without angles that other relations already give") {
+    // Only one line in each row and column gets its own horizontal or vertical; the others are
+    // collinear with it. Trying an angle on each of those took 20 s here.
+    auto input = sketch({});
+    int id = 0;
+    const auto next = [&] { return "e" + std::to_string(++id); };
+    for (int i = 0; i < 20; ++i) {
+        const double x = 12 * (i % 5) + 3, y = 12 * (i / 5) + 4;
+        for (const auto& l : {line(next(), x, y, x + 8, y), line(next(), x + 8, y, x + 8, y + 6),
+                              line(next(), x + 8, y + 6, x, y + 6), line(next(), x, y + 6, x, y)})
+            input["entities"].push_back(l);
+        input["entities"].push_back(circle(next(), x + 4, y + 3, 1 + i % 3 * 0.25));
+    }
+    const auto start = std::clock();
+    const auto result = fully_define(input, json::object());
+    CHECK((std::clock() - start) / double(CLOCKS_PER_SEC) < 4.0);
+    CHECK(result.dof_after == 0);
+    CHECK(count(result, "angle") == 0);
+    check_result(input, result);
+
+    // Half the angle tolerance is not exactly horizontal: that direction is still dimensioned.
+    input = sketch({line("e1", 3, 4, 43, 4.2)});
+    CHECK(count(fully_define(input, json::object()), "angle") == 1);
 }
 
 TEST_CASE("fully define dimensions the solved shape rather than unsolved authored seeds") {
