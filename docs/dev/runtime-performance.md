@@ -1009,6 +1009,29 @@ Milliseconds on a Windows laptop, medians of three calls, lower of two alternati
 | CAM reading, 100 countersunk holes | 2,264 | 868 |
 | CAM reading, 400 plain holes | stopped after 25,000 | 2,257 |
 
+### Nesting flat parts
+
+`cam_nest` needs a no-fit polygon for every orientation of a part against every part already on the
+sheet. Each is a union of up to thousands of small quads, and together they took 98% of the time
+when all parts differ, one after the other. They do not depend on each other, so those that a part
+needs are now made on all threads before it is placed. Placing stays serial, so the layout is the
+same.
+
+Seconds elapsed on a 1,500 x 1,000 mm sheet at four rotations, medians of three alternating runs on
+a 12-core Linux machine that was busy with other work (the processor time did not change):
+
+| | Before | After |
+| --- | ---: | ---: |
+| 12 different parts | 1.0 | 0.7 |
+| 25 different parts | 13.9 | 4.6 |
+| 50 different parts | 44.7 | 10.9 |
+| 100 different parts (one run) | 187 | 42 |
+| 12 different parts, 25 of each | 7.5 | 6.0 |
+
+With many copies of a few parts two thirds of the time is the serial placing. 400 random requests
+(holes, mirrored and rotated parts, defects, sheets with an outline, several sheets, parts that do
+not fit, open outlines) gave the same replies as before, with 3,732 placed parts.
+
 ### CAM reading an open part directly
 
 The CAM panel, `cam_program_from_part` and the agents' CAM tools wrote the open part to a STEP file
