@@ -372,6 +372,13 @@ def test_instanced_bodies() -> None:
     x, y, z = box["verts"][0]["xyz"]
     assert np.allclose(b["verts"][0]["xyz"], (-y + 100, x + 200, z + 300))
     assert b["verts"][0]["vertex_id"] == box["verts"][0]["vertex_id"]
+
+    # Views of the packet, without normals: the same numbers.
+    data = b"AICM" + struct.pack("<II", 1, len(chunks)) + b"".join(chunks)
+    for full, view in zip(doc["bodies"], read_aicm(data, copy=False, normals=False)["bodies"]):
+        assert view["nrm"] is None and view["faces"] == full["faces"]
+        for key in ("pos", "idx", "edge_pts"):
+            assert view[key].dtype == full[key].dtype and np.array_equal(view[key], full[key])
     print("test_instanced_bodies: PASS")
 
 

@@ -1018,12 +1018,12 @@ def _closeup_topology(d: str, resolved: dict, highlight):
         # Study and mate roles may point outside the target component.
         tree = cb.call("doc_tree", {"doc_id": d})["tree"]
         if not (tree.get("studies") or tree.get("mates")):
-            handle, _ = _activate_tess(d)
-            mesh = _doc_mesh(d) if handle else None
+            revision, _ = _activate_tess(d)
+            mesh = _doc_mesh(d) if revision else None
             if mesh and mesh.get("body_components"):
                 topo = _component_face_map(mesh, resolved["key"], resolved["matches"])
                 if topo:
-                    focused = (d, handle, topo)
+                    focused = (d, revision, topo)
     token = _FOCUSED_TOPO.set(focused)
     try:
         yield
