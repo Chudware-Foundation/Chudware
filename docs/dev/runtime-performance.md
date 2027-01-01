@@ -1590,51 +1590,6 @@ the answer into the editor. Going back to the board of 400 parts took one frame 
 now none above 22 ms; an ordinary frame of that board takes 17 to 19 ms. `CHUDWARE_SHOT=docstall`
 checks both.
 
-### Chats kept in their files
-
-The app read every saved chat at start and kept it until it closed, with a second copy to notice changes,
-the encoded form of each message and the bytes of the whole file: about five times the size of the files. A
-chat whose file holds exactly what the app would write now stays in that file. The Sessions list needs its
-title, its number of messages and its time; opening the chat reads the rest, and a chat that is left again
-unchanged is dropped again. A small list in `<data>/cache/chat_sessions.json` names such files with their
-size and time, so that a start reads only files that changed since. Without it, or after an update, the
-start reads every file once. A chat changed in this run stays in memory, because the file does not hold
-everything that is on screen, such as opened rows. The code is in `host/src/ui/copilot/saved_sessions.h`
-and `conversations.cpp`; `CHUDWARE_SHOT=chatstore` checks it.
-
-Measured with 220 chats of 50 MB, nothing open, the engine in the app's process and OpenGL in software,
-where an app without chats takes 246 to 260 MB:
-
-| | Before | Now |
-|---|---|---|
-| Memory once the chats were saved | 504-507 MB | 246 MB |
-| Reading the chats at start, on a busy computer | 0.5-1.6 s | 0.02-0.07 s |
-| Opening another chat, median | 6-15 ms | 1.1-1.2 ms |
-| Opening another chat, longest | 94-123 ms | 70-112 ms |
-
-The first start after an update reads every file as before. Files that an older version wrote in another form
-are written again once, and those chats stay in memory in that run.
-
-glibc keeps freed memory in the process. Two seconds after a tab was closed or a chat dropped, and when
-nobody is using the app, the app hands it back to the system (`host/src/core/heap_trim.h`). That takes 20 to
-85 ms once. Windows has no such call, so nothing changes there. Memory of the process after everything was
-closed, two runs each, with the engine in the app's process, glibc for both and OpenGL in software:
-
-| Opened and closed | Before | Now |
-|---|---:|---:|
-| Plate, 1,000 faces | 700-721 MB | 419-456 MB |
-| Plate, 3,000 faces | 879-1,018 MB | 362-629 MB |
-| Assembly, 300 members | 611-640 MB | 425-443 MB |
-| Board, 8,000 tracks | 330-344 MB | 253-254 MB |
-
-A release gains less than this table: its engine is a process of its own, whose memory the app cannot return.
-That engine also uses tcmalloc, where `malloc_trim` does nothing. With tcmalloc loaded into the measured
-process, closing the same plates and the assembly returned nothing, before or now (579-1,237 MB). The app
-itself uses glibc in a release, so its own meshes, buffers and chats do go back.
-
-Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
-which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
-
 ### Large sketches and mate solves
 
 Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
@@ -2387,6 +2342,51 @@ Best time in seconds on a 22-thread Windows laptop, three alternating rounds of 
 
 82 exports and 82 imports gave the same results both ways, except for the time of day in the
 file's header.
+
+### Chats kept in their files
+
+The app read every saved chat at start and kept it until it closed, with a second copy to notice changes,
+the encoded form of each message and the bytes of the whole file: about five times the size of the files. A
+chat whose file holds exactly what the app would write now stays in that file. The Sessions list needs its
+title, its number of messages and its time; opening the chat reads the rest, and a chat that is left again
+unchanged is dropped again. A small list in `<data>/cache/chat_sessions.json` names such files with their
+size and time, so that a start reads only files that changed since. Without it, or after an update, the
+start reads every file once. A chat changed in this run stays in memory, because the file does not hold
+everything that is on screen, such as opened rows. The code is in `host/src/ui/copilot/saved_sessions.h`
+and `conversations.cpp`; `CHUDWARE_SHOT=chatstore` checks it.
+
+Measured with 220 chats of 50 MB, nothing open, the engine in the app's process and OpenGL in software,
+where an app without chats takes 246 to 260 MB:
+
+| | Before | Now |
+|---|---|---|
+| Memory once the chats were saved | 504-507 MB | 246 MB |
+| Reading the chats at start, on a busy computer | 0.5-1.6 s | 0.02-0.07 s |
+| Opening another chat, median | 6-15 ms | 1.1-1.2 ms |
+| Opening another chat, longest | 94-123 ms | 70-112 ms |
+
+The first start after an update reads every file as before. Files that an older version wrote in another form
+are written again once, and those chats stay in memory in that run.
+
+glibc keeps freed memory in the process. Two seconds after a tab was closed or a chat dropped, and when
+nobody is using the app, the app hands it back to the system (`host/src/core/heap_trim.h`). That takes 20 to
+85 ms once. Windows has no such call, so nothing changes there. Memory of the process after everything was
+closed, two runs each, with the engine in the app's process, glibc for both and OpenGL in software:
+
+| Opened and closed | Before | Now |
+|---|---:|---:|
+| Plate, 1,000 faces | 700-721 MB | 419-456 MB |
+| Plate, 3,000 faces | 879-1,018 MB | 362-629 MB |
+| Assembly, 300 members | 611-640 MB | 425-443 MB |
+| Board, 8,000 tracks | 330-344 MB | 253-254 MB |
+
+A release gains less than this table: its engine is a process of its own, whose memory the app cannot return.
+That engine also uses tcmalloc, where `malloc_trim` does nothing. With tcmalloc loaded into the measured
+process, closing the same plates and the assembly returned nothing, before or now (579-1,237 MB). The app
+itself uses glibc in a release, so its own meshes, buffers and chats do go back.
+
+Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
+which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
 
 ## CPU and memory limits
 
