@@ -54,7 +54,12 @@ done
 
 # tsflags= also installs documentation: some packages keep their licence text there, and
 # packaging/collect_licenses.py ships it.
-dnf -y install --setopt=install_weak_deps=False --setopt=tsflags= "${packages[@]}"
+install_packages() {
+    dnf -y install --setopt=install_weak_deps=False --setopt=tsflags= "$@" "${packages[@]}"
+}
+# Mirrors that sent 50 to 100 KB/s have held a gate job up for 40 minutes. Leave a mirror that
+# stays below 200 KB/s for 20 s for the next one; if all of them are that slow, wait for them.
+install_packages --setopt=minrate=200k --setopt=timeout=20 || install_packages
 # The base image ships zstd already, and installing the list above can pull in a
 # newer libzstd without touching it; the old binary then refuses the new library.
 dnf -y upgrade --setopt=install_weak_deps=False zstd libzstd

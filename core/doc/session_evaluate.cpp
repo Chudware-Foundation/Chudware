@@ -10,7 +10,7 @@
 #include "geom/edge_analysis.h"
 #include "geom/geometry_analysis.h"
 #include "geom/minimum_distance.h"
-#include "geom/mirror_lines.h"
+#include "geom/line_volumes.h"
 #include "geom/self_check.h"
 #include "util/thread_pool.h"
 

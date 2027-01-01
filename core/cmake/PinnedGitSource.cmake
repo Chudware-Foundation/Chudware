@@ -20,8 +20,66 @@ function(chudware_require_pinned_git directory commit)
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _fsck_out ERROR_VARIABLE _fsck_err
     OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE)
   if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "Git fsck failed for ${directory} (exit ${_rc})\n${_fsck_err}\n${_fsck_out}")
+    message(FATAL_ERROR "Git fsck failed for ${directory} (exit ${_rc}); delete it to fetch it again\n${_fsck_err}\n${_fsck_out}")
   endif()
+endfunction()
+
+# Whether Git can read the clone's HEAD and every object. Says nothing about which commit it is.
+function(chudware_pinned_git_readable directory result)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${directory}" rev-parse HEAD
+    RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+  if(_rc EQUAL 0)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${directory}" fsck --full --no-reflogs
+      RESULT_VARIABLE _rc OUTPUT_QUIET)
+  endif()
+  if(_rc EQUAL 0)
+    set(${result} TRUE PARENT_SCOPE)
+  else()
+    set(${result} FALSE PARENT_SCOPE)
+  endif()
+endfunction()
+
+# Clone one commit into `directory`, which must be absent or empty. The clone is made beside it
+# and moved into place once Git can read all of it, so an interrupted configure leaves nothing
+# that looks finished. A failed or damaged clone is thrown away and fetched again, three times
+# in all. The caller still verifies the commit.
+function(chudware_clone_pinned_git directory repository commit)
+  file(GLOB _existing "${directory}/*")
+  if(_existing)
+    message(FATAL_ERROR "Unmanaged cached source rejected: ${directory}")
+  endif()
+  set(_partial "${directory}.partial")
+  foreach(_attempt RANGE 1 3)
+    file(REMOVE_RECURSE "${_partial}")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" init -q "${_partial}" RESULT_VARIABLE _rc)
+    if(_rc EQUAL 0)
+      # Without maintenance.auto=false the fetch starts `git maintenance` in the background,
+      # which repacks the clone while fsck reads it: fsck then fails on packs that come and go.
+      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${_partial}"
+        -c http.sslVerify=true -c credential.helper= -c core.hooksPath= -c maintenance.auto=false -c gc.auto=0
+        fetch --depth 1 "${repository}" "${commit}" RESULT_VARIABLE _rc)
+    endif()
+    if(_rc EQUAL 0)
+      # A full commit in the cache path can push upstream files (e.g. doctest
+      # examples) past MAX_PATH. Limit the Git for Windows setting to checkout.
+      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${_partial}"
+        -c core.hooksPath= -c core.longpaths=true checkout -q --detach "${commit}" RESULT_VARIABLE _rc)
+    endif()
+    if(_rc EQUAL 0)
+      chudware_pinned_git_readable("${_partial}" _readable)
+      if(_readable)
+        file(REMOVE_RECURSE "${directory}")
+        file(RENAME "${_partial}" "${directory}")
+        return()
+      endif()
+    endif()
+    message(STATUS "Fetch ${_attempt} of 3 of ${repository} ${commit} failed")
+    if(_attempt LESS 3)
+      execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
+    endif()
+  endforeach()
+  file(REMOVE_RECURSE "${_partial}")
+  message(FATAL_ERROR "Pinned Git fetch failed three times: ${repository} ${commit}; nothing was cached")
 endfunction()
 
 function(chudware_materialize_pinned_git directory commit destination)
@@ -116,24 +174,20 @@ function(chudware_populate_pinned_git name repository commit)
       set(_cached "${_legacy}")
     endif()
   endif()
-  # chudware_materialize_pinned_git verifies both cached and new checkouts
-  # before export, including a full fsck.
-  if(NOT EXISTS "${_cached}")
-    execute_process(COMMAND "${GIT_EXECUTABLE}" init "${_cached}" RESULT_VARIABLE _rc)
-    if(_rc EQUAL 0)
-      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${_cached}"
-        -c http.sslVerify=true -c credential.helper= -c core.hooksPath= fetch --depth 1 "${repository}" "${commit}" RESULT_VARIABLE _rc)
-    endif()
-    if(_rc EQUAL 0)
-      # A full commit in the cache path can push upstream files (e.g. doctest
-      # examples) past MAX_PATH. Limit the Git for Windows setting to checkout.
-      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${_cached}"
-        -c core.hooksPath= -c core.longpaths=true checkout --detach "${commit}" RESULT_VARIABLE _rc)
-    endif()
-    if(NOT _rc EQUAL 0)
-      message(FATAL_ERROR "Pinned ${name} fetch failed (${_rc}); incomplete cache was not consumed")
+  # A damaged clone in this module's own cache directory is fetched again. One that
+  # Git can read but that is not the pinned source is rejected below, not replaced.
+  if(EXISTS "${_cached}")
+    chudware_pinned_git_readable("${_cached}" _readable)
+    if(NOT _readable)
+      message(STATUS "Discarding the damaged clone ${_cached}")
+      file(REMOVE_RECURSE "${_cached}")
     endif()
   endif()
+  if(NOT EXISTS "${_cached}")
+    chudware_clone_pinned_git("${_cached}" "${repository}" "${commit}")
+  endif()
+  # chudware_materialize_pinned_git verifies both cached and new checkouts
+  # before export, including a full fsck.
   set(${name}_BINARY_DIR "${FETCHCONTENT_BASE_DIR}/${name}-build" PARENT_SCOPE)
   set(_source "${CMAKE_BINARY_DIR}/authenticated-source/${name}")
   chudware_materialize_pinned_git("${_cached}" "${commit}" "${_source}")

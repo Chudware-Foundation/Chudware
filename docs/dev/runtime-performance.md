@@ -1115,6 +1115,23 @@ alternating runs. Other work was running, so only the ratios count:
 | OBJ | 2,577 | 588 |
 | CAM reading | 5,449 | 3,173 |
 
+Three more callers mesh a copy or new faces and now use the same method: the lines of the symmetry
+check, the regions of a sketch and the overlap meshes of `eval_interference`. Square plates with n x n
+through holes, CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
+
+| | 15 x 15 | 23 x 23 | 30 x 30 |
+| --- | ---: | ---: | ---: |
+| Symmetry check | 2.72 → 0.84 | 9.02 → 1.41 | 23.33 → 2.15 |
+| Sketch regions | 0.44 → 0.16 | 1.67 → 0.42 | 3.47 → 0.61 |
+| Clash check of two plates, with overlap mesh | 3.25 → 2.65 | 14.95 → 10.56 | 33.47 → 25.55 |
+
+600 random plates with round, slotted and polygonal holes, upright and tilted, and 16 imported parts
+at four deflections gave the same nodes (to 1e-12 mm), triangle counts, areas and volumes as the
+kernel, and identical curved faces. Of 180 plates with holes less than 0.001 mm apart, the kernel left gaps in the
+mesh of 22, in some over most of the face, and this method in none. `face_points` and
+`eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
+mesh that is there and this method would replace it.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
@@ -1365,6 +1382,29 @@ that. Sketches do not use the separate groups.
 Parts in one large connected group are still factored together, and finding which of their mates are
 redundant takes longer than that: about 7 s for a free plate with 75 pins, with or without a conflict.
 
+### Defining a new sketch
+
+`add_features` adds relations and dimensions to every new sketch until it is fully defined, once in
+the dry run and once for real. In a grid of plates only one line in each row and column gets its own
+horizontal or vertical; the others are collinear with it. Each of those was still given an angle to
+the axis. No such angle can be kept, and a solve with one of 0 or 180 degrees does not converge, so
+the batch was halved again and again, with a failed solve each time. A line that is exactly
+horizontal or vertical no longer gets one. `sketch_fully_define` on plates with a hole each,
+processor time on a busy machine:
+
+| Lines and circles | Before | After |
+|---:|---:|---:|
+| 25 | 0.6 s | 0.03 s |
+| 50 | 2.1 s | 0.05 s |
+| 100 | 20 s | 0.13 s |
+| 200 | not finished after 7 minutes | 0.35 s |
+
+2,000 random sketches (plates, slots, chains, circles; square, turned, mirrored and slightly crooked)
+were defined by both builds. None kept a different number of degrees of freedom and 1,981 gave
+identical constraints. In 13 only label positions or a rounded angle moved, by at most 0.006 mm and
+0.13 degrees. In 6 crooked ones an angle of 0, 90 or 180 degrees became another dimension that fixes
+the same line.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
@@ -1385,6 +1425,28 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 845 to 29 ms. Editing 100 notes in separate requests took 6.30 s before
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
+
+### Power check of a filled board
+
+`ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
+cell. For a pour it tested each of those points against each edge of the filled outline, and a pour
+has a few edges around every pad it clears. Each edge is now only looked at in the rows it spans.
+Generated four-layer boards, +3V3 net with one filled plane, processor time on a busy machine:
+
+| Parts | Before | After |
+|---:|---:|---:|
+| 60 | 50 s | 1.2 s |
+| 125 | 314 s | 2.4 s |
+| 250 | not finished after 30 s | 4.8 s |
+
+The tool gives up waiting after 30 s, so before this it never answered directly on these boards (60 parts
+took 50 s or more).
+The sparse solve is now most of what is left. 5.6 million points against 6,000 random outlines, some
+running exactly through the points, gave the same answer, and so did the whole report for two nets of the 60-part board and one of the 125-part board.
+
+A pour that was never filled is filled in Python for this check. That now tests only the cells near
+each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
+plane of the 60-part board. 2,100 random boards gave the same outlines.
 
 ### KiCad catalog
 
@@ -1623,7 +1685,7 @@ parts give the same mesh, deflection and stress from either file.
 
 `eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
 faces: on an imported part the Boolean ran for minutes inside one face pair, and on others it lost
-most of the volume and still reported success. `geom/mirror_lines` measures the same volume
+most of the volume and still reported success. `geom/line_volumes` measures the same volume
 without a Boolean. Along a line square to the plane, mirroring only flips the stretches inside the
 body, so one grid of lines gives both the body and its image. The check uses it alone for bodies
 with more than 150 faces when the verdict is clear (with the error of the mesh, below the
@@ -1631,6 +1693,20 @@ tolerance or above three times the tolerance), and to check the Boolean otherwis
 
 Cutting the body at the plane first and comparing one half with the image of the other saves only
 20% and is no more reliable.
+
+### Comparing two parts
+
+`eval_compare` and `render_diff` split two bodies with Booleans. When the bodies nearly coincide the
+kernel can lose most of the volume: of ten imported parts compared with themselves moved by 0.5 mm,
+five matched 0% instead of 95 to 99%. Usually shared and missing volume then do not add up to the
+body, but one result added up and was 14% off. `geom/line_volumes` measures the same volumes along
+lines, in about 0.1 s for a part with 100 faces. Wrong volumes are replaced by those of the lines,
+and bodies with more than 1000 faces together go straight to them: a pair that did not finish in
+60 s takes 3 s.
+
+Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
+on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
+lines.
 
 ### Disassembly check
 
