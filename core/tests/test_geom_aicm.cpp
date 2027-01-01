@@ -27,9 +27,11 @@
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
@@ -39,6 +41,7 @@
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Poly_TriangulationParameters.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
 #include <TopExp.hxx>
@@ -410,6 +413,70 @@ TEST_CASE("a perforated plate meshes like BRepMesh, and an edit re-meshes only w
     CHECK(ld.doc.bodies[0].faces.size() == 6 + 64 + 26);
 }
 
+// Undo may return to a body whose large flat meshes were taken off: they have to come back to
+// the last bit, or the body would be displayed and saved differently than before.
+TEST_CASE("the mesh of a large flat face can be taken off and made again exactly") {
+    const TopoDS_Shape plate =
+        BRepAlgoAPI_Cut(geom::make_box(200.0, 200.0, 20.0), hole_ring(150.0, 60, 4.0)).Shape();
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, plate);
+    geom::mesh_body(plate, d.lin, d.ang);
+
+    // Every number of the face's mesh, and of its edges' nodes on it.
+    const auto contents = [](const TopoDS_Face& face) {
+        std::vector<double> out;
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+        if (tri.IsNull()) return out;
+        out = {tri->Deflection(), tri->Parameters()->Deflection(), tri->Parameters()->Angle(),
+               static_cast<double>(tri->MeshPurpose())};
+        for (int i = 1; i <= tri->NbNodes(); ++i) {
+            const gp_Pnt at = tri->Node(i);
+            const gp_Pnt2d uv = tri->UVNode(i);
+            const gp_Dir normal = tri->HasNormals() ? tri->Normal(i) : gp::DZ();
+            out.insert(out.end(), {at.X(), at.Y(), at.Z(), uv.X(), uv.Y(), normal.X(), normal.Y(),
+                                   normal.Z()});
+        }
+        for (int i = 1; i <= tri->NbTriangles(); ++i) {
+            int a, b, c;
+            tri->Triangle(i).Get(a, b, c);
+            out.insert(out.end(), {double(a), double(b), double(c)});
+        }
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+            const Handle(Poly_PolygonOnTriangulation) polygon =
+                BRep_Tool::PolygonOnTriangulation(TopoDS::Edge(ex.Current()), tri, loc);
+            REQUIRE(!polygon.IsNull());
+            out.push_back(polygon->Deflection());
+            for (int i = 1; i <= polygon->NbNodes(); ++i)
+                out.insert(out.end(), {double(polygon->Node(i)), polygon->Parameters()->Value(i)});
+        }
+        return out;
+    };
+
+    std::vector<TopoDS_Face> faces;
+    std::vector<std::vector<double>> before;
+    std::vector<geom::FlatMesh> flat;
+    for (TopExp_Explorer ex(plate, TopAbs_FACE); ex.More(); ex.Next()) {
+        faces.push_back(TopoDS::Face(ex.Current()));
+        before.push_back(contents(faces.back()));
+        if (auto mesh = geom::FlatMesh::describe(faces.back())) flat.push_back(*mesh);
+    }
+    REQUIRE(flat.size() == 2);  // top and bottom
+    for (const bool triangles : {true, false, true}) {
+        for (geom::FlatMesh& mesh : flat) {
+            CHECK(mesh.on());
+            mesh.take_off();
+            CHECK_FALSE(mesh.on());
+            CHECK(mesh.triangle_bytes() > 0);
+            if (!triangles) mesh.drop_triangles();
+        }
+        int off = 0;
+        for (const TopoDS_Face& face : faces) off += contents(face).empty();
+        CHECK(off == 2);
+        geom::FlatMesh::put_back({&flat[0], &flat[1]});
+        for (std::size_t i = 0; i < faces.size(); ++i) CHECK(contents(faces[i]) == before[i]);
+    }
+}
+
 // The wall of an extruded spline profile is a surface of extrusion, not a B-spline surface.
 // OCCT's Delabella mesher left such a wall without triangles, so the part showed a hole.
 TEST_CASE("the walls of an extruded spline profile are meshed") {
@@ -586,4 +653,57 @@ TEST_CASE("a kinked thin tube gets no more triangles than from BRepMesh") {
     CHECK(got.unmeshed == 0);
     CHECK(got.tris <= before.tris);
     MESSAGE("kinked tube: " << got.tris << " triangles, BRepMesh " << before.tris);
+}
+
+// An imported mesh is a face per triangle, each with the triangle it came from. The kernel keeps
+// those too, but only after modelling every face and edge: two gigabytes for 230,000 triangles.
+TEST_CASE("the faces of an imported mesh keep their triangles without being meshed") {
+    const auto with_triangles = [](bool normals) {
+        const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape();
+        for (TopExp_Explorer ex(box, TopAbs_FACE); ex.More(); ex.Next()) {
+            std::vector<gp_Pnt> corners;
+            for (BRepTools_WireExplorer w(BRepTools::OuterWire(TopoDS::Face(ex.Current()))); w.More(); w.Next())
+                corners.push_back(BRep_Tool::Pnt(w.CurrentVertex()));
+            REQUIRE(corners.size() == 4);
+            Handle(Poly_Triangulation) tri = new Poly_Triangulation(4, 2, Standard_False, normals);
+            for (int i = 0; i < 4; ++i) {
+                tri->SetNode(i + 1, corners[i]);
+                if (normals) tri->SetNormal(i + 1, gp_Dir(0, 0, 1));
+            }
+            tri->SetTriangle(1, Poly_Triangle(1, 2, 3));
+            tri->SetTriangle(2, Poly_Triangle(1, 3, 4));
+            BRep_Builder().UpdateFace(TopoDS::Face(ex.Current()), tri);
+        }
+        return box;
+    };
+    const auto triangles = [](const TopoDS_Shape& shape) {
+        std::vector<const Poly_Triangulation*> out;
+        for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            TopLoc_Location loc;
+            out.push_back(BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc).get());
+        }
+        return out;
+    };
+    IMeshTools_Parameters params;
+    params.Deflection = 0.1;
+    params.Angle = 0.35;
+    int meshed = 0;
+    const auto mesher = [&](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+        for (TopExp_Explorer ex(part, TopAbs_FACE); ex.More(); ex.Next()) ++meshed;
+        BRepMesh_IncrementalMesh run(part, asked);
+    };
+
+    const TopoDS_Shape imported = with_triangles(true);
+    const auto before = triangles(imported);
+    geom::mesh_with_flat_faces_apart(imported, params, mesher);
+    CHECK(meshed == 0);
+    CHECK(triangles(imported) == before);
+    const TopoDS_Shape asked_kernel = with_triangles(true);
+    const auto kept = triangles(asked_kernel);
+    BRepMesh_IncrementalMesh kernel(asked_kernel, params);
+    CHECK(triangles(asked_kernel) == kept);
+
+    // Triangles without normals are nobody's import, so the mesher still decides about them.
+    geom::mesh_with_flat_faces_apart(with_triangles(false), params, mesher);
+    CHECK(meshed == 6);
 }

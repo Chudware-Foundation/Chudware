@@ -202,7 +202,7 @@ inline double link_ring(PathBuilder& pb, const Vec2& from, const Vec2& to, doubl
 
 // Whether the line, or link_ring's arc, between two points stays inside `open` (where the
 // cutter's centre may go).
-inline bool link_open(const Vec2& from, const Vec2& to, const std::vector<Region>& open,
+inline bool link_open(const Vec2& from, const Vec2& to, const geo::RegionIndex& open,
                       const Vec2* arc_toward = nullptr) {
     const double vx = to.x - from.x, vy = to.y - from.y, dist = std::hypot(vx, vy);
     const Vec2 mid{(from.x + to.x) * 0.5, (from.y + to.y) * 0.5};
@@ -214,8 +214,7 @@ inline bool link_open(const Vec2& from, const Vec2& to, const std::vector<Region
         const double ax = from.x - mid.x, ay = from.y - mid.y;
         const Vec2 p = arc_toward ? Vec2{mid.x + ax * c - ay * s, mid.y + ax * s + ay * c}
                                   : Vec2{from.x + vx * t, from.y + vy * t};
-        if (std::none_of(open.begin(), open.end(),
-                         [&](const Region& r) { return geo::point_in_region(p, r); })) return false;
+        if (!open.contains(p)) return false;
     }
     return true;
 }
@@ -223,7 +222,7 @@ inline bool link_open(const Vec2& from, const Vec2& to, const std::vector<Region
 // Go to `to` at depth `z`: straight there when nothing stands in the way, else up and over.
 // Returns whether the cutter stayed down.
 inline bool link_or_lift(PathBuilder& pb, const Vec2& from, const Vec2& to, double z,
-                         const std::vector<Region>& open) {
+                         const geo::RegionIndex& open) {
     if (link_open(from, to, open)) {
         pb.feed_to(to, z);
         return true;

@@ -782,16 +782,16 @@ CHECK_ALIASES: dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Private MCP singleton — one FastMCP per module_key, built on first use
+# Private registries — one per module_key, built on first use
 # ---------------------------------------------------------------------------
-_PRIVATE_MCP: dict[str, Any] = {}  # module_key → FastMCP instance (built once per process)
+_PRIVATE_MCP: dict[str, Any] = {}  # module_key → FunctionRegistry (built once per process)
 
 
 def _get_fn(module_key: str, fn_name: str):
     """Return the raw Python function for a tool registered on the private MCP."""
     if module_key not in _PRIVATE_MCP:
-        from services.mcp.lazy_tools import function_registry
-        _mcp = function_registry(f"battery-{module_key}")
+        from services.mcp.function_registry import FunctionRegistry
+        _mcp = FunctionRegistry()
         if module_key == "cad":
             from services.mcp.cad_tools import register_cad_tools
             register_cad_tools(_mcp)
@@ -808,11 +808,10 @@ def _get_fn(module_key: str, fn_name: str):
             from services.mcp.intake_tools import register_intake_tools
             register_intake_tools(_mcp)
         _PRIVATE_MCP[module_key] = _mcp
-    mcp = _PRIVATE_MCP[module_key]
-    tool = mcp._tool_manager._tools.get(fn_name)
-    if tool is None:
+    fn = _PRIVATE_MCP[module_key].get(fn_name)
+    if fn is None:
         raise KeyError(f"Tool {fn_name!r} not found in {module_key} module")
-    return tool.fn
+    return fn
 
 
 # ---------------------------------------------------------------------------

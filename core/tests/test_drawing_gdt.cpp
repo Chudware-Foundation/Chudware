@@ -17,6 +17,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -2644,3 +2647,36 @@ TEST_CASE("a reply without its lines keeps everything else and says how many the
     want["sheets"][0]["views"][0] = expected(full.at("sheets")[0].at("views")[0]);
     CHECK(bare.at("drawing") == want);
 }
+
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+// A drawing keeps every view it has projected, for the next time its sheet is read. As the JSON of
+// the reply, four views of an assembly of 600 parts took 400 MB.
+TEST_CASE("the projections a drawing keeps take less memory than their text") {
+    const std::string part = doc::doc_new("part", "Grid").at("doc_id").get<std::string>();
+    json ops = json::array({json{{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"},
+        {"params", {{"length", dimv(130)}, {"width", dimv(130)}, {"height", dimv(5)}}}}}}});
+    for (int i = 0; i < 144; ++i)
+        ops.push_back(json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "H" + std::to_string(i)},
+            {"params", {{"radius", dimv(3)}, {"height", dimv(20)}, {"mode", "cut"},
+                        {"at", {-55 + 10 * (i % 12), -55 + 10 * (i / 12), 0}}}}}}});
+    doc::doc_apply_ops(part, -1, ops, false);
+    const std::string id = doc::drawing_new(json(), json(), "", part).at("doc_id").get<std::string>();
+    const auto view = [&](double scale) {
+        return doc::drawing_add_view(id, "base", "top", "s1", scale, json::array({0.0, 0.0}), true).at("view");
+    };
+    const auto in_use = [] { const auto now = mallinfo2(); return double(now.uordblks + now.hblkhd); };
+    view(1.0);  // finds the lines, which serve every scale
+    const double before = in_use();
+    double text = 0.0;
+    for (const double scale : {1.5, 2.0, 2.5, 3.0}) text += double(view(scale).dump().size());
+    const double kept = in_use() - before;
+    MESSAGE("kept " << kept / 1e6 << " MB for " << text / 1e6 << " MB of text");
+    CHECK(kept < text);
+    // Read back from there, a view is what it was.
+    const json sheet = doc::drawing_get(id);
+    const json& views = sheet.at("sheets").at(0).at("views");
+    const json fresh = view(3.0);
+    for (const char* key : {"visible", "hidden", "visible_src", "hidden_src", "arcs", "bbox"})
+        CHECK_MESSAGE(views.at(4).at(key) == fresh.at(key), key);
+}
+#endif

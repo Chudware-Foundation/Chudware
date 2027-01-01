@@ -68,24 +68,32 @@ def _unit_rows(a):
 # planner appends section candidates to the same dict). Keyed by identity, bounded, and kept
 # OUT of the dict so a caller can still serialise the metrics it was handed.
 _CACHE: list = []
-_PER_VIEW = ("vis_px", "proj_px", "vis_area", "cos", "legible", "vis_front", "legible_front",
-             "e_vis", "e_len", "e_con", "e_sil", "edge_q", "dirs", "is_sec", "entropy", "palign",
-             "bg", "cap", "depth_edge", "fg")
+_PER_VIEW = ("vis_px", "proj_px", "cos", "legible", "vis_front", "legible_front", "edge_q",
+             "dirs", "is_sec", "entropy", "palign", "bg", "cap", "depth_edge", "fg")
 
 
 def _dense(metrics: dict) -> dict:
     views = metrics.get("views") or []
-    old = next((d for m, d in _CACHE if m is metrics and d["V"] <= len(views)), None)
-    if old is None:
+    d = next((d for m, d in _CACHE if m is metrics and d["V"] <= len(views)), None)
+    if d is not None and d["V"] == len(views):
+        return d
+    _CACHE[:] = [(m, dd) for m, dd in _CACHE if m is not metrics][-1:]
+    if d is None:
         d = _build_dense(metrics)
-    elif old["V"] == len(views):
-        return old
-    else:
-        new = _dense_views(old, views[old["V"]:])
-        d = {**old, **{k: np.concatenate((old[k], new[k])) for k in _PER_VIEW}, "V": len(views)}
+    else:                                # one matrix at a time, so only one is there twice
+        new = _dense_views(d, views[d["V"]:])
         d.pop("hand_static", None)
-    _CACHE[:] = [(m, dd) for m, dd in _CACHE if m is not metrics][-1:] + [(metrics, d)]
+        for k in _PER_VIEW:
+            d[k] = np.concatenate((d[k], new.pop(k)))
+        d["V"] = len(views)
+    _CACHE.append((metrics, d))
     return d
+
+
+def forget(metrics: dict) -> None:
+    """Free the matrices of a finished plan: hundreds of megabytes for a large assembly, and
+    nothing asks about the same metrics again."""
+    _CACHE[:] = [(m, d) for m, d in _CACHE if m is not metrics]
 
 
 def _build_dense(metrics: dict) -> dict:
@@ -138,40 +146,44 @@ def _dense_part(metrics: dict) -> dict:
             "diag": max(diag, 1e-9)}
 
 
+def _columns(rows, n: int) -> np.ndarray:
+    """One view's (index, 4 values) rows as 4 dense columns over `n` faces or edges."""
+    out = np.zeros((4, n))
+    if rows is not None and len(rows):
+        a = np.asarray(rows, dtype=np.float64).reshape(-1, 5)
+        ii = a[:, 0].astype(np.int64)
+        ok = (ii >= 0) & (ii < n)
+        out[:, ii[ok]] = a[ok, 1:].T
+    return out
+
+
 def _dense_views(d: dict, views: list) -> dict:
     """The _PER_VIEW matrices of `views`, a row each."""
     F, E, V = d["F"], d["E"], len(views)
-    vis_px = np.zeros((V, F)); proj_px = np.zeros((V, F))
-    vis_area = np.zeros((V, F)); cos = np.zeros((V, F))
-    e_vis = np.zeros((V, E)); e_len = np.zeros((V, E))
-    e_con = np.zeros((V, E)); e_sil = np.zeros((V, E))
+    vis_px = np.zeros((V, F)); proj_px = np.zeros((V, F)); cos = np.zeros((V, F))
+    legible = np.zeros((V, F)); vis_front = np.zeros((V, F)); legible_front = np.zeros((V, F))
+    edge_q = np.zeros((V, E))
     dirs = np.zeros((V, 3))
     is_sec = np.zeros(V, dtype=bool)
     entropy = np.zeros(V); palign = np.zeros(V); bg = np.zeros(V); cap = np.zeros(V)
     depth_edge = np.zeros(V); fg = np.zeros(V)
     for v, view in enumerate(views):
-        rows = view.get("face_vis")
-        if rows is not None and len(rows):
-            a = np.asarray(rows, dtype=np.float64).reshape(-1, 5)
-            ii = a[:, 0].astype(np.int64)
-            ok = (ii >= 0) & (ii < F)
-            ii, a = ii[ok], a[ok]
-            vis_px[v, ii] = a[:, 1]
-            vis_area[v, ii] = a[:, 2]
-            cos[v, ii] = a[:, 3]
-            proj_px[v, ii] = a[:, 4]
-        rows = view.get("edge_vis")
-        if rows is not None and len(rows):
-            a = np.asarray(rows, dtype=np.float64).reshape(-1, 5)
-            ii = a[:, 0].astype(np.int64)
-            ok = (ii >= 0) & (ii < E)
-            ii, a = ii[ok], a[ok]
-            e_vis[v, ii] = a[:, 1]
-            e_len[v, ii] = a[:, 2]
-            e_con[v, ii] = a[:, 3]
-            e_sil[v, ii] = a[:, 4]
         dirs[v] = _vec3(view.get("dir"))
         is_sec[v] = bool(view.get("section"))
+        px, vis_area, vis_cos, proj = _columns(view.get("face_vis"), F)
+        vis_px[v], cos[v], proj_px[v] = px, vis_cos, proj
+        # Uncut shells can expose back-face winners through an opening; a section
+        # intentionally exposes those inner surfaces.
+        # In an uncut shell a back-face winner seen through an opening is not evidence
+        # of its outward surface. A section exposes that inside as the intentional cut,
+        # where back-face winners ARE the legible bore/passage surface.
+        vis_front[v] = px if is_sec[v] else np.minimum(px, proj)
+        front_share = np.where(px > 0.0, vis_front[v] / np.maximum(px, 1e-9), 0.0)
+        legible[v] = vis_area * legibility(vis_cos)
+        legible_front[v] = legible[v] * front_share
+        e_vis, e_len, e_con, e_sil = _columns(view.get("edge_vis"), E)
+        edge_q[v] = (e_vis * np.maximum(np.minimum(e_con / _CONTRAST_FULL, 1.0), e_sil)
+                     * (e_len / (e_len + 8.0)))
         entropy[v] = _num(view.get("normal_entropy"))
         palign[v] = _num(view.get("principal_align"))
         bg[v] = _num(view.get("bg_px"))
@@ -179,21 +191,8 @@ def _dense_views(d: dict, views: list) -> dict:
         depth_edge[v] = _num(view.get("depth_edge_px"))
         fg[v] = _num(view.get("fg_px"))
     dirs = _unit_rows(dirs)
-
-    edge_q = (e_vis * np.maximum(np.minimum(e_con / _CONTRAST_FULL, 1.0), e_sil)
-              * (e_len / (e_len + 8.0)))
-    # Uncut shells can expose back-face winners through an opening; a section
-    # intentionally exposes those inner surfaces.
-    vis_front = np.minimum(vis_px, proj_px)
-    # In an uncut shell a back-face winner seen through an opening is not evidence
-    # of its outward surface. A section exposes that inside as the intentional cut,
-    # where back-face winners ARE the legible bore/passage surface.
-    vis_front = np.where(is_sec[:, None], vis_px, vis_front)
-    front_share = np.where(vis_px > 0.0, vis_front / np.maximum(vis_px, 1e-9), 0.0)
-    return {"vis_px": vis_px, "proj_px": proj_px, "vis_area": vis_area, "cos": cos,
-            "legible": vis_area * legibility(cos),
-            "vis_front": vis_front, "legible_front": vis_area * legibility(cos) * front_share,
-            "e_vis": e_vis, "e_len": e_len, "e_con": e_con, "e_sil": e_sil, "edge_q": edge_q,
+    return {"vis_px": vis_px, "proj_px": proj_px, "cos": cos, "legible": legible,
+            "vis_front": vis_front, "legible_front": legible_front, "edge_q": edge_q,
             "dirs": dirs, "is_sec": is_sec, "entropy": entropy, "palign": palign, "bg": bg,
             "cap": cap, "depth_edge": depth_edge, "fg": fg}
 
@@ -434,6 +433,9 @@ def build_set_tokens(metrics: dict, view_indices, roles: Optional[dict],
     t, c, b = _role_masks(d, roles)
     ft = np.zeros((F, DF), dtype=np.float64)
     sg = np.zeros(DG, dtype=np.float64)
+    if S and d["E"]:                     # only the tokens need these, so they are not kept
+        ev, el, contrast, silhouette = np.stack(
+            [_columns(metrics["views"][v].get("edge_vis"), d["E"]) for v in S], axis=1)
     if F:
         ft[:, 0] = np.log1p(d["area"])
         ft[np.arange(F), 1 + d["surf"]] = 1.0
@@ -458,10 +460,9 @@ def build_set_tokens(metrics: dict, view_indices, roles: Optional[dict],
         ft[:, 18] = cov
         ft[:, 19] = np.log1p(vis_px.max(axis=0))
         if d["pe"].size:
-            ev, el = d["e_vis"][S], d["e_len"][S]
-            best = {20: np.where(ev > 0, d["e_con"][S], 0.0).max(axis=0),
+            best = {20: np.where(ev > 0, contrast, 0.0).max(axis=0),
                     21: ev.max(axis=0),
-                    22: (d["e_sil"][S] * ev).max(axis=0),
+                    22: (silhouette * ev).max(axis=0),
                     23: np.log1p((el * ev).max(axis=0))}
             for col, per_edge in best.items():
                 agg = np.zeros(F)
@@ -497,10 +498,10 @@ def build_set_tokens(metrics: dict, view_indices, roles: Optional[dict],
         sec = d["is_sec"][S]
         sg[9], sg[10] = float(sec.any()), float(sec.mean())
         if d["E"]:
-            sil_px = (d["e_len"][S] * d["e_vis"][S] * d["e_sil"][S]).sum()
+            sil_px = (el * ev * silhouette).sum()
             sg[11] = math.log1p(float(sil_px))
             sg[12] = math.log1p(float(d["edge_q"][S].max(axis=0).sum()))
-            seen_e = (d["e_vis"][S] > 0.5).any(axis=0)
+            seen_e = (ev > 0.5).any(axis=0)
             sg[13] = float(d["edge_len"][seen_e].sum() / max(float(d["edge_len"].sum()), 1e-12))
         fp = d["frame_px"]
         sg[14] = float((d["fg"][S] / fp).mean())

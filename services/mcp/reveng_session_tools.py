@@ -1,8 +1,7 @@
 """Reverse-engineering session + ingest MCP tools (split out of reveng_tools.py): session CRUD/status/coverage/deviation, images/video/datasheet ingest, scale setting, scale-mat print."""
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 from pathlib import Path as _Path
 import json as _json
 import math as _math
@@ -39,6 +38,9 @@ from .reveng_common import (
     _store_reference_search,
     _session_summary,
 )
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 
 # ─────────────────────────────────────────────────────────────────────────────

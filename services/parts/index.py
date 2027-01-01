@@ -1,7 +1,8 @@
 """SQLite FTS5 search index for the parts library — aicad.parts/1.
 
-Uses only stdlib sqlite3 (FTS5 module). The live index is always an in-memory
-database (fast, lock-free reads); it is also the lookup store for get() calls.
+Uses only stdlib sqlite3 (FTS5 module). The live index is an immutable database
+(lock-free reads), in memory after a build and the mapped snapshot file after a
+restore; it is also the lookup store for get() calls.
 
 Persistence
 -------------------
@@ -82,26 +83,29 @@ CREATE TABLE IF NOT EXISTS parts_cache_meta (
 _CREATE_IDX = "CREATE INDEX IF NOT EXISTS idx_parts_meta_domain ON parts_meta(domain);"
 
 
-def _new_memory_db() -> sqlite3.Connection:
-    """A fresh in-memory db shared across threads.
+def _open_index(target: str, *, uri: bool = False) -> sqlite3.Connection:
+    """An index database shared across threads.
 
     ``cached_statements=0`` is REQUIRED: PartsHub hands one index to many
     worker threads, and pysqlite's per-connection statement cache is not
     re-entrant — two threads running the same SQL would otherwise trample each
     other's cursor ("another row available" / garbled rows).
     """
-    conn = sqlite3.connect(":memory:", check_same_thread=False, cached_statements=0)
+    conn = sqlite3.connect(target, uri=uri, check_same_thread=False, cached_statements=0)
     conn.row_factory = sqlite3.Row
     conn.create_function("parts_identity_match", 2, identifiers_match, deterministic=True)
     return conn
 
 
+def _new_memory_db() -> sqlite3.Connection:
+    return _open_index(":memory:")
+
+
 class PartsIndex:
-    """In-memory SQLite FTS5 index over all indexed CatalogProvider records.
+    """SQLite FTS5 index over all indexed CatalogProvider records.
 
     Rebuilt idempotently via :meth:`rebuild`; thread-safe for concurrent reads
-    after build (sqlite3 WAL is not needed since the live db is always
-    ``:memory:``).
+    after build (sqlite3 WAL is not needed since the live db never changes).
 
     ``path`` (optional) enables the on-disk snapshot cache: :meth:`persist`
     writes the current index there atomically and :meth:`load_if_fresh`
@@ -198,7 +202,8 @@ class PartsIndex:
         src: sqlite3.Connection | None = None
         fresh: sqlite3.Connection | None = None
         try:
-            src = sqlite3.connect(_read_only_uri(path), uri=True)
+            # persist() replaces the file as a whole, so the one opened here never changes.
+            src = _open_index(_read_only_uri(path) + "&immutable=1", uri=True)
             meta = {
                 str(k): str(v) for k, v in
                 src.execute("SELECT key, value FROM parts_cache_meta").fetchall()
@@ -212,8 +217,15 @@ class PartsIndex:
             count = int(src.execute("SELECT count(*) FROM parts_meta").fetchone()[0])
             src.execute("SELECT part_id FROM parts_fts LIMIT 1").fetchone()
 
-            fresh = _new_memory_db()
-            src.backup(fresh)
+            if os.name == "nt":  # an open snapshot could not be replaced by persist()
+                fresh = _new_memory_db()
+                src.backup(fresh)
+            else:
+                # Every process that searches parts would hold its own 12 MB copy. Mapped
+                # pages are shared between them and the system can drop them.
+                fresh = src
+                fresh.execute("PRAGMA mmap_size=268435456")
+                fresh.execute("PRAGMA temp_store=MEMORY")
             # Sanity: the restored copy must answer the same queries.
             fresh.execute("SELECT count(*) FROM parts_meta").fetchone()
         except Exception as exc:  # noqa: BLE001 — a bad cache is never fatal
@@ -227,8 +239,9 @@ class PartsIndex:
                     src.close()
             return False
 
-        with contextlib.suppress(Exception):
-            src.close()
+        if fresh is not src:
+            with contextlib.suppress(Exception):
+                src.close()
         # Swap the live connection WITHOUT closing the old one: a concurrent
         # reader may still be iterating it. Dropping our reference lets sqlite3
         # close it once that last cursor goes away.
