@@ -186,9 +186,9 @@ Polyline flat(const std::vector<std::array<double, 3>>& pts) {
 // chain section edges (at constant Z) into closed XY loops, each {outer, holes:[]}.
 // A chain that does not close is never returned as a loop: it is counted in *open_chains
 // so the caller can say the section is incomplete instead of handing back a cut-off outline.
-// `near` gets the same loops at the deflection `near_defl`, for tests of what lies inside them.
+// `finer` gets the same loops at the deflection `near_defl`, for tests of what lies inside them.
 json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double defl,
-                   int* open_chains = nullptr, std::vector<Polyline>* near = nullptr,
+                   int* open_chains = nullptr, std::vector<Polyline>* finer = nullptr,
                    double near_defl = 0) {
     json loops = json::array();
     gp_Pln plane(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1));
@@ -204,13 +204,13 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
             auto pts = edge_points(TopoDS::Edge(ex.Current()), defl);
             if (pts.size() < 2) continue;
             segs.push_back(flat(pts));
-            if (near) near_segs.push_back(flat(edge_points(TopoDS::Edge(ex.Current()), near_defl)));
+            if (finer) near_segs.push_back(flat(edge_points(TopoDS::Edge(ex.Current()), near_defl)));
         }
     }
     // Chain segments end-to-end (at either end of the growing chain) into closed loops.
     // Section edges share exact vertices; the tolerance only absorbs approximation noise. With a
     // coarse deflection it can exceed a short edge, and a pocket then loses its rounded corners.
-    const double tol = near ? std::clamp(0.5 * defl, 1e-3, 0.05) : std::max(1e-3, 0.5 * defl);
+    const double tol = finer ? std::clamp(0.5 * defl, 1e-3, 0.05) : std::max(1e-3, 0.5 * defl);
     auto dist = [](const std::array<double, 2>& a, const std::array<double, 2>& b) {
         return std::hypot(a[0] - b[0], a[1] - b[1]);
     };
@@ -220,7 +220,7 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
         if (used[i] || segs[i].size() < 2) continue;
         used[i] = true;
         Polyline chain = segs[i], near_chain;
-        if (near) near_chain = near_segs[i];
+        if (finer) near_chain = near_segs[i];
         // Each way to join a segment, for the chain and for its finer copy.
         const auto append = [](Polyline& to, const Polyline& sg) { to.insert(to.end(), sg.begin() + 1, sg.end()); };
         const auto append_reversed = [](Polyline& to, const Polyline& sg) { to.insert(to.end(), sg.rbegin() + 1, sg.rend()); };
@@ -234,7 +234,7 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
                 const auto& sg = segs[j];
                 const auto join = [&](const auto& how) {
                     how(chain, sg);
-                    if (near) how(near_chain, near_segs[j]);
+                    if (finer) how(near_chain, near_segs[j]);
                 };
                 if (dist(chain.back(), sg.front()) < tol) join(append);
                 else if (dist(chain.back(), sg.back()) < tol) join(append_reversed);
@@ -248,7 +248,7 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
         }
         if (dist(chain.front(), chain.back()) >= tol) { ++open; continue; }
         chain.pop_back();  // closing point repeats the first
-        if (near) {
+        if (finer) {
             near_chain.pop_back();
             if (chain.size() < 3) chain = near_chain;  // smaller than the deflection, but there
         }
@@ -256,7 +256,7 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
         json outer = json::array();
         for (auto& p : chain) outer.push_back(json::array({p[0], p[1]}));
         loops.push_back(json{{"outer", outer}, {"holes", json::array()}});
-        if (near) near->push_back(std::move(near_chain));
+        if (finer) finer->push_back(std::move(near_chain));
     }
     if (open_chains) *open_chains += open;
     return loops;
@@ -400,9 +400,9 @@ json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double d
         const auto [it, fresh] = sections.try_emplace(z);
         Section& cut = it->second;
         if (!fresh) return cut;
-        std::vector<Polyline> near;
-        cut.loops = section_loops(shapes, z + EPS, defl, nullptr, &near, near_defl);
-        for (Polyline& points : near) cut.outlines.push_back(make_loop(std::move(points)));
+        std::vector<Polyline> finer;
+        cut.loops = section_loops(shapes, z + EPS, defl, nullptr, &finer, near_defl);
+        for (Polyline& points : finer) cut.outlines.push_back(make_loop(std::move(points)));
         cut.depth.assign(cut.outlines.size(), 0);
         for (size_t a = 0; a < cut.outlines.size(); ++a)
             for (size_t b = 0; b < cut.outlines.size(); ++b)
