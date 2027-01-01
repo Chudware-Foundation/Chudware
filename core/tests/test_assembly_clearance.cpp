@@ -1,20 +1,30 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "geom/assembly_clearance.h"
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Solid.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <cmath>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 
@@ -119,6 +129,66 @@ TEST_CASE("curved boundary sweep cannot silently miss a blocker") {
         CHECK(row["clear"] == false);
         CHECK_FALSE(row["blockers"].empty());
     }
+}
+
+// The share of the box swept by the part, from sample points: one is swept when the line back
+// along the move starts or ends in the part, or crosses its boundary.
+static double sampled_overlap(const TopoDS_Shape& part, const gp_Vec& move, const gp_Pnt& low,
+                              const gp_Pnt& high, int samples, std::mt19937& random) {
+    IntCurvesFace_ShapeIntersector lines;
+    lines.Load(part, 1e-7);
+    BRepClass3d_SolidClassifier inside(part);
+    std::uniform_real_distribution<double> unit(0, 1);
+    int hits = 0;
+    for (int i = 0; i < samples; ++i) {
+        const gp_Pnt p(low.X() + unit(random) * (high.X() - low.X()), low.Y() + unit(random) * (high.Y() - low.Y()),
+                       low.Z() + unit(random) * (high.Z() - low.Z()));
+        lines.Perform(gp_Lin(p, gp_Dir(move.Reversed())), 0, move.Magnitude());
+        bool hit = lines.NbPnt() > 0;
+        if (!hit) { inside.Perform(p, 1e-7); hit = inside.State() == TopAbs_IN; }
+        hits += hit;
+    }
+    return hits / double(samples);
+}
+
+TEST_CASE("round parts sweep the volume that sampling finds") {
+    std::mt19937 random(7);
+    std::uniform_real_distribution<double> unit(0, 1);
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-6, -5, -2), 12, 10, 4).Shape();
+    const gp_Ax2 up(gp_Pnt(1, 0.5, -3), gp_Dir(0, 0, 1)), along(gp_Pnt(-7, 1, 0), gp_Dir(1, 0, 0));
+    const std::vector<std::pair<std::string, TopoDS_Shape>> parts = {
+        {"pin", BRepPrimAPI_MakeCylinder(up, 2, 8).Shape()},
+        {"hole", BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCylinder(up, 2, 8).Shape()).Shape()},
+        {"cross hole", BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCylinder(along, 1, 20).Shape()).Shape()},
+        {"boss", BRepAlgoAPI_Fuse(block, BRepPrimAPI_MakeCylinder(up, 2, 8).Shape()).Shape()},
+        {"countersink", BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCone(up, 1, 3, 6).Shape()).Shape()},
+        {"cone", BRepPrimAPI_MakeCone(up, 3, 1, 6).Shape()},
+        {"ball", BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 0), 3).Shape()},
+        {"ring", BRepPrimAPI_MakeTorus(up, 4, 1).Shape()}};
+    const std::vector<gp_Dir> directions = {gp_Dir(1, 0, 0), gp_Dir(0, -1, 0), gp_Dir(0, 0, 1), gp_Dir(1, 2, 0.5)};
+    for (const auto& [name, part] : parts)
+        for (const gp_Dir& d : directions) {
+            CAPTURE(name); CAPTURE(d.X()); CAPTURE(d.Z());
+            const gp_Vec move = gp_Vec(d) * 9;
+            // A box somewhere around the way.
+            const gp_Pnt middle = gp_Pnt(0, 0, 0).Translated(move * (0.5 + unit(random) * 0.5));
+            const double size = 2 + 3 * unit(random);
+            const gp_Pnt low(middle.X() - size, middle.Y() - size * unit(random), middle.Z() - size * unit(random));
+            const gp_Pnt high(low.X() + 2 * size, low.Y() + 2 * size, low.Z() + 2 * size);
+            const auto report = removal_report(
+                {{"moving", "Moving", part}, {"box", "Box", BRepPrimAPI_MakeBox(low, high).Shape()}},
+                {{"distance_mm", 9}, {"queries", {{{"component", "moving"}, {"directions", {{d.X(), d.Y(), d.Z()}}}}}}});
+            const json& row = report["results"][0];
+            CAPTURE(row.dump());
+            if (!row["failed"].empty()) {  // the kernel cannot join every slanted sweep
+                CHECK((d.Z() > 0 && d.Z() < 1));
+                CHECK(row["clear"] != true);
+                continue;
+            }
+            const double swept = row["blockers"].empty() ? 0 : row["blockers"][0]["overlap_mm3"].get<double>();
+            const double box = 8 * size * size * size, share = sampled_overlap(part, move, low, high, 4000, random);
+            CHECK(std::abs(swept / box - share) < 0.035);  // over four standard deviations
+        }
 }
 
 TEST_CASE("each tool sees the correct placement in a 256-member array") {

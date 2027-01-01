@@ -2,15 +2,20 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_SurfaceType.hxx>
@@ -18,15 +23,24 @@
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <TopTools_MapOfOrientedShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
+#include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <algorithm>
 #include <cmath>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -37,6 +51,7 @@
 namespace chudware::geom::clearance {
 namespace {
 using json = nlohmann::json;
+constexpr double kAlong = 1e-9;  // sine of an angle that counts as parallel
 
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::invalid_argument(message);
@@ -161,27 +176,156 @@ struct OverlapChecks {
         return volume(shared);
     }
 };
-// The exact sweep is the original solid union every boundary-face prism.
-// Only planar faces exactly parallel to the displacement have zero swept
-// volume; curved faces must not be filtered using sampled normals.
-TopoDS_Shape sweep(const TopoDS_Shape& part, const gp_Vec& displacement) {
-    if (!has_solid(part)) throw std::runtime_error("missing_solid");
+// The planes that cut a face along its outline as seen in direction d: where it turns from
+// facing forward to facing back, its prism would fold over itself. Nothing for a surface whose
+// outline is not plane or not known; its prism may then be refused as invalid.
+std::optional<std::vector<gp_Pln>> outline_planes(const BRepAdaptor_Surface& surface, const gp_Dir& d) {
+    const auto across = [&](const gp_Dir& axis) { return gp_Vec(d) - gp_Vec(axis) * d.Dot(axis); };
+    using Planes = std::vector<gp_Pln>;
+    switch (surface.GetType()) {
+        case GeomAbs_Plane: return Planes{};
+        case GeomAbs_Cylinder: {
+            const gp_Ax1 axis = surface.Cylinder().Axis();
+            return Planes{gp_Pln(axis.Location(), gp_Dir(across(axis.Direction())))};
+        }
+        case GeomAbs_Cone: {
+            const gp_Cone cone = surface.Cone();
+            const gp_Dir axis = cone.Axis().Direction();
+            const gp_Vec side = across(axis);
+            const double tilt = std::tan(cone.SemiAngle()) * d.Dot(axis), reach = side.Magnitude();
+            if (std::abs(tilt) >= reach) return Planes{};  // all of it faces the same way
+            // The two outline lines meet in the apex.
+            const gp_Vec middle = side * (std::sin(cone.SemiAngle()) * tilt / (reach * reach)) +
+                                  gp_Vec(axis) * std::cos(cone.SemiAngle());
+            return Planes{gp_Pln(cone.Apex(), gp_Dir(gp_Vec(axis).Crossed(side).Crossed(middle)))};
+        }
+        case GeomAbs_Sphere: return Planes{gp_Pln(surface.Sphere().Location(), d)};
+        case GeomAbs_Torus: {
+            const gp_Torus torus = surface.Torus();
+            const gp_Dir axis = torus.Axis().Direction();
+            const gp_Pnt centre = torus.Location();
+            const gp_Vec side = across(axis), up = gp_Vec(axis) * torus.MinorRadius();
+            if (side.Magnitude() < kAlong) return Planes{gp_Pln(centre, axis)};
+            if (std::abs(d.Dot(axis)) < kAlong)
+                return Planes{gp_Pln(centre, gp_Dir(side)), gp_Pln(centre.Translated(up), axis),
+                              gp_Pln(centre.Translated(-up), axis)};
+            return std::nullopt;
+        }
+        default: return std::nullopt;
+    }
+}
+std::vector<TopoDS_Face> cut_face(const TopoDS_Face& face, const std::vector<gp_Pln>& planes) {
+    if (planes.empty()) return {face};
+    Bnd_Box box;
+    BRepBndLib::Add(face, box, Standard_False);
+    const double size = std::sqrt(box.SquareExtent());
+    const gp_Pnt low = box.CornerMin(), high = box.CornerMax();
+    const gp_Pnt centre((low.XYZ() + high.XYZ()) / 2);
+    TopTools_ListOfShape args, tools;
+    args.Append(face);
+    for (gp_Pln plane : planes) {
+        if (plane.Distance(centre) > size) continue;
+        plane.SetLocation(centre.Translated(gp_Vec(plane.Axis().Direction()) *
+            -gp_Vec(plane.Location(), centre).Dot(gp_Vec(plane.Axis().Direction()))));
+        tools.Append(BRepBuilderAPI_MakeFace(plane, -size, size, -size, size).Face());
+    }
+    if (tools.IsEmpty()) return {face};
+    BRepAlgoAPI_Splitter split;
+    split.SetArguments(args);
+    split.SetTools(tools);
+    split.Build();
+    if (!split.IsDone()) throw std::runtime_error("face_split_failed");
+    std::vector<TopoDS_Face> pieces;
+    for (TopExp_Explorer it(split.Shape(), TopAbs_FACE); it.More(); it.Next())
+        pieces.push_back(TopoDS::Face(it.Current()));
+    if (pieces.empty()) throw std::runtime_error("face_split_failed");
+    return pieces;
+}
+// A face that only slides along itself sweeps nothing.
+bool slides(const BRepAdaptor_Surface& surface, const gp_Vec& displacement) {
+    if (surface.GetType() == GeomAbs_Plane)
+        return gp_Vec(surface.Plane().Axis().Direction()).Dot(displacement) == 0.0;
+    return surface.GetType() == GeomAbs_Cylinder &&
+           gp_Vec(surface.Cylinder().Axis().Direction()).Crossed(displacement).Magnitude() <=
+               kAlong * displacement.Magnitude();
+}
+struct FacePoint { gp_Pnt at; double forward; };  // forward: outward normal along the move
+std::vector<FacePoint> face_points(const TopoDS_Face& face, const gp_Dir& d) {
+    const BRepAdaptor_Surface surface(face);
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    constexpr int n = 5;
+    std::vector<FacePoint> points;
+    for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+        const gp_Pnt2d uv(u0 + (u1 - u0) * (i + 0.5) / n, v0 + (v1 - v0) * (j + 0.5) / n);
+        if (BRepClass_FaceClassifier(face, uv, Precision::PConfusion()).State() != TopAbs_IN) continue;
+        gp_Pnt p;
+        gp_Vec du, dv;
+        surface.D1(uv.X(), uv.Y(), p, du, dv);
+        gp_Vec normal = du.Crossed(dv);
+        if (normal.Magnitude() < 1e-12) continue;
+        if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+        points.push_back({p, normal.Normalized().Dot(gp_Vec(d))});
+    }
+    return points;
+}
+// The exact sweep is the original solid union the prism of every boundary face that looks
+// along the move: a point that the part passes lies in the part, or ahead of such a face.
+// Faces that look back would only sweep the same space again.
+// Curved faces must not be filtered using sampled normals, unless they were cut at their
+// outline, which leaves each piece looking one way.
+TopoDS_Shape sweep_forward(const TopoDS_Shape& part, const gp_Vec& displacement) {
     // A prism adds its curves to the edges it is swept from: sweep a copy, not the open part.
     const TopoDS_Shape shape = BRepBuilderAPI_Copy(part).Shape();
+    const gp_Dir d(displacement);
     TopoDS_Shape result = shape;
+    std::vector<gp_Pnt> passed;
+    const double least = volume(shape);
+    double most = least;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face face = TopoDS::Face(it.Current());
-        BRepAdaptor_Surface surface(face);
-        if (surface.GetType() == GeomAbs_Plane &&
-            gp_Vec(surface.Plane().Axis().Direction()).Dot(displacement) == 0.0) continue;
-        BRepPrimAPI_MakePrism prism(face, displacement, Standard_False, Standard_True);
-        if (!prism.IsDone() || prism.Shape().IsNull()) throw std::runtime_error("face_prism_failed");
-        const TopoDS_Shape piece = prism.Shape();
-        if (!has_solid(piece)) throw std::runtime_error("face_prism_not_solid");
-        if (!BRepCheck_Analyzer(piece).IsValid()) throw std::runtime_error("face_prism_invalid");
-        result = fuse(result, piece);
+        const BRepAdaptor_Surface surface(face);
+        if (slides(surface, displacement)) continue;
+        const auto outline = outline_planes(surface, d);
+        for (const TopoDS_Face& piece_face : cut_face(face, outline.value_or(std::vector<gp_Pln>()))) {
+            const auto points = face_points(piece_face, d);
+            if (outline && !points.empty() &&
+                std::max_element(points.begin(), points.end(), [](const auto& a, const auto& b) {
+                    return std::abs(a.forward) < std::abs(b.forward); })->forward < 0) continue;
+            BRepPrimAPI_MakePrism prism(piece_face, displacement, Standard_False, Standard_True);
+            if (!prism.IsDone() || prism.Shape().IsNull()) throw std::runtime_error("face_prism_failed");
+            const TopoDS_Shape piece = prism.Shape();
+            if (!has_solid(piece)) throw std::runtime_error("face_prism_not_solid");
+            if (!BRepCheck_Analyzer(piece).IsValid()) throw std::runtime_error("face_prism_invalid");
+            result = fuse(result, piece);
+            most += volume(piece);
+            for (const FacePoint& point : points)
+                for (const double t : {0.1, 0.5, 0.9}) passed.push_back(point.at.Translated(displacement * t));
+        }
+    }
+    // A union can lose some of its parts, or turn inside out, and still be valid.
+    BRepClass3d_SolidClassifier inside(result);
+    inside.PerformInfinitePoint(Precision::Confusion());
+    const double joined = volume(result);
+    if (inside.State() != TopAbs_OUT || joined < least * (1 - 1e-6) || joined > most * (1 + 1e-6))
+        throw std::runtime_error("sweep_fuse_incomplete");
+    for (const gp_Pnt& p : passed) {
+        inside.Perform(p, Precision::Confusion());
+        if (inside.State() == TopAbs_OUT) throw std::runtime_error("sweep_fuse_incomplete");
     }
     return result;
+}
+TopoDS_Shape sweep(const TopoDS_Shape& part, const gp_Vec& displacement) {
+    if (!has_solid(part)) throw std::runtime_error("missing_solid");
+    try {
+        return sweep_forward(part, displacement);
+    } catch (const Standard_Failure&) {
+    } catch (const std::runtime_error&) {
+    }
+    // The way back sweeps the same space, from other faces.
+    gp_Trsf there;
+    there.SetTranslation(displacement);
+    return sweep_forward(BRepBuilderAPI_Transform(part, there, true).Shape(), displacement.Reversed());
 }
 std::string error_message(const Standard_Failure& e) {
     return e.GetMessageString() ? e.GetMessageString() : "kernel_failure";
