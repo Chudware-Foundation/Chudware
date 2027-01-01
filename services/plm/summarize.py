@@ -256,7 +256,7 @@ def summarize_first_version(doc: dict[str, Any] | None, path: str) -> str:
 
 
 _FIRST_VERSION = "First version of "
-_UNCHANGED = frozenset({"", "No changes.", "No design changes."})
+UNCHANGED = frozenset({"", "No changes.", "No design changes."})
 _MAX_NAMED = 3
 
 
@@ -267,7 +267,7 @@ def summarize_project(item_summaries: list[str]) -> str:
     and must not stand in for the entry; the changed ones are listed (real edits
     before first versions) with a count of the rest.
     """
-    changed = [s.strip() for s in item_summaries if (s or "").strip() not in _UNCHANGED]
+    changed = [s.strip() for s in item_summaries if (s or "").strip() not in UNCHANGED]
     if not changed:
         return "No changes."
     if len(changed) == 1:

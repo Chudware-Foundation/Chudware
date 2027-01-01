@@ -30,7 +30,12 @@ enum class PlmPage {
 
 // ---- cached row shapes (parsed from the plm_* envelopes) ----------------------
 
+struct PlmReleaseRow {
+    std::string rev, commit, releasedAt, lifecycle;   // lifecycle: Released | Superseded
+};
+
 struct PlmItemRow {
+    std::vector<PlmReleaseRow> releases;  // oldest first
     std::string itemId, path, kind, docType, partNumber, rev, lifecycle, workingRev;
     std::string change;                  // authoritative working-tree M/A/D/U status
     bool dirty = false;
@@ -38,7 +43,10 @@ struct PlmItemRow {
 
 struct PlmEntryRow {
     std::string commit, kind, scope, authoredAt, author, authorKind, message, summary;
+    std::string releaseItem, releasePath, releaseRev;  // what a release entry released ("" otherwise)
 };
+// What happened, in one line: "Released Base plate, rev A", else the note, else the summary.
+std::string plmEntryHeadline(const PlmEntryRow& e);
 
 struct PlmTaskRow {
     std::string id, title, status, priority, assignee, milestoneId;
@@ -235,6 +243,8 @@ struct PlmHubState {
     std::string histItemFilter;           // item_id ("" = all items) — refetches server-side
     std::string histAuthorFilter;         // author display name ("" = anyone) — client-side
     int         histActor = 0;            // 0 all | 1 people | 2 AI — client-side
+    int         histKind = 0;             // 0 everything | 1 checkpoints | 2 releases — client-side
+    char        histSearch[128] = {};
     std::vector<PlmEntryRow> history;
     unsigned long long historyRevision = 0;
     std::string selectedEntry;

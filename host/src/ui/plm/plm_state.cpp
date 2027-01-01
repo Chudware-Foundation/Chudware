@@ -61,6 +61,10 @@ PlmItemRow parseItem(const nlohmann::json& it) {
     r.workingRev = getStr(it, "working_rev");
     r.change     = getStr(it, "change");
     r.dirty      = it.value("dirty", false);
+    if (auto rel = it.find("releases"); rel != it.end() && rel->is_array())
+        for (const auto& x : *rel)
+            r.releases.push_back({getStr(x, "rev"), getStr(x, "commit"),
+                                  getStr(x, "released_at"), getStr(x, "lifecycle")});
     return r;
 }
 
@@ -75,6 +79,11 @@ PlmEntryRow parseEntry(const nlohmann::json& e) {
         r.authorKind = getStr(*a, "kind");        // "user" | "ai" (history.py §3.4)
     r.message    = getStr(e, "message");
     r.summary    = getStr(e, "summary");
+    if (auto rel = e.find("release"); rel != e.end() && rel->is_object()) {
+        r.releaseItem = getStr(*rel, "item_id");
+        r.releasePath = getStr(*rel, "path");
+        r.releaseRev  = getStr(*rel, "rev");
+    }
     return r;
 }
 

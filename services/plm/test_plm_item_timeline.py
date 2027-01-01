@@ -235,3 +235,95 @@ def test_limit_caps_returned_entries(tmp_path):
         assert len(v.history(limit=1)) == 1
     finally:
         v.close()
+
+
+# ---------------------------------------------------------------------------
+# releases: one event, one entry
+# ---------------------------------------------------------------------------
+
+
+def _release_project(tmp_path):
+    v = Vault.open(tmp_path)
+    _write(tmp_path, "A.step+", _part("Alpha", 3.0))
+    _write(tmp_path, "B.step+", _part("Beta", 5.0))
+    v.checkpoint("two parts")
+    a, b = _item_id(v, "A.step+"), _item_id(v, "B.step+")
+    first = v.release(a, "Ready to machine")
+    second = v.release(b, "Ready to machine")
+    return v, (a, first), (b, second)
+
+
+def test_a_release_is_one_entry_that_names_what_was_released(tmp_path):
+    v, (a, first), (b, second) = _release_project(tmp_path)
+    try:
+        releases = [e for e in v.history() if e["kind"] == hist.KIND_RELEASE]
+        # The entry is the frozen revision, not the bookkeeping commit after it.
+        assert _commits(releases) == [second["release_commit"], first["release_commit"]]
+        assert [e["release"] for e in releases] == [
+            {"item_id": b, "rev": "A", "path": "B.step+"},
+            {"item_id": a, "rev": "A", "path": "A.step+"}]
+        # The limit counts entries the caller sees.
+        assert _commits(v.history(limit=2)) == _commits(releases)
+        assert _commits(v.overview()["recent_entries"])[:3] == _commits(v.history(limit=3))
+        assert all("release" not in e for e in v.history() if e["kind"] != hist.KIND_RELEASE)
+    finally:
+        v.close()
+
+
+def test_item_timeline_and_version_graph_keep_their_answers(tmp_path):
+    v, (a, first), _ = _release_project(tmp_path)
+    try:
+        # Releasing an untouched design changes nothing in it (contract B.6).
+        assert first["commit"] not in _commits(v.history(item_id=a))
+        nodes = {n["commit"]: n for n in v.version_graph()["nodes"]}
+        assert nodes[first["commit"]]["pin"] and not nodes[first["release_commit"]]["pin"]
+        assert nodes[first["release_commit"]]["release"] == {"item_id": a, "rev": "A"}
+    finally:
+        v.close()
+
+
+def test_rpc_replies_carry_entry_changes_and_item_releases(tmp_path):
+    from services.plm import worker_rpc
+    v, (a, first), _ = _release_project(tmp_path)
+    created = v.history(item_id=a)[-1]["commit"]
+    v.close()
+    reply = worker_rpc._plm_history({"path": str(tmp_path), "commit": created}, None)
+    assert [c["path"] for c in reply["entries"][0]["changes"]] == ["A.step+", "B.step+"]
+    rows = worker_rpc._plm_item_list({"path": str(tmp_path)}, None)["items"]
+    released = {r["item_id"]: r["releases"] for r in rows}[a]
+    assert [(r["rev"], r["commit"], r["lifecycle"]) for r in released] == [
+        ("A", first["release_commit"], "Released")]
+
+
+def test_starting_the_next_revision_says_so(tmp_path):
+    v, (a, _), _ = _release_project(tmp_path)
+    try:
+        v.start_new_rev(a)
+        assert v.history(limit=1)[0]["message"] == "Started rev B of A"
+    finally:
+        v.close()
+
+
+def test_release_pin_without_its_marker_is_still_folded(tmp_path, monkeypatch):
+    # Older vaults wrote the second commit with no pin trailer.
+    monkeypatch.setattr(hist, "PIN_TRAILER", "unmarked:")
+    v, (_, first), (_, second) = _release_project(tmp_path)
+    monkeypatch.undo()
+    try:
+        got = [e["commit"] for e in v.history() if e["kind"] == hist.KIND_RELEASE]
+        assert got == [second["release_commit"], first["release_commit"]]
+    finally:
+        v.close()
+
+
+def test_entry_detail_lists_the_changed_items(tmp_path):
+    v, marks = _repro_project(tmp_path)
+    try:
+        detail = v.entry_detail(marks["edit A"])
+        assert [c["path"] for c in detail["changes"]] == ["A.step+"]
+        assert detail["changes"][0]["summary"]
+        assert detail["message"] == "edit A"
+        b = _item_id(v, "B.step+")
+        assert v.entry_detail(marks["edit A"], b)["changes"] == []
+    finally:
+        v.close()

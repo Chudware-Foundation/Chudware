@@ -419,6 +419,10 @@ class Vault:
         difference emits entries from before the item existed, which cannot be
         diffed at all. The oldest surviving entry is therefore the item's
         creation, and every adjacent pair is a valid compare pair.
+
+        A release is stored as two commits (the frozen revision, then the pin that
+        records its id). It is one event, so only the first is an entry, and that
+        entry carries ``release``: what was released and as which revision.
         """
         # The chain is walked lazily so a limited history stops decoding
         # commits as soon as it has its N entries: the scope filter runs on the
@@ -429,12 +433,14 @@ class Vault:
                 if (scope != "all"
                         and hist.scope_from_commit_message(cmeta["message"]) != scope):
                     continue
+                if self._is_release_pin(commit, cmeta):
+                    continue
                 yield commit, cmeta
 
         if item_id is None:
             entries: list[dict[str, Any]] = []
             for commit, cmeta in scoped_chain():
-                entries.append(self._entry_view_light(commit, meta=cmeta))
+                entries.append(self._timeline_entry(commit, meta=cmeta))
                 if limit is not None and len(entries) >= limit:
                     break
             return entries
@@ -464,12 +470,68 @@ class Vault:
             emit = cur_sig is not None and not (
                 parent is not None and parent_sig is not None and parent_sig == cur_sig)
             if emit:
-                entries.append(
-                    self._entry_view_light(commit, item_id=item_id, meta=cmeta))
+                entries.append(self._timeline_entry(commit, item_id=item_id, meta=cmeta))
                 if limit is not None and len(entries) >= limit:
                     break
             cur, cur_sig = parent, parent_sig
         return entries
+
+    def entry_detail(self, commit: str, item_id: str | None = None) -> dict[str, Any]:
+        """One timeline entry plus ``changes``: each item it changed, by name.
+
+        Separate from :meth:`history` because it reads every item's summary at the
+        commit, which a list of a hundred entries has no use for.
+        """
+        entry = self._timeline_entry(commit, item_id=item_id)
+        summaries = self._bind.child_blobs(commit, "items", "summary.txt")
+        changes = []
+        for item in self._manifest_at(commit).get("items", []):
+            text = summaries.get(item["item_id"], b"").decode("utf-8", "replace").strip()
+            if text in summarize.UNCHANGED or (item_id and item["item_id"] != item_id):
+                continue
+            changes.append({"item_id": item["item_id"], "path": item["path"],
+                            "kind": item["kind"], "doc_type": item.get("doc_type") or "",
+                            "summary": text})
+        entry["changes"] = sorted(changes, key=lambda c: c["path"].casefold())
+        return entry
+
+    def _manifest_at(self, commit: str) -> dict[str, Any]:
+        raw = self._bind.read_blob_at(commit, "manifest.json")
+        return manifest.loads_local(raw) if raw else {"items": []}
+
+    def _is_release_pin(self, commit: str, cmeta: dict[str, Any]) -> bool:
+        """Whether *commit* only records a release's id and is no event of its own."""
+        message = cmeta["message"]
+        if hist.pin_from_commit_message(message):
+            return True
+        # Vaults from before the pin trailer: a release that touched no item.
+        parents = cmeta["parents"]
+        return (hist.kind_from_commit_message(message) == hist.KIND_RELEASE
+                and len(parents) == 1
+                and self._bind.entry_at(commit, "items") == self._bind.entry_at(parents[0], "items"))
+
+    def _timeline_entry(self, commit: str, *, item_id: str | None = None,
+                        meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        cmeta = meta if meta is not None else self._bind.commit_meta(commit)
+        entry = self._entry_view_light(commit, item_id=item_id, meta=cmeta)
+        if entry["kind"] == hist.KIND_RELEASE:
+            released = self._released_at(commit, cmeta["parents"])
+            if released is not None:
+                entry["release"] = released
+        return entry
+
+    def _released_at(self, commit: str, parents: list[str]) -> dict[str, str] | None:
+        """The item and revision that first appear as released at *commit*."""
+        def revs(m: dict[str, Any]) -> dict[tuple[str, str], str]:
+            return {(it["item_id"], rr["rev"]): it["path"]
+                    for it in m.get("items", [])
+                    for rr in it.get("released_revs", []) or []}
+
+        before = revs(self._manifest_at(parents[0])) if parents else {}
+        for key, path in revs(self._manifest_at(commit)).items():
+            if key not in before:
+                return {"item_id": key[0], "rev": key[1], "path": path}
+        return None
 
 
     # -- writing -----------------------------------------------------------
@@ -606,7 +668,8 @@ class Vault:
             out = items_mod.start_new_rev(m, item_id)
         except items_mod.ItemRuleError as e:
             raise VaultError(e.reason, e.hint)
-        self._commit_manifest_change(m)
+        self._commit_manifest_change(
+            m, message=f'Started rev {out["working_rev"]} of {Path(out["item"]["path"]).stem}')
         return {"item": items_mod.item_view(out["item"]),
                 "working_rev": out["working_rev"]}
 
@@ -908,7 +971,8 @@ class Vault:
             scope=scope)
         return self._bind.commit_tree(files, emeta)
 
-    def _commit_manifest_change(self, m: dict[str, Any], *, remote_repair: bool = False) -> str:
+    def _commit_manifest_change(self, m: dict[str, Any], *, message: str = "",
+                                remote_repair: bool = False) -> str:
         """Record a manifest change; only explicit remote replacement may repair.
 
         Unreplaced unsafe profiles are stored disabled, with no destination.
@@ -920,10 +984,10 @@ class Vault:
             for profile in m["remotes"]:
                 if profile.pop("credential_repair_required", False):
                     profile["url"] = None
-        files = self._explode_project_into_shadow(m, kind=hist.KIND_AUTO, message="")
+        files = self._explode_project_into_shadow(m, kind=hist.KIND_AUTO, message=message)
         author = _user_author()
         emeta = gitbind.EntryMeta(
-            kind=hist.KIND_AUTO, message="",
+            kind=hist.KIND_AUTO, message=message,
             author_name=author["display"], author_email=f'{author["id"]}@aicad.local',
         )
         commit = self._bind.commit_tree(files, emeta)
@@ -1010,10 +1074,11 @@ class Vault:
         return self.save(hist.KIND_RESTORE, message=f"Restored to {when}", item_id=item_id)
 
     def _readable_when(self, commit: str) -> str:
-        """A plain-language description of a history point (no hash surfaced)."""
+        """A plain-language description of a history point (no hash surfaced), in local
+        time like the History page."""
         try:
             cmeta = self._bind.commit_meta(commit)
-            return time.strftime("%d %b %Y, %H:%M", time.gmtime(cmeta["authored_at"]))
+            return time.strftime("%d %b %Y, %H:%M", time.localtime(cmeta["authored_at"]))
         except Exception:
             return "an earlier version"
 

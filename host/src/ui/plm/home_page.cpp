@@ -259,8 +259,7 @@ void drawActivity() {
                                ImVec2(mn.x + w + metrics::px(6), mn.y + h), 6.0f);
         plmDrawAvatar(dl, e.author, ImVec2(mn.x + r, mn.y + h * 0.5f), r);
         const float tx = mn.x + r * 2.0f + metrics::px(10);
-        const std::string what = !e.message.empty() ? e.message
-                               : !e.summary.empty() ? e.summary : std::string("Saved");
+        const std::string what = plmEntryHeadline(e);
         plmTextAt(dl, nullptr, ImVec2(tx, mn.y + metrics::px(5)), Palette::toU32(palette.text),
                   what, mn.x + w - tx);
         const char* kind = e.kind == "release" ? "released" : e.kind == "restore" ? "restored"

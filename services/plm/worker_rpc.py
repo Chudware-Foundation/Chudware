@@ -125,7 +125,8 @@ def _plm_history(params: dict, _emit: Callable) -> dict:
         limit = int((params or {}).get("limit") or 0) or None
         scope = str((params or {}).get("scope", "design") or "design")
         commit = str((params or {}).get("commit") or "")
-        entries = [v._entry_view_light(commit, item_id=item_id)] if commit else v.history(item_id, limit, scope=scope)
+        entries = ([v.entry_detail(commit, item_id)] if commit
+                   else v.history(item_id, limit, scope=scope))
         thumb_dir = str((params or {}).get("thumb_dir", "") or "")
         if thumb_dir:
             td = Path(thumb_dir)
@@ -243,6 +244,11 @@ def _plm_item_list(params: dict, _emit: Callable) -> dict:
             view = items_mod.item_view(it)
             view["dirty"] = it["item_id"] in dirty
             view["change"] = changes[it["item_id"]]
+            view["releases"] = [
+                {"rev": rr["rev"], "commit": rr.get("commit") or "",
+                 "released_at": rr.get("released_at") or "",
+                 "lifecycle": rr.get("lifecycle") or ""}
+                for rr in it.get("released_revs", []) or []]
             out.append(view)
         return {"ok": True, "items": out, "untracked": untracked}
     return _with_vault(params, run)

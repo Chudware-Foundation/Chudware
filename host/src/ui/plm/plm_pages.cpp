@@ -943,44 +943,206 @@ void plmDrawFilesPage(AppState& st) {
 
 // ---- History ------------------------------------------------------------------
 
-void plmDrawHistoryPage(AppState& st) {
-    auto& H = g_plmHub;
-    const float S = ui::uiScale;
-    plmEnsureHistory(st);
-    plmEnsureItems(st);   // the item filter draws its choices from the Files rows
+std::string plmEntryHeadline(const PlmEntryRow& e) {
+    if (!e.releaseRev.empty())
+        return "Released " + plmItemName(e.releasePath) + ", rev " + e.releaseRev;
+    if (!e.message.empty()) return e.message;
+    const bool unchanged = e.summary.empty() || e.summary == "No changes." ||
+                           e.summary == "No design changes.";
+    if (unchanged) return "Saved";
+    return e.summary.back() == '.' ? e.summary.substr(0, e.summary.size() - 1) : e.summary;
+}
 
+namespace {
 
-    dimText("Select a version to restore the whole project. Filters only change what appears in this list.");
-    static const char* kScope[] = {"Design", "Planning", "All"};
-    if (ui::kit::segmented("##hist_scope", kScope, 3, &H.histScope))
-        H.histGen = -1;
-    // Live filters: item narrows the fetch itself (plm_history filters by item_id
-    // server-side); person and AI-vs-human apply to the cached rows. Every choice
-    // is derived from cached rows — nothing invented.
-    if (H.histActor || !H.histItemFilter.empty() || !H.histAuthorFilter.empty()) {
-        if (kit::secondaryButton("Clear filters")) {
-            H.histActor = 0;
-            H.histItemFilter.clear();
-            H.histAuthorFilter.clear();
-            H.histGen = -1;
+// One item an entry changed (plm_history {commit}).
+struct ChangeRow {
+    std::string itemId, path, kind, docType, summary;
+    std::string since;            // answer to "Compare with now" ("" = not asked)
+    bool        sincePending = false;
+};
+
+// The selected entry's own details, fetched when it is selected.
+struct EntryDetail {
+    std::string commit, head, err;
+    int         gen = -1;
+    bool        loading = false;
+    std::vector<ChangeRow> changes;
+};
+EntryDetail s_detail;
+
+void ensureEntryDetail(AppState& st, const std::string& commit) {
+    auto& D = s_detail;
+    const int gen = g_plmHub.generation;
+    if (D.commit == commit && D.gen == gen) return;
+    D = EntryDetail{};
+    D.commit = commit;
+    D.gen = gen;
+    D.loading = true;
+    nlohmann::json p = pathParam(st);
+    p["commit"] = commit;
+    st.rpc.call("plm_history", p, [commit, gen](const core::RpcResult& r) {
+        auto& D = s_detail;
+        if (D.commit != commit || D.gen != gen) return;
+        D.loading = false;
+        if (!plmOk(r, D.err)) return;
+        D.head = r.result.value("head", "");
+        const auto entries = r.result.find("entries");
+        if (entries == r.result.end() || !entries->is_array() || entries->empty()) return;
+        const auto changes = entries->front().find("changes");
+        if (changes == entries->front().end() || !changes->is_array()) return;
+        for (const auto& c : *changes)
+            D.changes.push_back({c.value("item_id", ""), c.value("path", ""), c.value("kind", ""),
+                                 c.value("doc_type", ""), c.value("summary", "")});
+    });
+}
+
+// How one item at the selected entry differs from the same item today, in words.
+void compareWithNow(AppState& st, ChangeRow& row) {
+    auto& D = s_detail;
+    row.sincePending = true;
+    nlohmann::json p = pathParam(st);
+    p["item_id"] = row.itemId;
+    p["commit_a"] = D.commit;
+    p["commit_b"] = D.head;
+    const std::string commit = D.commit, item = row.itemId;
+    st.rpc.call("plm_compare", p, [commit, item](const core::RpcResult& r) {
+        if (s_detail.commit != commit) return;
+        for (auto& c : s_detail.changes) {
+            if (c.itemId != item) continue;
+            c.sincePending = false;
+            std::string err;
+            if (!plmOk(r, err)) { c.since = err; return; }
+            const std::string sum = r.result.value("summary", "");
+            c.since = sum.empty() || sum == "No changes." || sum == "No design changes."
+                ? "Nothing has changed in it since." : "Since then: " + sum;
         }
-        for (const auto& it : H.items)
-            if (it.itemId == H.histItemFilter) dimText("Showing changes to %s", it.path.c_str());
+    });
+}
+
+void restoreProject(AppState& st, const std::string& commit) {
+    g_plmHub.busy = true;
+    nlohmann::json p = pathParam(st);
+    p["commit"] = commit;
+    st.rpc.call("plm_restore", p, [&st](const core::RpcResult& r) {
+        g_plmHub.busy = false;
+        std::string h;
+        if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
+        g_plmHub.selectedEntry.clear();
+        st.toast(ui::ToastLevel::Success, "Restored and saved as the latest version");
+        plmInvalidate();
+    });
+}
+
+std::tm localDay(const std::string& iso) {
+    const std::time_t t = (std::time_t)plmIsoToUnix(iso);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    return tm;
+}
+
+// "Today", "Yesterday", "December 27", "December 27, 2025".
+std::string dayHeading(const std::tm& day) {
+    std::tm now{};
+    const std::time_t t = std::time(nullptr);
+#ifdef _WIN32
+    localtime_s(&now, &t);
+#else
+    localtime_r(&t, &now);
+#endif
+    if (day.tm_year == now.tm_year && day.tm_yday == now.tm_yday) return "Today";
+    std::tm y = now;
+    y.tm_mday -= 1;
+    y.tm_isdst = -1;
+    std::mktime(&y);
+    if (day.tm_year == y.tm_year && day.tm_yday == y.tm_yday) return "Yesterday";
+    char buf[48];
+    std::strftime(buf, sizeof(buf), day.tm_year == now.tm_year ? "%B %d" : "%B %d, %Y", &day);
+    std::string out = buf;
+    if (const size_t z = out.find(" 0"); z != std::string::npos) out.erase(z + 1, 1);
+    return out;
+}
+
+std::string clockTime(const std::string& iso) {
+    const std::tm tm = localDay(iso);
+    char buf[16];
+    std::strftime(buf, sizeof(buf), "%H:%M", &tm);
+    return buf;
+}
+
+bool containsNoCase(const std::string& hay, const char* needle) {
+    const std::string n = needle;
+    return std::search(hay.begin(), hay.end(), n.begin(), n.end(), [](char a, char b) {
+        return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+    }) != hay.end();
+}
+
+bool entryPasses(const PlmEntryRow& e) {
+    const auto& H = g_plmHub;
+    if (H.histKind == 1 && e.kind != "checkpoint") return false;
+    if (H.histKind == 2 && e.kind != "release") return false;
+    if (!H.histAuthorFilter.empty() && e.author != H.histAuthorFilter) return false;
+    if (H.histActor == 1 && e.authorKind == "ai") return false;
+    if (H.histActor == 2 && e.authorKind != "ai") return false;
+    return !H.histSearch[0] || containsNoCase(plmEntryHeadline(e), H.histSearch) ||
+           containsNoCase(e.message, H.histSearch) || containsNoCase(e.summary, H.histSearch) ||
+           containsNoCase(e.author, H.histSearch);
+}
+
+// Entries nobody named: automatic saves and checkpoints that changed no design.
+bool entryIsQuiet(const PlmEntryRow& e) {
+    if (e.scope == "planning" || e.kind == "release") return false;
+    return e.message.empty() || e.message == "No design changes.";
+}
+
+void clearHistoryFilters() {
+    auto& H = g_plmHub;
+    H.histItemFilter.clear();
+    H.histAuthorFilter.clear();
+    H.histActor = H.histKind = H.histScope = 0;
+    H.histSearch[0] = '\0';
+    H.histGen = -1;
+}
+
+void drawHistoryFilters() {
+    auto& H = g_plmHub;
+    static const char* kKinds[] = {"Everything", "Checkpoints", "Releases"};
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    float kindsW = 0.0f;
+    for (const char* k : kKinds) kindsW = std::max(kindsW, ImGui::CalcTextSize(k).x);
+    kindsW = 3.0f * (kindsW + 2.0f * kit::padX());
+    const float filterW = metrics::px(110);
+    const bool oneRow = avail >= kindsW + filterW + metrics::px(200) + gap * 2.0f;
+    ImGui::SetNextItemWidth(oneRow ? avail - kindsW - filterW - gap * 2.0f
+                                   : avail - filterW - gap);
+    ImGui::InputTextWithHint("##hist_search", "Search history", H.histSearch,
+                             sizeof(H.histSearch));
+    if (oneRow) {
+        ImGui::SameLine();
+        (void)kit::segmented("##hist_kind", kKinds, 3, &H.histKind, kindsW);
     }
-    if (ui::kit::disclosure("Filter by file or author")) {
+    ImGui::SameLine();
+    const int active = (H.histScope != 0) + (H.histActor != 0) + !H.histAuthorFilter.empty() +
+                       !H.histItemFilter.empty();
+    if (kit::popoverBegin("##hist_filters", "Filters", "filter_funnel", active)) {
+        ImGui::Dummy(ImVec2(metrics::px(300), 0));
         static unsigned long long itemRevision = ~0ULL, authorRevision = ~0ULL;
         static std::vector<std::string> itemNames, authorNames;
         if (itemRevision != H.itemsRevision) {
             itemRevision = H.itemsRevision;
-            itemNames.assign(1, "All items");
-            itemNames.reserve(H.items.size() + 1);
+            itemNames.assign(1, "All files");
             for (const auto& item : H.items) itemNames.push_back(item.path);
         }
-        int selectedItem = 0;
+        int item = 0;
         for (size_t i = 0; i < H.items.size(); ++i)
-            if (H.items[i].itemId == H.histItemFilter) { selectedItem = (int)i + 1; break; }
-        if (ui::kit::fieldCombo("##hist_item", "Item", &selectedItem, itemNames)) {
-            H.histItemFilter = selectedItem > 0 ? H.items[(size_t)selectedItem - 1].itemId : "";
+            if (H.items[i].itemId == H.histItemFilter) { item = (int)i + 1; break; }
+        if (kit::fieldCombo("##hist_item", "File", &item, itemNames)) {
+            H.histItemFilter = item > 0 ? H.items[(size_t)item - 1].itemId : "";
             H.histGen = -1;
         }
         if (authorRevision != H.historyRevision) {
@@ -991,154 +1153,254 @@ void plmDrawHistoryPage(AppState& st) {
             authorNames.assign(1, "Anyone");
             authorNames.insert(authorNames.end(), authors.begin(), authors.end());
         }
-        const auto author = std::find(authorNames.begin() + 1, authorNames.end(), H.histAuthorFilter);
-        int selectedAuthor = author == authorNames.end() ? 0 : (int)(author - authorNames.begin());
-        if (ui::kit::fieldCombo("##hist_author", "Author", &selectedAuthor, authorNames))
-            H.histAuthorFilter = selectedAuthor > 0 ? authorNames[(size_t)selectedAuthor] : "";
+        const auto author = std::find(authorNames.begin(), authorNames.end(), H.histAuthorFilter);
+        int who = author == authorNames.end() ? 0 : (int)(author - authorNames.begin());
+        if (kit::fieldCombo("##hist_author", "Person", &who, authorNames))
+            H.histAuthorFilter = who > 0 ? authorNames[(size_t)who] : "";
         static const char* kActor[] = {"All", "People", "AI"};
-        const float actorW = 3.0f * (ImGui::CalcTextSize("People").x + 2.0f * ui::kit::padX());
-        (void)ui::kit::segmented("##hist_actor", kActor, 3, &H.histActor, actorW);
+        (void)kit::fieldEnum("##hist_actor", "Made by", &H.histActor, kActor, 3);
+        static const char* kScope[] = {"Designs", "Planning", "Both"};
+        if (kit::fieldEnum("##hist_scope", "Changes to", &H.histScope, kScope, 3)) H.histGen = -1;
+        if (active && kit::secondaryButton("Clear filters")) clearHistoryFilters();
+        kit::popoverEnd();
     }
-    ImGui::Separator();
-    ImGui::Spacing();
+    if (!oneRow) (void)kit::segmented("##hist_kind", kKinds, 3, &H.histKind);
+    // A file filter often arrives from another page, so it stays in plain sight.
+    if (!H.histItemFilter.empty()) {
+        std::string name = "one file";
+        for (const auto& it : H.items)
+            if (it.itemId == H.histItemFilter) { name = plmItemName(it.path); break; }
+        kit::chip(("Only " + name).c_str(), kit::Tone::Accent);
+        ImGui::SameLine();
+        if (kit::iconButton("##clear_item", "cancel_x", "Show every file again", true,
+                            kit::Tone::Neutral, metrics::px(22))) {
+            H.histItemFilter.clear();
+            H.histGen = -1;
+        }
+    }
+}
 
-    // Header + scope toggle stay pinned; the timeline scrolls below.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::BeginChild("##hist_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
-    ImGui::PopStyleVar();
-    if (!H.histErr.empty()) { plmError(H.histErr); ImGui::EndChild(); return; }
-    if (H.histLoading || H.histGen == -1) { plmSpinner("Loading"); ImGui::EndChild(); return; }
-    if (H.history.empty()) {
-        plmEmptyState("[~]", "No history yet", "Save a checkpoint to start tracking.");
-        ImGui::EndChild();
+struct TimelineRow { std::string title, sub, chip; kit::Tone tone; std::string author; bool selected; };
+
+// One line of the timeline; returns true when clicked. An empty author draws a folded group.
+bool timelineRow(AppState& st, const char* id, const TimelineRow& r) {
+    const float lineH = ImGui::GetTextLineHeight();
+    const float h = lineH * 2.0f + metrics::px(16), rad = metrics::px(15);
+    const bool clicked = kit::rowBegin(id, h, r.selected);
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 c(mn.x + metrics::px(10) + rad, (mn.y + mx.y) * 0.5f);
+    if (r.author.empty())
+        plmDrawIcon(dl, "save", c, metrics::px(18), Palette::toU32(palette.textDim));
+    else
+        plmDrawAvatar(dl, r.author, c, rad);
+    float right = mx.x - metrics::px(12);
+    if (!r.chip.empty()) {
+        const float w = ImGui::CalcTextSize(r.chip.c_str()).x + metrics::U(3.0f);
+        ImGui::SetCursorScreenPos(ImVec2(right - w, c.y - (lineH + metrics::U(1.0f)) * 0.5f));
+        kit::chip(r.chip.c_str(), r.tone);
+        right -= w + metrics::px(10);
+    }
+    const float x = c.x + rad + metrics::px(12);
+    plmTextAt(dl, st.fonts.medium, ImVec2(x, mn.y + metrics::px(7)),
+              Palette::toU32(palette.text), r.title, right - x);
+    plmTextAt(dl, nullptr, ImVec2(x, mn.y + metrics::px(9) + lineH),
+              Palette::toU32(palette.textDim), r.sub, right - x);
+    kit::rowEnd();
+    return clicked;
+}
+
+void drawTimeline(AppState& st) {
+    auto& H = g_plmHub;
+    static std::set<std::string> opened;   // folded runs the user expanded, by first entry
+    std::vector<const PlmEntryRow*> rows;
+    for (const auto& e : H.history) if (entryPasses(e)) rows.push_back(&e);
+    if (rows.empty()) {
+        if (kit::emptyState("history", "Nothing matches", "No version fits these filters.",
+                            "Clear filters"))
+            clearHistoryFilters();
         return;
     }
+    if (std::none_of(rows.begin(), rows.end(),
+                     [&](const PlmEntryRow* e) { return e->commit == H.selectedEntry; }))
+        H.selectedEntry = rows.front()->commit;
 
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float lineX = ImGui::GetCursorScreenPos().x + 9 * S;
-    ImU32 lineCol = ImGui::ColorConvertFloat4ToU32(
-        ImVec4(palette.border[0], palette.border[1], palette.border[2], palette.border[3]));
-    float prevY = -1.0f;
-    // client-side row filters (person, AI-vs-human) over the cached fetch
-    auto passes = [&](const PlmEntryRow& e) {
-        if (!H.histAuthorFilter.empty() && e.author != H.histAuthorFilter)
-            return false;
-        if (H.histActor == 1 && e.authorKind == "ai") return false;
-        if (H.histActor == 2 && e.authorKind != "ai") return false;
-        return true;
+    const auto drawEntry = [&](const PlmEntryRow& e) {
+        TimelineRow r{plmEntryHeadline(e), e.author + ", " + clockTime(e.authoredAt), "",
+                      kit::Tone::Neutral, e.author.empty() ? "?" : e.author,
+                      H.selectedEntry == e.commit};
+        if (e.kind == "release")         { r.chip = "Release";    r.tone = kit::Tone::Ok; }
+        else if (e.kind == "restore")    { r.chip = "Restore";    r.tone = kit::Tone::Info; }
+        else if (e.kind == "checkpoint") { r.chip = "Checkpoint"; r.tone = kit::Tone::Accent; }
+        if (timelineRow(st, e.commit.c_str(), r)) H.selectedEntry = e.commit;
     };
-    size_t matched = 0;
-    static std::set<std::string> expandedNoChangeRuns;
-    auto noChange = [](const PlmEntryRow& entry) {
-        return entry.scope != "planning" && entry.kind != "release" &&
-            entry.summary == "No design changes." &&
-            (entry.message.empty() || entry.message == entry.summary);
-    };
-    size_t expandedUntil = 0;
-    for (size_t index = 0; index < H.history.size(); ++index) {
-        const auto& e = H.history[index];
-        if (!passes(e)) continue;
-        if (index >= expandedUntil && noChange(e)) {
-            size_t end = index + 1;
-            while (end < H.history.size() && noChange(H.history[end]) &&
-                   passes(H.history[end])) ++end;
-            if (end - index > 1) {
-                const std::string key = st.plmProjectPath() + ":" + e.commit;
-                const bool open = expandedNoChangeRuns.count(key) != 0;
-                ImGui::PushID(e.commit.c_str());
-                const std::string label = (open ? "Hide " : "Show ") +
-                    std::to_string(end - index) + " checkpoints · No design changes";
-                if (ui::kit::secondaryButton(label.c_str())) {
-                    if (open) expandedNoChangeRuns.erase(key);
-                    else expandedNoChangeRuns.insert(key);
-                }
-                ImGui::PopID();
-                if (!open) {
-                    matched += end - index;
-                    index = end - 1;
-                    continue;
-                }
-                expandedUntil = end;
-            }
-        }
-        ++matched;
-        ImGui::PushID(e.commit.c_str());
-        bool sel = (H.selectedEntry == e.commit);
-        bool rel = (e.kind == "release");
-
-        ImGui::Indent(26 * S);
-        float cardTop = ImGui::GetCursorScreenPos().y;
-        const float* htint = rel ? palette.statusOk
-                           : (e.scope == "planning" ? palette.statusWarn : palette.accent);
-        plmCardBegin("##hrow", sel, 8.0f, 4.0f, htint, 0.13f);
-        if (rel) {
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImVec4(palette.statusOk[0], palette.statusOk[1], palette.statusOk[2], 1.0f));
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("[Release]");
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                        ImVec2(ImGui::GetStyle().ItemSpacing.x, metrics::px(2)));
+    int year = -1, yday = -1;
+    for (size_t i = 0; i < rows.size();) {
+        const std::tm day = localDay(rows[i]->authoredAt);
+        if (day.tm_year != year || day.tm_yday != yday) {
+            if (year >= 0) ImGui::Dummy(ImVec2(0, metrics::px(10)));
+            year = day.tm_year; yday = day.tm_yday;
+            ImGui::PushFont(st.fonts.medium);
+            ImGui::PushStyleColor(ImGuiCol_Text, kit::toneVec(kit::Tone::Neutral));
+            ImGui::TextUnformatted(dayHeading(day).c_str());
             ImGui::PopStyleColor();
-            ImGui::SameLine();
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0, metrics::px(2)));
         }
-        else if (e.kind == "auto") {
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImVec4(palette.textDim[0], palette.textDim[1], palette.textDim[2], 0.85f));
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("save");
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
+        // A run of unnamed saves within the day folds into one line.
+        size_t end = i;
+        while (end < rows.size() && entryIsQuiet(*rows[end])) {
+            const std::tm d = localDay(rows[end]->authoredAt);
+            if (d.tm_year != year || d.tm_yday != yday) break;
+            ++end;
         }
-        std::string headline = !e.message.empty() ? e.message
-                             : (!e.summary.empty() ? e.summary : "(saved)");
-        plmItemTitle(headline, nullptr, /*alignFrame=*/rel || e.kind == "auto");
-        dimText("%s  \xc2\xb7  %s", e.author.c_str(), plmNiceTime(e.authoredAt).c_str());
-        if (sel) {
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                ImVec4(palette.button[0], palette.button[1], palette.button[2], 0.8f));
-            if (plmConfirmAction(e.commit.c_str(), "Restore project...",
-                    "Replace the working files for the entire project with this version? "
-                    "Save a checkpoint first to keep your current changes. Earlier history stays available.",
-                    "Restore project")) {
-                H.busy = true;
-                nlohmann::json p = pathParam(st);
-                p["commit"] = e.commit;
-                st.rpc.call("plm_restore", p, [&st](const core::RpcResult& r) {
-                    g_plmHub.busy = false;
-                    std::string h; if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
-                    st.toast(ui::ToastLevel::Success, "Restored — saved as the latest version");
-                    plmInvalidate();
-                });
-            }
-            ImGui::PopStyleColor();
+        if (end - i < 2) { drawEntry(*rows[i]); ++i; continue; }
+        const std::string key = rows[i]->commit;
+        const bool open = opened.count(key) != 0;
+        const std::string from = clockTime(rows[end - 1]->authoredAt);
+        const std::string to = clockTime(rows[i]->authoredAt);
+        TimelineRow fold{plmCount((int)(end - i), "automatic save", "automatic saves"),
+                         (from == to ? from : from + " to " + to) +
+                             (open ? ", click to fold" : ", click to show"),
+                         "", kit::Tone::Neutral, "", false};
+        if (timelineRow(st, ("fold" + key).c_str(), fold)) {
+            if (open) opened.erase(key); else opened.insert(key);
         }
-        bool clicked = plmCardEnd();
-        ImGui::Unindent(26 * S);
-
-        // timeline node + connector, centred on the card we just drew. plmCardEnd
-        // appends a 4px gap Dummy, so the card bottom is the cursor minus that gap.
-        float cardBot = ImGui::GetCursorScreenPos().y - 4 * S;
-        float midY = (cardTop + cardBot) * 0.5f;
-        if (prevY >= 0) dl->AddLine(ImVec2(lineX, prevY), ImVec2(lineX, midY), lineCol, 2 * S);
-        ImU32 dotCol = ImGui::ColorConvertFloat4ToU32(rel
-            ? ImVec4(palette.statusOk[0], palette.statusOk[1], palette.statusOk[2], 1.0f)
-            : ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 0.85f));
-        dl->AddCircleFilled(ImVec2(lineX, midY), 5 * S, dotCol);
-        prevY = midY;
-
-        if (clicked) H.selectedEntry = sel ? "" : e.commit;
-        ImGui::PopID();
+        if (open) {
+            ImGui::Indent(metrics::px(18));
+            for (size_t k = i; k < end; ++k) drawEntry(*rows[k]);
+            ImGui::Unindent(metrics::px(18));
+        }
+        i = end;
     }
-    if (matched == 0)
-        plmEmptyState("history", "No matching entries",
-                      "Nothing in this scope matches the item, person and AI "
-                      "filters. Loosen a filter to see more history.");
+    ImGui::PopStyleVar();
+}
+
+void drawChangeRow(AppState& st, ChangeRow& c) {
+    ImGui::PushID(c.itemId.c_str());
+    const float pic = metrics::px(56);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    plmDrawThumb(st, ImGui::GetWindowDrawList(), c.path, c.docType, c.kind, p,
+                 ImVec2(p.x + pic * 1.25f, p.y + pic));
+    ImGui::Dummy(ImVec2(pic * 1.25f, pic));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s as it looks today", plmItemName(c.path).c_str());
+    ImGui::SameLine(0.0f, metrics::px(12));
+    ImGui::BeginGroup();
+    ImGui::PushFont(st.fonts.medium);
+    ImGui::TextUnformatted(plmItemName(c.path).c_str());
+    ImGui::PopFont();
+    kit::itemTooltip(c.path.c_str());
+    kit::dimText(c.summary.c_str());
+    if (c.sincePending) {
+        kit::spinner("Comparing");
+    } else if (!c.since.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(c.since.c_str());
+        ImGui::PopTextWrapPos();
+    } else if (s_detail.head != s_detail.commit && kit::secondaryButton("Compare with now")) {
+        compareWithNow(st, c);
+    }
+    ImGui::EndGroup();
+    kit::gapRow();
+    ImGui::PopID();
+}
+
+void drawEntryDetail(AppState& st) {
+    auto& H = g_plmHub;
+    const auto it = std::find_if(H.history.begin(), H.history.end(), [&](const PlmEntryRow& e) {
+        return e.commit == H.selectedEntry;
+    });
+    if (it == H.history.end()) return;
+    const PlmEntryRow& e = *it;
+    ensureEntryDetail(st, e.commit);
+    plmBoxBegin("##entry", nullptr);
+    ImGui::PushFont(st.fonts.h2);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(plmEntryHeadline(e).c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    kit::dimText((e.author + ". " + dayHeading(localDay(e.authoredAt)) + " at " + clockTime(e.authoredAt)).c_str());
+    if (!e.releaseRev.empty() && !e.message.empty()) {
+        kit::gapRow();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(e.message.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    kit::gapRow();
+    if (plmConfirmAction("restore", "Restore this version...",
+            "Put every file in the project back to how it was at this point? Save a checkpoint "
+            "first to keep your current changes. Nothing is lost: the versions in between stay "
+            "in History.", "Restore project"))
+        restoreProject(st, e.commit);
+    kit::gapSection();
+    ImGui::PushFont(st.fonts.medium);
+    ImGui::TextUnformatted("What changed");
+    ImGui::PopFont();
+    kit::gapRow();
+    auto& D = s_detail;
+    if (!D.loading && D.err.empty() && D.changes.empty() && !e.releaseItem.empty()) {
+        // A release usually changes nothing in the design; show what was frozen anyway.
+        ChangeRow frozen{e.releaseItem, e.releasePath, "", "",
+                         "The design itself did not change. Releasing froze it as it was."};
+        for (const auto& item : H.items)
+            if (item.itemId == e.releaseItem) { frozen.kind = item.kind; frozen.docType = item.docType; }
+        D.changes.push_back(std::move(frozen));
+    }
+    if (D.loading) kit::spinner("Reading this version");
+    else if (!D.err.empty()) plmError(D.err);
+    else if (D.changes.empty())
+        kit::dimText(e.scope == "planning" ? "Only planning changed: tasks, issues or milestones."
+                                          : "No design was different from the version before.");
+    else for (auto& c : D.changes) drawChangeRow(st, c);
+    plmBoxEnd();
+}
+
+}  // namespace
+
+void plmDrawHistoryPage(AppState& st) {
+    auto& H = g_plmHub;
+    plmEnsureHistory(st);
+    plmEnsureItems(st);   // names for the file filter
+
+    drawHistoryFilters();
+    ImGui::Dummy(ImVec2(0, metrics::px(6)));
+    if (!H.histErr.empty()) { plmError(H.histErr); return; }
+    if (H.history.empty() && (H.histLoading || H.histGen == -1)) {
+        plmSpinner("Reading history");
+        return;
+    }
+    if (H.history.empty()) {
+        plmEmptyState("history", "No history yet",
+                      "Save a design or a checkpoint and it appears here.");
+        return;
+    }
+    // Side by side when there is room; otherwise the details follow the timeline.
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const bool wide = avail.x >= metrics::px(760);
+    const float gap = metrics::px(16);
+    const float listW = wide ? (avail.x - gap) * 0.54f : avail.x;
+    const float listH = wide ? avail.y : avail.y * 0.55f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##hist_list", ImVec2(listW, listH));
+    drawTimeline(st);
     ImGui::EndChild();
+    if (wide) ImGui::SameLine(0.0f, gap);
+    else ImGui::Dummy(ImVec2(0, metrics::px(6)));
+    ImGui::BeginChild("##hist_detail", ImVec2(0, 0));
+    drawEntryDetail(st);
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
 }
 
 // ---- Releases -----------------------------------------------------------------
 
 namespace {
-static std::string s_releaseItem;   // item whose release form is open
-static char        s_releaseNote[256] = {};
+std::string s_releaseItem;   // item whose release popup is open
+char        s_releaseNote[256] = {};
+char        s_releaseSearch[96] = {};
 
 void doRelease(AppState& st, const std::string& itemId, bool confirm) {
     auto& H = g_plmHub;
@@ -1146,128 +1408,224 @@ void doRelease(AppState& st, const std::string& itemId, bool confirm) {
     H.busy = true; H.actionErr.clear();
     nlohmann::json p = pathParam(st);
     p["item_id"] = itemId;
-    p["message"] = s_releaseNote;
+    // Left empty, the note is drafted from what changed, unless this project drafts nothing.
+    p["message"] = !s_releaseNote[0] && H.overview.aiMode == "manual" ? "Released" : s_releaseNote;
     p["confirm"] = confirm;
     st.rpc.call("plm_release", p, [&st](const core::RpcResult& r) {
         auto& H = g_plmHub;
         H.busy = false;
         if (!plmOk(r, H.actionErr)) return;
-        std::string rev = r.result.value("rev", "");
-        st.toast(ui::ToastLevel::Success, "Released revision " + rev);
+        st.toast(ui::ToastLevel::Success, "Released revision " + r.result.value("rev", ""));
         s_releaseItem.clear(); s_releaseNote[0] = '\0';
         plmInvalidate();
     });
 }
-}  // namespace
 
+void startNextRevision(AppState& st, const std::string& itemId) {
+    auto& H = g_plmHub;
+    if (H.busy) return;
+    H.busy = true; H.actionErr.clear();
+    nlohmann::json p = pathParam(st);
+    p["item_id"] = itemId;
+    p["start_new_rev"] = true;
+    st.rpc.call("plm_item_set", p, [&st](const core::RpcResult& r) {
+        auto& H = g_plmHub;
+        H.busy = false;
+        std::string err;
+        if (!plmOk(r, err)) { st.toast(ui::ToastLevel::Error, err); return; }
+        st.toast(ui::ToastLevel::Success,
+                 "Revision " + r.result.value("working_rev", "") + " started. You can edit again.");
+        plmInvalidate();
+    });
+}
+
+const PlmReleaseRow* currentRelease(const PlmItemRow& it) {
+    for (auto r = it.releases.rbegin(); r != it.releases.rend(); ++r)
+        if (r->lifecycle == "Released") return &*r;
+    return nullptr;
+}
+
+void openEntry(const std::string& commit) {
+    clearHistoryFilters();
+    g_plmHub.selectedEntry = commit;
+    g_plmHub.page = PlmPage::History;
+}
+
+void releasePopup(AppState& st, const PlmItemRow& it) {
+    auto& H = g_plmHub;
+    // Hangs from the button that opened it, right edges aligned.
+    const ImVec2 below(ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + metrics::px(4));
+    ImGui::SetNextWindowPos(below, ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(metrics::px(400), 0));
+    if (!ImGui::BeginPopup("##release")) return;
+    if (s_releaseItem != it.itemId) ImGui::CloseCurrentPopup();   // it went through
+    ImGui::PushFont(st.fonts.h2);
+    ImGui::TextUnformatted(("Release " + plmItemName(it.path) + ", rev " + it.workingRev).c_str());
+    ImGui::PopFont();
+    kit::dimText("Releasing locks this revision so everyone builds the same thing. To change it "
+                 "later, start the next revision.");
+    kit::gapRow();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##note", "Note, such as \"Ready to machine\" (optional)",
+                             s_releaseNote, sizeof(s_releaseNote));
+    if (!H.actionErr.empty()) {
+        kit::gapRow();
+        kit::inlineStatus(H.actionErr.c_str(), kit::Tone::Warn);
+        kit::dimText("You can fix this first, or release it as it is.");
+    }
+    kit::gapSection();
+    if (H.actionErr.empty()) {
+        if (kit::primaryButton(("Release rev " + it.workingRev).c_str(), !H.busy, "Releasing"))
+            doRelease(st, it.itemId, false);
+    } else if (kit::primaryButton("Release anyway", !H.busy, "Releasing")) {
+        doRelease(st, it.itemId, true);
+    }
+    ImGui::SameLine();
+    if (kit::secondaryButton("Cancel")) ImGui::CloseCurrentPopup();
+    if (H.busy) { ImGui::SameLine(); kit::spinner("Releasing"); }
+    ImGui::EndPopup();
+}
+
+// Picture, name, where it stands, and the one thing to do next.
+void releaseRow(AppState& st, const PlmItemRow& it) {
+    auto& H = g_plmHub;
+    ImGui::PushID(it.itemId.c_str());
+    const float lineH = ImGui::GetTextLineHeight(), pic = metrics::px(48);
+    const float h = pic + metrics::px(14), w = ImGui::GetContentRegionAvail().x;
+    const ImVec2 mn = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float cy = mn.y + h * 0.5f;
+    const bool released = it.lifecycle == "Released";
+
+    const ImVec2 picMn(mn.x, cy - pic * 0.5f), picMx(mn.x + pic * 1.25f, cy + pic * 0.5f);
+    plmDrawThumb(st, dl, it.path, it.docType, it.kind, picMn, picMx);
+    ImGui::SetCursorScreenPos(picMn);
+    if (ImGui::InvisibleButton("##open", ImVec2(picMx.x - picMn.x, pic)))
+        plmOpenItem(st, it.path, it.kind);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open %s", it.path.c_str());
+
+    const std::string action = released ? std::string("Start next revision")
+                                        : "Release rev " + it.workingRev + "...";
+    const float btnW = metrics::px(158);
+    const float btnX = mn.x + w - btnW;
+    ImGui::SetCursorScreenPos(ImVec2(btnX, cy - ImGui::GetFrameHeight() * 0.5f));
+    if (released) {
+        if (kit::secondaryButton(action.c_str(), !H.busy, "Working", ImVec2(btnW, 0)))
+            startNextRevision(st, it.itemId);
+        kit::itemTooltip("Unlocks the design for changes. The released revision is kept.");
+    } else {
+        if (kit::secondaryButton(action.c_str(), !H.busy, "Working", ImVec2(btnW, 0))) {
+            s_releaseItem = it.itemId;
+            s_releaseNote[0] = '\0';
+            H.actionErr.clear();
+            ImGui::OpenPopup("##release");
+        }
+        releasePopup(st, it);
+    }
+
+    // Name on the left, status in a column of its own when the row is wide enough.
+    const float x = picMx.x + metrics::px(14);
+    const float right = btnX - metrics::px(16);
+    std::string status = plmStatusText(it), detail = plmKindName(it.docType, it.kind);
+    if (!it.partNumber.empty()) detail += ", " + it.partNumber;
+    std::string since;
+    if (const PlmReleaseRow* rel = currentRelease(it))
+        since = released ? plmWhen(rel->releasedAt) : "Rev " + rel->rev + " is the released one";
+    const ImU32 ink = Palette::toU32(palette.text), dim = Palette::toU32(palette.textDim);
+    const ImU32 tone = kit::toneU32(plmStatusTone(it));
+    const float top = cy - lineH - metrics::px(1), bottom = cy + metrics::px(1);
+    const bool columns = right - x > metrics::px(420);
+    const float nameR = columns ? x + (right - x) * 0.52f : right;
+    plmTextAt(dl, st.fonts.medium, ImVec2(x, top), ink, plmItemName(it.path), nameR - x);
+    if (columns) {
+        plmTextAt(dl, nullptr, ImVec2(x, bottom), dim, detail, nameR - x);
+        const float sx = nameR + metrics::px(12), dot = metrics::px(4);
+        const float sy = since.empty() ? cy - lineH * 0.5f : top;
+        dl->AddCircleFilled(ImVec2(sx + dot, sy + lineH * 0.5f), dot, tone);
+        const float tx = sx + dot * 2.0f + metrics::px(8);
+        plmTextAt(dl, nullptr, ImVec2(tx, sy), ink, status, right - tx);
+        if (!since.empty()) plmTextAt(dl, nullptr, ImVec2(tx, bottom), dim, since, right - tx);
+    } else {
+        plmTextAt(dl, nullptr, ImVec2(x, bottom), released ? tone : dim, status, nameR - x);
+    }
+    ImGui::SetCursorScreenPos(mn);
+    ImGui::Dummy(ImVec2(w, h));
+    dl->AddLine(ImVec2(mn.x, mn.y + h), ImVec2(mn.x + w, mn.y + h), controlBorderU32(0.35f),
+                metrics::stroke(1.0f));
+    ImGui::PopID();
+}
+
+void drawReplacedRevisions() {
+    int count = 0;
+    for (const auto& it : g_plmHub.items)
+        for (const auto& r : it.releases) count += r.lifecycle == "Superseded";
+    if (count == 0) return;
+    kit::gapRow();
+    if (!kit::disclosure(("Replaced revisions (" + std::to_string(count) + ")").c_str())) return;
+    kit::dimText("Older revisions that a newer one took over from. They stay in History.");
+    for (const auto& it : g_plmHub.items)
+        for (const auto& r : it.releases) {
+            if (r.lifecycle != "Superseded") continue;
+            const std::string title = plmItemName(it.path) + ", rev " + r.rev;
+            const std::string when = plmWhen(r.releasedAt);
+            kit::RowStyle row;
+            row.icon = plmKindIcon(it.docType, it.kind);
+            row.meta = when.c_str();
+            ImGui::PushID(it.itemId.c_str());
+            if (kit::row(r.rev.c_str(), title.c_str(), row) && !r.commit.empty())
+                openEntry(r.commit);
+            ImGui::PopID();
+        }
+}
+}  // namespace
 
 void plmDrawReleasesPage(AppState& st) {
     auto& H = g_plmHub;
-    const float S = ui::uiScale;
     plmEnsureItems(st);
-
-    dimText("Release a design to freeze its current revision. Earlier revisions stay in History.");
-    ImGui::Spacing();
-
-    // Header stays pinned; the lifecycle board scrolls below.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::BeginChild("##rel_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
-    ImGui::PopStyleVar();
-    if (!H.itemsErr.empty()) { plmError(H.itemsErr); ImGui::EndChild(); return; }
-    if (H.itemsLoading && H.items.empty()) {
-        plmSpinner("Loading");
-        ImGui::EndChild();
-        return;
-    }
+    if (!H.itemsErr.empty()) { plmError(H.itemsErr); return; }
+    if (H.itemsLoading && H.items.empty()) { plmSpinner("Reading designs"); return; }
     if (H.items.empty()) {
-        plmEmptyState("(#)", "Nothing to release yet",
-                      "Add a design or document, then release it here.");
-        ImGui::EndChild();
+        plmEmptyState("spec_check", "Nothing to release yet",
+                      "Save a design in this project, then release it here when it is finished.");
         return;
     }
-
-    // The lifecycle board: In work / Released / Superseded. Buckets come straight
-    // from each item's lifecycle; anything not yet released is in work.
-    struct Lane {
-        const char* title; const char* hint; const float* tint;
-        std::vector<const PlmItemRow*> rows;
-    };
-    Lane lanes[3] = {
-        {"In progress", "Nothing waiting — everything here is released.",
-         palette.accent, {}},
-        {"Released", "No released revisions yet.", palette.statusOk, {}},
-        {"Replaced", "No revision has been replaced yet.", palette.textDim, {}},
-    };
-    for (const auto& it : H.items) {
-        if (it.lifecycle == "Released")        lanes[1].rows.push_back(&it);
-        else if (it.lifecycle == "Superseded") lanes[2].rows.push_back(&it);
-        else                                   lanes[0].rows.push_back(&it);
-    }
-
-    // One card per item; the in-work lane carries the inline release form (note +
-    // plain-language failure + confirm override) — the SAME doRelease path as
-    // before, never a second implementation of release logic.
-    auto drawCard = [&](const PlmItemRow& it, int lane) {
-        ImGui::PushID(it.itemId.c_str());
-        const bool open = (s_releaseItem == it.itemId);
-        plmCardBegin("##rel", open, 8.0f, 6.0f, lanes[lane].tint, 0.13f);
-        plmDocTypeTag(it.docType, it.kind);
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        plmItemTitle(it.path, nullptr, /*alignFrame=*/true);
-        plmLifecycleBadge(it.lifecycle, !it.rev.empty() ? it.rev : it.workingRev);
-        if (lane == 0) {
-            ImGui::SameLine(0, 12 * S);
-            if (ui::kit::secondaryButton(open ? "Cancel" : "Release…")) {
-                s_releaseItem = open ? "" : it.itemId;
-                s_releaseNote[0] = '\0';
-                H.actionErr.clear();
-            }
-            if (open) {
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6 * S, 4 * S));
-                ImGui::SetNextItemWidth(-1);
-                ImGui::InputTextWithHint("##relnote",
-                                         "What is ready in this revision?",
-                                         s_releaseNote, sizeof(s_releaseNote));
-                ImGui::PopStyleVar();
-                if (kit::primaryButton("Freeze revision", !H.busy))
-                    doRelease(st, it.itemId, false);
-                if (!H.actionErr.empty()) {
-                    plmError(H.actionErr);
-                    if (plmConfirmAction("override", "Review override...",
-                            "Release this revision despite the warning above? "
-                            "Check that all required files and changes are included.", "Release anyway"))
-                        doRelease(st, it.itemId, true);
-                }
-                if (H.busy) plmSpinner("Releasing");
-            }
-        }
-        plmCardEnd();
-        ImGui::PopID();
-    };
-    auto drawLane = [&](int lane, bool first) {
-        ui::kit::sectionHeader(lanes[lane].title, nullptr, nullptr,
-                               (int)lanes[lane].rows.size(), first);
-        if (lanes[lane].rows.empty()) dimText("%s", lanes[lane].hint);
-        for (const PlmItemRow* it : lanes[lane].rows) drawCard(*it, lane);
-    };
-
-    // Three columns when the pane is wide enough; stacked lanes when it is not
-    const bool wide = ImGui::GetContentRegionAvail().x >= ui::metrics::px(850.0f);
-    if (wide && ImGui::BeginTable("##rel_board", 3,
-                                  ImGuiTableFlags_SizingStretchSame |
-                                  ImGuiTableFlags_NoPadOuterX)) {
-        ImGui::TableNextRow();
-        for (int lane = 0; lane < 3; ++lane) {
-            ImGui::TableSetColumnIndex(lane);
-            drawLane(lane, true);
-        }
-        ImGui::EndTable();
+    if (H.items.size() > 10) {
+        ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, metrics::px(320)));
+        ImGui::InputTextWithHint("##rel_search", "Search designs", s_releaseSearch,
+                                 sizeof(s_releaseSearch));
+        ImGui::Dummy(ImVec2(0, metrics::px(4)));
     } else {
-        for (int lane = 0; lane < 3; ++lane) drawLane(lane, lane == 0);
+        s_releaseSearch[0] = '\0';
     }
+    // Designs before documents, by name.
+    std::vector<const PlmItemRow*> work, done;
+    for (const auto& it : H.items)
+        if (!s_releaseSearch[0] || containsNoCase(it.path, s_releaseSearch) ||
+            containsNoCase(it.partNumber, s_releaseSearch))
+            (it.lifecycle == "Released" ? done : work).push_back(&it);
+    for (auto* group : {&work, &done})
+        std::stable_sort(group->begin(), group->end(), [](const PlmItemRow* a, const PlmItemRow* b) {
+            const bool da = plmKindHasPicture(a->kind), db = plmKindHasPicture(b->kind);
+            return da != db ? da : plmItemName(a->path) < plmItemName(b->path);
+        });
 
-    ImGui::EndChild();
+    const auto section = [&](const char* id, const std::string& title, const char* empty,
+                             const std::vector<const PlmItemRow*>& rows) {
+        plmBoxBegin(id, title.c_str());
+        if (rows.empty()) kit::dimText(empty);
+        for (const PlmItemRow* it : rows) releaseRow(st, *it);
+        plmBoxEnd();
+        ImGui::Dummy(ImVec2(0, metrics::px(4)));
+    };
+    if (work.empty() && done.empty()) {
+        kit::dimText("No design has that name.");
+    } else {
+        section("##work", "Being worked on (" + std::to_string(work.size()) + ")",
+                "Everything here is released.", work);
+        section("##done", "Released (" + std::to_string(done.size()) + ")",
+                "Release a design when it is finished and it moves here.", done);
+    }
+    drawReplacedRevisions();
 }
 
 // ---- Team & Sync --------------------------------------------------------------
