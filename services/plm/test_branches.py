@@ -699,6 +699,7 @@ def test_sync_refuses_to_publish_a_branch(tmp_path):
     shared.mkdir()
     v = _open_seeded(project, _part())
     try:
+        assert remote.seed_remote(project, shared)["ok"]
         added = remote.add_remote(project, "team", shared)
         assert added["ok"], added
         branches.branch_create(project, "alt", switch=True)
