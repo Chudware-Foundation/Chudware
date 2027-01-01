@@ -34,6 +34,10 @@
 #include "doc/recon.h"
 #include "geom/minimum_distance.h"
 #include "geom/line_volumes.h"
+#include "geom/near_part.h"
+#include <BRepBndLib.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepGProp.hxx>
@@ -878,9 +882,13 @@ TEST_CASE("eval_interference: a repeated check recomputes only the pairs that ch
     CHECK(moved == fresh);
     CHECK(moved.at("interferences") != first.at("interferences"));
 
-    // Another request is another question.
+    // Another request is another question, answered as in a new document.
     params["min_clearance_mm"] = 7.0;
-    CHECK(check(id).second == 0);
+    CHECK(check(id) == check(fresh_id));
+    params["clearance_mode"] = params.value("clearance_mode", "exact") == "exact" ? "threshold" : "exact";
+    const auto [other, other_reused] = check(id);
+    CHECK(other_reused == 0);
+    CHECK(other == check(assembly({0, 56, 15, 60}).first).first);
     // A scoped check reads the same pairs and does not forget the others.
     params["members"] = json::array({"M0", "M1"});
     CHECK(check(id).second == 1);
@@ -3579,6 +3587,76 @@ TEST_CASE("assembly rejects refine at validation and native admission") {
     CHECK(after.at("revision") == before.at("revision"));
     CHECK_THROWS(chudware::doc::doc_undo(id));
     chudware::doc::doc_close(id);
+}
+
+TEST_CASE("a part near a box leaves out the holes and bosses elsewhere") {
+    const auto cut_or_join = [](const TopoDS_Shape& body, const std::vector<TopoDS_Shape>& tools, bool cut) {
+        TopTools_ListOfShape first, rest;
+        first.Append(body);
+        for (const TopoDS_Shape& tool : tools) rest.Append(tool);
+        BRepAlgoAPI_Cut minus;
+        BRepAlgoAPI_Fuse plus;
+        BRepAlgoAPI_BooleanOperation& op = cut ? static_cast<BRepAlgoAPI_BooleanOperation&>(minus) : plus;
+        op.SetArguments(first);
+        op.SetTools(rest);
+        op.Build();
+        return TopExp_Explorer(op.Shape(), TopAbs_SOLID).Current();
+    };
+    const auto volume = [](const TopoDS_Shape& shape) {
+        GProp_GProps mass;
+        BRepGProp::VolumeProperties(shape, mass);
+        return mass.Mass();
+    };
+    const auto pillar = [](double x, double y, double z, double r, double h) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, z), gp_Dir(0, 0, 1)), r, h).Shape();
+    };
+    // A plate with 36 holes, every other one counterbored, and 6 bosses. A bar that hangs below
+    // it on a post comes up through a wider hole.
+    std::vector<TopoDS_Shape> holes{pillar(200, 30, -1, 9, 12)}, added;
+    for (int i = 0; i < 36; ++i) {
+        const double x = 20.0 * (i % 9) + 10, y = 20.0 * (i / 9) + 10;
+        holes.push_back(pillar(x, y, -1, 3, 12));
+        if (i % 2) holes.push_back(pillar(x, y, 6, 5, 5));
+    }
+    for (int i = 0; i < 6; ++i) added.push_back(pillar(20.0 * i + 20, 40, 10, 2, 4));
+    added.push_back(BRepPrimAPI_MakeBox(gp_Pnt(190, 20, -30), 40, 20, 5).Shape());
+    added.push_back(pillar(200, 30, -26, 5, 50));
+    added.push_back(BRepPrimAPI_MakeBox(gp_Pnt(220, 20, -26), 5, 20, 27).Shape());
+    const TopoDS_Shape plate = BRepPrimAPI_MakeBox(240, 80, 10).Shape();
+    TopoDS_Shape part = cut_or_join(cut_or_join(plate, holes, true), added, false);
+    REQUIRE(BRepCheck_Analyzer(part).IsValid());
+    gp_Trsf place;
+    place.SetRotation(gp_Ax1(gp_Pnt(3, 4, 5), gp_Dir(1, 2, 3)), 0.7);
+    SUBCASE("as built") { place = gp_Trsf(); }
+    SUBCASE("placed") {}
+    part.Move(TopLoc_Location(place));
+
+    const auto count = [](const TopoDS_Shape& shape) {
+        int faces = 0;
+        for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) ++faces;
+        return faces;
+    };
+    const chudware::geom::NearPart whole(part);
+    for (const int hole : {0, 13, 35}) {
+        CAPTURE(hole);
+        const TopoDS_Shape pin = pillar(20.0 * (hole % 9) + 10, 20.0 * (hole / 9) + 10, -5, 3.2, 20)
+                                     .Moved(TopLoc_Location(place));
+        Bnd_Box region;
+        BRepBndLib::Add(pin, region, Standard_False);
+        const TopoDS_Shape reduced = whole.close_to(region);
+        CHECK(2 * count(reduced) < count(part));
+        CHECK(BRepCheck_Analyzer(reduced).IsValid());
+        CHECK(volume(BRepAlgoAPI_Common(reduced, pin).Shape()) ==
+              doctest::Approx(volume(BRepAlgoAPI_Common(part, pin).Shape())).epsilon(1e-9));
+        // The wide hole stays open: the bar passes through it.
+        const TopoDS_Shape gap = cut_or_join(pillar(200, 30, 1, 8.5, 8), {pillar(200, 30, 0, 5.5, 20)}, true)
+                                     .Moved(TopLoc_Location(place));
+        CHECK(volume(BRepAlgoAPI_Common(reduced, gap).Shape()) == doctest::Approx(0.0));
+    }
+    // A box around everything leaves nothing out.
+    Bnd_Box all;
+    BRepBndLib::Add(part, all, Standard_False);
+    CHECK(whole.close_to(all).IsEqual(part));
 }
 
 TEST_CASE("lines measure how far a body is from its mirror image") {

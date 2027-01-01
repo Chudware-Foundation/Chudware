@@ -1314,6 +1314,44 @@ and gave up to 0.8 mm too much. It also called six pairs touching that are up to
 the other nine differ by about 1e-6 mm. Dense samples of the surfaces agree with the new values.
 Gaps between spline edges and faces that no hull rules out are still slow.
 
+**Plates with many fasteners.** A Boolean goes through every face of both solids, also of those
+far from the other one. With 300 pins in one plate that was 300 times 300 holes. Before the
+Common of two solids, `core/geom/near_part.h` leaves out the holes, pockets and bosses of each
+that lie away from the other. It cuts the faces apart at the inner wires of flat faces; a group
+whose whole border is such wires can go, and the flat faces simply continue there. A group
+stays when anything else of the part passes through the space that would change. When the
+Boolean of what is left fails or has a warning, the whole parts are used as before.
+
+**Asking again.** The material that two parts share does not depend on the clearance asked for, so
+the document now keeps it when the request changes: `describe_assembly` and then
+`check_interference`, or two minimum clearances, intersect the parts once. The faces around an
+overlap are kept as well.
+
+Medians of three alternating runs on Linux while other work used the machine, in seconds (CPU
+seconds in brackets). "Asked again" is the same document asked with another clearance:
+
+| Assembly | | Before | After |
+|---|---|---:|---:|
+| plate with 75 seated pins | first check | 0.97 (1.4) | 0.46 (0.4) |
+| | asked again | 1.1 (1.5) | 0.11 (0.1) |
+| plate with 150 seated pins | first check | 3.1 (5.0) | 0.56 (0.9) |
+| | asked again | 2.5 (5.3) | 0.33 (0.2) |
+| plate with 300 seated pins | first check | 9.2 (19.1) | 1.5 (2.3) |
+| | asked again | 10.8 (19.4) | 1.2 (0.5) |
+| 300 brackets, 1,170 clashes | first check | 11.8 (19.3) | 11.7 (19.5) |
+| | asked again | 12.3 (18.8) | 0.75 (1.1) |
+| | the same check again | 1.1 (1.5) | 0.25 (0.1) |
+| 300 parts, 50 copies of one unit | first check | 1.7 (2.9) | 2.0 (3.0) |
+| | asked again | 2.3 (3.2) | 0.33 (0.4) |
+
+The replies of 500 random assemblies and of 136 pairs of imported parts are the same but for the
+last bit. In 34 of the assemblies the faces of an overlap come in another order, so their sum
+rounds differently, by at most 1e-14 of the value.
+
+A result is not reused for copies of the same two parts elsewhere in the assembly. It would be
+exact only where the relative placement agrees to the last bit, and the location of the overlap
+would be rounded differently. 300 parts made of 50 copies of one unit take about 1 s in all.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds

@@ -9,6 +9,7 @@
 #include "geom/assembly_clearance.h"
 #include "geom/common_check.h"
 #include "geom/minimum_distance.h"
+#include "geom/near_part.h"
 #include "geom/optimal_box.h"
 #include "mate/mate.h"
 #include "materials/materials.h"
@@ -220,6 +221,7 @@ struct InterferenceSolid {
     TopoDS_Shape shape;
     Bnd_Box box;
     std::vector<Bnd_Box> faces;  // empty: not known (an overlap piece)
+    std::shared_ptr<const geom::NearPart> part = nullptr;  // as above
 };
 
 InterferenceSolid interference_solid(const TopoDS_Shape& shape) {
@@ -255,6 +257,7 @@ std::vector<InterferenceSolid> interference_solids(const TopoDS_Shape& shape) {
                 }
                 faces.push_back(box);
             }
+            result.back().part = std::make_shared<const geom::NearPart>(solids.FindKey(i));
         } catch (const std::exception& e) {
             throw std::runtime_error("solid " + std::to_string(i) + ": " + e.what());
         } catch (const Standard_Failure& e) {
@@ -780,7 +783,38 @@ bool interference_boolean_with_fallback(
     return false;
 }
 
+// The exact Common of two solids without the holes and bosses of either that lie away from the
+// other. False when that leaves nothing out, or the Boolean is not clean: the whole solids decide.
+bool interference_near_common(const InterferenceSolid& a, const InterferenceSolid& b,
+                              TopoDS_Shape& common, InterferenceFallbackBudget& budget,
+                              bool overridden) {
+    if (overridden || !a.part || !b.part) return false;
+    const TopoDS_Shape near_a = a.part->close_to(b.box), near_b = b.part->close_to(a.box);
+    if (near_a.IsEqual(a.shape) && near_b.IsEqual(b.shape)) return false;
+    const auto start = std::chrono::steady_clock::now();
+    Handle(SelfIntersectBudget) progress = new SelfIntersectBudget(budget.exact_seconds_left);
+    bool warnings = false;
+    std::string reason, detail;
+    TopoDS_Shape result;
+    const bool ok = interference_boolean<BRepAlgoAPI_Common>(
+        "Common", near_a, near_b, result, warnings, reason, detail, 0.0, progress);
+    budget.exact_seconds_left -= std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
+    if (!ok || warnings || progress->broke()) return false;
+    common = result;
+    return true;
+}
+
 enum class InterferenceKind { none, interference, clearance, contact };  // none: failed
+
+// The material that two members share.
+struct InterferenceOverlap {
+    double volume = 0.0;
+    TopoDS_Shape shape;  // null without one worth reporting
+    gp_XYZ moment{0.0, 0.0, 0.0};  // volume-weighted centroid sum
+    bool nothing = false;  // proven: the members meet in their boundaries at most
+    json how = json::object();  // the row's fields on the method that gave the volume
+};
 
 // Private to one immutable motion snapshot; never shared between studies or Evaluate
 // calls. Retained shapes pin topology identities (including multi-solid compounds).
@@ -832,12 +866,22 @@ struct InterferenceSweepCache {
 // repeated after moving or editing one part, which leaves every other pair as it was. A pair
 // is found again only by the identity (TShape, orientation) and bit-exact world placement of
 // both members under the same request, so its row, including the overlap's world location,
-// is the one computing it again would give. Failed pairs are never kept.
+// is the one computing it again would give. Failed pairs are never kept. The material a pair
+// shares is the same for every request, so asking with another clearance keeps it.
 struct session_detail::InterferenceMemo {
     struct Member {
         TopoDS_Shape shape;  // pins the TShapes its identity names
-        Bnd_Box box;
+        std::optional<Bnd_Box> box[2];  // [1]: for a threshold request, and the shape is valid
         double volume = 0.0;
+        std::uint64_t used = 0;
+    };
+    struct Shared {
+        TopoDS_Shape a, b;  // as above
+        InterferenceOverlap overlap;
+        struct {
+            TopoDS_Shape source;  // whose faces are counted
+            std::set<int> faces;
+        } bounding[2];  // the faces of a and of b around the overlap
         std::uint64_t used = 0;
     };
     struct Pair {
@@ -853,12 +897,12 @@ struct session_detail::InterferenceMemo {
 
     std::string request;
     std::map<std::string, Member> members;
+    std::map<std::pair<std::string, std::string>, Shared> shared;
     std::map<std::pair<std::string, std::string>, Pair> pairs;
     std::uint64_t report = 0;
 
     void begin(std::string requested) {
         if (request != requested) {
-            members.clear();
             pairs.clear();
             request = std::move(requested);
         }
@@ -871,6 +915,7 @@ struct session_detail::InterferenceMemo {
                 it = it->second.used + kKeptReports <= report ? entries.erase(it) : std::next(it);
         };
         drop_unused(members);
+        drop_unused(shared);
         drop_unused(pairs);
     }
 
@@ -958,7 +1003,9 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             interference_rigid_shape(shape) &&
             interference_same_topology(cached->evaluated, shape);
         const InterferenceMemo::Member* known = remembered[i];
-        const bool checked = geometry_reused || known;
+        const Bnd_Box* known_box =
+            known && known->box[classify_threshold] ? &*known->box[classify_threshold] : nullptr;
+        const bool checked = geometry_reused || known_box;
         json part = {{"name", members[i].first}, {"component", component_id(i)},
                      {"volume", nullptr}, {"bbox", nullptr}};
         std::string failure;
@@ -985,8 +1032,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 if (geometry_reused && interference_same_transform(
                         cached->evaluated.Location().Transformation(), shape.Location().Transformation()))
                     boxes[i] = cached->box;
-                else if (known)
-                    boxes[i] = known->box;
+                else if (known_box)
+                    boxes[i] = *known_box;
                 else
                     boxes[i] = ::geom::optimal_box(shape, classify_threshold);
                 if (!std::isfinite(volume) || volume <= 0.0)
@@ -1026,8 +1073,13 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         part_rows[i] = std::move(part);
     });
     for (std::size_t i = 0; i < n; ++i) {
-        if (usable[i] && memo)
-            memo->members[identities[i]] = {members[i].second, boxes[i], volumes[i], memo->report};
+        if (usable[i] && memo) {
+            InterferenceMemo::Member& kept = memo->members[identities[i]];
+            kept.shape = members[i].second;
+            kept.box[classify_threshold] = boxes[i];
+            kept.volume = volumes[i];
+            kept.used = memo->report;
+        }
         if (part_rows[i].contains("reason"))
             geometry_failures.push_back({{"name", members[i].first},
                                          {"component", component_id(i)},
@@ -1070,14 +1122,17 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         json row;  // the failure when kind is none
         TopoDS_Shape overlap;
         bool reused = false;
+        std::optional<InterferenceOverlap> shared;  // measured here
     };
     const auto check_pair = [&](const PairCandidate& candidate) -> PairOutcome {
         const std::size_t i = candidate.i, j = candidate.j;
         json pair = {{"a", members[i].first}, {"b", members[j].first},
                      {"component_a", component_id(i)}, {"component_b", component_id(j)}};
         auto* cached = sweep_cache ? &sweep_cache->pairs[candidate.index] : nullptr;
+        std::optional<InterferenceOverlap> measured;
         auto classified = [&](InterferenceKind kind, TopoDS_Shape overlap_shape = {}) {
-            return PairOutcome{kind, std::move(pair), std::move(overlap_shape)};
+            return PairOutcome{kind, std::move(pair), std::move(overlap_shape), false,
+                               std::move(measured)};
         };
         auto fail = [&](const char* reason, const std::string& detail = std::string()) {
             if (cached) cached->kind = InterferenceKind::none;
@@ -1132,7 +1187,19 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         double overlap = 0.0;
         TopoDS_Shape common_shape;
         gp_XYZ overlap_moment(0.0, 0.0, 0.0);  // volume-weighted centroid sum
-        if (gap_lb <= 0.0) {
+        const auto use = [&](const InterferenceOverlap& found) {
+            overlap = found.volume;
+            common_shape = found.shape;
+            overlap_moment = found.moment;
+            pair.update(found.how);
+            boundary_distance_safe = classify_threshold && found.nothing;
+        };
+        const auto shared = memo ? memo->shared.find({identities[i], identities[j]})
+                                 : decltype(memo->shared.end()){};
+        if (gap_lb <= 0.0 && memo && shared != memo->shared.end()) {
+            use(shared->second.overlap);
+        } else if (gap_lb <= 0.0) {
+            InterferenceOverlap found;
             InterferenceFallbackBudget fallback;
             if (overrides) {
                 fallback.seconds_left = overrides->retry_seconds;
@@ -1159,7 +1226,9 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                             members[j].first + ")";
                         phase = constituents + "; first operand = a, second operand = b";
                         TopoDS_Shape common;
-                        if (!interference_boolean_with_fallback<BRepAlgoAPI_Common>(
+                        if (!interference_near_common(solids_a[a], solids_b[b], common, fallback,
+                                                      overrides != nullptr) &&
+                            !interference_boolean_with_fallback<BRepAlgoAPI_Common>(
                                 "Common", solids_a[a].shape, solids_b[b].shape,
                                 common, warnings, reason, detail, fallback, true,
                                 overrides ? overrides->common : nullptr,
@@ -1224,57 +1293,58 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 phase = "overlap volume";
                 if (by_lines) {
                     occupied.clear();
-                    overlap = *by_lines;
+                    found.volume = *by_lines;
                     fallback.common = fallback.cut = fallback.extrema = fallback.clipped = false;
-                    pair["method"] = "lines";
-                    pair["approximate"] = true;
-                    pair["volume_approximate"] = true;
+                    found.how["method"] = "lines";
+                    found.how["approximate"] = true;
+                    found.how["volume_approximate"] = true;
                 }
                 for (const InterferenceSolid& piece : occupied) {
                     GProp_GProps props;
                     BRepGProp::VolumeProperties(piece.shape, props);
                     const double mass = std::abs(props.Mass());
-                    overlap += mass;
-                    overlap_moment += props.CentreOfMass().XYZ() * mass;
+                    found.volume += mass;
+                    found.moment += props.CentreOfMass().XYZ() * mass;
                 }
-                if (!std::isfinite(overlap)) {
+                if (!std::isfinite(found.volume)) {
                     return fail("overlap_volume_nonfinite", phase);
                 }
                 if (fallback.common || fallback.cut) {
-                    pair["method"] = fallback.common && fallback.cut
+                    found.how["method"] = fallback.common && fallback.cut
                         ? "fallback_fuzzy_common_and_cut"
                         : fallback.common ? "fallback_fuzzy_common" : "fallback_fuzzy_cut";
-                    pair["approximate"] = true;
-                    pair["volume_approximate"] = true;
-                    pair["fuzzy_tolerance_mm"] = fallback.tolerance;
+                    found.how["approximate"] = true;
+                    found.how["volume_approximate"] = true;
+                    found.how["fuzzy_tolerance_mm"] = fallback.tolerance;
                 }
                 if (fallback.extrema) {
-                    if (!pair.contains("method"))
-                        pair["method"] = "fallback_extrema_disjoint";
-                    pair["fallback_extrema_disjoint"] = true;
+                    if (!found.how.contains("method"))
+                        found.how["method"] = "fallback_extrema_disjoint";
+                    found.how["fallback_extrema_disjoint"] = true;
                 }
                 if (fallback.clipped) {
-                    if (!pair.contains("method")) pair["method"] = "clipped_common";
-                    pair["clipped_common"] = true;
+                    if (!found.how.contains("method")) found.how["method"] = "clipped_common";
+                    found.how["clipped_common"] = true;
                 }
-                if (overlap > INTERFERENCE_EPS && !occupied.empty()) {
+                if (found.volume > INTERFERENCE_EPS && !occupied.empty()) {
                     if (occupied.size() == 1) {
-                        common_shape = occupied.front().shape;
+                        found.shape = occupied.front().shape;
                     } else {
                         BRep_Builder builder;
                         TopoDS_Compound combined;
                         builder.MakeCompound(combined);
                         for (const InterferenceSolid& piece : occupied)
                             builder.Add(combined, piece.shape);
-                        common_shape = combined;
+                        found.shape = combined;
                     }
                 }
                 // A tiny contained solid still has zero set distance. Only a
                 // warning-free result with no solid from any constituent
                 // Common proves boundary-only distance is safe.
-                boundary_distance_safe = classify_threshold && overlap == 0.0 &&
-                                         !warnings && !found_solid &&
-                                         !fallback.common && !fallback.cut;
+                found.nothing = found.volume == 0.0 && !warnings && !found_solid &&
+                                !fallback.common && !fallback.cut;
+                use(found);
+                if (memo) measured = std::move(found);
             } catch (const Standard_Failure& e) {
                 return fail("boolean_or_volume_failed", phase + ": " +
                      (e.GetMessageString() ? e.GetMessageString() : "OCCT exception"));
@@ -1462,7 +1532,13 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         pairs_reused += outcome.reused;
         if (memo) {
             const std::size_t i = candidates[k].i, j = candidates[k].j;
-            InterferenceMemo::Pair& kept = memo->pairs[{identities[i], identities[j]}];
+            const std::pair key{identities[i], identities[j]};
+            if (outcome.shared)
+                memo->shared[key] = {members[i].second, members[j].second,
+                                     std::move(*outcome.shared), {}, memo->report};
+            else if (const auto known = memo->shared.find(key); known != memo->shared.end())
+                known->second.used = memo->report;
+            InterferenceMemo::Pair& kept = memo->pairs[key];
             if (!outcome.reused) {
                 kept = {members[i].second, members[j].second, outcome.overlap, outcome.row,
                         static_cast<int>(outcome.kind)};
@@ -1979,6 +2055,8 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             std::size_t row;
             const char* key;
             std::size_t source;
+            InterferenceMemo::Shared* known;
+            TopoDS_Shape shape;
             std::set<int> faces;
         };
         std::vector<Side> sides;
@@ -1986,25 +2064,41 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             const json& row = rows[k];
             if (overlap_shapes[k].IsNull() || !row.is_object() || !row.contains("a") ||
                 !row.contains("b") || !row["a"].is_string() || !row["b"].is_string()) continue;
-            for (const auto& [name, key] : {std::pair("a", "a_features"), std::pair("b", "b_features")}) {
-                const auto found = by_name.find(row[name].get<std::string>());
-                if (found != by_name.end() && found->second != kNoSource &&
-                    sources[found->second] != kNoSource)
-                    sides.push_back({k, key, sources[found->second], {}});
+            const std::size_t a = by_name.at(row["a"].get_ref<const std::string&>()),
+                              b = by_name.at(row["b"].get_ref<const std::string&>());
+            InterferenceMemo::Shared* known = nullptr;
+            if (a != kNoSource && b != kNoSource) {
+                auto& shared = s.interference_memo->shared;
+                const auto found = shared.find({InterferenceMemo::identity(members[a].second),
+                                                InterferenceMemo::identity(members[b].second)});
+                if (found != shared.end()) known = &found->second;
             }
+            for (const auto& [member, key] : {std::pair(a, "a_features"), std::pair(b, "b_features")})
+                if (member != kNoSource && sources[member] != kNoSource)
+                    sides.push_back({k, key, sources[member], known, {}, {}});
         }
         chudware::pool::shared().parallel_for(static_cast<int>(sides.size()), [&](int index) {
             Side& side = sides[index];
             try {
-                TopoDS_Shape shape;
+                TopoDS_Shape& shape = side.shape;
                 if (part && side.source < part->shapes.size())
                     shape = part->shapes[side.source];
                 else if (ares && side.source < ares->bodies.size())
                     shape = placed_world_shape(ares->bodies[side.source], std::nullopt);
+                if (side.known) {
+                    const auto& before = side.known->bounding[side.key[0] == 'b'];
+                    if (!before.source.IsNull() && !shape.IsNull() &&
+                        InterferenceMemo::identity(before.source) == InterferenceMemo::identity(shape)) {
+                        side.faces = before.faces;
+                        return;
+                    }
+                }
                 side.faces = interference_bounding_faces(shape, overlap_shapes[side.row]);
             } catch (const Standard_Failure&) {
             }
         });
+        for (const Side& side : sides)
+            if (side.known) side.known->bounding[side.key[0] == 'b'] = {side.shape, side.faces};
         // Asking for a component's owners reads its file's state and measures the part, so ask
         // once for all its faces.
         std::map<std::pair<int, int>, std::string> component_owner;  // (source, face) -> feature
