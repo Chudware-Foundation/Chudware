@@ -2181,7 +2181,8 @@ Reading the mesh of a plate with 599 pins, 1.2 million vertices, takes 71 ms ins
 document still takes 4 ms there, nearly all of it asking the daemon for the revision.
 
 To read the faces that a mate names, the engine opens each part once more, unseen, and keeps it open for the next mate.
-These copies now close with the other geometry after two quiet minutes: 88 to 73 MB in the daemon for 12 plates with 36
+These copies now close with the other geometry after two quiet minutes, and the app's agent worker drops both when it
+stops an idle agent runtime: 88 to 73 MB in the daemon for 12 plates with 36
 holes each. Opening one again takes about 10 ms. They also stayed open until the server ended when another thread of the
 server closed the assembly, because a close only let go of that thread's connection; it now closes them for all threads.
 
