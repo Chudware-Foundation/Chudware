@@ -306,7 +306,8 @@ def register_assembly_check_tools(mcp):
                                     directions.append(candidate)
                 queries.append({'component': cid, 'directions': directions, 'distance_mm': travel})
             report = cb.call('eval_removal_clearance', {'doc_id': d, 'queries': queries,
-                                                        'stop_at_first_hit': False})
+                                                        'stop_at_first_hit': False,
+                                                        'measure_overlap': False})
             if report.get('ok') is False and 'results' not in report:
                 return _dumps(report)
             grouped = {cid: [] for cid in ids}
