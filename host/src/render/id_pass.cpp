@@ -261,6 +261,7 @@ void IdPass::clearDraws() {
     faceDraws_.clear();
     edgeDraws_.clear();
     vertDraws_.clear();
+    bodyRanges_.clear();
 }
 
 void IdPass::allocTarget(Target& target, int w, int h) {
@@ -366,9 +367,12 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
         vertexCount += xyz.size() / 3;
         return first;
     };
+    bodyRanges_.resize(doc.bodies.size());
     for (size_t i = 0; i < doc.bodies.size(); ++i) {
         const auto& b = doc.bodies[i];
         if (b.pos.empty() || b.idx.empty()) continue;
+        bodyRanges_[i].firstVertex = vertexCount;
+        bodyRanges_[i].firstIndex = indexCount;
         faceVertex.push_back(append(b.pos, b.contentKey, doc.derivedReady ? b.faceIds : flat[i].faceIds,
                                     b.pickKey, kFaces));
         indices.push_back(bufferSlice(b.idx, b.contentKey, kFaces));
@@ -381,6 +385,7 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
         if (lines.empty()) continue;
         const size_t first = append(lines, b.contentKey, doc.derivedReady ? b.edgeIds : flat[i].edgeIds,
                                     b.pickKey, kEdges);
+        bodyRanges_[i].firstLineVertex = first;
         edgeDraws_.push_back({0, first, (int)(lines.size() / 3), b.body_id});
     }
     for (size_t i = 0; i < doc.bodies.size(); ++i) {

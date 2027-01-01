@@ -1987,6 +1987,7 @@ void ScenarioRunner::tick(AppState& st) {
 
     // ---------- root-scoped chat sessions (CHUDWARE_SHOT=projectchat) ----------
     projectChatTick(st);
+    chatStoreTick(st);
 
     // ---------- mid-run message delivery captions (CHUDWARE_SHOT=steerstatus) ----------
     steerStatusTick(st);

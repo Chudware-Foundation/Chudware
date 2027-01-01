@@ -832,7 +832,8 @@ inline size_t pendingSteerTail(const std::vector<ChatMsg>& msgs) {
 // Resolve the LIVE message vector a conversation's ChatMsgs currently live in: AppState::chat if
 // convId is the currently VIEWED conversation, else that resident Conversation's parked msgs.
 // nullptr if convId names no resident conversation (should not normally happen — every
-// conversation stays resident for the app's lifetime once created). Used by the event drain /
+// conversation stays resident for the app's lifetime once created) or if a chat left in its
+// file cannot be read back. Used by the event drain /
 // completion handling (app.cpp, engine_events.cpp) to route a run's output to ITS OWN bound
 // conversation by id, never by scanning whichever conversation happens to be on screen.
 std::vector<ChatMsg>* conversationMsgs(AppState& st, const std::string& convId);
@@ -844,6 +845,7 @@ std::vector<ChatMsg>* conversationMsgs(AppState& st, const std::string& convId);
 // under an in-flight run. The ACTIVE (currently viewed) conversation's live messages stay in
 // AppState::chat (so every existing st.chat user keeps working unchanged); every OTHER resident
 // conversation parks its messages here, whether idle or still streaming in the background.
+// (On the desktop an unchanged one leaves them in its session file: see onDisk.)
 // Persisted to %APPDATA%/Chudware/chat_history.json as ONE flat session list (v2 schema) so
 // conversations survive restarts independent of any document (see conversations.cpp).
 struct Conversation {
@@ -858,6 +860,13 @@ struct Conversation {
     // Empty = a legacy session shown only in Unassigned or All projects.
     std::string projectDir;
     std::vector<ChatMsg> msgs;      // populated only while INACTIVE (active lives in AppState::chat)
+    // A saved chat this run has not changed stays in its file: `msgs` is empty and the three
+    // values below stand for it in the Sessions list. conversationMsgs() and opening the chat
+    // read it back (conversations.cpp: SavedSession). Never set on the active conversation.
+    bool onDisk = false;
+    size_t diskMsgs = 0;           // number of messages
+    double diskLastTs = 0.0;       // time of the last one
+    double diskLastActivity = 0.0; // newest time any of them carries
     int lastContextTokens = 0;     // same encoded per-session context value as AppState below
     int lastContextWindow = 0;
     std::string lastContextWindowSource;

@@ -67,6 +67,8 @@
 // that the active chat and Sessions follow the selected root (startup, A/B/empty-root switches with a
 // parked run, outside-root document open/tab selection, explicit other-project pick) with no
 // cross-project active_by_project entry; report + captures in scratch/projectchat_shots.
+// CHUDWARE_SHOT=chatstore checks on a seeded PRIVATE session store that saved chats stay in their
+// files until opened or changed, and that no session file is written, lost or overwritten by that.
 // CHUDWARE_SHOT=agentlock writes through a second MCP connection during a human
 // sketch and verifies human edits and undo/redo while an in-app run is active.
 // It also exercises real PM cancellation with competing writes, successful and rejected delayed

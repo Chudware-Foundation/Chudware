@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "app_state.h"
+#include "heap_trim.h"
 
 #include "../worker_client.h"
 #include "../renderer.h"
@@ -137,10 +138,12 @@ void AppState::reseatActiveSubsystems(DocSession* s) {
 // against a retired session, so we keep it alive until the queue is fully drained. Called once per
 // frame from run_gui (after the rpc drain).
 void AppState::sweepRetiredSessions() {
+    const size_t held = retiredSessions.size();
     retiredSessions.erase(
         std::remove_if(retiredSessions.begin(), retiredSessions.end(),
                        [this](const RetiredSession& r) { return rpc.settledThrough(r.rpcSeq); }),
         retiredSessions.end());
+    if (retiredSessions.size() != held) core::heapFreed();
 }
 
 // Safe JSON string accessor (local; avoids pulling the app_state.h jstr overloads here).
@@ -1171,6 +1174,7 @@ void AppState::closeDocTab(int idx, bool detachOnly, bool engineClosed) {
 
     const bool closingActive = (idx == activeTab);
     docTabs.erase(docTabs.begin() + idx);
+    core::heapFreed();
 
     if (docTabs.empty()) {
         // Last tab closed → return to the empty/start state the app shows on launch. The closing

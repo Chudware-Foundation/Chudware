@@ -995,7 +995,7 @@ SessRowResult drawSessionRow(AppState& st, int i, const SessRowStyle& g, const I
     const std::string title = sessDisplayTitle(c, i);
     // Everything below that reads `msgs` is evaluated BEFORE a click can switch conversations
     // (which moves the message buffers between st.chat and the parked conversation).
-    const int nMsg = (int)msgs.size();
+    const int nMsg = c.onDisk ? (int)c.diskMsgs : (int)msgs.size();
     SessRowResult out;
     // Truthful per-session state: this conversation's own run, not a global flag. The
     // trailing-message scan catches a running message that has no JobState in
@@ -1404,6 +1404,7 @@ void drawSessionsPanel(AppState& st, bool busy) {
     // sort is stable: sessions with equal (or unknown) times keep newest-created-first order.
     const double now = chatNowEpoch();
     auto lastTs = [&](int i) -> double {
+        if (st.conversations[i].onDisk) return std::max(0.0, st.conversations[i].diskLastTs);
         const std::vector<ChatMsg>& m = (i == st.activeConv) ? st.chat : st.conversations[i].msgs;
         if (m.empty()) return i == st.activeConv ? now : 0.0;
         return std::max(0.0, m.back().ts);
