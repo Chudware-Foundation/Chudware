@@ -1682,10 +1682,10 @@ The released Linux daemon links tcmalloc, which `malloc_trim` did not reach: it 
 `core/hostd/tcmalloc_trim.cpp` now sends those calls to tcmalloc (the two settings above only matter to a daemon
 built without it). That daemon, 24 MB at the start, old and new in turns:
 
-| Workload | Open | 18 s after closing, before | 3 s after closing, now |
-|---|---:|---:|---:|
-| Plate with 324 holes, 25 edits | 250-270 | 300 | 77-80 |
-| 150 pins, a clash check and a drawing | 153 | 154 | 83 |
+| Workload | Open, before | Open, now | 18 s after closing, before | 3 s after closing, now |
+|---|---:|---:|---:|---:|
+| Plate with 324 holes, 25 edits | 268-270 | 192-194 | 300 | 77-78 |
+| 150 pins, a clash check and a drawing | 154 | 138 | 154 | 83 |
 
 The daemon returns free pages two seconds after the last close, edit, large reply or request of a second or more, and
 every 15 s in any case. It used to do so between two requests of the same client, and after a clash check or a drawing
