@@ -598,6 +598,52 @@ def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, flange):
     assert out["critical_load_factor"] == pytest.approx(theory, rel=0.02), out["mesh_error_percent"]
 
 
+def _collapse(young, yields, width, height, offset, curve) -> float:
+    """Highest mean stress of a square post that is clamped below and pressed `offset` beside its axis above, from fibres along it: the post is followed
+    from its free end down, and holds a load when some tilt of that end leaves the clamp upright. `curve` gives stress over yield stress, for the strain that
+    would give an elastic fibre that many times the yield stress."""
+    across = (np.arange(201) + 0.5) / 201 - 0.5
+    bends = np.concatenate([[0.0], np.geomspace(1e-3, 60, 260)])[:, None]  # difference of strain over the width
+
+    def holds(mean):
+        low, high = -2 - bends, 40 + bends
+        for _ in range(60):
+            middle = (low + high) / 2
+            less = curve(middle + bends * across).mean(1, keepdims=True) < mean
+            low, high = np.where(less, middle, low), np.where(less, high, middle)
+        moment = (curve(low + bends * across) * across).mean(1)
+        tilt, step = np.linspace(0, 0.2, 2001), height / width / 150
+        aside, whole = np.full_like(tilt, offset / width), np.ones_like(tilt, bool)
+        for _ in range(150):
+            whole &= mean * aside < moment[-1]
+            tilt = tilt - np.interp(mean * aside, moment, bends[:, 0]) * yields / young * step
+            aside = aside + tilt * step
+        return bool((whole & (tilt >= 0)).any())
+
+    low, high = 0.0, 1.0
+    for _ in range(14):
+        middle = (low + high) / 2
+        low, high = (middle, high) if holds(middle) else (low, middle)
+    return low * yields
+
+
+@pytest.mark.parametrize("height, offset", [(300.0, 10.0), (150.0, 10.0 / 3)])
+def test_a_load_beside_the_axis_of_a_post_bends_it_more_than_in_proportion(tools, height, offset):
+    """The secant formula gives the load at which the post begins to yield. What it carries in the end comes from fibres along it, with metal that
+    softens by the rule behind Johnson's parabola, and for the real collapse with metal that is elastic until it yields."""
+    young, yields, width = 2e5, 250.0, 20.0
+    doc = _part(tools, f"post of {height:.0f} mm", _box("Post", (width, width, height), (-width / 2, -width / 2, 0)))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, material={"E_mpa": young, "nu": 0.3, "yield_mpa": yields},
+               load=[{"face": "+z", "force": [0, 0, -width**2], "at": [offset, 0, height]}])
+    euler = math.pi**2 * young * width**2 / (48 * height**2)
+    first = out["yield_load_factor"]
+    assert first * (1 + 6 * offset / width / math.cos(math.pi / 2 * math.sqrt(first / euler))) == pytest.approx(yields, rel=0.015)
+    softens = _collapse(young, yields, width, height, offset, lambda e: np.sign(e) * np.where(abs(e) < 0.5, abs(e), 1 / (1 + np.exp(2 - 4 * abs(e)))))
+    real = _collapse(young, yields, width, height, offset, lambda e: np.clip(e, -1, 1))
+    assert out["design_load_factor"] == pytest.approx(softens, rel=0.015)
+    assert 0.9 * real < out["design_load_factor"] < real
+
+
 def test_a_stocky_post_that_yields_is_found_beside_a_slender_one(tools):
     """Two posts of soft metal on one base. Johnson: the slender one gives way at 9.1 times its load, the stocky one at 2.1 times. The slender one buckles first
     while both are elastic, at 10 times, and only that shape was asked for."""

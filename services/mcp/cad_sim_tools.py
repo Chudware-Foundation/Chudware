@@ -8135,7 +8135,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         The part is solved with pressure that turns with the wall as it moves, like a fluid's, and
         with pressure that keeps its direction; pressure_direction names the lower one, which is given.
         A factor below one predicts instability below the applied reference load.
-        yield_load_factor is the multiple of the load at which the most stressed spot yields.
+        yield_load_factor is the multiple of the load at which the most stressed spot yields, with the part bent by
+        that load: bending from a load beside the axis grows faster than the load.
         design_load_factor is the one to judge buckling of a real part by. It is lower than critical_load_factor, that of a
         perfect elastic part, where metal nears yielding, also beside the shapes that are given, and thin curved walls, which are never
         perfectly round, get the lowest share of the load that tests gave. It can lie above yield_load_factor when only a
