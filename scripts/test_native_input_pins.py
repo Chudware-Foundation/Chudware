@@ -219,7 +219,7 @@ class NativeArchiveTests(unittest.TestCase):
             self.assertIn("Discarding the damaged clone", result.stdout)
             self.assertEqual(published.read_text(), "second")
             # A clone that Git can read but that is not the pin is rejected and kept.
-            shutil.rmtree(clone)
+            clone.rename(directory / "damaged")  # Windows cannot delete Git's read-only objects
             subprocess.run(["git", "clone", "-q", str(directory / "source"), str(clone)], check=True, timeout=20)
             subprocess.run(["git", "-C", str(clone), "checkout", "-q", "--detach", commits[0]],
                            check=True, timeout=20)
