@@ -172,6 +172,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # The FEA films are drawn with OpenGL 3.2, which the runner's own driver does not have.
+      - name: Install a software OpenGL driver
+        uses: ./.github/actions/software-opengl
+
       # The native job owns all CTests. This tree needs the runtime only.
       - name: Configure the core
         uses: ./.github/actions/windows-core-build

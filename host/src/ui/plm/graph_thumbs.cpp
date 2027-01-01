@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <string>
@@ -15,20 +16,14 @@
 #include "core/app_state.h"
 #include "core/async_rpc.h"
 #include "gl_compat.h"
+#include "graph_thumbnail.h"
 #include "stb_image.h"
 
 namespace ui {
 // ---- shared PNG -> GL texture (declared in graph_thumbs.h) -------------------
 
-bool plmLoadPngTexture(const std::string &pngPath, unsigned int &tex, int &w,
-                       int &h) {
-  int iw = 0, ih = 0, n = 0;
-  unsigned char *px = stbi_load(pngPath.c_str(), &iw, &ih, &n, 4);
-  if (!px || iw <= 0 || ih <= 0) {
-    if (px)
-      stbi_image_free(px);
-    return false;
-  }
+// Takes ownership of `px` (RGBA from stb_image).
+static unsigned int uploadTexture(unsigned char *px, int iw, int ih) {
   GLuint id = 0;
   glGenTextures(1, &id);
   glBindTexture(GL_TEXTURE_2D, id);
@@ -39,7 +34,19 @@ bool plmLoadPngTexture(const std::string &pngPath, unsigned int &tex, int &w,
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, iw, ih, 0, GL_RGBA,
                GL_UNSIGNED_BYTE, px);
   stbi_image_free(px);
-  tex = (unsigned int)id;
+  return (unsigned int)id;
+}
+
+bool plmLoadPngTexture(const std::string &pngPath, unsigned int &tex, int &w,
+                       int &h) {
+  int iw = 0, ih = 0, n = 0;
+  unsigned char *px = stbi_load(pngPath.c_str(), &iw, &ih, &n, 4);
+  if (!px || iw <= 0 || ih <= 0) {
+    if (px)
+      stbi_image_free(px);
+    return false;
+  }
+  tex = uploadTexture(px, iw, ih);
   w = iw;
   h = ih;
   return true;
@@ -116,6 +123,27 @@ bool loadTextureFromFile(const std::string &pngPath, TexSlot &slot) {
   slot.tex = (GLuint)tex;
   slot.w = w;
   slot.h = h;
+  return true;
+}
+
+// The picture stored inside a saved design (.step+ package), if it has one.
+bool loadPackageTexture(const std::string &absPath, TexSlot &slot) {
+  std::string png;
+  if (!graph_thumbnail::readPackageThumbnail(absPath, png))
+    return false;
+  unsigned char *px = graph_thumbnail::decodeThumbnailPng(png, slot.w, slot.h);
+  if (!px)
+    return false;
+  // A design saved without a window carries a plain one-color tile: not a picture.
+  const size_t pixels = (size_t)slot.w * (size_t)slot.h;
+  size_t i = 1;
+  while (i < pixels && std::memcmp(px, px + i * 4, 4) == 0)
+    ++i;
+  if (i >= pixels) {
+    stbi_image_free(px);
+    return false;
+  }
+  slot.tex = (GLuint)uploadTexture(px, slot.w, slot.h);
   return true;
 }
 
@@ -259,6 +287,29 @@ GraphGridThumb graphThumbEnsure(AppState &st, const std::string &projectDir,
     failedKeys().insert(key);
     return out;
   }
+  // A saved design usually carries its own picture. Unpacking one is quick but not free, so
+  // a page full of new cards spreads the reads over a few frames.
+  {
+    static int frame = -1, reads = 0;
+    if (frame != ImGui::GetFrameCount()) {
+      frame = ImGui::GetFrameCount();
+      reads = 0;
+    }
+    if (reads++ >= 2) {
+      out.pending = true;
+      return out;
+    }
+    TexSlot slot;
+    slot.lastUse = ImGui::GetTime();
+    if (loadPackageTexture(absPath, slot)) {
+      evictLru();
+      const TexSlot &in = c.emplace(key, slot).first->second;
+      out.tex = in.tex;
+      out.w = in.w;
+      out.h = in.h;
+      return out;
+    }
+  }
   // Enqueue once per key per session.
   std::error_code ec;
   std::filesystem::create_directories(thumbDir(projectDir), ec);
@@ -276,6 +327,8 @@ void graphThumbsPump(AppState &st) {
   jobQueue().pop_front();
   startJob(st, job);
 }
+
+bool graphThumbsBusy() { return inFlight() || !jobQueue().empty(); }
 
 void graphThumbsReset() {
   auto &c = texCache();

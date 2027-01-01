@@ -5,6 +5,7 @@ selected tool axis only; they are not a tool-accessibility or collision analysis
 """
 from __future__ import annotations
 
+import os
 import re
 import math
 
@@ -32,13 +33,27 @@ def _parallel(a, b):
     return abs(abs(sum(p * q for p, q in zip(x, y))) - 1.0) <= 1e-9
 
 
+def _machines(job_part, part_id):
+    """Whether a CAM job's ``part`` is this document. A job opened from a file names its part by path."""
+    from services.mcp.cad_asm_tools import _open_docs_by_path
+    if not isinstance(job_part, dict):
+        return False
+    if job_part.get("doc_id"):
+        return str(job_part["doc_id"]) == part_id
+    path = job_part.get("path")
+    return bool(path) and _open_docs_by_path().get(os.path.realpath(path), {}).get("doc_id") == part_id
+
+
 def _cam_tool(ctx, diameter=None):
+    """The smallest flat end mill of the current CAM job, when that job machines the checked part."""
     from services.mcp import cam_tools, core_bridge as cb
     job = cam_tools._CAM.get("doc_id")
     if not job:
         return None
     try:
         tree = (cb.call("cam_tree", {"doc_id": job}) or {}).get("tree") or {}
+        if not _machines(tree.get("part"), ctx.part_id):
+            return None
         library = tree.get("tools") or []
         if isinstance(library, dict):
             library = library.get("tools") or []
@@ -61,7 +76,7 @@ def _tool(ctx):
         if selected:
             diameter = num(selected["diameter"])
             source = f"Current CAM job tool library, tool {selected.get('number')}"
-            assumption = "Uses the smallest flat end mill in the current CAM job; suitability and job association must be confirmed."
+            assumption = "Uses the smallest flat end mill in this part's current CAM job; confirm that it cuts these features."
         else:
             diameter = num(ctx.rule_or_none("min_tool_diameter_mm"))
             source = ctx.rule_source("min_tool_diameter_mm")

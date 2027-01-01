@@ -1,8 +1,8 @@
-// PLM Project Hub — CAD project graph tab (contracts/cad_graph.md).
+// PLM Project Hub — Product map: how the files of a project are built from each other.
 //
-// Renders the node/edge web from cad_graph_get for the active project folder.
-// Own state is file-static in graph_tab.cpp; the hub only registers the page and
-// asks whether the tab is available (degrades to hidden on unknown_method).
+// Draws the model in graph_model.h as cards in columns, from finished products on the left
+// to single parts and their drawings on the right. Data comes from cad_graph_get
+// (contracts/cad_graph.md); the page hides itself when the service does not offer it.
 #pragma once
 
 #include <string>
@@ -11,28 +11,22 @@ struct AppState;
 
 namespace ui {
 
-// False after the worker reports unknown_method / not_implemented for cad_graph_*.
-// The hub rail skips the Graph button when this is false.
+// False once the worker answered unknown_method / not_implemented for cad_graph_*.
 bool plmGraphAvailable();
 
-// True once the first cad_graph_get response has landed (headless shot sync).
+// True once the map is loaded and the pictures on it are in (headless capture).
 bool plmGraphLoaded();
 
-// Drop caches when the active project folder changes (called from the hub shell).
+// Drop everything cached when the active project folder changes (called by the shell).
 void plmGraphOnProjectChanged();
 
-// Warm the graph in the background while another hub page is showing, so the
-// Graph page opens populated. One request per project; no-op once loaded.
+// Load the map in the background while another page is showing, so it opens filled in.
 void plmGraphPrefetch(AppState& st);
 
 // Page body for PlmPage::Graph.
 void plmDrawGraphPage(AppState& st);
 
-// Pre-fill the graph search with a doc's file stem and jump focus there — the
-// FeatureManager "show this part's links" entry point.
+// Select a file by name, path or id and bring it into view, now or once the map is loaded.
 void plmGraphFocus(const std::string& query);
-
-// Find a node by id or path/label suffix and drill/isolate into it (FM Graph entry).
-void plmGraphScopeNode(const std::string& idOrQuery);
 
 }  // namespace ui

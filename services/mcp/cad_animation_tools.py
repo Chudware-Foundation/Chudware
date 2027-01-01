@@ -46,6 +46,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from services.outside_env import outside_env
@@ -881,6 +882,71 @@ def _fea_ramp(frames: int, there_and_back: bool) -> list:
     return [0.5 - 0.5 * math.cos(math.pi * i / max(1, frames - 1)) for i in range(frames)]
 
 
+def _has_opengl_driver() -> bool:
+    """Whether the graphics driver of the main screen brings its own OpenGL.
+
+    Windows' own is version 1.1. Reads the driver's OpenGL file name from the display adapter
+    (D3DKMTQueryAdapterInfo). Any question to OpenGL itself would keep Windows' opengl32.dll in
+    this process, and VTK draws with the first one loaded."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class OpenAdapter(ctypes.Structure):
+        _fields_ = [("screen", wintypes.HDC), ("adapter", wintypes.UINT),
+                    ("luid", wintypes.DWORD * 2), ("source", wintypes.UINT)]
+
+    class OpenGLInfo(ctypes.Structure):
+        _fields_ = [("file", wintypes.WCHAR * 260), ("version", wintypes.ULONG), ("flags", wintypes.ULONG)]
+
+    class Query(ctypes.Structure):
+        _fields_ = [("adapter", wintypes.UINT), ("kind", wintypes.UINT),
+                    ("data", ctypes.c_void_p), ("size", wintypes.UINT)]
+
+    gdi, user = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
+    user.GetDC.argtypes, user.GetDC.restype = [wintypes.HWND], wintypes.HDC
+    user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    opened = OpenAdapter(screen=user.GetDC(None))
+    try:
+        if gdi.D3DKMTOpenAdapterFromHdc(ctypes.byref(opened)):
+            return False
+        info = OpenGLInfo()
+        query = Query(opened.adapter, 2, ctypes.addressof(info), ctypes.sizeof(info))  # 2: UMOPENGLINFO
+        failed = gdi.D3DKMTQueryAdapterInfo(ctypes.byref(query))
+        gdi.D3DKMTCloseAdapter(ctypes.byref(wintypes.UINT(opened.adapter)))
+        return not failed and bool(info.file)
+    finally:
+        user.ReleaseDC(None, opened.screen)
+
+
+def _prepare_opengl() -> None:
+    """Load setup's Mesa before VTK loads OpenGL, on a Windows whose driver has too little of it.
+
+    The app draws the same way there (host/src/platform/software_gl.h) and tells the programs it
+    starts through CHUDWARE_SOFTWARE_GL."""
+    if sys.platform != "win32":
+        return
+    import ctypes  # noqa: PLC0415
+    from services.installer import tool_setup  # noqa: PLC0415
+    if os.environ.get("CHUDWARE_SOFTWARE_GL") != "1" and _has_opengl_driver():
+        return
+    mesa = tool_setup.managed("mesa", "opengl32.dll")
+    if mesa is None:
+        return
+    os.environ.setdefault("GALLIUM_DRIVER", "llvmpipe")
+    # 8, LOAD_WITH_ALTERED_SEARCH_PATH: its libgallium_wgl.dll comes from the same folder.
+    ctypes.WinDLL(str(mesa), winmode=8)
+
+
+def _require_opengl(window) -> None:
+    """Refuse to draw with the window VTK falls back to when Windows has no usable OpenGL.
+
+    It needs an osmesa.dll that VTK does not bring, and drawing without it ends the process."""
+    if sys.platform == "win32" and window.GetClassName() == "vtkOSOpenGLRenderWindow":
+        from services.installer import tool_setup  # noqa: PLC0415
+        raise ValueError("This computer's graphics driver has no OpenGL 3.2, which drawing a result needs. "
+                         + tool_setup.not_ready("Mesa software graphics", "Update the graphics driver."))
+
+
 def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
                 warp_mm: Optional[float], field: Optional[str], there_and_back: bool = False,
                 background: str = "dark", show: tuple = _FEA_SHOW) -> dict:
@@ -891,6 +957,7 @@ def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
     factor is stated. Returns the measured record, with `labels` (the words for each frame)
     and `notes` (true of every frame) for the caller to draw."""
     import numpy as np  # noqa: PLC0415
+    _prepare_opengl()
     import pyvista as pv  # noqa: PLC0415
     pv.OFF_SCREEN = True
     grid = pv.read(vtu_path)
@@ -949,6 +1016,7 @@ def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
     written = []
     for i, (warp, share, name, _label) in enumerate(plan["states"]):
         pl = pv.Plotter(off_screen=True, window_size=[int(size[0]), int(size[1])])
+        _require_opengl(pl.render_window)
         pl.set_background("#ffffff" if light else "#101114")
         if disp is not None and "outline" in show:
             pl.add_mesh(outline, style="wireframe", color=wire, line_width=max(1, size[1] / 700))

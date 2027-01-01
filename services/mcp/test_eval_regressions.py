@@ -1,4 +1,5 @@
 """Behavioral regressions for geometry evaluation and its error envelopes."""
+import math
 import json
 
 import pytest
@@ -46,6 +47,29 @@ def test_symmetry_custom_planes_and_body_selection(two_bodies):
         assert result["ok"] and result["symmetric"] and result["body_id"] == 2, result
         assert result["plane"]["origin"] == pytest.approx([40, 0, 0])
         assert result["deviation_mm3"] == pytest.approx(0, abs=1e-5)
+
+
+@needs_engine
+def test_symmetry_of_a_body_with_many_faces():
+    """Too many faces for a quick Boolean with its own image: measured along lines instead."""
+    doc = call("new_part", name="sieve")["doc_id"]
+    try:
+        holes = [cb.feat("cylinder", f"H{i}_{j}", {"radius": cb.dim(1), "height": cb.dim(20),
+                                                  "at": [5 * i, 5 * j, 0], "mode": "cut"})
+                 for i in range(-6, 7) for j in range(-6, 7)]
+        made = call("add_features", doc_id=doc, ops=[cb.feat("box", "B", {
+            "length": cb.dim(70), "width": cb.dim(70), "height": cb.dim(4)}), *holes])
+        assert made["ok"], made
+        even = call("check_symmetry", doc_id=doc, plane="right")
+        assert even["ok"] and even["symmetric"] and even["deviation_method"] == "lines", even
+        # Off by 1 mm: the ends stick out by 2 mm on each side, and the holes meet their
+        # images 2 mm further, so they only touch.
+        off = call("check_symmetry", doc_id=doc, plane="right", offset=1)
+        hole = math.pi * 4
+        assert off["ok"] and not off["symmetric"] and off["deviation_method"] == "lines", off
+        assert off["deviation_mm3"] == pytest.approx(2 * 2 * 70 * 4 + 2 * 169 * hole, rel=0.01)
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
 
 
 def test_symmetry_boolean_failure_is_not_an_asymmetry(monkeypatch):

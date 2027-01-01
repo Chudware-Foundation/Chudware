@@ -318,6 +318,7 @@
       "test_usage_rings"
     ],
     "parts": [
+      "test_graph_model",
       "test_graph_thumbnail"
     ],
     "platform": [
@@ -358,6 +359,7 @@
       "test_settings_model",
       "test_spell_check",
       "test_text_wrap",
+      "test_version_lanes",
       "test_win_chrome"
     ]
   },

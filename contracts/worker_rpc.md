@@ -5776,3 +5776,21 @@ shape bends the part there. It can lie above `yield_load_factor` when only a sma
 `sim_run_buckling` looks for more shapes than `n_modes` while a thin curved wall of the part could still dent below `design_load_factor`. When such a shape sets that factor, the reply holds
 all shapes up to it, so its `n_modes`, `load_factors`, `modes` and `mode_shapes` can be longer than asked for. `curved_wall.mode` counts from 1 and always lies within them.
 The warning `wall_dents_not_all_judged:` says that 40 shapes were not enough.
+
+## Overlaps of a removal check that are only a lower bound (append-only, 2026-12-31)
+
+`eval_removal_clearance` takes `measure_overlap?:bool` (default true). With `false` it stops
+measuring a blocker once its overlap exceeds the threshold, which is faster and gives the same
+verdicts. A blocker whose `overlap_mm3` is only a lower bound has `overlap_is_minimum:true`:
+always possible with `measure_overlap:false`, and otherwise when the kernel cannot build or join
+part of the swept space. An entry of `failed` now names the member that could not be decided, not
+the moving component; other members keep their verdicts. A moving component without a solid is
+still reported under its own id.
+
+## How a symmetry deviation was measured (append-only, 2026-12-31)
+
+`eval_symmetry` also returns `deviation_method:"boolean"|"lines"`. `lines` is a measure along a
+grid of lines through a fine mesh, used when the body has more than 150 faces and the verdict is
+clear, or when the Boolean fails or is plainly wrong. Its `deviation_mm3` is an estimate, usually
+within 1%. When the Boolean contradicts the lines and the lines cannot settle it, the call fails
+with `symmetry_failed` instead of returning a verdict.

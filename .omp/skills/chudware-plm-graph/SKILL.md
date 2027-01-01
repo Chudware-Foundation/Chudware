@@ -1,12 +1,12 @@
 ---
 name: chudware-plm-graph
-description: Work on PLM graph layout, camera, overlays, and cache behavior without regressing interaction.
+description: Work on the PLM Product map (the 2D view of the CAD graph) - its model, layout, page and change overlay.
 ---
 
 # chudware-plm-graph
 
-Start with `host/src/ui/plm/graph_tab.cpp`, `graph_changes.*`, and related graph services; reuse existing UI kit and animation primitives. Preserve hierarchy packing and scope entry/exit position restoration; layout policy changes need a cache-version review. Keep camera updates coordinated through the graph's camera tick, and check cold and warm-cache fit as well as 2D/3D depth ordering and hit testing.
+The Product map is one 2D view. `host/src/ui/plm/graph_model.*` folds the raw `cad_graph_get` answer onto files and computes the layered layout; it has no ImGui, GL or RPC in it, and `host/tests/test_graph_model.cpp` covers it. `graph_tab.cpp` fetches, draws and handles input; `graph_changes.*` owns the change diff and watch list. Put any rule about what is connected or where a card goes in the model, with a test, and keep the layout deterministic: the same project must always draw the same way. Do not bring back a second view mode.
 
-Graph changes are explicitly user-triggered: `graph_changes.h` documents why the expensive diff must not be polled from rendering or automatic refresh. Check scoped graphs, watch overlays and animation frame requests. Do not create placeholder stubs in another session's work; report a missing prerequisite instead. Use isolated fixtures.
+Graph changes are explicitly user-triggered: `graph_changes.h` documents why the expensive diff must not be polled from rendering or automatic refresh. Capture the page with `CHUDWARE_SHOT=git CHUDWARE_PLM_PAGE=graph`, and one file's details with `CHUDWARE_PLM_GRAPH_SELECT=<name>`. Use isolated fixtures.
 
 Verify: `scripts/testbox.py --suite parts`

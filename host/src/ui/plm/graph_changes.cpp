@@ -1,10 +1,11 @@
-// PLM Graph — change diff + watch overlay (contracts/cad_graph.md, "Change diff").
+// PLM Product map — change diff + watch overlay (contracts/cad_graph.md, "Change diff").
 //
 // See graph_changes.h for the surface and, more importantly, for why the diff may only ever be
 // user-initiated. Everything below follows graph_tab.cpp's async idiom: build a flat params object
 // carrying both project_dir and path, st.rpc.call() it, and reconcile inside the completion, which
 // AsyncRpc runs on the GL thread during drain().
 #include "graph_changes.h"
+#include "plm_ui.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -57,7 +58,6 @@ struct ChangesState {
     std::string projectDir;         // the project the current diff belongs to
     bool        linked = false;     // the linked-projects policy it was run with
 
-    std::string generatedAt;        // worker's build stamp for the FRESH graph (ISO 8601)
     double      ranAt   = 0.0;      // unix seconds of the reply ("diffed 3 min ago")
     double      enterT0 = 0.0;      // stagger origin for the rail's entrance wave
     int         edgesAdded = 0, edgesRemoved = 0;
@@ -147,7 +147,6 @@ void resetDiff(ChangesState& C) {
     C.haveResult = false;
     C.err.clear();
     C.errHint.clear();
-    C.generatedAt.clear();
     C.ranAt        = 0.0;
     C.edgesAdded   = 0;
     C.edgesRemoved = 0;
@@ -249,7 +248,6 @@ void applyDiff(ChangesState& C, const nlohmann::json& j) {
     sortRows(C.added);
     sortRows(C.removed);
 
-    C.generatedAt = jstr(j, "generated_at");
     C.ranAt       = (double)std::time(nullptr);
     C.enterT0     = ImGui::GetTime();
     C.haveResult  = true;
@@ -404,12 +402,12 @@ std::string diffRow(const NodeRow& n, Delta d, int index, double t0, bool naviga
     if (chipLabel) {
         ImGui::SetCursorScreenPos(ImVec2(lx, p0.y + (rowH - ImGui::GetTextLineHeight() -
                                                     ui::metrics::U(1.0f)) * 0.5f));
-        kit::chip(chipLabel, kit::Tone::Accent, true, "You are watching this node");
+        kit::chip(chipLabel, kit::Tone::Accent, true, "You asked to have changes to this pointed out");
         lx += chipW + btnGap;
     }
     if (!navigable) {
         ImGui::SetCursorScreenPos(ImVec2(lx, p0.y + (rowH - btn) * 0.5f));
-        if (kit::iconButton("cp", "copy", "Copy this node id to the clipboard", true,
+        if (kit::iconButton("cp", "copy", "Copy its name in the project", true,
                             kit::Tone::Neutral, btn))
             ImGui::SetClipboardText(n.id.c_str());
     }
@@ -465,7 +463,7 @@ void requestChanges(AppState& st, const std::string& projectDir, bool linked) {
     if (!C.available || C.busy) return;
     if (projectDir.empty()) {
         C.err     = "no project folder is open";
-        C.errHint = "Pick a project folder in the PLM hub first.";
+        C.errHint = "Choose a project folder at the top of the window first.";
         return;
     }
     if (projectDir != C.projectDir) resetDiff(C);
@@ -536,45 +534,42 @@ std::string drawChangesRail(AppState& st) {
     // to prime it. This is NOT the expensive call — it reads a small JSON file.
     if (!cur.empty() && C.watchProject != cur && !C.watchBusy) requestWatchList(st, cur);
 
-    const std::string trailing = C.haveResult ? "diffed " + kit::fmtAgo(C.ranAt) : std::string();
-    kit::sectionHeader("Changes", "history", trailing.empty() ? nullptr : trailing.c_str(), -1,
+    const std::string trailing = C.haveResult ? "checked " + kit::fmtAgo(C.ranAt) : std::string();
+    kit::sectionHeader("What changed", "history", trailing.empty() ? nullptr : trailing.c_str(), -1,
                        true);
 
-    // Exactly ONE run control is on screen at a time: the spinner while working, "Diff again" once
+    // Exactly ONE run control is on screen at a time: the spinner while working, "Check again" once
     // there is something to replace, and otherwise the empty state's own action button below.
     if (C.busy) {
-        kit::spinner("Rebuilding the graph to diff it");
-        kit::dimText("Comparing the cached graph with a fresh rebuild of this project.");
+        kit::spinner("Reading the project again");
+        kit::dimText("Comparing it with the last time the map was read.");
     } else if (C.haveResult) {
         const bool can = C.available && !cur.empty();
-        if (kit::secondaryButton("Diff again", can, can ? nullptr : "Open a project folder first."))
+        if (kit::secondaryButton("Check again", can, can ? nullptr : "Open a project folder first."))
             requestChanges(st, cur, C.linked);
-        kit::dimText("Rebuilds this project's graph to compare it with the cached one — seconds of "
-                     "work on a large project, so it only ever runs when you ask.");
     }
 
     // Each branch here is a terminal state for the diff area; the watch section always follows.
     bool showDiff = false;
     if (cur.empty()) {
         kit::blockedState("No project folder",
-                          "The change diff runs against a project folder, and none is open.",
-                          "Pick one in the PLM hub, then come back.");
+                          "Changes are compared inside a project, and none is open.",
+                          "Choose one at the top of the window, then come back.");
     } else if (!C.available) {
         kit::blockedState("Changes unavailable",
-                          "The worker serving this project has no cad_graph_changes method.",
-                          "Update the CAD services, then reopen the project.");
+                          "This version of the CAD services cannot compare the map.",
+                          "Update Chudware, then reopen the project.");
     } else if (!C.err.empty()) {
         // An error must never render as an empty rail.
-        if (kit::blockedState("The diff did not run", C.err.c_str(),
+        if (kit::blockedState("The check did not finish", C.err.c_str(),
                               C.errHint.empty() ? nullptr : C.errHint.c_str(), "Try again"))
             requestChanges(st, cur, C.linked);
     } else if (!C.haveResult) {
         if (!C.busy &&
-            kit::emptyState("history", "Nothing compared yet",
-                            "Run the diff to see which nodes and edges appeared or vanished since "
-                            "the last cached build. It rebuilds this project's graph to compare "
-                            "against, which is seconds of work on a large project.",
-                            "Run the diff"))
+            kit::emptyState("history", "See what is new",
+                            "Lists what was added to or removed from the designs since the map "
+                            "was last read. A large project takes a few seconds.",
+                            "Check now"))
             requestChanges(st, cur, C.linked);
     } else {
         showDiff = true;
@@ -585,14 +580,13 @@ std::string drawChangesRail(AppState& st) {
                            C.edgesRemoved == 0;
         if (empty) {
             kit::emptyState("legend", "No changes",
-                            "Nothing has changed since the last cached build of this project.");
+                            "Nothing was added or removed since the map was last read.");
         } else {
             if (C.edgesAdded != 0 || C.edgesRemoved != 0) {
                 const std::string edges = "+" + kit::fmtCount(C.edgesAdded) + " / -" +
                                           kit::fmtCount(C.edgesRemoved);
-                kit::valueChip("edges", edges.c_str(), kit::Tone::Neutral,
-                               "Links added / removed. Edge changes show on the canvas, not as "
-                               "rows: both of their endpoints are already listed or unchanged.");
+                kit::valueChip("connections", edges.c_str(), kit::Tone::Neutral,
+                               "Connections added and removed. The map shows them.");
             }
             int staggerIndex = 0;
             if (!C.added.empty()) {
@@ -608,8 +602,6 @@ std::string drawChangesRail(AppState& st) {
                 if (!hit.empty()) clicked = hit;
             }
         }
-        if (!C.generatedAt.empty())
-            kit::keyValueRow("graph built", C.generatedAt.c_str(), kit::Tone::Neutral, true);
     }
 
     // ---- watch overlay -----------------------------------------------------------------------
@@ -620,8 +612,8 @@ std::string drawChangesRail(AppState& st) {
             kit::spinner("Reading the watch list");
         } else {
             kit::emptyState("hide_show_eye", "Nothing watched",
-                            "Select a node and choose Watch. The next diff tells you first when "
-                            "anything you watch appears or vanishes.");
+                            "Select a file and tick \"Point out when it changes\" under Tags and "
+                            "links. Changes to it are then listed first.");
         }
     } else {
         const float btn = ImGui::GetFrameHeight();
@@ -631,10 +623,12 @@ std::string drawChangesRail(AppState& st) {
         for (std::size_t i = 0; i < C.watch.size(); ++i) {
             const WatchEntry& e     = C.watch[i];
             const bool        isKw  = e.nodeId.empty();
-            const std::string title = isKw ? e.keyword : e.nodeId;
+            const size_t      colon = e.nodeId.find(':');
+            const std::string title = isKw ? e.keyword : plmItemName(e.nodeId.substr(
+                                          colon == std::string::npos ? 0 : colon + 1));
             const std::string second =
-                e.note.empty() ? (isKw ? std::string("keyword — matches any node tagged with it")
-                                       : std::string("node"))
+                e.note.empty() ? (isKw ? std::string("Everything with this tag")
+                                       : std::string("File"))
                                : e.note;
 
             kit::RowStyle rs;
@@ -643,8 +637,8 @@ std::string drawChangesRail(AppState& st) {
             rs.icon      = isKw ? "milestone_flag" : "circle";
             rs.iconTone  = kit::Tone::Accent;
             rs.secondary = second.c_str();
-            rs.tooltip   = isKw ? "Keyword watch. Matching nodes are flagged by the next diff."
-                                : "Node watch. Click to centre the view on it.";
+            rs.tooltip   = isKw ? "Files with this tag are pointed out when they change."
+                                : "Show it on the map";
             rs.actionsW  = btn;
 
             const float  lineH = ImGui::GetTextLineHeight();
