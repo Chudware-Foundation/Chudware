@@ -583,19 +583,26 @@ def _free_end_share(radius, wall, height, nu=0.3) -> float:
     return min(found)
 
 
-@pytest.mark.parametrize("flange", [False, True])
-def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, flange):
+@pytest.mark.parametrize("flange, little_memory", [(False, False), (True, False), (True, True)])
+def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, monkeypatch, flange, little_memory):
     # Nachbar and Hoff, Quarterly of Applied Mathematics 20 (1962): 0.38 where the other end is far away.
     assert _free_end_share(1.0, 1 / 2000, 1.0) == pytest.approx(0.380, abs=0.002)
     # Wall 1/300 of the radius, at the element size that Chudware picks. Tubes this thin once took minutes to mesh, or had no mesh at all.
+    # That size gets larger where the computer has little free memory, and the stated error grows with it.
+    if little_memory:
+        monkeypatch.setenv("CHUDWARE_MEM_CAP_GB", "3")
     radius, wall, height, area = 150.0, 0.5, 45.0, 2 * math.pi * 150.0 * 0.5
     foot = [_rod("Flange", radius + 10.0, 8.0, -8.0, "add")] if flange else []
-    doc = _part(tools, "thin tube", _rod("Body", radius + wall / 2, height), *foot,
+    doc = _part(tools, f"thin tube {flange} {little_memory}", _rod("Body", radius + wall / 2, height), *foot,
                 _rod("Bore", radius - wall / 2, height + 20.0, -10.0, "cut"))
     out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, load=[{"face": "+z", "force": [0, 0, -area]}],
                material={"E_mpa": 7e4, "nu": 0.3, "yield_mpa": 250.0})
     theory = _free_end_share(radius, wall, height) * 7e4 * wall / (radius * math.sqrt(3 * (1 - 0.3**2)))
-    assert out["critical_load_factor"] == pytest.approx(theory, rel=0.02), out["mesh_error_percent"]
+    off = out["critical_load_factor"] / theory - 1
+    assert -0.005 < off < out["mesh_error_percent"] / 100
+    coarser = flange and out["n_dof"] < 300_000  # 337,590 with enough memory. The plain tube keeps its size down to 3 GB
+    assert off < (0.03 if coarser else 0.02), out["mesh_error_percent"]
+    assert coarser or not little_memory
 
 
 def _collapse(young, yields, width, height, offset, curve) -> float:

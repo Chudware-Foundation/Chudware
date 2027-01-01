@@ -1432,6 +1432,26 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### Contours of a large terrain
+
+Joining the segments of a contour searched a growing list for every point of it, so the time rose
+with the square of the contour's length. Every level also looked at every triangle; each triangle
+is now listed once under the levels it reaches.
+
+CPU seconds on a busy 12-thread Linux desktop, medians of three alternating runs (one for the last
+row), random heights between 0 and 20 m:
+
+| Points | Interval | Before | After |
+|---:|---:|---:|---:|
+| 2,000 | 1 m | 1.5 | 0.4 |
+| 4,000 | 1 m | 5.8 | 0.8 |
+| 8,000 | 1 m | 23.2 | 2.5 |
+| 8,000 | 0.1 m | 232 | 26 |
+
+The contours of 1,200 random surfaces are the same, including the order of the lines and of their
+points. 529 of them have points exactly on a level, 247 have flat triangles on one, and 588 have
+holes or missing triangles.
+
 ### Internal pipe flow
 
 The built-in solver is a steady finite-volume solver on cut cells. It budgets
@@ -1466,6 +1486,27 @@ pressure profile, mass balance, step count and convergence status. A turbulent
 bend or contraction is refused by this solver. The native `test_sim` tests also
 cover thread counts, cancellation and low memory. Accuracy is measured by
 `benchmarks/pipe_flow/verify_pipe_flow.py`.
+
+### Water networks and fire flow
+
+The available fire flow comes from about 35 solutions of the whole network. Each hydraulic
+iteration computed the head loss of every pipe again for the step it had just accepted, and once
+more at the start of the next iteration. It also worked out the constants of each pipe, and one
+power twice, every time. The accepted step is now kept until a valve, pump or check valve changes
+state, and the constants are computed once per solution.
+
+CPU seconds for the available fire flow at the far corner of a square grid, on a busy 12-thread
+Linux desktop, medians of alternating runs:
+
+| Junctions | Before | After |
+|---:|---:|---:|
+| 400 | 3.9 | 2.0 |
+| 900 | 13.4 | 6.3 |
+
+The time still rises faster than the network, because larger grids need more iterations (10 per
+solution for 400 junctions, 15 for 900) and more trial steps in each. All 1,800 replies for 600 random networks are the same to the last digit: one solution,
+one given fire flow and one available fire flow each, with both head-loss formulas, pumps, valves,
+tanks, check valves, pressure-driven demands and extended periods.
 
 ### Selecting faces for finite element analysis
 
