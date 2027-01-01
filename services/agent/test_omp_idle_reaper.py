@@ -67,7 +67,11 @@ def host(monkeypatch):
     instance.shutdown()
 
 
-def test_a_runtime_idle_past_the_limit_is_stopped_and_the_next_turn_resumes(host, tmp_path):
+def test_a_runtime_idle_past_the_limit_is_stopped_and_the_next_turn_resumes(
+        host, tmp_path, monkeypatch):
+    from services.mcp import cad_common
+
+    monkeypatch.setattr(cad_common, "_MESH_CACHE", {"doc": ("token", {})})
     persisted = tmp_path / "persisted.jsonl"
     persisted.write_text("{}\n", encoding="utf-8")
     assert run(host, "a", "a1", omp_session_file=str(persisted))[0]["ok"]
@@ -75,11 +79,11 @@ def test_a_runtime_idle_past_the_limit_is_stopped_and_the_next_turn_resumes(host
 
     host.test_clock.now += 599
     assert host.reap_idle_sessions() == 0
-    assert first.stop_count == 0
+    assert first.stop_count == 0 and cad_common._MESH_CACHE
 
     host.test_clock.now += 2
     assert host.reap_idle_sessions() == 1
-    assert first.stop_count == 1
+    assert first.stop_count == 1 and not cad_common._MESH_CACHE
     assert host.session_call("a", "get_state") == {"ok": False, "reason": "session_not_live"}
 
     second, _ = run(host, "a", "a2", omp_session_file=str(persisted))

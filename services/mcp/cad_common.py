@@ -2753,7 +2753,34 @@ def close_asm_query_docs(asm_doc: str) -> None:
     # if one close fails, after releasing the lease lock.
     with contextlib.ExitStack() as stack:
         for doc_id, _stamp in readers.values():
-            stack.callback(cb.call, "doc_close", {"doc_id": doc_id})
+            stack.callback(close_own_doc, doc_id)
+
+
+def close_own_doc(doc_id: str) -> dict:
+    """Close a document for every thread of this process. Each has its own daemon connection,
+    and a plain close only lets go of the one that the calling thread uses."""
+    return cb.call("doc_close", {"doc_id": doc_id, **({"own_process": True}
+                                                      if cb.active_daemon_mode() else {})})
+
+
+def release_asm_query_docs() -> None:
+    """Close the mate readers of every assembly; a later mate opens the ones it needs again."""
+    from .daemon_bridge import client
+
+    if not _ASM_QUERY_DOCS:
+        return
+    daemon = cb.active_daemon_mode()
+    try:
+        if daemon and not client().connected():
+            client().connect(spawn=False)  # never start an engine only to close documents
+        here = (owner_key(), cb._engine_start_id())
+        with _ASM_QUERY_LOCK:
+            assemblies = [key[2] for key in _ASM_QUERY_DOCS if key[:2] == here]
+        for asm_doc in assemblies:
+            close_asm_query_docs(asm_doc)
+    finally:
+        if daemon:
+            client().close()
 
 
 def forget_touched_doc(doc_id: str, run_id=None) -> None:
