@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+from contextlib import contextmanager
 from typing import Any, Optional, Union
 
 from services.mcp import result_serving as _rs
@@ -173,6 +174,8 @@ class EcadSession:
         self.last_compile = compile_field
         self.path = path
         self.dirty = False
+        self.in_batch = False  # see _SessionFacade.batch
+        self.unread = False    # saved in a batch and not read back yet
 
     @property
     def kind(self) -> str:
@@ -306,12 +309,15 @@ class _SessionFacade:
 
     def preflight(self, session: EcadSession) -> dict:
         """Refuse edits while KiCad owns the file or a dirty session conflicts with disk."""
-        state = self.tree(session)
+        # The document itself comes back only when it is not the one this session holds.
+        state = _rpc("ecad_tree", {"doc_id": session.doc_id, "known_revision": session.revision})
+        session._update(state)
         if state.get("kicad_locked"):
             raise OpError("kicad_locked", "KiCad has locked the document",
                           {"path": session.path, "applied": False})
         if state.get("file_changed"):
-            raise OpError("external_change", "The document changed on disk",
+            raise OpError("external_change", "The document changed on disk"
+                          if os.path.exists(session.path) else "The document's file is gone from disk",
                           {"path": session.path, "applied": False})
         return state
 
@@ -323,9 +329,31 @@ class _SessionFacade:
         session.path = result.get("path") or session.path
         # Save assigns persistent KiCad UUIDs; refresh the client copy before any
         # subsequent swap or readback can accidentally discard those identities.
-        session._update(_rpc("ecad_tree", {"doc_id": session.doc_id}))
+        if session.in_batch:
+            session.unread = True
+        else:
+            session._update(_rpc("ecad_tree", {"doc_id": session.doc_id}))
         session.dirty = False
         return result
+
+    @contextmanager
+    def batch(self, session: EcadSession):
+        """Several ``apply_ops`` edits in a row, each its own undo step and saved to the file as
+        ever. Only reading the document back for its new UUIDs and the recovery snapshot of a
+        document already in its file wait for the last one. Nothing in between may swap the
+        document: this copy lacks those UUIDs."""
+        session.in_batch = True
+        try:
+            yield
+        finally:
+            session.in_batch = False
+            if session.unread:
+                session.unread = False
+                try:
+                    self.tree(session)
+                except OpError:
+                    pass  # the edits are saved; the next call reads the document again
+                self._autosave(session)
 
     def bind_unbound(self, session: EcadSession) -> EcadSession:
         """Give an agent-facing legacy/unbound session a new KiCad project path."""
@@ -344,7 +372,8 @@ class _SessionFacade:
                 exc.detail.update({"applied": True, "revision": session.revision,
                                    "path": session.path})
                 raise
-        self._autosave(session)
+        if not session.unread:
+            self._autosave(session)
 
     def mutate_rpc(self, session: EcadSession, method: str, params: dict) -> dict:
         """Run a stateful mutation and persist it under the same session lock."""
@@ -502,11 +531,13 @@ class _NetlistFacade:
         if not did:
             raise OpError("unknown_doc", "netlist: doc carries no session id", {})
         s = ecad_session.get_session(str(did))
-        nl = (s.last_compile or {}).get("netlist")
-        if nl is None:
+        if (s.last_compile or {}).get("netlist") is None:
             ecad_session.rebuild(s)
-            nl = (s.last_compile or {}).get("netlist")
-        nl = nl or {}
+        return self.compiled(s, doc)
+
+    def compiled(self, session: EcadSession, doc: dict) -> dict:
+        """The netlist in the last reply this session holds, without asking the engine again."""
+        nl = (session.last_compile or {}).get("netlist") or {}
         # C++ netlist.cpp parity gaps vs engine/ecad/netlist.py, enriched at the seam:
         #  - pin-NAME aliases on comp["pins"] (netlist.py:451-461, Bug E3): a subckt-backed
         #    part whose sim.pin_order is by name (op-amp IN+/IN-/OUT, 555) otherwise gets
@@ -1630,7 +1661,7 @@ def _resolve_ref_or_id(doc: dict, token: str) -> dict | None:
     return None
 
 
-def _placed_pins(doc: dict, sym: dict) -> list[dict]:
+def _placed_pins(doc: dict, sym: dict, nl: dict | None = None) -> list[dict]:
     """The pin list of a placed symbol with world coords + the net each pin currently sits on.
 
     This is the single most important context for a weak model: "here is what you can wire, by
@@ -1638,7 +1669,7 @@ def _placed_pins(doc: dict, sym: dict) -> list[dict]:
     """
     sdef = schema.symbol_def(doc, sym.get("libid")) or {}
     unit = sym.get("unit", 1)
-    nl = netlist_mod.build_netlist(doc)
+    nl = nl or netlist_mod.build_netlist(doc)
     by_pin = nl.get("by_pin", {})
     out: list[dict] = []
     for pin in sdef.get("pins", []):

@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <map>
 #include <limits>
@@ -16,11 +17,13 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <fstream>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <ctime>
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
@@ -47,6 +50,7 @@
 #include <gp_Circ.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <DESTEP_Parameters.hxx>
@@ -55,6 +59,8 @@
 #include <Poly_Triangulation.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <STEPControl_Writer.hxx>
+#include <ShapeProcess.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
@@ -80,7 +86,9 @@
 #include "doc/dwg.h"
 #include "doc/dwg_native.h"
 #include "doc/formats.h"
+#include "geom/exact_volume.h"
 #include "doc/session.h"
+#include "doc/stepplus.h"
 #include "doc/sldprt_native.h"
 #include "environment_test_support.h"
 #include "geom/repeated_rims.h"
@@ -648,6 +656,31 @@ TEST_CASE("STEP products follow located solids and keep source ordinals when fil
     fs::remove(step);
 }
 
+// The bodies of a STEP file are those the kernel's own reader gives. Returns the processor time
+// each took, ours first.
+static std::pair<double, double> check_step_bodies(const fs::path& step, std::size_t count) {
+    const auto text = [](const std::vector<TopoDS_Shape>& bodies) {
+        std::ostringstream out;
+        BRepTools::Write(compound(bodies), out);
+        return out.str();
+    };
+    const std::clock_t start = std::clock();
+    STEPControl_Reader plain;
+    REQUIRE(plain.ReadFile(step.string().c_str()) == IFSelect_RetDone);
+    plain.TransferRoots();
+    std::vector<TopoDS_Shape> expected;
+    for (const TopoDS_Shape& body : chudware::doc::split_import_bodies(plain.OneShape()))
+        expected.push_back(::geom::without_repeated_rims(body));
+    const std::clock_t middle = std::clock();
+    std::vector<TopoDS_Shape> bodies;
+    for (const auto& body : chudware::doc::read_kernel_bodies(step.string(), "step"))
+        bodies.push_back(body.second);
+    const std::clock_t end = std::clock();
+    REQUIRE(bodies.size() == count);
+    CHECK(text(bodies) == text(expected));
+    return {double(end - middle), double(middle - start)};
+}
+
 TEST_CASE("solids repaired at the same time are the ones the kernel's STEP reader gives") {
     // Six parts with curved edges, each placed three times in an assembly, in both units.
     const fs::path step = tmp("repaired_solids.step");
@@ -672,24 +705,7 @@ TEST_CASE("solids repaired at the same time are the ones the kernel's STEP reade
     }
     tool->UpdateAssemblies();
 
-    const auto text = [](const std::vector<TopoDS_Shape>& bodies) {
-        std::ostringstream out;
-        BRepTools::Write(compound(bodies), out);
-        return out.str();
-    };
-    const auto compare = [&] {
-        STEPControl_Reader plain;
-        REQUIRE(plain.ReadFile(step.string().c_str()) == IFSelect_RetDone);
-        plain.TransferRoots();
-        std::vector<TopoDS_Shape> expected;
-        for (const TopoDS_Shape& body : chudware::doc::split_import_bodies(plain.OneShape()))
-            expected.push_back(::geom::without_repeated_rims(body));
-        std::vector<TopoDS_Shape> bodies;
-        for (const auto& body : chudware::doc::read_kernel_bodies(step.string(), "step"))
-            bodies.push_back(body.second);
-        REQUIRE(bodies.size() == placed.size());
-        CHECK(text(bodies) == text(expected));
-    };
+    const auto compare = [&] { check_step_bodies(step, placed.size()); };
     for (const auto unit : {UnitsMethods_LengthUnit_Millimeter, UnitsMethods_LengthUnit_Inch}) {
         CAPTURE(static_cast<int>(unit));
         DESTEP_Parameters params;
@@ -702,6 +718,170 @@ TEST_CASE("solids repaired at the same time are the ones the kernel's STEP reade
     chudware::doc::export_bodies(placed, step.string(), "step");
     compare();
     fs::remove(step);
+}
+
+TEST_CASE("a board with very many holes is repaired like any solid, without rereading it per hole") {
+    const fs::path step = tmp("many_holes.step");
+    constexpr int kSide = 32;
+    BRepBuilderAPI_MakeFace face(gp_Pln(), 0, 3.0 * kSide, 0, 3.0 * kSide);
+    for (int i = 0; i < kSide * kSide; ++i) {
+        // Some loops run the wrong way and some neighbours overlap, for the repair to change.
+        const double radius = i % 97 == 5 ? 1.7 : 0.4;
+        const gp_Pnt at(3.0 * (i % kSide) + 1.5, 3.0 * (i / kSide) + 1.5, 0);
+        TopoDS_Wire loop = BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(at, gp::DZ()), radius)).Edge());
+        if (i % 3) loop.Reverse();
+        face.Add(loop);
+    }
+    std::vector<TopoDS_Shape> bodies{BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 1.6)).Shape()};
+    for (int i = 0; i < 3; ++i)
+        bodies.push_back(BRepPrimAPI_MakeBox(gp_Pnt(6.0 * i, 0, 1.6), 2, 2, 1).Shape());
+    for (const bool alone : {false, true}) {
+        if (alone) bodies.resize(1);
+        STEPControl_Writer writer;
+        for (const auto& body : bodies) writer.Transfer(body, STEPControl_AsIs);
+        REQUIRE(writer.Write(step.string().c_str()) == IFSelect_RetDone);
+        const auto [ours, kernel] = check_step_bodies(step, bodies.size());
+        MESSAGE("processor time " << ours / CLOCKS_PER_SEC << " s, the kernel's reader "
+                                  << kernel / CLOCKS_PER_SEC << " s");
+#ifndef _WIN32  // std::clock is wall time there
+        CHECK(ours < 0.8 * kernel);
+#endif
+    }
+    fs::remove(step);
+}
+
+// A square plate with `side` x `side` round holes.
+static TopoDS_Shape drilled_plate(int side) {
+    BRepBuilderAPI_MakeFace face(gp_Pln(), 0, 3.0 * side, 0, 3.0 * side);
+    for (int i = 0; i < side * side; ++i) {
+        const gp_Pnt at(3.0 * (i % side) + 1.5, 3.0 * (i / side) + 1.5, 0);
+        TopoDS_Wire loop = BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(at, gp::DZ()), 0.8)).Edge());
+        loop.Reverse();
+        face.Add(loop);
+    }
+    return BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 2)).Shape();
+}
+
+TEST_CASE("saving and exporting a plate with very many holes compares no two of them") {
+    const TopoDS_Shape plate = drilled_plate(24);
+    const auto cpu = [](const auto& work) {
+        const std::clock_t start = std::clock();
+        work();
+        return double(std::clock() - start) / CLOCKS_PER_SEC;
+    };
+    const double kernel_write = cpu([&] {
+        STEPControl_Writer writer;
+        std::ostringstream out;
+        REQUIRE(writer.Transfer(plate, STEPControl_AsIs) == IFSelect_RetDone);
+        REQUIRE(writer.WriteStream(out) == IFSelect_RetDone);
+    });
+    const double kernel_check = cpu([&] { REQUIRE(BRepCheck_Analyzer(plate).IsValid()); });
+    const double save = cpu([&] {
+        REQUIRE_FALSE(chudware::doc::stepplus_geometry_step_bytes({plate}).empty());
+    });
+
+    const fs::path step = tmp("drilled_plate.step");
+    chudware::doc::export_bodies({plate}, step.string(), "step");
+    const std::string id =
+        chudware::doc::doc_import_file(step.string(), "", false, "step").at("doc_id");
+    json exported;
+    const double write_and_check = cpu([&] {
+        exported = chudware::doc::doc_export_file(id, step.string(), "step", 0.05, 0.35, false, false);
+    });
+    CHECK(exported.at("validated") == true);
+    CHECK(exported.at("valid_solids") == 1);
+    chudware::doc::doc_close(id);
+    fs::remove(step);
+    MESSAGE("processor time: save " << save << " s, the kernel's writer " << kernel_write
+            << " s; export " << write_and_check << " s, one check by the kernel " << kernel_check << " s");
+#ifndef _WIN32  // std::clock is wall time there
+    CHECK(save < 0.8 * kernel_write);
+    CHECK(write_and_check < 0.8 * kernel_check);
+#endif
+}
+
+TEST_CASE("STEP writers of several threads do not change each other's settings") {
+    // Two square holes that meet in one corner. Only the kernel's SplitCommonVertex, which every
+    // writer runs unless told otherwise, gives each of them a corner of its own.
+    const auto corner = [](double x, double y) {
+        return TopoDS_Vertex(BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, 0)));
+    };
+    const TopoDS_Vertex common = corner(10, 10);
+    const auto loop = [](const std::vector<TopoDS_Vertex>& at) {
+        BRepBuilderAPI_MakeWire wire;
+        for (std::size_t i = 0; i < at.size(); ++i)
+            wire.Add(BRepBuilderAPI_MakeEdge(at[i], at[(i + 1) % at.size()]).Edge());
+        return wire.Wire();
+    };
+    BRepBuilderAPI_MakeFace face(gp_Pln(), 0, 20, 0, 20);
+    face.Add(loop({common, corner(10, 5), corner(5, 5), corner(5, 10)}));
+    face.Add(loop({common, corner(10, 15), corner(15, 15), corner(15, 10)}));
+    const TopoDS_Shape touching = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 2)).Shape();
+    const TopoDS_Shape plain = drilled_plate(4);
+
+    const auto corners = [](const std::string& step) {
+        int count = 0;
+        for (auto at = step.find("VERTEX_POINT("); at != std::string::npos;
+             at = step.find("VERTEX_POINT(", at + 1))
+            ++count;
+        return count;
+    };
+    const auto kernel = [&](const TopoDS_Shape& shape, const ShapeProcess::OperationsFlags* steps) {
+        STEPControl_Writer writer;
+        if (steps) writer.SetShapeProcessFlags(*steps);
+        std::ostringstream out;
+        REQUIRE(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
+        REQUIRE(writer.WriteStream(out) == IFSelect_RetDone);
+        return corners(out.str());
+    };
+    // Without what differs between any two files: the time in the header, and the numbers of the
+    // placements, which the kernel counts through the life of the process.
+    const auto ours = [](const std::vector<TopoDS_Shape>& bodies) {
+        std::string step = chudware::doc::stepplus_geometry_step_bytes(bodies, true);
+        step.erase(0, step.find("DATA;"));
+        const std::string usage = "NEXT_ASSEMBLY_USAGE_OCCURRENCE('";
+        for (auto at = step.find(usage); at != std::string::npos; at = step.find(usage, at + 1)) {
+            const auto number = at + usage.size();
+            step.erase(number, step.find('\'', number) - number);
+        }
+        step.erase(std::remove_if(step.begin(), step.end(),
+                                  [](char c) { return c == ' ' || c == '\n'; }), step.end());
+        return step;
+    };
+    ShapeProcess::OperationsFlags none, usual;
+    none.set(ShapeProcess::Operation::DirectFaces);
+    usual.set(ShapeProcess::Operation::DirectFaces);
+    usual.set(ShapeProcess::Operation::SplitCommonVertex);
+    REQUIRE(kernel(touching, &none) == 22);
+    REQUIRE(kernel(touching, &usual) == 24);
+
+    // From ours to the others: a plate that needs no splitting leaves it on for them.
+    const std::string plate = ours({plain});
+    CHECK(kernel(touching, nullptr) == 24);
+    // From the others to ours.
+    kernel(plain, &none);
+    const std::string split = ours({touching});
+    CHECK(corners(split) == 24);
+    kernel(plain, &usual);
+
+    // At the same time: a part, a part that needs splitting, and an assembly that repeats one.
+    gp_Trsf aside;
+    aside.SetTranslation(gp_Vec(50, 0, 0));
+    const std::vector<std::vector<TopoDS_Shape>> sets{
+        {plain}, {touching}, {plain, plain.Moved(TopLoc_Location(aside))}};
+    const std::vector<std::string> expected{plate, split, ours(sets[2])};
+    std::atomic<int> different{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 6; ++t)
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < 20; ++i)
+                if (ours(sets[(t + i) % 3]) != expected[(t + i) % 3]) ++different;
+        });
+    for (std::thread& thread : threads) thread.join();
+    for (const std::string& step : expected) CHECK_FALSE(step.empty());
+    CHECK(different == 0);
 }
 
 TEST_CASE("compact STEP replies count bodies and omit bulk data without changing geometry") {
@@ -1190,6 +1370,73 @@ TEST_CASE("mesh sewing preserves disconnected solids and nested cavities") {
         CHECK(chudware::doc::split_import_bodies(shape).size() == 1);
         CHECK(vol(shape) == doctest::Approx(936.0).epsilon(1e-8));
     }
+}
+
+// The flat sides of a perforated plate become one face each, with every hole of facets in it. The
+// kernel's check of such a face looks for each corner among all its edges, more than twenty
+// thousand here, which took over a minute.
+TEST_CASE("mesh_to_shape checks a plate with hundreds of faceted holes in seconds") {
+    constexpr int kCells = 18, kSides = 64, kQuarter = kSides / 4;
+    constexpr double kPitch = 10.0, kR = 3.0, kH = 5.0, kPi = 3.14159265358979323846;
+    chudware::doc::MeshData mesh;
+    const auto corner = [&](int i, int j, int top) {
+        return static_cast<std::uint32_t>(2 * (i * (kCells + 1) + j) + top);
+    };
+    for (int i = 0; i <= kCells; ++i)
+        for (int j = 0; j <= kCells; ++j)
+            for (const double z : {0.0, kH})
+                mesh.verts.insert(mesh.verts.end(), {i * kPitch, j * kPitch, z});
+    const auto add = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c, bool flip) {
+        mesh.tris.insert(mesh.tris.end(), {a, flip ? c : b, flip ? b : c});
+    };
+    for (int i = 0; i < kCells; ++i)
+        for (int j = 0; j < kCells; ++j) {
+            const std::uint32_t rim = static_cast<std::uint32_t>(mesh.verts.size() / 3);
+            for (int k = 0; k < kSides; ++k) {
+                const double a = 2.0 * kPi * k / kSides;
+                for (const double z : {0.0, kH})
+                    mesh.verts.insert(mesh.verts.end(), {(i + 0.5) * kPitch + kR * std::cos(a),
+                                                         (j + 0.5) * kPitch + kR * std::sin(a), z});
+            }
+            const auto at = [&](int k, int top) {
+                return rim + static_cast<std::uint32_t>(2 * (k % kSides) + top);
+            };
+            for (int top = 0; top < 2; ++top) {
+                const std::uint32_t corners[4] = {corner(i + 1, j + 1, top), corner(i, j + 1, top),
+                                                  corner(i, j, top), corner(i + 1, j, top)};
+                for (int k = 0; k < kSides; ++k) {
+                    const int q = k / kQuarter;
+                    add(corners[q], at(k + 1, top), at(k, top), top == 0);
+                    if (k % kQuarter == 0) add(corners[(q + 3) % 4], corners[q], at(k, top), top == 0);
+                }
+            }
+            for (int k = 0; k < kSides; ++k) {
+                add(at(k, 0), at(k, 1), at(k + 1, 0), false);
+                add(at(k + 1, 0), at(k, 1), at(k + 1, 1), false);
+            }
+        }
+    const auto side = [&](std::uint32_t a, std::uint32_t b) {  // a -> b with the plate on the left
+        add(a, b, b + 1, false);
+        add(a, b + 1, a + 1, false);
+    };
+    for (int i = 0; i < kCells; ++i) {
+        side(corner(i, 0, 0), corner(i + 1, 0, 0));
+        side(corner(kCells, i, 0), corner(kCells, i + 1, 0));
+        side(corner(i + 1, kCells, 0), corner(i, kCells, 0));
+        side(corner(0, i + 1, 0), corner(0, i, 0));
+    }
+
+    const std::clock_t begin = std::clock();
+    const TopoDS_Shape shape = chudware::doc::mesh_to_shape(mesh);
+    const double volume = geom::exact_volume(shape);
+    const double seconds = double(std::clock() - begin) / CLOCKS_PER_SEC;
+    int faces = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces;
+    CHECK(faces == 6 + kCells * kCells * kSides);
+    const double hole = 0.5 * kSides * std::sin(2.0 * kPi / kSides) * kR * kR;
+    CHECK(volume == doctest::Approx(kCells * kCells * (kPitch * kPitch - hole) * kH).epsilon(1e-6));
+    MESSAGE("processor seconds: ", seconds);
+    CHECK(seconds < 25.0);
 }
 
 // The sewing limit only applies to soups that need sewing: a closed tetrahedron over the limit

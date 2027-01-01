@@ -177,6 +177,95 @@ class NativeArchiveTests(unittest.TestCase):
             published = directory / "authenticated-source/fixture" / relative
             self.assertEqual(published.read_bytes(), header.read_bytes())
 
+    def pinned_fixture(self, directory):
+        """A two-commit upstream; returns both commits and the script that populates the second."""
+        source = directory / "source"
+        source.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(source), *args], check=True,
+                                  capture_output=True, text=True, timeout=20).stdout.strip()
+        git("init")
+        commits = []
+        for text in ("first", "second"):
+            (source / "sample.h").write_text(text)
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-m", text)
+            commits.append(git("rev-parse", "HEAD"))
+        script = (f'include({cmake_quote(ROOT / "core/cmake/PinnedGitSource.cmake")})\n'
+                  f'set(FETCHCONTENT_BASE_DIR {cmake_quote(directory / "deps")})\n'
+                  f'chudware_populate_pinned_git(fixture {cmake_quote(source)} "{commits[1]}")\n')
+        return commits, script, directory / "deps" / f"fixture-git-{commits[1]}"
+
+    @staticmethod
+    def damage(clone):
+        """Cut every stored object short, as a full disk or a killed fetch does."""
+        for path in (clone / ".git/objects").rglob("*"):
+            if path.is_file():
+                path.chmod(0o644)
+                path.write_bytes(path.read_bytes()[:10])
+
+    @unittest.skipUnless(shutil.which("git"), "Git is unavailable")
+    def test_damaged_clone_is_fetched_again_but_another_commit_is_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            commits, script, clone = self.pinned_fixture(directory)
+            published = directory / "authenticated-source/fixture/sample.h"
+            self.assertEqual(self.run_cmake(directory, script).returncode, 0)
+            self.damage(clone)
+            published.unlink()
+            result = self.run_cmake(directory, script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Discarding the damaged clone", result.stdout)
+            self.assertEqual(published.read_text(), "second")
+            # A clone that Git can read but that is not the pin is rejected and kept.
+            shutil.rmtree(clone)
+            subprocess.run(["git", "clone", "-q", str(directory / "source"), str(clone)], check=True, timeout=20)
+            subprocess.run(["git", "-C", str(clone), "checkout", "-q", "--detach", commits[0]],
+                           check=True, timeout=20)
+            result = self.run_cmake(directory, script)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unverified Git source identity", result.stderr)
+            self.assertEqual((clone / "sample.h").read_text(), "first")
+
+    @unittest.skipUnless(shutil.which("git"), "Git is unavailable")
+    def test_fetch_does_not_start_background_maintenance(self):
+        # It repacks the clone while the configure checks it (`git fsck` exits 1).
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            _, script, _ = self.pinned_fixture(directory)
+            trace = directory / "trace.txt"
+            result = self.run_cmake(directory, f"set(ENV{{GIT_TRACE}} {cmake_quote(trace)})\n" + script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("fetch --depth 1", trace.read_text())
+            self.assertNotRegex(trace.read_text(), r"git (maintenance|gc|repack)")
+
+    @unittest.skipUnless(shutil.which("git") and os.name == "posix", "Needs Git and a POSIX shell")
+    def test_failed_or_damaged_fetch_is_repeated_at_most_three_times(self):
+        for good_from, succeeds in ((3, True), (4, False)):
+            with self.subTest(good_from=good_from), tempfile.TemporaryDirectory() as work:
+                directory = Path(work)
+                _, script, clone = self.pinned_fixture(directory)
+                # The first fetch fails outright; later ones before `good_from` arrive damaged.
+                wrapper = directory / "git-wrapper"
+                wrapper.write_text(
+                    f'#!/bin/sh\nreal={shutil.which("git")}\ncount={directory}/count\n'
+                    'case " $* " in *" fetch "*) ;; *) exec "$real" "$@";; esac\n'
+                    'echo x >> "$count"; n=$(wc -l < "$count")\n'
+                    '[ "$n" -eq 1 ] && exit 128\n'
+                    '"$real" "$@" || exit 1\n'
+                    f'[ "$n" -ge {good_from} ] && exit 0\n'
+                    'find "$3/.git/objects" -type f -exec chmod 644 {} + -exec truncate -s 10 {} +\n')
+                wrapper.chmod(0o755)
+                result = self.run_cmake(
+                    directory, f'set(GIT_EXECUTABLE {cmake_quote(wrapper)} CACHE FILEPATH "")\n' + script)
+                self.assertEqual((directory / "count").read_text().count("x"), 3)
+                self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
+                self.assertEqual(clone.exists(), succeeds)
+                self.assertFalse(Path(f"{clone}.partial").exists())
+                if not succeeds:
+                    self.assertIn("Pinned Git fetch failed three times", result.stderr)
+
     @unittest.skipUnless(shutil.which("git"), "Git is unavailable")
     def test_git_source_requires_exact_clean_commit_before_cmake(self):
         with tempfile.TemporaryDirectory() as work:

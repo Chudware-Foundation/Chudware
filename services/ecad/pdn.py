@@ -51,7 +51,7 @@ from scipy.sparse.csgraph import connected_components
 
 from . import metadata
 from .schema import copper_layer_ids, pad_world, pad_world_angle, via_copper_layers
-from .zonefill import _points_in_polygon, fill_zone
+from .zonefill import _grid_in_polygon, fill_zone
 
 # ── physical constants / defaults ────────────────────────────────────────────────
 
@@ -247,7 +247,7 @@ class _Grid:
             ix0, ix1 = np.searchsorted(xs, (box[0] - 1e-9, box[2] + 1e-9))
             iy0, iy1 = np.searchsorted(ys, (box[1] - 1e-9, box[3] + 1e-9))
             if ix0 < ix1 and iy0 < iy1:
-                X, Y = np.meshgrid(xs[ix0:ix1], ys[iy0:iy1])
+                X, Y = np.meshgrid(xs[ix0:ix1], ys[iy0:iy1], copy=False)
                 target[layer][iy0:iy1, ix0:ix1] |= inside(X, Y)
 
     def _claim(self, layer: str, x: float, y: float) -> None:
@@ -286,7 +286,7 @@ class _Grid:
             xs = [p[0] for p in poly]
             ys = [p[1] for p in poly]
             self._stamp(layer, (min(xs), min(ys), max(xs), max(ys)),
-                        lambda X, Y, poly=poly: _points_in_polygon(X, Y, poly))
+                        lambda X, Y, poly=poly: _grid_in_polygon(X[0], Y[:, 0], poly))
 
 
 def _in_rect(X, Y, cx: float, cy: float, w: float, h: float, angle_deg: float) -> np.ndarray:

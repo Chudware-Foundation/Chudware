@@ -220,6 +220,39 @@ def test_reverse_engineer_turned_shaft_via_revolve():
     assert re_res["rejected"] == [], re_res["rejected"]
 
 
+def test_the_finished_rebuild_is_not_compared_again(tmp_path, monkeypatch):
+    """Each batch is compared with the source, and the report repeats the comparison of the last
+    one kept. Undoing a refused batch does not change that one."""
+    path = str(tmp_path / "blind.step")
+    doc = _call("new_part", {"name": "re_once"})[0]["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        cb.feat("box", "B", {"length": cb.dim(60), "width": cb.dim(40), "height": cb.dim(10)}),
+        cb.feat("cylinder", "H", {"radius": cb.dim(3), "height": cb.dim(10), "at": [5, 4, 5],
+                                  "mode": "cut"})]})
+    assert _call("export_part", {"fmt": "step", "doc_id": doc, "path": path})[0]["ok"]
+    compared, call = [], cb.call
+
+    def spy(method, params=None, *args, **kwargs):
+        reply = call(method, params, *args, **kwargs)
+        if method == "eval_compare":
+            compared.append(dict(reply))
+            if refuse and len(compared) == 2:
+                reply = {**reply, "match_pct": 10.0}
+        return reply
+
+    monkeypatch.setattr(cb, "call", spy)
+    for refuse in (False, True):
+        compared.clear()
+        result = _call("reverse_engineer", {"source": path})[0]
+        assert result["ok"] and len(compared) == 2, compared  # the base, and the hole
+        kept = compared[0 if refuse else 1]
+        assert result["match_pct"] == round(kept["match_pct"], 3)
+        assert result["summary"] == kept["summary"]
+        assert bool(result["rejected"]) is refuse
+        again = _call("compare_parts", {"doc_a": result["ref_doc_id"], "doc_b": result["doc_id"]})[0]
+        assert again["match_pct"] == pytest.approx(kept["match_pct"], abs=1e-9)
+
+
 if __name__ == "__main__":
     if not cb.available():
         print("SKIP: libchudware not staged")

@@ -2387,6 +2387,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         fallback_extrema_disjoint=true marks constituent separation established by
         positive solid distance when Booleans failed; method="fallback_extrema_disjoint"
         is used when no fuzzy Boolean was needed. Both fallbacks can occur in one pair.
+        method="lines" (approximate=true) marks bodies that nearly coincide, where the
+        Boolean lost material, failed or ran out of time: the overlap is real, its volume is
+        measured along lines and it has no overlap_bbox.
         clipped_common=true (method="clipped_common" when alone) marks an exact, not
         approximate, Common recovered after the direct one failed by clipping one body
         to the other's tight bounds. For an incomplete pair, summary names the first

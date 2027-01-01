@@ -8,13 +8,19 @@
 #include <cstdio>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "doc/op_error.h"
+#include "geom/line_volumes.h"
+#include "geom/same_boundary.h"
 #include "geom/booleans.h"  // split_pair — common + both cuts from one intersection
 #include "geom/plane.h"   // chudware::geom::SketchPlane — face-plane frame convention
 #include "geom/profile.h"
+#include "util/thread_pool.h"
 #include "geom/face_normal.h"  // plane_outward_normal — handedness-aware planar normal
 
 #include <Bnd_Box.hxx>
@@ -42,6 +48,7 @@
 #include <TopAbs.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
@@ -115,11 +122,39 @@ void collect_residual_regions(const TopoDS_Shape& diff_shape, const char* side,
     }
 }
 
+std::optional<chudware::geom::PairLines> lines_of(const TopoDS_Shape& a, const TopoDS_Shape& b, int count,
+                                                  double deflection) {
+    try {
+        return chudware::geom::pair_lines(a, b, count, deflection, !chudware::pool::in_forked_child());
+    } catch (const Standard_Failure&) {
+    } catch (const std::runtime_error&) {
+    }
+    return std::nullopt;
+}
+
 json bbox_json(const std::array<double, 3>& mn, const std::array<double, 3>& mx) {
     return json{{"min", {mn[0], mn[1], mn[2]}}, {"max", {mx[0], mx[1], mx[2]}}};
 }
 
 }  // namespace
+
+bool split_is_wrong(const TopoDS_Shape& a, const TopoDS_Shape& b, double common, double only_a,
+                    double only_b) {
+    const double vol_a = volume_or_zero(a), vol_b = volume_or_zero(b), most = std::max(vol_a, vol_b);
+    if (std::abs(common + only_a - vol_a) > 3e-4 * most || std::abs(common + only_b - vol_b) > 3e-4 * most)
+        return true;
+    // The parts can add up and still be wrong. A coarse mesh is enough to agree with them.
+    double off = 0, error = 0;
+    for (const double deflection : {5e-4, 1e-4}) {
+        const auto lines = lines_of(a, b, 300, deflection);
+        if (!lines) return false;
+        off = std::max(std::abs(only_a - lines->only_a), std::abs(only_b - lines->only_b)) -
+              1e-3 * most - 0.02 * std::max(only_a, only_b) - 5 * lines->bad * most;
+        error = lines->error;
+        if (off <= 0) return false;
+    }
+    return off > error;
+}
 
 json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     const double vol_a = volume_or_zero(a);
@@ -159,27 +194,63 @@ json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     if (a.IsNull() || b.IsNull()) return degrade("null shape");
 
     double common_vol = 0.0, missing_vol = 0.0, extra_vol = 0.0;
-    TopoDS_Shape missing_shape, extra_shape;
-    try {
-        ::geom::PairSplit split = ::geom::split_pair(a, b, /*fuzzy=*/1e-4, /*want_b_minus_a=*/true);
-        if (split.common.IsNull()) return degrade("A^B common did not converge");
-        common_vol = volume_or_zero(split.common);
-        if (split.a_minus_b.IsNull()) return degrade("A-B cut did not converge");
-        missing_shape = std::move(split.a_minus_b);
-        missing_vol = volume_or_zero(missing_shape);
-        if (split.b_minus_a.IsNull()) return degrade("B-A cut did not converge");
-        extra_shape = std::move(split.b_minus_a);
-        extra_vol = volume_or_zero(extra_shape);
-    } catch (const Standard_Failure& ex) {
-        return degrade(std::string("kernel exception: ") + ex.GetMessageString());
-    }
-
-    const double denom = std::max(vol_a, vol_b);
-    const double match_pct = denom > 1e-12 ? 100.0 * common_vol / denom : 100.0;
-
     std::vector<json> regions;
-    collect_residual_regions(missing_shape, "missing", regions);
-    collect_residual_regions(extra_shape, "extra", regions);
+    const char* method = "boolean";
+    const double denom = std::max(vol_a, vol_b);
+
+    // Why there is no Boolean to report; empty when there is one.
+    const std::string trouble = [&]() -> std::string {
+        // Two large bodies that nearly coincide can keep the kernel busy for minutes.
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(a, TopAbs_FACE, faces);
+        TopExp::MapShapes(b, TopAbs_FACE, faces);
+        if (faces.Extent() > 1000) return "too many faces";
+        // A part rebuilt exactly needs no Boolean, which is slowest when all faces coincide.
+        if (denom > 1e-3 && std::abs(vol_a - vol_b) <= 1e-6 * denom && chudware::geom::same_boundary(a, b, 1e-5)) {
+            common_vol = denom;  // the two volumes differ by rounding
+            return {};
+        }
+        try {
+            const ::geom::PairSplit split =
+                ::geom::split_pair(a, b, /*fuzzy=*/1e-4, /*want_b_minus_a=*/true);
+            if (split.common.IsNull()) return "A^B common did not converge";
+            if (split.a_minus_b.IsNull()) return "A-B cut did not converge";
+            if (split.b_minus_a.IsNull()) return "B-A cut did not converge";
+            common_vol = volume_or_zero(split.common);
+            missing_vol = volume_or_zero(split.a_minus_b);
+            extra_vol = volume_or_zero(split.b_minus_a);
+            if (split_is_wrong(a, b, common_vol, missing_vol, extra_vol))
+                return "its volumes are wrong";
+            collect_residual_regions(split.a_minus_b, "missing", regions);
+            collect_residual_regions(split.b_minus_a, "extra", regions);
+        } catch (const Standard_Failure& ex) {
+            return std::string("kernel exception: ") + ex.GetMessageString();
+        }
+        return {};
+    }();
+    if (!trouble.empty()) {
+        const auto lines = lines_of(a, b, 1000, 1e-4);
+        if (!lines || lines->bad > 0.005 || std::abs(lines->volume_a - vol_a) > 0.01 * vol_a ||
+            std::abs(lines->volume_b - vol_b) > 0.01 * vol_b)
+            return degrade(trouble);
+        method = "lines";
+        missing_vol = std::min(lines->only_a, vol_a);
+        extra_vol = std::min(lines->only_b, vol_b);
+        common_vol = std::min(vol_a - missing_vol, vol_b);
+        for (const auto& r : lines->regions) {
+            if (r.volume < 1e-3) break;
+            json center = json::array(), size = json::array();
+            for (int k = 0; k < 3; ++k) {
+                center.push_back(0.5 * (r.min[k] + r.max[k]));
+                size.push_back(r.max[k] - r.min[k]);
+            }
+            regions.push_back(json{{"side", r.only_a ? "missing" : "extra"},
+                                   {"volume_mm3", r.volume},
+                                   {"center", center},
+                                   {"size", size}});
+        }
+    }
+    const double match_pct = denom > 1e-12 ? 100.0 * common_vol / denom : 100.0;
 
     // Region counts + the largest-per-side facts feed the summary line; compute them over the
     // FULL exploded set before capping the returned array to 10.
@@ -234,6 +305,7 @@ json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     return json{
         {"ok", true},
         {"degraded", false},
+        {"method", method},
         {"volume_a_mm3", vol_a},
         {"volume_b_mm3", vol_b},
         {"common_mm3", common_vol},

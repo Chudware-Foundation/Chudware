@@ -18,6 +18,8 @@
 #include "../core/engine_events.h"
 #include "../core/frame_stats.h"
 #include "anim.h"
+#include "ecad/ecad_mirror.h"
+#include "ecad/ecad_panel.h"
 #include "feature_tree.h"
 
 namespace ui {
@@ -29,7 +31,7 @@ using Clock = std::chrono::steady_clock;
 enum Step {
     Build, Save, OpenFirst, OpenFirstWait, History, HistoryDone, Undo, Redo, Rapid, RapidWait,
     OpenSecond, OpenThird, OpenThirdWait, TabBack, TabBackWait, OpenFourth, CloseFourth,
-    CloseWait, Finish
+    CloseWait, BoardOpen, BoardStarted, BoardWait, BoardAway, BoardBack, Finish
 };
 
 // The rapid burst: undo x3, redo, undo, redo x2. Never runs past either end of the history and
@@ -49,7 +51,8 @@ struct Stall {
     int baseRevision = -1;  // revision when the current step was requested
     int fullFeatures = 0;   // feature count with the whole history applied
     double settleMs = 0;    // request -> first settled frame of the current step
-    std::string dir, files[4], docs[4];
+    std::string dir, files[4], docs[4], board;
+    int boardLoads = 0;     // times the editor read the board before the tab switch
     const char* phase = "setup";
     nlohmann::json report;
     Clock::time_point started, lastTick, requested;
@@ -67,12 +70,12 @@ void fail(const std::string& why) {
     FS::setPhase("failed");
 }
 
-void enter(const char* phase, int step) {
+void enter(const char* phase, int step, bool gate = true) {
     g.phase = phase;
     FS::setPhase(phase);
     g.step = step;
     g.count = g.key = g.idle = g.waited = 0;
-    g.gate = true;
+    g.gate = gate;
     std::printf("docstall: %s\n", phase);
     std::fflush(stdout);
 }
@@ -122,6 +125,36 @@ bool applyAndLoad(AppState& st, const nlohmann::json& ops) {
         return false;
     }
     return true;
+}
+
+constexpr int kBoardTracks = 4000;   // enough that reading it takes many frames
+
+// A KiCad board on disk, written by the engine and closed again.
+bool saveBoard(AppState& st) {
+    nlohmann::json made, res;
+    std::string err;
+    nlohmann::json ops = nlohmann::json::array();
+    for (int i = 0; i < kBoardTracks; ++i) {
+        const double x = 5.0 + i % 100, y = 5.0 + 10.0 * (i / 100);
+        ops.push_back({{"op", "pcb_add_track"}, {"layer", "F.Cu"}, {"width", 0.25},
+                       {"p1", {x, y}}, {"p2", {x, y + 5.0}}});
+    }
+    const auto call = [&](const char* method, const nlohmann::json& params, nlohmann::json& out) {
+        if (st.worker.call(method, params, out, err, 60000) &&
+            !(out.is_object() && out.contains("code")))
+            return true;
+        fail(std::string(method) + ": " + (err.empty() ? out.dump() : err));
+        return false;
+    };
+    std::error_code ec;   // the files of an earlier run: saving refuses to replace them
+    for (const char* ext : {".kicad_pcb", ".kicad_pro"})
+        std::filesystem::remove(std::filesystem::u8path(g.board).replace_extension(ext), ec);
+    if (!call("ecad_new", {{"kind", "pcb"}, {"name", "docstall"}}, made)) return false;
+    const auto id = made.value("doc_id", std::string());
+    return call("ecad_apply_ops", {{"doc_id", id}, {"base_revision", made.value("revision", 0)},
+                                   {"ops", ops}}, res) &&
+           call("ecad_save", {{"doc_id", id}, {"path", g.board}}, res) &&
+           call("ecad_close", {{"doc_id", id}}, res);
 }
 
 // Ctrl+<key> over two frames (down, then up), the way a keyboard delivers it. True on release.
@@ -196,6 +229,7 @@ void docStallTick(AppState& st) {
         std::filesystem::create_directories(std::filesystem::u8path(g.dir), ec);
         for (int i = 0; i < 4; ++i)
             g.files[i] = g.dir + "/docstall_" + static_cast<char>('a' + i) + ".step+";
+        g.board = g.dir + "/docstall_board.kicad_pcb";
         g.report = {{"scenario", "docstall"}, {"ok", false}, {"holes", g.holes * g.holes},
                     {"history_steps", g.depth}, {"phases", nlohmann::json::object()}};
         g.started = Clock::now();
@@ -412,6 +446,55 @@ void docStallTick(AppState& st) {
             return;
         }
         g.report["close_settle_ms"] = g.settleMs;
+        if (!saveBoard(st)) return;
+        enter("open_board", BoardOpen);
+        return;
+    case BoardOpen:
+        g.requested = Clock::now();
+        st.requestOpenPath = g.board;
+        g.step = BoardStarted;
+        return;
+    case BoardStarted:
+        // The app runs on while the engine reads the file.
+        if (!st.requestOpenPath.empty()) return;
+        if (tabForPath(st, g.board) >= 0 || ui::featureTreeOpenProgress().empty()) {
+            fail("the board did not open in the background");
+            return;
+        }
+        st.requestOpenPath = g.board;   // an impatient second click
+        g.step = BoardWait;
+        return;
+    case BoardWait: {
+        const int tab = tabForPath(st, g.board);
+        if (tab < 0) return;
+        const auto& editor = ui::ecadEditorMirror();
+        if (tab != st.activeTab || static_cast<int>(editor.tracks().size()) != kBoardTracks ||
+            !ui::featureTreeOpenProgress().empty()) {
+            fail("the opened board is not on screen");
+            return;
+        }
+        if (g.waited++ == 0) g.report["open_board_ms"] = msSince(g.requested);
+        if (g.waited < 30 || st.rpc.busy()) return;
+        if (std::count_if(st.docTabs.begin(), st.docTabs.end(),
+                          [](const auto& t) { return t.path == g.board; }) != 1) {
+            fail("the board opened twice");
+            return;
+        }
+        g.boardLoads = editor.loads();
+        st.switchToTab(tabForPath(st, g.files[1]));
+        enter("board_away", BoardAway);
+        return;
+    }
+    case BoardAway:
+        enter("board_back", BoardBack, /*gate=*/false);
+        st.switchToTab(tabForPath(st, g.board));
+        return;
+    case BoardBack:
+        if (++g.waited < 30 || st.rpc.busy()) return;
+        if (ui::ecadEditorMirror().loads() != g.boardLoads) {
+            fail("switching back to the board read it again");
+            return;
+        }
         g.step = Finish;
         return;
     default:

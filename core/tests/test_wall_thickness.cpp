@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <utility>
 
 #include "geom/wall_thickness.h"
@@ -336,4 +337,84 @@ TEST_CASE("a blocker set large enough to be indexed in parallel finds the sample
         CHECK(r.opposite[3 * q] == query[3 * q]);
         CHECK(r.opposite[3 * q + 1] == query[3 * q + 1]);
     }
+}
+
+TEST_CASE("the search finds the wall where a ball that shrinks one sample at a time stops") {
+    std::mt19937 rng(7);
+    const auto random = [&](double lo, double hi) { return lo + (hi - lo) * (rng() / 4294967296.0); };
+    std::vector<float> pos, nrm;
+    const auto add = [&](double x, double y, double z, double nx, double ny, double nz) {
+        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        pos.insert(pos.end(), {float(x), float(y), float(z)});
+        nrm.insert(nrm.end(), {float(nx / len), float(ny / len), float(nz / len)});
+    };
+    for (int i = 0; i < 700; ++i) {
+        const double x = random(0, 40), y = random(0, 40), t = random(0, 2 * 3.14159265358979), z = random(0, 30);
+        // A wavy plate, a wedge that ends in a knife edge, a tube, and a pin in which a whole ring of
+        // samples is almost equally near, so that the order of the steps decides.
+        const double slope = 0.3 * std::cos(0.3 * x);
+        add(x, y, std::sin(0.3 * x), slope, 0, -1);
+        add(y, x, std::sin(0.3 * y) + 2, -0.3 * std::cos(0.3 * y), 0, 1);
+        add(60 + x, y, 0.1 * x, -0.1, 0, 1);
+        add(60 + y, x, -0.1 * y, -0.1, 0, -1);
+        add(-20 + 8 * std::cos(t), 8 * std::sin(t), z, std::cos(t), std::sin(t), 0);
+        add(-20 + 5 * std::cos(2 * t), 5 * std::sin(2 * t), z, -std::cos(2 * t), -std::sin(2 * t), 0);
+        const double turn = (i % 60) * 2 * 3.14159265358979 / 60, radius = 5 * random(1 - 2e-5, 1 + 2e-5);
+        add(-40 + radius * std::cos(turn), radius * std::sin(turn), i / 60, std::cos(turn), std::sin(turn), 0);
+        // In a ball every sample is equally near.
+        const double up = random(-1, 1), out = std::sqrt(1 - up * up);
+        add(-60 + 4 * out * std::cos(t), 4 * out * std::sin(t), 4 * up, out * std::cos(t), out * std::sin(t), up);
+    }
+    const auto found = chudware::geom::measure_wall_thickness(pos, nrm, pos, nrm, {});
+
+    const std::size_t n = pos.size() / 3;
+    std::vector<double> lo(3, 1e9), hi(3, -1e9);
+    for (std::size_t i = 0; i < 3 * n; ++i) {
+        lo[i % 3] = std::min(lo[i % 3], double(pos[i]));
+        hi[i % 3] = std::max(hi[i % 3], double(pos[i]));
+    }
+    const double start = std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) +
+                                   (hi[2] - lo[2]) * (hi[2] - lo[2]));
+    int different = 0, measured = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const float *p = &pos[3 * i], *m = &nrm[3 * i];
+        double u[3] = {m[0], m[1], m[2]};
+        const double len = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        for (double& c : u) c /= len;
+        double r = start;
+        std::size_t wall = n;
+        for (int step = 0; step < 64; ++step) {
+            double nearest = r * r * (1 - 1e-4) * (1 - 1e-4);
+            std::size_t next = n;
+            for (std::size_t k = 0; k < n; ++k) {
+                if (u[0] * nrm[3 * k] + u[1] * nrm[3 * k + 1] + u[2] * nrm[3 * k + 2] > -0.5) continue;
+                double d2 = 0;
+                for (int c = 0; c < 3; ++c) {
+                    const double d = pos[3 * k + c] - (p[c] - u[c] * r);
+                    d2 += d * d;
+                }
+                if (d2 < nearest) {
+                    nearest = d2;
+                    next = k;
+                }
+            }
+            if (next == n) break;
+            double dd = 0, nd = 0;
+            for (int c = 0; c < 3; ++c) {
+                const double d = double(p[c]) - pos[3 * next + c];
+                dd += d * d;
+                nd += u[c] * d;
+            }
+            r = dd / (2 * nd);
+            wall = next;
+        }
+        if (wall == n) {
+            different += !std::isnan(found.thickness[i]);
+            continue;
+        }
+        ++measured;
+        different += !std::equal(&pos[3 * wall], &pos[3 * wall] + 3, &found.opposite[3 * i]);
+    }
+    CHECK(measured > 3000);
+    CHECK(different == 0);
 }

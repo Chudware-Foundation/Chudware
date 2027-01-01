@@ -149,6 +149,7 @@
 #include <gp_Ax2.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include "geom/booleans.h"
 #include "geom/repeated_rims.h"
 #include "geom/tessellate.h"
 #include "util/exchange_init.h"
@@ -180,18 +181,23 @@
 #include <StepRepr_GlobalUnitAssignedContext.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
 #include <StepShape_ManifoldSolidBrep.hxx>
+#include <DE_ShapeFixParameters.hxx>
+#include <ShapeBuild_ReShape.hxx>
 #include <ShapeFix.hxx>
 #include <StepShape_EdgeBasedWireframeModel.hxx>
+#include <StepShape_Face.hxx>
 #include <StepShape_FaceBasedSurfaceModel.hxx>
 #include <StepShape_GeometricSet.hxx>
 #include <StepShape_ShellBasedSurfaceModel.hxx>
 #include <Transfer_ActorOfTransientProcess.hxx>
+#include <ShapeProcess.hxx>
 #include <XSAlgo_ShapeProcessor.hxx>
 #include <StepShape_ShapeRepresentation.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TransferBRep.hxx>
 #include <Transfer_TransientProcess.hxx>
 #include <XSControl_TransferReader.hxx>
+#include <STEPCAFControl_Controller.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Message_Messenger.hxx>
@@ -214,6 +220,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_DataMapOfShapeInteger.hxx>
 #include <TopTools_FormatVersion.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
@@ -246,13 +253,6 @@
 namespace chudware::doc {
 
 namespace {
-// Drops every printer from the writer's transfer messenger (stdout by default).
-void quiet_step_writer(STEPControl_Writer& writer) {
-    Handle(Message_Messenger) quiet = new Message_Messenger();
-    quiet->ChangePrinters().Clear();
-    writer.WS()->TransferWriter()->FinderProcess()->SetMessenger(quiet);
-}
-
 // Lower-case a string (extension matching).
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
@@ -3822,7 +3822,7 @@ TopoDS_Shape mesh_to_shape(const MeshData& mesh, std::size_t max_sewn_triangles)
     // check -> 14,290 faces, against 8.1 s of sewing -> 26,496 faces, same volume.
     try {
         const TopoDS_Shape solid = closed_mesh_solid(mesh, sn);
-        if (!solid.IsNull() && BRepCheck_Analyzer(solid).IsValid()) return solid;
+        if (!solid.IsNull() && ::geom::brep_valid(solid)) return solid;
     } catch (const Standard_Failure&) {
         // fall through to sewing
     }
@@ -4256,14 +4256,19 @@ double face_area(const TopoDS_Shape& face) {
 
 // `shape` written to STEP with its parametric curves and read back; null when that fails.
 TopoDS_Shape step_round_trip(const TopoDS_Shape& shape) {
+    auto tables = chudware::lock_step_tables();
     STEPControl_Writer writer;
-    quiet_step_writer(writer);
+    isolate_step_writer(writer);
+    tables = {};
+    choose_step_preparation(writer, {shape});
     DESTEP_Parameters params;
     params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
     if (writer.Transfer(shape, STEPControl_AsIs, params) != IFSelect_RetDone) return {};
     std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    tables = chudware::lock_step_tables();
     if (writer.WriteStream(stream) != IFSelect_RetDone) return {};
     STEPControl_Reader reader;
+    tables = {};
     if (reader.ReadStream("round_trip", stream) != IFSelect_RetDone) return {};
     reader.TransferRoots();
     return reader.OneShape();
@@ -4449,6 +4454,25 @@ void label_step_occurrences(const Handle(StepData_StepModel)& model, int previou
             part.first->SetName(new TCollection_HAsciiString(part.second.c_str()));
 }
 
+// Whether two loops of one face meet in a corner. Placed copies of a face in `seen` are skipped.
+bool loops_touch(const TopoDS_Shape& shape, TopTools_MapOfShape& seen) {
+    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+        if (face.Current().NbChildren() < 2 ||
+            !seen.Add(face.Current().Located(TopLoc_Location())))
+            continue;
+        TopTools_DataMapOfShapeInteger loop_of;
+        int loop = 0;
+        for (TopoDS_Iterator wire(face.Current()); wire.More(); wire.Next(), ++loop)
+            for (TopExp_Explorer corner(wire.Value(), TopAbs_VERTEX); corner.More();
+                 corner.Next()) {
+                const int* other = loop_of.Seek(corner.Current());
+                if (other && *other != loop) return true;
+                loop_of.Bind(corner.Current(), loop);
+            }
+    }
+    return false;
+}
+
 }  // namespace
 
 StepUnit step_unit(const TopoDS_Shape& unit) {
@@ -4487,6 +4511,26 @@ StepUnit StepUnits::get(const TopoDS_Shape& unit) {
     return {it->second.shape.Moved(unit.Location()), it->second.pcurves};
 }
 
+void isolate_step_writer(STEPControl_Writer& writer) {
+    // The kind that also serves a writer of names and colours.
+    writer.WS()->SetController(new STEPCAFControl_Controller);
+    // The kernel prints "Statistics on Transfer" to stdout at each transfer, thousands of times
+    // when it saves an assembly.
+    Handle(Message_Messenger) quiet = new Message_Messenger();
+    quiet->ChangePrinters().Clear();
+    writer.WS()->TransferWriter()->FinderProcess()->SetMessenger(quiet);
+}
+
+void choose_step_preparation(STEPControl_Writer& writer, const std::vector<TopoDS_Shape>& shapes) {
+    ShapeProcess::OperationsFlags steps;
+    steps.set(ShapeProcess::Operation::DirectFaces);
+    TopTools_MapOfShape seen;
+    if (std::any_of(shapes.begin(), shapes.end(),
+                    [&](const TopoDS_Shape& shape) { return loops_touch(shape, seen); }))
+        steps.set(ShapeProcess::Operation::SplitCommonVertex);
+    writer.SetShapeProcessFlags(steps);
+}
+
 bool repeats_a_solid(const std::vector<TopoDS_Shape>& units) {
     std::map<const void*, TopAbs_Orientation> seen;
     bool repeated = false;
@@ -4521,6 +4565,7 @@ bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params
         if (!used[g]) continue;
         const int previous = labels.empty() ? 0 : writer.Model()->NbEntities();
         params.WriteSurfaceCurMode = g == 1;
+        choose_step_preparation(writer, {groups[g]});
         if (writer.Transfer(groups[g], STEPControl_AsIs, params, g == 1 || !used[1]) !=
             IFSelect_RetDone)
             return false;
@@ -4565,10 +4610,10 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
     try {
         if (fmt == "step") {
             chudware::init_exchange_translators();
+            auto tables = chudware::lock_step_tables();
             STEPControl_Writer w;
-            // One transfer per solid prints OCCT's "Statistics on Transfer" banner each time
-            // (thousands per assembly save) to stdout; this writer reports nothing useful there.
-            quiet_step_writer(w);
+            isolate_step_writer(w);
+            tables = {};
             // Transfer one SOLID at a time, not the whole COMPOUND AsIs (Issue 3). A boolean
             // result body can be a compound of DISJOINT LUMPS (e.g. a steering body: knuckles +
             // tie rod + column + handlebar); transferring that compound AsIs can emit a single
@@ -4614,6 +4659,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                 const bool named = !name.empty() && input.ShapeType() == TopAbs_SOLID;
                 const int previous = named ? w.Model()->NbEntities() : 0;
                 params.WriteSurfaceCurMode = write_pcurves && unit.pcurves;
+                choose_step_preparation(w, {unit.shape});
                 if (w.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)
                     throw OpError("export_failed", "STEP writer: transfer failed", {{"format", fmt}});
@@ -4630,6 +4676,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                             kProvenanceHash + provenance.doc_hash).c_str()));
                 header.SetDescription(description);
             }
+            tables = chudware::lock_step_tables();
             if (w.Write(out.c_str()) != IFSelect_RetDone)
                 throw OpError("export_failed", "STEP writer: write failed", {{"path", out}});
             return out;
@@ -5071,6 +5118,76 @@ TopoDS_Shape repaired_parts(const TopoDS_Shape& shape) {
     return out;
 }
 
+// The kernel's list of the parts a repair replaces. The repair of a face asks it once per wire for
+// the face with those parts replaced, which walks every wire of the face again, so a board with
+// thousands of holes took the square of their number. Here a face in which nothing is replaced is
+// walked once, until the next replacement.
+class RememberedReplacements : public ShapeBuild_ReShape {
+public:
+    using ShapeBuild_ReShape::Apply;
+    TopoDS_Shape Apply(const TopoDS_Shape& shape, const TopAbs_ShapeEnum until) override {
+        if (shape.IsNull() || shape.ShapeType() != TopAbs_FACE)
+            return ShapeBuild_ReShape::Apply(shape, until);
+        if (until == until_ && shape.IsEqual(unchanged_) && shape.NbChildren() == wires_) {
+            myStatus = ShapeExtend::EncodeStatus(ShapeExtend_OK);
+            return shape;
+        }
+        TopoDS_Shape result = ShapeBuild_ReShape::Apply(shape, until);
+        if (result.IsEqual(shape)) {
+            unchanged_ = shape;
+            until_ = until;
+            wires_ = shape.NbChildren();
+        }
+        return result;
+    }
+    void Clear() override {
+        unchanged_.Nullify();
+        ShapeBuild_ReShape::Clear();
+    }
+
+protected:
+    void replace(const TopoDS_Shape& shape, const TopoDS_Shape& by,
+                 const TReplacementKind kind) override {
+        unchanged_.Nullify();
+        ShapeBuild_ReShape::replace(shape, by, kind);
+    }
+
+private:
+    TopoDS_Shape unchanged_;
+    TopAbs_ShapeEnum until_ = TopAbs_SHAPE;
+    int wires_ = 0;
+};
+
+// The repair the kernel's STEP reader makes (its "FixShape" step with the reader's defaults) on a
+// solid with very many wires in one face. As there, a solid whose repair fails is given back.
+TopoDS_Shape repaired_many_holed(const TopoDS_Shape& solid, double precision, double most) {
+    const DE_ShapeFixParameters defaults;
+    ShapeFix_Shape fix;
+    fix.SetPrecision(precision);
+    fix.SetMinTolerance(defaults.MinTolerance3d);
+    fix.SetMaxTolerance(most);
+    fix.FixSolidTool()->CreateOpenSolidMode() = false;
+    fix.FixWireTool()->FixSameParameterMode() = 0;
+    Handle(ShapeBuild_ReShape) replaced = new RememberedReplacements;
+    replaced->ModeConsiderLocation() = true;
+    fix.SetContext(replaced);
+    try {
+        fix.Init(solid);
+        fix.Perform();
+        return fix.Shape();
+    } catch (const Standard_Failure&) {
+        return solid;
+    }
+}
+
+constexpr int kManyWires = 32;
+
+bool many_wires_in_a_face(const TopoDS_Shape& solid) {
+    for (TopExp_Explorer face(solid, TopAbs_FACE); face.More(); face.Next())
+        if (face.Current().NbChildren() > kManyWires) return true;
+    return false;
+}
+
 // The bodies of a STEP file that holds nothing but solids, as TransferRoots gives them. The
 // kernel repairs each solid while it reads, one after another, which takes more than half of the
 // time. Here they are all read first and then repaired at the same time, in the kernel's own
@@ -5085,16 +5202,19 @@ std::vector<std::pair<std::string, TopoDS_Shape>> step_solids_together(STEPContr
     const Handle(StepData_StepModel) model = reader.StepModel();
     if (model.IsNull() || model->InternalParameters.ReadPrecisionMode != 0) return {};
     int breps = 0;
+    bool many_wires = false;
     for (int i = 1; i <= model->NbEntities(); ++i) {
         const auto& entity = model->Value(i);
         if (entity->IsKind(STANDARD_TYPE(StepShape_ManifoldSolidBrep))) ++breps;
+        if (const auto face = Handle(StepShape_Face)::DownCast(entity); !face.IsNull())
+            many_wires = many_wires || face->NbBounds() > kManyWires;
         if (entity->IsKind(STANDARD_TYPE(StepShape_ShellBasedSurfaceModel)) ||
             entity->IsKind(STANDARD_TYPE(StepShape_FaceBasedSurfaceModel)) ||
             entity->IsKind(STANDARD_TYPE(StepShape_EdgeBasedWireframeModel)) ||
             entity->IsKind(STANDARD_TYPE(StepShape_GeometricSet)))
             return {};
     }
-    if (breps < kManySolids || chudware::pool::in_forked_child()) return {};
+    if ((breps < kManySolids && !many_wires) || chudware::pool::in_forked_child()) return {};
 
     // A transfer of its own, so that the reader's is untouched if this one is not used.
     Handle(XSControl_TransferReader) transfer = new XSControl_TransferReader;
@@ -5160,12 +5280,16 @@ std::vector<std::pair<std::string, TopoDS_Shape>> step_solids_together(STEPContr
     const double smooth = Interface_Static::RVal("read.encoderegularity.angle");
     chudware::pool::shared().parallel_for(static_cast<int>(solids.size()), [&](int i) {
         auto& [shape, precision] = solids[i];
-        XSAlgo_ShapeProcessor::ParameterMap params = defaults;
-        XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", precision, true, params);
-        XSAlgo_ShapeProcessor::SetParameter(
-            "FixShape.MaxTolerance3d",
-            std::max(precision, model->InternalParameters.ReadMaxPrecisionVal), true, params);
-        shape = XSAlgo_ShapeProcessor(params).ProcessShape(shape, repairs, Message_ProgressRange());
+        const double most = std::max(precision, model->InternalParameters.ReadMaxPrecisionVal);
+        if (many_wires_in_a_face(shape)) {
+            shape = repaired_many_holed(shape, precision, most);
+        } else {
+            XSAlgo_ShapeProcessor::ParameterMap params = defaults;
+            XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", precision, true, params);
+            XSAlgo_ShapeProcessor::SetParameter("FixShape.MaxTolerance3d", most, true, params);
+            shape = XSAlgo_ShapeProcessor(params).ProcessShape(shape, repairs,
+                                                               Message_ProgressRange());
+        }
         if (smooth > 0) ShapeFix::EncodeRegularity(shape, smooth);
     });
     for (auto& [name, body] : bodies) {
@@ -5187,7 +5311,9 @@ std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
     std::istream* stream) {
     if (fmt == "step") {
         chudware::init_exchange_translators();
+        auto tables = chudware::lock_step_tables();
         STEPControl_Reader r;
+        tables = {};
         if ((stream ? r.ReadStream("import", *stream) : r.ReadFile(path.c_str())) !=
             IFSelect_RetDone)
             throw OpError("import_failed", "STEP reader: ReadFile failed", {{"path", path}});

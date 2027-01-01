@@ -650,18 +650,24 @@ TopoDS_Shape without_old_cavities(const TopoDS_Shape& solid, const TopTools_MapO
 
 // BRepCheck compares every two wires of a face, which took seconds on a circuit board with a
 // thousand holes. Only a face with more holes than this is checked in parts. Each part checks
-// the outer wire again, which costs more than it saves on fewer holes unless the wires are simple.
+// the outer wire again, which costs more than it saves on fewer holes unless the wires are simple,
+// or unless there are so many edges (holes made of facets) that looking for each corner among all
+// of them takes most of the time.
 constexpr int kManyHoles = 64;
 constexpr int kManySimpleHoles = 16, kSimpleWire = 8;
+constexpr int kManyEdges = 512;
 
 bool has_many_holes(const TopoDS_Face& face) {
     const int wires = face.NbChildren();
     if (wires <= kManySimpleHoles || Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face)).IsNull())
         return false;
     if (wires > kManyHoles) return true;
-    for (TopoDS_Iterator wire(face); wire.More(); wire.Next())
-        if (wire.Value().NbChildren() > kSimpleWire) return false;
-    return true;
+    int edges = 0, longest = 0;
+    for (TopoDS_Iterator wire(face); wire.More(); wire.Next()) {
+        edges += wire.Value().NbChildren();
+        longest = std::max(longest, wire.Value().NbChildren());
+    }
+    return longest <= kSimpleWire || (edges > kManyEdges && longest * 8 < edges);
 }
 
 // The wires `face` has in common with faces of `body` on the same surface, by their edges: a
@@ -770,19 +776,23 @@ bool add_in_parts(const TopoDS_Face& face, const TopoDS_Shape& valid,
 
     BRep_Builder builder;
     TopoDS_Shape part;
-    int holes = 0;
+    int holes = 0, edges = 0;
+    const int enough_edges = std::max(kManyEdges / 4, 2 * wires[0].shape.NbChildren());
     const auto finish = [&] {
         if (holes) out.push_back(TopoDS::Face(part.Oriented(face.Orientation())));
-        holes = 0;
+        holes = edges = 0;
     };
     for (const auto& [first, members] : groups) {
         if (holes == 0) {
             part = forward.EmptyCopied();
             builder.Add(part, wires[0].shape);
         }
-        for (const std::size_t i : members) builder.Add(part, wires[i].shape);
+        for (const std::size_t i : members) {
+            builder.Add(part, wires[i].shape);
+            edges += wires[i].shape.NbChildren();
+        }
         holes += static_cast<int>(members.size());
-        if (holes >= kManyHoles / 4) finish();
+        if (holes >= kManyHoles / 4 || edges >= enough_edges) finish();
     }
     finish();
     return true;

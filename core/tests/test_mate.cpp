@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 
 using namespace chudware::mate;
 using nlohmann::json;
@@ -546,6 +548,86 @@ TEST_CASE("one unsatisfiable mate cannot move a different chain") {
     // offset) near its authored pose instead of being launched across the assembly.
     auto tb = out["transforms"]["hub_b"].get<std::vector<double>>();
     CHECK(Vector3d(tb[3] + 0.3, tb[7] - 0.2, tb[11] - 0.1).norm() < 10.0);
+}
+
+// The damping of a solve that cannot succeed falls until the free spin of each pin no longer
+// has a unique step. Every pin then needs a dense factorization of its own six unknowns; one of
+// all 900 together, dozens of times, took most of a minute.
+TEST_CASE("one conflicting mate does not slow down an assembly of many independent parts") {
+    const Vector3d z = Vector3d::UnitZ(), x = Vector3d::UnitX();
+    constexpr int pins = 150;
+    json in{{"components", {{{"id", "plate"}, {"transform", ident16()}, {"fixed", true}}}},
+            {"mates", json::array()}, {"resolved_geometry", json::array()}};
+    const auto mate = [&](const std::string& id, const char* type, const std::string& pin,
+                          const char* kind, const Vector3d& on_plate, double value) {
+        in["mates"].push_back({{"id", id}, {"type", type},
+                               {"align", std::string(type) == "coincident" ? "anti" : "aligned"},
+                               {"refs", {{{"component", "plate"}}, {{"component", pin}}}},
+                               {"value", {{"value", value}}}});
+        in["resolved_geometry"].push_back(geom_entry(id, 0, kind, on_plate, z, z, 3.0));
+        in["resolved_geometry"].push_back(geom_entry(id, 1, kind, Vector3d::Zero(), z, z, 3.0));
+    };
+    for (int i = 0; i < pins; ++i) {
+        const std::string pin = "p" + std::to_string(i);
+        const Vector3d hole(20.0 * (i % 12), 20.0 * (i / 12), 0.0);
+        in["components"].push_back({{"id", pin}, {"transform", xform(hole + Vector3d(1, 2, 30), 0.1 * x)},
+                                    {"fixed", false}});
+        mate("axis" + std::to_string(i), "concentric", pin, "axis", hole, 0.0);
+        mate("seat" + std::to_string(i), "coincident", pin, "plane", hole, 0.0);
+    }
+    mate("apart", "distance", "p0", "plane", Vector3d::Zero(), 30.0);
+
+    const std::clock_t start = std::clock();
+    const json out = solve_mates_json(in);
+    CHECK(static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC < 5.0);
+
+    CHECK_FALSE(out["converged"].get<bool>());
+    CHECK(out["dof"] == pins);
+    CHECK(out["max_residual"].get<double>() == doctest::Approx(15.0));
+    for (const json& m : out["mate_status"]) {
+        const std::string id = m["mate_id"];
+        CAPTURE(id);
+        CHECK(m["status"] == (id == "apart" ? "conflicting" : id == "seat0" ? "unsatisfied" : "ok"));
+    }
+}
+
+// A plate and pins, each on the axis of its hole and seated. Nothing is fixed.
+json free_plate(int pins) {
+    const Vector3d z = Vector3d::UnitZ();
+    json in{{"components", {{{"id", "plate"}, {"transform", ident16()}, {"fixed", false}}}},
+            {"mates", json::array()}, {"resolved_geometry", json::array()}};
+    const int across = static_cast<int>(std::ceil(std::sqrt(pins)));
+    for (int i = 0; i < pins; ++i) {
+        const std::string pin = "p" + std::to_string(i), n = std::to_string(i);
+        const Vector3d hole(20.0 * (i % across), 20.0 * (i / across), 0.0);
+        in["components"].push_back({{"id", pin}, {"fixed", false},
+            {"transform", xform(hole + Vector3d(1, 2, 30), Vector3d::Zero())}});
+        for (const auto& [id, type, align, kind, on_plate, on_pin] :
+             {std::tuple{"axis" + n, "concentric", "aligned", "axis", 0.0, -1.0},
+              std::tuple{"seat" + n, "coincident", "anti", "plane", 5.0, 5.0}}) {
+            in["mates"].push_back({{"id", id}, {"type", type}, {"align", align},
+                {"refs", {{{"component", "plate"}}, {{"component", pin}}}}});
+            in["resolved_geometry"].push_back(
+                geom_entry(id, 0, kind, hole + on_plate * z, z, z, 3.0));
+            in["resolved_geometry"].push_back(geom_entry(id, 1, kind, on_pin * z, z, z, 3.0));
+        }
+    }
+    return in;
+}
+
+// The plate moves as a whole, and each of its pins turns in its hole. Counting the singular
+// values of the whole assembly for every one of its mates took 20 s with 150 pins.
+TEST_CASE("a free plate of pins has six motions and one for each pin") {
+    for (const int pins : {25, 39, 43, 65, 150}) {
+        const json in = free_plate(pins);
+        const std::clock_t start = std::clock();
+        const json out = solve_mates_json(in);
+        CAPTURE(pins);
+        CHECK(static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC < 5.0);
+        CHECK(out["converged"].get<bool>());
+        CHECK(out["dof"] == 6 + pins);
+        for (const json& m : out["mate_status"]) CHECK(m["status"] == "ok");
+    }
 }
 
 // The convergence threshold is quoted for a ~100 mm part. Held flat, it is a threshold on

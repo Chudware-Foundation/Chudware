@@ -137,6 +137,10 @@ nlohmann::json doc_mesh_ref_mesh(const std::string& doc_id, const nlohmann::json
 // Zero preserves the complete unbudgeted modeler/fixer validation path.
 nlohmann::json doc_dry_run_ops(const std::string& doc_id, const nlohmann::json& ops,
                                 int budget_ms = 0);
+// Independent dry runs of the same document, several at a time: {ok, source_revision, results},
+// one doc_dry_run_ops reply per entry of `batches`, in order. They share one deadline.
+nlohmann::json doc_dry_run_batches(const std::string& doc_id, const nlohmann::json& batches,
+                                   int budget_ms);
 
 // `sketch_session` as for doc_apply_ops: undo/redo inside an interactive sketch session
 // compile only up to its sketch.
@@ -146,7 +150,8 @@ nlohmann::json doc_redo(const std::string& doc_id, std::uint64_t sketch_session 
 // revision. Used after a human (gui) doc_save so interactive undo resets at the
 // saved baseline. Returns {"ok": true, "doc_id": ...}.
 nlohmann::json doc_clear_history(const std::string& doc_id);
-nlohmann::json doc_tree(const std::string& doc_id);     // no rebuild, no rev bump
+// No rebuild, no rev bump. `keys` (an array of names) leaves only those entries in `tree`.
+nlohmann::json doc_tree(const std::string& doc_id, const nlohmann::json& keys = nullptr);
 // Static feature-history guidance and conservative cleanup preview. No geometry
 // solve or pairwise boolean is performed; see contracts/model_history.md.
 nlohmann::json doc_eval_model_history(const std::string& doc_id,
@@ -158,7 +163,7 @@ nlohmann::json doc_rebuild(const std::string& doc_id);  // forced rebuild, no re
 // WITHOUT recompiling or re-tessellating. Falls back to doc_rebuild's forced path when
 // the cache is cold/stale (fresh daemon restart, disabled read cache). Assembly docs
 // reuse the retained asm_result the same way. Never bumps the revision; never mutates.
-nlohmann::json doc_activate(const std::string& doc_id, bool with_exact = true);
+nlohmann::json doc_activate(const std::string& doc_id, bool with_exact = true, bool with_tree = true);
 // Wait for a source refresh or cache publication. Nonnegative guards protect the revision
 // preserved by the caller against changes up to the point of removal.
 bool doc_close(const std::string& doc_id, long expected_revision = -1,
