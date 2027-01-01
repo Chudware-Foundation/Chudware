@@ -1009,6 +1009,29 @@ Milliseconds on a Windows laptop, medians of three calls, lower of two alternati
 | CAM reading, 100 countersunk holes | 2,264 | 868 |
 | CAM reading, 400 plain holes | stopped after 25,000 | 2,257 |
 
+### Nesting flat parts
+
+`cam_nest` needs a no-fit polygon for every orientation of a part against every part already on the
+sheet. Each is a union of up to thousands of small quads, and together they took 98% of the time
+when all parts differ, one after the other. They do not depend on each other, so those that a part
+needs are now made on all threads before it is placed. Placing stays serial, so the layout is the
+same.
+
+Seconds elapsed on a 1,500 x 1,000 mm sheet at four rotations, medians of three alternating runs on
+a 12-core Linux machine that was busy with other work (the processor time did not change):
+
+| | Before | After |
+| --- | ---: | ---: |
+| 12 different parts | 1.0 | 0.7 |
+| 25 different parts | 13.9 | 4.6 |
+| 50 different parts | 44.7 | 10.9 |
+| 100 different parts (one run) | 187 | 42 |
+| 12 different parts, 25 of each | 7.5 | 6.0 |
+
+With many copies of a few parts two thirds of the time is the serial placing. 400 random requests
+(holes, mirrored and rotated parts, defects, sheets with an outline, several sheets, parts that do
+not fit, open outlines) gave the same replies as before, with 3,732 placed parts.
+
 ### CAM reading an open part directly
 
 The CAM panel, `cam_program_from_part` and the agents' CAM tools wrote the open part to a STEP file
@@ -1025,6 +1048,28 @@ Milliseconds on a Windows laptop, fastest of at least nine calls, lower of two a
 | --- | ---: | ---: |
 | 100 countersunk holes | 459 | 125 |
 | 400 plain holes | 1,394 | 301 |
+
+### Reading the pockets of a part
+
+`cam_extract` with `kind="pockets"`, `cam_program_from_part` and the CAM panel's pocket operations
+look at each level face that opens upward and cut the part just above it to get the outline. That
+cut took about nine tenths of the time, and was made again for every floor. Pockets in one part
+share a few depths, so each height is now cut once. The test for material above a floor also
+loaded every face of the part again per floor; it now loads them once.
+
+CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 20 rounded pockets | 1.20 | 0.10 |
+| 55 rounded pockets | 10.1 | 0.44 |
+| 110 rounded pockets | 48.3 | 1.38 |
+| 125 round holes, every second one blind | 4.1 | 0.30 |
+| 250 round holes, every second one blind | 18.4 | 1.03 |
+
+260 random parts (rounded, stepped, open, tilted, touching and covered pockets, islands, holes
+through the floor, depths a hair apart, several bodies, four deflections) and 16 imported parts at
+two deflections gave the same replies as before, with 1,226 pockets.
 
 ### Text pictures of an open part
 
@@ -1110,6 +1155,19 @@ The Python side around the pictures (`services/mcp/shot_planner.py`, `cad_common
 
 With the same engine, `render_views` goes from 4.6 to 3.4 s and `contact_sheet` from 3.3 to 2.6 s for the 240
 components. The replies are the same, pictures included.
+
+Every view asks the engine for the mesh handle and for the component names. Both replies used to carry the whole
+document, and a mate stores a hash of each feature of the parts it joins: 7 MB for 300 pins in one plate, read 26 times
+per `render_views`. `doc_activate` with `with_tree:false` and `doc_tree` with `keys` leave the rest out:
+
+| Pins, each with two mates | 75 | 150 | 300 |
+|---|---:|---:|---:|
+| `render_views`, before | 1.0 s | 1.6 s | 4.5 s |
+| `render_views`, after | 0.8 s | 1.2 s | 1.7 s |
+| `render_views` of two named views, before | 0.20 s | 0.30 s | 1.24 s |
+| `render_views` of two named views, after | 0.09 s | 0.13 s | 0.22 s |
+
+An assembly without mates has a small document and gains nothing; there the time goes into measuring the cameras.
 
 ### Exports of assemblies
 
@@ -1232,6 +1290,34 @@ kernel, and identical curved faces. Of 180 plates with holes less than 0.001 mm 
 mesh of 22, in some over most of the face, and this method in none. `face_points` and
 `eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
 mesh that is there and this method would replace it.
+
+### Importing meshes of plates with many holes
+
+An STL, 3MF, OBJ, GLB or 3DM import turns a closed mesh into a solid, in which each flat side of a
+plate is one face with a wire of short edges around every hole. Two steps grew with the square of
+the edges of such a face:
+
+- BRepCheck looks for each corner among all edges of the face. The import now uses `brep_valid`,
+  which checks a flat face with many holes in parts. It does so from 17 holes on when the face has
+  more than 512 edges, because faceted holes are neither few nor simple, and ends a part after 128
+  edges, or twice those of the outer wire.
+- `exact_volume` integrates the edges of a large face in batches, and loading the face for a batch
+  walks all its edges. A face is now split into at most 48 batches.
+
+Plates with round holes saved as STL, CPU seconds, medians of alternating runs on a busy 12-core
+Linux machine:
+
+| Holes | Triangles | Before | After |
+| ---: | ---: | ---: | ---: |
+| 30 | 4,392 | 1.00 | 0.78 |
+| 60 | 8,772 | 2.4 | 1.4 |
+| 125 | 18,260 | 5.7 | 2.7 |
+| 250 | 36,512 | 16.3 | 6.0 |
+| 500 | 73,012 | 54.9 | 12.9 |
+
+The elapsed time fell in the same way, for 250 holes from 31 to 9 s. 300 random meshes (up to 70
+holes; also with noise, moved holes, flipped or missing triangles, other units and two bodies) and
+STL exports of 16 imported parts gave the same bodies, volumes, checks and messages as before.
 
 ### Chamfers and fillets on plates with many holes
 
@@ -1577,6 +1663,24 @@ one save at the end, undoing one symbol gave all the others new UUIDs in the fil
 which breaks their links to the board. Making the batch linear needs an engine call
 that applies the operations as separate undo steps and replies once.
 
+### Wiring many pins in one call
+
+`ecad_wire` uses the same batch for its connections, and reads the net and the
+unconnected pins from the reply to the edit. It read the schematic back three times
+for each connection. A chain of equal resistors, recovery snapshots on, CPU seconds of
+the process, median of three runs taken in turns (one at 400):
+
+| Connections | Before | After |
+|---:|---:|---:|
+| 50 | 1.2 | 0.6 |
+| 100 | 4.0 | 2.3 |
+| 200 | 15.9 | 8.2 |
+| 400 | 60 | 38 |
+
+The other schematic tools take one entry for each call. Of the 0.13 to 0.17 s of a
+label, power port, junction or no-connect marker on 200 resistors, one reading is
+0.01 s, so they stayed as they were.
+
 ### Power check of a filled board
 
 `ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
@@ -1598,6 +1702,36 @@ running exactly through the points, gave the same answer, and so did the whole r
 A pour that was never filled is filled in Python for this check. That now tests only the cells near
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
+
+### Filling copper pours
+
+Filling the pours of a board took longer with every pad, track and pour, although the
+grid it works on only grows with the area:
+
+* Each pour collected the copper of the whole board again, and searched the list of nets
+  for the class of each piece. `fill_zones` now does both once. Every edit of a board
+  with pours fills them, on a coarser grid, so this shortens edits as well.
+* The count of pour islands in the reply of `ecad_fill_zones` measured every pad against
+  every edge of the pour in JSON. It now works on plain numbers and leaves out edges whose
+  box is out of reach. It also takes the airwires from the check that follows the fill.
+* Holes are joined to the outline of a pour by a seam between their closest corners, which
+  looked at the whole outline and copied it for each hole. The outline is now kept in runs
+  of 64 corners with a box each, and the first look only sets a limit.
+
+Generated boards with mixed parts, tracks and vias, CPU seconds of the call. The smaller
+numbers of pours are one on each copper layer, the larger ones have others on top:
+
+| Parts | Layers | Pours | Fill before | after | Adding a track before | after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 2 | 10 | 0.65 | 0.26 | 0.22 | 0.15 |
+| 200 | 2 | 18 | 1.8 | 0.64 | 0.66 | 0.36 |
+| 400 | 2 | 2 | 5.1 | 1.4 | 1.2 | 1.0 |
+| 400 | 2 | 35 | 6.9 | 1.9 | 2.9 | 1.2 |
+| 400 | 4 | 4 | 6.1 | 1.7 | 1.6 | 1.1 |
+| 400 | 4 | 37 | 7.6 | 2.0 | 2.8 | 1.1 |
+
+The seams, corners and their order stay the same. 330 random boards and 40 larger ones came
+out identical.
 
 ### Cleaning up the traces of a large board
 
@@ -1950,6 +2084,24 @@ and bodies with more than 1000 faces together go straight to them: a pair that d
 Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
+
+### Rebuilding a part from its shape
+
+`reverse_engineer` compares the rebuilt body with the source after every batch of features. The
+comparison took most of the time, and the one that found an exact match took longest, because a
+Boolean is slowest when all faces coincide. `geom/same_boundary` now recognizes two such bodies by
+their faces: the flat and round surfaces must pair up, and the outlines on each must cancel
+when one body's are followed backwards, however the faces are split. It answers only for planes,
+cylinders, cones, spheres and tori bounded by lines, circles and ellipses; for everything else the
+Boolean runs. The report also repeats the comparison of the last batch kept instead of making it again.
+
+| Plate with | before | after | CPU before | CPU after |
+|---|---:|---:|---:|---:|
+| 60 holes | 1.6 s | 0.7 s | 2.0 s | 1.0 s |
+| 120 holes | 3.1 s | 1.4 s | 3.9 s | 1.9 s |
+| 240 holes | 8.2 s | 3.3 s | 8.7 s | 3.5 s |
+
+Parts that cannot be rebuilt exactly gain only the last comparison.
 
 ### Overlaps of bodies that nearly coincide
 

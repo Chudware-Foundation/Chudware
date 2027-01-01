@@ -34,11 +34,13 @@
 #include "doc/recon.h"
 #include "geom/minimum_distance.h"
 #include "geom/line_volumes.h"
+#include "geom/same_boundary.h"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -3694,4 +3696,66 @@ TEST_CASE("bodies with many faces are compared along lines") {
     CHECK(floor["center"][0].get<double>() == doctest::Approx(22.5).epsilon(0.01));
     CHECK(floor["center"][1].get<double>() == doctest::Approx(37.5).epsilon(0.01));
     CHECK(floor["center"][2].get<double>() == doctest::Approx(1).epsilon(0.1));
+}
+
+TEST_CASE("bodies that fill the same space are told by their faces") {
+    using chudware::geom::same_boundary;
+    const auto z_at = [](double x, double y, double z, double turn = 0) {
+        return gp_Ax2(gp_Pnt(x, y, z), gp_Dir(0, 0, 1), gp_Dir(std::cos(turn), std::sin(turn), 0));
+    };
+    const auto cut = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+        return TopoDS_Shape(BRepAlgoAPI_Cut(a, b).Shape());
+    };
+    const auto box = [](double x0, double x1) {
+        return TopoDS_Shape(BRepPrimAPI_MakeBox(gp_Pnt(x0, 0, 0), gp_Pnt(x1, 20, 10)).Shape());
+    };
+    const auto drilled = [&](double x, double radius, double turn, double floor = -1) {
+        return cut(box(0, 30), BRepPrimAPI_MakeCylinder(z_at(x, 10, floor, turn), radius, 20).Shape());
+    };
+    const TopoDS_Shape part = drilled(12, 3, 0);
+    CHECK(same_boundary(part, part, 1e-5));
+    CHECK(same_boundary(part, drilled(12 + 1e-6, 3, 1), 1e-5));  // the seam is elsewhere
+    CHECK_FALSE(same_boundary(part, drilled(12.001, 3, 0), 1e-5));
+    CHECK_FALSE(same_boundary(part, drilled(12, 3.001, 0), 1e-5));
+    CHECK_FALSE(same_boundary(part, drilled(12, 3, 0, 1), 1e-5));
+    CHECK_FALSE(same_boundary(part, box(0, 30), 1e-5));
+    CHECK_FALSE(same_boundary(box(0, 30), part, 1e-5));
+    CHECK_FALSE(same_boundary(part, TopoDS_Shape(), 1e-5));
+
+    // Halves that were never merged: their flat faces and the bore are in two pieces each.
+    const TopoDS_Shape split = BRepAlgoAPI_Fuse(BRepAlgoAPI_Common(part, box(0, 12)).Shape(),
+                                                BRepAlgoAPI_Common(part, box(12, 30)).Shape()).Shape();
+    TopTools_IndexedMapOfShape pieces;
+    TopExp::MapShapes(split, TopAbs_FACE, pieces);
+    CHECK(pieces.Extent() > 7);
+    CHECK(same_boundary(part, split, 1e-5));
+
+    // The same faces and edges, but the other side or the other part of the surface.
+    const double pi = std::acos(-1);
+    const auto pin = [&](double turn, double sweep) {
+        return TopoDS_Shape(BRepPrimAPI_MakeCylinder(z_at(0, 0, 0, turn), 5, 8, sweep).Shape());
+    };
+    CHECK_FALSE(same_boundary(pin(0, pi), pin(pi, pi), 1e-5));
+    CHECK_FALSE(same_boundary(pin(0, pi / 2), pin(pi / 2, 3 * pi / 2), 1e-5));
+    CHECK(same_boundary(pin(0, 2 * pi), pin(2, 2 * pi), 1e-5));
+    const auto ball = [&](double x) { return TopoDS_Shape(BRepPrimAPI_MakeSphere(gp_Pnt(x, 0, 0), 5).Shape()); };
+    CHECK(same_boundary(ball(0), ball(0), 1e-5));
+    CHECK_FALSE(same_boundary(ball(0), ball(1), 1e-5));
+    const TopoDS_Shape upper = BRepPrimAPI_MakeSphere(z_at(0, 0, 0), 5, 0, pi / 2).Shape(),
+                       lower = BRepPrimAPI_MakeSphere(z_at(0, 0, 0), 5, -pi / 2, 0).Shape();
+    CHECK(same_boundary(upper, upper, 1e-5));
+    CHECK_FALSE(same_boundary(upper, lower, 1e-5));
+    const auto cone = [&](double bottom, double top, double z) {
+        return TopoDS_Shape(BRepPrimAPI_MakeCone(z_at(0, 0, z), bottom, top, 6).Shape());
+    };
+    CHECK(same_boundary(cone(5, 2, 0), cone(5, 2, 0), 1e-5));
+    CHECK(same_boundary(cone(5, 2, 0), BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 6), gp_Dir(0, 0, -1)), 2, 5, 6).Shape(), 1e-5));
+    CHECK_FALSE(same_boundary(cone(5, 2, 0), cone(5, 2.01, 0), 1e-5));
+
+    // A comparison of two such bodies says what the Boolean said.
+    const json same = chudware::doc::compare_shapes(part, split);
+    CHECK(same["method"] == "boolean");
+    CHECK(same["match_pct"].get<double>() == 100);
+    CHECK(same["missing_mm3"].get<double>() + same["extra_mm3"].get<double>() == 0);
+    CHECK(same["residual_regions"].empty());
 }

@@ -16,6 +16,7 @@
 
 #include "doc/op_error.h"
 #include "geom/line_volumes.h"
+#include "geom/same_boundary.h"
 #include "geom/booleans.h"  // split_pair — common + both cuts from one intersection
 #include "geom/plane.h"   // chudware::geom::SketchPlane — face-plane frame convention
 #include "geom/profile.h"
@@ -204,6 +205,11 @@ json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
         TopExp::MapShapes(a, TopAbs_FACE, faces);
         TopExp::MapShapes(b, TopAbs_FACE, faces);
         if (faces.Extent() > 1000) return "too many faces";
+        // A part rebuilt exactly needs no Boolean, which is slowest when all faces coincide.
+        if (denom > 1e-3 && std::abs(vol_a - vol_b) <= 1e-6 * denom && chudware::geom::same_boundary(a, b, 1e-5)) {
+            common_vol = denom;  // the two volumes differ by rounding
+            return {};
+        }
         try {
             const ::geom::PairSplit split =
                 ::geom::split_pair(a, b, /*fuzzy=*/1e-4, /*want_b_minus_a=*/true);

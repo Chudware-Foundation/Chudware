@@ -1284,9 +1284,17 @@ json doc_new(const std::string& kind, const std::string& name, bool resume_if_op
     return resp;
 }
 
-json doc_tree(const std::string& doc_id) {
+json doc_tree(const std::string& doc_id, const json& keys) {
     DocLock lk;
     Session& s = require_session(doc_id);
+    const auto tree = [&]() -> json {
+        if (!keys.is_array()) return s.doc;
+        json some = json::object();
+        for (const json& key : keys)
+            if (key.is_string())
+                if (const auto it = s.doc.find(key.get<std::string>()); it != s.doc.end()) some[it.key()] = *it;
+        return some;
+    };
     if (s.is_assembly()) {
         AssemblySourceScope source_scope(assembly_sources_for_session(s));
         // A cached persisted display needs no hydration while its sources
@@ -1297,7 +1305,7 @@ json doc_tree(const std::string& doc_id) {
         json resp;
         resp["revision"] = s.revision;
         resp["metadata_revision"] = s.metadata_revision;
-        resp["tree"] = s.doc;
+        resp["tree"] = tree();
         resp["owner_map"] = json::object();
         // The folder that relative component source paths resolve against (the file's
         // folder, else the project folder); null when neither exists.
@@ -1311,7 +1319,7 @@ json doc_tree(const std::string& doc_id) {
     json resp;
     resp["revision"] = s.revision;
     resp["metadata_revision"] = s.metadata_revision;
-    resp["tree"] = s.doc;
+    resp["tree"] = tree();
     resp["owner_map"] = r.owner_map.is_null() ? json::object() : r.owner_map;
     return resp;
 }
@@ -1358,9 +1366,13 @@ bool doc_live_part_shapes(const std::string& doc_id, long revision,
 // no tessellation), so switching the GUI onto a doc the daemon already built — the shared-
 // daemon AI-audit case — costs a JSON serialize instead of a full recompile + re-tess.
 // Cold/stale cache falls back to the exact doc_rebuild body below.
-json doc_activate(const std::string& doc_id, bool with_exact) {
+json doc_activate(const std::string& doc_id, bool with_exact, bool with_tree) {
     DocLock lk;
     Session& s = require_session(doc_id);
+    const auto reply = [&](json response) {
+        if (!with_tree) response.erase("tree");
+        return response;
+    };
     if (s.is_assembly()) {
         AssemblySourceScope source_scope(assembly_sources_for_session(s));
         if (!s.asm_result && !s.cached_assembly_response.empty() &&
@@ -1368,13 +1380,13 @@ json doc_activate(const std::string& doc_id, bool with_exact) {
             json response = s.cached_assembly_response;
             response["metadata_revision"] = s.metadata_revision;
             cache_response_fields(s, response);
-            return response;
+            return reply(std::move(response));
         }
         ensure_assembly_current(s);
-        return ops_response_assembly(s, json::object());
+        return ops_response_assembly(s, json::object(), /*with_tess=*/true, nullptr, with_tree);
     }
     if (s.compiled && s.compiled_rev == s.revision)
-        return ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact);
+        return reply(ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact));
     CompileCache* cache = inc_rebuild_enabled() ? s.compile_cache.get() : nullptr;
     try {
         refresh_sketch_external_refs(s.doc, cache, s.display_quality, &s.external_projection_cache);
@@ -1383,8 +1395,8 @@ json doc_activate(const std::string& doc_id, bool with_exact) {
         refresh_sketch3d_external_refs(s.doc, cache, s.display_quality);
     } catch (...) { /* keep last-good ground points */ }
     CompileResult r = compile_session(s);
-    return warm_and_respond(s, std::move(r), json::object(), /*with_tess=*/true,
-                            /*restoring_cache=*/false, with_exact);
+    return reply(warm_and_respond(s, std::move(r), json::object(), /*with_tess=*/true,
+                                  /*restoring_cache=*/false, with_exact));
 }
 
 // Total display triangles currently attached to `shapes`. BRepMesh writes its
