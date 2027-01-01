@@ -598,6 +598,24 @@ def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, flange):
     assert out["critical_load_factor"] == pytest.approx(theory, rel=0.02), out["mesh_error_percent"]
 
 
+def test_a_stocky_post_that_yields_is_found_beside_a_slender_one(tools):
+    """Two posts of soft metal on one base. Johnson: the slender one gives way at 9.1 times its load, the stocky one at 2.1 times. The slender one buckles first
+    while both are elastic, at 10 times, and only that shape was asked for."""
+    young, yields, tall = 7e4, 50.0, 200.0
+
+    def johnson(width, force):
+        euler = math.pi**2 * young * width**2 / (48 * tall**2)
+        return (euler if euler < yields / 2 else yields * (1 - yields / (4 * euler))) * width**2 / force
+
+    doc = _part(tools, "two posts", _box("Base", (160, 60, 20), (-40, -30, -20)), _box("Slender", (10, 10, tall), (-5, -5, 0), "add"),
+                _box("Stocky", (30, 30, tall), (65, -15, 0), "add"))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, material={"E_mpa": young, "nu": 0.3, "yield_mpa": yields},
+               load=[{"face": {"near": [0, 0, tall]}, "force": [0, 0, -360.0]}, {"face": {"near": [80, 0, tall]}, "force": [0, 0, -20800.0]}])
+    assert out["critical_load_factor"] > 4 * johnson(30, 20800.0)
+    assert johnson(30, 20800.0) < johnson(10, 360.0)
+    assert out["design_load_factor"] == pytest.approx(johnson(30, 20800.0), rel=0.02)
+
+
 def test_a_tube_that_bends_first_is_still_judged_by_its_wall(tools):
     """Euler for the bend, pi^2 E R^2 / (8 L^2) as a stress, with Engesser's shear (half of a thin tube carries it). The free rim dents a little above it, and of that load tests of real tubes
     leave 0.76 (NASA SP-8007, equation 9). Only the bend was asked for."""
