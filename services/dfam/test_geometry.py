@@ -1,11 +1,13 @@
 """Hermetic numerical geometry fixtures; no engine or files."""
+import tracemalloc
+
 import numpy as np
 import pytest
 
 from . import geometry
 from .geometry import (BuildGeometry, depth_peel, fit_cylinder, fit_cylinder_patches, surface_samples,
                        voxelize)
-from .mesh import PrintMesh
+from .mesh import PrintMesh, blocks
 
 
 def box(lower=(0, 0, 0), upper=(10, 10, 10), inverted=False):
@@ -237,6 +239,41 @@ def test_peel_is_the_same_in_smaller_batches(monkeypatch):
     assert len(whole.z) > 5000
     for name in ("cells", "z", "tri", "sign", "_crossing_winding", "_active_surface"):
         np.testing.assert_array_equal(getattr(batches, name), getattr(whole, name))
+
+
+def test_geometry_is_the_same_in_smaller_blocks(monkeypatch):
+    rng = np.random.default_rng(6)
+    corners = rng.uniform(0, 40, (400, 1, 3)) + rng.normal(size=(400, 3, 3)) * rng.choice([.1, 2, 15], (400, 1, 1))
+    mesh = PrintMesh.from_arrays(corners.reshape(-1, 3), np.arange(1200).reshape(-1, 3))
+    whole = BuildGeometry(mesh, (1, 2, 3))
+    monkeypatch.setattr(geometry, "blocks", lambda count: blocks(count, 7))
+    parts = BuildGeometry(mesh, (1, 2, 3))
+    for name in ("areas", "normals", "triple_products"):
+        np.testing.assert_array_equal(getattr(parts, name), getattr(whole, name))
+    monkeypatch.undo()
+    peel = depth_peel(whole, cell=.4)
+    monkeypatch.setattr(geometry, "blocks", lambda count: blocks(count, 7))
+    for name in ("cells", "z", "tri", "sign", "_crossing_winding", "_active_surface"):
+        np.testing.assert_array_equal(getattr(depth_peel(whole, cell=.4), name), getattr(peel, name))
+
+
+def test_a_fine_mesh_takes_little_more_than_its_own_arrays():
+    """The triangles of a large assembly lie between the rays; nothing but the answer may grow with them."""
+    step = np.arange(401) / 10
+    x, y = np.meshgrid(step, step, indexing="ij")
+    first = (np.arange(400)[:, None] * 401 + np.arange(400)).ravel()
+    triangles = np.concatenate([np.stack([first, first + 401, first + 402], axis=1),
+                                np.stack([first, first + 402, first + 1], axis=1)])
+    mesh = PrintMesh.from_arrays(np.stack([x.ravel(), y.ravel(), np.sin(x + y).ravel()], axis=1), triangles)
+    tracemalloc.start()
+    try:
+        geom = BuildGeometry(mesh)
+        depth_peel(geom, cell=1)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    kept = sum(values.nbytes for values in (geom.vertices, geom.triangles, geom.normals, geom.areas))
+    assert peak < 1.25 * kept
 
 
 def test_covered_cells_miss_none_of_a_triangle():

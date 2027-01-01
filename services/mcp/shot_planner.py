@@ -548,16 +548,22 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     run_start[0] = True
     np.not_equal(mixed[1:], mixed[:-1], out=run_start[1:])
     del mixed
-    sorted_grid = grid[order]
-    differs = np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1)
-    if np.any(differs & ~run_start[1:]):
+
+    def differs():                      # from the position before it, in this order
+        other = np.zeros(len(order) - 1, dtype=bool)
+        for axis in range(3):           # one sorted column at a time, not a sorted copy
+            column = grid[order, axis]
+            other |= column[1:] != column[:-1]
+        return other
+
+    moved = differs()
+    if np.any(moved & ~run_start[1:]):
         order = np.lexsort((grid[:, 2], grid[:, 1], grid[:, 0]))
-        sorted_grid = grid[order]
-        differs = np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1)
-    run_start[1:] = differs
+        moved = differs()
+    run_start[1:] = moved
     point = np.empty(len(order), dtype=np.int64)
     point[order] = np.cumsum(run_start) - 1
-    del grid, order, sorted_grid, differs, run_start
+    del grid, order, moved, run_start
     vert_point, edge_point = point[:n_verts], point[n_verts:]
 
     # Filter on edge positions before expanding face IDs. A finely

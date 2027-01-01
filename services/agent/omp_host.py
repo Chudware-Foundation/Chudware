@@ -3541,9 +3541,9 @@ class OmpSessionHost:
                 disposal.set()
         if reaped:
             _LOG.info("Stopped %d idle agent runtime(s)", reaped)
-            from services.agent.worker_memory import release_freed_memory
+            from services.mcp.idle_memory import drop_geometry
 
-            release_freed_memory()
+            drop_geometry()
         return reaped
 
     def _claim_existing_session_locked(

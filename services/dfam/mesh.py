@@ -15,6 +15,11 @@ def row_lengths(vectors: np.ndarray) -> np.ndarray:
     return np.sqrt(sum(column * column for column in vectors.T))
 
 
+def blocks(count: int, size: int = 16384):
+    """Slices that cover ``count`` rows, so that working arrays stay small and in the cache."""
+    return (slice(start, start + size) for start in range(0, count, size))
+
+
 @dataclass(frozen=True)
 class FaceInfo:
     sid: str | None
@@ -44,10 +49,13 @@ class PrintMesh:
             raise ValueError("tri_face length must match triangles")
         if np.any((self.tri_face < -1) | (self.tri_face >= len(self.faces))):
             raise ValueError("face index out of range")
-        t = self.vertices[self.triangles]
-        keep = row_lengths(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])) > 1e-12
-        self.triangles = self.triangles[keep]
-        self.tri_face = self.tri_face[keep]
+        keep = np.empty(len(self.triangles), dtype=bool)
+        for part in blocks(len(keep)):
+            t = self.vertices[self.triangles[part]]
+            keep[part] = row_lengths(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])) > 1e-12
+        if not keep.all():
+            self.triangles = self.triangles[keep]
+            self.tri_face = self.tri_face[keep]
         if not len(self.triangles):
             raise ValueError("mesh contains only degenerate triangles")
 

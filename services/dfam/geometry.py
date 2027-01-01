@@ -21,7 +21,7 @@ from numpy.typing import ArrayLike
 
 from services.mcp import core_bridge
 
-from .mesh import PrintMesh, row_lengths
+from .mesh import PrintMesh, blocks, row_lengths
 from .params import frame_for_build_dir
 
 _PAIR_LIMIT = 32768  # small enough for the working arrays of a batch to stay in cache
@@ -36,15 +36,14 @@ class BuildGeometry:
         self.z_min = float(self.vertices[:, 2].min())
         self.vertices[:, 2] -= self.z_min
         self.triangles = self.vertices[mesh.triangles]
-        cross = np.cross(self.triangles[:, 1] - self.triangles[:, 0],
-                         self.triangles[:, 2] - self.triangles[:, 0])
-        lengths = row_lengths(cross)
-        self.areas = lengths * 0.5
-        self.normals = np.divide(cross, lengths[:, None], out=np.zeros_like(cross),
-                                 where=lengths[:, None] > 0)
-        # One corner after the other: many times faster than a reduction over the three.
-        a, b, c = (self.triangles[:, i] for i in range(3))
-        self.centroids = (a + b + c) / 3
+        self.areas = np.empty(len(self.triangles))
+        self.normals = np.zeros((len(self.triangles), 3))
+        for part in blocks(len(self.triangles)):
+            t = self.triangles[part]
+            cross = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+            lengths = row_lengths(cross)
+            self.areas[part] = lengths * 0.5
+            np.divide(cross, lengths[:, None], out=self.normals[part], where=lengths[:, None] > 0)
         self.bounds = np.array([[column.min() for column in self.vertices.T],
                                 [column.max() for column in self.vertices.T]])
 
@@ -52,21 +51,41 @@ class BuildGeometry:
     def size(self) -> np.ndarray:
         return self.bounds[1] - self.bounds[0]
 
+    def centroids_of(self, tids) -> np.ndarray:
+        # One corner after the other: many times faster than a reduction over the three.
+        a, b, c = (self.triangles[tids, i] for i in range(3))
+        return (a + b + c) / 3
+
+    @cached_property
+    def centroids(self) -> np.ndarray:
+        return self.centroids_of(slice(None))
+
     def model_points(self, points: ArrayLike) -> np.ndarray:
         return (np.asarray(points, dtype=float) + [0., 0., self.z_min]) @ self.rotation
+
+    @cached_property
+    def triangle_tops(self) -> np.ndarray:
+        """The height of the highest corner of every triangle."""
+        a, b, c = (self.triangles[:, i, 2] for i in range(3))
+        return np.maximum(np.maximum(a, b), c)
 
     @cached_property
     def triangle_bounds(self) -> tuple[np.ndarray, np.ndarray]:
         """(lowest, highest) corner of every triangle, one row per axis."""
         a, b, c = (self.triangles[:, i].T for i in range(3))
-        return (np.ascontiguousarray(np.minimum(np.minimum(a, b), c)),
-                np.ascontiguousarray(np.maximum(np.maximum(a, b), c)))
+        lowest, highest = np.empty(a.shape), np.empty(a.shape)
+        np.minimum(np.minimum(a, b, out=lowest), c, out=lowest)
+        np.maximum(np.maximum(a, b, out=highest), c, out=highest)
+        return lowest, highest
 
     @cached_property
     def triple_products(self) -> np.ndarray:
         """Six times the signed volume between every triangle and the origin; together, of the part."""
-        a, b, c = (self.triangles[:, i] for i in range(3))
-        return np.einsum("ij,ij->i", a, np.cross(b, c))
+        products = np.empty(len(self.triangles))
+        for part in blocks(len(products)):
+            a, b, c = (self.triangles[part, i] for i in range(3))
+            products[part] = np.einsum("ij,ij->i", a, np.cross(b, c))
+        return products
 
     @cached_property
     def welded_vertices(self) -> np.ndarray:
@@ -176,21 +195,25 @@ class DepthPeel:
         return self.origin + (np.stack((ids // self.shape[1], ids % self.shape[1]), axis=-1) + .5) * self.cell
 
 
-def _peel(geom, cell, shape, origin):
-    triangles = geom.triangles
-    active = np.abs(geom.normals[:, 2]) > 1e-12
+def _crossings(geom, part, cell, shape, origin):
+    """(cells, heights, triangles) batches where the triangles in the slice ``part`` cross the grid."""
+    triangles, normal_z = geom.triangles[part], geom.normals[part, 2]
+    active = np.abs(normal_z) > 1e-12
     lower, upper = [], []
     for axis in range(2):
-        low, high = (corner[axis] for corner in geom.triangle_bounds)
+        a, b, c = (triangles[:, i, axis] for i in range(3))
+        low, high = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
         lower.append(np.maximum(np.ceil((low - origin[axis]) / cell - .5).astype(np.int64), 0))
         upper.append(np.minimum(np.floor((high - origin[axis]) / cell - .5).astype(np.int64), int(shape[axis]) - 1))
         active &= lower[axis] <= upper[axis]
     # Most triangles of a fine mesh lie between the cell centres.
     active = np.flatnonzero(active)
+    if not len(active):
+        return
     lower, upper = (np.stack([side[active] for side in sides], axis=1) for sides in (lower, upper))
     # Make the projected triangles CCW, independently of the outward Z sign.
     projected = triangles[active]
-    flip = geom.normals[active, 2] < 0
+    flip = normal_z[active] < 0
     projected[flip] = projected[flip][:, [0, 2, 1]]
     edges = []
     for a, b in ((1, 2), (2, 0), (0, 1)):
@@ -198,8 +221,8 @@ def _peel(geom, cell, shape, origin):
         edges.append((edge[:, 0], edge[:, 1], projected[:, a, 0], projected[:, a, 1],
                       1e-12 * np.maximum(1., row_lengths(edge) * cell),
                       (edge[:, 1] > 0) | ((edge[:, 1] == 0) & (edge[:, 0] < 0))))
-
-    def crossings(item, ix, iy):
+    active += part.start
+    for item, ix, iy in _covered_cells(projected, lower, upper, cell, origin):
         x, y = origin[0] + (ix + .5) * cell, origin[1] + (iy + .5) * cell
         inside = np.ones(len(item), dtype=bool)
         edge_values = []
@@ -209,14 +232,17 @@ def _peel(geom, cell, shape, origin):
             inside &= (value > limit) | ((np.abs(value) <= limit) & top_left[item])
             edge_values.append(value)
         if not inside.any():
-            return None
+            continue
         item = item[inside]
         weights = [value[inside] for value in edge_values]
-        return (ix[inside] * int(shape[1]) + iy[inside],
-                sum(weights[a] * projected[item, a, 2] for a in range(3)) / sum(weights), active[item])
+        yield (ix[inside] * int(shape[1]) + iy[inside],
+               sum(weights[a] * projected[item, a, 2] for a in range(3)) / sum(weights), active[item])
 
-    found = [found for batch in _covered_cells(projected, lower, upper, cell, origin)
-             if (found := crossings(*batch)) is not None]
+
+def _peel(geom, cell, shape, origin):
+    found = []
+    for part in blocks(len(geom.triangles)):  # one list of all crossings, sorted below
+        found.extend(_crossings(geom, part, cell, shape, origin))
     if not found:
         empty = np.empty(0, dtype=np.int64)
         return DepthPeel(cell, tuple(map(int, shape)), np.asarray(origin), empty,
@@ -232,7 +258,7 @@ def _peel(geom, cell, shape, origin):
     # Pick the lowest triangle id among sheets with the surviving outward sign.
     group = np.cumsum(new) - 1
     eligible = signs == np.sign(winding[group])
-    representatives = np.minimum.reduceat(np.where(eligible, tri, len(triangles)), starts)
+    representatives = np.minimum.reduceat(np.where(eligible, tri, len(geom.triangles)), starts)
     keep = winding != 0
     crossing_cells = cells[starts][keep]
     entering = -winding[keep]
@@ -291,7 +317,7 @@ def wall_thickness(vertices, triangles, points, normals) -> dict:
     try:
         with os.fdopen(fd, "wb") as f:
             for values, dtype in ((vertices, "<f4"), (triangles, "<u4"), (points, "<f4"), (normals, "<f4")):
-                f.write(np.ascontiguousarray(values, dtype=dtype).tobytes())
+                f.write(np.ascontiguousarray(values, dtype=dtype))
         return core_bridge.call("mesh_wall_thickness", {
             "data_path": path, "counts": [len(vertices), len(triangles), len(points)]})
     finally:

@@ -258,6 +258,13 @@ instead of 2,681 s. Rings gain the least: the worst one takes 9% longer.
 The thicknesses, the points across and the order of the samples are the same to the last bit. A change to this search has
 to keep that: `test_wall_thickness` compares it with a ball that looks at every sample in each step.
 
+The mesh is refined until its samples are close enough together. The refined mesh was a second copy beside the first, in
+buffers that had grown to twice their size. The number of samples is known by then, so the mesh is now refined in
+place, in buffers of the right size. A study is found again by the hash of the display body instead of by a second
+packet of it (34 MB for a plate with 1,600 holes), and Python reads the field from the packet without copying it. On that plate
+`wall_thickness` peaks 225 MB above its start instead of 250 MB, and 30 MB less stay afterwards. Most of the peak is the
+mesh of the samples and the search index.
+
 ### Long feature history
 
 On the same machine, a single 1,000-body run compared the original build
@@ -845,6 +852,19 @@ bounds of all triangles are worked out once per build direction, and corner by c
 three about fifteen times slower. For 1,000 components with 3.1 million triangles `analyze_printability` takes 8.4 s
 instead of 11.5 s on an idle laptop. Forty-four answers in five directions, for plastic and metal, are the same, and so
 are the rays through 1,800 random meshes with slivers and nearly vertical edges.
+
+The checks made temporary arrays for all triangles at once: edge vectors, corner bounds, and the slopes of every edge for
+the rays. They now go through the triangles in blocks of 16,384. The crossings of all blocks are sorted together as before,
+so the answers are the same to the last bit. Centres and bounds of triangles are made only for the checks that read them.
+
+| `dfm_check`, peak above its start | Before | After |
+|---|---:|---:|
+| 600 components, 1.8 million triangles, FDM | 1,057 MB | 809 MB |
+| plate with 1,600 holes, FDM or resin | 419 MB | 366 MB |
+| plate with 1,600 holes, milling | 379 MB | 239 MB |
+
+These are the engine and the checks together, in one process; in the app they are two. The time is the same. What is left
+are the triangles themselves with their normals, in Python and again in the engine, and the index of the wall measurement.
 
 ### Print orientation of a large assembly
 
@@ -2120,6 +2140,56 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### The MCP server in a long session
+
+An agent's MCP server keeps running between calls, often for hours. Nothing large in it grew with the number of parts
+or edits: it keeps the mesh, face list and face points of one document, and a close or the next document replaces
+them. But its C heap kept most of the memory that the largest picture had needed once.
+
+* `services/mcp/idle_memory.py` gives the heap of each thread the limits that the daemon uses (2 MB of free memory,
+  blocks from 4 MB mapped on their own). It returns free pages after two quiet seconds, which takes 6 ms, and
+  forgets the geometry after two quiet minutes. That also covers a document that the app or another client closed.
+  Mapping blocks from 1 MB took 14.7 s of CPU time instead of 8.4 in the assembly session below.
+* `_doc_mesh` drops the old mesh before it reads the next, and fills the result from views of the packet.
+* `_edge_faces` compares sorted positions one coordinate at a time instead of making a sorted copy.
+
+The limits and the free pages need glibc. Windows and macOS get the rest.
+
+Anonymous, shared and swapped memory of the server in MB, with the engine in the daemon, one number per run. The assembly
+has 600 components and is edited, measured and drawn in five rounds. The 36 parts are built, measured, drawn and closed in turn.
+
+| | Before | After |
+|---|---:|---:|
+| Assembly: at the start | 115, 116, 115 | 119, 116, 116 |
+| at the peak | 535, 564, 801 | 463, 512, 471 |
+| 4 s after the last call | 408, 415, 669 | 202, 203, 204 |
+| 4 s after closing | 171, 178, 250 | 140, 141, 142 |
+| after closing and `malloc_trim(0)` | 138, 142, 232 | 140, 141, 142 |
+| Assembly still open after 125 quiet seconds | 319 | 125 |
+| 36 parts: 3 s after the last one closed | 201, 180 | 116, 115 |
+
+With the assembly open, 69 MB of this is its mesh and 16 MB its face list.
+
+The heap limits cost CPU time, because large arrays are mapped anew each time. Four pictures and descriptions at once of a
+290-part assembly, after each of four edits, took 9.7 to 10.3 s with them and 8.1 to 10.0 s without (three runs each in
+turn). They peaked at 336 to 348 MB instead of 436 to 478, and kept 153 to 159 MB instead of 169 to 268 once the free
+pages were returned. Limits of 8 and 4 MB took about 0.6 s less than 2 and 4 MB and kept about 14 MB more.
+
+Reading the mesh of a plate with 599 pins, 1.2 million vertices, takes 71 ms instead of
+650, because the normals of each placed copy are no longer rotated and then dropped. Right after an edit it peaks at
+106 MB instead of 222. Finding the faces at its edges peaks at 135 MB instead of 153. A question about an unchanged
+document still takes 4 ms there, nearly all of it asking the daemon for the revision.
+
+To read the faces that a mate names, the engine opens each part once more, unseen, and keeps it open for the next mate.
+These copies now close with the other geometry after two quiet minutes, and the app's agent worker drops both when it
+stops an idle agent runtime: 88 to 73 MB in the daemon for 12 plates with 36
+holes each. Opening one again takes about 10 ms. They also stayed open until the server ended when another thread of the
+server closed the assembly, because a close only let go of that thread's connection; it now closes them for all threads.
+
+Revisions whose meshes are equal byte for byte share one handle, and that handle alone was the key of these caches. After
+one hole was suppressed and its twin shown in one batch, pictures still credited the faces to the suppressed hole. The
+key now includes the revision.
+
 ### Helper processes beside the app
 
 The app keeps a daemon, several Python workers and the agent runtime next to it, and every agent
@@ -2460,6 +2530,13 @@ tolerance or above three times the tolerance), and to check the Boolean otherwis
 Cutting the body at the plane first and comparing one half with the image of the other saves only
 20% and is no more reliable.
 
+The lines of the whole grid were measured first and added up afterwards, for the body and again for its mirror image. On a
+plate with 1,600 holes that was 1.5 GB. The grid is now walked a band of rows at a time, with about two million crossings
+at once, and the image uses the crossings of the body. `check_symmetry` peaks 330 MB above its start instead of 1,487 MB
+on that plate, and 137 MB instead of 739 MB with 400 holes, where it takes 1.2 s instead of 1.9 s. What is left is
+the meshing of the flat faces. The sums are added in the same order, so the volumes are the same to the last bit. That was
+compared on 432 random pairs of meshes and on 16 imported parts.
+
 ### Comparing two parts
 
 `eval_compare` and `render_diff` split two bodies with Booleans. When the bodies nearly coincide the
@@ -2480,6 +2557,9 @@ wrong. Each of its two Booleans now stops after 60 s, as in the clash check. The
 volumes of the lines and a grey picture of the newer part. The limit is wall time: at 0.1 mm the
 same part takes 41 s in all on a quiet computer, but on a very busy one it ran into the limit.
 A comparison of two revisions asks for four pictures, and now stops at the first that fails.
+
+The lines are measured a band at a time here too (see "Symmetry check"). Comparing two revisions of a plate with 400 holes
+peaks 69 MB above its start instead of 688 MB.
 
 ### Rebuilding a part from its shape
 
@@ -2603,6 +2683,30 @@ Best time in seconds on a 22-thread Windows laptop, three alternating rounds of 
 | Import 240 solids | 5.85 | 4.89 |
 
 82 exports had the same files and replies both ways, and 83 imports stored byte-identical geometry.
+
+### IGES and flat patterns of parts with many holes
+
+An IGES export reads its file back, repairs the part and checks it twice. Developing the flat pattern
+of a sheet metal part ends with the same check. Both asked `BRepCheck_Analyzer`, which compares every
+two loops of a face, only for a yes or no. They now ask `geom::brep_valid`, which checks a face with
+many holes in parts and leaves the last word on a "no" to the kernel. The repair now uses
+`RememberedReplacements`, as for STEP.
+
+Seconds elapsed on a 12-thread Linux laptop busy with other work:
+
+| | 400 holes | 1,024 holes | 1,600 holes |
+| --- | ---: | ---: | ---: |
+| IGES export, before | 2.9 | 16.5 | 41 |
+| after | 0.8 | 3.1 | 6.7 |
+| `cam_sheet_metal`, before | 0.9 | 4.1 | 6.7 |
+| after | 0.7 | 1.6 | 2.9 |
+
+The peak of the export at 1,600 holes is 60 MB above the start instead of 98.
+
+`geom::brep_valid` and the full check agreed on 9,700 shapes, 7,000 of them not valid: faces and loops
+left out, doubled, reversed or moved, corners and edges shifted, and all of that after a round trip
+through IGES. 429 IGES exports and imports of generated parts, real models and damaged files gave the
+same files, bodies and errors as before.
 
 ### SAT files with many solids
 
@@ -2737,7 +2841,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Printability | Smooth groups and cylinder detection reuse position IDs for the current build orientation. For curved walls, each search patch can also store the center and smallest measured radius of its samples. Both the box and radius tests include borderline candidates. |
 | Simulation overlays | Identical plots share a publication after byte comparison. At most 32 live shared mappings together use the smaller of 64 MiB and 1/32 of the engine budget. Further distinct results go to temporary files so earlier studies can still be displayed. |
 | Camera measurements | Each worker reuses one depth buffer for the raster and visibility passes. The main pixel arrays use 16 bytes per pixel, or 17 when processing sections. Scene data, per-face arrays and the result are additional. |
-| Preview worker | Surface samples stay in packed arrays. Closing a document clears its mesh and face data. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
+| Preview worker | One document's mesh, face list and surface samples, in packed arrays where they are large. Closing the document clears them, and so do two minutes without a call in an MCP server. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
 | Chats | A chat stays in its session file until it is opened or changed (see "Chats kept in their files"). The open chat, and any chat changed in this run, stay in memory until the app closes. |
 | Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry and picking buffer budget. Their mirror and path survive eviction. |
 | Loading | The reader stops preloading when two parsed results are waiting, including pending uploads. Visible and synchronous loads can proceed, falling back to the caller if a worker cannot start. Thumbnails validate the packet and skip the picking buffers and simulation fields. The renderer borrows geometry only during upload. |

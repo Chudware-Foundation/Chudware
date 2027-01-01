@@ -14,6 +14,7 @@
 #include "geom/wall_thickness.h"
 #include "harness/geometry.h"
 #include "util/resource_governor.h"
+#include "util/sha256.h"
 #include "util/thread_pool.h"
 
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -1835,7 +1836,11 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
 
     // The same body in a copy of the document, as a trial fix opens, has the same study.
     const bool current = s.compiled.get() == &r;
-    std::vector<uint8_t> source = aicm::write_aicm({base});
+    std::string source = [&] {
+        const std::vector<uint8_t> packet = aicm::write_aicm({base});
+        return chudware::util::sha256_hex(
+            {reinterpret_cast<const char*>(packet.data()), packet.size()});
+    }();
     if (current) {
         std::lock_guard<std::mutex> g(thickness_mtx);
         for (const auto& entry : thickness_cache)

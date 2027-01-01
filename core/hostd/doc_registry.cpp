@@ -458,20 +458,24 @@ bool DocRegistry::hasUserDocs() {
 
 
 
-template <class AttachMap>
-static bool heldByAttachment(const AttachMap& attach, bool ignoreReadOnly) {
-    for (const auto& [client, attachment] : attach) {
-        (void)client;
-        if (!ignoreReadOnly || attachment.mode == "rw") return true;
+bool DocRegistry::heldLocked(const DocState& d, int closer, bool ignoreReadOnly) const {
+    for (const auto& [client, attachment] : d.attach) {
+        if (ignoreReadOnly && attachment.mode != "rw") continue;
+        if (closer == 0 || !sameProcessLocked(client, closer)) return true;
     }
     return false;
 }
 
+// In a cell the writer group is the signed-in user, and that user's windows are separate.
+bool DocRegistry::sameProcessLocked(int a, int b) const {
+    return !cellPrincipals_.count(a) && !cellPrincipals_.count(b) && sameWriterLocked(a, b);
+}
+
 bool DocRegistry::reapToken(const std::string& docId, std::uint64_t& token,
-                            bool ignoreReadOnly) const {
+                            bool ignoreReadOnly, int closer) const {
     std::lock_guard<std::mutex> lk(mtx_);
     const auto it = docs_.find(docId);
-    if (it == docs_.end() || heldByAttachment(it->second.attach, ignoreReadOnly) ||
+    if (it == docs_.end() || heldLocked(it->second, closer, ignoreReadOnly) ||
         !it->second.agentRuns.empty() || it->second.hold.active) return false;
     token = it->second.attachmentGeneration;
     return true;
@@ -480,12 +484,12 @@ bool DocRegistry::reapToken(const std::string& docId, std::uint64_t& token,
 
 bool DocRegistry::closeAbandoned(const std::string& docId, std::uint64_t token,
                                  const std::string& reason, const std::function<bool()>& closeFn,
-                                 bool ignoreReadOnly) {
+                                 bool ignoreReadOnly, int closer) {
     std::vector<PendingEvent> pending;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         const auto it = docs_.find(docId);
-        if (it == docs_.end() || heldByAttachment(it->second.attach, ignoreReadOnly) ||
+        if (it == docs_.end() || heldLocked(it->second, closer, ignoreReadOnly) ||
             !it->second.agentRuns.empty() ||
             it->second.hold.active ||
             it->second.attachmentGeneration != token || !closeFn()) return false;
@@ -1293,7 +1297,7 @@ int DocRegistry::savedRevision(const std::string& docId) const {
     return it == docs_.end() ? -1 : static_cast<int>(it->second.savedRevision);
 }
 
-bool DocRegistry::closeBlockedBy(const std::string& docId, int requester) const {
+bool DocRegistry::closeBlockedBy(const std::string& docId, int requester, bool ownProcess) const {
     std::lock_guard<std::mutex> lk(mtx_);
     const auto it = docs_.find(docId);
     if (it == docs_.end()) return false;
@@ -1302,7 +1306,8 @@ bool DocRegistry::closeBlockedBy(const std::string& docId, int requester) const 
     if (d.hold.active && d.hold.clientId != requester) return true;
     for (const auto& [client, attachment] : d.attach) {
         (void)attachment;
-        if (client != requester) return true;
+        if (client != requester && !(ownProcess && sameProcessLocked(client, requester)))
+            return true;
     }
     return false;
 }

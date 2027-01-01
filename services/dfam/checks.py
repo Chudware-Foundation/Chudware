@@ -208,7 +208,7 @@ class CheckContext:
                     owners.add(info.owner_feature)
         center = numbers.pop("center", None)
         if center is None:
-            center = np.average(self.geom.centroids[tids], axis=0, weights=self.geom.areas[tids])
+            center = np.average(self.geom.centroids_of(tids), axis=0, weights=self.geom.areas[tids])
         return {"faces": sorted(faces), "built_by": sorted(owners),
                 "centroid": self.geom.model_points(np.asarray(center).reshape(1, 3))[0], **numbers}
 
@@ -242,7 +242,7 @@ class CheckContext:
     @cached_property
     def bed_contact(self):
         return ((self.geom.normals[:, 2] < -0.99) &
-                (self.geom.triangle_bounds[1][2] <= 0.05))
+                (self.geom.triangle_tops <= 0.05))
 
     @property
     def holes(self):
@@ -903,14 +903,21 @@ def internal_voids(ctx: CheckContext) -> dict:
 
 def bed_adhesion(ctx: CheckContext) -> dict:
     g, p = ctx.geom, ctx.params
-    contact = (g.normals[:,2] < -.99) & (g.triangle_bounds[1][2] <= p.layer_height_mm+1e-6)
+    contact = (g.normals[:,2] < -.99) & (g.triangle_tops <= p.layer_height_mm+1e-6)
     area = float(g.areas[contact].sum())
     height = float(g.bounds[1,2])
     tip = height/math.sqrt(area) if area > 0 else math.inf
     t = g.triangles
     signed = g.triple_products/6
     volume = signed.sum()
-    com = np.sum(((t[:,0]+t[:,1]+t[:,2])/4)*signed[:,None],axis=0)/volume if abs(volume)>1e-9 else g.centroids.mean(axis=0)
+    if abs(volume) > 1e-9:
+        moments = t[:,0]+t[:,1]
+        moments += t[:,2]
+        moments /= 4
+        moments *= signed[:,None]
+        com = np.sum(moments,axis=0)/volume
+    else:
+        com = g.centroids.mean(axis=0)
     inside, footprint_diag = False, 0.
     if contact.any():
         xy = np.unique(t[contact,:,:2].reshape(-1,2),axis=0)

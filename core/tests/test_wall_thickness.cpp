@@ -110,6 +110,8 @@ TEST_CASE("automatic spacing keeps the materialized result on long, thin triangl
     // The original first trial built 551,009 vertices before deciding to retry.
     CHECK(spacing == doctest::Approx(0.11757429052306));
     CHECK(refined.n_verts() == 181361);
+    // The number of samples is known by then, so they take no more room than they need.
+    CHECK(refined.pos.capacity() < 1.05 * refined.pos.size());
     CHECK(std::is_sorted(refined.tri_group.begin(), refined.tri_group.end()));
 
     // A span many orders of magnitude longer than the requested interval must
