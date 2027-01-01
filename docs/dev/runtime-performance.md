@@ -1405,6 +1405,26 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### Contours of a large terrain
+
+Joining the segments of a contour searched a growing list for every point of it, so the time rose
+with the square of the contour's length. Every level also looked at every triangle; each triangle
+is now listed once under the levels it reaches.
+
+CPU seconds on a busy 12-thread Linux desktop, medians of three alternating runs (one for the last
+row), random heights between 0 and 20 m:
+
+| Points | Interval | Before | After |
+|---:|---:|---:|---:|
+| 2,000 | 1 m | 1.5 | 0.4 |
+| 4,000 | 1 m | 5.8 | 0.8 |
+| 8,000 | 1 m | 23.2 | 2.5 |
+| 8,000 | 0.1 m | 232 | 26 |
+
+The contours of 1,200 random surfaces are the same, including the order of the lines and of their
+points. 529 of them have points exactly on a level, 247 have flat triangles on one, and 588 have
+holes or missing triangles.
+
 ### Internal pipe flow
 
 The built-in solver is a steady finite-volume solver on cut cells. It budgets

@@ -8,6 +8,7 @@ exactly on the common subdivision, including separate positive/negative parts.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 import math
 from typing import Callable
@@ -562,7 +563,7 @@ def _join_segments(segments):
     remaining = set(edges)
     out = []
     starts = sorted(k for k in adjacency if len(adjacency[k]) != 2)
-    starts.extend(k for k in sorted(adjacency) if k not in starts)
+    starts.extend(sorted(k for k in adjacency if len(adjacency[k]) == 2))
     for start in starts:
         for nxt in sorted(adjacency[start]):
             edge = tuple(sorted((start, nxt)))
@@ -604,12 +605,16 @@ def contours(surface, interval, base=0.0):
     if last - first > 100000:
         raise CivilError("too_many_contours", "Increase the contour interval.")
     rows = []
-    source_tris = surface["triangles"]
-    for n in range(first, last + 1):
-        level = base + n * interval
+    levels = [base + n * interval for n in range(first, last + 1)]
+    reaching = [[] for _ in levels]  # the facets that touch each level, in surface order
+    for indices, tri in zip(surface["triangles"], triangles):
+        heights = [p[2] for p in tri]
+        for n in range(bisect_left(levels, min(heights)), bisect_right(levels, max(heights))):
+            reaching[n].append((indices, tri))
+    for level, facets in zip(levels, reaching):
         segments = []
         plateau_edges = defaultdict(int)
-        for indices, tri in zip(source_tris, triangles):
+        for indices, tri in facets:
             dz = [p[2] - level for p in tri]
             if all(z == 0 for z in dz):
                 for a, b in zip(indices, indices[1:] + indices[:1]):
