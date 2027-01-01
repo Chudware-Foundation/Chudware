@@ -401,15 +401,18 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/parts/parts_browser_panel.cpp
   src/ui/web_panel.cpp   # "Web" title-bar chip: full-window in-app browser overlay
   src/ui/plm/plm_workspace.cpp
+  src/ui/plm/plm_ui.cpp      # names, pictures, people and dates shared by the hub pages
+  src/ui/plm/home_page.cpp   # PLM Home page: project state, designs, activity
   src/ui/plm/plm_pages.cpp   # plmDraw*Page implementations (split out of plm_workspace)
   src/ui/plm/plm_state.cpp   # plmInvalidate/plmEnsureOverview/plmProjectName
-  src/ui/plm/versions_tab.cpp # PLM Versions and history commit DAG
+  src/ui/plm/history_graph.cpp # PLM History page, Graph view: versions, branches, merging
+  src/ui/plm/version_lanes.cpp # which lane each version of that graph sits in (headless)
   src/ui/plm/plm_compare.cpp # PLM Compare page: rendered geometry diff of two revisions
   src/ui/plm/plm_quickbar.cpp # per-doc PLM controls (feature-tree badge popover, status-bar presence)
-  src/ui/plm/graph_tab.cpp     # PLM Graph tab (cad_graph_get/blast draw-list)
-  src/ui/plm/graph_force.cpp    # PLM Graph force-directed layout engine (headless)
-  src/ui/plm/graph_changes.cpp  # PLM Graph "what changed since I last looked" (cad_graph_changes + watch overlay)
-  src/ui/plm/graph_thumbs.cpp   # PLM Graph grid-view iso thumbnails (.plm/thumbs cache)
+  src/ui/plm/graph_tab.cpp     # PLM Product map page
+  src/ui/plm/graph_model.cpp   # PLM Product map model and layout (headless)
+  src/ui/plm/graph_changes.cpp  # PLM Product map "what changed since I last looked" (cad_graph_changes + watch overlay)
+  src/ui/plm/graph_thumbs.cpp   # PLM pictures of designs (.plm/thumbs cache)
   src/ui/ai/ai_workspace.cpp
   src/ui/ai/agent_dag.cpp        # per-conversation execution trace + canvas
   src/ui/ai/subagents.cpp        # the session's sub-agents + the chat of the one being read
@@ -1531,6 +1534,14 @@ set_target_properties(test_graph_thumbnail PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_graph_thumbnail COMMAND test_graph_thumbnail)
 
+add_executable(test_graph_model
+  tests/test_graph_model.cpp
+  src/ui/plm/graph_model.cpp)
+target_include_directories(test_graph_model PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_graph_model PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_graph_model COMMAND test_graph_model)
+
 add_executable(test_aicm_bounds
   tests/test_aicm_bounds.cpp
   src/render/aicm_loader.cpp
@@ -1853,6 +1864,13 @@ target_compile_definitions(test_saved_result PRIVATE
 set_target_properties(test_saved_result PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_saved_result COMMAND test_saved_result
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+add_executable(test_version_lanes tests/test_version_lanes.cpp src/ui/plm/version_lanes.cpp)
+target_include_directories(test_version_lanes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_version_lanes PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_version_lanes COMMAND test_version_lanes
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 add_executable(test_legend_layout tests/test_legend_layout.cpp)

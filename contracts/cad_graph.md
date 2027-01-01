@@ -174,3 +174,15 @@ Graphify/Sourcegraph analogue over CAD projects: how parts/features/mates/BOM/do
   modification/change times, size, inode and mode) during that same scan.
   Restoring read permissions invalidates previously omitted source content without
   requiring an mtime change. Public mtime and source-count fields are unchanged.
+
+### Product map: one 2D view of the graph (2026-12-31)
+
+- The PLM workspace draws the graph as a layered map of files: products, sub-assemblies,
+  parts, then drawings and files. The 3D view, the force layout, the list and the grid of the
+  former graph tab are gone. RPCs, node/edge content and overlays are unchanged.
+- `<project>/.plm/graph_layout.json` is no longer read or written: the layout is a pure
+  function of the graph (`host/src/ui/plm/graph_model.*`). An existing file is ignored.
+- The map folds nodes finer than a file onto the file that contains them. `INSTANCE_OF` edges
+  become "is built from" with a quantity: the `meta.quantity` of `bom_item` nodes when present,
+  otherwise the number of instances. `REFERENCES` edges with `meta.via == "shared_value"` are
+  not drawn, because two parts sharing a number are not thereby connected.

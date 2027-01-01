@@ -22,6 +22,7 @@ full release semantics around it:
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Callable
 
 from services.plm import assist, items as items_mod
@@ -66,12 +67,20 @@ def preflight(vault: Any, item_id: str,
     docs = whereused.docs_at_head(vault)
     doc = docs.get(item_id)
     if isinstance(doc, dict):
-        for pin in component_pins(m, doc, (manifest_mod.find_item(m, item_id) or {}).get("path")):
-            if pin["rev"] is None:
-                problems.append({
-                    "kind": "unreleased_component",
-                    "hint": (f"{pin['path']} has never been released; its current "
-                             "working version will be pinned as-is")})
+        names = sorted(
+            os.path.splitext(os.path.basename(pin["path"]))[0]
+            for pin in component_pins(m, doc, (manifest_mod.find_item(m, item_id) or {}).get("path"))
+            if pin["rev"] is None)
+        if len(names) == 1:
+            problems.append({
+                "kind": "unreleased_component",
+                "hint": (f"{names[0]} has not been released yet. "
+                         "This release uses it as it is now")})
+        elif names:
+            problems.append({
+                "kind": "unreleased_component",
+                "hint": (f"{', '.join(names[:-1])} and {names[-1]} have not been released yet. "
+                         "This release uses them as they are now")})
 
     # 4. optional verify battery hook
     if verify_hook is not None:

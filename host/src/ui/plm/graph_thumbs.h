@@ -46,10 +46,13 @@ GraphGridThumb graphThumbEnsure(AppState& st, const std::string& projectDir,
                                 const std::string& key,
                                 const std::string& absPath);
 
-// Drive at most one queued render per call; call once per frame from the
-// graph page. No-op when the queue is empty, a job is in flight, or the
+// Drive at most one queued render per call; call once per frame while the
+// Project Hub is showing. No-op when the queue is empty, a job is in flight, or the
 // worker is down (jobs wait).
 void graphThumbsPump(AppState& st);
+
+// True while a picture is queued or being rendered.
+bool graphThumbsBusy();
 
 // Free every texture + drop session enqueue state (project switch).
 void graphThumbsReset();

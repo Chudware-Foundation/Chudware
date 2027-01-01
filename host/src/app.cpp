@@ -5055,9 +5055,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     st.showRibbon = true;
     st.activeWorkspace = AppState::Workspace::PLM;
     const char *pg = plmShotPage;
-    if (pg && std::strcmp(pg, "planning") == 0)
+    if (pg && std::strcmp(pg, "planning") == 0) {
       ui::plmSelectPlanningPage();
-    else if (pg && std::strcmp(pg, "team") == 0)
+      // CHUDWARE_PLM_SECTION=0|1|2: tasks, issues or milestones.
+      if (const char *sec = std::getenv("CHUDWARE_PLM_SECTION"))
+        ui::plmSelectPlanningSection(std::atoi(sec));
+    } else if (pg && std::strcmp(pg, "team") == 0)
       ui::plmSelectTeamPage();
     else if (pg && std::strcmp(pg, "overview") == 0)
       ui::plmSelectOverviewPage();
@@ -5066,18 +5069,26 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     else if (pg && std::strcmp(pg, "files") == 0)
       ui::plmSelectFilesPage();
     else if (pg && std::strcmp(pg, "graph") == 0)
+    {
       ui::plmSelectGraphPage();
+      // CHUDWARE_PLM_GRAPH_SELECT=<name> photographs one file's details and connections.
+      if (const char *sel = std::getenv("CHUDWARE_PLM_GRAPH_SELECT")) ui::plmGraphFocus(sel);
+    }
     else if (pg && std::strcmp(pg, "compare") == 0)
       ui::plmSelectComparePage();
     else if (pg && std::strcmp(pg, "versions") == 0)
-      ui::plmSelectVersionsPage();
+      ui::plmSelectHistoryGraph();
     else if (pg && std::strcmp(pg, "releases") == 0)
       ui::plmSelectReleasesPage();
+    else if (pg && std::strcmp(pg, "settings") == 0)
+      ui::plmSelectSettingsPage();
     else if (pg && std::strcmp(pg, "tour") == 0) {
       ui::plmSelectOverviewPage();
       ui::plmStartGuidedTour();
     } else
       ui::plmSelectGitPage();
+    // CHUDWARE_PLM_SELECT opens the details of one file, by its path in the project.
+    ui::plmSelectItem(std::getenv("CHUDWARE_PLM_SELECT"));
     // CHUDWARE_PLM_PROJECT points the capture at a specific project folder.
     // Without it the shot falls back to the cwd, which is fine for the pages
     // that need no vault but useless for Compare (it needs real versions).
@@ -9734,8 +9745,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // open, then give the popup a few frames to draw before capturing.
     if (st.wantSimDisc)
       shotFrame = st.simDiscShotDone ? 30 : 99999;
-    // PLM shot. The graph page needs its cad_graph_get payload plus ~2s (120
-    // frames) for the force layout to settle; every OTHER page just needs its
+    // PLM shot. The product map waits for its data and pictures; every OTHER page just needs its
     // async fetches to land. This used to key on the WORKSPACE alone, so any
     // non-graph page sat at 99999 forever waiting for a graph that never loads
     // — the capture never happened. (It went unnoticed because startup doc
@@ -9745,7 +9755,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       static int plmShotAt = -1;
       if (wantPlmGraphShot) {
         if (plmShotAt < 0 && ui::plmGraphLoaded()) plmShotAt = st.frame + 120;
-      } else if (plmShotAt < 0 && st.frame > 20 && !ui::plmBusy()) {
+      } else if (plmShotAt < 0 && st.frame > 20 && st.workerStarted && !ui::plmBusy()) {
         plmShotAt = st.frame + 10;   // settled: a few frames to repaint
       }
       // Hard ceiling so a wedged fetch fails as a visible spinner shot rather

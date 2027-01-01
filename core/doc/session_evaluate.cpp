@@ -10,6 +10,7 @@
 #include "geom/edge_analysis.h"
 #include "geom/geometry_analysis.h"
 #include "geom/minimum_distance.h"
+#include "geom/mirror_lines.h"
 #include "geom/self_check.h"
 #include "util/thread_pool.h"
 
@@ -1895,14 +1896,63 @@ json doc_eval_symmetry(const std::string& doc_id, int body_id, const json& plane
         // gp_Ax2(location, direction, xdirection)).
         const gp_Ax3& pos = pln.Position();
         gp_Ax2 ax2(pos.Location(), pos.Direction(), pos.XDirection());
+        const double tolerance = 1e-3 * vol_a;
+        const bool parallel = !chudware::pool::in_forked_child();
+        const auto reply = [&](double deviation, const char* method) {
+            return json{{"symmetric", deviation <= tolerance},
+                        {"deviation_mm3", deviation},
+                        {"deviation_method", method},
+                        {"volume_mm3", vol_a},
+                        {"tolerance_mm3", tolerance},
+                        {"body_id", used_body},
+                        {"plane",
+                         {{"origin", {pos.Location().X(), pos.Location().Y(), pos.Location().Z()}},
+                          {"normal", {pos.Direction().X(), pos.Direction().Y(), pos.Direction().Z()}}}}};
+        };
+        const auto failed = [&](const std::string& why) {
+            return OpError("symmetry_failed",
+                           why + ", so the symmetric-difference volume is unknown (this is "
+                                 "NOT an asymmetry verdict) — run check_geometry_health on the body",
+                           {{"doc_id", doc_id}, {"body_id", used_body}});
+        };
+
+        // The common of a body with its own image has many near-coincident faces. It can run
+        // for minutes, or lose most of the volume and still report success. So measure along
+        // lines first, and do the Boolean only for a small body or a close call.
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(shape, TopAbs_FACE, faces);
+        const bool small = faces.Extent() <= 150;
+        std::optional<geom::MirrorLines> lines;
+        bool sound = false;
+        const auto clear_by_lines = [&](int count, double deflection) {
+            try {
+                lines = geom::mirror_lines(shape, ax2, count, deflection, parallel);
+            } catch (const Standard_Failure&) {
+                return false;
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+            sound = lines->bad <= 0.005 && std::abs(lines->volume - vol_a) <= 0.01 * vol_a;
+            return sound && (lines->deviation - lines->error > 3 * tolerance ||
+                             lines->deviation + lines->error < tolerance);
+        };
+        if (small) {
+            clear_by_lines(200, 1e-3);  // only to check the Boolean
+        } else {
+            if (clear_by_lines(1000, 1e-4)) return reply(lines->deviation, "lines");
+            // The error shrinks with the mesh. Refine once if that should settle it.
+            const double target = 0.3 * tolerance;
+            if (sound && lines->error > target && lines->error < 20 * target &&
+                (lines->deviation + target < tolerance || lines->deviation - target > 3 * tolerance) &&
+                clear_by_lines(1000, lines->deflection * target / lines->error))
+                return reply(lines->deviation, "lines");
+        }
+
         gp_Trsf mirror;
         mirror.SetMirror(ax2);
         BRepBuilderAPI_Transform xf(shape, mirror, Standard_True);
-        if (!xf.IsDone())
-            throw OpError("symmetry_failed", "mirroring the body across the plane failed",
-                          {{"doc_id", doc_id}, {"body_id", used_body}});
-        TopoDS_Shape mirrored = xf.Shape();
-
+        if (!xf.IsDone()) throw failed("mirroring the body across the plane failed");
+        const TopoDS_Shape mirrored = xf.Shape();
         const double vol_mirror = eval_vol_or_zero(mirrored);
         TopTools_ListOfShape args, tools;
         args.Append(shape);
@@ -1910,27 +1960,25 @@ json doc_eval_symmetry(const std::string& doc_id, int body_id, const json& plane
         BRepAlgoAPI_Common common;
         common.SetArguments(args);
         common.SetTools(tools);
-        common.SetRunParallel(!chudware::pool::in_forked_child());
+        common.SetRunParallel(parallel);
         common.SetNonDestructive(Standard_True);  // preserve immutable cached TShapes
         common.Build();
-        if (!common.IsDone() || common.HasErrors() || common.Shape().IsNull())
-            throw OpError("symmetry_failed",
-                          "the Boolean common of the body with its mirror image did not "
-                          "complete, so the symmetric-difference volume is unknown (this is "
-                          "NOT an asymmetry verdict) — run check_geometry_health on the body",
-                          {{"doc_id", doc_id}, {"body_id", used_body}});
+        if (!common.IsDone() || common.HasErrors() || common.Shape().IsNull()) {
+            if (small && clear_by_lines(1000, 1e-4)) return reply(lines->deviation, "lines");
+            throw failed("the Boolean common of the body with its mirror image did not complete");
+        }
         const double vol_common = eval_vol_or_zero(common.Shape());
-
         const double deviation = std::max(0.0, (vol_a - vol_common) + (vol_mirror - vol_common));
-        const double tolerance = 1e-3 * vol_a;
-        return json{{"symmetric", deviation <= tolerance},
-                    {"deviation_mm3", deviation},
-                    {"volume_mm3", vol_a},
-                    {"tolerance_mm3", tolerance},
-                    {"body_id", used_body},
-                    {"plane",
-                     {{"origin", {pos.Location().X(), pos.Location().Y(), pos.Location().Z()}},
-                      {"normal", {pos.Direction().X(), pos.Direction().Y(), pos.Direction().Z()}}}}};
+        if (!lines) return reply(deviation, "boolean");
+        // Lines that miss part of the body can only tell a gross error.
+        const double slack = sound ? 0.02 * std::max(deviation, lines->deviation)
+                                   : 0.05 * std::max(deviation, lines->deviation) +
+                                         5 * (std::abs(lines->volume - vol_a) + lines->bad * vol_a);
+        if (std::abs(deviation - lines->deviation) <= std::max(slack, tolerance) + lines->error)
+            return reply(deviation, "boolean");
+        if (small && clear_by_lines(1000, 1e-4)) return reply(lines->deviation, "lines");
+        throw failed("the Boolean common of the body with its mirror image does not agree with "
+                     "the same volume measured along lines");
     } catch (const Standard_Failure& ex) {
         throw OpError("symmetry_failed",
                       std::string("the mirror/Boolean computation raised: ") +

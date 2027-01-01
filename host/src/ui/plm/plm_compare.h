@@ -1,33 +1,27 @@
-// PLM Compare page — the rendered geometry diff between a file's adjacent
-// versions.
+// PLM Compare page — what changed in one file between two of its versions.
 //
-// "git diff for a 3D model": pick a FILE in the left rail and step through that
-// file's own versions; each step's diff is resolved AUTOMATICALLY against the
-// version before it (green = added in the newer version, red = removed, grey =
-// unchanged) alongside the semantic change list. No revision pickers, no
-// Compare button, no dropdowns.
+// Pick a file, then any two of its versions; the newest two are picked to begin with. A design
+// shows its picture with the difference colored in, both versions side by side, or the list of
+// changes. A text document shows its added and removed lines.
 //
-// The page owns two async RPCs: plm_history {path, item_id} for the selected
-// file's own timeline (newest-first; the last entry is the file's creation and
-// is a terminal step, not a broken diff), and plm_compare {path, item_id,
-// commit_a, commit_b, visual:true} for the diff itself. The compare result's
-// `eval_compare` block carries absolute PNG paths written by the engine; this
-// page loads them into GL textures on demand and frees them when the selection
-// or project changes. The semantic half (`doc_diff` + `summary`) always works,
-// so the Changes view stays available even when the visual block comes back
-// degraded (no engine / no Pillow).
+// The file's own timeline comes from plm_history {item_id}; the answer from plm_compare, which
+// rebuilds both versions and can take a while, so nothing here ever waits on the frame.
 #pragma once
+
+#include <string>
 
 struct AppState;
 
 namespace ui {
 
-// Page body, dispatched from drawPlmWorkspace (PlmPage::Compare).
 void plmDrawComparePage(AppState& st);
 
-// True while this page has an RPC in flight (per-item history or the compare
-// itself). Used by the CHUDWARE_SHOT=git headless capture to wait for real
-// content instead of photographing a spinner.
+// Open the page on one file and two versions of it, which may be on any branch. The labels name
+// the versions when they are not in the file's own timeline.
+void plmOpenCompare(const std::string& itemId, const std::string& from, const std::string& to,
+                    const std::string& fromLabel, const std::string& toLabel);
+
+// True while a request of this page is in flight, so a screenshot can wait for it.
 bool plmCompareBusy();
 
 }  // namespace ui
