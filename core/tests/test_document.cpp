@@ -21,6 +21,7 @@
 #include "doc/validate.h"
 #include "doc/session.h"
 #include "geom/dress.h"
+#include "geom/tessellate.h"
 #include "util/aicm_handoff.h"
 
 #include <BRep_Tool.hxx>
@@ -631,6 +632,63 @@ TEST_CASE("returning to a recent parameter value restores its branch checkpoints
                                                   "test-doc", 100000000, report);
     REQUIRE_FALSE(blob.empty());
     CHECK(report.at("checkpoints_written").get<int>() == 3);
+}
+
+TEST_CASE("bodies from before an edit give up their large flat meshes, and undo makes them again") {
+    using namespace chudware::doc;
+    json doc;
+    doc["features"] = json::array({{{"id", "plate"}, {"type", "box"}, {"name", "Plate"},
+                                    {"length", 200.0}, {"width", 200.0}, {"height", 6.0}}});
+    const auto hole = [&](int i) {
+        doc["features"].push_back({{"id", "h" + std::to_string(i)}, {"type", "cylinder"},
+            {"name", "H" + std::to_string(i)}, {"radius", 2.0}, {"height", 20.0}, {"mode", "cut"},
+            {"at", {-85.0 + 10.0 * (i % 18), -85.0 + 10.0 * (i / 18), 0.0}}});
+    };
+    for (int i = 0; i < 40; ++i) hole(i);
+    const auto flat_bytes = [](const std::vector<TopoDS_Shape>& bodies) {
+        std::size_t bytes = 0;
+        for (const TopoDS_Shape& body : bodies)
+            for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next())
+                bytes += ::geom::FlatMesh::bytes(TopoDS::Face(ex.Current()));
+        return bytes;
+    };
+    const json env = json::object();
+    auto cache = make_compile_cache();
+    std::vector<json> documents;
+    std::vector<CompileResult> built;
+    for (int i = 40; i < 46; ++i) {
+        hole(i);
+        documents.push_back(doc);
+        built.push_back(compile_document(doc, env, cache.get()));
+        REQUIRE(built.back().ok);
+        compile_cache_leave_meshes(*cache, built.back().shapes, 0);
+    }
+    const std::size_t shown = flat_bytes(built.back().shapes);
+    CHECK(shown > 100000);
+    for (std::size_t i = 0; i + 1 < built.size(); ++i) CHECK(flat_bytes(built[i].shapes) == 0);
+
+    // Back through the history and forward again, and an edit from a state in the middle.
+    for (const std::size_t i : {4, 2, 3, 0, 5}) {
+        const CompileResult back = compile_document(documents[i], env, cache.get());
+        REQUIRE(back.ok);
+        CHECK(back.features_executed == 0);
+        CHECK(back.aicm == built[i].aicm);
+        CHECK(back.known_volumes.IsBound(back.shapes.at(0)));  // measured when it was built
+        CHECK(flat_bytes(back.shapes) > 100000);
+        compile_cache_leave_meshes(*cache, back.shapes, 0);
+    }
+    doc = documents[1];
+    hole(100);
+    const CompileResult branch = compile_document(doc, env, cache.get());
+    REQUIRE(branch.ok);
+    CHECK(branch.features_executed == 1);
+    CHECK(branch.aicm == compile_document(doc, env).aicm);
+
+    // Within the budget the last ones left stay as they are.
+    compile_cache_leave_meshes(*cache, branch.shapes, 4 * shown);
+    const CompileResult next = compile_document(documents[5], env, cache.get());
+    compile_cache_leave_meshes(*cache, next.shapes, 4 * shown);
+    CHECK(flat_bytes(branch.shapes) > 100000);
 }
 
 TEST_CASE("moving a sketch dimension label reuses every checkpoint after the sketch") {

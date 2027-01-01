@@ -2101,6 +2101,7 @@ if(CHUDWARE_WITH_OCCT)
   add_library(chudware_doc STATIC
     doc/build_watch.cpp
     doc/mesh_ahead.cpp
+    doc/past_meshes.cpp
     doc/document.cpp
     doc/document_dress.cpp
     doc/document_geometry.cpp

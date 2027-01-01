@@ -48,6 +48,7 @@
 #include "doc/assembly.h"  // compile_assembly / placed_world_shape (multi-body / asm sourcing)
 #include "doc/document.h"
 #include "doc/drawing.h"
+#include "doc/past_meshes.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
 #include "doc/session.h"  // OpError
@@ -242,6 +243,9 @@ public:
     }
     DrawingLock(const DrawingLock&) = delete;
     DrawingLock& operator=(const DrawingLock&) = delete;
+
+private:
+    UnlockedShapeUse shapes_;  // the bodies of the source document
 };
 
 std::map<std::string, DrawingSession> g_drawings;

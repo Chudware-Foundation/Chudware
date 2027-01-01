@@ -38,6 +38,9 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <BRep_ListIteratorOfListOfCurveRepresentation.hxx>
+#include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
 #include <ElSLib.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
@@ -47,6 +50,7 @@
 #include <Message_ProgressIndicator.hxx>
 #include <NCollection_DataMap.hxx>
 #include <OSD_Parallel.hxx>
+#include <Poly_MeshPurpose.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
@@ -69,6 +73,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_TShape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
@@ -248,6 +253,9 @@ double spline_mesh_min_size(const TopoDS_Shape& shape, double lin, double ang) {
 // Below this many estimated boundary nodes BRepMesh is fast and its output is kept.
 constexpr int kPlanarFastPathMinNodes = 256;
 
+// Marks the fast path's own display meshes: FlatMesh can make those again.
+constexpr Poly_MeshPurpose kFlatDisplayMesh = Poly_MeshPurpose_USER;
+
 struct EdgeNodes {
     std::vector<gp_Pnt> pts;  // world frame, in the edge's forward parameter order
     std::vector<double> prm;
@@ -351,12 +359,13 @@ Attached attached_edge_nodes(const TopoDS_Edge& edge,
 }
 
 // Collect a planar face's boundary as closed loops of shared nodes. False leaves the
-// face to BRepMesh: anything but simple closed wires of once-used edges. `fresh` holds
-// the edges discretized here, so two fast-path faces sharing one agree on its nodes.
+// face to BRepMesh: anything but simple closed wires of once-used edges. `nodes_of` gives
+// the nodes an edge already has. `fresh` holds the edges discretized here, so two
+// fast-path faces sharing one agree on its nodes.
 bool gather_planar_face(const TopoDS_Face& face,
-                        const TopTools_IndexedDataMapOfShapeListOfShape& edge_faces,
-                        const TopTools_MapOfShape& pending, EdgeNodeCache& fresh,
-                        const IMeshTools_Parameters& params, PlanarFace& out) {
+                        const std::function<Attached(const TopoDS_Edge&, EdgeNodes&)>& nodes_of,
+                        EdgeNodeCache& fresh, const IMeshTools_Parameters& params,
+                        PlanarFace& out) {
     const gp_Trsf to_world = face.Location().Transformation();
     if (to_world.IsNegative() || std::abs(std::abs(to_world.ScaleFactor()) - 1.0) > 1.0e-12)
         return false;
@@ -384,7 +393,7 @@ bool gather_planar_face(const TopoDS_Face& face,
             const TopoDS_Shape key = edge.Oriented(TopAbs_FORWARD);
             if (!seen.Add(key)) return false;  // seam or slit: both sides in one face
             EdgeNodes en;
-            const Attached attached = attached_edge_nodes(edge, edge_faces, pending, en);
+            const Attached attached = nodes_of(edge, en);
             if (attached == Attached::Unusable) return false;
             if (attached == Attached::None) {
                 if (const EdgeNodes* known = fresh.Seek(key)) {
@@ -450,6 +459,38 @@ bool gather_planar_face(const TopoDS_Face& face,
     return !out.loops.empty();
 }
 
+std::vector<gp_Pnt2d> planar_uv(const PlanarFace& pf) {
+    std::vector<gp_Pnt2d> uv(pf.nodes.size());
+    for (std::size_t i = 0; i < uv.size(); ++i) {
+        double u = 0.0, v = 0.0;
+        ElSLib::Parameters(pf.plane, pf.nodes[i], u, v);
+        uv[i].SetCoord(u, v);
+    }
+    return uv;
+}
+
+// Everything of `pf.tri` but its triangles.
+void fill_planar_nodes(PlanarFace& pf, const std::vector<gp_Pnt2d>& uv,
+                       const IMeshTools_Parameters& params) {
+    const Handle(Poly_Triangulation)& tri = pf.tri;
+    const std::size_t n = uv.size();
+    // Nodes and normals in the TShape's frame; the normal is the surface's own
+    // (u x v), which extraction flips for a reversed face.
+    const gp_Dir normal = pf.plane.Position().XDirection()
+                              .Crossed(pf.plane.Position().YDirection())
+                              .Transformed(pf.to_local);
+    tri->AddNormals();
+    for (std::size_t i = 0; i < n; ++i) {
+        const int at = static_cast<int>(i) + 1;
+        tri->SetNode(at, pf.nodes[i].Transformed(pf.to_local));
+        tri->SetUVNode(at, uv[i]);
+        tri->SetNormal(at, normal);
+    }
+    tri->Deflection(params.Deflection);
+    tri->Parameters(new Poly_TriangulationParameters(params.Deflection, params.Angle,
+                                                     params.MinSize));
+}
+
 // Give the face these triangles (numbers into ring_node). False when they do not cover the
 // area `expected`, out of an outline of area `scale`, exactly.
 bool fill_planar_face(PlanarFace& pf, const std::vector<gp_Pnt2d>& uv,
@@ -472,23 +513,8 @@ bool fill_planar_face(PlanarFace& pf, const std::vector<gp_Pnt2d>& uv,
         tri->SetTriangle(static_cast<int>(t) + 1, Poly_Triangle(a + 1, b + 1, c + 1));
     }
     if (std::abs(covered - expected) > 1.0e-9 * scale) return false;
-
-    // Nodes and normals in the TShape's frame; the normal is the surface's own
-    // (u x v), which extraction flips for a reversed face.
-    const gp_Dir normal = pf.plane.Position().XDirection()
-                              .Crossed(pf.plane.Position().YDirection())
-                              .Transformed(pf.to_local);
-    tri->AddNormals();
-    for (std::size_t i = 0; i < n; ++i) {
-        const int at = static_cast<int>(i) + 1;
-        tri->SetNode(at, pf.nodes[i].Transformed(pf.to_local));
-        tri->SetUVNode(at, uv[i]);
-        tri->SetNormal(at, normal);
-    }
-    tri->Deflection(params.Deflection);
-    tri->Parameters(new Poly_TriangulationParameters(params.Deflection, params.Angle,
-                                                     params.MinSize));
     pf.tri = tri;
+    fill_planar_nodes(pf, uv, params);
     return true;
 }
 
@@ -548,12 +574,7 @@ void even_out(std::vector<uint32_t>& corners, const std::vector<int>& ring_node,
 // cover the face exactly with every node used: BRepMesh then meshes the face.
 bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params, bool even) {
     const std::size_t n = pf.nodes.size();
-    std::vector<gp_Pnt2d> uv(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        double u = 0.0, v = 0.0;
-        ElSLib::Parameters(pf.plane, pf.nodes[i], u, v);
-        uv[i].SetCoord(u, v);
-    }
+    const std::vector<gp_Pnt2d> uv = planar_uv(pf);
     // The wire enclosing the largest area is the outer boundary.
     std::vector<double> areas(pf.loops.size());
     std::size_t outer = 0;
@@ -1072,9 +1093,12 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params,
     EdgeNodeCache fresh;
     TopTools_MapOfShape pending;
     for (const TopoDS_Face& face : heavy) pending.Add(face);
+    const auto attached = [&](const TopoDS_Edge& edge, EdgeNodes& out) {
+        return attached_edge_nodes(edge, edge_faces, pending, out);
+    };
     for (std::size_t i = 0; i < heavy.size(); ++i) {
         try {
-            ready[i] = gather_planar_face(heavy[i], edge_faces, pending, fresh, params, planar[i]);
+            ready[i] = gather_planar_face(heavy[i], attached, fresh, params, planar[i]);
         } catch (const Standard_Failure&) {
         }
     }
@@ -1091,6 +1115,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params,
     for (std::size_t i = 0; i < heavy.size(); ++i) {
         if (ready[i]) {
             attach_planar_face(planar[i], params.Deflection);
+            if (!even) planar[i].tri->SetMeshPurpose(planar[i].tri->MeshPurpose() | kFlatDisplayMesh);
             current.Add(heavy[i]);
         } else if (!keeps_imported_mesh(heavy[i])) {
             declined.push_back(heavy[i]);
@@ -1099,7 +1124,224 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params,
     brepmesh(declined, false);
 }
 
+// The nodes of `edge` on the face with the mesh `tri`; nothing when they are not there.
+bool nodes_on(const TopoDS_Edge& edge, const Handle(Poly_Triangulation)& tri, EdgeNodes& out) {
+    TopLoc_Location loc;
+    const Handle(Poly_PolygonOnTriangulation) poly = BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+    if (poly.IsNull() || !poly->HasParameters() || poly->NbNodes() < 2) return false;
+    for (int i = 1; i <= poly->NbNodes(); ++i) {
+        out.pts.push_back(tri->Node(poly->Node(i)));
+        out.prm.push_back(poly->Parameters()->Value(i));
+    }
+    return true;
+}
+
+bool same_point(const gp_Pnt& a, const gp_Pnt& b) {
+    return a.X() == b.X() && a.Y() == b.Y() && a.Z() == b.Z();
+}
+
+// Meshing marks a shape as changed since it was last checked, which its geometry is not.
+class KeepFlags {
+public:
+    explicit KeepFlags(const TopoDS_Shape& shape)
+        : shape_(shape.TShape()), modified_(shape_->Modified()), checked_(shape_->Checked()) {}
+    ~KeepFlags() {
+        shape_->Modified(modified_);
+        shape_->Checked(checked_);
+    }
+    KeepFlags(const KeepFlags&) = delete;
+    KeepFlags& operator=(const KeepFlags&) = delete;
+
+private:
+    Handle(TopoDS_TShape) shape_;
+    bool modified_, checked_;
+};
+
 }  // namespace
+
+struct FlatMesh::Recipe {
+    // One edge's nodes, in the order the boundary is walked: where a smaller mesh that stays
+    // has the same ones, or else a copy.
+    struct Edge {
+        Handle(Poly_Triangulation) mesh;
+        Handle(Poly_PolygonOnTriangulation) polygon;
+        std::unique_ptr<EdgeNodes> copy;
+    };
+    TopoDS_Face face;
+    IMeshTools_Parameters params;
+    std::shared_ptr<const std::vector<Edge>> edges;
+    std::shared_ptr<const std::vector<Poly_Triangle>> triangles;  // null: to be found again
+    Handle(Poly_Triangulation) mesh;  // the face's own, while it is on
+};
+
+std::size_t FlatMesh::bytes(const TopoDS_Face& face) {
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+    if (tri.IsNull() || !(tri->MeshPurpose() & kFlatDisplayMesh) || !loc.IsIdentity() ||
+        tri->Parameters().IsNull()) return 0;
+    // Position, (u, v) and normal; then an index and a parameter in the edge's polygon.
+    constexpr std::size_t kNode = 3 * sizeof(double) + 2 * sizeof(double) + 3 * sizeof(float) +
+                                  sizeof(int) + sizeof(double);
+    return static_cast<std::size_t>(tri->NbNodes()) * kNode +
+           static_cast<std::size_t>(tri->NbTriangles()) * sizeof(Poly_Triangle);
+}
+
+std::optional<FlatMesh> FlatMesh::describe(const TopoDS_Face& face) {
+    const std::size_t size = bytes(face);
+    if (!size) return std::nullopt;
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+    auto recipe = std::make_shared<Recipe>();
+    recipe->face = face;
+    recipe->mesh = tri;
+    recipe->params.Deflection = tri->Parameters()->Deflection();
+    recipe->params.Angle = tri->Parameters()->Angle();
+    recipe->params.MinSize = tri->Parameters()->MinSize();
+    std::vector<Recipe::Edge> edges;
+    std::size_t copied = 0;
+    const auto nodes_of = [&](const TopoDS_Edge& edge, EdgeNodes& out) {
+        if (!edge.Location().IsIdentity() || !nodes_on(edge, tri, out)) return Attached::Unusable;
+        Recipe::Edge from;
+        const auto& curves = Handle(BRep_TEdge)::DownCast(edge.TShape())->Curves();
+        for (BRep_ListIteratorOfListOfCurveRepresentation it(curves); it.More(); it.Next()) {
+            const Handle(BRep_CurveRepresentation)& rep = it.Value();
+            if (!rep->IsPolygonOnTriangulation() || rep->IsPolygonOnClosedTriangulation() ||
+                !rep->Location().IsIdentity()) continue;
+            // Another large flat mesh may be taken off too, and must not be kept for this one.
+            const Handle(Poly_Triangulation)& other = rep->Triangulation();
+            if (other.IsNull() || (other->MeshPurpose() & kFlatDisplayMesh) ||
+                (!from.mesh.IsNull() && from.mesh->NbNodes() <= other->NbNodes())) continue;
+            EdgeNodes theirs;
+            if (!nodes_on(edge, other, theirs) || theirs.prm != out.prm ||
+                !std::equal(theirs.pts.begin(), theirs.pts.end(), out.pts.begin(), same_point))
+                continue;
+            from.mesh = other;
+            from.polygon = rep->PolygonOnTriangulation();
+        }
+        if (from.mesh.IsNull()) {
+            copied += out.pts.size() * (sizeof(gp_Pnt) + sizeof(double));
+            from.copy = std::make_unique<EdgeNodes>(out);
+        }
+        edges.push_back(std::move(from));
+        return Attached::Found;
+    };
+    PlanarFace made;
+    EdgeNodeCache fresh;
+    try {
+        if (!gather_planar_face(face, nodes_of, fresh, recipe->params, made)) return std::nullopt;
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+    // Everything else about the mesh follows from these.
+    bool same = copied < size / 4 && static_cast<int>(made.nodes.size()) == tri->NbNodes();
+    for (int i = 0; same && i < tri->NbNodes(); ++i)
+        same = same_point(made.nodes[static_cast<std::size_t>(i)], tri->Node(i + 1));
+    if (!same) return std::nullopt;
+    recipe->edges = std::make_shared<const std::vector<Recipe::Edge>>(std::move(edges));
+    FlatMesh out;
+    out.recipe_ = std::move(recipe);
+    return out;
+}
+
+bool FlatMesh::on() const {
+    TopLoc_Location loc;
+    return !recipe_->mesh.IsNull() &&
+           recipe_->mesh == BRep_Tool::Triangulation(recipe_->face, loc);
+}
+
+void FlatMesh::take_off() {
+    if (!on()) return;
+    auto next = std::make_shared<Recipe>(*recipe_);
+    const Handle(Poly_Triangulation) tri = next->mesh;
+    next->mesh.Nullify();
+    auto triangles = std::make_shared<std::vector<Poly_Triangle>>();
+    triangles->reserve(static_cast<std::size_t>(tri->NbTriangles()));
+    for (int i = 1; i <= tri->NbTriangles(); ++i) triangles->push_back(tri->Triangle(i));
+    next->triangles = std::move(triangles);
+
+    BRep_Builder builder;
+    for (TopExp_Explorer ex(next->face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+        const KeepFlags keep(edge);
+        builder.UpdateEdge(edge, Handle(Poly_PolygonOnTriangulation)(), tri, TopLoc_Location());
+    }
+    const KeepFlags keep(next->face);
+    builder.UpdateFace(next->face, Handle(Poly_Triangulation)());
+    recipe_ = std::move(next);
+}
+
+std::size_t FlatMesh::triangle_bytes() const {
+    return recipe_->triangles ? recipe_->triangles->size() * sizeof(Poly_Triangle) : 0;
+}
+
+void FlatMesh::drop_triangles() {
+    auto next = std::make_shared<Recipe>(*recipe_);
+    next->triangles.reset();
+    recipe_ = std::move(next);
+}
+
+void FlatMesh::put_back(const std::vector<FlatMesh*>& meshes) {
+    std::vector<PlanarFace> made(meshes.size());
+    std::vector<char> ready(meshes.size(), 0);
+    EdgeNodeCache fresh;
+    for (std::size_t i = 0; i < meshes.size(); ++i) {
+        const Recipe& recipe = *meshes[i]->recipe_;
+        TopLoc_Location loc;
+        if (!BRep_Tool::Triangulation(recipe.face, loc).IsNull()) continue;  // meshed again since
+        std::size_t next = 0;
+        const auto nodes_of = [&](const TopoDS_Edge&, EdgeNodes& out) {
+            if (next == recipe.edges->size()) return Attached::Unusable;
+            const Recipe::Edge& from = (*recipe.edges)[next++];
+            if (from.copy) {
+                out = *from.copy;
+                return Attached::Found;
+            }
+            for (int k = 1; k <= from.polygon->NbNodes(); ++k) {
+                out.pts.push_back(from.mesh->Node(from.polygon->Node(k)));
+                out.prm.push_back(from.polygon->Parameters()->Value(k));
+            }
+            return Attached::Found;
+        };
+        try {
+            ready[i] = gather_planar_face(recipe.face, nodes_of, fresh, recipe.params, made[i]);
+        } catch (const Standard_Failure&) {
+        }
+    }
+    OSD_Parallel::For(0, static_cast<int>(meshes.size()), [&](int i) {
+        const std::size_t at = static_cast<std::size_t>(i);
+        if (!ready[at]) return;
+        const Recipe& recipe = *meshes[at]->recipe_;
+        PlanarFace& face = made[at];
+        try {
+            if (!recipe.triangles) {
+                ready[at] = triangulate_planar_face(face, recipe.params, false);
+                return;
+            }
+            face.tri = new Poly_Triangulation(static_cast<int>(face.nodes.size()),
+                                              static_cast<int>(recipe.triangles->size()),
+                                              Standard_True);
+            for (std::size_t t = 0; t < recipe.triangles->size(); ++t)
+                face.tri->SetTriangle(static_cast<int>(t) + 1, (*recipe.triangles)[t]);
+            fill_planar_nodes(face, planar_uv(face), recipe.params);
+        } catch (...) {
+            ready[at] = 0;
+        }
+    }, meshes.size() < 2 || chudware::pool::in_forked_child() ||
+       chudware::pool::shared().max_workers() <= 1);
+    for (std::size_t i = 0; i < meshes.size(); ++i) {
+        if (!ready[i]) continue;  // the next display of the body meshes it
+        std::vector<std::unique_ptr<KeepFlags>> keep;
+        keep.push_back(std::make_unique<KeepFlags>(made[i].face));
+        for (const PlanarFace::LoopEdge& le : made[i].edges)
+            keep.push_back(std::make_unique<KeepFlags>(le.edge));
+        auto next = std::make_shared<Recipe>(*meshes[i]->recipe_);
+        attach_planar_face(made[i], next->params.Deflection);
+        made[i].tri->SetMeshPurpose(made[i].tri->MeshPurpose() | kFlatDisplayMesh);
+        next->mesh = made[i].tri;
+        next->triangles.reset();
+        meshes[i]->recipe_ = std::move(next);
+    }
+}
 
 void mesh_with_flat_faces_apart(const TopoDS_Shape& shape, const IMeshTools_Parameters& params,
                                 const Mesher& mesher) {

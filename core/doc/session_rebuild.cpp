@@ -3,6 +3,7 @@
 #include "doc/session.h"
 #include "doc/session_internal.h"
 #include "doc/session_ops_internal.h"
+#include "doc/build_watch.h"
 
 #include "doc/scad.h"
 #include "doc/scad_projection.h"
@@ -424,6 +425,18 @@ static void retain_session_compile(Session& s, const CompileResult& r, bool rest
     }
 }
 
+// Lets the meshes go of bodies that are no longer shown, past what the last few undo steps need.
+static void leave_past_meshes(Session& s) {
+    if (s.is_assembly() || UnlockedShapeUse::any() || abandoned_build_running()) return;
+    std::vector<TopoDS_Shape> shown;
+    const CompileResult* const results[] = {s.compiled.get(), s.last_good_display.get(),
+                                            s.sketch_prefix.get()};
+    for (const CompileResult* r : results)
+        if (r) shown.insert(shown.end(), r->shapes.begin(), r->shapes.end());
+    compile_cache_leave_meshes(*s.compile_cache, shown,
+                               governor::low_memory_now() ? 0 : kPastMeshBytes);
+}
+
 const CompileResult& ensure_compiled(Session& s) {
     const std::string identity = has_scad_feature(s.doc) ? scad::cache_identity() : std::string();
     if (!identity.empty() && !s.scad_cache_identity.empty() && identity != s.scad_cache_identity)
@@ -436,6 +449,7 @@ const CompileResult& ensure_compiled(Session& s) {
         s.compiled_partial = false;
         s.sketch_prefix.reset();
         if (!identity.empty()) s.scad_cache_identity = identity;
+        leave_past_meshes(s);
     }
     return *s.compiled;
 }
@@ -1442,6 +1456,7 @@ json warm_and_respond(Session& s, CompileResult r, const json& id_map, bool with
     s.compiled_rev = s.revision;
     s.compiled_partial = false;
     s.sketch_prefix.reset();  // the complete build supersedes any rolled-back view
+    leave_past_meshes(s);
     // Cross-doc dependency notify (feat(xdoc)): stamp dependents stale when this doc
     // rebuilds. Called unlocked-variant since DocLock is already held by the caller.
     if (s.owns_journal) dep_notify_unlocked(s.doc_id, s.revision);
@@ -1460,6 +1475,7 @@ static json respond_through(Session& s, CompileResult r, const std::string& stop
     s.sketch_prefix = std::make_shared<const CompileResult>(std::move(r));
     s.sketch_prefix_fid = stop;
     s.sketch_prefix_rev = s.revision;
+    leave_past_meshes(s);
     return resp;
 }
 

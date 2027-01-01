@@ -187,18 +187,20 @@ public:
     struct Known {
         NCollection_DataMap<TopoDS_Shape, double> bodies;
         ::geom::VolumeParts parts;
+        // Those of the compiles before, for an undo: as long as the history holds the body.
+        NCollection_DataMap<TopoDS_Shape, double> past;
     };
 
     // `prior`: what an earlier compile kept (CompileCache::volumes), or null.
     explicit VolumeMemo(const Known* prior = nullptr) : prior_(prior) {}
 
     double mass(const TopoDS_Shape& shape);
-    // The volume if this memo already measured `shape`, else null; never integrates.
-    const double* known(const TopoDS_Shape& shape) const { return known_.bodies.Seek(shape); }
+    // The volume if this memo or an earlier compile measured `shape`, else null; never integrates.
+    const double* known(const TopoDS_Shape& shape) const;
     double mass_or_zero(const TopoDS_Shape& shape);
 
     // Everything this compile measured or looked up, for the next compile to start from.
-    Known take() { return std::move(known_); }
+    Known take();
 
 private:
     // Bodies by geometry, location and orientation; holding the shape keeps the key valid.

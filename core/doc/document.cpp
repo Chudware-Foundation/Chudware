@@ -25,6 +25,7 @@
 #include "doc/op_error.h"
 #include "doc/foreign_shapes.h"
 #include "doc/mesh_ahead.h"
+#include "doc/past_meshes.h"
 #include "doc/stepplus.h"
 #include "geom/aicm.h"
 #include "geom/booleans.h"
@@ -107,11 +108,37 @@ using namespace document_detail;
 
 namespace {
 
-// Per-solid face/edge owner maps: sid -> (topo_index -> owning feature id).
+// Per-solid face/edge owner tables: sid -> (topo_index -> owning feature id).
 // Folded into CompileCkpt so incremental rebuilds don't re-diff the whole history.
 // Once attributed, a solid's table is immutable. Each subsequent checkpoint
 // references it instead of copying every face and edge in the history.
-using TopologyOwners = std::map<int, std::string>;
+// A plate with 900 holes has 900 of them with up to 3,600 rows: a row is a pointer to the one
+// copy of each id, which stays for good.
+class TopologyOwners {
+public:
+    TopologyOwners() = default;
+    // The owner of index i + 1 is ids[i].
+    explicit TopologyOwners(const std::vector<std::string>& ids) {
+        static std::mutex& mutex = *new std::mutex;  // also used while the process exits
+        static auto& known = *new std::unordered_set<std::string>;
+        owners_.reserve(ids.size());
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const std::string& id : ids)
+            owners_.push_back(!owners_.empty() && *owners_.back() == id ? owners_.back()
+                                                                        : &*known.insert(id).first);
+    }
+    int size() const { return static_cast<int>(owners_.size()); }
+    const std::string& operator[](int index) const { return *owners_[static_cast<std::size_t>(index - 1)]; }
+    bool operator==(const TopologyOwners& other) const { return owners_ == other.owners_; }
+    std::map<int, std::string> by_index() const {
+        std::map<int, std::string> out;
+        for (int i = 1; i <= size(); ++i) out.emplace_hint(out.end(), i, (*this)[i]);
+        return out;
+    }
+
+private:
+    std::vector<const std::string*> owners_;
+};
 using OwnerTopoMap = std::map<std::string, std::shared_ptr<const TopologyOwners>>;
 
 // Checkpoints keep sorted, immutable blocks. A new or changed feature
@@ -224,6 +251,40 @@ struct CheckpointTable {
 
 using CheckpointSet = CheckpointTable<std::monostate>;
 
+// The same for a list that mostly grows at its end: equal leading blocks are shared.
+template<class T>
+class CheckpointList {
+public:
+    void capture(const std::vector<T>& live, const CheckpointList& previous) {
+        size_ = live.size();
+        blocks_.reserve(size_ / kRows + 1);
+        for (std::size_t at = 0; at < size_; at += kRows) {
+            const auto first = live.begin() + static_cast<std::ptrdiff_t>(at);
+            const auto last = live.begin() + static_cast<std::ptrdiff_t>(std::min(at + kRows, size_));
+            const std::size_t b = at / kRows;
+            if (b < previous.blocks_.size() && std::equal(first, last, previous.blocks_[b]->begin(),
+                                                          previous.blocks_[b]->end()))
+                blocks_.push_back(previous.blocks_[b]);
+            else
+                blocks_.push_back(std::make_shared<const std::vector<T>>(first, last));
+        }
+    }
+    std::size_t size() const { return size_; }
+    const T& operator[](std::size_t i) const { return (*blocks_[i / kRows])[i % kRows]; }
+    const T& back() const { return blocks_.back()->back(); }
+    std::vector<T> restore() const {
+        std::vector<T> out;
+        out.reserve(size_);
+        for (const auto& block : blocks_) out.insert(out.end(), block->begin(), block->end());
+        return out;
+    }
+
+private:
+    static constexpr std::size_t kRows = 32;
+    std::vector<std::shared_ptr<const std::vector<T>>> blocks_;
+    std::size_t size_ = 0;
+};
+
 // ------------------------------------------------ incremental-rebuild prefix cache
 // One checkpoint = the compiler's complete loop-carried state after feature i ran.
 // Results and owner maps are captured by comparing entries in order, sharing
@@ -235,7 +296,7 @@ struct CompileCkpt {
     CheckpointTable<FeatureResultPtr> results;
     CheckpointSet consumed;
     CheckpointTable<std::string> superseded_by;
-    std::vector<std::string> solid_order;
+    CheckpointList<std::string> solid_order;
     CheckpointTable<std::string> body_kinds;
     CheckpointTable<std::string> source_of;
     CheckpointTable<TopoDS_Shape> tool_body_of;
@@ -246,8 +307,8 @@ struct CompileCkpt {
     ImportCache import_cache;
     // Per-status shared_ptr so appending status N does not re-copy statuses 0..N-1
     // into every subsequent checkpoint.
-    std::vector<std::shared_ptr<const FeatureStatus>> statuses;
-    std::vector<std::shared_ptr<const ToolRec>> tool_recs;
+    CheckpointList<std::shared_ptr<const FeatureStatus>> statuses;
+    CheckpointList<std::shared_ptr<const ToolRec>> tool_recs;
     nlohmann::json weld_members;
     nlohmann::json sheet_metal_flat;
     // Incremental owner maps — face/edge attribution per solid id.
@@ -433,11 +494,31 @@ double VolumeMemo::mass(const TopoDS_Shape& shape) {
         known_.parts.keep(shape, prior_->parts);  // a later compile may change this body
         return *earlier;
     }
+    if (const double* past = known(shape)) {
+        known_.bodies.Bind(shape, *past);
+        return *past;
+    }
     const double volume =
         ::geom::exact_volume(shape, &known_.parts, prior_ ? &prior_->parts : nullptr);
     g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
     known_.bodies.Bind(shape, volume);
     return volume;
+}
+
+const double* VolumeMemo::known(const TopoDS_Shape& shape) const {
+    const double* volume = known_.bodies.Seek(shape);
+    if (!volume && prior_) volume = prior_->bodies.Seek(shape);
+    if (!volume && prior_) volume = prior_->past.Seek(shape);
+    return volume;
+}
+
+VolumeMemo::Known VolumeMemo::take() {
+    if (prior_)
+        for (const auto* measured : {&prior_->bodies, &prior_->past})
+            for (NCollection_DataMap<TopoDS_Shape, double>::Iterator it(*measured); it.More(); it.Next())
+                if (it.Key().TShape()->GetRefCount() > 1 && !known_.bodies.IsBound(it.Key()))
+                    known_.past.Bind(it.Key(), it.Value());
+    return std::move(known_);
 }
 
 // heal_volume's contract: 0.0 for a null shape or a failed integral.
@@ -503,6 +584,7 @@ struct CompileCache {
     document_detail::VolumeMemo::Known volumes;
     // The fillets whose radius the last compile corrected. Memory only, never persisted.
     std::vector<document_detail::CorrectedFillet> corrected_fillets;
+    PastMeshes past_meshes;
 };
 
 namespace {
@@ -1488,7 +1570,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             });
             consumed = ck.consumed.restore();
             superseded_by = ck.superseded_by.restore();
-            solid_order = ck.solid_order;
+            solid_order = ck.solid_order.restore();
             body_kinds = ck.body_kinds.restore();
             source_of = ck.source_of.restore();
             tool_body_of = ck.tool_body_of.restore();
@@ -1499,7 +1581,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             import_cache = ck.import_cache;
             face_owners = ck.face_owners.restore();
             edge_owners = ck.edge_owners.restore();
-            status_ptrs = ck.statuses;
+            status_ptrs = ck.statuses.restore();
             result.statuses.clear();
             result.statuses.reserve(status_ptrs.size());
             for (const auto& sp : status_ptrs) {
@@ -1509,10 +1591,15 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             }
             result.tool_recs.clear();
             result.tool_recs.reserve(ck.tool_recs.size());
-            for (const auto& tool : ck.tool_recs) result.tool_recs.push_back(*tool);
+            for (const auto& tool : ck.tool_recs.restore()) result.tool_recs.push_back(*tool);
             result.weld_members = ck.weld_members;
             result.sheet_metal_flat = ck.sheet_metal_flat;
             start_at = match;
+            // The features still to run get the bodies as they left them, mesh and all.
+            std::vector<TopoDS_Shape> live;
+            for (const std::string& sid : solid_order)
+                if (!consumed.count(sid)) live.push_back(std::get<SolidResult>(*results.at(sid)).shape);
+            cache->past_meshes.bring_back(live);
         }
     }
     // Checkpoints for THIS compile: the reused prefix is carried forward by pointer;
@@ -1555,7 +1642,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     // is underlying-geometry identity: same Geom_Surface/Geom_Curve handle at the same location.
     auto attribute = [&](const TopTools_IndexedMapOfShape& src_map,
                          const TopTools_IndexedMapOfShape& new_map,
-                         const std::map<int, std::string>* src_owners, const std::string& src,
+                         const TopologyOwners* src_owners, const std::string& src,
                          const std::string& sid, TopAbs_ShapeEnum kind,
                          const std::vector<Handle(BRepTools_History)>& histories) {
         std::vector<std::string> best(static_cast<std::size_t>(new_map.Extent()) + 1);
@@ -1564,11 +1651,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             if (cur.empty() || owner_before(owner, cur)) cur = owner;
         };
         auto owner_of = [&](int pi) -> const std::string& {
-            if (src_owners) {
-                auto it = src_owners->find(pi);
-                if (it != src_owners->end()) return it->second;
-            }
-            return src;
+            return src_owners && pi <= src_owners->size() ? (*src_owners)[pi] : src;
         };
         bool traced = false;
         for (int pi = 1; pi <= src_map.Extent(); ++pi) {
@@ -1609,12 +1692,10 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
                     if (it->second.first.IsEqual(loc)) offer(j, owner_of(it->second.second));
             }
         }
-        std::map<int, std::string> out;
-        for (int j = 1; j <= new_map.Extent(); ++j) {
-            const std::string& o = best[static_cast<std::size_t>(j)];
-            out[j] = o.empty() ? sid : o;
-        }
-        return out;
+        best.erase(best.begin());
+        for (std::string& o : best)
+            if (o.empty()) o = sid;
+        return std::make_shared<const TopologyOwners>(best);
     };
     // Owner attribution for one solid id against source_of[sid]. Idempotent —
     // re-running for a re-executed solid overwrites face_owners[sid]/edge_owners[sid]. The
@@ -1639,16 +1720,14 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             TopExp::MapShapes(ss, TopAbs_FACE, sfm);
             TopExp::MapShapes(ss, TopAbs_EDGE, sem);
         }
-        auto owners_of = [&](const OwnerTopoMap& m) -> const std::map<int, std::string>* {
+        auto owners_of = [&](const OwnerTopoMap& m) -> const TopologyOwners* {
             auto it = m.find(src);
             return it == m.end() ? nullptr : it->second.get();
         };
-        std::map<int, std::string> fo =
-            attribute(sfm, fm, owners_of(face_owners), src, sid, TopAbs_FACE, histories);
-        std::map<int, std::string> eo =
-            attribute(sem, em, owners_of(edge_owners), src, sid, TopAbs_EDGE, histories);
-        face_owners[sid] = std::make_shared<const TopologyOwners>(std::move(fo));
-        edge_owners[sid] = std::make_shared<const TopologyOwners>(std::move(eo));
+        auto fo = attribute(sfm, fm, owners_of(face_owners), src, sid, TopAbs_FACE, histories);
+        auto eo = attribute(sem, em, owners_of(edge_owners), src, sid, TopAbs_EDGE, histories);
+        face_owners[sid] = std::move(fo);
+        edge_owners[sid] = std::move(eo);
     };
 
     auto capture_ckpt = [&](std::size_t after_idx) {
@@ -1658,7 +1737,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         ck->results.capture(results, prev.results);
         ck->consumed.capture(consumed, prev.consumed);
         ck->superseded_by.capture(superseded_by, prev.superseded_by);
-        ck->solid_order = solid_order;
+        ck->solid_order.capture(solid_order, prev.solid_order);
         ck->body_kinds.capture(body_kinds, prev.body_kinds);
         ck->source_of.capture(source_of, prev.source_of);
         ck->tool_body_of.capture(tool_body_of, prev.tool_body_of);
@@ -1667,18 +1746,20 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         ck->sheet_bases = sheet_bases;
         ck->bend_records = bend_records;
         ck->import_cache = import_cache;
-        ck->statuses = status_ptrs;
+        ck->statuses.capture(status_ptrs, prev.statuses);
         // Transforms can move an earlier tool in place. Only share slots that
         // still have the same identity, operation, location and orientation.
-        ck->tool_recs.reserve(result.tool_recs.size());
+        std::vector<std::shared_ptr<const ToolRec>> tool_recs;
+        tool_recs.reserve(result.tool_recs.size());
         for (const auto& tr : result.tool_recs) {
-            const auto i = ck->tool_recs.size();
+            const auto i = tool_recs.size();
             const auto* old = i < prev.tool_recs.size() ? prev.tool_recs[i].get() : nullptr;
             if (old && old->feature_id == tr.feature_id && old->role == tr.role && old->tool == tr.tool)
-                ck->tool_recs.push_back(prev.tool_recs[i]);
+                tool_recs.push_back(prev.tool_recs[i]);
             else
-                ck->tool_recs.push_back(std::make_shared<const ToolRec>(tr));
+                tool_recs.push_back(std::make_shared<const ToolRec>(tr));
         }
+        ck->tool_recs.capture(tool_recs, prev.tool_recs);
         ck->weld_members = result.weld_members;
         ck->sheet_metal_flat = result.sheet_metal_flat;
         ck->face_owners.capture(face_owners, prev.face_owners);
@@ -1701,7 +1782,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     std::unordered_map<std::string, const CompileCkpt*> old_feature_index;
     if (use_cache && !cache->chain.empty() && chain.front() == cache->chain.front()) {
         auto index = [&](const std::shared_ptr<const CompileCkpt>& snap) {
-            if (!snap || snap->statuses.empty()) return;
+            if (!snap || !snap->statuses.size()) return;
             old_feature_index.emplace(snap->statuses.back()->id, snap.get());
         };
         for (std::size_t i = 1; i < cache->snaps.size(); ++i) index(cache->snaps[i]);
@@ -1843,6 +1924,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         keep_cached(saved);
         if (!fname.empty()) seen_names.insert(fname);
         if (restore_solid) {
+            cache->past_meshes.bring_back({std::get<SolidResult>(*saved).shape});
             solid_order.push_back(id);
             if (tool) tool_body_of[id] = *tool;
             if (op) feature_op_of[id] = *op;
@@ -2413,9 +2495,9 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         auto fo = face_owners.find(sid);
         auto eo = edge_owners.find(sid);
         result.shape_face_owners.push_back(fo == face_owners.end() ? std::map<int, std::string>{}
-                                                                   : *fo->second);
+                                                                   : fo->second->by_index());
         result.shape_edge_owners.push_back(eo == edge_owners.end() ? std::map<int, std::string>{}
-                                                                   : *eo->second);
+                                                                   : eo->second->by_index());
     };
     // A build that is given up leaves its workers behind, and the next one starts from the same
     // cache. So they get only bodies that are not in it, and never mesh what that build meshes.
@@ -2427,6 +2509,11 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             if (!shape.IsNull())
                 to_mesh.push_back({shape, !cached_shapes.count(shape.TShape().get())});
         }
+    if (use_cache) {
+        std::vector<TopoDS_Shape> bodies;
+        for (const MeshAhead::Body& body : to_mesh) bodies.push_back(body.shape);
+        cache->past_meshes.bring_back(bodies);
+    }
     MeshAhead ahead(to_mesh, quality);
     std::size_t next_to_mesh = 0;
     for (const std::string& sid : solid_order) {
@@ -2673,15 +2760,17 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             std::set<std::string> body_owners;
             auto fo_it = face_owners.find(sid);
             if (fo_it != face_owners.end()) {
-                for (const auto& kv : *fo_it->second) {
-                    ensure(kv.second)["faces"].push_back({b.body_id, kv.first});
-                    body_owners.insert(kv.second);
+                const TopologyOwners& owners = *fo_it->second;
+                for (int i = 1; i <= owners.size(); ++i) {
+                    ensure(owners[i])["faces"].push_back({b.body_id, i});
+                    body_owners.insert(owners[i]);
                 }
             }
             auto eo_it = edge_owners.find(sid);
             if (eo_it != edge_owners.end()) {
-                for (const auto& kv : *eo_it->second)
-                    ensure(kv.second)["edges"].push_back({b.body_id, kv.first});
+                const TopologyOwners& owners = *eo_it->second;
+                for (int i = 1; i <= owners.size(); ++i)
+                    ensure(owners[i])["edges"].push_back({b.body_id, i});
             }
             for (const std::string& fid : body_owners)
                 ensure(fid)["bodies"].push_back(b.body_id);
@@ -3249,7 +3338,7 @@ public:
     int owners(const TopologyOwners& m) {
         if (auto known = owner_slots_.find(&m); known != owner_slots_.end()) return known->second;
         uint64_t h = 1469598103934665603ULL;
-        for (const auto& [k, v] : m) h = cc_fnv1a(v, cc_fnv1a(std::to_string(k), h));
+        for (int i = 1; i <= m.size(); ++i) h = cc_fnv1a(m[i], cc_fnv1a(std::to_string(i), h));
         auto& bucket = owner_index_[h];
         for (int idx : bucket)
             if (*owner_reps_[static_cast<std::size_t>(idx)] == m) {
@@ -3260,9 +3349,13 @@ public:
         owner_slots_.emplace(&m, idx);
         owner_reps_.push_back(&m);
         bucket.push_back(idx);
-        json enc = json::array();
-        for (const auto& [k, v] : m) enc.push_back(json::array({k, str(v)}));
-        owner_pool_.push_back(std::move(enc));
+        // Encoded right away: as json, the tables of a plate with 900 holes took 150 MB.
+        ckpt_head(owner_pool_, 0x80, static_cast<uint64_t>(m.size()));
+        for (int i = 1; i <= m.size(); ++i) {
+            ckpt_head(owner_pool_, 0x80, 2);
+            ckpt_head(owner_pool_, 0x00, static_cast<uint64_t>(i));
+            ckpt_head(owner_pool_, 0x00, static_cast<uint64_t>(str(m[i])));
+        }
         return idx;
     }
     int result(const FeatureResultPtr& r) {
@@ -3331,13 +3424,13 @@ public:
         }
         auto& statuses = row.indices["st"];
         statuses.reserve(ck.statuses.size());
-        for (const auto& st : ck.statuses) statuses.push_back({status(st), 0});
+        for (const auto& st : ck.statuses.restore()) statuses.push_back({status(st), 0});
         auto& solids = row.indices["so"];
         solids.reserve(ck.solid_order.size());
-        for (const auto& id : ck.solid_order) solids.push_back({str(id), 0});
+        for (const auto& id : ck.solid_order.restore()) solids.push_back({str(id), 0});
         auto& tools = row.indices["tr"];
         tools.reserve(ck.tool_recs.size());
-        for (const auto& tr : ck.tool_recs) {
+        for (const auto& tr : ck.tool_recs.restore()) {
             auto [it, fresh] = tool_slots_.try_emplace(tr.get(), 0);
             if (fresh) it->second = tool_rec(*tr);
             tools.push_back({it->second, 0});
@@ -3415,7 +3508,7 @@ public:
         root["blobs"] = std::move(blobs_);
         root["statuses"] = std::move(statuses_);
         root["tool_recs"] = std::move(tool_recs_);
-        root["owners"] = std::move(owner_pool_);
+        root["owners"] = nullptr;  // as above
         root["results"] = std::move(results_);
         std::string header(kCkptMagic, kCkptMagicLen);
         header.reserve(kCkptMagicLen + brep.size());
@@ -3425,6 +3518,9 @@ public:
             if (it.key() == "brep") {
                 ckpt_head(header, 0x40, brep.size());
                 header.append(brep);
+            } else if (it.key() == "owners") {
+                ckpt_head(header, 0x80, owner_reps_.size());
+                header.append(owner_pool_);
             } else {
                 json::to_cbor(it.value(), header);
             }
@@ -3456,7 +3552,7 @@ private:
     std::unordered_map<uint64_t, std::vector<int>> owner_index_;
     std::unordered_map<const TopologyOwners*, int> owner_slots_;
     std::vector<const TopologyOwners*> owner_reps_;
-    json owner_pool_ = json::array();
+    std::string owner_pool_;  // CBOR
     std::unordered_map<const FeatureResult*, int> result_index_;
     json results_ = json::array();
 };
@@ -3489,9 +3585,14 @@ public:
             tool_recs_.push_back(std::make_shared<const ToolRec>(std::move(tr)));
         }
         for (const json& j : root.at("owners")) {
-            std::map<int, std::string> m;
-            for (const json& kv : j) m.emplace(kv.at(0).get<int>(), str(kv.at(1)));
-            owners_.push_back(std::make_shared<const TopologyOwners>(std::move(m)));
+            std::vector<std::string> ids;
+            ids.reserve(j.size());
+            for (const json& kv : j) {
+                ids.push_back(str(kv.at(1)));
+                if (kv.at(0).get<std::size_t>() != ids.size())
+                    throw std::runtime_error("cache.ckpt: owner table is not in order");
+            }
+            owners_.push_back(std::make_shared<const TopologyOwners>(ids));
         }
         results_.resize(root.at("results").size());
     }
@@ -3594,8 +3695,10 @@ public:
                             [&](const IndexEntry& kv) { return result(kv[1]); });
         ck->consumed.capture(columns.at("c"), prev.consumed, key, no_value);
         ck->superseded_by.capture(columns.at("sb"), prev.superseded_by, key, value);
-        ck->solid_order.reserve(columns.at("so").size());
-        for (const auto& s : columns.at("so")) ck->solid_order.push_back(key(s));
+        std::vector<std::string> order;
+        order.reserve(columns.at("so").size());
+        for (const auto& s : columns.at("so")) order.push_back(key(s));
+        ck->solid_order.capture(order, prev.solid_order);
         ck->body_kinds.capture(columns.at("bk"), prev.body_kinds, key, value);
         ck->source_of.capture(columns.at("src"), prev.source_of, key, value);
         ck->tool_body_of.capture(columns.at("tb"), prev.tool_body_of, key,
@@ -3611,10 +3714,14 @@ public:
             for (const json& s : kv.at(1)) shapes.push_back(shape(s));
             ck->import_cache.emplace(kv.at(0).get<uint64_t>(), std::move(shapes));
         }
-        ck->statuses.reserve(columns.at("st").size());
-        for (const auto& s : columns.at("st")) ck->statuses.push_back(statuses_.at(s[0]));
-        ck->tool_recs.reserve(columns.at("tr").size());
-        for (const auto& t : columns.at("tr")) ck->tool_recs.push_back(tool_recs_.at(t[0]));
+        std::vector<std::shared_ptr<const FeatureStatus>> statuses;
+        statuses.reserve(columns.at("st").size());
+        for (const auto& s : columns.at("st")) statuses.push_back(statuses_.at(s[0]));
+        ck->statuses.capture(statuses, prev.statuses);
+        std::vector<std::shared_ptr<const ToolRec>> tools;
+        tools.reserve(columns.at("tr").size());
+        for (const auto& t : columns.at("tr")) tools.push_back(tool_recs_.at(t[0]));
+        ck->tool_recs.capture(tools, prev.tool_recs);
         ck->weld_members = blob(e.at("wm"));
         ck->sheet_metal_flat = blob(e.at("sm"));
         ck->face_owners.capture(columns.at("fo"), prev.face_owners, key, owners);
@@ -3683,6 +3790,15 @@ CkptInputs ckpt_inputs(const json& doc) {
 
 }  // namespace
 
+void compile_cache_leave_meshes(CompileCache& cache, const std::vector<TopoDS_Shape>& shown,
+                                std::size_t budget) {
+    // An unchanged document gets the last result back as it is.
+    std::vector<TopoDS_Shape> all = shown;
+    if (cache.last_result)
+        all.insert(all.end(), cache.last_result->shapes.begin(), cache.last_result->shapes.end());
+    cache.past_meshes.leave(all, budget);
+}
+
 std::shared_ptr<const CompileResult> compile_cache_full_result(const CompileCache& cache) {
     return cache.last_result;
 }
@@ -3729,9 +3845,8 @@ FeatureInput compile_feature_input(const json& doc, const json& env, const Compi
                 chain[index] == cache->chain[index]) {
                 const CompileCkpt& ck = *cache->snaps[index];
                 std::string id = wanted;
-                if (id.empty())
-                    for (auto it = ck.solid_order.rbegin(); it != ck.solid_order.rend(); ++it)
-                        if (!ck.consumed.find(*it)) { id = *it; break; }
+                for (std::size_t i = ck.solid_order.size(); id.empty() && i-- > 0;)
+                    if (!ck.consumed.find(ck.solid_order[i])) id = ck.solid_order[i];
                 const auto* found = id.empty() ? nullptr : ck.results.find(id);
                 if (found && *found && std::holds_alternative<SolidResult>(**found)) {
                     const TopoDS_Shape& shape = std::get<SolidResult>(**found).shape;
