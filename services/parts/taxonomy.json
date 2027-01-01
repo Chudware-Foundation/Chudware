@@ -590,6 +590,7 @@
   },
   {
    "id": "structural_stock",
+   "browse_term": "bar stock",
    "label": "Structural & Stock",
    "icon": "cat_stock_metal",
    "description": "Raw stock: metal tube/bar/sheet, extrusions, structural shapes, lumber and plastic stock.",
@@ -1315,6 +1316,7 @@
     },
     {
      "id": "tools.cutting_tools",
+     "browse_term": "end mill",
      "label": "Cutting Tools",
      "icon": "cat_cutting_tools",
      "description": "Machining cutters: end mills, drills, taps, reamers, inserts.",

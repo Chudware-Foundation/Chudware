@@ -192,12 +192,14 @@ def test_offline_gui_search_never_starts_live_provider(monkeypatch):
 @pytest.mark.parametrize("files, missing", [
     ({"chudware": b"\x7fELF...--cef-daemon\0..."}, False),
     ({"chudware": b"\x7fELF...this build has no CEF backend\0"}, True),
-    ({"chudware": b"\x7fELF...--cef-daemon\0...this build has no CEF backend\0"}, True),
+    ({"chudware": b"\x7fELF... says nothing about a browser"}, False),
+    ({"chudware": b""}, False),
     ({"chudware.exe": b"MZ... a launcher", "chudware.dll": b"MZ...--cef-daemon\0..."}, False),
     ({"chudware.exe": b"MZ...this build has no CEF backend\0"}, True),
-], ids=["linux", "linux-no-cef", "both-texts", "windows-launcher", "windows-no-cef"])
+], ids=["linux", "linux-no-cef", "unsure", "empty", "windows-launcher", "windows-no-cef"])
 def test_an_installed_build_finds_its_own_browser(monkeypatch, tmp_path, files, missing):
-    """An installed app has no CMakeCache.txt beside it, so the program itself is read."""
+    """An installed app has no CMakeCache.txt beside it, so the program itself is read.
+    Only its own words that it has no browser may stop the search."""
     from services.browser import cef_client, driver
     folder = tmp_path / "usr" / "bin"
     folder.mkdir(parents=True)
@@ -227,13 +229,29 @@ def test_browsing_a_category_asks_vendors_for_one_thing():
             yield from walk(child)
 
     hints = {str(h).strip() for root in taxonomy.load_taxonomy()["categories"] for n in walk(root)
-             for h in n.get("query_terms") or []}
+             for h in [*(n.get("query_terms") or []), n.get("browse_term", "")]}
     for root in taxonomy.load_taxonomy()["categories"]:
         for node in walk(root):
             routing = gui_rpc._compute_routing({"query": "", "category_id": node["id"]})
             assert routing["vendor_query"] in hints | {""}, node["id"]
             typed = gui_rpc._compute_routing({"query": "608 bearing", "category_id": node["id"]})
             assert typed["vendor_query"] == "608 bearing"
+
+
+def test_broad_categories_ask_for_something_people_buy():
+    assert gui_rpc._browse_query("structural_stock") == "bar stock"
+    assert gui_rpc._browse_query("tools.cutting_tools") == "end mill"
+    assert gui_rpc._browse_query("tools.cutting_tools.reamers") == "reamer"
+
+
+def test_finding_a_model_uses_the_same_browser_check(monkeypatch):
+    from services.browser import driver
+    from services.parts import model_matcher
+    monkeypatch.setattr(driver, "backend_available", lambda name: True)
+    monkeypatch.setattr(gui_rpc, "_cef_unavailable", lambda: False)
+    assert len(model_matcher._cad_adapters()) > 1
+    monkeypatch.setattr(gui_rpc, "_cef_unavailable", lambda: True)
+    assert [a.key for a in model_matcher._cad_adapters()] == ["printables"]
 
 
 def test_a_vendor_without_a_browse_term_asks_for_a_search(monkeypatch):

@@ -557,3 +557,8 @@ A category browsed without text asks each vendor for one term: the category's ow
 
 A vendor serves one search at a time. A newer search waits for it; a search that was
 replaced while waiting gives up its place.
+
+`browser_unavailable` is a further failure reason: the built-in browser did not start, so no
+vendor was asked. `cef_unavailable` is returned only when the build is known to have no
+browser. A category may name a `browse_term`, which is used before its `query_terms` when
+it is browsed without text and plays no part in matching or inheritance.

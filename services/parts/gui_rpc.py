@@ -388,7 +388,11 @@ def _family_size_options(records: list[dict]) -> None:
 
 
 def _cef_unavailable() -> bool:
-    """Inspect the selected binary without spawning a desktop or CEF process."""
+    """True only on proof that this build has no browser to search vendors with.
+
+    Anything less is left to the search itself: a browser that will not start then fails
+    with its own reason, while a wrong guess here would silence every vendor at once.
+    """
     from services.browser.driver import headless_backend
     if headless_backend() != "cef":
         return False
@@ -403,13 +407,12 @@ def _cef_unavailable() -> bool:
             return True
         if "CHUDWARE_ENABLE_CEF:BOOL=ON" in config:
             return False
-    # On Windows with CEF, chudware.exe only launches the app, which is chudware.dll.
-    library = binary.with_suffix(".dll")
-    program = library if library.is_file() else binary
-    with program.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        # mmap has no substring ``in``: it compares single bytes and never matches.
-        return (image.find(b"this build has no CEF backend") >= 0
-                or image.find(b"--cef-daemon") < 0)
+    try:
+        with binary.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            # Printed by host/src/main.cpp. mmap has no substring ``in``: it compares single bytes.
+            return image.find(b"this build has no CEF backend") >= 0
+    except (OSError, ValueError):  # unreadable or empty
+        return False
 
 
 def _printables_file_names(hits: list[dict]) -> dict[str, str]:
@@ -486,15 +489,15 @@ def _category_terms(node: dict) -> list[list[str]]:
 def _browse_query(category_id: str) -> str:
     """What to ask a vendor for when a category is browsed without a search.
 
-    Hints are alternatives, so one is used: the category's own first hint, else the
+    Hints are alternatives, so one is used: its ``browse_term``, else its first hint, else the
     first below it, else its parent's. Joined ("fastener nut t-nut tee nut") they match
     nothing at most vendors. "" when there is none, as for a vendor's own entry.
     """
     from .taxonomy import get_node, parent_of
 
     def first_hint(node: dict) -> str:
-        for hint in node.get("query_terms") or []:
-            if str(hint).strip():
+        for hint in [node.get("browse_term"), *(node.get("query_terms") or [])]:
+            if hint and str(hint).strip():
                 return str(hint).strip()
         return next((hint for child in node.get("children") or [] if (hint := first_hint(child))), "")
 

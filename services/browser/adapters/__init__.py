@@ -43,7 +43,7 @@ from ..profiles import slug
 HIT_KINDS = ("product", "series", "category", "document", "model", "project", "page")
 FAIL_REASONS = ("blocked", "captcha", "login_required", "not_found", "parse_failed", "timeout",
                 "transport_failed", "policy_refused", "unsupported", "terms_required", "rate_limited",
-                "credentials_required", "internal_error")
+                "credentials_required", "internal_error", "browser_unavailable")
 
 
 def quote_query(q: str) -> str:

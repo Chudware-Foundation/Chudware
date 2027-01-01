@@ -124,6 +124,14 @@ def test_amazon_search_propagates_fetch_failure(amazon_mod, monkeypatch):
     assert hits[0]["op"] == "search"
 
 
+def test_amazon_503_is_a_refusal(amazon_mod, monkeypatch):
+    amazon, session = amazon_mod
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {
+        "ok": False, "reason": "transport_failed", "status": 503, "hint": "HTTP 503"})
+    failure, = amazon.ADAPTER.search("608 bearing")
+    assert failure["reason"] == "blocked"
+
+
 def test_image_encoding_and_challenges(amazon_mod, monkeypatch):
     amazon, session = amazon_mod
     urls = []

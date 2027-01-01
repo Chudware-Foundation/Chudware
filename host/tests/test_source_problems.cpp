@@ -43,6 +43,10 @@ int main() {
         CHECK(p.text() == "Could not be searched: thk");
         CHECK(!p.needsUser);
     }
+    {   // Our own fault is not put on the vendor.
+        const auto p = describeProblems({{"thk", "browser_unavailable", ""}}, label);
+        CHECK(p.text() == "Chudware's built-in browser did not start: thk");
+    }
     {   // Not failures: a deferred KiCad browse, a category that needs a typed search.
         const auto p = describeProblems({{"KiCad", "native_browse_deferred", ""},
                                          {"", "query_required", ""}}, label);

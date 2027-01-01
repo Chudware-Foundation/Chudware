@@ -19,6 +19,7 @@ constexpr Wording kWordings[] = {
     {"no_profile",           "Needs you to sign in", true},
     {"credentials_required", "Needs an API key", true},
     {"captcha",              "Wants a check in the browser", true},
+    {"browser_unavailable",  "Chudware's built-in browser did not start", false},
     {"blocked",              "Refused the automated search", false},
     {"rate_limited",         "Asked us to slow down", false},
     {"timeout",              "Took too long", false},
