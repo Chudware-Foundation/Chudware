@@ -133,9 +133,30 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
     monkeypatch.setattr(server, "_MALLOC_CHECKED", False)
     monkeypatch.setitem(sys._xoptions, "chudware_payload", "/opt/chudware/bin")
     calls = []
-    monkeypatch.setattr(server.os, "execve", lambda *args: calls.append(args))
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "0")
+    monkeypatch.setattr(server.os, "execv", lambda *args: calls.append(args))
     server._reexec_with_fast_malloc()
     assert calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="LD_PRELOAD")
+@pytest.mark.parametrize("daemon, execs", [(None, 0), ("1", 0), ("0", 1)])
+def test_mcp_server_re_execs_only_for_an_engine_in_its_own_process(monkeypatch, daemon, execs):
+    from services.mcp import server
+
+    for name in ("CHUDWARE_NO_FAST_MALLOC", "_CHUDWARE_MALLOC_REEXEC", "CHUDWARE_ENGINE_DAEMON"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LD_PRELOAD", "")
+    monkeypatch.setenv("_CHUDWARE_MALLOC_REEXEC", "")
+    if daemon is not None:
+        monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", daemon)
+    monkeypatch.setattr(server, "_MALLOC_CHECKED", False)
+    monkeypatch.setattr("ctypes.util.find_library", lambda _name: "libtcmalloc_minimal.so.4")
+    calls = []
+    monkeypatch.setattr(server.os, "execv", lambda *args: calls.append(args))
+    server._reexec_with_fast_malloc()
+    assert len(calls) == execs
+    assert "libtcmalloc_minimal" in os.environ["LD_PRELOAD"]  # a simulation job's engine
 
 
 def _compiled_in(monkeypatch, install):

@@ -1520,6 +1520,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/swept_mesh.cpp
     geom/minimum_distance.cpp
     geom/common_check.cpp
+    geom/near_part.cpp
     geom/line_volumes.cpp
     geom/same_boundary.cpp
     geom/hull_gap.cpp
@@ -2115,6 +2116,7 @@ if(CHUDWARE_WITH_OCCT)
   add_library(chudware_doc STATIC
     doc/build_watch.cpp
     doc/mesh_ahead.cpp
+    doc/past_meshes.cpp
     doc/document.cpp
     doc/document_dress.cpp
     doc/document_geometry.cpp
@@ -2787,6 +2789,11 @@ if(CHUDWARE_WITH_OCCT)
       if(CHUDWARE_TCMALLOC_MINIMAL_LIBRARY)
         target_link_libraries(chudware-hostd PRIVATE
           "$<$<CONFIG:Release>:${CHUDWARE_TCMALLOC_MINIMAL_LIBRARY}>")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+          target_sources(chudware-hostd PRIVATE "$<$<CONFIG:Release>:hostd/tcmalloc_trim.cpp>")
+          target_link_options(chudware-hostd PRIVATE
+            "$<$<CONFIG:Release>:LINKER:--export-dynamic-symbol=malloc_trim>")
+        endif()
         message(STATUS "chudware-hostd: Release tcmalloc_minimal enabled")
       else()
         message(STATUS "chudware-hostd: tcmalloc_minimal not found")

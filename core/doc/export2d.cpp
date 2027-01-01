@@ -38,6 +38,7 @@
 #include "doc/dwg.h"
 #include "doc/dxf.h"
 #include "doc/native_policy.h"
+#include "doc/past_meshes.h"
 #include "doc/pdfvec.h"
 #include "doc/svgvec.h"
 #include "doc/session.h"  // OpError, doc_flat_export_snapshot
@@ -461,6 +462,7 @@ json drawing_views(const std::string& doc_id, const json& views) {
     const json live = doc_live_source(doc_id);
     if (live.is_null())
         throw OpError("unknown_doc", "drawing_views: no open document " + doc_id, {{"doc_id", doc_id}});
+    const UnlockedShapeUse reading;
     std::vector<TopoDS_Shape> shapes;
     json owners;
     if (!doc_live_part_shapes(doc_id, live["revision"].get<long>(), shapes, owners))
@@ -616,6 +618,7 @@ json export_flat_dxf(const std::string& doc_id, const std::string& path, const s
     // Capture just the saved/current flat shape and metadata under the session
     // lock. Recompiling from the source tree here discarded the restored build
     // state and could take minutes after reopening a complex part.
+    const UnlockedShapeUse reading;
     TopoDS_Shape flat_shape;
     json flat_rec;
     doc_flat_export_snapshot(doc_id, flat_shape, flat_rec);

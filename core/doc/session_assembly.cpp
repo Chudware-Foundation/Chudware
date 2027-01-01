@@ -5,6 +5,7 @@
 #include "doc/session_analysis_internal.h"
 
 #include "doc/asm_disk_cache.h"
+#include "doc/drawing_session.h"
 #include "geom/aicm.h"
 #include "geom/dress.h"
 #include "mate/mate.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -83,7 +85,7 @@ std::uint64_t s_asm_tess_clock = 0;  // protected by s_asm_tess_mtx
 // Caller holds s_asm_tess_mtx. Never discard a placeholder while another
 // thread may be waiting for its shared future. Displayed assemblies pin
 // their own local meshes independently of this bounded shared LRU.
-void trim_asm_tess_cache() {
+void trim_asm_tess_cache(std::size_t budget = idle_component_cache_budget()) {
     constexpr std::size_t kAsmTessCacheLimit = 128;
     for (auto it = s_asm_tess_cache.begin(); it != s_asm_tess_cache.end();) {
         if (it->second.in_flight) { ++it; continue; }
@@ -96,7 +98,6 @@ void trim_asm_tess_cache() {
         else
             ++it;
     }
-    const std::size_t budget = idle_component_cache_budget();
     for (;;) {
         std::size_t idle_bytes = 0;  // meshes no displayed assembly holds
         auto oldest = s_asm_tess_cache.end(), oldest_idle = s_asm_tess_cache.end();
@@ -1466,11 +1467,29 @@ json doc_asm_bom_components(const std::string& doc_id) {
     return out;
 }
 
-void trim_idle_caches() {
+bool trim_idle_caches(std::chrono::seconds keep) {
+    bool open = drawings_open();
+    {
+        std::lock_guard<std::mutex> reg(g_registry_mtx);
+        open = open || !g_sessions.empty();
+    }
+    bool unused = false;
+    {
+        using Clock = std::chrono::steady_clock;
+        static std::mutex mu;
+        static std::optional<Clock::time_point> since;  // when the last document was closed
+        std::lock_guard<std::mutex> lock(mu);
+        if (open) since.reset();
+        else if (!since) since = Clock::now();
+        unused = since && Clock::now() - *since >= keep;
+    }
+    const std::size_t budget = unused ? 0 : idle_component_cache_budget();
+    if (unused) drop_component_copies();
     // Components first: a mesh goes once nothing else holds its shape.
-    trim_component_caches();
+    trim_component_caches(budget);
     std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
-    trim_asm_tess_cache();
+    trim_asm_tess_cache(budget);
+    return unused;
 }
 
 }  // namespace chudware::doc

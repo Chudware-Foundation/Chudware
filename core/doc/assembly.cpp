@@ -194,8 +194,7 @@ std::size_t load_cache_bytes(const LoadCacheEntry& entry) {
 
 // Caller holds g_cache_mtx. Drop the least recently used idle loads past the count or
 // byte limit. Dropping a nested assembly can make its children idle, hence the rescan.
-void trim_idle_loads() {
-    const std::size_t budget = idle_component_cache_budget();
+void trim_idle_loads(std::size_t budget) {
     for (;;) {
         std::size_t idle_bytes = 0;
         auto oldest = g_load_cache.end();
@@ -232,7 +231,7 @@ void trim_load_cache(const std::string& path) {
         else
             ++it;
     }
-    trim_idle_loads();
+    trim_idle_loads(idle_component_cache_budget());
     if (g_component_disk_states.size() > 2 * kComponentCacheLimit) {
         for (auto it = g_component_disk_states.begin(); it != g_component_disk_states.end();) {
             const bool retained = std::any_of(g_load_cache.begin(), g_load_cache.end(),
@@ -874,8 +873,7 @@ struct ComponentDocument {
 std::map<std::string, ComponentDocument> g_component_documents;  // g_cache_mtx
 
 // Caller holds g_cache_mtx.
-void trim_component_documents() {
-    const std::size_t budget = idle_component_cache_budget();
+void trim_component_documents(std::size_t budget) {
     for (;;) {
         std::size_t idle_bytes = 0;
         auto oldest = g_component_documents.end();
@@ -912,7 +910,7 @@ std::shared_ptr<const json> component_document(const std::string& path, const st
     if (component_file_stamp(path) == stamp) {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
         cache[path] = {stamp, doc, ++clock, bytes};  // replaces the superseded stamp
-        trim_component_documents();
+        trim_component_documents(idle_component_cache_budget());
     }
     return doc;
 }
@@ -1219,10 +1217,10 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
 
 }  // namespace
 
-void trim_component_caches() {
+void trim_component_caches(std::size_t budget) {
     std::lock_guard<std::mutex> lock(g_cache_mtx);
-    trim_idle_loads();
-    trim_component_documents();
+    trim_idle_loads(budget);
+    trim_component_documents(budget);
 }
 
 void retry_failed_components() {
@@ -1410,6 +1408,8 @@ std::optional<int> unchanged_mate_ref(const json& selector,
     };
     for (std::size_t i = 0; i < infos.size(); ++i) {
         const TopoInfo& info = infos[i];
+        // Nearly every subshape fails here. A caller that asks why gets the checks in order.
+        if (!failure && (info.centroid - centroid).norm() > 2e-5) continue;
         if (selector.contains("surf") && selector["surf"].is_string() &&
             (!info.surf || *info.surf != selector["surf"].get<std::string>())) {
             rejected(info, 0, "surface type"); continue;
@@ -2139,8 +2139,9 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                 if (!load_path.empty() && load_path != c["source"].value("path", std::string()))
                     components.back()["source"]["path"] = load_path;
             }
-    const json mates = (doc.contains("mates") && doc["mates"].is_array())
-                           ? doc["mates"] : json::array();
+    // Mates can hold long selectors: read them in place.
+    static const json kNone, kEmpty = json::array();
+    const json& mates = doc.contains("mates") && doc["mates"].is_array() ? doc["mates"] : kEmpty;
 
     std::map<std::string, std::set<std::string>> mate_components;
     for (const auto& mate : mates) {
@@ -2260,15 +2261,13 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
     for (const json& mate : mates) {
         if (mate.value("suppressed", false)) continue;
         const std::string mid = mate.value("id", std::string());
-        const json refs = mate.contains("refs") && mate["refs"].is_array() ? mate["refs"]
-                                                                           : json::array();
+        const json& refs = mate.contains("refs") && mate["refs"].is_array() ? mate["refs"] : kEmpty;
         for (int i = 0; i < static_cast<int>(refs.size()); ++i) {
             const json& ref = refs[i];
             const std::string cid = ref.is_object() ? ref.value("component", std::string())
                                                     : std::string();
             auto lit = loaded.find(cid);
-            const json sel_obj = ref.is_object() && ref.contains("selector") ? ref["selector"]
-                                                                            : json(nullptr);
+            const json& sel_obj = ref.is_object() && ref.contains("selector") ? ref["selector"] : kNone;
             // A lock holds two components in the relative pose they already have and never
             // reads the picked geometry, so an edit that removes the picked face or edge
             // must not release it.
@@ -3010,6 +3009,15 @@ bool same_probe(const TopoProbe& a, const TopoProbe& b, double diag) {
            a.centroid.Distance(b.centroid) <= 1e-6 * std::max(1.0, diag);
 }
 }  // namespace
+
+void drop_component_copies() {
+    {
+        std::lock_guard<std::mutex> lock(g_owner_mtx);
+        g_owner_cache.clear();
+    }
+    std::lock_guard<std::mutex> lock(g_scaled_mtx);
+    g_scaled_copies.clear();
+}
 
 std::shared_ptr<CompileCache> component_saved_checkpoints(const std::string& abspath,
                                                           const json& doc,
