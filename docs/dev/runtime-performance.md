@@ -1180,6 +1180,19 @@ The Python side around the pictures (`services/mcp/shot_planner.py`, `cad_common
 With the same engine, `render_views` goes from 4.6 to 3.4 s and `contact_sheet` from 3.3 to 2.6 s for the 240
 components. The replies are the same, pictures included.
 
+The score tables have a column per face or edge and a row per view, 250 MB for 600 components. They are
+now freed when the plan is made (`features.forget`); the last two plans used to stay. Five of the twelve tables
+served only to compute the others, and are no longer kept. Memory above the start in MB. The engine service
+takes up to 430 MB more for 600 components, as before:
+
+| Process that asks for the pictures | 300 components before | after | 600 components before | after |
+|---|---:|---:|---:|---:|
+| `render_views`, peak | 443 | 312 | 928 | 675 |
+| `render_views`, afterwards | 443 | 133 | 813 | 287 |
+| `contact_sheet`, peak | | | 926 | 644 |
+
+The pictures and captions of 60 parts and assemblies, whole and aimed at a feature or at faces, are the same.
+
 Every view asks the engine for the mesh handle and for the component names. Both replies used to carry the whole
 document, and a mate stores a hash of each feature of the parts it joins: 7 MB for 300 pins in one plate, read 26 times
 per `render_views`. `doc_activate` with `with_tree:false` and `doc_tree` with `keys` leave the rest out:
