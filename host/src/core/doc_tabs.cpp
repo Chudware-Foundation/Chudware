@@ -645,7 +645,9 @@ void AppState::switchToTab(int idx) {
         if (!ecadDocId.empty()) {
             ui::ecadEditorMirror().setDocId(ecadDocId);
             const std::string id = ecadDocId;
-            rpc.call("ecad_tree", {{"doc_id", id}}, [this, id](const core::RpcResult& r) {
+            // The reply carries the whole document only when it moved past what this tab shows.
+            rpc.call("ecad_tree", {{"doc_id", id}, {"known_revision", ui::ecadLoadedRevision(id)}},
+                     [this, id](const core::RpcResult& r) {
                 if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
                     if (!r.err.empty())
                         addLog("[tabs] ecad_tree on switch failed for " + id + ": " + r.err);
@@ -664,7 +666,7 @@ void AppState::switchToTab(int idx) {
                     if (activeTab >= 0 && activeTab < (int)docTabs.size() &&
                         docTabs[activeTab].ecadDocId == id) {
                         ecadRevision = tab.ecadRevision;
-                        ui::ecadEditorLoadResponse(r.result);
+                        if (r.result.contains("tree")) ui::ecadEditorLoadResponse(r.result);
                     }
                     break;
                 }

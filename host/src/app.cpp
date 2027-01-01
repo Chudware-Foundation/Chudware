@@ -91,6 +91,7 @@ inline void wasmBootReady() {
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -351,12 +352,10 @@ void ecadAdopt(AppState &st, const nlohmann::json &res) {
   ui::ecadEditorLoadResponse(res);
 }
 
-// Blocking ECAD RPC; toasts on transport or {code,message} error. Returns false
-// on failure.
-bool ecadCall(AppState &st, const char *method, const nlohmann::json &params,
-              nlohmann::json &res) {
-  std::string err;
-  if (!st.worker.call(method, params, res, err)) {
+// Toasts on transport or {code,message} error. Returns false on failure.
+bool ecadAnswered(AppState &st, const char *method, bool sent,
+                  const nlohmann::json &res, const std::string &err) {
+  if (!sent) {
     const std::string message = std::string("ECAD ") + method + ": " + err;
     st.addLog("[err] " + message);
     st.toast(ui::ToastLevel::Error, message);
@@ -369,6 +368,14 @@ bool ecadCall(AppState &st, const char *method, const nlohmann::json &params,
     return false;
   }
   return true;
+}
+
+// Blocking ECAD RPC with the same checks.
+bool ecadCall(AppState &st, const char *method, const nlohmann::json &params,
+              nlohmann::json &res) {
+  std::string err;
+  const bool sent = st.worker.call(method, params, res, err);
+  return ecadAnswered(st, method, sent, res, err);
 }
 
 std::string ecadResponseKind(const nlohmann::json &res) {
@@ -1002,22 +1009,29 @@ void ecadOpenPath(AppState &st, const std::string &path) {
         return;
       }
   }
-  nlohmann::json res;
-  if (!ecadCall(st, ext == ".kicad_pro" ? "ecad_open_project" : "ecad_open",
-                {{"path", path}}, res)) return;
-  bool opened = false;
-  ecadReportWarnings(st, res, "Open");
-  if (ext == ".kicad_pro") {
-    opened = ecadAddProject(st, res);
-  } else {
-    if (ecadResponseSucceeded(st, res, "Open"))
-      opened = ecadAddResponseTab(st, res, std::filesystem::u8path(path).filename().u8string());
-  }
-  if (!opened) return;
-  st.wantFocusEcad = 6;
-  st.toast(ui::ToastLevel::Info, "Opened " + path);
-  st.addLog("[ecad] opened " + path);
-  st.pushRecentFile(path);
+  // Reading a large board takes seconds: the app stays live and the tab appears with the answer.
+  static std::set<std::string> opening;
+  const std::string key = std::filesystem::u8path(path).lexically_normal().u8string();
+  if (!opening.insert(key).second) return;
+  const bool project = ext == ".kicad_pro";
+  const char *method = project ? "ecad_open_project" : "ecad_open";
+  const uint64_t ticket = ui::featureTreeBeginOpen(st, path);
+  st.rpc.call(method, {{"path", path}},
+              [&st, path, key, project, method, ticket](const core::RpcResult &r) {
+    opening.erase(key);
+    ui::featureTreeEndOpen(st, ticket);
+    if (!ecadAnswered(st, method, r.ok, r.result, r.err)) return;
+    ecadReportWarnings(st, r.result, "Open");
+    const bool opened = project
+        ? ecadAddProject(st, r.result)
+        : ecadResponseSucceeded(st, r.result, "Open") &&
+              ecadAddResponseTab(st, r.result, std::filesystem::u8path(path).filename().u8string());
+    if (!opened) return;
+    st.wantFocusEcad = 6;
+    st.toast(ui::ToastLevel::Info, "Opened " + path);
+    st.addLog("[ecad] opened " + path);
+    st.pushRecentFile(path);
+  }, core::kLongEngineCallTimeoutMs);
 }
 
 void ecadOpenDoc(AppState &st) {

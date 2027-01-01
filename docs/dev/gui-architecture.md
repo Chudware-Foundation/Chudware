@@ -277,12 +277,14 @@ mkdir -p "$STATE/home" "$STATE/work"
 ```
 
 `CHUDWARE_SHOT=docstall` (`host/src/ui/docstall_scenario.h`) measures document open and
-undo/redo the same way: it saves a plate with a hole grid, reopens the file through the user's
-open path, drives Ctrl+Z / Ctrl+Y singly and in a rapid burst, then opens a second file while
-the first is still loading and closes a tab mid-load. Each part has its own phase, and it
-checks the tree, revision and on-screen mesh after every step. `mesh_parse_wait` is GL-thread
-time blocked on a synchronous mesh parse and `mesh_commit` the GPU upload of a parsed mesh;
-a blocking engine call from the key handler shows up in `input`.
+undo/redo the same way: it saves a plate with a hole grid, reopens the file through the
+user's open path, drives Ctrl+Z / Ctrl+Y singly and in a rapid burst, then opens a second
+file while the first is still loading and closes a tab mid-load. Last it opens a KiCad board
+twice in a row, leaves its tab and comes back: the app has to keep running meanwhile, open
+one tab, and read the board once. Each part has its own phase, and it checks the tree,
+revision and on-screen mesh after every step. `mesh_parse_wait` is GL-thread time blocked on
+a synchronous mesh parse and `mesh_commit` the GPU upload of a parsed mesh; a blocking
+engine call from the key handler shows up in `input`.
 
 `CHUDWARE_SHOT=sketchstall` (`host/src/ui/sketchstall_scenario.h`) does the same for sketching
 and for picking with a feature form open. On a plate with a hole grid
