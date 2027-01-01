@@ -166,7 +166,9 @@ def solve_eigenmodes(shape: str, a_m: float, b_m: float, n_modes: int = 6,
                 entry["field"] = np.round(full[::sx, ::sy] / peak, 4).tolist()
             modes.append(entry)
 
-    modes.sort(key=lambda md: md["fc_hz"])
+    # TEmn and TMmn of a rectangular guide share a cutoff, so the solver's rounding would decide which
+    # comes first, and which one the limit cuts off. TE goes first, as in the analytic table.
+    modes.sort(key=lambda md: md["fc_hz"] * (1.0 if md["type"] == "TE" else 1.0 + 1e-9))
     modes = modes[:n_modes]
     if not modes or any(not math.isfinite(md["fc_hz"]) or md["fc_hz"] <= 0.0
                         for md in modes):
