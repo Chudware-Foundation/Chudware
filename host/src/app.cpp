@@ -5080,6 +5080,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       ui::plmStartGuidedTour();
     } else
       ui::plmSelectGitPage();
+    // CHUDWARE_PLM_SELECT opens the details of one file, by its path in the project.
+    ui::plmSelectItem(std::getenv("CHUDWARE_PLM_SELECT"));
     // CHUDWARE_PLM_PROJECT points the capture at a specific project folder.
     // Without it the shot falls back to the cwd, which is fine for the pages
     // that need no vault but useless for Compare (it needs real versions).

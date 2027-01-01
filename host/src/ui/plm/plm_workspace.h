@@ -17,6 +17,7 @@ void plmSelectPlanningPage();
 void plmSelectTeamPage();
 void plmSelectOverviewPage();
 void plmSelectFilesPage();
+void plmSelectItem(const char* relPath);   // a file by its project-relative path, on Files
 void plmSelectHistoryPage();
 void plmSelectVersionsPage();
 void plmSelectGraphPage();
