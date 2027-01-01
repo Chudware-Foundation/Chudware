@@ -7,6 +7,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <utility>
 
 #include "mechanical/fasteners.h"
 #include "sim/remote_point.h"
@@ -489,6 +490,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                              FeaContactReport& tightened, FeaContactReport& loaded, json& report,
                              const SimCancelToken& cancel_token, const FeaMaterials& materials,
                              const std::vector<int>& roller_dofs, TightJoint* joint) {
+    const SteadyLoad* pressed = std::exchange(options.pressed, nullptr);  // tightening is no load
     options.tangential_stabilization = 1.0;  // clamped faces grip; the need for it is checked below
     // With contact.friction they stick and slide as the friction law says instead.
     const bool solved_friction = std::any_of(contact_springs.begin(), contact_springs.end(),
@@ -536,6 +538,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         first = solve(none, tightened);
     }
     options.touching_start.clear();
+    options.pressed = pressed;
     loaded = tightened;
     if (!first.ok) {
         first.error += " (while tightening the bolts, before the working loads)";

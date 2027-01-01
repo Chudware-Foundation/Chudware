@@ -162,7 +162,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /131: thin curved walls of any outline get one row of elements, and crowded buckling shapes are found from just below the lowest one.
 // /132: loads and supports stay on their own side of a thin wall and cover all of a large curved face.
 // /133: a static study says how far a part that leaves the linear theory really moves.
-constexpr const char* kCacheSchema = "chudware-simcache/133";
+// /134: studies with contact or bolts also find the load at which the parts buckle.
+constexpr const char* kCacheSchema = "chudware-simcache/134";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

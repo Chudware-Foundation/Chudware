@@ -5861,3 +5861,9 @@ way it carries the load. Where that changes the movement by more than 2 % and th
 `reactions.supports` on a rigid support has `stretch_force_n: [3]`, the force on the part that comes on top
 of `force_n`, and a warning starts with `large_movement:`. All other values stay those of the linear
 solve. The warning is also there above 0.1 of the size of the part, as before.
+
+## Buckling with contact and bolts (append-only, 2027-01-01)
+
+`summary.buckling_load_factor` and its warnings are also there in a static study with contact or bolts, unless
+friction or yielding is solved for. The factor then holds while the same faces touch as under this load, and is
+never above the exact one of the mesh for them.

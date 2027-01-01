@@ -6697,6 +6697,7 @@ static nlohmann::json fea_run_static_impl(
     chudware::sim::FeaPlasticReport plastic_report;
     // The stress is that of the part as it stands unloaded. One that is pressed hard gives way sideways first, and the stress does not show it.
     const SteadyLoad pressed{solved_forces, pressure_report.facets, pressure_report.arms, Eigen::Vector3d::Zero(), element_materials.held_heat_mpa};
+    contact_solver_opts.pressed = &pressed;
     // Three routes, ONE kernel: the plastic one subsumes contact (its active-set loop
     // runs inside each load increment), so an elastic-plastic contact study is a
     // single call and not a contact solve with a material pass bolted on.
@@ -8203,18 +8204,19 @@ static nlohmann::json fea_run_static_impl(
             std::snprintf(text, sizeof text,
                           "buckles_under_this_load: the part gives way sideways at %.3g times this load. The stress and movement are those of a "
                           "part that stays straight, so no safety factor is given. Make it stiffer or shorter, or hold it in more places. A buckling "
-                          "study shows how it gives way.",
-                          *buckles_at);
+                          "study%s shows how it gives way.",
+                          *buckles_at, contact_enabled ? " of the parts joined to one solid" : "");
         } else {
             // A load beside the axis of a column bends it sec(pi/2 sqrt(x)) times as much, x = 1 / factor: at most (1 + 0.273 x) / (1 - x).
             const double percent = 127.3 / (*buckles_at - 1.0);
             char more[48] = "several times larger";
             if (percent < 200.0) std::snprintf(more, sizeof more, "up to about %.0f %% larger", percent);
             std::snprintf(text, sizeof text,
-                          "near_buckling: a perfect part buckles at %.3g times this load, and a real one sooner. The safety factor does not count that. "
+                          "near_buckling: a perfect part buckles at %.3g times this load%s, and a real one sooner. The safety factor does not count that. "
                           "Where the load bends the part, the bending is %s than shown. Judge it by design_load_factor and yield_load_factor "
-                          "of a buckling study.",
-                          *buckles_at, more);
+                          "of a buckling study%s.",
+                          *buckles_at, contact_enabled ? " with its faces touching as they do now" : "", more,
+                          contact_enabled ? " of the parts joined to one solid" : "");
         }
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         out["warnings"].push_back(text);

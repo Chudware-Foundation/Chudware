@@ -609,6 +609,8 @@ struct FeaContactOptions {
     std::vector<std::vector<double>> change_from;
     // Also report how the stress goes on when the load grows. Not with friction.
     bool stress_rate = false;
+    // With stress_rate: also look for the load factor at which the parts buckle, FeaStaticResult::buckles_at.
+    const SteadyLoad* pressed = nullptr;
     FeaFrictionStart friction_start;
     // Which springs touched in an earlier solve of the same parts, one per spring: a guess to start from that only saves
     // rounds. Not with friction.

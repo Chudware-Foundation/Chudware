@@ -836,7 +836,29 @@ with that factor. Where it used the iterative solver, by improving four shapes a
 `−φᵀGφ / φᵀKφ` of the shapes they have seen, which is never above `−μ₁`. So the reported factor is never below `λ₁` of the mesh: stopping early can hide a
 lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 10, where EN 1993-1-1 asks for the bending that grows with the load, a warning
 says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
-`(1 + 0.273 x)/(1 − x)`. Studies with contact, bolts or yielding metal do not look for it.
+`(1 + 0.273 x)/(1 − x)`. Studies with friction that is solved for or with yielding metal do not look for it.
+
+**With contact and bolts** the stress does not grow with the load: tight bolts press before there is any, and a gap that closes changes the way the load goes. A small
+movement sideways leaves the faces that press on each other in touch, so the stiffness at the solved load is `K` with the springs of those faces and of the bolts. Let
+`G` belong to all stress there and `G'` to the stress of more load alone, with `m` and `l` the lowest factors of `K + m G` and `K + l G'`. For every shape
+`−φᵀGφ ≤ φᵀKφ/m` and `−φᵀG'φ ≤ φᵀKφ/l`, so
+
+```
+φᵀ(K + G + s G')φ ≥ (1 − 1/m − s/l) φᵀKφ > 0   for   s < l (1 − 1/m)
+```
+
+and the parts do not buckle below `1 + l (1 − 1/m)` times the load, as long as the same faces touch. Where stress follows the load, `m = l`, this is `m` itself. At `m ≤ 1` they
+have buckled already, and `m` is reported. Checked by loading the same parts with the factor times the load, which must give 1:
+
+| Parts | Load | Said | Then, at that many times the load |
+|---|---|---|---|
+| Post of 20 x 20 x 300 mm that stands loose on a base plate | 20 kN | 3.48; Euler on a rigid base 3.66 | |
+| The same with a flange and four M8 bolts | 20 kN | 3.516; in one piece 3.519 | |
+| Post of 8 x 8 x 120 mm with two M5 bolts, drawn up with 15 kN | 3 kN | 3.728 | 1.000 |
+| Post of 6 x 6 x 150 mm that leans on a stop after 0.05 mm | 1.5 kN | 5.449 | 1.000 |
+| The same, where only an edge touches so far | 0.3 kN | 23.5 | 1.158: more faces touch by then |
+
+On the four-bolt post with a million unknowns it takes 23 s of 220.
 
 | Load | Unknowns | Buckling study | Static study |
 |---|---|---|---|
