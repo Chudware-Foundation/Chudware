@@ -1682,6 +1682,25 @@ Flat faces with many holes are meshed as for display, because the kernel's meshe
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
 
+### Overlaps of bodies that nearly coincide
+
+`check_interference` called two copies of a part that lie 0.1 mm apart clear: the Common came back
+empty, valid and without a warning. Of 75 such pairs made from 15 imported parts (moved by 0.01 to
+0.5 mm or turned by 0.01 rad), 10 lost the whole overlap, one lost a part of it, and 15 did not
+finish in 60 s. Adding up the volumes does not show it: the Cuts of the same pair keep the lost
+material, so common and cut still make the whole body. Nor does a retry with a fuzzy tolerance or
+with the operands swapped help.
+
+`geom/common_check` takes up to six points just inside the faces of either body. One that lies in
+both bodies must lie in the Common. Only when one does not is the pair measured along lines
+(`geom/line_volumes`), and only a difference above three times their error replaces the result. In
+263 pairs six points found all 23 Commons that had lost material; four points missed one. When one
+body has more than four times as many faces as the other, only its points are tested, in the smaller
+body: that finds the same 23 and keeps the cost for 64 screws in two plates at 1 to 6% of the CPU
+time. A Common that holds too much is not found (one pair, 1.6% too large). On the 199 pairs whose
+Common was right or nearly so the lines differ from it by 0.02% in the median, and by up to 13% where
+the overlap is only about 2 mm^3.
+
 ### Disassembly check
 
 `eval_removal_clearance` does not join the space that a part sweeps into one solid. That join took

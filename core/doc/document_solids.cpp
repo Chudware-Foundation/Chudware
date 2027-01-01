@@ -9,6 +9,7 @@
 #include "doc/selectors.h"
 #include "doc/op_error.h"
 #include "geom/booleans.h"
+#include "geom/common_check.h"
 #include "geom/dress.h"
 #include "geom/features.h"
 #include "geom/minimum_distance.h"
@@ -2335,7 +2336,15 @@ void DocumentCompiler::build_boolean(const json& feat, const std::string& id, Fe
                 target_box.IsOut(tool_boxes[i])) continue;
             const TopoDS_Shape& b = require_solid(results, operands[i], "b");
             if (op == "fuse")        out = ::geom::fuse_unify(out, b, nullptr, false, &valid_bodies);  // skip unify if no section edges
-            else if (op == "cut")    out = ::geom::cut_unify(out, b, nullptr, false, &valid_bodies);
+            else if (op == "cut") {
+                const TopoDS_Shape whole = out;
+                out = ::geom::cut_unify(whole, b, nullptr, false, &valid_bodies);
+                if (!out.IsNull() && chudware::geom::cut_left_material(whole, b, out))
+                    throw std::runtime_error(
+                        "boolean: the geometry kernel left material in the body that the tool should "
+                        "have removed. Bodies that nearly coincide can do this: change the offset "
+                        "between them, or make their faces coincide exactly, and apply it again.");
+            }
             else if (op == "common") out = ::geom::common(out, b);
             else throw std::runtime_error(
                 "unknown boolean op '" + op + "'. Boolean ops: fuse, cut, common");
