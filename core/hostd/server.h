@@ -321,7 +321,7 @@ private:
     // arrive while the daemon sits idle with caches full.
     std::thread cacheJanitor_;
     void cacheJanitorLoop();
-    std::atomic<bool> trimDue_{false};  // a request left memory to give back
+    std::atomic<long long> trimDue_{0};  // when to give back what requests left, 0 = nothing
     // 90s for bounded non-modeling calls (engine_watchdog.h). Modeling/rebuild calls use
     // the separate long ceiling because their cost scales with document size.
     // 0 = disabled. Env override: CHUDWARE_HOSTD_ENGINE_WATCHDOG_S.

@@ -759,6 +759,7 @@ int main(int argc, char** argv) {
     // Each thread that worked on geometry keeps the free end of its own heap, which even
     // malloc_trim leaves alone. By default glibc raises the size it keeps to as much as
     // 64 MB a thread, so an engine with a dozen of them held hundreds of MB for nothing.
+    // No effect with tcmalloc, which released daemons link (tcmalloc_trim.cpp).
     ::mallopt(M_TRIM_THRESHOLD, 2 * 1024 * 1024);
     ::mallopt(M_MMAP_THRESHOLD, 4 * 1024 * 1024);
 #endif

@@ -1578,14 +1578,19 @@ Anonymous and shared memory of one engine process in MB, 46 at the start, and af
 | Plate with 900 holes, 20 edits | 859 | 192-382 | 35 | 0.4-0.5 s either way |
 | 300 pins, clash checks and a drawing | 307 | 280 | 63 | 6.7 s before, 0.14 s after |
 
-The daemon itself starts at 10 MB. With the 300 pins it went from 242 to 48 MB within half a second of the last close.
-Before it stayed at 246 MB until its timer, and then at 165 MB.
+The released Linux daemon links tcmalloc, which `malloc_trim` did not reach: it gave back nothing at all.
+`core/hostd/tcmalloc_trim.cpp` now sends those calls to tcmalloc (the two settings above only matter to a daemon
+built without it). That daemon, 24 MB at the start, old and new in turns:
 
-The daemon returns free pages within half a second of a close, an edit, a large reply or any request of a second
-or more, once no engine call is running, and every 15 s in any case. It used to do so between two requests of the same
-client, and after a clash check or a drawing only on the timer. Returning 580 MB took 0.08 s. Thirty edits
-of a plate with 625 holes take the same CPU time, and a second after closing it the daemon has 24-28 MB instead of
-124-144 MB.
+| Workload | Open | 18 s after closing, before | 3 s after closing, now |
+|---|---:|---:|---:|
+| Plate with 324 holes, 25 edits | 250-270 | 300 | 77-80 |
+| 150 pins, a clash check and a drawing | 153 | 154 | 83 |
+
+The daemon returns free pages two seconds after the last close, edit, large reply or request of a second or more, and
+every 15 s in any case. It used to do so between two requests of the same client, and after a clash check or a drawing
+only on the timer. Returning them right after each edit cost 7-10 ms of 255 per edit, because the next one fetched
+them back; after two quiet seconds it costs nothing measurable.
 
 Parts of a closed assembly stay loaded within the limits under [What the caches retain](#what-the-caches-retain),
 so reopening it is quick. Two minutes after the last document or drawing closed, they go too, with the owner
@@ -1940,7 +1945,7 @@ two or three private runs on Linux, old and new in turns):
   replaced, so each process still copies it into memory (12 MB).
 - The MCP server preloads tcmalloc only when the engine runs inside it.
 - The Linux daemon links tcmalloc, which `malloc_trim` does not reach. `core/hostd/tcmalloc_trim.cpp`
-  sends those calls to tcmalloc, at most every five seconds.
+  sends those calls to tcmalloc.
 
 A daemon that never opened a document holds 24 MB. Simulation jobs and isolated shape builds on
 Linux start for one task and end with it; on Windows one shape worker waits for the next task.

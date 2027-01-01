@@ -1487,22 +1487,24 @@ struct InflightTally {
 
 // Large CAD operations leave substantial freed OCCT/JSON allocations in glibc
 // arenas. Once the reply's temporary objects are destroyed, ask the janitor to return
-// the free pages as soon as the engine has nothing to do; allocated geometry, history
+// the free pages when nothing of this kind has followed for two seconds, so that a series
+// of edits keeps them; allocated geometry, history
 // and caches are untouched. Limit this to geometry changes, large frames (including bulk
 // queries and exports) and whatever else took a while, as a clash check or a drawing does.
 struct DocumentArenaTrim {
     static constexpr std::size_t largeFrame = 4u * 1024u * 1024u;
     static constexpr auto longRequest = std::chrono::seconds(1);
-    std::atomic<bool>& due;
+    static constexpr long long quietMs = 2000;
+    std::atomic<long long>& due;
     bool active;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    DocumentArenaTrim(std::atomic<bool>& trimDue, const std::string& method, std::size_t requestBytes)
+    DocumentArenaTrim(std::atomic<long long>& trimDue, const std::string& method, std::size_t requestBytes)
         : due(trimDue), active(requestBytes >= largeFrame || method == "doc_apply_ops" || method == "doc_open" ||
                  method == "doc_rebuild" || method == "doc_undo" ||
                  method == "doc_redo" || method == "doc_revert" ||
                  method == "doc_save" || method == "doc_close") {}
     ~DocumentArenaTrim() {
-        if (active || std::chrono::steady_clock::now() - start >= longRequest) due = true;
+        if (active || std::chrono::steady_clock::now() - start >= longRequest) due = monoMs() + quietMs;
     }
 };
 
@@ -2663,7 +2665,9 @@ void Server::cacheJanitorLoop() {
         if (stopping_.load()) continue;
         if (monoMs() - last < kCacheTrimPeriodMs) {
             // Not while the engine works: it would fetch the pages right back.
-            if (engineInflightCount() == 0 && trimDue_.exchange(false)) {
+            const long long due = trimDue_.load();
+            if (due && monoMs() >= due && engineInflightCount() == 0) {
+                trimDue_ = 0;
 #if defined(__linux__) && defined(__GLIBC__)
                 malloc_trim(0);
 #endif
@@ -2671,7 +2675,7 @@ void Server::cacheJanitorLoop() {
             continue;
         }
         last = monoMs();
-        trimDue_ = false;
+        trimDue_ = 0;
         if (last - lastReap >= kWorkerReapPeriodMs) {
             lastReap = last;
             WorkerBridge::reapIdleWorkers();
