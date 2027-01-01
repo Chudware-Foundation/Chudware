@@ -5786,3 +5786,11 @@ always possible with `measure_overlap:false`, and otherwise when the kernel cann
 part of the swept space. An entry of `failed` now names the member that could not be decided, not
 the moving component; other members keep their verdicts. A moving component without a solid is
 still reported under its own id.
+
+## How a symmetry deviation was measured (append-only, 2026-12-31)
+
+`eval_symmetry` also returns `deviation_method:"boolean"|"lines"`. `lines` is a measure along a
+grid of lines through a fine mesh, used when the body has more than 150 faces and the verdict is
+clear, or when the Boolean fails or is plainly wrong. Its `deviation_mm3` is an estimate, usually
+within 1%. When the Boolean contradicts the lines and the lines cannot settle it, the call fails
+with `symmetry_failed` instead of returning a verdict.

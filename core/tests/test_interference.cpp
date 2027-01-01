@@ -24,6 +24,7 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <sstream>
 
 #include <nlohmann/json.hpp>
 
@@ -31,12 +32,14 @@
 #include "doc/formats.h"
 #include "doc/validate.h"
 #include "geom/minimum_distance.h"
+#include "geom/mirror_lines.h"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -3462,4 +3465,42 @@ TEST_CASE("assembly rejects refine at validation and native admission") {
     CHECK(after.at("revision") == before.at("revision"));
     CHECK_THROWS(chudware::doc::doc_undo(id));
     chudware::doc::doc_close(id);
+}
+
+TEST_CASE("lines measure how far a body is from its mirror image") {
+    using chudware::geom::mirror_lines;
+    const gp_Ax2 middle(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0));
+    const auto plate = BRepPrimAPI_MakeBox(gp_Pnt(-20, -10, 0), 40, 20, 5).Shape();
+    const auto hole = [](double x) {
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 1, -1), gp_Dir(0, 0, 1)), 3, 7).Shape();
+    };
+    const double pi = std::acos(-1);
+
+    const auto even = mirror_lines(BRepAlgoAPI_Cut(plate, hole(0)).Shape(), middle, 500, 1e-4, false);
+    CHECK(even.deviation < 1);
+    CHECK(even.volume == doctest::Approx(4000 - 45 * pi).epsilon(0.005));
+    CHECK(even.bad == 0);
+
+    // A hole on one side only: its volume is missing once in the body and once in the image.
+    const auto one_sided = BRepAlgoAPI_Cut(plate, hole(10)).Shape();
+    BRepMesh_IncrementalMesh(one_sided, 1.0);  // a coarse mesh that is there is neither used nor changed
+    std::ostringstream before, after;
+    BRepTools::Write(one_sided, before);
+    const auto uneven = mirror_lines(one_sided, middle, 500, 1e-4, false);
+    BRepTools::Write(one_sided, after);
+    CHECK(uneven.deviation == doctest::Approx(90 * pi).epsilon(0.01));
+    CHECK(before.str() == after.str());
+
+    // The same on a tilted plane, and a body that does not reach the plane.
+    gp_Trsf turn;
+    turn.SetRotation(gp_Ax1(gp_Pnt(3, 1, 2), gp_Dir(1, 2, 3)), 0.7);
+    const auto tilted = mirror_lines(BRepBuilderAPI_Transform(one_sided, turn, true).Shape(),
+                                     middle.Transformed(turn), 500, 1e-4, false);
+    CHECK(tilted.deviation == doctest::Approx(90 * pi).epsilon(0.01));
+    const auto beside = mirror_lines(one_sided, gp_Ax2(gp_Pnt(50, 0, 0), gp_Dir(1, 0, 0)), 500, 1e-4, false);
+    CHECK(beside.deviation == doctest::Approx(2 * (4000 - 45 * pi)).epsilon(0.005));
+
+    // An open shell has lines that enter and do not leave.
+    TopExp_Explorer face(plate, TopAbs_FACE);
+    CHECK(mirror_lines(face.Current(), gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 100, 1e-4, false).bad == 1);
 }
