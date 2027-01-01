@@ -5852,3 +5852,12 @@ other way. A `surface` without `cylinder_trim` carries `trim`, the outline of th
 cone, and for a sphere or the tube of a torus the angle from the equator. `from` is the least of each
 angle on the face, and 0 for a height; all edges are given, seams and poles too. Studies accept both fields in a faceset, and one
 without them is resolved as before. `trim` is left out when an edge carries no curve on the face.
+
+## How far a thin part really moves (append-only, 2027-01-01)
+
+A static study without contact, bolts, yielding and heat measures what the movement of the part does to the
+way it carries the load. Where that changes the movement by more than 2 % and the part is not near buckling,
+`summary.max_disp_large_movement_mm` is the largest movement with it counted, every row of
+`reactions.supports` on a rigid support has `stretch_force_n: [3]`, the force on the part that comes on top
+of `force_n`, and a warning starts with `large_movement:`. All other values stay those of the linear
+solve. The warning is also there above 0.1 of the size of the part, as before.

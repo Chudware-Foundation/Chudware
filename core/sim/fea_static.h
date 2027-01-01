@@ -24,6 +24,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "sim/large_movement.h"
 #include "sim/sim_cancel.h"
 
 namespace chudware::sim {
@@ -143,6 +144,8 @@ struct SteadyLoad;  // load_stiffness.h
 struct FeaStaticResult {
     // With `pressed`: the load factor at which the part buckles, infinity where that is far off. Empty when it was not found.
     std::optional<double> buckles_at;
+    // With `pressed`: what the movement of the part does to how it carries the load. Empty when it was not found.
+    std::optional<LargeMovement> large;
     std::vector<double> displacement;    // n*3, row-major (node i -> [3i,3i+1,3i+2]) mm
     std::vector<double> disp_magnitude;  // n,  ||u|| per node, mm
     std::vector<double> von_mises;       // n,  node-averaged von Mises stress, MPa
