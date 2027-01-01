@@ -13,6 +13,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 
+#include "geom/line_volumes.h"
 #include "geom/plane.h"  // chudware::geom::SketchPlane — projection target frame
 
 namespace chudware::doc {
@@ -50,6 +51,10 @@ nlohmann::json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b);
 // True when the volumes of a split (A^B, A-B, B-A) do not add up, or contradict the lines.
 bool split_is_wrong(const TopoDS_Shape& a, const TopoDS_Shape& b, double common, double only_a,
                     double only_b);
+
+// The volumes of the same split measured along lines: estimates, usually within 0.1%. Nothing when
+// the lines disagree with the volumes of the bodies.
+std::optional<chudware::geom::PairLines> split_by_lines(const TopoDS_Shape& a, const TopoDS_Shape& b);
 
 // C2 — convert-entities primitive. Converts one PLANAR face's boundary wires into doc-schema
 // §3.1 sketch entities expressed in the face's own 2D plane frame (origin = area centroid,

@@ -99,7 +99,7 @@ class _StubEngine:
     def __init__(self, *, fail_views=(), render_diff="ok", export_step=b"ISO-10303-21;\n"):
         self.calls: list[tuple[str, dict]] = []
         self.fail_views = {v.upper() for v in fail_views}
-        self.render_diff = render_diff  # "ok" | "unknown_method"
+        self.render_diff = render_diff  # "ok" | "unknown_method" | "boolean_failed"
         self.export_step = export_step
         self._n = 0
 
@@ -128,6 +128,10 @@ class _StubEngine:
             if self.render_diff == "unknown_method":
                 raise RuntimeError("unknown_method: doc_render_diff")
             view = str(params.get("view") or "ISO").upper()
+            if self.render_diff == "boolean_failed":
+                return {"ok": False, "degraded": True, "reason": "boolean_failed",
+                        "method": "lines", "match_pct": 97.5, "added_volume_mm3": 12.0,
+                        "removed_volume_mm3": 11.0, "identical": False}
             if view in self.fail_views:
                 return {"ok": False, "reason": "render_failed"}
             _png(params["out_path"], (41, 184, 82))
@@ -257,6 +261,16 @@ def test_old_engine_without_render_diff_degrades_to_pixel(monkeypatch, tmp_path)
     assert res["match_pct"] == 71.5           # from eval_compare
     assert Path(res["diff_pixel"]).is_file()  # the fallback diff image
     assert any(m == "eval_compare" for m, _ in eng.calls)
+
+
+def test_bodies_the_kernel_cannot_split_are_tried_once(monkeypatch, tmp_path):
+    engine = _StubEngine(render_diff="boolean_failed")
+    _use(monkeypatch, engine)
+    res = compare_mod.visual_compare(_part(3.0), _part(5.0), tmp_path / "out")
+    methods = [m for m, _ in engine.calls]
+    assert methods.count("doc_render_diff") == 1 and "eval_compare" not in methods
+    assert (res["match_pct"], res["added_volume_mm3"], res["removed_volume_mm3"]) == (97.5, 12.0, 11.0)
+    assert not res.get("diff_3d")
 
 
 def test_visual_compare_result_keys_are_the_contract_block(monkeypatch, tmp_path):

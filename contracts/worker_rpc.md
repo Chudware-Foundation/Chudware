@@ -5825,3 +5825,11 @@ tell the overlap from zero. The limit is tested between two pairs of faces, so a
 faces can exceed it. Pairs of the other two calls carry `volume_approximate:true` when their
 volume comes from the lines. A `boolean` feature with `op:"cut"` fails when its cut left such
 material in the body.
+
+## Render diffs the kernel cannot split (append-only, 2027-01-01)
+
+Each Boolean of `doc_render_diff` may take 60 s, tested between two pairs of faces as above. One
+that takes longer gives the `boolean_failed` reply, whose `error` says so. In every such reply the
+volumes, `match_pct` and the region counts are now measured along lines, with `method:"lines"`, when
+the lines can measure both bodies. Otherwise they stay zero and `match_pct` null, as before. The
+picture still shows the newer body in grey.
