@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "doc/op_error.h"
-#include "geom/line_volumes.h"
 #include "geom/same_boundary.h"
 #include "geom/booleans.h"  // split_pair — common + both cuts from one intersection
 #include "geom/plane.h"   // chudware::geom::SketchPlane — face-plane frame convention
@@ -156,6 +155,17 @@ bool split_is_wrong(const TopoDS_Shape& a, const TopoDS_Shape& b, double common,
     return off > error;
 }
 
+std::optional<chudware::geom::PairLines> split_by_lines(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    const double vol_a = volume_or_zero(a), vol_b = volume_or_zero(b);
+    auto lines = lines_of(a, b, 1000, 1e-4);
+    if (!lines || lines->bad > 0.005 || std::abs(lines->volume_a - vol_a) > 0.01 * vol_a ||
+        std::abs(lines->volume_b - vol_b) > 0.01 * vol_b)
+        return std::nullopt;
+    lines->only_a = std::min(lines->only_a, vol_a);
+    lines->only_b = std::min(lines->only_b, vol_b);
+    return lines;
+}
+
 json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     const double vol_a = volume_or_zero(a);
     const double vol_b = volume_or_zero(b);
@@ -229,13 +239,11 @@ json compare_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) {
         return {};
     }();
     if (!trouble.empty()) {
-        const auto lines = lines_of(a, b, 1000, 1e-4);
-        if (!lines || lines->bad > 0.005 || std::abs(lines->volume_a - vol_a) > 0.01 * vol_a ||
-            std::abs(lines->volume_b - vol_b) > 0.01 * vol_b)
-            return degrade(trouble);
+        const auto lines = split_by_lines(a, b);
+        if (!lines) return degrade(trouble);
         method = "lines";
-        missing_vol = std::min(lines->only_a, vol_a);
-        extra_vol = std::min(lines->only_b, vol_b);
+        missing_vol = lines->only_a;
+        extra_vol = lines->only_b;
         common_vol = std::min(vol_a - missing_vol, vol_b);
         for (const auto& r : lines->regions) {
             if (r.volume < 1e-3) break;

@@ -305,10 +305,10 @@ double BoundedMesh::clearance(const gp_Pnt& point) const {
         open.pop_back();
         if (bound(node) >= best) continue;
         if (node.count == 0) {
-            int near = index + 1, far = node.right;
-            if (bound(nodes_[far]) < bound(nodes_[near])) std::swap(near, far);
-            open.push_back(far);
-            open.push_back(near);
+            int closer = index + 1, farther = node.right;
+            if (bound(nodes_[farther]) < bound(nodes_[closer])) std::swap(closer, farther);
+            open.push_back(farther);
+            open.push_back(closer);
             continue;
         }
         for (int i = node.first; i < node.first + node.count; ++i)

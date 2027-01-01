@@ -4303,6 +4303,9 @@ json doc_render_diff(const nlohmann::json& params) {
         const float kRemoved[3]   = {0.86f, 0.24f, 0.24f};
         const float kUnchanged[3] = {0.62f, 0.64f, 0.67f};
 
+        // Two bodies that nearly coincide can keep the kernel busy for minutes.
+        constexpr double kBooleanSeconds = 60.0;
+        bool too_slow = false;
         // Stable camera frame = A∪B. If the fuse fails, the concatenation of both sides' own
         // tessellations bounds the same union well enough to keep the framing shared.
         std::vector<aicm::AicmBody> frame;
@@ -4316,8 +4319,10 @@ json doc_render_diff(const nlohmann::json& params) {
                 fuse_op.SetArguments(args);
                 fuse_op.SetTools(tools);
                 fuse_op.SetFuzzyValue(1e-4);
-                fuse_op.Build();
-                if (fuse_op.IsDone()) uni = fuse_op.Shape();
+                Handle(SelfIntersectBudget) limit = new SelfIntersectBudget(kBooleanSeconds);
+                fuse_op.Build(limit->Start());
+                too_slow = limit->broke();
+                if (fuse_op.IsDone() && !too_slow) uni = fuse_op.Shape();
             } catch (const Standard_Failure&) {
             }
             if (!diff_body_from_shape(uni, 1, "frame", kUnchanged, frame)) {
@@ -4358,12 +4363,20 @@ json doc_render_diff(const nlohmann::json& params) {
         };
 
         // Booleans mirror recon.cpp::compare_shapes exactly (fuzzy 1e-4 + IsDone checks).
+        // The split meets the same pairs of faces as the fuse: not worth a try after one that was
+        // too slow.
         TopoDS_Shape common_s, removed_s, added_s;
         std::string bool_fail;
         try {
-            ::geom::PairSplit split = ::geom::split_pair(shape_a, shape_b, /*fuzzy=*/1e-4,
-                                                     /*want_b_minus_a=*/true);
-            if (split.common.IsNull()) bool_fail = "A^B common did not converge";
+            ::geom::PairSplit split;
+            if (!too_slow) {
+                Handle(SelfIntersectBudget) limit = new SelfIntersectBudget(kBooleanSeconds);
+                split = ::geom::split_pair(shape_a, shape_b, /*fuzzy=*/1e-4,
+                                           /*want_b_minus_a=*/true, limit->Start());
+                too_slow = limit->broke();
+            }
+            if (too_slow) bool_fail = "the kernel did not finish in 60 s";
+            else if (split.common.IsNull()) bool_fail = "A^B common did not converge";
             else if (split.a_minus_b.IsNull()) bool_fail = "A-B cut did not converge";
             else if (split.b_minus_a.IsNull()) bool_fail = "B-A cut did not converge";
             else if (split_is_wrong(shape_a, shape_b, vol_of(split.common), vol_of(split.a_minus_b),
@@ -4378,29 +4391,45 @@ json doc_render_diff(const nlohmann::json& params) {
             bool_fail = std::string("kernel exception: ") + ex.GetMessageString();
         }
 
+        const double vol_a = vol_of(shape_a), vol_b = vol_of(shape_b);
         if (!bool_fail.empty()) {
             // No semantic split available — still hand the caller a plain grey render of B.
             draw.clear();
             alphas.clear();
             push_body(shape_b, 1, "b", kUnchanged, 255);
             const bool wrote = write_png();
-            return json{{"ok", false},
-                        {"degraded", true},
-                        {"reason", "boolean_failed"},
-                        {"error", bool_fail},
-                        {"path", wrote ? out_path : std::string()},
-                        {"view", rv.name},
-                        {"mode", mode},
-                        {"match_pct", nullptr},
-                        {"added_volume_mm3", 0.0},
-                        {"removed_volume_mm3", 0.0},
-                        {"unchanged_volume_mm3", 0.0},
-                        {"added_regions", 0},
-                        {"removed_regions", 0},
-                        {"identical", false}};
+            json out{{"ok", false},
+                     {"degraded", true},
+                     {"reason", "boolean_failed"},
+                     {"error", bool_fail},
+                     {"path", wrote ? out_path : std::string()},
+                     {"view", rv.name},
+                     {"mode", mode},
+                     {"match_pct", nullptr},
+                     {"added_volume_mm3", 0.0},
+                     {"removed_volume_mm3", 0.0},
+                     {"unchanged_volume_mm3", 0.0},
+                     {"added_regions", 0},
+                     {"removed_regions", 0},
+                     {"identical", false}};
+            // The volumes can be had without the pieces.
+            if (const auto lines = split_by_lines(shape_a, shape_b)) {
+                const double most = std::max(vol_a, vol_b);
+                const double common = std::min(vol_a - lines->only_a, vol_b);
+                int added = 0, removed = 0;
+                for (const auto& region : lines->regions)
+                    if (region.volume >= 1e-3) ++(region.only_a ? removed : added);
+                out["method"] = "lines";
+                out["match_pct"] = most > 1e-12 ? 100.0 * common / most : 100.0;
+                out["added_volume_mm3"] = lines->only_b;
+                out["removed_volume_mm3"] = lines->only_a;
+                out["unchanged_volume_mm3"] = common;
+                out["added_regions"] = added;
+                out["removed_regions"] = removed;
+            }
+            return out;
         }
 
-        const double vol_a = vol_of(shape_a), vol_b = vol_of(shape_b);
         const double common_vol = vol_of(common_s);
         const double removed_vol = vol_of(removed_s), added_vol = vol_of(added_s);
         const int added_regions = n_solids(added_s), removed_regions = n_solids(removed_s);

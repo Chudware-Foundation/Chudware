@@ -498,6 +498,7 @@ def _geometry_visual(cb: Any, ida: str, idb: str, out: Path,
     rendered: dict[str, str] = {}
     have_metrics = False
     unavailable = False
+    no_split = False
 
     for view in want:
         path = str(out / f"diff_3d_{view.lower()}.png")
@@ -516,6 +517,14 @@ def _geometry_visual(cb: Any, ida: str, idb: str, out: Path,
                 Exception(str(r.get("error") or r.get("reason") or ""))):
             unavailable = True
             break
+        if r.get("reason") == "boolean_failed":
+            # The same for every view, and each attempt can take minutes.
+            no_split = True
+            have_metrics = r.get("match_pct") is not None
+            if have_metrics:
+                for key in ("match_pct", "added_volume_mm3", "removed_volume_mm3"):
+                    result[key] = r.get(key)
+            break
         if r.get("ok") is False or r.get("degraded"):
             continue
         if not _existing(r.get("path") or path):
@@ -532,7 +541,7 @@ def _geometry_visual(cb: Any, ida: str, idb: str, out: Path,
         result["diff_3d_views"] = rendered
         result["diff_3d"] = rendered.get("ISO") or next(iter(rendered.values()))
 
-    if not unavailable:
+    if not unavailable and not no_split:
         co = str(out / "diff_3d_changes_only.png")
         try:
             r = cb.call("doc_render_diff", {"doc_a": ida, "doc_b": idb,

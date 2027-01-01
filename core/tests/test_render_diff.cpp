@@ -20,6 +20,13 @@
 #include <string>
 #include <vector>
 
+#include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepTools.hxx>
+#include <TopLoc_Location.hxx>
+#include <gp_GTrsf.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 #include <miniz.h>
 #include <nlohmann/json.hpp>
 
@@ -338,4 +345,37 @@ TEST_CASE("render_diff: both modes share one camera and volumes come from geomet
     CHECK(hidden.at("added_volume_mm3").get<double>() ==
           doctest::Approx(kBossVol).epsilon(0.02));
     CHECK(hidden.at("added_regions").get<int>() == 1);
+}
+
+// (6) The kernel loses the whole overlap of two nearly coincident eggs, so there are no pieces to
+// draw. The volumes are measured along lines instead of being left out.
+TEST_CASE("render_diff: volumes of a split that the kernel got wrong come from lines") {
+    gp_GTrsf stretch;
+    stretch.SetValue(1, 1, 1.5);
+    stretch.SetValue(2, 2, 1.1);
+    const TopoDS_Shape egg =
+        BRepBuilderAPI_GTransform(BRepPrimAPI_MakeSphere(6).Shape(), stretch, true).Shape();
+    const double volume = 3.14159265358979 * 4 / 3 * 216 * 1.5 * 1.1;
+    std::vector<std::string> ids;
+    for (const double distance : {0.0, 0.03}) {
+        gp_Trsf shift;
+        shift.SetTranslation(gp_Vec(0.6, 0.48, 0.64) * distance);
+        const std::string id = doc_new("part", "Egg").at("doc_id").get<std::string>();
+        const auto file = std::filesystem::temp_directory_path() / ("render_diff_egg_" + id + ".brep");
+        REQUIRE(BRepTools::Write(egg.Moved(TopLoc_Location(shift)), file.string().c_str()));
+        chudware::doc::doc_import_file(file.string(), id, false, "brep");
+        std::filesystem::remove(file);
+        ids.push_back(id);
+    }
+    const std::string path = tmp_png("egg");
+    const json r = doc_render_diff(json{{"doc_a", ids[0]}, {"doc_b", ids[1]}, {"out_path", path}});
+    INFO(r.dump());
+    CHECK(r.at("ok") == false);
+    CHECK(r.at("reason") == "boolean_failed");
+    CHECK(r.at("path") == path);  // the newer body, grey
+    REQUIRE(r.value("method", std::string()) == "lines");
+    CHECK(r.at("match_pct").get<double>() == doctest::Approx(99.7).epsilon(0.003));
+    CHECK(r.at("unchanged_volume_mm3").get<double>() == doctest::Approx(volume).epsilon(0.006));
+    CHECK(r.at("added_volume_mm3").get<double>() < 0.006 * volume);
+    CHECK(r.at("removed_volume_mm3").get<double>() < 0.006 * volume);
 }
