@@ -177,14 +177,20 @@ def init(path: str) -> dict:
 # read: status / log / branches / remotes / tree / diff
 # ---------------------------------------------------------------------------
 
+# The project history and the caches Chudware keeps inside a project folder.
+_APP_DIRS = frozenset({".aicadvault", ".plm"})
+
+
 def status(path: str) -> dict:
     """Branch, upstream, ahead/behind and per-file change rows.
 
-    Uses ``--porcelain=v2 --branch`` for a stable machine format.
+    Uses ``--porcelain=v2 --branch -z``: a stable machine format with file names as they
+    are, so they can be passed back to :func:`stage`. Chudware's own untracked folders
+    (:data:`_APP_DIRS`) are not changes to the user's repository and are left out.
     """
     if not _have("git"):
         return _git_missing()
-    r = _git(["status", "--porcelain=v2", "--branch"], path)
+    r = _git(["status", "--porcelain=v2", "--branch", "-z"], path)
     if r.get("refused"):
         return _fail("repo_refused", r["err"])
     if not r["ok"]:
@@ -194,7 +200,8 @@ def status(path: str) -> dict:
     upstream = ""
     ahead = behind = 0
     files: list[dict[str, Any]] = []
-    for line in r["out"].splitlines():
+    entries = iter(r["out"].split("\0"))
+    for line in entries:
         if line.startswith("# branch.head"):
             branch = line.split(" ", 2)[2].strip()
         elif line.startswith("# branch.upstream"):
@@ -207,18 +214,23 @@ def status(path: str) -> dict:
                     ahead = int(tok[1:] or 0)
                 elif tok.startswith("-"):
                     behind = int(tok[1:] or 0)
-        elif line.startswith(("1 ", "2 ")):
+        elif line.startswith(("1 ", "2 ", "u ")):
             # 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-            cols = line.split(" ", 8)
+            # 2 … <hI> <score> <path>, and the old path as an entry of its own
+            # u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+            fields = {"1": 8, "2": 9, "u": 10}[line[0]]
+            cols = line.split(" ", fields)
             xy = cols[1]
-            fpath = cols[8]
-            staged = xy[0] != "."
-            unstaged = xy[1] != "."
-            files.append({"path": fpath, "xy": xy, "staged": staged,
-                          "unstaged": unstaged, "untracked": False})
+            if line[0] == "2":
+                next(entries, None)
+            conflict = line[0] == "u"
+            files.append({"path": cols[fields], "xy": xy,
+                          "staged": xy[0] != "." and not conflict,
+                          "unstaged": xy[1] != "." or conflict, "untracked": False})
         elif line.startswith("? "):
-            files.append({"path": line[2:], "xy": "??", "staged": False,
-                          "unstaged": True, "untracked": True})
+            if _APP_DIRS.isdisjoint(line[2:].split("/")):
+                files.append({"path": line[2:], "xy": "??", "staged": False,
+                              "unstaged": True, "untracked": True})
 
     return {"ok": True, "branch": branch, "upstream": upstream,
             "ahead": ahead, "behind": behind, "clean": not files,
@@ -361,10 +373,16 @@ def diff(path: str, file: str = "", staged: bool = False) -> dict:
 # ---------------------------------------------------------------------------
 
 def stage(path: str, files: list[str] | None = None) -> dict:
+    """Stage *files*, or with none given every change :func:`status` lists."""
     if not _have("git"):
         return _git_missing()
-    args = ["add", "--"] + list(files) if files else ["add", "-A"]
-    r = _git(args, path)
+    if files:
+        r = _git(["add", "--", *files], path)
+    else:
+        r = _git(["add", "-u"], path)
+        if r["ok"]:
+            r = _git(["add", "-A", "--", ":/",
+                      *(f":(top,exclude,glob)**/{name}/**" for name in sorted(_APP_DIRS))], path)
     if not r["ok"]:
         return _fail("stage_failed", r["err"] or "could not stage")
     return {"ok": True}
@@ -373,9 +391,8 @@ def stage(path: str, files: list[str] | None = None) -> dict:
 def unstage(path: str, files: list[str] | None = None) -> dict:
     if not _have("git"):
         return _git_missing()
-    args = ["restore", "--staged", "--"] + list(files) if files else \
-        ["reset", "-q", "HEAD"]
-    r = _git(args, path)
+    # Without naming HEAD, so it also works before the first commit.
+    r = _git(["reset", "-q", "--", *(files or [])], path)
     if not r["ok"]:
         return _fail("unstage_failed", r["err"] or "could not unstage")
     return {"ok": True}

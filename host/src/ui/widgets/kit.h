@@ -222,8 +222,9 @@ bool blockedState(const char* title, const char* reason, const char* hint = null
 // what unbroken ids and paths do inside a stretch column. A key longer than its column (capped at
 // ~55% of the row) wraps onto a second line instead of eliding; the value stays on the first.
 void dimText(const char* text);
+// `labelW` sets the key column for a block of rows that has no fields to line up with.
 void keyValueRow(const char* key, const char* value, Tone valueTone = Tone::Neutral,
-                 bool copyable = false);
+                 bool copyable = false, float labelW = 0.0f);
 
 // Elide `text` to `maxW` px, appending an ellipsis. Returns the elided string; empty input yields
 // empty output. Use with a tooltip carrying the full text.

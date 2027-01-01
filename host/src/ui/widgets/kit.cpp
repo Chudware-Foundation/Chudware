@@ -1646,8 +1646,8 @@ void keyValueRowCol(const char* key, const char* value, Tone valueTone, bool cop
 }
 }  // namespace detail
 
-void keyValueRow(const char* key, const char* value, Tone valueTone, bool copyable) {
-    detail::keyValueRowCol(key, value, valueTone, copyable, 0.0f);
+void keyValueRow(const char* key, const char* value, Tone valueTone, bool copyable, float labelW) {
+    detail::keyValueRowCol(key, value, valueTone, copyable, labelW);
 }
 
 void inkCenteredText(ImDrawList* dl, ImFont* font, float size, ImVec2 center, ImU32 col,

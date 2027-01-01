@@ -319,6 +319,7 @@
     ],
     "parts": [
       "test_graph_model",
+      "test_markdown_doc",
       "test_graph_thumbnail"
     ],
     "platform": [

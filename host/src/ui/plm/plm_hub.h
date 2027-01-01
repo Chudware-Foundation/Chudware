@@ -272,10 +272,12 @@ struct PlmHubState {
     int         gitTotalCommits = 0, gitCommits24h = 0;
     std::vector<PlmGitBranchRow>  gitBranches;
     std::vector<PlmGitRemoteRow>  gitRemotes;
-    std::vector<std::string>      gitTree;           // tracked files (code browser)
+    std::vector<std::string>      gitTree;           // tracked files (file browser)
     unsigned long long gitTreeRevision = 0;
     std::string gitSelectedFile, gitFileContent;     // selected file + its content
-    bool        gitFileTruncated = false;
+    bool        gitFileTruncated = false, gitFileLoading = false;
+    std::string gitFileError, gitFileAnchor;         // why it cannot be shown; heading to scroll to
+    int         gitFileView = 0;                     // Markdown: 0 = preview, 1 = source
     // GitHub (gh) side
     bool        ghAuthed = false; std::string ghUser;
     std::string ghRepoName, ghRepoOwner, ghRepoVis, ghRepoUrl;

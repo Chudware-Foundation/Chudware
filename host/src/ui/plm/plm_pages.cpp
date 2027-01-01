@@ -23,14 +23,20 @@
 #include <vector>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // ImGuiItemFlags_MixedValue
 
 #include "core/app_state.h"
 #include "core/async_rpc.h"
 #include "plm_workspace.h"
+#include "ui/copilot/image_lightbox.h"
 #include "ui/file_dialog.h"
 #include "ui/icons.h"
+#include "ui/markdown_doc.h"
 #include "ui/metrics.h"
+#include "ui/web_capabilities.h"
 #include "ui/widgets/kit.h"
+#include "ui/widgets/kit_form.h"
+#include "ui/widgets/markdown_view.h"
 #include "ui_theme.h"
 #include "util/managed_tools.h"
 #include "util/time_local.h"
@@ -3208,7 +3214,7 @@ void plmDrawIssuesPage(AppState& st) {
 // ---- Git tab ------------------------------------------------------------------
 //
 // A real git / GitHub client (unlike the vault pages, git vocabulary is
-// deliberate here). Big code/files panel top-left (~2/3 x 2/3), a right column
+// deliberate here). Big files panel top-left (~2/3 x 2/3), a right column
 // of GitHub panels, and a bottom band with changes + commit + history.
 
 // Run a git mutation RPC, then refresh + toast. Bumps generation on success.
@@ -3223,26 +3229,281 @@ static void gitCall(AppState& st, const char* method, nlohmann::json extra,
     st.rpc.call(method, p, [&st, okMsg](const core::RpcResult& r) {
         g_plmHub.busy = false;
         std::string h;
+        plmInvalidate();   // also after a refusal: the page already shows a ticked box as staged
         if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
         if (!okMsg.empty()) st.toast(ui::ToastLevel::Success, okMsg);
-        plmInvalidate();
     });
 }
 
-// Load one tracked file's committed content into the code viewer.
-static void gitOpenFile(AppState& st, const std::string& file) {
+// Folders open in the file tree (full path + '/').
+static std::set<std::string> s_gitOpenFolders;
+
+static bool gitHasExtension(const std::string& file, std::initializer_list<const char*> exts) {
+    for (const char* e : exts) {
+        const size_t n = std::strlen(e);
+        if (file.size() > n && plmContains(file.substr(file.size() - n), e)) return true;
+    }
+    return false;
+}
+static bool gitIsPicture(const std::string& file) {
+    return gitHasExtension(file, {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga"});
+}
+
+// Load one tracked file's committed content into the viewer.
+static void gitOpenFile(AppState& st, const std::string& file, const std::string& anchor = "") {
     auto& H = g_plmHub;
     H.gitSelectedFile = file;
-    H.gitFileContent = "(loading…)";
+    H.gitFileAnchor = anchor;
+    H.gitFileContent.clear();
+    H.gitFileError.clear();
+    H.gitFileTruncated = false;
+    for (size_t at = file.find('/'); at != std::string::npos; at = file.find('/', at + 1))
+        s_gitOpenFolders.insert(file.substr(0, at + 1));
+    H.gitFileLoading = !gitIsPicture(file);   // a picture is drawn from the project folder
+    if (!H.gitFileLoading) return;
     nlohmann::json p = pathParam(st);
     p["file"] = file;
-    st.rpc.call("git_show", p, [](const core::RpcResult& r) {
+    st.rpc.call("git_show", p, [file](const core::RpcResult& r) {
         auto& H = g_plmHub;
+        if (H.gitSelectedFile != file) return;   // another file was opened meanwhile
+        H.gitFileLoading = false;
         std::string h;
-        if (!plmOk(r, h)) { H.gitFileContent = "(could not read file: " + h + ")"; return; }
+        if (!plmOk(r, h)) { H.gitFileError = "Could not read this file: " + h; return; }
         H.gitFileContent = r.result.value("content", std::string());
         H.gitFileTruncated = r.result.value("truncated", false);
+        if (H.gitFileContent.find('\0') != std::string::npos) {
+            H.gitFileContent.clear();
+            H.gitFileError = "This file is not text, so it cannot be shown here.";
+        }
     });
+}
+
+// A link clicked in a Markdown file: a web page, or another file or folder of the repository.
+static void gitFollowLink(AppState& st, const std::string& href) {
+    auto& H = g_plmHub;
+    const MdTarget t = resolveMarkdownLink(H.gitSelectedFile, href);
+    if (t.kind == MdTarget::Url) { openExternalHttpUrl(t.path); return; }
+    if (t.kind == MdTarget::File) {
+        if (t.path == H.gitSelectedFile) { H.gitFileAnchor = t.anchor; return; }
+        const std::string folder = t.path.empty() ? "" : t.path + "/";
+        bool isFolder = false;
+        for (const auto& f : H.gitTree) {
+            if (f == t.path) { gitOpenFile(st, f, t.anchor); return; }
+            if (f.compare(0, folder.size(), folder) != 0) continue;
+            isFolder = true;
+            if (plmContains(f, "readme.md") && f.size() == folder.size() + 9) { gitOpenFile(st, f); return; }
+        }
+        if (isFolder) {
+            for (size_t at = folder.find('/'); at != std::string::npos; at = folder.find('/', at + 1))
+                s_gitOpenFolders.insert(folder.substr(0, at + 1));
+            return;
+        }
+    }
+    st.toast(ui::ToastLevel::Info, "That link does not lead to a file in this repository");
+}
+
+// The open file: Markdown as a page (or its source), pictures as pictures, the rest as text.
+static void gitDrawFile(AppState& st) {
+    auto& H = g_plmHub;
+    if (H.gitSelectedFile.empty()) { dimText("Select a file to view its contents."); return; }
+    const bool markdown = gitHasExtension(H.gitSelectedFile, {".md", ".markdown"});
+    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    const char* kViews[] = {"Preview", "Source"};
+    const float viewsW = markdown ? metrics::px(132) : 0.0f;
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, kit::toneVec(kit::Tone::Accent));
+    const std::string title = H.gitSelectedFile + (H.gitFileTruncated ? " (first part)" : "");
+    const std::string shown = kit::elide(title.c_str(), ImGui::GetContentRegionAvail().x - viewsW - metrics::px(8));
+    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PopStyleColor();
+    if (shown != title) kit::itemTooltip(H.gitSelectedFile.c_str());
+    if (markdown) {
+        ImGui::SameLine(right - viewsW);
+        kit::segmented("##git_view", kViews, 2, &H.gitFileView, viewsW);
+    }
+    ImGui::Separator();
+
+    const bool page = markdown && H.gitFileView == 0;
+    ImGui::PushID(H.gitSelectedFile.c_str());   // each file has its own scroll position
+    ImGui::BeginChild(page ? "##page" : "##text", ImVec2(0, 0), ImGuiChildFlags_None,
+                      page ? ImGuiWindowFlags_None : ImGuiWindowFlags_HorizontalScrollbar);
+    if (gitIsPicture(H.gitSelectedFile)) {
+        int w = 0, h = 0;
+        bool loading = false;
+        const ImTextureID tex = copilot::asyncImageTexture(plmAbsPath(st, H.gitSelectedFile), 1024, &w, &h, &loading);
+        if (tex && w > 0) {
+            const float dw = std::min(ImGui::GetContentRegionAvail().x, metrics::px((float)w));
+            ImGui::Image(tex, ImVec2(dw, dw * (float)h / (float)w));
+        } else {
+            dimText(loading ? "Loading\xe2\x80\xa6" : "This picture cannot be shown.");
+        }
+    } else if (H.gitFileLoading) {
+        dimText("Loading\xe2\x80\xa6");
+    } else if (!H.gitFileError.empty()) {
+        dimText("%s", H.gitFileError.c_str());
+    } else if (page) {
+        static MarkdownView view;
+        ImGui::Dummy(ImVec2(0, metrics::px(4)));
+        const std::string link = view.draw(st.fonts, H.gitFileContent, [&](const std::string& src) {
+            const MdTarget t = resolveMarkdownLink(H.gitSelectedFile, src);
+            return t.kind == MdTarget::File && gitIsPicture(t.path) ? plmAbsPath(st, t.path) : std::string();
+        }, H.gitFileAnchor);
+        if (!link.empty()) gitFollowLink(st, link);
+    } else {
+        ImGui::PushFont(st.fonts.mono);
+        ImGui::TextUnformatted(H.gitFileContent.c_str());
+        ImGui::PopFont();
+    }
+    ImGui::EndChild();
+    ImGui::PopID();
+}
+
+// What happened to a changed file: one letter for the list, a word for its tooltip.
+struct GitChange { const char* letter; const char* word; kit::Tone tone; };
+static GitChange gitChangeOf(const PlmGitFileRow& f) {
+    if (f.untracked) return {"A", "New", kit::Tone::Accent};
+    if (f.xy.find('U') != std::string::npos || f.xy == "AA" || f.xy == "DD")
+        return {"!", "In conflict", kit::Tone::Err};
+    switch (!f.xy.empty() && f.xy[0] != '.' ? f.xy[0] : f.xy.size() > 1 ? f.xy[1] : 'M') {
+        case 'A': return {"A", "New", kit::Tone::Accent};
+        case 'D': return {"D", "Deleted", kit::Tone::Err};
+        case 'R': return {"R", "Renamed", kit::Tone::Accent};
+        default:  return {"M", "Modified", kit::Tone::Warn};
+    }
+}
+
+// Changes: sync and commit on top, then the files with a box each that picks them for the commit.
+static void gitDrawChanges(AppState& st) {
+    auto& H = g_plmHub;
+    const float gap = metrics::px(6);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(metrics::px(8), gap));
+
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const float frameH = ImGui::GetFrameHeight(), right = top.x + ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + (frameH - ImGui::GetTextLineHeight()) * 0.5f));
+    kit::sectionHeader("Changes", "activity", nullptr, H.gitFiles.empty() ? -1 : (int)H.gitFiles.size(), true);
+    ImGui::SetCursorScreenPos(ImVec2(right - plainButtonW("Fetch") - plainButtonW("Pull...") -
+                                     plainButtonW("Push...") - gap * 2.0f +
+                                     metrics::px(12), top.y));   // less plainButtonW's own slack
+    if (kit::secondaryButton("Fetch", !H.busy)) gitCall(st, "git_fetch", nullptr, "Fetched");
+    kit::itemTooltip("Download updates without changing working files.");
+    ImGui::SameLine(0, gap);
+    if (plmConfirmAction("pull", "Pull...", "Apply incoming changes to the current branch?", "Pull"))
+        gitCall(st, "git_pull", nullptr, "Pulled");
+    ImGui::SameLine(0, gap);
+    if (plmConfirmAction("push", "Push...", "Send commits from this branch to the remote repository?", "Push"))
+        gitCall(st, "git_push", {{"set_upstream", H.gitUpstream.empty()}}, "Pushed");
+    ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + frameH + gap));
+
+    if (H.gitClean) {
+        dimText("No changes to commit.");
+        ImGui::PopStyleVar();
+        return;
+    }
+    const int total = (int)H.gitFiles.size();
+    const int picked = (int)std::count_if(H.gitFiles.begin(), H.gitFiles.end(),
+                                          [](const PlmGitFileRow& f) { return f.staged; });
+    const float commitW = plainButtonW("Commit") + metrics::px(12);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - commitW - gap);
+    ImGui::InputTextWithHint("##commitmsg", "Describe the changes", H.gitCommitMsg, sizeof(H.gitCommitMsg));
+    ImGui::SameLine(0, gap);
+    if (kit::primaryButton("Commit", !H.busy && picked > 0 && H.gitCommitMsg[0],
+                           H.busy ? nullptr : picked == 0 ? "Select the files to commit first."
+                                                          : "Describe the changes first.",
+                           ImVec2(commitW, 0))) {
+        gitCall(st, "git_commit", {{"message", std::string(H.gitCommitMsg)}, {"stage_all", false}}, "Committed");
+        H.gitCommitMsg[0] = '\0';
+    }
+
+    bool all = picked == total;
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, picked > 0 && !all);
+    const bool toggled = ImGui::Checkbox("Select all", &all);
+    ImGui::PopItemFlag();
+    if (toggled && !H.busy) {
+        for (auto& f : H.gitFiles) f.staged = all;
+        gitCall(st, all ? "git_stage" : "git_unstage", nullptr, "");
+    }
+    const std::string count = std::to_string(picked) + " of " + std::to_string(total) + " selected";
+    ImGui::SameLine();
+    ImGui::SetCursorScreenPos(ImVec2(right - ImGui::CalcTextSize(count.c_str()).x, ImGui::GetCursorScreenPos().y));
+    ImGui::AlignTextToFramePadding();
+    dimText("%s", count.c_str());
+
+    ImGui::BeginChild("##git_changed", ImVec2(0, 0), ImGuiChildFlags_None);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(metrics::px(8), metrics::px(2)));
+    const float letterW = metrics::px(18);
+    ImGuiListClipper clip;
+    clip.Begin(total);
+    while (clip.Step())
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            auto& f = H.gitFiles[(size_t)i];
+            ImGui::PushID(f.path.c_str());
+            bool staged = f.staged;
+            if (ImGui::Checkbox("##stage", &staged) && !H.busy) {
+                f.staged = staged;
+                gitCall(st, staged ? "git_stage" : "git_unstage",
+                        {{"files", nlohmann::json::array({f.path})}}, "");
+            }
+            ImGui::SameLine();
+            // The name first, then its folder dimmed, so names line up and stay readable.
+            const GitChange change = gitChangeOf(f);
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            const float y = at.y + (frameH - ImGui::GetTextLineHeight()) * 0.5f;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddText(ImVec2(at.x, y), kit::toneU32(change.tone), change.letter);
+            const size_t slash = f.path.find_last_of('/', f.path.size() - 2);   // a new folder ends in '/'
+            const std::string name = slash == std::string::npos ? f.path : f.path.substr(slash + 1);
+            plmTextAt(dl, nullptr, ImVec2(at.x + letterW, y), Palette::toU32(palette.text), name, w - letterW);
+            const float nameW = letterW + ImGui::CalcTextSize(name.c_str()).x + metrics::px(10);
+            if (slash != std::string::npos && nameW + metrics::px(30) < w)
+                plmTextAt(dl, nullptr, ImVec2(at.x + nameW, y), Palette::toU32(palette.textDim),
+                          f.path.substr(0, slash), w - nameW);
+            ImGui::Dummy(ImVec2(w, frameH));
+            if (ImGui::IsItemHovered()) kit::tooltip((std::string(change.word) + ": " + f.path).c_str());
+            ImGui::PopID();
+        }
+    ImGui::PopStyleVar();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
+// The facts about the repository as label and value, one per line.
+static void gitDrawRepositoryFacts() {
+    auto& H = g_plmHub;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(metrics::px(8), metrics::px(6)));
+    const float labelW = ImGui::CalcTextSize("Visibility").x + metrics::px(18);
+    const auto row = [&](const char* key, const std::string& value, kit::Tone tone = kit::Tone::Neutral) {
+        kit::keyValueRow(key, value.c_str(), tone, false, labelW);
+    };
+    if (!H.gitBranch.empty()) row("Branch", H.gitBranch);
+    if (H.gitUpstream.empty()) {
+        row("Sync", "Not pushed yet", kit::Tone::Warn);
+    } else {
+        row("Remote", H.gitUpstream);
+        std::string sync;
+        if (H.gitAhead) sync = std::to_string(H.gitAhead) + " to push";
+        if (H.gitBehind) sync += (sync.empty() ? "" : ", ") + std::to_string(H.gitBehind) + " to pull";
+        row("Sync", sync.empty() ? "Up to date" : sync,
+            sync.empty() ? kit::Tone::Ok : kit::Tone::Warn);
+        kit::itemTooltip("As of the last fetch");
+    }
+    row("Commits", std::to_string(H.gitTotalCommits) +
+        (H.gitCommits24h ? " (" + std::to_string(H.gitCommits24h) + " in the last day)" : ""));
+    if (!H.ghRepoName.empty()) {
+        const std::string repo = H.ghRepoOwner + "/" + H.ghRepoName;
+        row("GitHub", repo, kit::Tone::Accent);
+        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (ImGui::IsItemClicked()) openExternalHttpUrl(H.ghRepoUrl);
+        kit::itemTooltip(("Open " + repo + " on GitHub").c_str());
+        if (!H.ghRepoVis.empty()) {
+            std::string vis = H.ghRepoVis;
+            vis[0] = (char)std::toupper((unsigned char)vis[0]);
+            row("Visibility", vis);
+        }
+    }
+    if (H.ghAuthed) row("Account", H.ghUser);
+    ImGui::PopStyleVar();
 }
 
 void plmDrawGitPage(AppState& st) {
@@ -3251,11 +3512,10 @@ void plmDrawGitPage(AppState& st) {
     const float gap = 8.0f * S;
     plmEnsureGit(st);
 
-    dimText("Git manages code separately from project checkpoints.");
     // Degraded states: no git binary, or not a repo yet.
     if (H.gitMissing) {
         plmEmptyState("[ x ]", "Git was not found on this computer",
-                      chudware::platform::toolNotReady("Git", "Install git to track this project's code here.").c_str());
+                      chudware::platform::toolNotReady("Git", "Install git to track this project's files here.").c_str());
         return;
     }
     if (!H.gitIsRepo && !H.gitLoading) {
@@ -3310,10 +3570,10 @@ void plmDrawGitPage(AppState& st) {
         const float listW   = ImGui::GetContentRegionAvail().x * 0.36f;
         const ImVec2 panelTop = ImGui::GetCursorScreenPos();  // top of the file-explorer column
 
-        // Icon+"Code" header above the file tree — the same left-aligned
+        // Icon+"Files" header above the file tree — the same left-aligned
         // plmSectionHeader every other Git panel (Repository, Pull requests,
         // Changes, History) opens with, plus the same 1dp gap gpanel leaves.
-        plmSectionHeader("Code", "body_folder");
+        plmSectionHeader("Files", "body_folder");
         ImGui::Dummy(ImVec2(0, 1 * S));
 
         // File/folder tree: a real explorer with folder + file icons and glass row
@@ -3344,7 +3604,6 @@ void plmDrawGitPage(AppState& st) {
                 }
                 treeRevision = H.gitTreeRevision;
             }
-            static std::set<std::string> s_open;   // expanded folders (full path + '/')
             // Folders and files each carry one consistent hue — folders yellow-green,
             // files blue — so the two kinds read apart at a glance (both icon and row
             // wash). Icons still shrink with nesting depth so depth stays legible.
@@ -3357,13 +3616,13 @@ void plmDrawGitPage(AppState& st) {
                 [&](const Node& n, const std::string& prefix, int depth) {
                 for (const auto& kv : n.dirs) {
                     const std::string full = prefix + kv.first + "/";
-                    bool open = s_open.count(full) > 0;
+                    bool open = s_gitOpenFolders.count(full) > 0;
                     ImGui::PushID(full.c_str());
                     const float rowH = ImGui::GetTextLineHeight() + 6 * S;
                     const float w = ImGui::GetContentRegionAvail().x;
                     ImVec2 p0 = ImGui::GetCursorScreenPos();
                     if (ImGui::InvisibleButton("##d", ImVec2(w, rowH))) {
-                        if (open) s_open.erase(full); else s_open.insert(full);
+                        if (open) s_gitOpenFolders.erase(full); else s_gitOpenFolders.insert(full);
                         open = !open;
                     }
                     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3384,7 +3643,9 @@ void plmDrawGitPage(AppState& st) {
                     const float iconSz = iconSzForDepth(depth);
                     ui::drawIconGlass(dl, "body_folder", ImVec2(x + iconSz * 0.5f, cy), iconSz, Palette::toU32(kFolderCol), 0);
                     x += iconSz + 8 * S;
-                    dl->AddText(ImVec2(x, p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f), Palette::toU32(palette.text), kv.first.c_str());
+                    if (plmTextAt(dl, nullptr, ImVec2(x, p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f),
+                                  Palette::toU32(palette.text), kv.first, p0.x + w - 4 * S - x))
+                        kit::itemTooltip(kv.first.c_str());
                     ImGui::PopID();
                     if (open) draw(kv.second, full, depth + 1);
                 }
@@ -3412,8 +3673,10 @@ void plmDrawGitPage(AppState& st) {
                     // color both step with nesting depth (selected files stay accent).
                     ui::drawIconGlass(dl, "new_doc", ImVec2(x + iconSz * 0.5f, p0.y + rowH * 0.5f), iconSz, ic, 0);
                     x += iconSz + 8 * S;
-                    dl->AddText(ImVec2(x, p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f),
-                                sel ? Palette::toU32(palette.text) : Palette::toU32(palette.textDim), name.c_str());
+                    if (plmTextAt(dl, nullptr, ImVec2(x, p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f),
+                                  Palette::toU32(sel ? palette.text : palette.textDim), name,
+                                  p0.x + w - 4 * S - x))
+                        kit::itemTooltip(name.c_str());
                     ImGui::PopID();
                 }
             };
@@ -3432,35 +3695,25 @@ void plmDrawGitPage(AppState& st) {
 
         // File content viewer — spans the full column height (from the top of the
         // file explorer down to its bottom), not just alongside the tree below the
-        // "Code" header, so top/bottom padding match.
+        // "Files" header, so top/bottom padding match.
         ImGui::SetCursorScreenPos(ImVec2(panelTop.x + listW + gap, panelTop.y));
         ui::pushGlassChildStyle(8.0f);
         ImGui::BeginChild("##git_code", ImVec2(0, innerH), ImGuiChildFlags_Borders,
-                          ImGuiWindowFlags_HorizontalScrollbar);
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ui::popGlassChildStyle();
-        if (H.gitSelectedFile.empty()) {
-            dimText("Select a file to view its contents.");
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(palette.accent[0],
-                palette.accent[1], palette.accent[2], 1.0f));
-            ImGui::TextUnformatted(H.gitSelectedFile.c_str());
-            ImGui::PopStyleColor();
-            if (H.gitFileTruncated) { ImGui::SameLine(); dimText("(truncated)"); }
-            ImGui::Separator();
-            ImGui::TextUnformatted(H.gitFileContent.c_str());
-        }
+        gitDrawFile(st);
         ImGui::EndChild();
     }
     gpanelEnd();
 
     // ---- right column: Repository / Pull requests ----------------------------
     // One column host, exactly the band's height, holding both panels. When they
-    // fit, Pull requests stretches so its bottom border lands on the Code box's
+    // fit, Pull requests stretches so its bottom border lands on the Files box's
     // bottom border; when the Repository facts are tall (narrow column, large UI
     // scale) Pull requests keeps a floor of a header + a few rows and the column
     // scrolls instead of shrinking that panel until its content is cut mid-line.
     const float rightX  = bandTop.x + mainW + gap;
-    const float repoPad = 4 * S;
+    const float repoPad = 8 * S;
 
     ImGui::SetCursorScreenPos(ImVec2(rightX, bandTop.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -3472,18 +3725,7 @@ void plmDrawGitPage(AppState& st) {
 
     // Repository — drawn inline (tighter padding + shorter header than gpanel), and
     // AutoResizeY so it fits its content exactly; auto-height can't clip regardless
-    // of how the facts wrap. Each fact is a pair shown on one line when it fits and
-    // split at its own seam otherwise, so nothing breaks mid-phrase ("7 in / the
-    // last 24h").
-    auto factLine = [&](const std::string& a, const std::string& b, const char* sep) {
-        const std::string joined = a + sep + b;
-        if (ImGui::CalcTextSize(joined.c_str()).x <= ImGui::GetContentRegionAvail().x) {
-            dimText("%s", joined.c_str());
-        } else {
-            dimText("%s", a.c_str());
-            dimText("%s", b.c_str());
-        }
-    };
+    // of how the facts wrap.
     ui::pushGlassChildStyle(10.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(13 * S, repoPad));
     ImGui::BeginChild("##git_repo", ImVec2(0, 0),
@@ -3491,31 +3733,9 @@ void plmDrawGitPage(AppState& st) {
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     plmSectionHeader("Repository", "git");
     ImGui::Dummy(ImVec2(0, 2 * S));
-    if (!H.gitBranch.empty()) {
-        ImGui::AlignTextToFramePadding();
-        dimText("On");
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(palette.accent[0],
-            palette.accent[1], palette.accent[2], 1.0f));
-        ImGui::TextUnformatted(H.gitBranch.c_str());
-        ImGui::PopStyleColor();
-    }
-    const char* kDot = "  \xc2\xb7  ";
-    if (!H.gitUpstream.empty())
-        factLine(H.gitUpstream,
-                 std::to_string(H.gitAhead) + " ahead, " + std::to_string(H.gitBehind) + " behind",
-                 kDot);
-    if (!H.ghRepoName.empty()) {
-        const std::string repo = H.ghRepoOwner + "/" + H.ghRepoName;
-        if (H.ghRepoVis.empty()) dimText("%s", repo.c_str());
-        else                     factLine(repo, "(" + H.ghRepoVis + ")", "  ");
-    }
-    factLine(std::to_string(H.gitTotalCommits) + " commits",
-             std::to_string(H.gitCommits24h) + " in the last 24h", kDot);
-    ImGui::Dummy(ImVec2(0, 3 * S));
-    if (H.ghAuthed) {
-        factLine("Signed in as", H.ghUser, " ");
-    } else {
+    gitDrawRepositoryFacts();
+    if (!H.ghAuthed) {
+        ImGui::Dummy(ImVec2(0, 3 * S));
         if (!H.busy && plmGlassButton("##ghsignin", "Sign in with GitHub", "team", true))
             st.rpc.call("git_gh_auth_login", pathParam(st),
                         [&st](const core::RpcResult& r) {
@@ -3536,7 +3756,7 @@ void plmDrawGitPage(AppState& st) {
     ui::popGlassChildStyle();
 
     // Pull requests — directly under the auto-sized Repository box, filling the
-    // rest of the band (flush with the Code box bottom) but never shorter than its
+    // rest of the band (flush with the Files box bottom) but never shorter than its
     // header plus a few list rows. (GitHub issues live on the Planning tab.)
     const float prTop = repoBottom + gap;
     const float prMin = ImGui::GetFrameHeightWithSpacing() * 2.0f +
@@ -3558,64 +3778,11 @@ void plmDrawGitPage(AppState& st) {
     // ---- bottom band: Changes + commit (left) | History (right) ---------------
     // Re-apply the page's left inset — the bottom band starts a fresh line, whose
     // cursor resets to x=0, so without this the Changes panel's left edge sits
-    // pageL short of the Code box above it instead of flush under it.
+    // pageL short of the Files box above it instead of flush under it.
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pageL);
     const float halfW = avail.x < 810 * S ? avail.x : (avail.x - gap) * 0.5f;
-    gpanel("##git_changes", "Changes", "activity", ImVec2(halfW, bottomH));
-    {
-        // Reserve the commit box + button row at the bottom; the change list fills
-        // the rest and scrolls.
-        const float commitH = ImGui::GetFrameHeight() * 2 + 14 * S;
-        const float listH = std::max(30.0f * S, ImGui::GetContentRegionAvail().y - commitH);
-        ImGui::BeginChild("##git_changed", ImVec2(0, listH), ImGuiChildFlags_None);
-        if (H.gitClean) {
-            dimText("Working tree clean — nothing to commit.");
-        } else {
-            for (const auto& f : H.gitFiles) {
-                ImGui::PushID(f.path.c_str());
-                bool staged = f.staged;
-                if (ImGui::Checkbox("##stage", &staged))
-                    gitCall(st, staged ? "git_stage" : "git_unstage",
-                            {{"files", nlohmann::json::array({f.path})}}, "");
-                ImGui::SameLine();
-                const float* col = f.untracked ? palette.accent
-                                 : f.staged ? palette.statusOk : palette.statusWarn;
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(col[0], col[1], col[2], 0.95f));
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(f.untracked ? "A" : f.staged ? "M" : "M");
-                ImGui::PopStyleColor();
-                ImGui::SameLine();
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(f.path.c_str());
-                ImGui::PopID();
-            }
-        }
-        ImGui::EndChild();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##commitmsg", "commit message\xe2\x80\xa6",
-                                 H.gitCommitMsg, sizeof(H.gitCommitMsg));
-        ImGui::Dummy(ImVec2(0, 2 * S));
-        if (!H.busy && plmGlassButton("##commit", "Commit", "save", true)) {
-            if (H.gitCommitMsg[0]) {
-                gitCall(st, "git_commit",
-                        {{"message", std::string(H.gitCommitMsg)}, {"stage_all", false}},
-                        "Committed");
-                H.gitCommitMsg[0] = '\0';
-            } else {
-                st.toast(ui::ToastLevel::Error, "Enter a commit message first");
-            }
-        }
-        ImGui::SameLine();
-        if (plmConfirmAction("push", "Push...", "Send commits from this branch to the remote repository?", "Push"))
-            gitCall(st, "git_push", {{"set_upstream", H.gitUpstream.empty()}}, "Pushed");
-        ImGui::SameLine();
-        if (plmConfirmAction("pull", "Pull...", "Apply incoming changes to the current branch?", "Pull"))
-            gitCall(st, "git_pull", nullptr, "Pulled");
-        ImGui::SameLine();
-        if (!H.busy && plmGlassButton("##fetch", "Fetch", nullptr))
-            gitCall(st, "git_fetch", nullptr, "Fetched");
-        kit::itemTooltip("Download updates without changing working files.");
-    }
+    gpanel("##git_changes", nullptr, nullptr, ImVec2(halfW, bottomH));
+    gitDrawChanges(st);
     gpanelEnd();
 
     if (avail.x >= 810 * S) ImGui::SameLine(0, gap);
@@ -3629,7 +3796,7 @@ void plmDrawGitPage(AppState& st) {
             plmCardBegin("##gc", false, 9.0f, 5.0f, palette.accent, 0.13f);
             plmItemTitle(c.subject);          // wraps long commit subjects
             dimText("%s  \xc2\xb7  %s  \xc2\xb7  %s", c.hash.c_str(),
-                    c.author.c_str(), c.date.c_str());
+                    c.author.c_str(), plmWhen(c.date).c_str());
             plmCardEnd();
             ImGui::PopID();
         }
