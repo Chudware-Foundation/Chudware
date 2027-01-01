@@ -3468,5 +3468,15 @@
     "cell": "allow",
     "right": "read",
     "scope": "workspace"
+  },
+  "plm_branch_delete": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "plm_version_diff": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
   }
 }

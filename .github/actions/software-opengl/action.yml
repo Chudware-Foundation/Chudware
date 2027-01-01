@@ -25,4 +25,5 @@ runs:
           Set-ItemProperty -Path $key -Name $pair.Key -Value $pair.Value -Type DWord
         }
         [Environment]::SetEnvironmentVariable('GALLIUM_DRIVER', 'llvmpipe', 'Machine')
+        'GALLIUM_DRIVER=llvmpipe' >> $env:GITHUB_ENV  # the later steps of this job do not see the machine's
         Set-DisplayResolution -Width 1920 -Height 1080 -Force

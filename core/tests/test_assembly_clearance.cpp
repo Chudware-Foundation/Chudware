@@ -1,22 +1,36 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "geom/assembly_clearance.h"
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
+#include <Bnd_Box.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <cmath>
+#include <random>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 using nlohmann::json;
 using chudware::geom::clearance::Member;
@@ -71,6 +85,27 @@ TEST_CASE("the reports leave the parts exactly as they were") {
     CHECK(written() == before);
 }
 
+TEST_CASE("joining the overlaps of a blocker leaves it as it was") {
+    const auto block = BRepPrimAPI_MakeBox(4, 4, 4).Shape();
+    const auto hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(2, 2, -1), gp_Dir(0, 0, 1)), 1, 6).Shape();
+    const std::vector<Member> members = {{"block", "Block", BRepAlgoAPI_Cut(block, hole).Shape()},
+        {"pin", "Pin", BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(7, 2, 1), gp_Dir(0, 0, 1)), 1, 2).Shape()}};
+    const auto written = [&] {  // without the state flags: a Boolean marks a shape as used
+        std::stringstream text;
+        for (const auto& member : members) BRepTools::Write(member.shape, text);
+        std::string all;
+        for (std::string line; std::getline(text, line);)
+            if (line.size() != 7 || line.find_first_not_of("01") != std::string::npos) all += line + "\n";
+        return all;
+    };
+    const std::string before = written();
+    const auto report = removal_report(members, {{"distance_mm", 12}, {"queries", {{{"component", "block"},
+        {"directions", {{1, 0, 0}}}}}}});
+    REQUIRE(report["results"][0]["blockers"].size() == 1);
+    CHECK(report["results"][0]["blockers"][0]["overlap_mm3"].get<double>() == doctest::Approx(2 * std::acos(-1)));
+    CHECK(written() == before);
+}
+
 TEST_CASE("each envelope can ignore its own components") {
     const std::vector<Member> members = {{"a", "A", BRepPrimAPI_MakeBox(2, 2, 2).Shape()},
                                          {"b", "B", BRepPrimAPI_MakeBox(3, 3, 3).Shape()},
@@ -119,6 +154,106 @@ TEST_CASE("curved boundary sweep cannot silently miss a blocker") {
         CHECK(row["clear"] == false);
         CHECK_FALSE(row["blockers"].empty());
     }
+}
+
+// The share of the box swept by the part, from sample points: one is swept when the line back
+// along the move starts or ends in the part, or crosses its boundary.
+static double sampled_overlap(const TopoDS_Shape& part, const gp_Vec& move, const gp_Pnt& low,
+                              const gp_Pnt& high, int samples, std::mt19937& random) {
+    IntCurvesFace_ShapeIntersector lines;
+    lines.Load(part, 1e-7);
+    BRepClass3d_SolidClassifier inside(part);
+    std::uniform_real_distribution<double> unit(0, 1);
+    int hits = 0;
+    for (int i = 0; i < samples; ++i) {
+        const gp_Pnt p(low.X() + unit(random) * (high.X() - low.X()), low.Y() + unit(random) * (high.Y() - low.Y()),
+                       low.Z() + unit(random) * (high.Z() - low.Z()));
+        lines.Perform(gp_Lin(p, gp_Dir(move.Reversed())), 0, move.Magnitude());
+        bool hit = lines.NbPnt() > 0;
+        if (!hit) { inside.Perform(p, 1e-7); hit = inside.State() == TopAbs_IN; }
+        hits += hit;
+    }
+    return hits / double(samples);
+}
+
+TEST_CASE("round parts sweep the volume that sampling finds") {
+    std::mt19937 random(7);
+    std::uniform_real_distribution<double> unit(0, 1);
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-6, -5, -2), 12, 10, 4).Shape();
+    const gp_Ax2 up(gp_Pnt(1, 0.5, -3), gp_Dir(0, 0, 1)), along(gp_Pnt(-7, 1, 0), gp_Dir(1, 0, 0));
+    const std::vector<std::pair<std::string, TopoDS_Shape>> parts = {
+        {"pin", BRepPrimAPI_MakeCylinder(up, 2, 8).Shape()},
+        {"hole", BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCylinder(up, 2, 8).Shape()).Shape()},
+        {"cross hole", BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCylinder(along, 1, 20).Shape()).Shape()},
+        {"boss", BRepAlgoAPI_Fuse(block, BRepPrimAPI_MakeCylinder(up, 2, 8).Shape()).Shape()},
+        {"countersink", BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeCone(up, 1, 3, 6).Shape()).Shape()},
+        {"cone", BRepPrimAPI_MakeCone(up, 3, 1, 6).Shape()},
+        {"ball", BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 0), 3).Shape()},
+        {"ring", BRepPrimAPI_MakeTorus(up, 4, 1).Shape()}};
+    const std::vector<gp_Dir> directions = {gp_Dir(1, 0, 0), gp_Dir(0, -1, 0), gp_Dir(0, 0, 1), gp_Dir(1, 2, 0.5)};
+    for (const auto& [name, part] : parts)
+        for (const gp_Dir& d : directions) {
+            CAPTURE(name); CAPTURE(d.X()); CAPTURE(d.Z());
+            const gp_Vec move = gp_Vec(d) * 9;
+            // A box somewhere around the way.
+            const gp_Pnt middle = gp_Pnt(0, 0, 0).Translated(move * (0.5 + unit(random) * 0.5));
+            const double size = 2 + 3 * unit(random);
+            const gp_Pnt low(middle.X() - size, middle.Y() - size * unit(random), middle.Z() - size * unit(random));
+            const gp_Pnt high(low.X() + 2 * size, low.Y() + 2 * size, low.Z() + 2 * size);
+            const auto report = removal_report(
+                {{"moving", "Moving", part}, {"box", "Box", BRepPrimAPI_MakeBox(low, high).Shape()}},
+                {{"distance_mm", 9}, {"queries", {{{"component", "moving"}, {"directions", {{d.X(), d.Y(), d.Z()}}}}}}});
+            const json& row = report["results"][0];
+            CAPTURE(row.dump());
+            if (!row["failed"].empty()) {  // no exact prism for the free outline of a slanted ring
+                CHECK(name == "ring");
+                CHECK(row["clear"] != true);
+                continue;
+            }
+            const double swept = row["blockers"].empty() ? 0 : row["blockers"][0]["overlap_mm3"].get<double>();
+            const double box = 8 * size * size * size, share = sampled_overlap(part, move, low, high, 4000, random);
+            CHECK(swept / box < share + 0.035);  // over four standard deviations
+            if (row["blockers"].empty() || !row["blockers"][0].contains("overlap_is_minimum"))
+                CHECK(swept / box > share - 0.035);
+        }
+}
+
+TEST_CASE("a part with a face turned the wrong way still sweeps in front of it") {
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    for (TopExp_Explorer face(BRepPrimAPI_MakeBox(2, 2, 2).Shape(), TopAbs_FACE); face.More(); face.Next()) {
+        Bnd_Box box;
+        BRepBndLib::Add(face.Current(), box);
+        builder.Add(shell, box.CornerMin().X() > 1 ? face.Current().Reversed() : face.Current());
+    }
+    TopoDS_Solid part;
+    builder.MakeSolid(part);
+    builder.Add(part, shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(part).IsValid());
+    const std::vector<Member> members = {{"moving", "Moving", part},
+        {"ahead", "Ahead", BRepPrimAPI_MakeBox(gp_Pnt(5, 0.5, 0.5), 1, 1, 1).Shape()}};
+    const auto report = removal_report(members, {{"distance_mm", 10}, {"queries", {{{"component", "moving"},
+        {"directions", {{1, 0, 0}}}}}}});
+    CHECK(report["results"][0]["clear"] != true);
+}
+
+TEST_CASE("without the exact overlap a blocker gets a lower bound") {
+    const std::vector<Member> members = {{"block", "Block", BRepPrimAPI_MakeBox(4, 4, 4).Shape()},
+        {"other", "Other", BRepPrimAPI_MakeBox(gp_Pnt(5, 1, 1), 3, 6, 2).Shape()}};
+    json params = {{"distance_mm", 10}, {"queries", {{{"component", "block"}, {"directions", {{1, 1, 0}, {-1, 0, 0}}}}}}};
+    const auto exact = removal_report(members, params)["results"];
+    params["measure_overlap"] = false;
+    const auto quick = removal_report(members, params)["results"];
+    REQUIRE(exact[0]["blockers"].size() == 1);
+    REQUIRE(quick[0]["blockers"].size() == 1);
+    CHECK_FALSE(exact[0]["blockers"][0].contains("overlap_is_minimum"));
+    CHECK(quick[0]["blockers"][0]["overlap_is_minimum"] == true);
+    CHECK(quick[0]["blockers"][0]["overlap_mm3"].get<double>() <= exact[0]["blockers"][0]["overlap_mm3"].get<double>() + 1e-6);
+    CHECK(exact[1]["clear"] == true);
+    CHECK(quick[1]["clear"] == true);
+    params["measure_overlap"] = 1;
+    CHECK_THROWS_AS(removal_report(members, params), std::invalid_argument);
 }
 
 TEST_CASE("each tool sees the correct placement in a 256-member array") {

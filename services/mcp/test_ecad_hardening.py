@@ -28,6 +28,9 @@ from services.mcp.ecad_tools import register_ecad_tools
 @pytest.fixture(autouse=True)
 def _isolated_ecad_workspace(monkeypatch, tmp_path):
     monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    # Only the boards of this test: heavy work first saves every open board, and the hundred
+    # that other test files leave open took 6 s, longer than a test here waits for the work.
+    monkeypatch.setattr(esess, "_by_id", {})
 
 
 class _StubMCP:

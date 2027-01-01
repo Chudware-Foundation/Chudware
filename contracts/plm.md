@@ -801,3 +801,70 @@ loads.
   `account_id`; readers ignore it.
 - The live-session participant identity changes in lockstep and is versioned
   there: `aicad.plm-live/2` ([`plm_live.md`](plm_live.md)).
+
+## Appendix J — releases in the timeline (additive, 2026-12)
+
+All fields here are new and optional; the schema string stays `aicad.plm/1`.
+
+- A release is written as two commits: the frozen revision, then a pin that records
+  that commit's id in the manifest. `plm_history` and `plm_overview.recent_entries`
+  return the first and leave out the pin, so one release is one entry and `limit`
+  counts entries the caller sees. `plm_version_graph` still returns both, the second
+  with `pin:true`.
+- A `kind:"release"` entry carries `release:{item_id, rev, path}`: the item and the
+  revision that became released at that commit. It is absent when neither can be
+  determined.
+- `plm_history {commit}` returns that one entry with `changes:[{item_id, path, kind,
+  doc_type, summary}]`, the items it changed, sorted by path. With an `item_id`, only
+  that item is listed.
+- Each `plm_item_list` row carries `releases:[{rev, commit, released_at, lifecycle}]`,
+  oldest first. An item with no release has an empty list.
+
+## Appendix K — working with branches (additive, 2026-12)
+
+Appendix C recorded that branches exist. This one settles how working on them behaves, now
+that the History page shows them as a graph.
+
+**K.1 Words.** §8.1 keeps version-control words out of the interface. One surface is exempt:
+the **Graph** view of the History page, its dialogs, and the errors they show, where *branch*,
+*merge* and a version's short id are what the user came for. The History list, and every other
+page, keep the §8.1 vocabulary. *Commit, HEAD, ref, stage, rebase, push* and *pull* stay out
+everywhere.
+
+**K.2 Nothing unsaved is lost.** `plm_branch_switch`, and a merge into the active branch, first
+save unsaved work as an `auto` entry on the branch it was done on (`saved: true` in the reply).
+`plm_branch_create {switch: true}` without `from` carries unsaved work onto the new branch
+instead. A save the released lock (§4) refuses also refuses the switch.
+
+**K.3 Working files follow.** A switch writes every tracked item (designs, documents and
+folders), removes tracked files the other branch does not have, leaves untracked files alone,
+and does not rewrite a file that is the same on both. If a file cannot be written the project
+stays on its branch with its files as they were: `{ok:false, reason:"write_failed"}`.
+
+**K.4 Merging.** An item only one side changed is taken whole. An item both changed is merged by
+element id; what both sides added under the same counted id (`f7`, `f7`) is kept twice, the
+source's under a fresh id, unless that id is mentioned inside a longer string. Pictures and save times never count as a change. New items come along, under
+`name (branch).ext` when the path is taken and with a fresh part number when theirs is. Tasks,
+issues and milestones merge by id, the later edit winning. An edit to an item the target has
+released since is a conflict (`reason:"released"`).
+
+| tool | request | success response |
+|---|---|---|
+| `plm_branch_create` | `{path, name, from?, switch?}` | adds `active`, `saved` when `switch` |
+| `plm_branch_merge` | `{path, src, dst?, preview?, choices?:{<item_id>:"src"\|"dst"}}` | adds `changes:[{item_id, path, kind, doc_type, summary, change}]`, `conflict_items:[{item_id, path, kind, doc_type, reason, parts:[name], choice}]`, `saved`, `preview` |
+| `plm_branch_delete` | `{path, name}` | `{ok, name}` |
+| `plm_version_diff` | `{path, to, from?}` | `{ok, from, to, changes:[…]}` |
+
+`change` is `A` (new), `M` (changed) or `D` (gone). `plm_version_diff` compares any two entries,
+on any branch; `from` defaults to the first parent of `to`. `dst` defaults to the active branch. `preview` changes nothing. A choice takes that side's whole
+version of the item; choosing `src` for a released item returns it to *In work*. A conflict
+without a choice keeps dst's side and is still returned in `conflicts` (C.6).
+
+**K.5 Deleting.** Only a branch whose every entry is also on another branch can be deleted
+(`reason:"not_merged"` otherwise), which keeps §8.3. The main line and the active branch stay.
+
+**K.6 Sharing.** Only `main` is shared. `plm_sync` on another branch answers
+`{ok:false, reason:"on_branch"}`: its history would become the shared project's latest version.
+
+**K.7 Every change of a design.** `plm_compare` adds `changes:[string]` for a CAD document: one
+plain-language line per change, without the cap `summary` has.

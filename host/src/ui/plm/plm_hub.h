@@ -9,7 +9,10 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json_fwd.hpp>
+
 struct AppState;
+struct ImFont;
 namespace core { struct RpcResult; }
 
 namespace ui {
@@ -24,12 +27,17 @@ std::string plmReason(const core::RpcResult& r);   // the machine reason code ("
 bool plmConfirmAction(const char* id, const char* label, const char* message, const char* confirm);
 
 enum class PlmPage {
-    Overview, Files, Versions, Compare, Releases, Planning, Issues, Team, Git, Graph, Settings, History
+    Overview, Files, Compare, Releases, Planning, Issues, Team, Git, Graph, Settings, History
 };
 
 // ---- cached row shapes (parsed from the plm_* envelopes) ----------------------
 
+struct PlmReleaseRow {
+    std::string rev, commit, releasedAt, lifecycle;   // lifecycle: Released | Superseded
+};
+
 struct PlmItemRow {
+    std::vector<PlmReleaseRow> releases;  // oldest first
     std::string itemId, path, kind, docType, partNumber, rev, lifecycle, workingRev;
     std::string change;                  // authoritative working-tree M/A/D/U status
     bool dirty = false;
@@ -37,18 +45,22 @@ struct PlmItemRow {
 
 struct PlmEntryRow {
     std::string commit, kind, scope, authoredAt, author, authorKind, message, summary;
+    std::string releaseItem, releasePath, releaseRev;  // what a release entry released ("" otherwise)
 };
+// What happened, in one line: "Released Base plate, rev A", else the note, else the summary.
+std::string plmEntryHeadline(const PlmEntryRow& e);
+PlmEntryRow plmParseEntry(const nlohmann::json& e);   // one entry of a plm_history reply
 
 struct PlmTaskRow {
-    std::string id, title, status, priority, assignee, milestoneId;
+    std::string id, title, status, priority, assignee, milestoneId, body;
 };
 
 struct PlmIssueRow {
-    std::string id, title, severity, state, assignee;
+    std::string id, title, severity, state, assignee, body;
 };
 
 struct PlmMilestoneRow {
-    std::string id, title, status, due;
+    std::string id, title, status, due, notes;
 };
 
 // One direct consumer from plm_where_used (derived, never stored — services/plm/whereused.py).
@@ -138,58 +150,40 @@ struct PlmGitRefRow {
 struct PlmOverview {
     int itemsCount = 0, dirtyCount = 0, openTasks = 0, openIssues = 0, openMilestones = 0;
     std::string aiMode;
+    std::string branch;                   // the branch being worked on
     std::vector<PlmItemRow>  dirtyItems;
     std::vector<PlmEntryRow> recent;
     std::vector<PlmTaskRow>  tasks;       // open tasks
     std::string nextMilestone;            // title of the next open milestone ("" = none)
+    std::string nextMilestoneDue;         // its due date, ISO ("" = none set)
 };
 
 struct PlmVersionRefRow {
     std::string type, name;
 };
 
-struct PlmVersionAuthorRow {
-    std::string kind, id, display;
-};
-
-struct PlmVersionAiRow {
-    std::string provider, model, runId;
-};
-
-struct PlmVersionReleaseRow {
-    std::string itemId, rev;
-};
-
 struct PlmVersionNodeRow {
-    std::string commit, kind, scope, authoredAt, message, summary, thumbnailRef;
+    PlmEntryRow entry;
     std::vector<std::string> parents;
-    PlmVersionAuthorRow author;
-    PlmVersionAiRow ai;
     std::vector<PlmVersionRefRow> refs;
-    PlmVersionReleaseRow release;
-    bool hasRelease = false;
     bool pin = false;
 };
 
 struct PlmVersionBranchRow {
-    std::string name, head, createdAt, from, mergeBase;
+    std::string name;
     bool current = false;
-    int ahead = 0, behind = 0;
+    int ahead = 0;      // versions it has and the active branch has not
 };
 
-struct PlmNamedVersionRow {
-    std::string name, commit, createdAt, author, message;
-};
+struct PlmNamedVersionRow { std::string name, message; };
 
-// versions (full commit DAG)
+// History page, Graph view: every version on every branch, newest first.
 struct PlmVersionsState {
-    int gen = -1;
+    int gen = -1, limit = 400;
     bool loading = false;
-    bool available = true;
     bool truncated = false;
-    std::string err, head, activeBranch, selected, compareSecond;
-    int scope = 2;  // 0 design | 1 planning | 2 all
-    char search[192] = {};
+    unsigned long long revision = 0;      // changes when the rows are replaced
+    std::string err, activeBranch, selected;
     std::vector<PlmVersionNodeRow> nodes;
     std::vector<PlmVersionBranchRow> branches;
     std::vector<PlmNamedVersionRow> versions;
@@ -197,6 +191,8 @@ struct PlmVersionsState {
 // ---- the hub state ------------------------------------------------------------
 
 struct PlmHubState {
+    ImFont*     titleFont = nullptr;      // box titles (AppState::fonts.h2, set by the shell)
+    ImFont*     numberFont = nullptr;     // large figures and page titles (fonts.h1)
     int         planningSection = 0;
     PlmPage     page = PlmPage::Overview;
     std::string projectDir;               // the folder currently shown (mirrors plmProjectPath)
@@ -215,10 +211,15 @@ struct PlmHubState {
     unsigned long long itemsRevision = 0; // changes only when the row vector is replaced
     unsigned long long filesViewRevision = 0;
     int filesViewFilter = -1, filesViewSort = -1;
+    bool filesViewDesc = false;
+    std::string filesViewQuery;
     std::vector<size_t> filesView;        // filtered/sorted indices, never dangling pointers
     std::string selectedItem;
-    int         kindFilter = 0;           // 0 = all; else index into a filter list
-    int         sortMode   = 0;           // Files sort: 0 name,1 type,2 rev,3 status,4 unsaved
+    int         kindFilter = 0;           // 0 all | 1 designs | 2 documents | 3 code
+    int         sortMode   = 0;           // Files sort: 0 name | 1 type | 2 status | 3 changed
+    bool        filesSortDesc = false;
+    bool        filesPictures = false;    // Files view: list, or a grid of pictures
+    char        filesQuery[128] = {};
 
     // history (History page)
     int         histGen = -1; bool histLoading = false; std::string histErr;
@@ -226,12 +227,15 @@ struct PlmHubState {
     std::string histItemFilter;           // item_id ("" = all items) — refetches server-side
     std::string histAuthorFilter;         // author display name ("" = anyone) — client-side
     int         histActor = 0;            // 0 all | 1 people | 2 AI — client-side
+    int         histKind = 0;             // 0 everything | 1 checkpoints | 2 releases — client-side
+    char        histSearch[128] = {};
     std::vector<PlmEntryRow> history;
     unsigned long long historyRevision = 0;
     std::string selectedEntry;
+    int         histView = 0;             // 0 list | 1 graph
 
     // where-used explorer (Files page) — cached consumers of one item
-    std::string wuTarget;                 // item whose consumers are shown ("" = closed)
+    std::string wuTarget;                 // item whose consumers are shown ("" = none)
     std::string wuFor;                    // item the cache was actually fetched for
     int         wuGen = -1; bool wuLoading = false; std::string wuErr;
     std::vector<PlmWhereUsedRow> wuRows;
@@ -311,8 +315,6 @@ struct PlmHubState {
     char        linkName[128] = {};
     char        linkCheckout[512] = {};  // optional local checkout of the linked repo
     char        prefixBuf[64] = {};
-    char        msEditTitle[160] = {};   // milestone inline-edit buffers
-    char        msEditDue[32] = {};
     std::string msEditId;                // milestone currently being edited ("" = none)
 };
 
@@ -325,9 +327,6 @@ extern PlmHubState g_plmHub;
 // each one now forwards to ui::kit — the Project Hub paints no header, empty state,
 // chip or spinner of its own. Defined in plm_workspace.cpp.
 
-// A background-only row pill. Unlike ui::kit::row it does NOT reserve or hit-test the
-// row: the caller draws the content from the same cursor and owns the interaction.
-void plmRowPill(bool sel = false, float rows = 1.0f);
 // Accent title with an optional atlas icon lined up to its left. No underline and no
 // baked trailing gap — callers place the gap beneath deliberately.
 void plmSectionHeader(const char* label, const char* icon = nullptr);
@@ -355,6 +354,12 @@ void        plmEnsureItems(AppState& st);
 void        plmEnsureHistory(AppState& st);
 void        plmEnsureWhereUsed(AppState& st);   // fetches for g_plmHub.wuTarget
 void        plmEnsureVersionGraph(AppState& st);
+void        plmSaveCheckpoint(AppState& st);    // with the note typed in checkpointMsg
+// Put the project back to an earlier version, recorded as a new one.
+void        plmRestoreProject(AppState& st, const std::string& commit);
+// Before the project's files are replaced: false, with a message that names them, while a
+// design that is open has edits not saved to its file yet.
+bool        plmDesignsAreSaved(AppState& st);
 void        plmEnsurePlanning(AppState& st);
 void        plmEnsureSettings(AppState& st);
 void        plmEnsureGit(AppState& st, bool details = true);
@@ -390,7 +395,7 @@ void plmLiveTick(AppState& st);
 
 // ---- page bodies (defined in plm_pages.cpp) -----------------------------------
 
-void plmDrawOverviewPage(AppState& st);
+void plmDrawOverviewPage(AppState& st);   // home_page.cpp
 void plmDrawFilesPage(AppState& st);
 void plmDrawHistoryPage(AppState& st);
 void plmDrawReleasesPage(AppState& st);
@@ -399,6 +404,5 @@ void plmDrawIssuesPage(AppState& st);
 void plmDrawTeamPage(AppState& st);
 void plmDrawGitPage(AppState& st);
 void plmDrawSettingsPage(AppState& st);
-void plmDrawVersionsPage(AppState& st);
 
 }  // namespace ui

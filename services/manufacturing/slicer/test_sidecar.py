@@ -215,10 +215,12 @@ def test_stdout_ceiling_is_terminal_and_named(tmp_path: Path) -> None:
 def test_timeout_kills_the_entire_process_group_without_orphan(tmp_path: Path) -> None:
     script = tmp_path / "hang.py"
     script.write_text(
-        "import pathlib, signal, subprocess, sys, time\n"
+        "import os, pathlib, signal, subprocess, sys, time\n"
         "child=subprocess.Popen([sys.executable, '-c', "
         "\"import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)\"])\n"
-        "pathlib.Path('child.pid').write_text(str(child.pid), encoding='ascii')\n"
+        # Renamed into place, so the file is never there without its number.
+        "pathlib.Path('child.tmp').write_text(str(child.pid), encoding='ascii')\n"
+        "os.replace('child.tmp', 'child.pid')\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "time.sleep(60)\n",
         encoding="utf-8",
@@ -228,7 +230,7 @@ def test_timeout_kills_the_entire_process_group_without_orphan(tmp_path: Path) -
         request,
         tmp_path / "work-timeout",
         binary=script,
-        timeout_s=0.1,
+        timeout_s=3.0,  # a busy machine needs this long to start both interpreters
     )
     assert isinstance(result, SliceRefusal)
     assert result.code == "slicer_timeout"

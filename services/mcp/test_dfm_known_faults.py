@@ -181,6 +181,44 @@ def test_a_drafted_cup_releases_from_both_mold_halves():
     assert rows["boss_wall_ratio"]["status"] == "not_applicable", rows["boss_wall_ratio"]
 
 
+def test_only_the_cam_job_of_the_checked_part_supplies_the_cutter(monkeypatch, tmp_path):
+    from services.mcp import cam_tools, dfm_rows_machining as machining
+    from services.mcp.dfm_common import DfmContext
+
+    docs = [cb.call("doc_new", {"kind": "part", "name": name, "internal": True})["doc_id"] for name in "ab"]
+    mine, other = docs
+    monkeypatch.setitem(cam_tools._CAM, "doc_id", None)
+
+    def cutter(doc, **more):
+        tool = machining._cam_tool(DfmContext(doc, "cnc_mill", {}, [0, 0, 1], "default", **more))
+        return tool and tool["diameter"]
+
+    def job(**params):
+        cam_tools._CAM["doc_id"] = cb.call("cam_new", {"name": "job", **params})["doc_id"]
+        docs.append(cam_tools._CAM["doc_id"])
+        cam_tools.add_tool_from_dict({"number": 1, "type": "endmill_flat", "diameter": 6})
+
+    try:
+        job(part={"doc_id": mine})
+        assert cutter(mine) == 6
+        assert cutter(other) is None
+        assert cutter("copy", part_id=mine) == 6, "a fix tried on a copy keeps the part's cutter"
+        # A narrow pocket is judged by its own part's cutter, whatever job is open.
+        _result, rows = check([box(60, 40, 40), box(30, 4, 30, (0, 0, 5), **CUT)], "cnc_mill")
+        assert rows["pocket_depth_width"]["status"] == "warn", rows["pocket_depth_width"]
+        job()
+        assert cutter(mine) is None, "a job without a part says nothing about this one"
+
+        path = str(tmp_path / "mine.step+")
+        cb.call("doc_save", {"doc_id": mine, "path": path})
+        for part in ({"path": path}, {"path": str(tmp_path / "gone.step+")}, None):
+            assert machining._machines(part, mine) is (part == {"path": path})
+        assert not machining._machines({"path": path}, other)
+    finally:
+        for doc in docs:
+            cb.call("doc_close", {"doc_id": doc})
+
+
 def test_what_could_not_be_judged_is_named_with_what_to_pass():
     result, rows = check([box(60, 40, 20), box(30, 20, 10, (0, 0, 5), **CUT), fillet(4, [
         {"of": "edge", "parallel": "z", "near": [x, y, 5], "count": 1} for x in (15, -15) for y in (10, -10)])],

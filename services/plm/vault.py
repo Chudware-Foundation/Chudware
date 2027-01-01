@@ -419,6 +419,10 @@ class Vault:
         difference emits entries from before the item existed, which cannot be
         diffed at all. The oldest surviving entry is therefore the item's
         creation, and every adjacent pair is a valid compare pair.
+
+        A release is stored as two commits (the frozen revision, then the pin that
+        records its id). It is one event, so only the first is an entry, and that
+        entry carries ``release``: what was released and as which revision.
         """
         # The chain is walked lazily so a limited history stops decoding
         # commits as soon as it has its N entries: the scope filter runs on the
@@ -429,12 +433,14 @@ class Vault:
                 if (scope != "all"
                         and hist.scope_from_commit_message(cmeta["message"]) != scope):
                     continue
+                if self._is_release_pin(commit, cmeta):
+                    continue
                 yield commit, cmeta
 
         if item_id is None:
             entries: list[dict[str, Any]] = []
             for commit, cmeta in scoped_chain():
-                entries.append(self._entry_view_light(commit, meta=cmeta))
+                entries.append(self._timeline_entry(commit, meta=cmeta))
                 if limit is not None and len(entries) >= limit:
                     break
             return entries
@@ -464,12 +470,114 @@ class Vault:
             emit = cur_sig is not None and not (
                 parent is not None and parent_sig is not None and parent_sig == cur_sig)
             if emit:
-                entries.append(
-                    self._entry_view_light(commit, item_id=item_id, meta=cmeta))
+                entries.append(self._timeline_entry(commit, item_id=item_id, meta=cmeta))
                 if limit is not None and len(entries) >= limit:
                     break
             cur, cur_sig = parent, parent_sig
         return entries
+
+    def entry_detail(self, commit: str, item_id: str | None = None) -> dict[str, Any]:
+        """One timeline entry plus ``changes``: each item it changed, by name.
+
+        Separate from :meth:`history` because it reads every item's summary at the
+        commit, which a list of a hundred entries has no use for.
+        """
+        entry = self._timeline_entry(commit, item_id=item_id)
+        summaries = self._bind.child_blobs(commit, "items", "summary.txt")
+        changes = []
+        for item in self._manifest_at(commit).get("items", []):
+            text = summaries.get(item["item_id"], b"").decode("utf-8", "replace").strip()
+            if text in summarize.UNCHANGED or (item_id and item["item_id"] != item_id):
+                continue
+            changes.append({"item_id": item["item_id"], "path": item["path"],
+                            "kind": item["kind"], "doc_type": item.get("doc_type") or "",
+                            "summary": text})
+        entry["changes"] = sorted(changes, key=lambda c: c["path"].casefold())
+        return entry
+
+    def changes_between(self, older: str | None, newer: str) -> list[dict[str, Any]]:
+        """Each item that differs between two entries, on any branch; ``older`` None
+        compares with an empty project."""
+        try:
+            before = self._bind.read_tree(older) if older else {}
+            after = self._bind.read_tree(newer)
+        except KeyError:
+            raise VaultError("not_found", "that point in history could not be found")
+        return sorted((row for row in self.describe_changes(after, before) if row["change"]),
+                      key=lambda row: row["path"].casefold())
+
+    def describe_changes(self, tree: dict[str, bytes],
+                         before: dict[str, bytes]) -> list[dict[str, Any]]:
+        """Every item of *tree*, and every one only *before* has, with its change in words.
+
+        ``change`` is ``A`` (new), ``M`` (changed), ``D`` (gone) or empty.
+        """
+        def items(t: dict[str, bytes]) -> dict[str, dict[str, Any]]:
+            raw = t.get("manifest.json")
+            return {it["item_id"]: it for it in (manifest.loads_local(raw)["items"] if raw else [])}
+
+        def content(t: dict[str, bytes], iid: str) -> dict[str, bytes]:
+            doc = snapshot.item_prefix(iid) + "document.json"
+            # A design is its recipe; the picture beside it is redrawn on every save.
+            return {doc: t[doc]} if doc in t else generic_snapshot.head_content(iid, t)
+
+        now, then = items(tree), items(before)
+        rows = []
+        for iid, it in {**then, **now}.items():
+            new = content(tree, iid) if iid in now else {}
+            old = content(before, iid) if iid in then else {}
+            change = "" if new == old else "A" if not old else "D" if not new else "M"
+            doc = snapshot.item_prefix(iid) + "document.json"
+            if change == "D":
+                text = f"Deleted {Path(it['path']).name}."
+            elif not new:
+                text = ""
+            elif doc in new:
+                text = self._item_summary(old.get(doc), new[doc], it["path"])
+            else:
+                text = generic_snapshot.summarize(it, old, new)
+            rows.append({"item_id": iid, "path": it["path"], "kind": it["kind"],
+                         "doc_type": it.get("doc_type") or "", "summary": text,
+                         "change": change})
+        return rows
+
+    def _manifest_at(self, commit: str) -> dict[str, Any]:
+        raw = self._bind.read_blob_at(commit, "manifest.json")
+        return manifest.loads_local(raw) if raw else {"items": []}
+
+    def _is_release_pin(self, commit: str, cmeta: dict[str, Any]) -> bool:
+        """Whether *commit* only records a release's id and is no event of its own."""
+        message = cmeta["message"]
+        if hist.pin_from_commit_message(message):
+            return True
+        # Vaults from before the pin trailer: a release that touched no item.
+        parents = cmeta["parents"]
+        return (hist.kind_from_commit_message(message) == hist.KIND_RELEASE
+                and len(parents) == 1
+                and self._bind.entry_at(commit, "items") == self._bind.entry_at(parents[0], "items"))
+
+    def _timeline_entry(self, commit: str, *, item_id: str | None = None,
+                        meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        cmeta = meta if meta is not None else self._bind.commit_meta(commit)
+        entry = self._entry_view_light(commit, item_id=item_id, meta=cmeta)
+        if entry["kind"] == hist.KIND_RELEASE:
+            released = self._released_at(commit, cmeta["parents"])
+            if released is not None:
+                entry["release"] = released
+        return entry
+
+    def _released_at(self, commit: str, parents: list[str]) -> dict[str, str] | None:
+        """The item and revision that first appear as released at *commit*."""
+        def revs(m: dict[str, Any]) -> dict[tuple[str, str], str]:
+            return {(it["item_id"], rr["rev"]): it["path"]
+                    for it in m.get("items", [])
+                    for rr in it.get("released_revs", []) or []}
+
+        before = revs(self._manifest_at(parents[0])) if parents else {}
+        for key, path in revs(self._manifest_at(commit)).items():
+            if key not in before:
+                return {"item_id": key[0], "rev": key[1], "path": path}
+        return None
 
 
     # -- writing -----------------------------------------------------------
@@ -606,7 +714,8 @@ class Vault:
             out = items_mod.start_new_rev(m, item_id)
         except items_mod.ItemRuleError as e:
             raise VaultError(e.reason, e.hint)
-        self._commit_manifest_change(m)
+        self._commit_manifest_change(
+            m, message=f'Started rev {out["working_rev"]} of {Path(out["item"]["path"]).stem}')
         return {"item": items_mod.item_view(out["item"]),
                 "working_rev": out["working_rev"]}
 
@@ -853,6 +962,8 @@ class Vault:
     def overview(self, *, mine: dict[str, Any] | None = None) -> dict[str, Any]:
         """One round trip for the hub dashboard: unsaved items, recent design
         activity, open tasks/issues, and the next milestone."""
+        from services.plm import branches as branches_mod
+
         m = self.manifest()
         dirty = self._dirty_items(m)
         head = self._bind.head_commit()
@@ -876,6 +987,7 @@ class Vault:
         return {
             "head": head,
             "ai_mode": m.get("ai_mode", "assisted"),
+            "branch": branches_mod.active_branch(self),
             "dirty_items": [items_mod.item_view(it) for d in dirty
                             if (it := manifest.find_item(m, d)) is not None],
             "recent_entries": self.history(limit=5, scope=hist.SCOPE_DESIGN),
@@ -908,7 +1020,8 @@ class Vault:
             scope=scope)
         return self._bind.commit_tree(files, emeta)
 
-    def _commit_manifest_change(self, m: dict[str, Any], *, remote_repair: bool = False) -> str:
+    def _commit_manifest_change(self, m: dict[str, Any], *, message: str = "",
+                                remote_repair: bool = False) -> str:
         """Record a manifest change; only explicit remote replacement may repair.
 
         Unreplaced unsafe profiles are stored disabled, with no destination.
@@ -920,10 +1033,10 @@ class Vault:
             for profile in m["remotes"]:
                 if profile.pop("credential_repair_required", False):
                     profile["url"] = None
-        files = self._explode_project_into_shadow(m, kind=hist.KIND_AUTO, message="")
+        files = self._explode_project_into_shadow(m, kind=hist.KIND_AUTO, message=message)
         author = _user_author()
         emeta = gitbind.EntryMeta(
-            kind=hist.KIND_AUTO, message="",
+            kind=hist.KIND_AUTO, message=message,
             author_name=author["display"], author_email=f'{author["id"]}@aicad.local',
         )
         commit = self._bind.commit_tree(files, emeta)
@@ -1010,10 +1123,11 @@ class Vault:
         return self.save(hist.KIND_RESTORE, message=f"Restored to {when}", item_id=item_id)
 
     def _readable_when(self, commit: str) -> str:
-        """A plain-language description of a history point (no hash surfaced)."""
+        """A plain-language description of a history point (no hash surfaced), in local
+        time like the History page."""
         try:
             cmeta = self._bind.commit_meta(commit)
-            return time.strftime("%d %b %Y, %H:%M", time.gmtime(cmeta["authored_at"]))
+            return time.strftime("%d %b %Y, %H:%M", time.localtime(cmeta["authored_at"]))
         except Exception:
             return "an earlier version"
 
@@ -1121,9 +1235,16 @@ class Vault:
         from services.plm import branches as branches_mod
         return branches_mod.switch_branch(self, name)
 
-    def branch_merge(self, src: str, dst: str, *, message: str = "") -> dict[str, Any]:
+    def branch_merge(self, src: str, dst: str = "", *, message: str = "",
+                     preview: bool = False,
+                     choices: dict[str, str] | None = None) -> dict[str, Any]:
         from services.plm import branches as branches_mod
-        return branches_mod.merge_branches(self, src, dst, message=message)
+        return branches_mod.merge_branches(
+            self, src, dst, message=message, preview=preview, choices=choices)
+
+    def branch_delete(self, name: str) -> dict[str, Any]:
+        from services.plm import branches as branches_mod
+        return branches_mod.delete_branch(self, name)
 
     def active_branch(self) -> str:
         from services.plm import branches as branches_mod
@@ -1176,6 +1297,7 @@ class Vault:
                     if commit:
                         release_by_commit[commit] = {
                             "item_id": item.get("item_id", ""),
+                            "path": item.get("path", ""),
                             "rev": released.get("rev", ""),
                         }
                         decorations.setdefault(commit, []).append(
@@ -1208,7 +1330,9 @@ class Vault:
                 },
                 "parents": parents,
                 "refs": decorations.get(commit, []),
-                "release": release_by_commit.get(commit),
+                # The manifest knows only what was released on this branch.
+                "release": {**(entry.get("release") or {}),
+                            **release_by_commit.get(commit, {})} or None,
                 "pin": pin,
             })
         return {

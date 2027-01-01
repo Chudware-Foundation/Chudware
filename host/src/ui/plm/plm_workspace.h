@@ -14,14 +14,17 @@ void drawPlmWorkspace(AppState& st);
 // Select a hub page (used by the CHUDWARE_SHOT=git headless capture).
 void plmSelectGitPage();
 void plmSelectPlanningPage();
+void plmSelectPlanningSection(int section);   // 0 tasks, 1 issues, 2 milestones
 void plmSelectTeamPage();
 void plmSelectOverviewPage();
 void plmSelectFilesPage();
+void plmSelectItem(const char* relPath);   // a file by its project-relative path, on Files
 void plmSelectHistoryPage();
-void plmSelectVersionsPage();
+void plmSelectHistoryGraph();
 void plmSelectGraphPage();
 void plmSelectComparePage();
 void plmSelectReleasesPage();
+void plmSelectSettingsPage();
 
 // Start (or restart) the Project Hub guided tour band — also lets a headless
 // shot force the tour on without clicking through onboarding.

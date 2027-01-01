@@ -308,6 +308,12 @@ if(CHUDWARE_WITH_OCL)
   # Third-party code: build it as upstream wrote it, without our warning flags.
   if(MSVC)
     target_compile_options(chudware_ocl PRIVATE /w)
+    # MSVC 19.52 (Visual Studio 2026) drops the inner loop of Weave::face_traverse when it
+    # optimizes this file, so every waterline runs forever; 19.44 compiles it correctly. The
+    # file only walks the finished graph: unoptimized, a waterline takes as long as before.
+    if(MSVC_VERSION GREATER 1944)
+      set_property(SOURCE "${_ocl_src}/algo/weave.cpp" APPEND PROPERTY COMPILE_OPTIONS /Od)
+    endif()
   else()
     target_compile_options(chudware_ocl PRIVATE -w)
   endif()
@@ -1509,6 +1515,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
     geom/minimum_distance.cpp
+    geom/mirror_lines.cpp
     geom/hull_gap.cpp
     geom/edge_analysis.cpp
     geom/features.cpp
@@ -3024,7 +3031,7 @@ if(TARGET test_nsolve)
   if(NOT CHUDWARE_DEVELOPER_BUILD)
     foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
             import_roundtrip export_assembly insert_component interference mesh_reference
-            simulate_motion cam_extract parts_place)
+            simulate_motion cam_extract parts_place formats_registry)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()
