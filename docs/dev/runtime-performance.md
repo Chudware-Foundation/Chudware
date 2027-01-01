@@ -245,14 +245,14 @@ it. That took about five searches over the whole surface for each sample. Every 
 touches both points, so one search for the smallest of these balls finds where the shrinking ball must end. Where several
 samples are about equally near, as in bores and balls, the order of the steps decides, and the shrinking ball still runs.
 The samples are also measured along a space-filling curve, so each search starts from the wall that the previous one
-found. In total 719 studies, each of 0.3 s or more, take 1,617 s of processor time instead of 2,681 s. Rings gain the
-least: the worst one takes 9% longer.
+found. About 700 tool calls that measured for 0.3 s or more on real and generated parts spent 1,617 s of processor time there
+instead of 2,681 s. Rings gain the least: the worst one takes 9% longer.
 
 | Imported STEP file, processor seconds on Linux | Before | After |
 |---|---:|---:|
-| `wall_thickness`, 20 bodies | 41.9 | 23.2 |
-| `wall_thickness`, large part | 25.7 | 16.4 |
-| `dfm_check` for milling, 20 bodies | 42.0 | 23.4 |
+| `wall_thickness`, 20 bodies | 41.6 | 23.2 |
+| `wall_thickness`, large part | 25.6 | 16.3 |
+| `dfm_check` for milling, 20 bodies | 42.1 | 23.4 |
 | `dfm_check` for FDM, many trial fixes | 25.2 | 17.0 |
 
 The thicknesses, the points across and the order of the samples are the same to the last bit. A change to this search has
