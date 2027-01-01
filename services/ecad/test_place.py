@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import random
 import subprocess
 import sys
 import time
@@ -28,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from services.mcp import core_bridge as _cb
-from services.ecad import schema
+from services.ecad import drc, place, schema
 from services.ecad.library.starter import FOOTPRINTS
 from services.ecad.place import (
     _DECAP_MAX_RADIUS_MM,
@@ -439,6 +440,70 @@ def test_autoplace_session_writeback():
     cy = [v for v in run_dfm(sess.doc) if v.get("rule") == "courtyard_overlap"]
     assert cy == []
     esess.close_session(sess.doc_id)
+
+
+def _first_free_on_spiral(cx, cy, rel, sides, placed, seed, key, bbox, overhang, pad_rel, edge):
+    """The same search written out: every position in order against every placed part."""
+    phase = ((place._stable_hash(seed, key) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
+    walls = [other for other, other_sides in placed if sides & other_sides]
+    outside = None
+    for ring in range(81):  # the boards and parts here are small: 40 mm is far past them
+        n = max(6, int(round(2.0 * math.pi * ring))) if ring else 1
+        for k in range(n):
+            ang = phase + (2.0 * math.pi * k) / n
+            x, y = cx + ring * 0.5 * math.cos(ang), cy + ring * 0.5 * math.sin(ang)
+            box = place._box_at(rel, x, y)
+            if any(place._boxes_overlap(box, other) for other in walls):
+                continue
+            if place._fits((rel, pad_rel), x, y, bbox, edge, overhang):
+                return x, y
+            outside = outside or (x, y)
+    return outside
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_free_spot_is_the_first_one_on_the_spiral(seed):
+    rng = random.Random(seed)
+    size = rng.choice([4.0, 9.0, 15.0])
+    bbox = (10.0, -5.0, 10.0 + size, -5.0 + size * rng.uniform(0.5, 1.5))
+    # whole and half millimetres, so that parts often touch exactly
+    def num(lo, hi):
+        return rng.randint(int(lo * 2), int(hi * 2)) / 2 if seed % 2 else rng.uniform(lo, hi)
+    top, both = frozenset(("top",)), frozenset(("top", "bottom"))
+    placed = []
+    for i in range(rng.randint(5, 20)):
+        w, h = num(0.5, 4), num(0.5, 4)
+        rel = (-w, -h, num(0.5, 4), h)
+        pads = rng.choice([None, (-w / 2, -h / 2, rel[2] / 2, h / 2)])
+        sides = rng.choice([top, top, frozenset(("bottom",)), both])
+        at = (num(bbox[0], bbox[2]), num(bbox[1], bbox[3]))
+        args = (*at, rel, sides, placed, seed, f"fp{i}", bbox)
+        options = dict(overhang=rng.random() < 0.3, pad_rel=pads, edge=rng.choice([0.0, 0.3]))
+        got = place._find_free(*args, **options)
+        assert got == _first_free_on_spiral(*args, **options)
+        placed.append((place._box_at(rel, *got), sides))
+
+
+def test_large_boards_do_not_test_every_position_against_every_part(monkeypatch):
+    board = schema.new_board("many")
+    board["footprints"] = [_fp_from_lib("Resistor_SMD:R_1206", f"R{i}", "1k", "Device:R",
+                                        {"1": "GND", "2": f"N{i}"}) for i in range(150)]
+    _add_nets(board, *(f"N{i}" for i in range(150)))
+    calls = {"box": 0, "dist": 0}
+    overlap, dist = place._boxes_overlap, drc._dist
+
+    def count(name, fn):
+        def counted(*args):
+            calls[name] += 1
+            return fn(*args)
+        return counted
+
+    monkeypatch.setattr(place, "_boxes_overlap", count("box", overlap))
+    monkeypatch.setattr(drc, "_dist", count("dist", dist))
+    report = place_board(board)["report"]
+    assert report["overlaps"] == 0
+    assert calls["box"] < 150 * 150 * 2
+    assert calls["dist"] < 150 * 150 * 2
 
 
 def test_public_signature():

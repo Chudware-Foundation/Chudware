@@ -1451,6 +1451,56 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
 
+### Placing parts on a board
+
+`services/ecad/place.py` seats each part at the first free position of a spiral
+around its target. It tried every position against every part already placed, so
+a crowded board of 100 parts took 143 million box tests in Python. Now arrays
+rule positions out, one placed part at a time, by a margin above their rounding.
+What is left goes through the exact test in the same order, so the same position
+wins. Once a free position off the board is known, the search also ends where the
+board is out of reach. `drc.ratsnest` measured every pair of terminals again for
+each airwire; each terminal outside the tree now keeps its nearest one inside.
+
+CPU seconds in `place_board` on generated boards: mixed packages (left) and
+equal resistors with few nets (right).
+
+| Parts | Mixed before | Mixed after | Resistors before | Resistors after |
+|---:|---:|---:|---:|---:|
+| 50 | 0.27 | 0.03 | 0.16 | 0.02 |
+| 100 | 29 | 0.15 | 14.8 | 0.10 |
+| 200 | 348 | 0.5 | 340 | 0.5 |
+| 400 | not run | 2.3 | not run | 2.5 |
+
+Another board of 100 parts, with 190 pads on the ground net, went from 7.4 to
+0.14 s. 330 boards of 5 to 60 parts, with fixed parts, holes, keepouts, parts
+on both sides and outlines too small for them, came out identical, as did the
+routed documents and saved files of the whole flow. Routing is now what takes
+the time from 100 connected parts on.
+
+### Placing many symbols in one call
+
+`ecad_place_symbol` applies each symbol of a batch as its own edit, so each is an
+undo step with its own revision, and a bad entry leaves the others in place. For
+each one it also read the whole schematic back four times and wrote the recovery
+snapshot besides the file. `ecad_session.batch` now leaves the reading back and the
+snapshot to the end. The check before an edit asks for the status only, and the pin
+list comes from the reply to the edit. Equal resistors, recovery snapshots on, CPU
+seconds of the process, median of three runs taken in turns (one at 400):
+
+| Symbols | Before | After |
+|---:|---:|---:|
+| 50 | 0.85 | 0.40 |
+| 100 | 2.7 | 1.1 |
+| 200 | 10.1 | 4.2 |
+| 400 | 41 | 18 |
+
+The file is still saved after each symbol. Saving is what gives a symbol its KiCad
+UUID, and the undo steps keep the UUIDs the document had when they were taken: with
+one save at the end, undoing one symbol gave all the others new UUIDs in the file,
+which breaks their links to the board. Making the batch linear needs an engine call
+that applies the operations as separate undo steps and replies once.
+
 ### Power check of a filled board
 
 `ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
