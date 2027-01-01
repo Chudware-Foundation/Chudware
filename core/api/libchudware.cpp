@@ -2642,7 +2642,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 return emit(chudware::doc::doc_clear_history(params.value("doc_id", std::string())),
                             out_json, 0);
             if (m == "doc_tree")
-                return emit(chudware::doc::doc_tree(params.value("doc_id", std::string())), out_json, 0);
+                return emit(chudware::doc::doc_tree(params.value("doc_id", std::string()),
+                                                    params.value("keys", json(nullptr))),
+                            out_json, 0);
             if (m == "doc_mesh_ref_add")
                 return emit(chudware::doc::doc_mesh_ref_add(
                                 params.value("doc_id", std::string()), params), out_json, 0);
@@ -2662,7 +2664,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 return emit(chudware::doc::doc_rebuild(params.value("doc_id", std::string())), out_json, 0);
             if (m == "doc_activate")
                 return emit(chudware::doc::doc_activate(params.value("doc_id", std::string()),
-                                                        params.value("with_exact", true)),
+                                                        params.value("with_exact", true),
+                                                        params.value("with_tree", true)),
                             out_json, 0);
             if (m == "doc_solve_mates")
                 return emit(chudware::doc::doc_solve_mates(

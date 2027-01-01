@@ -737,6 +737,34 @@ def test_assembly_caption_names_the_components_seen_and_the_one_behind(assembly_
     assert f"NOT VISIBLE from this camera: {ids[0]}" in side and "B-rep face(s)" not in side
 
 
+def test_pictures_do_not_fetch_the_mates(block, assembly_pair, monkeypatch):
+    """The stored mates can be megabytes, and every view asks for the names and the mesh handle."""
+    doc, ids, tools = assembly_pair
+    call = cc.cb.call
+    top = next(f for f in block[1] if f["side"] == "top")
+    call("doc_apply_ops", {"doc_id": doc, "ops": [{"op": "asm_add_mate", "mate": {
+        "type": "parallel", "refs": [{"component": i, "selector": top} for i in ids]}}]})
+    full = call("doc_activate", {"doc_id": doc})
+    assert full["tree"]["mates"]
+    short = call("doc_activate", {"doc_id": doc, "with_tree": False})
+    assert {**short, "tree": full["tree"]} == full
+    some = call("doc_tree", {"doc_id": doc, "keys": ["components", "unknown"]})
+    assert some["tree"] == {"components": full["tree"]["components"]}
+    assert some["revision"] == full["revision"]
+    with_mates = []
+
+    def spy(method, params=None, *args, **kwargs):
+        reply = call(method, params, *args, **kwargs)
+        if method in ("doc_activate", "doc_tree") and (reply.get("tree") or {}).get("mates"):
+            with_mates.append((method, params))
+        return reply
+
+    monkeypatch.setattr(cc.cb, "call", spy)
+    tools["render_views"](doc_id=doc, views=["iso", "top"])
+    tools["render_part"](doc_id=doc, view="iso", annotate=True)
+    assert with_mates == []
+
+
 def test_hidden_components_are_absent_from_images_depth_and_planning(assembly_pair):
     from pathlib import Path
 
