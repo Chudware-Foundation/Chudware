@@ -429,6 +429,16 @@ Memory in use, and anonymous and shared memory after `malloc_trim`, of one engin
 | Save | 757 | 331 | 876 | 540 |
 | 20 undos | 762 | 336 | 915 | 618 |
 
+The released Linux daemon uses tcmalloc. Anonymous and shared memory of such a daemon in MB, 24 at the start, with no
+trimming by hand:
+
+| Step | 324 holes, before | After | 900 holes, before | After |
+|---|---:|---:|---:|---:|
+| All holes in one batch | 114 | 96 | 425-428 | 285-287 |
+| Further holes, one by one (25 and 20) | 300 | 192 | 809-820 | 430-448 |
+| Save | 328 | 202-208 | 1,130 | 629 |
+| Back to the first state and forward again | 327 | 209-215 | 1,133 | 632-638 |
+
 The batch gained from the owner tables: each of the 900 states has one with a row for every face and edge.
 Most of what it still keeps is the topology of those states, which an edit in the middle starts from.
 
@@ -436,8 +446,8 @@ An edit takes as long as before, 440 ms of CPU time. An undo or redo took 190 ms
 it may have to make a mesh again: it no longer integrates the volume of a body that an earlier build measured.
 
 Meshes are only taken off while nobody can read shapes without the document's lock (`UnlockedShapeUse`): a recovery
-save, a dry run, a drawing, or a build that was given up. 360 random histories of up to 40 steps gave the same replies,
-display meshes and saved files as before, 200 of them with a budget of zero.
+save, a dry run, a drawing, or a build that was given up. 420 random histories of up to 40 steps gave the same replies,
+display meshes and saved files as before, 260 of them with a budget of zero.
 
 Only flat faces with many edge nodes gain. Curved faces keep their meshes, which take the full meshing time to make
 again: an imported part with many rounded faces keeps 7 MB for each hole drilled through it, as before.
