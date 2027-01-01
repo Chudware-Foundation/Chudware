@@ -1360,6 +1360,33 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
 
+### Placing parts on a board
+
+`services/ecad/place.py` seats each part at the first free position of a spiral
+around its target. It tried every position against every part already placed, so
+a crowded board of 100 parts took 143 million box tests in Python. Now arrays
+rule positions out, one placed part at a time, by a margin above their rounding.
+What is left goes through the exact test in the same order, so the same position
+wins. Once a free position off the board is known, the search also ends where the
+board is out of reach. `drc.ratsnest` measured every pair of terminals again for
+each airwire; each terminal outside the tree now keeps its nearest one inside.
+
+CPU seconds in `place_board` on generated boards: mixed packages (left) and
+equal resistors with few nets (right).
+
+| Parts | Mixed before | Mixed after | Resistors before | Resistors after |
+|---:|---:|---:|---:|---:|
+| 50 | 0.27 | 0.03 | 0.16 | 0.02 |
+| 100 | 29 | 0.15 | 14.8 | 0.10 |
+| 200 | 348 | 0.5 | 340 | 0.5 |
+| 400 | not run | 2.3 | not run | 2.5 |
+
+Another board of 100 parts, with 190 pads on the ground net, went from 7.4 to
+0.14 s. 330 boards of 5 to 60 parts, with fixed parts, holes, keepouts, parts
+on both sides and outlines too small for them, came out identical, as did the
+routed documents and saved files of the whole flow. Routing is now what takes
+the time from 100 connected parts on.
+
 ### KiCad catalog
 
 Three fresh processes per build ran `--kicad-catalog` in alternating

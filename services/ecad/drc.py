@@ -604,24 +604,24 @@ def ratsnest(board: dict) -> list[dict]:
                         best = (d, ta, tb)
             return best
 
-        # Prim's algorithm from the first representative (deterministic order).
-        in_tree = {reps[0]}
-        remaining = set(reps[1:])
-        while remaining:
-            best = (math.inf, None, None, None, None)  # (d, from_rep, to_rep, ta, tb)
-            for fr in sorted(in_tree, key=lambda r: min(t["id"] for t in comp[r])):
-                for to in sorted(remaining, key=lambda r: min(t["id"] for t in comp[r])):
-                    d, ta, tb = _comp_dist(fr, to)
-                    if d < best[0]:
-                        best = (d, fr, to, ta, tb)
-            _, fr, to, ta, tb = best
+        # Prim's algorithm from the first representative. Each component outside the tree keeps
+        # its nearest one inside; on equal distances the earlier components win.
+        nearest: dict[int, tuple] = {}  # index outside -> (d, index inside, ta, tb)
+        outside = list(range(1, len(reps)))
+        newest = 0
+        while outside:
+            for to in outside:
+                d, ta, tb = _comp_dist(reps[newest], reps[to])
+                if to not in nearest or (d, newest) < nearest[to][:2]:
+                    nearest[to] = (d, newest, ta, tb)
+            newest = min(outside, key=lambda i: (nearest[i][0], nearest[i][1], i))
+            _, _, ta, tb = nearest[newest]
             out.append({
                 "net": net,
                 "p1": [float(ta["at"][0]), float(ta["at"][1])],
                 "p2": [float(tb["at"][0]), float(tb["at"][1])],
             })
-            in_tree.add(to)
-            remaining.discard(to)
+            outside.remove(newest)
 
     # deterministic order
     out.sort(key=lambda a: (a["net"], a["p1"], a["p2"]))
