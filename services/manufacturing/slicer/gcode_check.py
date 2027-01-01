@@ -24,6 +24,8 @@ from scipy import ndimage
 from ..print_safety import UnsafePrintFile, validate_print_filename, validate_print_line
 
 _WORD = re.compile(r'([A-Za-z])\s*([-+]?(?:\d*\.\d+|\d+\.?\d*)(?:[eE][-+]?\d+)?)')
+# A move the way slicers write it, which is most of a file: it needs none of the checks below.
+_MOVE = re.compile(r'G[01]' + ''.join(rf'(?: {axis}-?(?:\d+\.?\d*|\.\d+))?' for axis in 'XYZEF') + r'\n?', re.ASCII)
 _EXCLUDED = ('Skirt', 'Brim', 'Wipe tower', 'Custom')
 _FLOATING_CLASSES = {
     'hard': ('Perimeter', 'External perimeter', 'Support material'),
@@ -91,8 +93,45 @@ def _disk(radius_squared):
     n = math.ceil(math.sqrt(radius_squared))
     if (2*n + 1)**2 > _MAX_KERNEL_SAMPLES:
         raise _AnalysisRefused(f'Morphology kernel exceeds {_MAX_KERNEL_SAMPLES} samples.')
-    y, x = np.ogrid[-n:n+1, -n:n+1]
-    return x*x + y*y <= radius_squared
+    return _reach(radius_squared)
+
+
+def _reach(radius_squared):
+    """How many cells a disk reaches to either side, in its middle row and each row farther out."""
+    return [math.isqrt(radius_squared - row*row) for row in range(math.isqrt(radius_squared) + 1)]
+
+
+def _grow(cells, reach):
+    """The cells within ``reach[k]`` columns of a set cell ``k`` rows away: ``ndimage.binary_dilation``
+    for a convex symmetric shape, done by shifting the whole grid, which is about 20 times faster."""
+    out = np.zeros_like(cells)
+    wide, width = cells.copy(), 0
+    for row in range(len(reach) - 1, -1, -1):
+        while width < reach[row]:
+            width += 1
+            wide[:, width:] |= cells[:, :-width]
+            wide[:, :-width] |= cells[:, width:]
+        rest = max(0, len(cells) - row)
+        out[row:] |= wide[:rest]
+        out[:rest] |= wide[row:]
+    return out
+
+
+def _beyond(cells, iy, ix, limit):
+    """Which samples lie farther than their ``limit`` in mm from every set cell."""
+    far = ~cells[iy, ix]
+    left = np.flatnonzero(far)
+    if not len(left) or not cells.any():
+        return far
+    distances = np.sqrt(np.arange(int((float(limit[left].max()) / _RES)**2) + 2)) * _RES
+    radii_squared = np.searchsorted(distances, limit[left], side='right') - 1
+    reach = None
+    for radius_squared in np.unique(radii_squared):
+        if reach != (reach := _reach(int(radius_squared))):
+            near = _grow(cells, reach)
+        selected = left[radii_squared == radius_squared]
+        far[selected] = ~near[iy[selected], ix[selected]]
+    return far
 
 
 def _refusal(error):
@@ -196,7 +235,9 @@ def parse_gcode(path, *, track_objects: bool = False) -> GcodeModel:
     untracked_roles = tuple(_EXCLUDED)
     with Path(path).open('r', encoding='utf-8-sig') as stream:
         for line_number, raw in enumerate(stream, 1):
-            validate_print_line(raw, line_number)
+            move = _MOVE.fullmatch(raw)
+            if not move:
+                validate_print_line(raw, line_number)
             line = raw.strip()
             if not line:
                 continue
@@ -243,12 +284,16 @@ def parse_gcode(path, *, track_objects: bool = False) -> GcodeModel:
                         model.print_time_s = sum(float(n) * {'d':86400, 'h':3600, 'm':60, 's':1}[unit]
                                                  for n, unit in re.findall(r'(\d+(?:\.\d+)?)\s*([dhms])', value))
                 continue
-            command = line.split(';', 1)[0].strip().upper()
-            match = re.match(r'^(?:N\d+\s*)?([GMT]\d+)\b', command)
-            if not match:
-                continue
-            code = match.group(1)
-            params = {k.upper(): float(v) for k, v in _WORD.findall(command[match.end():])}
+            if move:
+                code = raw[:2]
+                params = {word[0]: float(word[1:]) for word in line.split(' ')[1:]}
+            else:
+                command = line.split(';', 1)[0].strip().upper()
+                match = re.match(r'^(?:N\d+\s*)?([GMT]\d+)\b', command)
+                if not match:
+                    continue
+                code = match.group(1)
+                params = {k.upper(): float(v) for k, v in _WORD.findall(command[match.end():])}
             if code == 'G28':
                 axes = {axis for axis in 'XYZ' if re.search(r'\b' + axis, command[match.end():])}
                 homed.update(axes or set('XYZ'))
@@ -313,8 +358,8 @@ def parse_gcode(path, *, track_objects: bool = False) -> GcodeModel:
                     model.filament_mm += deposited
                     if model.first_extrusion_z is None and role != 'Custom':
                         model.first_extrusion_z = target[2]
-                    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip([xyz, *path], path)]
-                    length = sum(lengths)
+                    steps = [(a, b, math.hypot(b[0] - a[0], b[1] - a[1])) for a, b in zip([xyz, *path], path)]
+                    length = sum(part for _, _, part in steps) if len(steps) > 1 else steps[0][2]
                     if length > 1e-7:
                         type_id = type_ids.setdefault(role, len(type_ids))
                         model.by_type_mm[role] = model.by_type_mm.get(role, 0.0) + length
@@ -322,9 +367,9 @@ def parse_gcode(path, *, track_objects: bool = False) -> GcodeModel:
                         z = layer_z if layer_z is not None and role != 'Custom' else round(target[2], 5)
                         if role != 'Custom':
                             buffer = buffers.setdefault(z, array('f'))
-                            for a, b, part in zip([xyz, *path], path, lengths):
+                            for a, b, part in steps:
                                 if part > 1e-7:
-                                    buffer.extend((*a[:2], *b[:2], width, deposited * part / length, part, type_id))
+                                    buffer.extend((a[0], a[1], b[0], b[1], width, deposited * part / length, part, type_id))
                             heights.setdefault(z, layer_height)
                             extrusion_heights[z] = max(extrusion_heights.get(z,0.0),extrusion_height)
                 if track_objects and (target != xyz or len(path) > 1):
@@ -371,7 +416,7 @@ def _samples(segments, origin, shape):
             or np.any(lengths > _MAX_PATH_SAMPLES * (_RES * 0.75))):
         raise _AnalysisRefused('Extrusion path exceeds sampling budget.')
     counts = np.maximum(2, np.ceil(lengths / (_RES * 0.75)).astype(np.int64) + 1)
-    if sum(int(count) for count in counts) > _MAX_PATH_SAMPLES:
+    if int(counts.sum()) > _MAX_PATH_SAMPLES:
         raise _AnalysisRefused(f'Extrusion path exceeds {_MAX_PATH_SAMPLES} samples.')
     starts = np.cumsum(counts) - counts
     owners = np.repeat(np.arange(len(segments)), counts)
@@ -395,8 +440,7 @@ def _raster(segments, origin, shape):
         selected = sample_radii == radius_squared
         center = np.zeros(shape, dtype=bool)
         center[iy[selected], ix[selected]] = True
-        disk = _disk(int(radius_squared))
-        raster |= ndimage.binary_dilation(center, structure=disk)
+        raster |= _grow(center, _disk(int(radius_squared)))
     return raster
 
 
@@ -495,13 +539,12 @@ def _geometry(model):
         else:
             # Union of recent deposited strata, including contact interfaces.
             below = _raster(previous, origin, shape)
-            distance = ndimage.distance_transform_edt(~below) * _RES if below.any() else np.full(shape, np.inf)
             # One vectorized sampling/run pass covers every role. Roles have
             # different safety semantics; a support interface bridging its sparse
             # base must not be treated as a unsupported outer wall.
             iy, ix, owners = _samples(physical, origin, shape)
             if len(owners):
-                bad = distance[iy, ix] > physical[owners, 4] + _RES * 0.5
+                bad = _beyond(below, iy, ix, physical[owners, 4] + _RES * 0.5)
                 drop = bad & (physical[owners, 7].astype(int) == support_base_id)
                 if drop.any():
                     if layer.z <= _SUPPORT_DROP_MM + 1e-6:
@@ -511,10 +554,8 @@ def _geometry(model):
                                 if z >= layer.z - _SUPPORT_DROP_MM - 0.001]
                         deep_raster = (_raster(np.concatenate(deep), origin, shape) if deep
                                        else np.zeros(shape, dtype=bool))
-                        deep_distance = (ndimage.distance_transform_edt(~deep_raster) * _RES
-                                         if deep_raster.any() else np.full(shape, np.inf))
-                        bad[drop] = (deep_distance[iy[drop], ix[drop]]
-                                     > physical[owners[drop], 4] + _RES * 0.5)
+                        bad[drop] = _beyond(deep_raster, iy[drop], ix[drop],
+                                            physical[owners[drop], 4] + _RES * 0.5)
                 starts = np.r_[0, np.flatnonzero(np.diff(owners)) + 1]
                 counts = np.diff(np.r_[starts, len(owners)])
                 steps = physical[:, 6] / np.maximum(1, counts - 1)
@@ -555,7 +596,7 @@ def _geometry(model):
                         centers = np.zeros(shape, dtype=bool)
                         points = selected & (sample_radii == radius_squared)
                         centers[iy[points], ix[points]] = True
-                        mask |= ndimage.binary_dilation(centers, structure=_disk(int(radius_squared)))
+                        mask |= _grow(centers, _disk(int(radius_squared)))
                     area = float(mask.sum()) * _RES**2
                     if category not in class_masks:
                         class_masks[category] = mask
@@ -610,7 +651,7 @@ def _geometry(model):
         if len(support):
             mask = _raster(support, origin, shape)
             # Connect nearby sparse support traces into actual support islands.
-            mask = ndimage.binary_dilation(mask, iterations=8)
+            mask = _grow(mask, range(8, -1, -1))
             labels, count = ndimage.label(mask)
             slices = ndimage.find_objects(labels)
             for number, box in enumerate(slices, 1):
@@ -638,7 +679,9 @@ def _geometry(model):
     # Keep distinct worst islands, not fifty repeated layers of one tower.
     unique_towers = []
     for row in sorted(towers, key=lambda r: -r['slenderness']):
-        if not any(np.linalg.norm(np.array(row['centroid'][:2])-old['centroid'][:2]) < 3 for old in unique_towers):
+        x, y = row['centroid'][:2]
+        if not any(abs(old['centroid'][0]-x) < 4 and abs(old['centroid'][1]-y) < 4
+                   and np.linalg.norm(np.array([x, y])-old['centroid'][:2]) < 3 for old in unique_towers):
             unique_towers.append(row)
     return floating, unique_towers, first_area, floating_metrics
 

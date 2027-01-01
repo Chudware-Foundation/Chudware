@@ -123,6 +123,10 @@ struct ViewportHash {
         add(text.size());
         for (unsigned char c : text) add(c);
     }
+    template <typename T> void values(const std::vector<T>& values) {
+        add(values.size());
+        for (const T& v : values) add(v);
+    }
     void hit(const render::PickHit& hit) {
         add(hit.body_id); add(hit.kind); add(hit.topo_id);
     }
@@ -3450,8 +3454,39 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         if (st.idPass)
             st.idPass->setPassThroughBodies(renderer.mateGhosting()
                 ? mateBodies : std::array<uint32_t, 3>{});
-        // Reuse is deliberately restricted to the fully enumerated Model overlay path. Other
-        // workspaces, PM previews, 3D sketches, evaluate geometry, and drags redraw conservatively.
+        // Simulation overlays and the picks of an open form, collected before the reuse key below
+        // reads them. collectFlowResultLines may rebuild its cached stream/slice geometry and
+        // advance overlayGeneration(), so the generation is read after it.
+        const bool inSimulation = st.overlays && st.simManager &&
+            st.activeWorkspace == AppState::Workspace::Simulate;
+        const bool simPreview = inSimulation && st.simManager->previewActive(st);
+        const bool flowSetup = inSimulation && st.simManager->flowSetupActive(st);
+        const bool flowResult = inSimulation && st.simManager->flowResultLinesActive(st);
+        const bool conditions = inSimulation && st.simManager->conditionsShown(st);
+        std::vector<float> topoPreserveBox, topoExcludeBox;
+        std::vector<float> arrowSegs, inletSegs, outletSegs, arrowTris, weldSegs;
+        std::vector<ui::SimManager::FlowLineBatch> flowBatches;
+        static const std::vector<ui::SimManager::ConditionBatch> s_noConditions;
+        bool meshPreview = false;
+        if (simPreview) {
+            st.simManager->collectTopologyBoxes(topoPreserveBox, topoExcludeBox);
+            st.simManager->collectWeldSegments(weldSegs);
+            meshPreview = st.simManager->hasMeshPreview(st);
+        }
+        if (flowSetup)
+            st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, outletSegs, &arrowTris);
+        if (flowResult) st.simManager->collectFlowResultLines(st, flowBatches);
+        const auto& conditionBatches =
+            conditions ? st.simManager->collectConditionBatches(st) : s_noConditions;
+        if (st.overlays)
+            st.legendLineTop = flowBatches.empty() ? 0.0f : (float)st.simManager->flowLinesMaxSpeed();
+        std::vector<std::array<uint32_t, 3>> wellHits;
+        if (picking && st.propertyManager && st.propertyManager->active())
+            st.propertyManager->collectActiveWellHighlights(wellHits);
+        // Reuse is deliberately restricted to the fully enumerated overlay paths. Simulation scenes,
+        // toolpath playback, the exploded view, 3D sketches, evaluate geometry, and drags redraw
+        // conservatively. The preview of an open form changes only renderer state, which bumps
+        // contentEpoch.
         // A 2D sketch draws its own geometry on ImGui draw lists over the image; inside the 3D
         // frame it changes only renderer state (planes, orbit centre, framing), which bumps
         // contentEpoch, and the hover/selection overlays keyed below.
@@ -3463,10 +3498,12 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
              !st.evaluateDialogs->overlayHighlights().empty() ||
              st.evaluateDialogs->interferenceView().active ||
              st.evaluateDialogs->sectionDragActive() || showMirror);
-        const bool canReuseViewport = st.activeWorkspace == AppState::Workspace::Model &&
+        const bool canReuseViewport =
+            (st.activeWorkspace == AppState::Workspace::Model || inManufacture ||
+             st.activeWorkspace == AppState::Workspace::Simulate) &&
             !inSketch3d && !st.sketchPlanePickActive &&
-            !(st.propertyManager && st.propertyManager->active()) &&
             !s_pp.active && !s_dim.active && !s_asmDrag.active && s_sectionDragIdx < 0 &&
+            !(st.asmPanels && st.asmPanels->explodeDrawsOverlay()) &&
             !sceneActive && !ui::camSimHudActive() && !evaluateInk && !st.animActive &&
             !cameraAnimating() && !s_viewSelector.active();
         ViewportHash viewportOverlayKey;
@@ -3477,6 +3514,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         for (float p : st.pan) viewportOverlayKey.add(p);
         viewportOverlayKey.add(picking); viewportOverlayKey.add(ui::uiScale);
         viewportOverlayKey.add(reinterpret_cast<uintptr_t>(st.overlays));
+        viewportOverlayKey.add(st.overlays ? st.overlays->docGeneration() : 0);
         if (picking) {
             viewportOverlayKey.add(st.featureHighlightFaces.size());
             for (uint64_t face : st.featureHighlightFaces) viewportOverlayKey.add(face);
@@ -3487,6 +3525,44 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // These palette roles are consumed by the two overlays in this restricted path.
             for (float c : ui::palette.selectionHighlight) viewportOverlayKey.add(c);
             for (float c : ui::palette.hoverHighlight) viewportOverlayKey.add(c);
+            viewportOverlayKey.add(pmPreviewing);  // suppresses the feature highlight
+            viewportOverlayKey.add(wellHits.size());
+            for (const auto& hit : wellHits) viewportOverlayKey.add(hit);
+        }
+        viewportOverlayKey.add(st.activeWorkspace);
+        if (inSimulation) {
+            viewportOverlayKey.add(sceneDocumentScope);
+            viewportOverlayKey.add(st.simManager->overlayGeneration());
+            viewportOverlayKey.add(simPreview); viewportOverlayKey.add(meshPreview);
+            viewportOverlayKey.add(st.simManager->motionCollisionHighlightActive());
+            // The clear rect clips the flow overlays.
+            for (const ImVec2& corner : {clr0, clr1}) {
+                viewportOverlayKey.add(corner.x); viewportOverlayKey.add(corner.y);
+            }
+            for (const auto* values : {&topoPreserveBox, &topoExcludeBox, &weldSegs, &arrowSegs,
+                                       &inletSegs, &outletSegs, &arrowTris})
+                viewportOverlayKey.values(*values);
+            viewportOverlayKey.add(flowBatches.size());
+            for (const auto& batch : flowBatches) viewportOverlayKey.add(batch.segs);
+            viewportOverlayKey.add(conditionBatches.size());
+            for (const auto& batch : conditionBatches) {
+                viewportOverlayKey.add(batch.family);
+                viewportOverlayKey.add(batch.selected); viewportOverlayKey.add(batch.dimmed);
+                viewportOverlayKey.values(batch.geometry.segs);
+                viewportOverlayKey.values(batch.geometry.tris);
+                viewportOverlayKey.values(batch.faces);
+            }
+        }
+        if (picking && inManufacture) {
+            const ui::CamBackplot* backplot = ui::camActiveBackplot();
+            viewportOverlayKey.add(backplot ? backplot->generation : 0);
+            const std::vector<float>* stock = ui::camStockBoxSegments();
+            viewportOverlayKey.add(stock != nullptr);
+            if (stock) viewportOverlayKey.values(*stock);
+        }
+        if (st.activeWorkspace != AppState::Workspace::Model) {
+            // These overlays take many palette roles, and only a theme change touches them.
+            viewportOverlayKey.add(ui::palette);
         }
         static bool s_haveViewportFrame = false;
         static uint64_t s_viewportEpoch = 0, s_viewportOverlayKey = 0;
@@ -3555,29 +3631,6 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     st.overlays->drawFeatureHighlight(renderer.camera(), st.featureHighlightFaces);
                 }
             }
-            // Build the simulation CPU batches first: collectFlowResultLines may lazily rebuild its
-            // cached stream/slice geometry and advance overlayGeneration(). Capturing the generation
-            // afterwards ensures this frame's persistent GL buffers are keyed to the data drawn.
-            const bool inSimulation =
-                st.activeWorkspace == AppState::Workspace::Simulate && st.simManager;
-            const bool simPreview = inSimulation && st.simManager->previewActive(st);
-            const bool flowSetup = inSimulation && st.simManager->flowSetupActive(st);
-            const bool flowResult = inSimulation && st.simManager->flowResultLinesActive(st);
-            const bool conditions = inSimulation && st.simManager->conditionsShown(st);
-            std::vector<float> topoPreserveBox, topoExcludeBox;
-            std::vector<float> arrowSegs, inletSegs, outletSegs, arrowTris, weldSegs;
-            std::vector<ui::SimManager::FlowLineBatch> flowBatches;
-            bool meshPreview = false;
-            if (simPreview) {
-                st.simManager->collectTopologyBoxes(topoPreserveBox, topoExcludeBox);
-                st.simManager->collectWeldSegments(weldSegs);
-                meshPreview = st.simManager->hasMeshPreview(st);
-            }
-            if (flowSetup)
-                st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, outletSegs, &arrowTris);
-            if (flowResult) st.simManager->collectFlowResultLines(st, flowBatches);
-            st.legendLineTop = flowBatches.empty() ? 0.0f : (float)st.simManager->flowLinesMaxSpeed();
-
             const bool hasSimulationFrame = simPreview || conditions || flowSetup || flowResult || sceneActive;
             uint64_t simulationGeneration = 0;
             if (hasSimulationFrame) {
@@ -3605,7 +3658,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // up (a tint would change the colours of a result) and a sign per condition. The one
             // open in the pane stands out and the others step back.
             if (conditions) {
-                const auto& batches = st.simManager->collectConditionBatches(st);
+                const auto& batches = conditionBatches;
                 // A sign on the far side, or a moment inside a wall, shows faintly through the part.
                 // Not over a result, whose colours have to stay true.
                 if (simPreview) {
@@ -3909,14 +3962,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 for (const auto& it : st.selection.items()) selHits.push_back(it.hit);
                 // Highlight every pick in the active edge/face well, including when an edit
                 // preview fails. Stale topology after rebuilding is skipped by the overlay.
-                if (st.propertyManager && st.propertyManager->active()) {
-                    std::vector<std::array<uint32_t, 3>> wellHl;
-                    st.propertyManager->collectActiveWellHighlights(wellHl);
-                    for (const auto& h : wellHl) {
-                        render::PickHit ph;
-                        ph.body_id = h[0]; ph.topo_id = h[1]; ph.kind = (render::PickKind)h[2];
-                        selHits.push_back(ph);
-                    }
+                for (const auto& h : wellHits) {
+                    render::PickHit ph;
+                    ph.body_id = h[0]; ph.topo_id = h[1]; ph.kind = (render::PickKind)h[2];
+                    selHits.push_back(ph);
                 }
                 // Pane face-well chips claim hover without changing the viewport pick.
                 const bool uiHoverLive = s_uiHoverFrame >= ImGui::GetFrameCount() - 1;

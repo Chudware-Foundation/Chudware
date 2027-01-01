@@ -6,6 +6,7 @@ fatigue assessment, or prediction of failure. No loading is inferred from geomet
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional
 from statistics import median
 
@@ -228,9 +229,24 @@ def _chart_target_radius(sides):
     return None
 
 
-def _verify(doc, proposal, revision):
+def _verify(doc, proposals, revision):
+    """Try every proposal on its own, at the same time; each gets about 5 s of a core."""
+    if not proposals:
+        return
+    rounds = math.ceil(len(proposals) / (os.cpu_count() or 1))
     try:
-        dry = cb.call("doc_dry_run_ops", {"doc_id": doc, "ops": proposal["ops"], "budget_ms": 5000})
+        runs = cb.call("doc_dry_run_ops", {"doc_id": doc, "batches": [p["ops"] for p in proposals],
+                                           "budget_ms": 5000 * rounds})["results"]
+    except Exception as exc:  # noqa: BLE001 -- a missing dry run is not a verified fix
+        for proposal in proposals:
+            proposal["verification"] = {"status": "not_verified", "builds": None, "reason": str(exc)[:500]}
+        return
+    for proposal, dry in zip(proposals, runs):
+        _record_dry_run(doc, proposal, revision, dry)
+
+
+def _record_dry_run(doc, proposal, revision, dry):
+    try:
         if isinstance(dry, dict) and dry.get("skipped") == "isolation_unavailable":
             # Windows has no copy of the engine to try it in, so try it on a scratch copy of
             # the part: one fillet, no riskier than applying it.
@@ -501,9 +517,7 @@ def _screen(doc, body, load_hint, min_severity, verify_fixes, offset, limit, loc
     if verify_fixes:
         if effective_limit != limit:
             notes.append("Page limit reduced to eight so every returned fix is dry-run attempted.")
-        for row in page:
-            if row.get("fix"):
-                _verify(doc, row["fix"], revision)
+        _verify(doc, [row["fix"] for row in page if row.get("fix")], revision)
     else:
         notes.append("Fix verification skipped by request.")
     return {"ok": True, "doc_id": doc, "revision": revision, "load_hint": load_hint,

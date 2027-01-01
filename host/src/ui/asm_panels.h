@@ -134,6 +134,7 @@ public:
     void tickExplode(AppState& st);
     // Dashed explode lines (home -> current position) into the bound overlay FBO.
     void drawExplodeLines(AppState& st);
+    bool explodeDrawsOverlay() const { return explodeOpen_ || explodeAnimating_; }
     // The viewport holds auto-framing while this document's explode view is open or exploded,
     // so the camera never jumps when the baked exploded mesh replaces the GPU-offset frame.
     bool explodeHoldsFraming(const AppState& st) const;
