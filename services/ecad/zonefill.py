@@ -76,6 +76,7 @@ Point = tuple[float, float]
 
 # Defaults / tunables (mm). resolution is the grid cell size.
 DEFAULT_RESOLUTION = 0.1
+_MAX_CROSSINGS = 1 << 20  # crossings of edges and rows worked on at once; bounds the memory
 
 
 # ── point-in-polygon (even-odd) ─────────────────────────────────────────────────
@@ -86,28 +87,35 @@ def _poly_bbox(poly: list) -> tuple[float, float, float, float]:
     return (min(xs), min(ys), max(xs), max(ys))
 
 
-def _points_in_polygon(xs: np.ndarray, ys: np.ndarray, poly: list) -> np.ndarray:
-    """Vectorised even-odd point-in-polygon for grids of points (xs, ys same shape).
+def _grid_in_polygon(xs: np.ndarray, ys: np.ndarray, poly: list) -> np.ndarray:
+    """Even-odd point-in-polygon for a grid of points: columns at ``xs``, rows at ``ys``, both
+    ascending. Returns a boolean array of shape (len(ys), len(xs)).
 
-    Boundary points are treated inclusively-ish (ray-cast); sub-cell error is dominated by the grid
-    resolution anyway. Returns a boolean array shaped like ``xs``.
+    Each edge is only looked at in the rows that it spans: a pour has thousands of short edges,
+    and testing every point against every edge takes minutes on a small board. Boundary points
+    are treated inclusively-ish (ray-cast); sub-cell error is dominated by the grid resolution
+    anyway.
     """
     pts = np.asarray(poly, dtype=float)
-    n = len(pts)
-    inside = np.zeros(xs.shape, dtype=bool)
-    j = n - 1
-    for i in range(n):
-        xi, yi = pts[i, 0], pts[i, 1]
-        xj, yj = pts[j, 0], pts[j, 1]
-        # edges straddling the horizontal ray at y
-        cond = ((yi > ys) != (yj > ys))
-        # x of the edge at height ys (avoid div-by-zero for horizontal edges via the cond mask)
-        denom = (yj - yi)
-        denom = np.where(denom == 0.0, 1e-30, denom)
-        xint = (xj - xi) * (ys - yi) / denom + xi
-        inside ^= cond & (xs < xint)
-        j = i
-    return inside
+    xi, yi = pts[:, 0], pts[:, 1]
+    xj, yj = np.roll(xi, 1), np.roll(yi, 1)
+    first = np.searchsorted(ys, np.minimum(yi, yj))
+    rows = np.searchsorted(ys, np.maximum(yi, yj)) - first
+    ends = np.cumsum(rows)
+    # flips[r, k]: crossings of row r with exactly k points to their left. Only odd or even
+    # counts, so it may wrap around.
+    flips = np.zeros((len(ys), len(xs) + 1), dtype=np.uint8)
+    start = 0
+    while start < len(pts):
+        done = int(ends[start - 1]) if start else 0
+        stop = max(start + 1, int(np.searchsorted(ends, done + _MAX_CROSSINGS, side="right")))
+        edge = np.repeat(np.arange(start, stop), rows[start:stop])
+        row = first[edge] + np.arange(done, done + edge.size) - (ends - rows)[edge]
+        cross = (xj - xi)[edge] * (ys[row] - yi[edge]) / (yj - yi)[edge] + xi[edge]
+        np.add.at(flips.ravel(), row * flips.shape[1] + np.searchsorted(xs, cross), 1)
+        start = stop
+    # a point is inside when an odd number of crossings lie to its right
+    return np.bitwise_xor.accumulate(flips[:, :0:-1] & 1, axis=1)[:, ::-1].astype(bool)
 
 
 # ── copper obstacle model (reuse DRC's shape abstraction) ───────────────────────
@@ -388,13 +396,13 @@ def _bridge_hole(outer: list[list[float]], hole: list[list[float]]) -> list[list
     traversed in its own order) into the outer ring after i, returning to i. The doubled seam has
     zero width, so a solid fill of the resulting simple polygon leaves the hole bare.
     """
-    best = (math.inf, 0, 0)
-    for i, op in enumerate(outer):
-        for j, hp in enumerate(hole):
-            d = (op[0] - hp[0]) ** 2 + (op[1] - hp[1]) ** 2
-            if d < best[0]:
-                best = (d, i, j)
-    _, i, j = best
+    # corners of grid cells, so the squared distances are exact; a tie goes to the first pair
+    ring = np.array(outer)
+    nearest = []
+    for k, corner in enumerate(hole):
+        gaps = ((ring - corner) ** 2).sum(axis=1)
+        nearest.append((gaps.min(), int(gaps.argmin()), k))
+    _, i, j = min(nearest)
     hole_seq = hole[j:] + hole[:j] + [list(hole[j])]  # close the hole back to its start
     # splice: outer[..i] + bridge to hole + around hole + back + outer[i..]
     return (outer[: i + 1]
@@ -456,40 +464,38 @@ def fill_zone(board: dict, zone: dict, resolution: float = DEFAULT_RESOLUTION) -
     gx, gy = np.meshgrid(cx, cy)  # shape [ny, nx]
 
     # 1) inside the zone polygon
-    mask = _points_in_polygon(gx, gy, poly)
+    mask = _grid_in_polygon(cx, cy, poly)
 
     # 2) inside the board outline (every outline sub-polygon; even-odd union of fills)
     if outline_polys:
         inside_outline = np.zeros_like(mask)
         for op in outline_polys:
-            inside_outline ^= _points_in_polygon(gx, gy, op)
+            inside_outline ^= _grid_in_polygon(cx, cy, op)
         mask &= inside_outline
 
+    def carve(voids, points, rx: float, ry: float) -> None:
+        """Clear the cells whose centre ``voids``, looking no further than ``rx``, ``ry`` (and one
+        cell) from the box around ``points``."""
+        xs, ys = zip(*points)
+        c0, c1 = np.searchsorted(cx, (min(xs) - rx - res, max(xs) + rx + res))
+        r0, r1 = np.searchsorted(cy, (min(ys) - ry - res, max(ys) + ry + res))
+        for r, c in np.argwhere(mask[r0:r1, c0:c1]) + (r0, c0):
+            if voids(cx[c], cy[r]):
+                mask[r, c] = False
+
     # 3) subtract clearance around DIFFERENT-net copper on this layer
-    shapes = _layer_shapes(board, layer)
-    flat_x = gx.ravel()
-    flat_y = gy.ravel()
-    flat_mask = mask.ravel()
-    cand = np.flatnonzero(flat_mask)
-    if cand.size:
-        for s in shapes:
-            if drc.same_net(s.net, net):
-                continue  # same-net copper does NOT carve the pour
-            # required clearance: the larger of the zone-level base and the DRC pair clearance
-            # (so a shared net-class between pour-net and obstacle-net is honoured consistently).
-            req = max(base_clear, _pair_clearance(board, net, s.net))
-            # Cell centres are tested but whole cells are copper, so allow for the corner.
-            if req > 0:
-                req += res * 0.70711
-            still = cand[flat_mask[cand]]
-            if still.size == 0:
-                break
-            kill = np.array(
-                [_point_to_shape_dist(flat_x[i], flat_y[i], s) < req for i in still],
-                dtype=bool,
-            )
-            flat_mask[still[kill]] = False
-    mask = flat_mask.reshape(mask.shape)
+    for s in _layer_shapes(board, layer):
+        if drc.same_net(s.net, net):
+            continue  # same-net copper does NOT carve the pour
+        # required clearance: the larger of the zone-level base and the DRC pair clearance
+        # (so a shared net-class between pour-net and obstacle-net is honoured consistently).
+        req = max(base_clear, _pair_clearance(board, net, s.net))
+        # Cell centres are tested but whole cells are copper, so allow for the corner.
+        if req > 0:
+            req += res * 0.70711
+        hx, hy = s.half if s.kind == "box" else (s.margin, s.margin)
+        carve(lambda x, y: _point_to_shape_dist(x, y, s) < req,
+              s.pts if s.kind == "seg" else [s.center], hx + req, hy + req)
 
     # ...and the gap a fab needs to the edge of the board
     edge_clear = float(rules.get("edge_clearance", 0.0))
@@ -502,17 +508,8 @@ def fill_zone(board: dict, zone: dict, resolution: float = DEFAULT_RESOLUTION) -
                 mask &= np.hypot(gx - ax - t * dx, gy - ay - t * dy) >= edge_clear + res * 0.70711
 
     # 4) thermal relief: void the gap ring of same-net THT/connector pads (keep spoke corridors)
-    tpads = _thermal_pads(board, zone, layer, net)
-    if tpads:
-        flat_mask = mask.ravel()
-        cand = np.flatnonzero(flat_mask)
-        for tp in tpads:
-            still = cand[flat_mask[cand]]
-            if still.size == 0:
-                break
-            kill = np.array([tp.voids(flat_x[i], flat_y[i]) for i in still], dtype=bool)
-            flat_mask[still[kill]] = False
-        mask = flat_mask.reshape(mask.shape)
+    for tp in _thermal_pads(board, zone, layer, net):
+        carve(tp.voids, tp.axis, tp.r_gap, tp.r_gap)
 
     # 5) trace to polygons, dropping islands below min_width^2
     min_width = float(zone.get("min_width", 0.0))

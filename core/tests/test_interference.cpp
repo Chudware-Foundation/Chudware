@@ -35,6 +35,9 @@
 #include "geom/minimum_distance.h"
 #include "geom/line_volumes.h"
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepClass_FaceClassifier.hxx>
@@ -76,7 +79,8 @@
 namespace chudware::doc {
 nlohmann::json interference_report_with_injected_failure_for_testing(
     const TopoDS_Shape& a, const TopoDS_Shape& b, bool threshold, bool coincident,
-    bool fail_common, bool fail_cut, bool fail_retries, double retry_seconds = 10.0);
+    bool fail_common, bool fail_cut, bool fail_retries, double retry_seconds = 10.0,
+    double exact_seconds = 60.0);
 nlohmann::json interference_report_with_unclipped_failure_for_testing(
     const TopoDS_Shape& a, const TopoDS_Shape& b, bool threshold);
 }
@@ -597,6 +601,112 @@ TEST_CASE("eval_interference: exhausted fuzzy retry budget is not a clear pair")
     CHECK(report["clearances"].empty());
     REQUIRE(report["pair_failures"].size() == 1);
     CHECK(report["pair_failures"][0]["reason"] == "pair_timeout");
+}
+
+TEST_CASE("eval_interference: bodies that nearly coincide are never clear") {
+    using chudware::doc::interference_report_with_injected_failure_for_testing;
+    gp_GTrsf stretch;
+    stretch.SetValue(1, 1, 1.5);
+    stretch.SetValue(2, 2, 1.1);
+    const TopoDS_Shape egg =
+        BRepBuilderAPI_GTransform(BRepPrimAPI_MakeSphere(6).Shape(), stretch, true).Shape();
+    const auto shape_volume = [](const TopoDS_Shape& shape) {
+        GProp_GProps mass;
+        BRepGProp::VolumeProperties(shape, mass);
+        return mass.Mass();
+    };
+    const double volume = shape_volume(egg);
+    for (const double distance : {0.01, 0.03}) {
+        gp_Trsf shift;
+        shift.SetTranslation(gp_Vec(0.6, 0.48, 0.64) * distance);
+        const TopoDS_Shape moved = egg.Moved(TopLoc_Location(shift));
+        // Should the kernel get this pair right one day, this case needs another one.
+        const TopoDS_Shape common = BRepAlgoAPI_Common(egg, moved).Shape();
+        REQUIRE(TopExp_Explorer(common, TopAbs_SOLID).More() == false);
+        const double cut = shape_volume(BRepAlgoAPI_Cut(egg, moved).Shape());
+        CHECK(cut == doctest::Approx(volume).epsilon(0.002));  // so the parts add up all the same
+
+        for (const bool threshold : {false, true}) {
+            const json report = interference_report_with_injected_failure_for_testing(
+                egg, moved, threshold, true, false, false, false);
+            INFO(report.dump(2));
+            CHECK(report["complete"] == true);
+            CHECK(report["ok"] == false);
+            CHECK(report["contacts"].empty());
+            REQUIRE(report["interferences"].size() == 1);
+            const json& hit = report["interferences"][0];
+            CHECK(hit["method"] == "lines");
+            CHECK(hit["volume_approximate"] == true);
+            CHECK_FALSE(hit.contains("overlap_centroid"));
+            CHECK(hit["overlap_volume_mm3"].get<double>() == doctest::Approx(volume).epsilon(0.01));
+        }
+    }
+
+    // The other calls that intersect two bodies.
+    const std::string id = doc_new("part", "NearlyCoincident").at("doc_id").get<std::string>();
+    for (const double distance : {0.0, 0.03}) {
+        gp_Trsf shift;
+        shift.SetTranslation(gp_Vec(0.6, 0.48, 0.64) * distance);
+        IntegrityFixtureFile file{std::filesystem::temp_directory_path() / ("nearly_coincident_" + id + ".brep")};
+        REQUIRE(BRepTools::Write(egg.Moved(TopLoc_Location(shift)), file.path.string().c_str()));
+        chudware::doc::doc_import_file(file.path.string(), id, false, "brep");
+    }
+    const json integrity = doc_eval_model_integrity(id, {{"pair_budget_s", 60.0}});
+    REQUIRE(integrity["pairs"].size() == 1);
+    CHECK(integrity["pairs"][0]["relation"] == "overlap");
+    CHECK(integrity["pairs"][0]["volume_approximate"] == true);
+    CHECK(integrity["pairs"][0]["overlap_volume_mm3"].get<double>() == doctest::Approx(volume).epsilon(0.01));
+
+    const auto boolean = [](const char* op, const char* a, const char* b) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", "boolean"},
+            {"params", {{"op", op}, {"a", a}, {"b", b}, {"keep_tools", true}}}}}};
+    };
+    std::string refusal;
+    try {
+        const json cut = doc_apply_ops(id, -1, json::array({boolean("cut", "f1", "f2")}), false);
+        for (const auto& status : cut.at("rebuild").at("feature_status"))
+            if (!status.at("ok").get<bool>()) refusal = status.dump();
+    } catch (const std::exception& e) {
+        refusal = e.what();
+    }
+    CHECK(refusal.find("left material") != std::string::npos);
+
+    const std::string tools = doc_new("part", "NearlyCoincidentTools").at("doc_id").get<std::string>();
+    for (const double distance : {0.0, 0.03}) {
+        gp_Trsf shift;
+        shift.SetTranslation(gp_Vec(0.6, 0.48, 0.64) * distance);
+        IntegrityFixtureFile file{std::filesystem::temp_directory_path() / ("nearly_coincident_" + tools + ".brep")};
+        REQUIRE(BRepTools::Write(egg.Moved(TopLoc_Location(shift)), file.path.string().c_str()));
+        chudware::doc::doc_import_file(file.path.string(), tools, false, "brep");
+    }
+    doc_apply_ops(tools, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 30.0}, {"width", 20.0}, {"height", 3.0}, {"mode", "new"}}}}}},
+        boolean("fuse", "$0", "f1"), boolean("fuse", "$1", "f2")}), false);
+    const json overlap = doc_eval_feature_overlap(tools, json::object());
+    INFO(overlap.dump(2));
+    REQUIRE(overlap["pairs"].size() == 3);
+    CHECK(overlap["pairs"][0]["concern"] == "boss_redundant");
+    CHECK(overlap["pairs"][0]["volume_approximate"] == true);
+    CHECK(overlap["pairs"][0]["volume_mm3"].get<double>() == doctest::Approx(volume).epsilon(0.01));
+}
+
+TEST_CASE("eval_interference: a pair that runs out of time is measured along lines") {
+    using chudware::doc::interference_report_with_injected_failure_for_testing;
+    const TopoDS_Shape a = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+    const auto report = [&](double x) {
+        return interference_report_with_injected_failure_for_testing(
+            a, BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), 10, 10, 10).Shape(), false, true, false, false,
+            false, 10.0, 0.0);
+    };
+    const json half = report(5), touching = report(10);
+    INFO(half.dump(2));
+    REQUIRE(half["interferences"].size() == 1);
+    CHECK(half["interferences"][0]["method"] == "lines");
+    CHECK(half["interferences"][0]["overlap_volume_mm3"].get<double>() == doctest::Approx(500.0).epsilon(0.01));
+    // Lines cannot prove that nothing overlaps.
+    REQUIRE(touching["pair_failures"].size() == 1);
+    CHECK(touching["pair_failures"][0]["reason"] == "pair_timeout");
 }
 
 TEST_CASE("eval_interference: compound contact and internal clearance remain exact") {
