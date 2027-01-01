@@ -3080,8 +3080,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             }
             if (m == "engine_trim_idle_caches") {
                 // The daemon's timer: apply the idle-cache budget now, which is zero
-                // under memory pressure, then hand freed pages back to the system.
-                chudware::doc::trim_idle_caches();
+                // under memory pressure and a while after the last document closed, then
+                // hand freed pages back to the system.
+                if (chudware::doc::trim_idle_caches()) chudware::sim::fea_factor_cache_clear();
                 const bool pressure = chudware::governor::low_memory_now();
 #if defined(__linux__) && defined(__GLIBC__)
                 malloc_trim(0);

@@ -107,6 +107,8 @@ void crash_among_helpers(bool on_helper) {
 
 }  // namespace
 
+bool abandoned_build_running() { return g_abandoned > 0; }
+
 BuildWatch::BuildWatch(std::string doc_name, std::size_t feature_count)
     : doc_name_(std::move(doc_name)), count_(feature_count), doc_ids_(build_owners()) {}
 

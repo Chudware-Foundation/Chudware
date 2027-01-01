@@ -189,6 +189,8 @@ def test_the_underside_view_is_chosen_when_the_back_carries_the_feature(monkeypa
     _install(monkeypatch, _plate(pocket=False), _PLATE_BB)
     plain = sp.plan_shots("doc-plate", k=1, mode="hand")
     assert plain["views"][0]["dir"][2] > 0.0        # nothing underneath: look from above
+    # A finished plan leaves none of its view x face matrices behind.
+    assert all(m is not plain["metrics"] for m, _d in sp._uf._CACHE)
 
     _install(monkeypatch, _plate(pocket=True), _PLATE_BB)
     one = sp.plan_shots("doc-plate", k=1, mode="hand")

@@ -57,7 +57,8 @@ GenResult gen_adaptive2d(const Operation& opIn, const OpContext& ctx) {
             }
         }
         // Where the cutter's centre may go, with a little slack for the offsets' own tolerance.
-        const auto open = geo::machinable_region(reg, r, op.stock_to_leave - 0.02);
+        const auto open_regions = geo::machinable_region(reg, r, op.stock_to_leave - 0.02);
+        const geo::RegionIndex open(open_regions);
         for (double z : levels) {
             // trochoidal helical entry to full depth (no straight plunge)
             double pitch = std::max(0.2, helix_r * std::tan(std::max(1.5, op.ramp.angle) * M_PI / 180.0) * 2);

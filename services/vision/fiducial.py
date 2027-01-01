@@ -15,18 +15,14 @@ millimetre plane, and read out the two signals the confidence tier is built from
 """
 from __future__ import annotations
 
+import importlib.util
 import statistics
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-try:  # OpenCV is an optional runtime dep — never fail import if it is not provisioned.
-    import cv2  # type: ignore
-    import numpy as np  # type: ignore
-    HAVE_CV2 = True
-except Exception:  # noqa: BLE001  (ImportError or a broken partial install)
-    cv2 = None  # type: ignore
-    np = None  # type: ignore
-    HAVE_CV2 = False
+# OpenCV is an optional runtime dep. Every tool registry imports this module, so the library
+# itself is loaded by the first picture, in require_cv2.
+HAVE_CV2 = importlib.util.find_spec("cv2") is not None
 
 _CV2_HINT = "pip install opencv-python-headless (Apache-2.0; ArUco is in core objdetect)"
 
@@ -48,6 +44,10 @@ def require_cv2():
     """Return the ``cv2`` module or raise :class:`VisionUnavailable`."""
     if not HAVE_CV2:
         raise VisionUnavailable()
+    try:
+        import cv2  # type: ignore
+    except Exception as exc:  # noqa: BLE001 - a broken partial install
+        raise VisionUnavailable() from exc
     return cv2
 
 
@@ -64,8 +64,10 @@ class Detection:
     marker_areas_px: list[float] = field(default_factory=list)
 
     def px_to_mm(self, px_a, px_b) -> tuple[tuple[float, float], tuple[float, float]]:
+        import numpy as np
+
         pts = np.array([[list(px_a)], [list(px_b)]], dtype="float64")
-        out = cv2.perspectiveTransform(pts, self.homography_px_to_mm)
+        out = require_cv2().perspectiveTransform(pts, self.homography_px_to_mm)
         a = (float(out[0, 0, 0]), float(out[0, 0, 1]))
         b = (float(out[1, 0, 0]), float(out[1, 0, 1]))
         return a, b
@@ -86,6 +88,8 @@ def detect_board(image, spec) -> Optional[Detection]:
     Returns ``None`` when too few chessboard corners are found to fit a homography (the caller
     turns that into ``{ok: False, reason: "no fiducial detected"}``).
     """
+    import numpy as np
+
     cv = require_cv2()
     board = spec.cv_board()
     detector = cv.aruco.CharucoDetector(board)

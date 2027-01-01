@@ -904,6 +904,29 @@ TEST_CASE("compact STEP replies count bodies and omit bulk data without changing
     CHECK(r.at("volume").get<double>() == doctest::Approx(65.0));
 }
 
+TEST_CASE("a reply that only names the features leaves out the text of an imported mesh") {
+    const fs::path stl = tmp("compact_tree.stl");
+    chudware::doc::export_bodies({BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape()}, stl.string(), "stl");
+    json whole = chudware::doc::doc_import_file(stl.string(), "", false, "");
+    json brief = chudware::doc::doc_import_file(stl.string(), "", false, "", {{"compact_tree", true}});
+    fs::remove(stl);
+    const json feature = whole.at("tree").at("features").at(0);
+    CHECK(feature.at("params").at("embedded_brep").get<std::string>().size() > 10000);
+    CHECK(brief.at("features") == json::array({{{"id", feature.at("id")}, {"name", feature.at("name")},
+                                                {"type", "import"}}}));
+    CHECK(brief.at("owner_map_features") == whole.at("owner_map").size());
+    CHECK_FALSE(brief.contains("tree"));
+    CHECK_FALSE(brief.contains("owner_map"));
+    CHECK(brief.dump().size() < 10000);
+    CHECK(brief.at("volume") == whole.at("volume"));
+    for (const char* key : {"tree", "owner_map", "doc_id", "tess", "rebuild", "model_history"}) whole.erase(key);
+    for (const auto& [key, value] : whole.items()) CHECK_MESSAGE(brief.at(key) == value, key);
+    // The document itself is complete.
+    const json tree = chudware::doc::doc_activate(brief.at("doc_id").get<std::string>()).at("tree");
+    CHECK(tree.at("features").at(0).at("params").at("embedded_brep") ==
+          feature.at("params").at("embedded_brep"));
+}
+
 // A STEP that carries construction wires beside a solid (e.g. an AutoCAD drawing exported
 // with its profile lines) must open: the free wire is reference geometry, not an empty body.
 TEST_CASE("STEP with free construction wires opens with every body") {

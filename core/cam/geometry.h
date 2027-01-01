@@ -32,6 +32,27 @@ bool point_in_polygon(const Vec2&, const Path2&);
 // point of a touching loop can fall on either side.
 bool loop_in_polygon(const Path2& loop, const Path2&);
 bool point_in_region(const Vec2&, const Region&);
+// point_in_region for many points against the same regions, which have to outlive it. A box
+// around each loop only skips loops the point cannot be in; the answer is the same.
+class RegionIndex {
+public:
+    explicit RegionIndex(const std::vector<Region>&);
+    bool contains(const Vec2&) const;  // whether any of the regions contains the point
+
+private:
+    struct Loop {
+        const Path2* path;
+        Vec2 lo, hi;
+        bool contains(const Vec2&) const;
+    };
+    struct Entry {
+        Loop outer;
+        std::vector<Loop> holes;
+        std::vector<std::vector<size_t>> bands;  // the holes at each height across `outer`
+    };
+    static size_t band(const Entry&, double y);
+    std::vector<Entry> entries_;
+};
 void bbox(const Path2&, Vec2& lo, Vec2& hi);
 void region_bbox(const std::vector<Region>&, Vec2& lo, Vec2& hi);
 double region_area(const Region&);

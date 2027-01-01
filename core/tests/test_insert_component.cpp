@@ -1685,6 +1685,38 @@ TEST_CASE("trimming idle caches keeps an open assembly whole and rebuildable") {
     fs::remove(b);
 }
 
+TEST_CASE("nothing of a closed assembly stays once no document has been open for a while") {
+    const json open = doc::doc_list();  // left by the cases above
+    for (const json& row : open.at("docs"))
+        close_session_when_idle(row.at("doc_id").get<std::string>());
+    const fs::path part = tmp("idle_part.step");
+    doc::export_bodies({BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()}, part.string(), "step");
+    // True when the part loads. Its file is unreadable below, so only a cache can have it.
+    const auto inserts = [&](const auto& while_open) {
+        const std::string did = doc::doc_new("assembly", "idle").at("doc_id").get<std::string>();
+        bool ok = false;
+        try {
+            ok = doc::doc_apply_ops(did, -1, json::array({{{"op", "asm_insert_component"},
+                                                           {"source", {{"path", part.string()}}}}}),
+                                    false).at("rebuild").at("complete").get<bool>();
+        } catch (const std::exception&) {}
+        while_open();
+        close_session_when_idle(did);
+        return ok;
+    };
+    const auto nothing = [] {};
+    CHECK(inserts([] { CHECK_FALSE(doc::trim_idle_caches(std::chrono::seconds(0))); }));
+    const auto time = fs::last_write_time(part);
+    const std::string blank(static_cast<std::size_t>(fs::file_size(part)), ' ');
+    std::ofstream(part, std::ios::binary) << blank;
+    fs::last_write_time(part, time);
+    CHECK_FALSE(doc::trim_idle_caches());  // closed just now
+    CHECK(inserts(nothing));
+    CHECK(doc::trim_idle_caches(std::chrono::seconds(0)));
+    CHECK_FALSE(inserts(nothing));
+    fs::remove(part);
+}
+
 // Exploded views are display offsets on top of the solved poses: authoring them on a
 // mate-driven component must neither be refused nor move it off the mate solution, the
 // render path must show the offset while the agent toggle is on, and deleting the

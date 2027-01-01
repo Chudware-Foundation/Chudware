@@ -34,6 +34,10 @@ inline std::size_t json_bytes(const nlohmann::json& value) {
 constexpr std::size_t kUndoStackBytes = 256u * 1024u * 1024u;  // per stack
 constexpr std::size_t kUndoMinSteps = 10;  // kept however large the document is
 
+// Display meshes of bodies a document no longer shows (PastMeshes): half for whole meshes, half
+// for the triangles of older ones.
+constexpr std::size_t kPastMeshBytes = 64u * 1024u * 1024u;
+
 // A local edit often changes just a few bytes of a large document. Share
 // unchanged ends of the serialized snapshot with one immutable full copy.
 // Never chain edits. Any snapshot can be dropped or spilled independently.

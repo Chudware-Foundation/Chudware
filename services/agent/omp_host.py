@@ -48,6 +48,9 @@ _MAX_MAX_SESSIONS = 32
 # been idle this long; its next turn resumes the persisted session file. Matches hostd's
 # idle-extra-worker limit. CHUDWARE_OMP_IDLE_SECONDS overrides it; 0 keeps runtimes alive.
 _DEFAULT_IDLE_SECONDS = 600.0
+# The shared service runtime holds about 230 MB with the helper process OMP starts beside it.
+# The GUI asks it for the model list every five minutes, so a limit above that never ends it.
+_SERVICE_IDLE_SECONDS = 60.0
 # How long a turn waits for an idle runtime it raced to finish stopping before resuming it.
 _IDLE_DISPOSAL_WAIT_SECONDS = 30.0
 _MAX_OPEN_URL_CHARS = 16_384
@@ -879,6 +882,7 @@ class OmpSessionHost:
         self._service_client: Any = None
         self._service_memory_backend: str | None = None
         self._service_lock = threading.Lock()
+        self._service_last_used = 0.0
         # (retry time, error, consecutive failures) of the last service start that failed,
         # and whether this omp refused the service model selectors. Under _service_lock.
         self._service_start_failure: tuple[float, BaseException, int] | None = None
@@ -2893,7 +2897,7 @@ class OmpSessionHost:
             if (not isinstance(providers, list) or len(providers) > 32 or
                     any(not isinstance(p, str) or not p or len(p) > 128 for p in providers)):
                 raise ValueError("invalid auth provider batch")
-        with self._service_lock:
+        with self._service_call():
             client = self._service_client_locked(
                 retry_now=command_name in {"set_api_key", "remove_api_key"})
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
@@ -2906,7 +2910,7 @@ class OmpSessionHost:
         if command_name not in _CONFIG_SHAPES:
             raise ValueError(f"unsupported agent-service config command: {command_name!r}")
         payload = _validated_payload(command_name, params, _CONFIG_SHAPES[command_name])
-        with self._service_lock:
+        with self._service_call():
             client = self._service_client_locked(retry_now=command_name == "config_set")
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
@@ -3485,12 +3489,13 @@ class OmpSessionHost:
         self._reaper.start()
 
     def _idle_reaper_loop(self) -> None:
-        interval = min(60.0, max(1.0, self._idle_seconds / 4))
+        interval = min(_SERVICE_IDLE_SECONDS / 4, max(1.0, self._idle_seconds / 4))
         while not self._reaper_stop.wait(interval):
-            try:
-                self.reap_idle_sessions()
-            except Exception as exc:  # noqa: BLE001 - the reaper must outlive one bad stop
-                _LOG.warning("Idle agent runtime reaping failed: %s", type(exc).__name__)
+            for stop_idle in (self.reap_idle_sessions, self._stop_idle_service):
+                try:
+                    stop_idle()
+                except Exception as exc:  # noqa: BLE001 - the reaper must outlive one bad stop
+                    _LOG.warning("Idle agent runtime reaping failed: %s", type(exc).__name__)
 
     def _reapable_locked(self, session: _Session, now: float) -> bool:
         key = session.registry_key or session.session_id
@@ -4026,6 +4031,35 @@ class OmpSessionHost:
             client.set_host_uris(host_uris)
         session.launch_params = _client_launch_params(params)
 
+    @contextmanager
+    def _service_call(self):
+        """Hold the service runtime for one call; its idle time counts from the end."""
+        with self._service_lock:
+            try:
+                yield
+            finally:
+                self._service_last_used = self._clock()
+
+    def _stop_idle_service(self) -> None:
+        """Stop the shared service runtime when nothing has asked it anything for a while.
+
+        It keeps no state a later call needs: sign-ins and settings are on disk, and the next
+        call starts it again in about a second.
+        """
+        if not self._service_lock.acquire(blocking=False):
+            return  # in use
+        try:
+            with self._lock:
+                client = self._service_client
+                if (client is None or self._shutdown or self._clock() - self._service_last_used
+                        < min(self._idle_seconds, _SERVICE_IDLE_SECONDS)):
+                    return
+                self._service_client = None
+                self._service_memory_backend = None
+            _stop_client(client)
+        finally:
+            self._service_lock.release()
+
     def _service_client_locked(self, *, retry_now: bool = False) -> Any:
         """Return the shared no-session process for the current GUI memory backend.
 
@@ -4069,6 +4103,7 @@ class OmpSessionHost:
             if not stopping:
                 self._service_client = client
                 self._service_memory_backend = backend
+                self._start_idle_reaper_locked()
         if stopping:
             _stop_client(client)
             raise RuntimeError("omp session host is shut down")
@@ -4104,7 +4139,7 @@ class OmpSessionHost:
         the GUI's first provider/catalog query does not pay the ~1.1 s spawn.
         """
         try:
-            with self._service_lock:
+            with self._service_call():
                 self._service_client_locked()
         except Exception as exc:  # noqa: BLE001 - warm-up never fails the worker
             _LOG.debug("OMP service warm-up skipped (%s)", type(exc).__name__)
@@ -4119,7 +4154,7 @@ class OmpSessionHost:
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
-        with self._service_lock:
+        with self._service_call():
             client = self._service_client_locked(retry_now=command in {"login", "logout"})
             unsubscribe: Callable[[], None] | None = None
             try:

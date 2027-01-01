@@ -1486,21 +1486,25 @@ struct InflightTally {
 };
 
 // Large CAD operations leave substantial freed OCCT/JSON allocations in glibc
-// arenas. Return free pages after the reply's temporary objects are destroyed;
-// allocated geometry, history and caches are untouched. Limit this to
-// geometry changes and large frames (including bulk queries and exports).
+// arenas. Once the reply's temporary objects are destroyed, ask the janitor to return
+// the free pages when nothing of this kind has followed for two seconds, so that a series
+// of edits keeps them; allocated geometry, history
+// and caches are untouched. Limit this to geometry changes, large frames (including bulk
+// queries and exports) and whatever else took a while, as a clash check or a drawing does.
 struct DocumentArenaTrim {
     static constexpr std::size_t largeFrame = 4u * 1024u * 1024u;
+    static constexpr auto longRequest = std::chrono::seconds(1);
+    static constexpr long long quietMs = 2000;
+    std::atomic<long long>& due;
     bool active;
-    DocumentArenaTrim(const std::string& method, std::size_t requestBytes)
-        : active(requestBytes >= largeFrame || method == "doc_apply_ops" || method == "doc_open" ||
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    DocumentArenaTrim(std::atomic<long long>& trimDue, const std::string& method, std::size_t requestBytes)
+        : due(trimDue), active(requestBytes >= largeFrame || method == "doc_apply_ops" || method == "doc_open" ||
                  method == "doc_rebuild" || method == "doc_undo" ||
                  method == "doc_redo" || method == "doc_revert" ||
                  method == "doc_save" || method == "doc_close") {}
     ~DocumentArenaTrim() {
-#if defined(__linux__) && defined(__GLIBC__)
-        if (active) malloc_trim(0);
-#endif
+        if (active || std::chrono::steady_clock::now() - start >= longRequest) due = monoMs() + quietMs;
     }
 };
 
@@ -1551,7 +1555,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
             const std::string method = msg.contains("method") && msg["method"].is_string()
                                            ? msg["method"].get<std::string>()
                                            : std::string();
-            DocumentArenaTrim arenaTrim(method, requestBytes);
+            DocumentArenaTrim arenaTrim(trimDue_, method, requestBytes);
             const bool operatorRequest = c->controlOnly ||
                 (cell_ && c->gateway && method == "hello" && msg.contains("params") &&
                  msg["params"].is_object() && msg["params"].contains("client") &&
@@ -2658,8 +2662,20 @@ void Server::cacheJanitorLoop() {
     long long lastReap = last;
     while (!stopping_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        if (stopping_.load() || monoMs() - last < kCacheTrimPeriodMs) continue;
+        if (stopping_.load()) continue;
+        if (monoMs() - last < kCacheTrimPeriodMs) {
+            // Not while the engine works: it would fetch the pages right back.
+            const long long due = trimDue_.load();
+            if (due && monoMs() >= due && engineInflightCount() == 0) {
+                trimDue_ = 0;
+#if defined(__linux__) && defined(__GLIBC__)
+                malloc_trim(0);
+#endif
+            }
+            continue;
+        }
         last = monoMs();
+        trimDue_ = 0;
         if (last - lastReap >= kWorkerReapPeriodMs) {
             lastReap = last;
             WorkerBridge::reapIdleWorkers();

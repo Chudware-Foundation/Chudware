@@ -187,18 +187,20 @@ public:
     struct Known {
         NCollection_DataMap<TopoDS_Shape, double> bodies;
         ::geom::VolumeParts parts;
+        // Those of the compiles before, for an undo: as long as the history holds the body.
+        NCollection_DataMap<TopoDS_Shape, double> past;
     };
 
     // `prior`: what an earlier compile kept (CompileCache::volumes), or null.
     explicit VolumeMemo(const Known* prior = nullptr) : prior_(prior) {}
 
     double mass(const TopoDS_Shape& shape);
-    // The volume if this memo already measured `shape`, else null; never integrates.
-    const double* known(const TopoDS_Shape& shape) const { return known_.bodies.Seek(shape); }
+    // The volume if this memo or an earlier compile measured `shape`, else null; never integrates.
+    const double* known(const TopoDS_Shape& shape) const;
     double mass_or_zero(const TopoDS_Shape& shape);
 
     // Everything this compile measured or looked up, for the next compile to start from.
-    Known take() { return std::move(known_); }
+    Known take();
 
 private:
     // Bodies by geometry, location and orientation; holding the shape keeps the key valid.
@@ -396,7 +398,7 @@ private:
     void build_loft(const json& feat, const std::string& id, FeatureStatus& st);
     void build_primitive(const json& feat, const std::string& id, const std::string& type,
                          FeatureStatus& st);
-    void build_import(const json& feat, const std::string& id, FeatureStatus& st);
+    void build_import(const json& feat, const json& raw, const std::string& id, FeatureStatus& st);
     void build_split(const json& feat, const std::string& id, FeatureStatus& st);
     void build_extrude(const json& feat, const std::string& id, FeatureStatus& st, const json& features,
                        std::size_t _fi);
@@ -451,6 +453,9 @@ private:
     void build_surf_thicken(const json& feat, const std::string& id, FeatureStatus& st);
 };
 
+inline uint64_t cc_fnv1a_byte(uint64_t h, char c) {
+    return (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+}
 uint64_t cc_fnv1a(const std::string& s, uint64_t seed = 1469598103934665603ULL);
 std::string json_key_list(const json& o);
 json normalize_feature(const json& raw);
