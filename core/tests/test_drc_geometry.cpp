@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <limits>
 #include <random>
 #include <set>
@@ -295,6 +296,60 @@ TEST_CASE("a pour keeps its clearance to circles boxes and segments and no more 
         poured["rules"]["clearance"] = 0.5 + 2.0 * res;
         poured["net_classes"]["default"]["clearance"] = 0.5 + 2.0 * res;
         CHECK(has_rule(run_drc(poured), "zone_clearance"));
+    }
+}
+
+TEST_CASE("filling many pours goes through the board's copper once") {
+    json b = board();
+    for (int i = 0; i < 1500; ++i) {
+        const std::string n = std::to_string(i);
+        b["nets"].push_back(json{{"name", "N" + n}, {"class", "default"}});
+        add_pad(b, pad("p" + n, "N" + n, 2.0 * (i % 50), 2.0 * (i / 50)), "fp" + n);
+    }
+    auto seconds = [&](int pours) {
+        json poured = b;
+        for (int i = 0; i < pours; ++i)
+            poured["zones"].push_back(zone("z" + std::to_string(i), "GND", 3.0 * i, 0.0, 3.0 * i + 2.0, 2.0));
+        double best = std::numeric_limits<double>::infinity();
+        for (int i = 0; i < 3; ++i) {
+            const std::clock_t start = std::clock();
+            const json filled = fill_zones(poured, 0.25);
+            best = std::min(best, double(std::clock() - start) / CLOCKS_PER_SEC);
+            for (const json& z : filled["zones"]) REQUIRE(!z["filled_polys"].empty());
+        }
+        return best;
+    };
+    // Each pour used to read every pad and look its net up again, so 30 took 25 times as long.
+    CHECK(seconds(30) < 6.0 * seconds(1));
+}
+
+TEST_CASE("pour_islands counts the pads in a pour or within reach of its edge") {
+    std::mt19937 random(7);
+    std::uniform_real_distribution<double> at(-3.0, 13.0);
+    for (int k = 0; k < 40; ++k) {
+        json ring = json::array();
+        for (int i = 0; i < 12; ++i) ring.push_back(json::array({at(random), at(random)}));
+        json b = board();
+        b["zones"].push_back(zone("z1", "GND", 0.0, 0.0, 10.0, 10.0));
+        b["zones"][0]["filled_polys"] = json::array({ring});
+        int expected = 0;
+        for (int i = 0; i < 40; ++i) {
+            const double x = at(random), y = at(random);
+            add_pad(b, pad("p" + std::to_string(i), "GND", x, y), "fp" + std::to_string(i));
+            bool inside = false, near = false;
+            for (size_t e = 0; e < ring.size(); ++e) {
+                const double ax = ring[e][0], ay = ring[e][1];
+                const double bx = ring[(e + 1) % 12][0], by = ring[(e + 1) % 12][1];
+                if ((ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) inside = !inside;
+                Shape edge;
+                edge.kind = "seg";
+                edge.p1 = {ax, ay};
+                edge.p2 = {bx, by};
+                near = near || point_shape_distance(edge, {x, y}) <= std::hypot(0.4, 0.4) / 2.0 + 1.0;
+            }
+            expected += inside || near;
+        }
+        REQUIRE(pour_islands(b, json::array())["GND"]["pads_on_pour"] == expected);
     }
 }
 

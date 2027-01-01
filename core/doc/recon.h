@@ -41,6 +41,9 @@ namespace chudware::doc {
 // the two bodies have more than 1000 faces, the volumes and regions come from the lines:
 // method:"lines", estimates, usually within 0.1% of the volume.
 //
+// Two bodies with the same faces to within 1e-5 mm (geom/same_boundary.h) match completely, which
+// is reported like a boolean's answer without running one.
+//
 // Degraded return (no boolean to trust, and the lines cannot measure the bodies either):
 //   {ok:true, degraded:true, match_pct:null, volume_a_mm3, volume_b_mm3, volume_ratio,
 //    bbox_a, bbox_b, centroid_dist_mm, summary}

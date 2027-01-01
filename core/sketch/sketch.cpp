@@ -3191,8 +3191,8 @@ VectorXd nullspace_projection(const MatrixXd& J) {
         for (int i = 0; i < n; ++i) projection(active[i]) = basis.row(i).norm();
         return projection;
     }
-    Eigen::BDCSVD<MatrixXd> svd(*matrix, Eigen::ComputeFullV);
-    const VectorXd& s = svd.singularValues();
+    const solver::Svd svd = solver::checked_svd(*matrix, Eigen::ComputeFullV);
+    const VectorXd& s = svd.S;
     const double s0 = s.size() ? s(0) : 1.0;
     const double thr =
         std::max(1e-7, 1e3 * std::numeric_limits<double>::epsilon() * s0);
@@ -3200,7 +3200,7 @@ VectorXd nullspace_projection(const MatrixXd& J) {
     for (int i = 0; i < s.size(); ++i)
         if (s(i) > thr) ++rank;
     const int n_null = static_cast<int>(active.size()) - rank;
-    const MatrixXd& V = svd.matrixV();
+    const MatrixXd& V = svd.V;
     for (size_t i = 0; i < active.size(); ++i)
         projection(active[i]) = n_null ? V.row(i).segment(rank, n_null).norm() : 0.0;
     return projection;

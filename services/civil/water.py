@@ -130,26 +130,37 @@ def _darcy_factor(reynolds, relative_roughness):
     return x1+r*(x2+r*(x3+r*x4)), (x2+r*(2*x3+3*r*x4))/2000
 
 
-def _pipe_loss(pipe, q, formula, viscosity):
+def _pipe_law(pipe, formula, viscosity):
+    """Head loss of one pipe and its derivative, as a function of the flow."""
     d, length, roughness = pipe["diameter"], pipe["length"], pipe["roughness"]
     area = math.pi*d*d/4
     minor = pipe.get("minor_loss", 0)/(2*_G*area**2)
-    aq = abs(q)
     if formula == "H-W":
         r = _HW*length/(roughness**1.852*d**4.871)
-        gradient = 1.852*r*aq**0.852
-        if gradient < _GMIN:
-            loss, gradient = _GMIN*q, _GMIN
-        else:
-            loss = r*q*aq**0.852
-        return loss+minor*q*aq, gradient+2*minor*aq
+        slope = 1.852*r
+
+        def hazen_williams(q):
+            q = float(q)  # several times faster than NumPy's scalars
+            aq = abs(q)
+            power = aq**0.852
+            gradient = slope*power
+            if gradient < _GMIN:
+                loss, gradient = _GMIN*q, _GMIN
+            else:
+                loss = r*q*power
+            return loss+minor*q*aq, gradient+2*minor*aq
+        return hazen_williams
     r = length/(2*_G*d*area**2)
     re_per_q = d/(area*viscosity)
-    if aq*re_per_q <= 2000:
-        laminar = 64*r/re_per_q
-        return q*(laminar+minor*aq), laminar+2*minor*aq
-    f, df_dre = _darcy_factor(aq*re_per_q, roughness/d)
-    return (f*r+minor)*q*aq, 2*(f*r+minor)*aq+df_dre*re_per_q*r*aq**2
+    laminar = 64*r/re_per_q
+
+    def darcy_weisbach(q):
+        aq = abs(q)
+        if aq*re_per_q <= 2000:
+            return q*(laminar+minor*aq), laminar+2*minor*aq
+        f, df_dre = _darcy_factor(aq*re_per_q, roughness/d)
+        return (f*r+minor)*q*aq, 2*(f*r+minor)*aq+df_dre*re_per_q*r*aq**2
+    return darcy_weisbach
 
 
 def _prepare(network):
@@ -456,6 +467,7 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         H = np.full(n, sum(boundary.values())/len(boundary))
         q = np.full(m, typical)
     converged, relative, energy_max, continuity_max = False, math.inf, math.inf, math.inf
+    pipe_laws = {}
 
     def evaluate(head, flow, nonlinear, pressure_valves):
         demand, slope = _delivered(options, required, head-elevation)
@@ -465,7 +477,9 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         for j, k in enumerate(nonlinear):
             link = links[k]
             if link["_kind"] == "pipes":
-                loss[j], gradient[j] = _pipe_loss(link, flow[k], formula, options["viscosity_m2s"])
+                if k not in pipe_laws:
+                    pipe_laws[k] = _pipe_law(link, formula, options["viscosity_m2s"])
+                loss[j], gradient[j] = pipe_laws[k](flow[k])
             elif link["_kind"] == "pumps":
                 loss[j], gradient[j], _ = _pump_loss(link["_fit"], flow[k], speeds[k])
             else:
@@ -475,6 +489,7 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
                                -nodes[links[k]["to"] if links[k]["type"] == "PRV" else links[k]["from"]]["elevation"]-links[k]["setting"] for k in pressure_valves])
         return continuity, residual, constraint, gradient, slope, demand
 
+    state, state_statuses = None, None  # evaluate() at H and q, and the statuses it used
     for iteration in range(1, options["max_iter"]+1):
         closed = [k for k, s in enumerate(statuses) if s in ("closed", "tank_closed", "head_closed")]
         fcv = [k for k, s in enumerate(statuses) if s == "active" and links[k].get("type") == "FCV"]
@@ -483,8 +498,10 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         q[closed] = 0
         for k in fcv:
             q[k] = links[k]["setting"]
-        _connected(nodes, junctions, fixed, links, statuses)
-        continuity, residual, constraint, gradient, demand_slope, _ = evaluate(H, q, nonlinear, pressure_valves)
+        if statuses != state_statuses:
+            _connected(nodes, junctions, fixed, links, statuses)
+            state, state_statuses = evaluate(H, q, nonlinear, pressure_valves), list(statuses)
+        continuity, residual, constraint, gradient, demand_slope, _ = state
         BN = B[:, nonlinear]
         inverse = 1/gradient
         A = BN@diags(inverse)@BN.T+diags(demand_slope)
@@ -525,15 +542,17 @@ def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels
         norm = merit((continuity, residual, constraint))
         factor = 1.0
         for _ in range(24):
-            trial = evaluate(H+factor*dH, q+factor*dq, nonlinear, pressure_valves)
-            trial_norm = merit(trial)
+            state = evaluate(H+factor*dH, q+factor*dq, nonlinear, pressure_valves)
+            trial_norm = merit(state)
             if trial_norm <= norm*(1-1e-4*factor) or trial_norm < 1e-9:
                 break
             factor *= 0.5
+        else:
+            state = evaluate(H+factor*dH, q+factor*dq, nonlinear, pressure_valves)
         H += factor*dH
         q += factor*dq
         relative = float(np.sum(abs(factor*dq)))/max(float(np.sum(abs(q))), 1e-12)
-        continuity, residual, constraint, _, _, _ = evaluate(H, q, nonlinear, pressure_valves)
+        continuity, residual, constraint, _, _, _ = state
         energy_max = max(float(np.max(abs(residual), initial=0)), float(np.max(abs(constraint), initial=0)))
         continuity_max = float(np.max(abs(continuity), initial=0))
         heads = dict(boundary)

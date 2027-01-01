@@ -5,7 +5,9 @@ import math
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
+from scipy import ndimage
 
 from .gcode_check import parse_gcode, verify_gcode
 from . import gcode_check
@@ -476,3 +478,42 @@ def test_sequential_flag_with_interleaved_objects_fails(tmp_path):
             + _object('a', 10, .4, layers=[2]))
     row = _sequential(tmp_path, body)
     assert row['status'] == 'fail' and row['metrics']['interleaved']
+
+
+@pytest.mark.parametrize('seed', range(40))
+def test_raster_shortcuts_equal_the_whole_grid_operations(seed):
+    """Against the dilation and the distance map over the whole grid that they replaced."""
+    random = np.random.default_rng(seed)
+    shape = tuple(random.integers(3, 70, size=2))
+    cells = random.random(shape) < random.choice([0, .002, .03, .4])
+    # Radii up to those of a 10 mm wide line, which can be larger than the grid.
+    radius_squared = int(random.choice([0, 1, 2, 4, 5, 9, 27, random.integers(0, 650)]))
+    n = math.ceil(math.sqrt(radius_squared))
+    y, x = np.ogrid[-n:n+1, -n:n+1]
+    np.testing.assert_array_equal(
+        gcode_check._grow(cells, gcode_check._disk(radius_squared)),
+        ndimage.binary_dilation(cells, structure=x*x + y*y <= radius_squared))
+    np.testing.assert_array_equal(gcode_check._grow(cells, range(8, -1, -1)),
+                                  ndimage.binary_dilation(cells, iterations=8))
+
+    iy, ix = (random.integers(0, size, size=300) for size in shape)
+    width = random.choice([.2, .42, .45, .7, 1.1, 10.0], size=300).astype(np.float32)
+    limit = width + gcode_check._RES * 0.5
+    distance = (ndimage.distance_transform_edt(~cells) * gcode_check._RES if cells.any()
+                else np.full(shape, np.inf))
+    np.testing.assert_array_equal(gcode_check._beyond(cells, iy, ix, limit), distance[iy, ix] > limit)
+
+
+def test_plain_moves_read_the_same_as_any_other_spelling(tmp_path):
+    moves = ['G1 X10 Y10. F9000', 'G0 X12.5 Y-.5', 'G1 X20 Y10 E1', 'G1 Y11 E.25', 'G1 E-0.8 F2100', 'G1',
+             'G1 X30 Y30 Z.4 E1.25 F1800', 'G1 F600']
+    models = []
+    for name, spell in (('plain', str), ('spelled', lambda move: move.lower() + ' ; note')):
+        assert bool(gcode_check._MOVE.fullmatch(spell(moves[0]) + '\n')) == (name == 'plain')
+        path = tmp_path / f'{name}.gcode'
+        path.write_text(_START + ''.join(spell(move) + '\n' for move in moves) + _END)
+        model = parse_gcode(path, track_objects=True)
+        models.append((model.filament_mm, model.retract_mm, model.by_type_mm, model.moves,
+                       [(layer.z, layer.segments.tolist()) for layer in model.layers]))
+    assert models[0] == models[1]
+    assert len(models[0][4]) == 2

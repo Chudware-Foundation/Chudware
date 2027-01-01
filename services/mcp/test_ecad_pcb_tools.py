@@ -508,7 +508,15 @@ def test_kicad_external_change_conflict_is_not_overwritten(tmp_path) -> None:
     blocked = _call(tools, "ecad_add_zone", net="GND",
                     rect_or_polygon=[20, 20, 30, 30], doc_id=created["doc_id"])
     assert not blocked["ok"] and blocked["code"] == "external_change", blocked
+    assert "changed on disk" in blocked["error"], blocked
     assert board_path.read_bytes() == external
+
+    board_path.unlink()
+    blocked = _call(tools, "ecad_add_zone", net="GND",
+                    rect_or_polygon=[20, 20, 30, 30], doc_id=created["doc_id"])
+    assert not blocked["ok"] and blocked["code"] == "external_change", blocked
+    assert "gone from disk" in blocked["error"], blocked
+    assert not board_path.exists()
 
 
 def test_kicad_footprints_and_project_fab_outputs(tmp_path) -> None:

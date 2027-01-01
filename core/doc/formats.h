@@ -247,6 +247,17 @@ private:
 // once: OCCT shares by TShape alone, so not when one occurs both forward and reversed.
 bool repeats_a_solid(const std::vector<TopoDS_Shape>& units);
 
+// Call this once on every new STEP writer, still under lock_step_tables. The kernel's writers all
+// take their settings from one object of the process, so what one of them sets also holds for those
+// of other threads. This gives `writer` one of its own. It also keeps the writer from printing its
+// statistics.
+void isolate_step_writer(STEPControl_Writer& writer);
+
+// Call this before each transfer with the shapes it takes, after isolate_step_writer. Before it
+// writes a face the kernel compares every two of its loops, to separate those that share a corner.
+// That takes the square of the number of holes, and is left out when no two loops do.
+void choose_step_preparation(STEPControl_Writer& writer, const std::vector<TopoDS_Shape>& shapes);
+
 // Transfer `units` as a STEP assembly: each distinct solid once, each occurrence as a usage of it
 // with its own placement. `labels`, one per unit or none, name the occurrences (empty: no name).
 bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params,

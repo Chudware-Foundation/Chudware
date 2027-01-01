@@ -45,6 +45,8 @@ bool ecadPaintPreview(AppState& st, int tabIdx, ImDrawList* dl, ImVec2 p0, ImVec
 
 // Adopt a tree or ops response for the active ECAD document.
 void ecadEditorLoadResponse(const nlohmann::json& resp);
+// The revision of `docId` that its editor shows, or -1 before the first load.
+int ecadLoadedRevision(const std::string& docId);
 
 // Set the primary canvas selection to one frozen-contract "<kind>:<id>" token, or clear it.
 // Interactive selection is ordered multi-select; this single-token hook is for scripted scenarios.

@@ -1,9 +1,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "geom/assembly_clearance.h"
+#include "geom/swept_mesh.h"
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -205,11 +207,7 @@ TEST_CASE("round parts sweep the volume that sampling finds") {
                 {{"distance_mm", 9}, {"queries", {{{"component", "moving"}, {"directions", {{d.X(), d.Y(), d.Z()}}}}}}});
             const json& row = report["results"][0];
             CAPTURE(row.dump());
-            if (!row["failed"].empty()) {  // no exact prism for the free outline of a slanted ring
-                CHECK(name == "ring");
-                CHECK(row["clear"] != true);
-                continue;
-            }
+            REQUIRE(row["failed"].empty());
             const double swept = row["blockers"].empty() ? 0 : row["blockers"][0]["overlap_mm3"].get<double>();
             const double box = 8 * size * size * size, share = sampled_overlap(part, move, low, high, 4000, random);
             CHECK(swept / box < share + 0.035);  // over four standard deviations
@@ -353,5 +351,76 @@ TEST_CASE("removal keeps blocker order and never hides a failed member behind it
         REQUIRE(row["blockers"].size() == 2);
         CHECK(row["blockers"][0]["component"] == "end");
         CHECK(row["blockers"][1]["component"] == "path");
+    }
+}
+
+TEST_CASE("a slanted ring gets an answer on both sides of its way out") {
+    // The outline of a ring seen at a slant is no plane curve, so the kernel cannot build its sweep.
+    const gp_Ax2 up(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+    const TopoDS_Shape ring = BRepPrimAPI_MakeTorus(up, 4, 1).Shape();
+    const gp_Dir d(1, 0, 1);
+    // The ring seen along the move reaches 5 to either side of y = 0.
+    const auto verdict = [&](const TopoDS_Shape& part, double y, bool measure) {
+        const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(6, y, 4), 4, 2, 4).Shape();
+        const json report = removal_report({{"ring", "Ring", part}, {"block", "Block", block}},
+            {{"distance_mm", 20}, {"measure_overlap", measure},
+             {"queries", {{{"component", "ring"}, {"directions", {{d.X(), d.Y(), d.Z()}}}}}}});
+        return report["results"][0]["clear"];
+    };
+    const std::vector<TopoDS_Shape> parts = {ring, BRepBuilderAPI_NurbsConvert(ring, true).Shape()};
+    for (const TopoDS_Shape& part : parts)
+        for (const bool measure : {false, true}) {
+            CHECK(verdict(part, 2, measure) == false);
+            CHECK(verdict(part, 4.9, measure) == false);
+            CHECK(verdict(part, 5.02, measure) == true);
+            CHECK(verdict(part, 6, measure) == true);
+            CHECK(verdict(part, 5.0001, measure) != false);
+            CHECK(verdict(part, 4.9999, measure) != true);
+        }
+}
+
+TEST_CASE("walls inside each other are never clear") {
+    const auto hollow = [](double inner, double outer) {
+        return BRepAlgoAPI_Cut(BRepPrimAPI_MakeSphere(outer).Shape(), BRepPrimAPI_MakeSphere(inner).Shape()).Shape();
+    };
+    // No surface meets another one: the walls overlap between 4 and 6, or one lies in the hollow.
+    const auto clear = [](const TopoDS_Shape& a, const TopoDS_Shape& b, double distance) {
+        return removal_report({{"a", "A", a}, {"b", "B", b}}, {{"distance_mm", distance},
+            {"queries", {{{"component", "a"}, {"directions", {{1, 2, 3}}}}}}})["results"][0]["clear"];
+    };
+    CHECK(clear(hollow(4, 10), hollow(2, 6), 0.5) == false);
+    CHECK(clear(hollow(2, 6), hollow(4, 10), 0.5) == false);
+    const TopoDS_Shape large = BRepPrimAPI_MakeSphere(10).Shape(), small = BRepPrimAPI_MakeSphere(2).Shape();
+    CHECK(clear(large, small, 0.5) == false);
+    CHECK(clear(small, large, 0.5) == false);
+    CHECK(clear(hollow(2, 3), hollow(4, 10), 0.5) == true);
+    CHECK(clear(hollow(4, 10), hollow(2, 3), 0.5) == true);
+    CHECK(clear(hollow(2, 3), hollow(4, 10), 2) == false);
+}
+
+TEST_CASE("a mesh never claims more room than the surface leaves") {
+    using chudware::geom::BoundedMesh;
+    const gp_Ax2 up(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(5).Shape();
+    const TopoDS_Shape ring = BRepPrimAPI_MakeTorus(up, 4, 1).Shape();
+    std::mt19937 random(3);
+    std::uniform_real_distribution<double> unit(-1, 1);
+    for (const double deflection : {0.1, 0.01}) {
+        const std::vector<TopoDS_Shape> shapes = {ball, ring, BRepBuilderAPI_NurbsConvert(ring, true).Shape()};
+        for (std::size_t k = 0; k < shapes.size(); ++k) {
+            const BoundedMesh mesh(shapes[k], deflection);
+            double widest = 0;
+            for (int i = 0; i < 3000; ++i) {
+                const double reach = i % 2 ? 6 : 0.5;  // everywhere, and around a pole of the ball
+                const gp_Pnt p(reach * unit(random), reach * unit(random), (i % 2 ? 0 : 5) + reach * unit(random));
+                const double from_axis = std::hypot(p.X(), p.Y());
+                const double outside = k == 0 ? p.XYZ().Modulus() - 5 : std::hypot(from_axis - 4, p.Z()) - 1;
+                const double claimed = mesh.clearance(p);
+                CHECK(claimed <= std::abs(outside) + 1e-9);
+                widest = std::max(widest, std::abs(outside) - claimed);
+                if (claimed > 0) CHECK(mesh.holds(p) == (outside < 0));
+            }
+            CHECK(widest < 80 * deflection);
+        }
     }
 }

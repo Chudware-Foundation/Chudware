@@ -8,6 +8,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -23,6 +24,99 @@ constexpr double kPi = 3.14159265358979323846;
 inline double dot3(const double a[3], const double b[3]) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
+
+// Whether a sample with normal m belongs to the other side of a wall at a point with this normal.
+inline bool opposes(const float* m, const double normal[3], double cos_sep) {
+    return normal[0] * m[0] + normal[1] * m[1] + normal[2] * m[2] <= cos_sep;
+}
+
+inline double distance2(const float* p, const double q[3]) {
+    const double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
+// Finds in one search where the shrinking ball of measure_wall_thickness() ends, which takes it
+// about five.
+//
+// Every opposing sample has one ball that touches the surface at p and passes through the sample.
+// The shrinking ball stops at a sample when no other one is inside that sample's ball by kInside.
+// So it cannot stop where the sample with the smallest ball, `best`, is inside by that margin,
+// which is every ball larger than `open`. If no other sample has a ball up to `open`, it must
+// end at `best`. Otherwise several are about equally near, and the order of the steps decides;
+// `near` then holds all that a step from a ball up to `reach` can find.
+struct TouchingBall {
+    // A sample has to sit this far (relative) inside the ball to shrink it. Without the margin
+    // a ball inside a cylinder or sphere, which touches a whole ring of samples at once,
+    // creeps down by float noise for dozens of steps; 1e-4 caps the error at 0.02%.
+    static constexpr double kInside = 1.0 - 1e-4;
+    static constexpr std::size_t kMostNear = 32;
+    struct Near {
+        uint32_t id;
+        const float* pos;
+        double radius;
+    };
+
+    const double* p;
+    const double* normal;
+    double start;
+    std::vector<Near>& near;
+    double center[3] = {}, radius2 = 0;
+    double reach = 0;
+    int64_t best = -1;
+    double best_radius = std::numeric_limits<double>::infinity();
+    double open = std::numeric_limits<double>::infinity();
+
+    TouchingBall(const double* point, const double* n, double r, std::vector<Near>& found)
+        : p(point), normal(n), start(r), near(found) {
+        near.clear();
+        shrink(start);
+    }
+
+    void shrink(double r) {
+        reach = r;
+        radius2 = r * r;
+        for (int k = 0; k < 3; ++k) center[k] = p[k] - normal[k] * r;
+    }
+
+    void offer(uint32_t id, const float* q) {
+        const double d[3] = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
+        const double nd = dot3(normal, d);
+        if (id == best || !(nd > 1e-12)) return;
+        const double r = dot3(d, d) / (2.0 * nd);
+        if (r > reach) return;
+        if (near.size() == kMostNear) {
+            near.erase(std::remove_if(near.begin(), near.end(), [&](const Near& sample) {
+                return sample.radius > reach;
+            }), near.end());
+            if (near.size() > kMostNear / 2) return give_up();
+        }
+        near.push_back({id, q, r});
+        if (r >= best_radius) return;
+        best = id;
+        best_radius = r;
+        // The sample is not inside by the margin in the ball of radius R when
+        // R - a R^2 <= r. That holds up to the smaller root, and again beyond the larger one.
+        const double a = (1.0 - kInside * kInside) / (2.0 * nd);
+        open = a * start < 0.5 && 4.0 * a * r < 1.0
+            ? 2.0 * r / (1.0 + std::sqrt(1.0 - 4.0 * a * r)) * (1.0 + 1e-7)
+            : std::numeric_limits<double>::infinity();
+        if (open < reach) shrink(open);
+    }
+
+    // In a round wall a whole ring or sphere of samples is equally near. Only the shrinking ball,
+    // step by step, tells them apart.
+    void give_up() {
+        reach = 0;
+        radius2 = -1;  // nothing is inside any more
+    }
+
+    // Whether the shrinking ball ends at `best`.
+    bool certain() const {
+        return open <= reach && std::count_if(near.begin(), near.end(), [&](const Near& sample) {
+            return sample.radius <= open;
+        }) == 1;
+    }
+};
 
 // Median-split kd-tree over borrowed xyz arrays. Only indices are reordered. For the
 // wall and coverage passes each node also bounds the normals or ball radii it contains.
@@ -48,6 +142,13 @@ public:
         nodes_.reserve(2 * leaves - 1);
         if (n < kParallel) build(nodes_, shells_, 0, n);
         else build_parallel(n);
+        if constexpr (Attr > 0) {
+            rows_.resize(n);
+            for (uint32_t i = 0; i < n; ++i) {
+                for (int k = 0; k < 3; ++k) rows_[i].pos[k] = pts_[3 * static_cast<std::size_t>(perm_[i]) + k];
+                for (int k = 0; k < Attr; ++k) rows_[i].attr[k] = attrs_[Attr * static_cast<std::size_t>(perm_[i]) + k];
+            }
+        }
     }
 
     double root_distance2(const double q[3]) const {
@@ -64,6 +165,14 @@ public:
             nearest_rec(0, q, best2, normal, cos_sep, visit);
     }
 
+    // Visit the opposing samples inside the ball, which the visitor can shrink.
+    template <class Visit>
+    void touching(const TouchingBall& ball, double cos_sep, const Visit& visit) const {
+        static_assert(Attr == 3);
+        if (!nodes_.empty() && root_distance2(ball.center) < ball.radius2)
+            touching_rec(0, ball, cos_sep, visit);
+    }
+
     // Flood filling only needs each point once. Remove neighbours as soon as
     // they are queued, so dense patches never enumerate all pairs of samples.
     void extract_near(uint32_t seed, double r2, std::vector<uint32_t>& pending) {
@@ -75,15 +184,26 @@ public:
 
     // A smaller covering ball can only come from a node whose minimum beats best.
     // The largest possible candidate in the node bounds how far we need to search.
-    int64_t covering(const double q[3], double best, double tol) const {
+    int64_t covering(const double q[3], double best, double tol, int64_t hint) const {
         static_assert(Attr == 1);
         int64_t pick = -1;
+        if (hint >= 0) {  // a ball that covers the point already bounds the search
+            const double r = attrs_[static_cast<std::size_t>(hint)];
+            if (r < best && point_d2(static_cast<uint32_t>(hint), q) <= (r + tol) * (r + tol)) {
+                best = r;
+                pick = hint;
+            }
+        }
         cover_rec(0, q, best, tol, pick);
         return pick;
     }
 
 private:
     static constexpr uint32_t kLeaf = 12;
+    // What a leaf reads of its samples, in the order of perm_ and so in one place.
+    struct Row {
+        float pos[3], attr[Attr > 0 ? Attr : 1];
+    };
     struct Node {
         float lo[3 + Attr], hi[3 + Attr];
         // Only leaves use begin in a normal tree. Keep its nodes at 64 bytes.
@@ -316,30 +436,49 @@ private:
     }
 
     double point_d2(uint32_t i, const double q[3]) const {
-        const float* p = &pts_[3 * static_cast<std::size_t>(i)];
-        const double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
-        return dx * dx + dy * dy + dz * dz;
+        return distance2(&pts_[3 * static_cast<std::size_t>(i)], q);
+    }
+
+    // The corner minimizing the dot product is a lower bound for every normal in the node.
+    static double min_dot(const Node& n, const double normal[3]) {
+        double out = 0;
+        for (int k = 0; k < 3; ++k)
+            out += normal[k] * (normal[k] >= 0 ? n.lo[k + 3] : n.hi[k + 3]);
+        return out;
+    }
+
+    template <class Visit>
+    void touching_rec(int32_t id, const TouchingBall& ball, double cos_sep, const Visit& visit) const {
+        const Node& n = nodes_[static_cast<std::size_t>(id)];
+        if (min_dot(n, ball.normal) > cos_sep) return;
+        if (n.left < 0) {
+            for (uint32_t i = n.begin; i < n.end; ++i)
+                if (distance2(rows_[i].pos, ball.center) < ball.radius2 && opposes(rows_[i].attr, ball.normal, cos_sep))
+                    visit(perm_[i]);
+            return;
+        }
+        if (n.shell && shells_[n.shell - 1].outside(n, ball.center, ball.radius2)) return;
+        const Node& left = nodes_[static_cast<std::size_t>(n.left)];
+        const Node& right = nodes_[static_cast<std::size_t>(n.right)];
+        const double dl = box_d2(left, ball.center), dr = box_d2(right, ball.center);
+        const bool swap = dr < dl;
+        if (std::min(dl, dr) < ball.radius2)
+            touching_rec(swap ? n.right : n.left, ball, cos_sep, visit);
+        // The ball can have moved meanwhile.
+        if (box_d2(swap ? left : right, ball.center) < ball.radius2)
+            touching_rec(swap ? n.left : n.right, ball, cos_sep, visit);
     }
 
     template <class Visit>
     void nearest_rec(int32_t id, const double q[3], double& best2, const double normal[3],
                      double cos_sep, const Visit& visit) const {
         const Node& n = nodes_[static_cast<std::size_t>(id)];
-        // The corner minimizing the dot product is a lower bound for every normal
-        // in the node. Keep equality and the original child order for distance ties.
-        double min_dot = 0;
-        for (int k = 0; k < 3; ++k)
-            min_dot += normal[k] * (normal[k] >= 0 ? n.lo[k + 3] : n.hi[k + 3]);
-        if (min_dot > cos_sep) return;
+        // Keep equality and the original child order for distance ties.
+        if (min_dot(n, normal) > cos_sep) return;
         if (n.left < 0) {
             for (uint32_t i = n.begin; i < n.end; ++i) {
-                const uint32_t k = perm_[i];
-                const double d2 = point_d2(k, q);
-                if (d2 >= best2) continue;
-                const float* m = &attrs_[3 * static_cast<std::size_t>(k)];
-                if (normal[0] * m[0] + normal[1] * m[1] + normal[2] * m[2] <= cos_sep) {
-                    visit(k, d2);
-                }
+                const double d2 = distance2(rows_[i].pos, q);
+                if (d2 < best2 && opposes(rows_[i].attr, normal, cos_sep)) visit(perm_[i], d2);
             }
             return;
         }
@@ -364,9 +503,9 @@ private:
         if (n.left < 0) {
             for (uint32_t i = n.begin; i < n.end; ++i) {
                 const uint32_t k = perm_[i];
-                const double r = attrs_[k];
+                const double r = rows_[i].attr[0];
                 if ((r < best || (r == best && pick >= 0 && k < pick)) &&
-                    point_d2(k, q) <= (r + tol) * (r + tol)) {
+                    distance2(rows_[i].pos, q) <= (r + tol) * (r + tol)) {
                     best = r;
                     pick = k;
                 }
@@ -403,6 +542,7 @@ private:
     const std::vector<float>& pts_;
     const std::vector<float>& attrs_;
     std::vector<uint32_t> perm_;
+    std::vector<Row> rows_;
     std::vector<Node> nodes_;
 };
 
@@ -416,14 +556,14 @@ class NormalBins {
 public:
     using Cells = std::array<bool, kBins>;
 
-    NormalBins(const std::vector<float>& pos, const std::vector<float>& nrm, double separation) {
+    NormalBins(const std::vector<float>& pos, const std::vector<float>& nrm, double separation)
+        : pos_(pos), nrm_(nrm), membership_(nrm.size() / 3) {
         std::vector<std::vector<uint32_t>> members(kBins);
         for (std::size_t i = 0; 3 * i + 2 < nrm.size(); ++i)
             members[bin_of(&nrm[3 * i])].push_back(static_cast<uint32_t>(i));
         members.erase(std::remove_if(members.begin(), members.end(),
                                      [](const auto& row) { return row.empty(); }), members.end());
         const bool combined = members.size() > kBins / 4;
-        if (combined) membership_.resize(nrm.size() / 3);
         trees_.resize(members.size());
         bins_.resize(members.size());
         const auto fill = [&](std::size_t b) {
@@ -440,11 +580,8 @@ public:
                 min_cos = std::min(min_cos, dot3(n, bin.axis));
             }
             bin.spread = std::acos(std::clamp(min_cos, -1.0, 1.0));
-            if (combined) {
-                for (uint32_t i : m) membership_[i] = static_cast<uint8_t>(b);
-            } else {
-                trees_[b].emplace(pos, std::move(m), nrm);
-            }
+            for (uint32_t i : m) membership_[i] = static_cast<uint8_t>(b);
+            if (!combined) trees_[b].emplace(pos, std::move(m), nrm);
             bin.cos_limit = std::cos(std::clamp(separation - 1e-9 - bin.spread, 0.0, kPi));
         };
         // The small trees share the threads, a large one takes them all.
@@ -473,8 +610,9 @@ public:
         }
     }
 
+    // `hint` is any sample, or -1. A near one saves work and does not change the result.
     int64_t nearest(const double q[3], double best2, const Cells& cells,
-                    const double normal[3], double cos_sep) const {
+                    const double normal[3], double cos_sep, int64_t hint) const {
         // Exact ties go to the earliest cell, then to the lowest sample index.
         // Once a sample is found, the trees also visit samples at its distance.
         int64_t best = -1;
@@ -489,10 +627,16 @@ public:
                 bound = std::nextafter(d, std::numeric_limits<double>::infinity());
             }
         };
+        if (hint >= 0) {
+            const auto k = static_cast<std::size_t>(hint);
+            const double d = distance2(&pos_[3 * k], q);
+            if (d < best2 && cells[membership_[k]] && opposes(&nrm_[3 * k], normal, cos_sep))
+                offer(static_cast<uint32_t>(k), d, membership_[k]);
+        }
         if (!space_) {
             // Try the closest box first, then the other cells in order.
             std::size_t first = bins_.size();
-            double closest = best2;
+            double closest = bound;
             for (std::size_t b = 0; b < bins_.size(); ++b) {
                 if (!cells[b]) continue;
                 const double d = trees_[b]->root_distance2(q);
@@ -501,7 +645,7 @@ public:
                     closest = d;
                 }
             }
-            if (first == bins_.size()) return -1;
+            if (first == bins_.size()) return best;
             const auto search = [&](std::size_t b) {
                 trees_[b]->nearest(q, bound, normal, cos_sep,
                                    [&](uint32_t k, double d) { offer(k, d, b); });
@@ -515,6 +659,33 @@ public:
             const std::size_t b = membership_[k];
             if (cells[b]) offer(k, d, b);
         });
+        return best;
+    }
+
+    // Offer the ball every opposing sample inside it. `hint` is any sample, or -1, as above.
+    void touching(TouchingBall& ball, const Cells& cells, double cos_sep, int64_t hint) const {
+        const auto offer = [&](uint32_t k) {
+            if (cells[membership_[k]]) ball.offer(k, &pos_[3 * static_cast<std::size_t>(k)]);
+        };
+        if (hint >= 0 && opposes(&nrm_[3 * static_cast<std::size_t>(hint)], ball.normal, cos_sep))
+            offer(static_cast<uint32_t>(hint));
+        if (space_) return space_->touching(ball, cos_sep, offer);
+        for (std::size_t b = 0; b < bins_.size(); ++b)
+            if (cells[b]) trees_[b]->touching(ball, cos_sep, offer);
+    }
+
+    // nearest() among the samples that touching() found.
+    int64_t nearest_of(const std::vector<TouchingBall::Near>& near, const double q[3], double best2) const {
+        int64_t best = -1;
+        for (const auto& sample : near) {
+            const double d = distance2(sample.pos, q);
+            if (d < best2 || (d == best2 && best >= 0 &&
+                              std::pair(membership_[sample.id], int64_t{sample.id}) <
+                                  std::pair(membership_[static_cast<std::size_t>(best)], best))) {
+                best2 = d;
+                best = sample.id;
+            }
+        }
         return best;
     }
 
@@ -539,22 +710,46 @@ private:
         return face * kCells * kCells + cell(n[(axis + 1) % 3]) * kCells + cell(n[(axis + 2) % 3]);
     }
 
+    const std::vector<float>& pos_;
+    const std::vector<float>& nrm_;
     std::vector<uint8_t> membership_;
     std::optional<PointTree<3>> space_;
     std::vector<Bin> bins_;
     std::vector<std::optional<PointTree<3>>> trees_;
 };
 
-// parallel_for over [0, n) in fixed-size chunks.
-template <class Fn>
+// parallel_for over [0, n) in fixed-size chunks. A chunk can carry a State from each index to the next.
+template <class State = int, class Fn>
 void for_chunks(std::size_t n, const Fn& fn) {
     constexpr std::size_t kChunk = 512;
     const auto chunks = static_cast<int>((n + kChunk - 1) / kChunk);
     chudware::pool::shared().parallel_for(chunks, [&](int c) {
         const std::size_t b = static_cast<std::size_t>(c) * kChunk;
         const std::size_t e = std::min(n, b + kChunk);
-        for (std::size_t i = b; i < e; ++i) fn(i);
+        [[maybe_unused]] State state{};
+        for (std::size_t i = b; i < e; ++i) {
+            if constexpr (std::is_invocable_v<Fn, std::size_t, State&>) fn(i, state);
+            else fn(i);
+        }
     });
+}
+
+// The samples along a space-filling curve, so that most are followed by a neighbour.
+std::vector<uint32_t> spatial_order(const std::vector<float>& pos, const double lo[3], double size) {
+    std::vector<uint64_t> keys(pos.size() / 3);
+    for_chunks(keys.size(), [&](std::size_t i) {
+        uint32_t cell[3];
+        for (int k = 0; k < 3; ++k) {
+            const double at = (pos[3 * i + k] - lo[k]) / size * 1023.0;
+            cell[k] = at > 0.0 ? static_cast<uint32_t>(std::min(at, 1023.0)) : 0u;
+        }
+        uint64_t key = 0;
+        for (int bit = 9; bit >= 0; --bit)
+            for (const uint32_t c : cell) key = key << 1 | (c >> bit & 1u);
+        keys[i] = key << 32 | i;
+    });
+    std::sort(keys.begin(), keys.end());
+    return {keys.begin(), keys.end()};  // the low half is the sample
 }
 
 }  // namespace
@@ -901,15 +1096,19 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
     const double r0 = std::max(diag, 1e-6);
     const double separation = options.wall_separation_deg * kPi / 180.0;
     const double cos_sep = std::cos(separation);
-    // A sample must sit this far (relative) inside the ball to shrink it. Without the margin
-    // a ball inside a cylinder or sphere, which touches a whole ring of samples at once,
-    // creeps down by float noise for dozens of steps; 1e-4 caps the error at 0.02%.
-    constexpr double kInside = 1.0 - 1e-4;
+    constexpr double kInside = TouchingBall::kInside;
 
+    const std::vector<uint32_t> order = spatial_order(query_pos, lo, r0);
     std::vector<float> radius(nq, kNaN);
     {
         const NormalBins blockers(blocker_pos, blocker_nrm, separation);
-        for_chunks(nq, [&](std::size_t i) {
+        struct Search {
+            int64_t wall = -1;  // a sample across from the one before
+            std::vector<TouchingBall::Near> near;
+            int skip = 0;  // the samples around one in a round wall are in it too
+        };
+        for_chunks<Search>(nq, [&](std::size_t at, Search& last) {
+            const std::size_t i = order[at];
             const double p[3] = {query_pos[3 * i], query_pos[3 * i + 1], query_pos[3 * i + 2]};
             double n[3] = {query_nrm[3 * i], query_nrm[3 * i + 1], query_nrm[3 * i + 2]};
             const double nl = std::sqrt(dot3(n, n));
@@ -917,13 +1116,28 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
             for (double& c : n) c /= nl;
             NormalBins::Cells cells;
             blockers.candidates(n, separation, cells);
+            TouchingBall ball(p, n, r0, last.near);
+            if (last.skip > 0) {
+                --last.skip;
+                ball.give_up();
+            } else {
+                blockers.touching(ball, cells, cos_sep, last.wall);
+                last.wall = ball.best;
+                if (ball.reach == 0) last.skip = 7;
+            }
+            // Rounding must not use up the margins of the ball.
+            const bool exact = ball.reach > 1e-6 * (1.0 + std::max({std::abs(p[0]), std::abs(p[1]), std::abs(p[2])}));
+            const bool certain = exact && ball.certain();
             // Shrinking ball: shrink to the ball through p and the nearest opposing sample
             // inside, until none is inside.
-            double r = r0;
-            int64_t wall = -1;
-            for (int it = 0; it < 64; ++it) {
+            double r = certain ? ball.best_radius : r0;
+            int64_t wall = certain ? ball.best : -1;
+            for (int it = 0; it < 64 && !certain; ++it) {
                 const double c[3] = {p[0] - n[0] * r, p[1] - n[1] * r, p[2] - n[2] * r};
-                const int64_t k = blockers.nearest(c, r * r * kInside * kInside, cells, n, cos_sep);
+                const double inside2 = r * r * kInside * kInside;
+                const int64_t k = exact && r <= ball.reach
+                    ? blockers.nearest_of(ball.near, c, inside2)
+                    : blockers.nearest(c, inside2, cells, n, cos_sep, last.wall);
                 if (k < 0) break;
                 const float* q = &blocker_pos[3 * static_cast<std::size_t>(k)];
                 const double d[3] = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
@@ -967,11 +1181,14 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
     const PointTree<1> balls(res.center, std::move(ball_of), radius);
     const double tol = std::max(options.coverage_tolerance_mm, 0.0);
     std::vector<int64_t> cover(nq, -1);
-    for_chunks(nq, [&](std::size_t i) {
+    struct Last { int64_t ball = -1; };
+    for_chunks<Last>(nq, [&](std::size_t at, Last& last) {
+        const std::size_t i = order[at];
         const double x[3] = {query_pos[3 * i], query_pos[3 * i + 1], query_pos[3 * i + 2]};
         const double best = std::isfinite(radius[i]) ? static_cast<double>(radius[i])
                                                      : std::numeric_limits<double>::infinity();
-        cover[i] = balls.covering(x, best, tol);
+        cover[i] = balls.covering(x, best, tol, last.ball);
+        if (cover[i] >= 0) last.ball = cover[i];
     });
     // Coverage is not transitive. If B covers C and A covers B, C must
     // still get B's original ball. Reuse the radius buffer to snapshot

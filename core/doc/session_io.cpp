@@ -11,6 +11,7 @@
 #include "doc/scad_projection.h"
 #include "doc/sldprt_native.h"
 #include "geom/aicm.h"
+#include "geom/booleans.h"
 #include "geom/dress.h"
 #include "util/aicm_handoff.h"
 #include "util/expr.h"
@@ -713,7 +714,7 @@ std::vector<SolidCheck> check_solids(const std::vector<TopoDS_Shape>& solids, bo
     std::vector<SolidCheck> out(solids.size());
     chudware::pool::shared().parallel_for(static_cast<int>(distinct.size()), [&](int n) {
         const std::size_t k = distinct[n];
-        out[k].valid = BRepCheck_Analyzer(solids[k]).IsValid();
+        out[k].valid = ::geom::brep_valid(solids[k]);
         if (!with_volume) return;
         GProp_GProps props;
         BRepGProp::VolumeProperties(solids[k], props);

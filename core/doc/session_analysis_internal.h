@@ -93,8 +93,11 @@ gp_Pln eval_resolve_plane(const json& plane_ref);
 double eval_edge_length(const TopoDS_Edge& edge);
 double eval_vol_or_zero(const TopoDS_Shape& shape);
 TopoDS_Shape eval_resolve_ref(const json& ref, const TopoDS_Shape& shape, double diag);
+// `known` carries the faces of a body from one reference to the next.
 TopoDS_Shape measure_resolve_ref(const json& ref, const TopoDS_Shape& body,
-                               bool picked);
+                               bool picked, MeasuredFacesCache* known = nullptr);
+// A solid by its topology and world placement; nullopt when it cannot be told apart that way.
+std::optional<IntegrityWorldSolidKey> integrity_world_solid_key(const TopoDS_Shape& shape);
 
 std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileResult& r,
                                                       int body_id, double resolution_mm);

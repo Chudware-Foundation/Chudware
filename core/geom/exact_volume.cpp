@@ -168,10 +168,15 @@ double exact_volume(const TopoDS_Shape& shape, VolumeParts* known, const VolumeP
             // Loading a face takes longer than integrating a few edges.
             if (f.todo.size() <= kBatch) integrate(f, surface, 0, static_cast<int>(f.todo.size()));
         });
-        for (int i = 0; i < static_cast<int>(fresh.size()); ++i)
-            for (int first = 0, n = static_cast<int>(fresh[i].todo.size()); n > kBatch && first < n;
-                 first += kBatch)
-                batches.push_back({i, first, std::min(first + kBatch, n)});
+        // Each batch loads its face again, which walks all its edges, so a face with thousands of
+        // edges gets larger batches rather than more of them.
+        constexpr int kBatchesOfFace = 48;
+        for (int i = 0; i < static_cast<int>(fresh.size()); ++i) {
+            const int n = static_cast<int>(fresh[i].todo.size());
+            const int size = std::max(kBatch, (n + kBatchesOfFace - 1) / kBatchesOfFace);
+            for (int first = 0; n > kBatch && first < n; first += size)
+                batches.push_back({i, first, std::min(first + size, n)});
+        }
     }
     if (!failed)
         run(static_cast<int>(batches.size()), 8, [&](int i) {

@@ -5826,6 +5826,14 @@ faces can exceed it. Pairs of the other two calls carry `volume_approximate:true
 volume comes from the lines. A `boolean` feature with `op:"cut"` fails when its cut left such
 material in the body.
 
+## Shorter replies of doc_activate and doc_tree (append-only, 2027-01-01)
+
+`doc_activate` takes `with_tree?:bool` (default true); `false` leaves `tree` out of the reply.
+`doc_tree` takes `keys?:[string]`: `tree` then holds only those top-level entries of the document,
+and names it does not have are ignored. The other fields of both replies stay as they are. With many
+mates the document can be megabytes, so a caller that only needs the mesh handle or the components
+should say so. An engine without these parameters ignores them and sends everything.
+
 ## Render diffs the kernel cannot split (append-only, 2027-01-01)
 
 Each Boolean of `doc_render_diff` may take 60 s, tested between two pairs of faces as above. One
