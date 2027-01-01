@@ -1616,10 +1616,9 @@ lines, in about 0.1 s for a part with 100 faces. Wrong volumes are replaced by t
 and bodies with more than 1000 faces together go straight to them: a pair that did not finish in
 60 s takes 3 s.
 
-Only the curved faces are meshed for this. The kernel's mesher takes quadratic time on a flat face
-with many holes (10 s for 900 holes), so a flat face is filled row by row from its outline, which has
-the same points as the curved faces beside it. The volumes are the same to rounding; two plates with
-900 holes each take 0.4 s instead of 19 s. The symmetry check uses the same lines.
+Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
+on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
+lines.
 
 ### Disassembly check
 

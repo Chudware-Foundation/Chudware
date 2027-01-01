@@ -1,25 +1,20 @@
 #include "geom/line_volumes.h"
+#include "geom/tessellate.h"
 
-#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
-#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
-#include <GCPnts_TangentialDeflection.hxx>
 #include <GeomAbs_SurfaceType.hxx>
-#include <Poly_PolygonOnTriangulation.hxx>
+#include <IMeshTools_Parameters.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
-#include <TopoDS_Compound.hxx>
-#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax3.hxx>
-#include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 
 #include <algorithm>
@@ -33,14 +28,8 @@
 
 namespace chudware::geom {
 namespace {
-struct FlatFace {
-    std::vector<gp_Pnt> sides;  // two for each straight piece of the outline and the holes
-    gp_Pnt at;
-    gp_Dir normal;              // outward
-};
 struct Mesh {
-    std::vector<gp_Pnt> corners;  // of the curved faces: three for each triangle, in the order that faces outward
-    std::vector<FlatFace> flat;   // triangles through a flat face with hundreds of holes take many seconds
+    std::vector<gp_Pnt> corners;  // three for each triangle, in the order that faces outward
     double error = 0;             // mm^3: the most that it can be off the body
     double deflection = 0;        // mm, the largest on a curved face
     double usual = 0;             // mm, the average over the curved faces
@@ -55,21 +44,21 @@ Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, b
     if (bounds.IsVoid() || bounds.IsOpen()) throw std::runtime_error("body_unbounded");
     Mesh result;
     result.diagonal = std::sqrt(bounds.SquareExtent());
-    BRep_Builder builder;
-    TopoDS_Compound curved_faces;
-    builder.MakeCompound(curved_faces);
-    std::vector<std::pair<TopoDS_Face, gp_Pln>> flat_faces;
-    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
-        const TopoDS_Face& face = TopoDS::Face(it.Current());
-        const BRepAdaptor_Surface surface(face, Standard_False);
-        if (surface.GetType() == GeomAbs_Plane) flat_faces.emplace_back(face, surface.Plane());
-        else builder.Add(curved_faces, face);
-    }
-    BRepMesh_IncrementalMesh(curved_faces, result.diagonal * deflection, Standard_False, 0.2, parallel);
+    IMeshTools_Parameters params;
+    params.Deflection = result.diagonal * deflection;
+    params.Angle = 0.2;
+    params.InParallel = parallel;
+    ::geom::mesh_with_flat_faces_apart(
+        shape, params, [](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+            BRepMesh_IncrementalMesh mesher;
+            mesher.SetShape(part);
+            mesher.ChangeParameters() = asked;
+            mesher.Perform();
+        });
     gp_Trsf to_frame;
     to_frame.SetTransformation(gp_Ax3(frame));
     double curved = 0;
-    for (TopExp_Explorer it(curved_faces, TopAbs_FACE); it.More(); it.Next()) {
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face& face = TopoDS::Face(it.Current());
         TopLoc_Location place;
         const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(face, place);
@@ -88,40 +77,13 @@ Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, b
         }
         // A flat face is exact inside its edges, and the curved face beside an edge already
         // counts for that edge.
-        curved += area;
-        result.error += area * mesh->Deflection();
-        result.deflection = std::max(result.deflection, mesh->Deflection());
-    }
-    for (const auto& [face, plane] : flat_faces) {
-        FlatFace flat;
-        flat.at = plane.Location().Transformed(to_frame);
-        flat.normal = plane.Axis().Direction().Transformed(to_frame);
-        if ((face.Orientation() == TopAbs_REVERSED) == plane.Direct()) flat.normal.Reverse();
-        for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
-            const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
-            if (BRep_Tool::Degenerated(edge) || edge.Orientation() == TopAbs_INTERNAL || edge.Orientation() == TopAbs_EXTERNAL)
-                continue;
-            // The same points as the curved face on the other side, so that no gap opens.
-            std::vector<gp_Pnt> points;
-            Handle(Poly_PolygonOnTriangulation) along;
-            Handle(Poly_Triangulation) mesh;
-            TopLoc_Location place;
-            BRep_Tool::PolygonOnTriangulation(edge, along, mesh, place);
-            if (!along.IsNull() && !mesh.IsNull()) {
-                const gp_Trsf move = to_frame * place.Transformation();
-                for (int i = 1; i <= along->NbNodes(); ++i) points.push_back(mesh->Node(along->Node(i)).Transformed(move));
-            } else {
-                const BRepAdaptor_Curve curve(edge);
-                const GCPnts_TangentialDeflection steps(curve, 0.2, result.diagonal * deflection);
-                for (int i = 1; i <= steps.NbPoints(); ++i) points.push_back(steps.Value(i).Transformed(to_frame));
-            }
-            for (std::size_t i = 1; i < points.size(); ++i)
-                flat.sides.insert(flat.sides.end(), {points[i - 1], points[i]});
+        if (BRepAdaptor_Surface(face, Standard_False).GetType() != GeomAbs_Plane) {
+            curved += area;
+            result.error += area * mesh->Deflection();
+            result.deflection = std::max(result.deflection, mesh->Deflection());
         }
-        if (flat.sides.empty()) throw std::runtime_error("face_not_meshed");
-        result.flat.push_back(std::move(flat));
     }
-    if (result.corners.empty() && result.flat.empty()) throw std::runtime_error("face_not_meshed");
+    if (result.corners.empty()) throw std::runtime_error("face_not_meshed");
     if (curved > 0) result.usual = result.error / curved;
     return result;
 }
@@ -136,16 +98,11 @@ Grid grid_over(int count, std::initializer_list<const Mesh*> meshes) {
     for (int k = 0; k < 2; ++k) {
         low[k] = std::numeric_limits<double>::infinity();
         high[k] = -low[k];
-        const auto reach = [&](const std::vector<gp_Pnt>& points) {
-            for (const gp_Pnt& p : points) {
+        for (const Mesh* mesh : meshes)
+            for (const gp_Pnt& p : mesh->corners) {
                 low[k] = std::min(low[k], p.Coord(k + 1));
                 high[k] = std::max(high[k], p.Coord(k + 1));
             }
-        };
-        for (const Mesh* mesh : meshes) {
-            reach(mesh->corners);
-            for (const FlatFace& face : mesh->flat) reach(face.sides);
-        }
     }
     Grid grid{count, {}, {(high[0] - low[0]) / count, (high[1] - low[1]) / count}};
     if (!(grid.step[0] > 0) || !(grid.step[1] > 0)) throw std::runtime_error("body_flat");
@@ -164,66 +121,31 @@ struct Crossings {
     std::vector<Crossing> all;
 };
 Crossings cross(const Mesh& mesh, const Grid& grid) {
-    const auto line_from = [&](int k, double at) {
-        return std::min(grid.count, std::max(0, static_cast<int>(std::ceil((at - grid.start[k]) / grid.step[k]))));
-    };
-    // Where a row meets a side. Both faces at an edge get the same number, so no line slips
-    // between them or counts twice.
-    const auto meets = [](const gp_Pnt& p, const gp_Pnt& q, double x, double& y) {
-        const gp_Pnt &from = p.X() > q.X() ? q : p, &to = p.X() > q.X() ? p : q;
-        if (x < from.X() || x >= to.X()) return false;
-        y = from.Y() + (x - from.X()) / (to.X() - from.X()) * (to.Y() - from.Y());
-        return true;
-    };
-    struct Span { const FlatFace* face; int row, first, last; };
-    std::vector<Span> spans;
-    std::vector<std::pair<int, double>> hits;
-    for (const FlatFace& face : mesh.flat) {
-        if (std::abs(face.normal.Z()) < 1e-9) continue;  // along the lines
-        hits.clear();
-        for (std::size_t k = 0; k < face.sides.size(); k += 2) {
-            const gp_Pnt &p = face.sides[k], &q = face.sides[k + 1];
-            const auto ends = std::minmax({p.X(), q.X()});
-            double y;
-            for (int i = line_from(0, ends.first), last = line_from(0, ends.second); i < last; ++i)
-                if (meets(p, q, grid.start[0] + i * grid.step[0], y)) hits.emplace_back(i, y);
-        }
-        std::sort(hits.begin(), hits.end());
-        // The row is inside the face from every odd side to the next.
-        for (std::size_t k = 0; k + 1 < hits.size();) {
-            if (hits[k].first != hits[k + 1].first) { ++k; continue; }  // an outline with a gap
-            const int first = line_from(1, hits[k].second), last = line_from(1, hits[k + 1].second);
-            if (first < last) spans.push_back({&face, hits[k].first, first, last});
-            k += 2;
-        }
-    }
     const auto each = [&](const auto& visit) {
-        for (const Span& span : spans) {
-            const gp_Pnt& at = span.face->at;
-            const gp_Dir& n = span.face->normal;
-            const double x = grid.start[0] + span.row * grid.step[0];
-            for (int j = span.first; j < span.last; ++j) {
-                const double y = grid.start[1] + j * grid.step[1];
-                visit(static_cast<std::size_t>(span.row) * grid.count + j,
-                      Crossing{at.Z() - (n.X() * (x - at.X()) + n.Y() * (y - at.Y())) / n.Z(), n.Z() > 0 ? -1 : 1});
-            }
-        }
         for (std::size_t t = 0; t < mesh.corners.size(); t += 3) {
             const gp_Pnt* p = &mesh.corners[t];
             const double area = (p[1].X() - p[0].X()) * (p[2].Y() - p[0].Y()) -
                                 (p[2].X() - p[0].X()) * (p[1].Y() - p[0].Y());
             if (area == 0) continue;
             const auto ends = std::minmax({p[0].X(), p[1].X(), p[2].X()});
+            const auto line_from = [&](int k, double at) {
+                return std::min(grid.count, std::max(0, static_cast<int>(std::ceil((at - grid.start[k]) / grid.step[k]))));
+            };
             for (int i = line_from(0, ends.first), last = line_from(0, ends.second); i < last; ++i) {
                 const double x = grid.start[0] + i * grid.step[0];
-                double low = std::numeric_limits<double>::infinity(), high = -low, y;
-                for (int k = 0; k < 3; ++k)
-                    if (meets(p[k], p[(k + 1) % 3], x, y)) {
-                        low = std::min(low, y);
-                        high = std::max(high, y);
-                    }
+                // Where the row meets the two edges. Both triangles at an edge get the same
+                // number, so no line slips between them or counts twice.
+                double low = std::numeric_limits<double>::infinity(), high = -low;
+                for (int k = 0; k < 3; ++k) {
+                    const gp_Pnt *from = &p[k], *to = &p[(k + 1) % 3];
+                    if (from->X() > to->X()) std::swap(from, to);
+                    if (x < from->X() || x >= to->X()) continue;
+                    const double y = from->Y() + (x - from->X()) / (to->X() - from->X()) * (to->Y() - from->Y());
+                    low = std::min(low, y);
+                    high = std::max(high, y);
+                }
                 for (int j = line_from(1, low), stop = line_from(1, high); j < stop; ++j) {
-                    y = grid.start[1] + j * grid.step[1];
+                    const double y = grid.start[1] + j * grid.step[1];
                     const double u = ((p[1].X() - x) * (p[2].Y() - y) - (p[2].X() - x) * (p[1].Y() - y)) / area;
                     const double v = ((p[2].X() - x) * (p[0].Y() - y) - (p[0].X() - x) * (p[2].Y() - y)) / area;
                     visit(static_cast<std::size_t>(i) * grid.count + j,
