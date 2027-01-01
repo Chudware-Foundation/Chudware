@@ -1427,6 +1427,24 @@ one save at the end, undoing one symbol gave all the others new UUIDs in the fil
 which breaks their links to the board. Making the batch linear needs an engine call
 that applies the operations as separate undo steps and replies once.
 
+### Wiring many pins in one call
+
+`ecad_wire` uses the same batch for its connections, and reads the net and the
+unconnected pins from the reply to the edit. It read the schematic back three times
+for each connection. A chain of equal resistors, recovery snapshots on, CPU seconds of
+the process, median of three runs taken in turns (one at 400):
+
+| Connections | Before | After |
+|---:|---:|---:|
+| 50 | 1.2 | 0.6 |
+| 100 | 4.0 | 2.3 |
+| 200 | 15.9 | 8.2 |
+| 400 | 60 | 38 |
+
+The other schematic tools take one entry for each call. Of the 0.13 to 0.17 s of a
+label, power port, junction or no-connect marker on 200 resistors, one reading is
+0.01 s, so they stayed as they were.
+
 ### KiCad catalog
 
 Three fresh processes per build ran `--kicad-catalog` in alternating

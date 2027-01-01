@@ -3078,13 +3078,10 @@ def test_place_duplicate_ref_auto_assigns(tools: dict) -> None:
     print("  [place_duplicate_ref_auto_assigns] PASS")
 
 
-def test_symbol_batch_reads_the_document_once_and_keeps_every_undo_step(
-        tools: dict, tmp_path, monkeypatch) -> None:
+def _count_whole_reads(monkeypatch) -> list:
+    """The revision of every reply to ``ecad_tree`` that carries the document."""
     from services.mcp import core_bridge as cb
-    from services.mcp.ecad_common import _rpc
-    path = tmp_path / "batch.kicad_sch"
-    doc_id = _call(tools, "ecad_new_schematic", name="batch", path=str(path))["doc_id"]
-    whole_reads = []
+    whole_reads: list = []
     real = cb.call
 
     def call(method, params=None, *args, **kwargs):
@@ -3094,6 +3091,15 @@ def test_symbol_batch_reads_the_document_once_and_keeps_every_undo_step(
         return reply
 
     monkeypatch.setattr(cb, "call", call)
+    return whole_reads
+
+
+def test_symbol_batch_reads_the_document_once_and_keeps_every_undo_step(
+        tools: dict, tmp_path, monkeypatch) -> None:
+    from services.mcp.ecad_common import _rpc
+    path = tmp_path / "batch.kicad_sch"
+    doc_id = _call(tools, "ecad_new_schematic", name="batch", path=str(path))["doc_id"]
+    whole_reads = _count_whole_reads(monkeypatch)
     batch = [{"libid": "Device:R", "pos": [10 * i, 0], "value": "1k"} for i in range(12)]
     batch[6] = {"libid": "Nope:Nothing", "pos": [60, 0]}
     placed = _call(tools, "ecad_place_symbol", libid=batch, doc_id=doc_id)
@@ -3113,6 +3119,36 @@ def test_symbol_batch_reads_the_document_once_and_keeps_every_undo_step(
                                     for uuid in saved.values())
     left = _rpc("ecad_undo", {"doc_id": doc_id})["tree"]["symbols"]
     assert {s["ref"]: s["uuid"] for s in left} == {k: v for k, v in saved.items() if k != "R11"}
+
+
+def test_wire_batch_reads_the_document_once_and_keeps_every_undo_step(
+        tools: dict, tmp_path, monkeypatch) -> None:
+    from services.mcp.ecad_common import _rpc
+    path = tmp_path / "wires.kicad_sch"
+    doc_id = _call(tools, "ecad_new_schematic", name="wires", path=str(path))["doc_id"]
+    placed = _call(tools, "ecad_place_symbol", doc_id=doc_id, libid=[
+        {"libid": "Device:R", "pos": [25.4 * i, 0], "value": "1k"} for i in range(13)])
+    first = placed["revision"] + 1
+    whole_reads = _count_whole_reads(monkeypatch)
+    batch = [{"from": f"R{i}.2", "to": f"R{i + 1}.1"} for i in range(1, 13)]
+    batch[6] = {"from": "R7.2", "to": "R8.9"}
+    wired = _call(tools, "ecad_wire", from_ref=batch, doc_id=doc_id)
+    monkeypatch.undo()
+    assert len(whole_reads) <= 6, whole_reads
+
+    # A bad entry is reported and the ones around it stand, each its own revision.
+    assert wired["ok"] is False and wired["count"] == 11 and len(wired["failed"]) == 1
+    good = [w for w in wired["wires"] if w["ok"]]
+    assert [w["revision"] for w in good] == list(range(first, first + 11))
+    assert [w["total_unconnected"] for w in good] == list(range(24, 2, -2))
+    assert good[-1]["net_members"] == ["R12.2", "R13.1"]
+
+    # Undo takes one wire off at a time, and the others keep their identity in the file.
+    saved = [w["uuid"] for w in _rpc("ecad_tree", {"doc_id": doc_id})["tree"]["wires"]]
+    text = path.read_text(encoding="utf-8")
+    assert len(saved) == 11 and all(uuid in text for uuid in saved)
+    left = _rpc("ecad_undo", {"doc_id": doc_id})["tree"]["wires"]
+    assert [w["uuid"] for w in left] == saved[:-1]
 
 
 def test_place_duplicate_ref_in_one_batch(tools: dict) -> None:
