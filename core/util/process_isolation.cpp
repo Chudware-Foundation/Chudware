@@ -111,6 +111,14 @@ std::atomic<bool> g_fork_unusable{false};
 bool g_bounded_task = false;
 
 #if defined(__unix__) || defined(__APPLE__)
+// Two forks at once hang in a process that has loaded OpenBLAS: each runs its fork handler,
+// which joins the same BLAS threads. The children themselves run side by side.
+pid_t fork_alone() {
+    static std::mutex one_at_a_time;
+    const std::lock_guard<std::mutex> lock(one_at_a_time);  // the child unlocks its own copy
+    return ::fork();
+}
+
 // Sleeps until a spawned child may have exited or `deadline` passes. On Linux a pidfd wakes
 // the parent the moment the build finishes; an escalating nap (up to ~13 ms of dead time per
 // blend) remains the fallback where pidfds are unavailable.
@@ -213,7 +221,7 @@ IsolatedShapeResult isolate_shape_build(const std::function<TopoDS_Shape()>& bui
     if (fd < 0) return {};
     const std::string filename(path.data());
 
-    const pid_t pid = ::fork();
+    const pid_t pid = fork_alone();
     if (pid < 0) {
         ::close(fd);
         ::unlink(filename.c_str());
@@ -1928,7 +1936,7 @@ IsolatedTaskResult isolate_task(const std::function<std::string()>& run,
         return {};
     }
     const pid_t parent = ::getpid();
-    const pid_t pid = ::fork();
+    const pid_t pid = fork_alone();
     if (pid < 0) {
         ::close(output[0]);
         ::close(output[1]);

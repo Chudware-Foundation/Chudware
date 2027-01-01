@@ -46,6 +46,7 @@
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <pthread.h>
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
@@ -2671,6 +2672,40 @@ TEST_CASE("advisory isolation kills cumulative slow probes without a parent fall
                                                      std::chrono::steady_clock::now() + 2s);
     CHECK(healthy.status == chudware::util::IsolatedTaskStatus::completed);
     CHECK(healthy.payload == "ok");
+#endif
+}
+
+#if defined(__unix__) || defined(__APPLE__)
+namespace {
+std::atomic<int> g_forking{0}, g_most_forking{0};
+std::atomic<bool> g_watch_forks{false};
+}  // namespace
+#endif
+
+TEST_CASE("isolated tasks started together fork one at a time") {
+#if defined(__unix__) || defined(__APPLE__)
+    using namespace std::chrono_literals;
+    // OpenBLAS stops its threads in such a handler, and hangs when two forks run it at once.
+    REQUIRE(::pthread_atfork([] {
+        if (!g_watch_forks) return;
+        const int now = ++g_forking;
+        for (int most = g_most_forking; now > most && !g_most_forking.compare_exchange_weak(most, now);) {}
+        std::this_thread::sleep_for(20ms);
+        --g_forking;
+    }, nullptr, nullptr) == 0);
+    g_watch_forks = true;
+    std::atomic<int> completed{0};
+    std::vector<std::thread> callers;
+    for (int i = 0; i < 6; ++i)
+        callers.emplace_back([&] {
+            const auto result = chudware::util::isolate_task([] { return std::string("ok"); },
+                                                             std::chrono::steady_clock::now() + 60s);
+            completed += result.status == chudware::util::IsolatedTaskStatus::completed;
+        });
+    for (std::thread& caller : callers) caller.join();
+    g_watch_forks = false;
+    CHECK(completed == 6);
+    CHECK(g_most_forking == 1);
 #endif
 }
 

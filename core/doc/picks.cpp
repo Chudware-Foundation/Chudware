@@ -1132,6 +1132,25 @@ std::vector<QueryCache> measure_query_shapes(const std::vector<TopoDS_Shape>& sh
     return out;
 }
 
+// Keep only the most recent domain for each kind, up to about 24 MB: 1,000 usual parts.
+static std::shared_ptr<const QueryGeometry> query_geometry(const TopoDS_Shape& shape, const std::string& of,
+                                                           bool collect_shared_sids, QueryCache* cache) {
+    auto* slot = cache && collect_shared_sids ? &(of == "face" ? cache->faces : cache->edges) : nullptr;
+    if (slot && *slot && same_query_shape((*slot)->root, shape)) return *slot;
+    if (slot) slot->reset();
+    auto geometry = std::make_shared<const QueryGeometry>(shape, of, collect_shared_sids);
+    if (slot && geometry->cands.size() <= 65536) *slot = geometry;
+    return geometry;
+}
+
+std::optional<Eigen::Vector3d> face_sid_centroid(const TopoDS_Shape& shape, const std::string& sid,
+                                                 QueryCache& cache) {
+    const auto geometry = query_geometry(shape, "face", true, &cache);
+    for (const QCand& c : geometry->cands)
+        if (c.sid == sid) return c.centroid;
+    return std::nullopt;
+}
+
 QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q,
                               const std::set<int>* admitted, bool collect_shared_sids,
                               QueryCache* cache) {
@@ -1168,16 +1187,7 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
                     "is only available through doc_query / query_geometry(owner=…)";
         return out;
     }
-    // Keep only the most recent domain for each kind, up to about 24 MB: 1,000 usual parts.
-    auto* slot = cache && collect_shared_sids ? &(want_face ? cache->faces : cache->edges) : nullptr;
-    std::shared_ptr<const QueryGeometry> geometry;
-    if (slot && *slot && same_query_shape((*slot)->root, shape)) {
-        geometry = *slot;
-    } else {
-        if (slot) slot->reset();
-        geometry = std::make_shared<QueryGeometry>(shape, of, collect_shared_sids);
-        if (slot && geometry->cands.size() <= 65536) *slot = geometry;
-    }
+    const auto geometry = query_geometry(shape, of, collect_shared_sids, cache);
     out.measured = geometry;
     const auto& cands = geometry->cands;
     const auto& sid_count = geometry->sid_count;

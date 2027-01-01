@@ -22,16 +22,28 @@ class FixTrials:
         self._source = {}
         self.saved = {}
 
-    def verify(self, ops, measure=None, key=None):
-        """``verify_fix_ops``; ``key`` names what ``measure`` measures on the source."""
+    def builds(self, batches):
+        """Whether each list of ops builds on its own: one ``verify_fix_ops`` result each,
+        without measurements."""
         if self._spent >= self._seconds:
-            return _result("Not tried: this check already spent "
-                           f"{self._spent:.0f} s trying fixes. Name this check alone in "
-                           "dfm_check(checks=[...]) to try it.")
+            return [_result(self._late()) for _ in batches]
         started = time.monotonic()
         try:
-            if measure is None:
-                return _dry_run(self.doc_id, ops, self._seconds - self._spent)
+            return _dry_runs(self.doc_id, batches, self._seconds - self._spent)
+        finally:
+            self._spent += time.monotonic() - started
+
+    def _late(self):
+        return ("Not tried: this check already spent "
+                f"{self._spent:.0f} s trying fixes. Name this check alone in "
+                "dfm_check(checks=[...]) to try it.")
+
+    def verify(self, ops, measure, key=None):
+        """``verify_fix_ops``; ``key`` names what ``measure`` measures on the source."""
+        if self._spent >= self._seconds:
+            return _result(self._late())
+        started = time.monotonic()
+        try:
             return verify_fix_ops(self.doc_id, ops, measure, self._source.setdefault(key, {}),
                                   self.saved)
         finally:
@@ -45,15 +57,25 @@ def _result(error=None):
                              "assembly_interference": "not_evaluated"}, "error": error}
 
 
-def _dry_run(doc_id, ops, seconds):
-    """Whether ``ops`` build, from the engine's dry run: no copy to open, mesh or measure."""
-    result = _result()
-    params = {"doc_id": doc_id, "ops": ops}
+def _dry_runs(doc_id, batches, seconds):
+    """Whether each list of ops builds, from the engine's dry runs: no copy to open, mesh or
+    measure, and several at once."""
+    if not batches:
+        return []
     try:
         revision = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("revision")
-        dry = cb.call("doc_dry_run_ops", {**params, "budget_ms": max(1, int(seconds * 1000))}) or {}
+        runs = cb.call("doc_dry_run_ops", {"doc_id": doc_id, "batches": batches,
+                                           "budget_ms": max(1, int(seconds * 1000))})["results"]
+    except Exception as exc:  # noqa: BLE001 -- a trial that did not run proves nothing
+        return [_result(str(exc)) for _ in batches]
+    return [_dry_run(doc_id, ops, revision, dry) for ops, dry in zip(batches, runs)]
+
+
+def _dry_run(doc_id, ops, revision, dry):
+    result = _result()
+    try:
         if dry.get("skipped") == "isolation_unavailable":  # Windows
-            dry = cb.call("doc_dry_run_ops", params) or {}
+            dry = cb.call("doc_dry_run_ops", {"doc_id": doc_id, "ops": ops}) or {}
         rebuild = dry.get("rebuild") or {}
         statuses = rebuild.get("feature_status") or []
         failed = [s for s in statuses if s.get("ok") is False or s.get("rolled_back") is True]
@@ -165,8 +187,9 @@ def verify_row_fixes(ctx, row, producer):
             continue
 
         def measure(doc):
-            fresh = replace(ctx, doc_id=doc,
-                            options={**ctx.options, "verify_fixes": False}, _cache={})
+            # Only the row's check, status and error are read, so a producer may skip the rest.
+            fresh = replace(ctx, doc_id=doc, options={**ctx.options, "verify_fixes": False,
+                                                      "status_only": True}, _cache={})
             return producer(fresh)
 
         result = ctx.fix_trials().verify(ops, measure, row.get("check"))
