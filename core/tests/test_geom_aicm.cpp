@@ -27,9 +27,11 @@
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
@@ -586,4 +588,57 @@ TEST_CASE("a kinked thin tube gets no more triangles than from BRepMesh") {
     CHECK(got.unmeshed == 0);
     CHECK(got.tris <= before.tris);
     MESSAGE("kinked tube: " << got.tris << " triangles, BRepMesh " << before.tris);
+}
+
+// An imported mesh is a face per triangle, each with the triangle it came from. The kernel keeps
+// those too, but only after modelling every face and edge: two gigabytes for 230,000 triangles.
+TEST_CASE("the faces of an imported mesh keep their triangles without being meshed") {
+    const auto with_triangles = [](bool normals) {
+        const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape();
+        for (TopExp_Explorer ex(box, TopAbs_FACE); ex.More(); ex.Next()) {
+            std::vector<gp_Pnt> corners;
+            for (BRepTools_WireExplorer w(BRepTools::OuterWire(TopoDS::Face(ex.Current()))); w.More(); w.Next())
+                corners.push_back(BRep_Tool::Pnt(w.CurrentVertex()));
+            REQUIRE(corners.size() == 4);
+            Handle(Poly_Triangulation) tri = new Poly_Triangulation(4, 2, Standard_False, normals);
+            for (int i = 0; i < 4; ++i) {
+                tri->SetNode(i + 1, corners[i]);
+                if (normals) tri->SetNormal(i + 1, gp_Dir(0, 0, 1));
+            }
+            tri->SetTriangle(1, Poly_Triangle(1, 2, 3));
+            tri->SetTriangle(2, Poly_Triangle(1, 3, 4));
+            BRep_Builder().UpdateFace(TopoDS::Face(ex.Current()), tri);
+        }
+        return box;
+    };
+    const auto triangles = [](const TopoDS_Shape& shape) {
+        std::vector<const Poly_Triangulation*> out;
+        for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            TopLoc_Location loc;
+            out.push_back(BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc).get());
+        }
+        return out;
+    };
+    IMeshTools_Parameters params;
+    params.Deflection = 0.1;
+    params.Angle = 0.35;
+    int meshed = 0;
+    const auto mesher = [&](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+        for (TopExp_Explorer ex(part, TopAbs_FACE); ex.More(); ex.Next()) ++meshed;
+        BRepMesh_IncrementalMesh run(part, asked);
+    };
+
+    const TopoDS_Shape imported = with_triangles(true);
+    const auto before = triangles(imported);
+    geom::mesh_with_flat_faces_apart(imported, params, mesher);
+    CHECK(meshed == 0);
+    CHECK(triangles(imported) == before);
+    const TopoDS_Shape asked_kernel = with_triangles(true);
+    const auto kept = triangles(asked_kernel);
+    BRepMesh_IncrementalMesh kernel(asked_kernel, params);
+    CHECK(triangles(asked_kernel) == kept);
+
+    // Triangles without normals are nobody's import, so the mesher still decides about them.
+    geom::mesh_with_flat_faces_apart(with_triangles(false), params, mesher);
+    CHECK(meshed == 6);
 }

@@ -1118,6 +1118,32 @@ struct FailedImportCleanup {
         } catch (...) {}
     }
 };
+
+// The edit that adds an import feature. The params hold the geometry as text, megabytes for a
+// mesh, so they are moved: an initializer list would copy them.
+json import_ops(const std::string& name, json params) {
+    json ops = json::array({json{
+        {"op", "add_feature"},
+        {"feature", {{"type", "import"}, {"name", name}, {"refs", json::object()}}}}});
+    ops[0]["feature"]["params"] = std::move(params);
+    return ops;
+}
+
+// A tool needs the identities of the features, not the embedded B-rep or the face maps. Trimmed
+// before the reply is written as text; the live document stays complete.
+void name_features_only(json& reply) {
+    json features = json::array();
+    for (const auto& feature : reply["tree"]["features"]) {
+        json summary = json::object();
+        for (const char* key : {"id", "name", "type"})
+            if (feature.contains(key)) summary[key] = feature.at(key);
+        features.push_back(std::move(summary));
+    }
+    reply.erase("tree");
+    reply["features"] = std::move(features);
+    reply["owner_map_features"] = reply["owner_map"].size();
+    reply.erase("owner_map");
+}
 }  // namespace
 
 json doc_import_file(const std::string& path, const std::string& into, bool as_solid,
@@ -1130,6 +1156,9 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // edit_feature on the same params re-filters on the next recompute — the filter lives
     // in the compiler, not here.
     const bool with_exact = !body_select.is_object() || body_select.value("with_exact", true);
+    const auto asked = [&body_select](const char* flag) {
+        return body_select.is_object() && body_select.value(flag, false);
+    };
     auto apply_body_select = [&body_select](json& params) {
         if (!body_select.is_object()) return;
         for (const char* key : {"keep_bodies", "exclude_bodies"}) {
@@ -1181,15 +1210,14 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         Session& s = require_session(into);
         const std::string fname = unique_feature_name(s, stem);  // Issue 10
         json params = {{"source_path", authored_path}, {"format", "step+"}, {"original_name", stem},
-                       {"embedded_brep", blob}, {"embedded_bodies", n}};
+                       {"embedded_bodies", n}};
+        params["embedded_brep"] = std::move(blob);
         apply_body_select(params);
-        json ops = json::array({json{
-            {"op", "add_feature"},
-            {"feature", {{"type", "import"}, {"name", fname}, {"params", params},
-                         {"refs", json::object()}}}}});
-        json resp = apply_ops_locked(s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+        json resp = apply_ops_locked(s, -1, import_ops(fname, std::move(params)),
+                                     /*coalesce=*/false, /*with_tess=*/true,
                                      /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
         resp["doc_id"] = s.doc_id;
+        if (asked("compact_tree")) name_features_only(resp);
         return resp;
     }
 
@@ -1305,7 +1333,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         if (n > 0) {
             std::string blob = shape_to_brep_b64(comp);
             if (!blob.empty()) {
-                params["embedded_brep"] = blob;
+                params["embedded_brep"] = std::move(blob);
                 params["embedded_bodies"] = n;
                 params["embedded_body_names"] = std::move(embedded_names);
             }
@@ -1344,29 +1372,15 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // Uniquify the feature name against the target doc (Issue 10) so repeated imports of the
     // same file don't all share one name (and trip the duplicate-name warning every time).
     const std::string fname = unique_feature_name(*s, stem.empty() ? std::string("Imported") : stem);
-    json ops = json::array({json{
-        {"op", "add_feature"},
-        {"feature", {{"type", "import"}, {"name", fname}, {"params", params}, {"refs", json::object()}}}}});
-
-    json resp = apply_ops_locked(*s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+    const json body_names = params.value("embedded_body_names", json::array());
+    json resp = apply_ops_locked(*s, -1, import_ops(fname, std::move(params)), /*coalesce=*/false, /*with_tess=*/true,
                                  /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
     resp["doc_id"] = s->doc_id;
+    const bool compact_step = f == "step" && asked("compact_step");
+    if (compact_step || asked("compact_tree")) name_features_only(resp);
     if (f == "step") {
-        // The tool needs feature identities, not the embedded B-rep or face maps.
-        // Trim before serializing the RPC reply. The live document stays complete.
-        if (body_select.is_object() && body_select.value("compact_step", false)) {
+        if (compact_step) {
             resp["display_quality"] = ::geom::display_quality_name(s->display_quality);
-            json features = json::array();
-            for (const auto& feature : resp["tree"]["features"]) {
-                json summary = json::object();
-                for (const char* key : {"id", "name", "type"})
-                    if (feature.contains(key)) summary[key] = feature.at(key);
-                features.push_back(std::move(summary));
-            }
-            resp.erase("tree");
-            resp["features"] = std::move(features);
-            resp["owner_map_features"] = resp["owner_map"].size();
-            resp.erase("owner_map");
             if (resp.contains("tess") && resp["tess"].contains("bodies")) {
                 auto& tess = resp["tess"];
                 resp["body_count"] = tess["bodies"].size();
@@ -1389,14 +1403,14 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         if (!sw_source->provenance.empty())
             resp[nx_source ? "nx_source" : "solidworks_source"] = sw_source->provenance;
         if (nx_source && f == "nx_assembly")
-            resp["component_names"] = params.value("embedded_body_names", json::array());
+            resp["component_names"] = body_names;
     }
     if (!import_warnings.empty()) resp["warnings"] = import_warnings;
     if (solidworks_tessellation) {
         resp["import_fidelity"] = "saved_display_tessellation";
         resp["feature_resolved"] = false;
         resp["editable_as"] = "baked_brep";
-        resp["component_names"] = params.value("embedded_body_names", json::array());
+        resp["component_names"] = body_names;
         resp["warning"] =
             "Imported the SolidWorks saved display tessellation (not the original parametric "
             "feature tree/B-rep). Geometry is baked into this native document and can be edited, "
@@ -1600,7 +1614,7 @@ static int bake_import_features(json& doc) {
             if (n == 0) continue;
             std::string blob = shape_to_brep_b64(comp);
             if (blob.empty()) continue;
-            (*dst)["embedded_brep"] = blob;
+            (*dst)["embedded_brep"] = std::move(blob);
             (*dst)["embedded_bodies"] = n;
             ++baked;
         } catch (...) {

@@ -396,7 +396,7 @@ private:
     void build_loft(const json& feat, const std::string& id, FeatureStatus& st);
     void build_primitive(const json& feat, const std::string& id, const std::string& type,
                          FeatureStatus& st);
-    void build_import(const json& feat, const std::string& id, FeatureStatus& st);
+    void build_import(const json& feat, const json& raw, const std::string& id, FeatureStatus& st);
     void build_split(const json& feat, const std::string& id, FeatureStatus& st);
     void build_extrude(const json& feat, const std::string& id, FeatureStatus& st, const json& features,
                        std::size_t _fi);
@@ -451,6 +451,9 @@ private:
     void build_surf_thicken(const json& feat, const std::string& id, FeatureStatus& st);
 };
 
+inline uint64_t cc_fnv1a_byte(uint64_t h, char c) {
+    return (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+}
 uint64_t cc_fnv1a(const std::string& s, uint64_t seed = 1469598103934665603ULL);
 std::string json_key_list(const json& o);
 json normalize_feature(const json& raw);

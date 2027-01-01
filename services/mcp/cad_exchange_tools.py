@@ -1218,6 +1218,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 return payload
 
             if not is_step:
+                params["compact_tree"] = True  # the embedded geometry would come along
                 return _dumps(run_import())
             params["compact_step"] = True
             if display_quality is not None:
