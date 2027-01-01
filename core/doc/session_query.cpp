@@ -38,6 +38,8 @@
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2d_Curve.hxx>
 #include <Geom_Surface.hxx>
 #include <IMeshData_Status.hxx>
 #include <Poly_Triangulation.hxx>
@@ -364,6 +366,57 @@ static double sim_coarse_bbox_diag(const TopoDS_Shape& shape) {
     } catch (const Standard_Failure&) {
         return 100.0;
     }
+}
+
+// The outline of a cylinder, cone, ball or torus face, unrolled, for the solver to tell which
+// part of `surface` the face covers (curved_trim in sim/fea_run.cpp has the coordinates).
+// Null when an edge carries no curve on the face.
+static json curved_outline(const TopoDS_Face& face, const BRepAdaptor_Surface& on, const json& surface,
+                           double u0, double v0) {
+    const GeomAbs_SurfaceType type = on.GetType();
+    const gp_Ax3 frame = type == GeomAbs_Cylinder ? on.Cylinder().Position()
+                         : type == GeomAbs_Cone   ? on.Cone().Position()
+                         : type == GeomAbs_Sphere ? on.Sphere().Position()
+                                                  : on.Torus().Position();
+    const bool straight = type == GeomAbs_Cylinder || type == GeomAbs_Cone;
+    const auto vec = [](const gp_Dir& d) { return json{d.X(), d.Y(), d.Z()}; };
+    gp_Dir axis = frame.Direction();
+    gp_Pnt origin;
+    if (straight) {  // heights count along the axis that the descriptor gives
+        axis = gp_Dir(surface["axis"][0], surface["axis"][1], surface["axis"][2]);
+        origin = gp_Pnt(surface["origin"][0], surface["origin"][1], surface["origin"][2]);
+    }
+    const auto place = [&](double v) {
+        return straight ? gp_Vec(origin, on.Value(u0, v)).Dot(axis) : v;
+    };
+    json edges = json::array();
+    double least = straight ? 0.0 : v0;
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+        if (edge.Orientation() == TopAbs_INTERNAL || edge.Orientation() == TopAbs_EXTERNAL) continue;
+        double first, last;
+        const Handle(Geom2d_Curve) curve = BRep_Tool::CurveOnSurface(edge, face, first, last);
+        if (curve.IsNull()) return nullptr;
+        // Even steps, until the curve leaves no chord by more than a micrometre or so.
+        std::vector<gp_Pnt2d> line;
+        for (int steps = Geom2dAdaptor_Curve(curve).GetType() == GeomAbs_Line ? 1 : 16;; steps *= 2) {
+            line.clear();
+            double off = 0.0;
+            for (int i = 0; i <= steps; ++i) {
+                line.push_back(curve->Value(first + (last - first) * i / steps));
+                if (i == 0 || steps == 1) continue;
+                const gp_Pnt2d mid = curve->Value(first + (last - first) * (i - 0.5) / steps);
+                const gp_Pnt2d chord((line[i].XY() + line[i - 1].XY()) * 0.5);
+                off = std::max(off, on.Value(mid.X(), mid.Y()).Distance(on.Value(chord.X(), chord.Y())));
+            }
+            if (off <= 0.002 || steps >= 1024) break;
+        }
+        json points = json::array();
+        for (const gp_Pnt2d& p : line) points.push_back({p.X(), place(p.Y())});
+        edges.push_back(std::move(points));
+    }
+    return {{"x", vec(frame.XDirection())}, {"y", vec(frame.YDirection())}, {"z", vec(axis)},
+            {"from", {u0, least}}, {"edges", std::move(edges)}};
 }
 
 // The shape constructor runs Perform(). Only retry an incomplete mesh.
@@ -1059,6 +1112,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json plane_edges = json::array();
     std::optional<std::array<double, 3>> face_normal;
     json surface_desc;  // analytic surface for CURVED faces (C2 fix — see fea_run.h)
+    double outward = 0.0;  // 1 where the outside is away from the axis or centre, -1 where not
     double tol_mm = std::max(0.5, diag * 0.02);  // default: old formula for curved faces
     {
         BRepAdaptor_Surface ad_face(face);
@@ -1131,11 +1185,36 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
                         {"half_angle_rad", 0.5 * (u1 - u0)}};
                 }
             }
+            if (!surface_desc.contains("cylinder_trim")) {
+                json outline = curved_outline(face, ad_face, surface_desc, u0, v0);
+                if (!outline.is_null()) surface_desc["trim"] = std::move(outline);
+            }
             Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
             const int N = 16;
             // Built once per face: BRepClass_FaceClassifier rebuilt the wire/edge maps for each
             // of the 256 samples, which dominated doc_face_points on faces of a big import.
             BRepTopAdaptor_FClass2d trim_classifier(face, 1e-7);
+            {
+                gp_Pnt p;
+                gp_Vec du, dv;
+                ad_face.D1(0.5 * (u0 + u1), v0 + 0.46875 * (v1 - v0), p, du, dv);
+                gp_Vec normal = du.Crossed(dv);
+                if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+                const gp_Pnt middle(surface_desc["origin"][0], surface_desc["origin"][1],
+                                    surface_desc["origin"][2]);
+                gp_Vec away(middle, p);
+                if (surface_desc.contains("axis")) {
+                    const gp_Vec axis(surface_desc["axis"][0], surface_desc["axis"][1],
+                                      surface_desc["axis"][2]);
+                    gp_Vec across = away - axis * away.Dot(axis);
+                    if (stype == GeomAbs_Torus)
+                        away -= across.Normalized() * surface_desc["major_radius"].get<double>();
+                    else
+                        away = across;
+                }
+                const double along = normal.Dot(away);
+                if (along != 0.0) outward = along > 0.0 ? 1.0 : -1.0;
+            }
             double max_step = 0.0;  // max world-space distance between adjacent kept samples
             std::array<double, 3> prev{};
             bool have_prev = false;
@@ -1252,12 +1331,14 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;
+        if (outward != 0.0) result["outward"] = outward;
         // Same tight ON-face threshold as the planar path: the analytic distance replaces
         // the plane-normal dot, so 1.5mm rejects interior/adjacent-face nodes identically.
         result["perp_tol_mm"] = 1.5;
     }
     if (face_normal) {
         result["face_normal"] = {(*face_normal)[0], (*face_normal)[1], (*face_normal)[2]};
+        result["outward"] = 1.0;
         if (!plane_edges.empty()) result["plane_edges"] = std::move(plane_edges);
         // perp_tol: how far a mesh that missed the CAD plane may sit from it. It is not what
         // keeps the sides beside the face, or the far side of a thin sheet, out of the

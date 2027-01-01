@@ -160,7 +160,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /129: the yield and design loads of a buckling study count bending that grows faster than the load.
 // /130: a static study also finds the load at which the part buckles, and gives no safety factor above it.
 // /131: thin curved walls of any outline get one row of elements, and crowded buckling shapes are found from just below the lowest one.
-constexpr const char* kCacheSchema = "chudware-simcache/131";
+// /132: loads and supports stay on their own side of a thin wall and cover all of a large curved face.
+constexpr const char* kCacheSchema = "chudware-simcache/132";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

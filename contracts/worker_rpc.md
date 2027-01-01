@@ -5841,3 +5841,14 @@ that takes longer gives the `boolean_failed` reply, whose `error` says so. In ev
 volumes, `match_pct` and the region counts are now measured along lines, with `method:"lines"`, when
 the lines can measure both bodies. Otherwise they stay zero and `match_pct` null, as before. The
 picture still shows the newer body in grey.
+
+## The outline and the outer side of a face (append-only, 2027-01-01)
+
+`doc_face_points` replies carry `outward`: 1 where the outside of the part lies along `face_normal`, or
+away from the axis or centre of `surface` (the middle of the tube for a torus), and -1 where it lies the
+other way. A `surface` without `cylinder_trim` carries `trim`, the outline of the face:
+`{x, y, z: [3], from: [angle, place], edges: [[[angle, place], …], …]}`. The angle counts in radians about
+`z` from `x` towards `y`. The place is the height in mm above `surface.origin` along `z` for a cylinder or
+cone, and for a sphere or the tube of a torus the angle from the equator. `from` is the least of each on
+the face; all edges are given, seams and poles too. Studies accept both fields in a faceset, and one
+without them is resolved as before. `trim` is left out when an edge carries no curve on the face.

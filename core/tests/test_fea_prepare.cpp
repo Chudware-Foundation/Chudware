@@ -806,6 +806,70 @@ TEST_CASE("selection: three owners of the same face cannot carry traction") {
   CHECK(sel.area_mm2 == 0.0);
 }
 
+TEST_CASE("selection: a wide facet on the far side of a thin wall stays out") {
+  // 12 mm facets on a 0.5 mm plate: the reach in proportion to their size passes through it.
+  const Box b = make_box(2, 2, 1, 12.0, 12.0, 0.5);
+  const auto mesh = prepare(box_study(b));
+  for (const double side : {b.lz, 0.0}) {
+    json face = plane_faceset(b, 2, side, 1.5);
+    BoundarySelection sel;
+    std::string error;
+    REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(face, *mesh, "side", sel, error), error);
+    CHECK(sel.nodes.size() == 18);  // a faceset that does not say where its outside is
+    face["outward"] = 1;
+    for (const json &selector : {face, json{{"facesets", json::array({face})}}}) {
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(selector, *mesh, "side", sel, error), error);
+      CHECK(sel.nodes.size() == 9);
+      for (int n : sel.nodes) CHECK(coord(b.points, n)[2] == side);
+      CHECK(sel.area_mm2 == doctest::Approx(576.0));
+    }
+    face["outward"] = 0.5;
+    CHECK_FALSE(chudware::sim::resolve_boundary_selection(face, *mesh, "side", sel, error));
+    CHECK(error.find("outward") != std::string::npos);
+  }
+}
+
+TEST_CASE("selection: a curved face with a hole is known by its outline") {
+  // A half turn of wall around z, 8 mm high. The face is its middle 90 degrees up to 6 mm, with an
+  // opening in it; its angles run through a full turn.
+  const double pi = std::acos(-1.0), step = pi / 16;
+  Box b = make_box(1, 16, 8, 2., step, 1., {28., -pi / 2, 0.});
+  for (std::size_t k = 0; k < b.points.size(); k += 3) {
+    const double r = b.points[k], a = b.points[k + 1];
+    b.points[k] = r * std::cos(a);
+    b.points[k + 1] = r * std::sin(a);
+  }
+  const auto mesh = prepare(box_study(b));
+  const auto ring = [&](double a0, double a1, double z0, double z1) {
+    return json{{a0, z0}, {a1, z0}, {a1, z1}, {a0, z1}, {a0, z0}};
+  };
+  const json trim{{"x", {1, 0, 0}}, {"y", {0, 1, 0}}, {"z", {0, 0, 1}}, {"from", {7 * pi / 4, 0}},
+                  {"edges", {ring(7 * pi / 4, 9 * pi / 4, 0, 6), ring(2 * pi - step, 2 * pi + step, 2, 4)}}};
+  for (const bool outer : {true, false}) {
+    const double radius = outer ? 30. : 28.;
+    // One sample far off: only the outline can find the rest.
+    const json wall{{"points", {{radius, 0., 0.}}}, {"tol_mm", .5}, {"perp_tol_mm", 0.9}, {"outward", outer ? 1 : -1},
+                    {"surface", {{"type", "cylinder"}, {"radius", radius}, {"origin", {0., 0., 0.}},
+                                 {"axis", {0., 0., 1.}}, {"trim", trim}}}};
+    BoundarySelection sel;
+    std::string error;
+    REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(wall, *mesh, "wall", sel, error), error);
+    CHECK(sel.facets.size() == 2 * (8 * 6 - 2 * 2));
+    CHECK(sel.nodes.size() == 9 * 7 - 1);
+    for (int n : sel.nodes) {
+      const Vec3 p = coord(b.points, n);
+      CHECK(std::hypot(p[0], p[1]) == doctest::Approx(radius));
+    }
+    json turned = wall;
+    turned["outward"] = outer ? -1 : 1;
+    CHECK_FALSE((chudware::sim::resolve_boundary_selection(turned, *mesh, "wall", sel, error) && !sel.nodes.empty()));
+    json broken = wall;
+    broken["surface"]["trim"]["edges"] = {{{0, 0}}};
+    CHECK_FALSE(chudware::sim::resolve_boundary_selection(broken, *mesh, "wall", sel, error));
+    CHECK(error.find("trim") != std::string::npos);
+  }
+}
+
 TEST_CASE("selection: planar trims exclude other coplanar faces and holes") {
   const Box b = make_box(8, 6, 1, 1.0, 1.0, 0.5);
   const auto linear = prepare(box_study(b));
