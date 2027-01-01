@@ -1440,6 +1440,27 @@ bend or contraction is refused by this solver. The native `test_sim` tests also
 cover thread counts, cancellation and low memory. Accuracy is measured by
 `benchmarks/pipe_flow/verify_pipe_flow.py`.
 
+### Water networks and fire flow
+
+The available fire flow comes from about 35 solutions of the whole network. Each hydraulic
+iteration computed the head loss of every pipe again for the step it had just accepted, and once
+more at the start of the next iteration. It also worked out the constants of each pipe, and one
+power twice, every time. The accepted step is now kept until a valve, pump or check valve changes
+state, and the constants are computed once per solution.
+
+CPU seconds for the available fire flow at the far corner of a square grid, on a busy 12-thread
+Linux desktop, medians of alternating runs:
+
+| Junctions | Before | After |
+|---:|---:|---:|
+| 400 | 3.9 | 2.0 |
+| 900 | 13.4 | 6.3 |
+
+The time still rises faster than the network, because larger grids need more iterations (10 per
+solution for 400 junctions, 15 for 900) and more trial steps in each. All 1,800 replies for 600 random networks are the same to the last digit: one solution,
+one given fire flow and one available fire flow each, with both head-loss formulas, pumps, valves,
+tanks, check valves, pressure-driven demands and extended periods.
+
 ### Selecting faces for finite element analysis
 
 Run the release `test_fea_prepare` executable with
