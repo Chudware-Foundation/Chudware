@@ -11,6 +11,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 
 using namespace chudware::mate;
 using nlohmann::json;
@@ -587,6 +588,36 @@ TEST_CASE("one conflicting mate does not slow down an assembly of many independe
         const std::string id = m["mate_id"];
         CAPTURE(id);
         CHECK(m["status"] == (id == "apart" ? "conflicting" : id == "seat0" ? "unsatisfied" : "ok"));
+    }
+}
+
+// Nothing is fixed: the plate moves as a whole, and each of its pins turns in its hole.
+TEST_CASE("a free plate of pins has six motions and one for each pin") {
+    const Vector3d z = Vector3d::UnitZ();
+    for (const int pins : {25, 39, 43, 65}) {
+        json in{{"components", {{{"id", "plate"}, {"transform", ident16()}, {"fixed", false}}}},
+                {"mates", json::array()}, {"resolved_geometry", json::array()}};
+        const int across = static_cast<int>(std::ceil(std::sqrt(pins)));
+        for (int i = 0; i < pins; ++i) {
+            const std::string pin = "p" + std::to_string(i), n = std::to_string(i);
+            const Vector3d hole(20.0 * (i % across), 20.0 * (i / across), 0.0);
+            in["components"].push_back({{"id", pin}, {"fixed", false},
+                {"transform", xform(hole + Vector3d(1, 2, 30), Vector3d::Zero())}});
+            for (const auto& [id, type, align, kind, on_plate, on_pin] :
+                 {std::tuple{"axis" + n, "concentric", "aligned", "axis", 0.0, -1.0},
+                  std::tuple{"seat" + n, "coincident", "anti", "plane", 5.0, 5.0}}) {
+                in["mates"].push_back({{"id", id}, {"type", type}, {"align", align},
+                    {"refs", {{{"component", "plate"}}, {{"component", pin}}}}});
+                in["resolved_geometry"].push_back(
+                    geom_entry(id, 0, kind, hole + on_plate * z, z, z, 3.0));
+                in["resolved_geometry"].push_back(geom_entry(id, 1, kind, on_pin * z, z, z, 3.0));
+            }
+        }
+        const json out = solve_mates_json(in);
+        CAPTURE(pins);
+        CHECK(out["converged"].get<bool>());
+        CHECK(out["dof"] == 6 + pins);
+        for (const json& m : out["mate_status"]) CHECK(m["status"] == "ok");
     }
 }
 

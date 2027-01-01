@@ -12,6 +12,21 @@
 
 namespace chudware::solver {
 
+// A = U diag(S) V^T, with S falling.
+struct Svd {
+    Eigen::MatrixXd U, V;
+    Eigen::VectorXd S;
+};
+
+// What Eigen's BDCSVD gives, if that is right. In Eigen 3.4.0 it can be wrong by half the largest
+// value, or not a number, when a matrix of 16 or more columns has independent blocks, equal blocks
+// or dependent rows. Constraint Jacobians have all three. The result is checked against the
+// definition, and JacobiSVD replaces a wrong one. `options` are Eigen's, and must ask for V.
+Svd checked_svd(const Eigen::MatrixXd& A, unsigned options);
+
+// How many singular values of `M` exceed `limit`, as JacobiSVD finds them.
+int singular_values_above(const Eigen::MatrixXd& M, double limit);
+
 class RowSpace {
 public:
     // Dense factorizations are quicker below this many variables.
