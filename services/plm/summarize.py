@@ -163,14 +163,10 @@ def _join(labels: list[str]) -> str:
 # the deterministic template
 # ---------------------------------------------------------------------------
 
-def summarize_diff(diff: dict[str, Any],
-                   doc_before: dict[str, Any] | None = None,
-                   doc_after: dict[str, Any] | None = None) -> str:
-    """Template a plain-language, one-line summary from a ``doc_diff`` result.
-
-    Deterministic: same diff (+docs) → same string. Numerals are copied from
-    the diff only. Returns ``"No design changes."`` for an empty diff.
-    """
+def change_list(diff: dict[str, Any],
+                doc_before: dict[str, Any] | None = None,
+                doc_after: dict[str, Any] | None = None) -> list[str]:
+    """Every change in a ``doc_diff`` result, one plain-language line each."""
     clauses: list[str] = []
 
     # 1. parameter changes — the headline edits ("Increased wall 3 → 5")
@@ -223,6 +219,21 @@ def summarize_diff(diff: dict[str, Any],
         verb = {"added": "Added", "removed": "Removed"}.get(kind, "Changed")
         clauses.append(f"{verb} {mate_kind}mate {mid}")
 
+    # Ease-of-use guard: user names could smuggle vocabulary in via labels.
+    if (doc_before or doc_after) and _contains_git_vocab("; ".join(clauses)):
+        return change_list(diff)   # ids only, always safe
+    return clauses
+
+
+def summarize_diff(diff: dict[str, Any],
+                   doc_before: dict[str, Any] | None = None,
+                   doc_after: dict[str, Any] | None = None) -> str:
+    """Template a plain-language, one-line summary from a ``doc_diff`` result.
+
+    Deterministic: same diff (+docs) → same string. Numerals are copied from
+    the diff only. Returns ``"No design changes."`` for an empty diff.
+    """
+    clauses = change_list(diff, doc_before, doc_after)
     if not clauses:
         return "No design changes."
 
@@ -231,18 +242,7 @@ def summarize_diff(diff: dict[str, Any],
     if overflow:
         text += "; and other changes"
     text += "."
-
-    # Ease-of-use guard: user names could smuggle vocabulary in via labels.
-    if _contains_git_vocab(text):
-        # rebuild with document labels disabled — ids only, always safe
-        return _summarize_ids_only(diff)
-
     return _maybe_polish(text, diff)
-
-
-def _summarize_ids_only(diff: dict[str, Any]) -> str:
-    """Fallback rendering using diff ids only (labels disabled)."""
-    return summarize_diff(diff, None, None) if diff else "No design changes."
 
 
 def summarize_first_version(doc: dict[str, Any] | None, path: str) -> str:

@@ -247,4 +247,54 @@ bool plmTextAt(ImDrawList* dl, ImFont* font, ImVec2 pos, ImU32 col, const std::s
     return shown != text;
 }
 
+bool plmContains(const std::string& text, const std::string& want) {
+    return std::search(text.begin(), text.end(), want.begin(), want.end(), [](char a, char b) {
+        return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+    }) != text.end();
+}
+
+void plmDrawTextDiff(AppState& st, const std::string& text, float maxH) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kit::toneVec(kit::Tone::Neutral, 0.06f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, maxH));
+    ImGui::BeginChild("##text", ImVec2(0, 0),
+                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, metrics::px(4)));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(st.fonts.mono);
+    const float lineH = ImGui::GetTextLineHeightWithSpacing(), lead = metrics::px(2);
+    size_t at = 0;
+    bool first = true;
+    while (at <= text.size()) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        const std::string line = text.substr(at, end - at);
+        at = end + 1;
+        if (line.rfind("---", 0) == 0 || line.rfind("+++", 0) == 0) continue;
+        if (line.rfind("@@", 0) == 0) {
+            if (!first) ImGui::Separator();
+            first = false;
+            continue;
+        }
+        const char sign = line.empty() ? ' ' : line[0];
+        const float* ink = sign == '+' ? palette.diffAdd : sign == '-' ? palette.diffDel
+                                                                       : palette.textDim;
+        if (sign == '+' || sign == '-') {
+            float wash[4];
+            Palette::withAlpha(ink, wash, 0.12f);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            dl->AddRectFilled(ImVec2(ImGui::GetWindowPos().x, p.y - lead),
+                              ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                                     p.y - lead + lineH),
+                              Palette::toU32(wash));
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ink[0], ink[1], ink[2], 1.0f));
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::PopFont();
+    ImGui::PopStyleVar();
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
 }  // namespace ui

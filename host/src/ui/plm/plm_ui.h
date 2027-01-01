@@ -64,4 +64,10 @@ std::string plmCount(int n, const char* one, const char* many);
 bool plmTextAt(ImDrawList* dl, ImFont* font, ImVec2 pos, ImU32 col, const std::string& text,
                float maxW);
 
+// Whether `text` has `want` in it, upper or lower case.
+bool plmContains(const std::string& text, const std::string& want);
+
+// A unified diff without its file header: added lines green, removed lines red. Scrolls past maxH.
+void plmDrawTextDiff(AppState& st, const std::string& text, float maxH);
+
 }  // namespace ui
