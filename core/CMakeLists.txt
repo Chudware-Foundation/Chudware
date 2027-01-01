@@ -1514,6 +1514,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/optimal_box.cpp
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
+    geom/swept_mesh.cpp
     geom/minimum_distance.cpp
     geom/line_volumes.cpp
     geom/hull_gap.cpp

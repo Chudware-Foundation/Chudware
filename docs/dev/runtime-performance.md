@@ -1656,6 +1656,28 @@ shot back along the move, with obstacles in every path: an obstacle on one side 
 directions trivially clear. Do not use the solid classifier as the reference for an invalid solid;
 it can report points outside the bounding box as inside.
 
+Meshes of both bodies now go first (`geom/swept_mesh`), and they answer most directions without a
+Boolean. Each triangle carries a bound on how far the surface can be from it. A direction is clear
+when every triangle, swept along the move, keeps more than both bounds away from the other body.
+It is blocked when a ball that lies deep enough in the part passes through the other body. Anything
+closer goes to the prisms as before. Faces whose prism fails are then decided by the same test on
+meshes ten times finer, so most slanted rings and free-form faces get an answer too.
+
+Moving 15 imported parts in 8 directions with 24 blocks around each (2,880 answers):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Not evaluated | 112 | 41 |
+| CPU seconds | 644 | 182 |
+
+No other verdict changed, and rays agree with all 71 new ones. The 41 are on one invalid solid whose
+three tube faces have a wrong boundary. The mesh takes more of the surface for such a face, which
+can prove a direction clear but never blocked. 12 random assemblies take 0.6 s instead of 5.8 s.
+
+Two free-form bodies a few micrometres apart gain the least: they need the fine meshes and often
+the prisms too, and can still end as `not_evaluated`. With `measure_overlap:false` the overlap of a
+blocker is mostly that of the ball, far below the real one.
+
 ### Parts with many bodies
 
 After a rebuild the display meshed the new bodies of a part one after another. For an imported file this was often
