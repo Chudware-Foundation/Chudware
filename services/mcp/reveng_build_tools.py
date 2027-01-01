@@ -1,8 +1,7 @@
 """Reverse-engineering reconstruction MCP tools (split out of reveng_tools.py): reconstruct, single_photo, fit_primitives, build_parametric, attach_result, scan-mesh import, bundle export, make_part_from_library, research_source."""
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from pathlib import Path as _Path
 import json as _json
 import shutil as _shutil
@@ -41,6 +40,9 @@ from .reveng_common import (
     _session_image_paths,
     _session_path,
 )
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 
 def _extract_match_pct(payload):

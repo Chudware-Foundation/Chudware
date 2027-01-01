@@ -265,6 +265,10 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob,
                                                    bool verified = false);
 // The identical-inputs result held by `cache` (nullptr when none).
 std::shared_ptr<const CompileResult> compile_cache_full_result(const CompileCache& cache);
+// The bodies the document shows from now on. Large flat display meshes of the bodies before them
+// stay within `budget` bytes, and a compile that returns to one makes a dropped mesh again exactly.
+void compile_cache_leave_meshes(CompileCache& cache, const std::vector<TopoDS_Shape>& shown,
+                                std::size_t budget);
 // A process-unique stamp that changes whenever the cache's contents change (commit or
 // restore); copies share it. Lets a saver reuse an encoding of unchanged contents.
 uint64_t compile_cache_stamp(const CompileCache& cache);

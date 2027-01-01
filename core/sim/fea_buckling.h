@@ -20,6 +20,7 @@ struct FeaBucklingResult {
     // How much too high the lowest factor reads because of the mesh, as a fraction of it. An
     // estimate (fea_mesh_energy_error), and too low itself on a very coarse mesh. NaN for tet4.
     double mesh_error = 0.0;
+    bool crowded = false;  // many modes lie close to the lowest one
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;
@@ -30,13 +31,14 @@ struct FeaBucklingResult {
 // Linear bifurcation about the elastic reference-load equilibrium:
 // K phi = -lambda K_G phi. Positive factors below max_load_factor, lowest first. `roller_dofs`
 // (3 * node + axis) are held in that one direction; together with fixed_nodes and `ties`, springs between nodes, they must hold the part.
+// `earlier` is an answer for the same part and load with fewer modes, which makes this one faster.
 FeaBucklingResult fea_buckling_solve(
     const std::vector<double>& points, const std::vector<int>& tets,
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const SteadyLoad& load, int n_modes = 4,
     int nodes_per_elem = 4, double max_load_factor = 1e4,
     const SimCancelToken& cancel_token = {}, const std::vector<int>& roller_dofs = {},
-    const std::vector<BondSpring>& ties = {});
+    const std::vector<BondSpring>& ties = {}, const FeaBucklingResult* earlier = nullptr);
 
 // The part under the growing load that fea_buckling_solve was given, with the `reference_displacement` and `pressure_turns` that it answered.
 // Keeps references to the mesh and the load. Its calls throw std::runtime_error when there is no answer, also when cancelled.

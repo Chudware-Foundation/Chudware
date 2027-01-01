@@ -384,3 +384,13 @@ def _ppid_stat(pid: int):
             return int(rest[1]), rest[0]  # (ppid, state)
     except (FileNotFoundError, ProcessLookupError, ValueError):
         return (None, None)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="tcmalloc is linked on Linux")
+def test_a_daemon_on_tcmalloc_gives_freed_memory_back_through_it():
+    """glibc's malloc_trim cannot: closed documents stayed in the daemon."""
+    binary = HOSTD.read_bytes()
+    if b"libtcmalloc" not in binary:
+        pytest.skip("this daemon was built without tcmalloc")
+    assert b"MallocExtension_ReleaseFreeMemory\0" in binary
+    assert b"\0malloc_trim\0" in binary  # exported, so the engine library uses it as well

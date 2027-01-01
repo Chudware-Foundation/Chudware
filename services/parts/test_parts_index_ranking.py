@@ -12,6 +12,10 @@ Covers:
   - prefix matching finds a part from a truncated final token
   - FTS5 special characters in a query never raise
 """
+import os
+
+import pytest
+
 from services.parts.index import PartsIndex
 
 
@@ -278,3 +282,24 @@ def test_alternate_dash_designation_beats_numeric_matches_before_limit():
     index.rebuild([neighbor, substring, exact])
     assert index.search("o-ring 2-014", limit=1)[0]["part_id"] == "seal:014"
     assert "2-014" not in exact["title"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open snapshot cannot be replaced there")
+def test_a_restored_index_reads_the_snapshot_file_instead_of_copying_it(tmp_path):
+    path = tmp_path / "parts.sqlite"
+    built = PartsIndex(path)
+    built.rebuild(iter(_synthetic_records()))
+    built.persist("one")
+    restored = PartsIndex(path)
+    assert restored.load_if_fresh("one")
+    assert restored._conn.execute("PRAGMA database_list").fetchone()["file"] == str(path)
+    queries = ("stepper nema 17", "bearing", "")
+    expected = [built.search(q, limit=50) for q in queries]
+    assert [restored.search(q, limit=50) for q in queries] == expected
+
+    # Another process publishes a new snapshot: this one keeps answering from its own.
+    other = PartsIndex(path)
+    other.rebuild(iter([_rec("new:1", "fastener", "new bolt")]))
+    other.persist("two")
+    assert [restored.search(q, limit=50) for q in queries] == expected
+    assert restored.load_if_fresh("two") and restored.record_count == 1

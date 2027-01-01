@@ -1454,6 +1454,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/inner_corner.cpp
       sim/mesh_size_band.cpp
       sim/glued_sheets.cpp
+      sim/sheet_mesh.cpp
       sim/shaking_study.cpp
       sim/input_scatter.cpp
       sim/body_load.cpp
@@ -1518,6 +1519,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/swept_mesh.cpp
     geom/minimum_distance.cpp
     geom/common_check.cpp
+    geom/near_part.cpp
     geom/line_volumes.cpp
     geom/same_boundary.cpp
     geom/hull_gap.cpp
@@ -1706,6 +1708,18 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME tet10_thin_wall COMMAND test_tet10_thin_wall)
     set_tests_properties(tet10_thin_wall PROPERTIES RUN_SERIAL TRUE
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+
+    # One row of elements through tubes with holes, cones, domes and bent sheets.
+    add_executable(test_sheet_mesh tests/test_sheet_mesh.cpp)
+    target_include_directories(test_sheet_mesh PRIVATE
+      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_link_libraries(test_sheet_mesh PRIVATE
+      chudware_mesh chudware_geom_occt)
+    set_target_properties(test_sheet_mesh PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_polymesh_stage_runtime(test_sheet_mesh)
+    add_test(NAME sheet_mesh COMMAND test_sheet_mesh)
+    set_tests_properties(sheet_mesh PROPERTIES ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     # Mechanism gate: a component that reaches no fixture is rigid-body free, and
     # the equilibrium residual cannot see it (a mechanism carries no load, so the
@@ -2101,6 +2115,7 @@ if(CHUDWARE_WITH_OCCT)
   add_library(chudware_doc STATIC
     doc/build_watch.cpp
     doc/mesh_ahead.cpp
+    doc/past_meshes.cpp
     doc/document.cpp
     doc/document_dress.cpp
     doc/document_geometry.cpp
@@ -2773,6 +2788,11 @@ if(CHUDWARE_WITH_OCCT)
       if(CHUDWARE_TCMALLOC_MINIMAL_LIBRARY)
         target_link_libraries(chudware-hostd PRIVATE
           "$<$<CONFIG:Release>:${CHUDWARE_TCMALLOC_MINIMAL_LIBRARY}>")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+          target_sources(chudware-hostd PRIVATE "$<$<CONFIG:Release>:hostd/tcmalloc_trim.cpp>")
+          target_link_options(chudware-hostd PRIVATE
+            "$<$<CONFIG:Release>:LINKER:--export-dynamic-symbol=malloc_trim>")
+        endif()
         message(STATUS "chudware-hostd: Release tcmalloc_minimal enabled")
       else()
         message(STATUS "chudware-hostd: tcmalloc_minimal not found")

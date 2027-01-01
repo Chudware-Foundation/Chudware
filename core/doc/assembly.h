@@ -27,6 +27,7 @@
 // Canonical units: mm / degrees / grams.
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -167,7 +168,9 @@ std::shared_ptr<const AssemblyLiveSources> assembly_live_sources();
 // 0 under memory pressure (governor::low_memory_now).
 std::size_t idle_component_cache_budget();
 // Apply that limit now (a document close can leave a whole assembly's components idle).
-void trim_component_caches();
+void trim_component_caches(std::size_t budget);
+// Forget the builds that picks look owners up in, and the copies of parts placed with a scale.
+void drop_component_copies();
 // Let parts that failed to rebuild try again on their next load. Until then their failure
 // is remembered like a good load: a failing fillet can take 20 s to give up, and every mate
 // solve would repeat it. Opening or rebuilding an assembly calls this, because a feature can
@@ -176,7 +179,10 @@ void retry_failed_components();
 // Apply it to every idle engine cache (component loads, parsed sources and assembly
 // meshes). Memory pressure can arrive while nothing is inserted or closed, so the
 // daemon also calls this on a timer (engine_trim_idle_caches).
-void trim_idle_caches();
+// Once no document or drawing has been open for `keep`, nothing stays: closing and
+// reopening an assembly is quick, and an engine left alone is as small as at its start.
+// True when that is the case.
+bool trim_idle_caches(std::chrono::seconds keep = std::chrono::minutes(2));
 
 // Freeze the source set for one complete assembly compile, including prefetch
 // workers. Its fingerprint and geometry then always describe the same snapshots.

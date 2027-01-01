@@ -27,7 +27,9 @@ The real-binary tests set a placeholder key, so they do not cover the signed-out
 it by hand when the launch arguments change. A service start that fails is remembered for 10,
 20, then 30 s (`_SERVICE_RETRY_SECONDS`): the reads the GUI polls get the same error back
 without starting another process, while a sign-in, sign-out, key change or settings write
-starts it at once.
+starts it at once. After a minute without a call (`_SERVICE_IDLE_SECONDS`) the host stops it and
+the next call starts it again; `CHUDWARE_OMP_IDLE_SECONDS=0` keeps it. So nothing may rely on state
+inside that process between two calls.
 
 ## Sessions and lifecycle
 

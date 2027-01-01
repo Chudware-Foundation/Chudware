@@ -63,39 +63,38 @@ def _wrap_exc(exc: Exception) -> dict:
 
 # ── MCP tool bridge ──────────────────────────────────────────────────────────
 
-# Lazily-built throwaway FastMCP tool manager carrying the whole reveng surface.
+# Lazily-built registry carrying the whole reveng surface.
 # Built once per worker process; the tools themselves hold no per-instance state.
-_TOOL_MANAGER: Any = None
+_TOOLS: Any = None
 
 
-def _tool_manager() -> Any:
-    """Register the reveng tool families on a throwaway FastMCP and hand back its
-    tool manager (keeps the worker importable even if the RE suite is absent —
-    the ImportError surfaces as ``reveng_unavailable`` on the first call)."""
-    global _TOOL_MANAGER
-    if _TOOL_MANAGER is None:
-        from services.mcp.lazy_tools import function_registry
+def _tools() -> Any:
+    """The reveng tool families' functions, registered on the first call (keeps the worker
+    importable even if the RE suite is absent: the ImportError surfaces as
+    ``reveng_unavailable``)."""
+    global _TOOLS
+    if _TOOLS is None:
+        from services.mcp.function_registry import FunctionRegistry
 
         from services.mcp.recon_tools import register_photo_recon_tools, register_recon_tools
         from services.mcp.reveng_tools import register_reveng_tools
         from services.mcp.reveng_splat_tools import register_reveng_splat_tools
 
-        mcp = function_registry("_reveng_worker_rpc")
-        register_reveng_tools(mcp)
-        register_reveng_splat_tools(mcp)
-        register_recon_tools(mcp)
+        tools = FunctionRegistry()
+        register_reveng_tools(tools)
+        register_reveng_splat_tools(tools)
+        register_recon_tools(tools)
         # start_capture_session / stop_capture_session live with the recon tools and
         # keep their session registry in that module — registering them here is what
         # gives the GUI and the agent ONE capture-session registry.
-        register_photo_recon_tools(mcp)
-        _TOOL_MANAGER = mcp._tool_manager
-    return _TOOL_MANAGER
+        register_photo_recon_tools(tools)
+        _TOOLS = tools
+    return _TOOLS
 
 
 def _tool_fn(method: str) -> Callable | None:
     """The plain Python callable behind an ``@mcp.tool()``-registered function."""
-    tool = _tool_manager().get_tool(method)
-    return getattr(tool, "fn", None) if tool is not None else None
+    return _tools().get(method)
 
 
 def _envelope(raw: Any, method: str) -> dict:

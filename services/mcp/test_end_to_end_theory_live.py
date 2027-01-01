@@ -605,6 +605,157 @@ def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, monkeypatch, flan
     assert coarser or not little_memory
 
 
+def _cone(name, low, high, height, mode="new"):
+    return {"op": "add_feature", "feature": {"type": "cone", "name": name, "mode": mode, "at": [0, 0, height / 2],
+                                             "params": {"radius1": low, "radius2": high, "height": height}}}
+
+
+def _ball(name, radius, mode="new"):
+    return {"op": "add_feature", "feature": {"type": "sphere", "name": name, "mode": mode, "at": [0, 0, 0], "params": {"radius": radius}}}
+
+
+def _thin_cone(tools, name, low, high, height, wall) -> str:
+    half = wall / 2 * math.hypot(1, (low - high) / height)  # across the axis
+    return _part(tools, name, _cone("Body", low + half, high + half, height), _cone("Bore", low - half, high - half, height, "cut"))
+
+
+def _thin_dome(tools, name, radius, wall) -> str:
+    return _part(tools, name, _ball("Body", radius + wall / 2), _ball("Bore", radius - wall / 2, "cut"),
+                 _box("Below", (4 * radius, 4 * radius, 2 * radius), (-2 * radius, -2 * radius, -2 * radius), "cut"))
+
+
+ALUMINIUM = {"E_mpa": 7e4, "nu": 0.3, "yield_mpa": 5000.0}
+
+
+def test_pressure_in_a_thin_can_stays_on_its_inside(tools):
+    """Elements 12 times as wide as the floor is thick once took the pressure on both of its sides, and it all but cancelled: 0.04 mm instead of 1.37."""
+    doc = _part(tools, "thin can", _rod("Body", 50.25, 60), _rod("Bore", 49.75, 60, 0.5, "cut"))
+    moved = {}
+    for size in (3, 6):
+        out = _run(tools, "run_fea_static", doc_id=doc, material=ALUMINIUM, fixtures=["+z"], mesh_size_mm=size,
+                   loads=[{"face": {"near": [0, 0, 0.5]}, "pressure": 0.01}])
+        loaded, = out["mesh_quality"]["pressure_area"]
+        assert loaded["coverage"] == pytest.approx(1, abs=0.01)
+        assert loaded["applied_force_n"][2] == pytest.approx(-0.01 * math.pi * 49.75**2, rel=0.01)
+        moved[size] = out["summary"]["max_disp_mm"]
+    assert moved[6] == pytest.approx(moved[3], rel=0.2)
+
+
+def test_pressure_finds_all_of_every_kind_of_curved_face(tools):
+    """A bore, a cone, a dimple, a groove and two bosses, and their mirror image, where the CAD surfaces turn the other way round."""
+    shapes = [("box", "Block", [80, 0, 0], "new", {"length": 100, "width": 60, "height": 60}), ("cylinder", "Bore", [50, 0, 0], "cut", {"radius": 10, "height": 90}),
+              ("cone", "Cone", [80, 0, 20], "cut", {"radius1": 5, "radius2": 12, "height": 21}), ("sphere", "Dimple", [110, 0, 30], "cut", {"radius": 12}),
+              ("torus", "Groove", [50, 0, 30], "cut", {"major_radius": 17, "minor_radius": 3}),
+              ("cylinder", "Boss", [80, 30, 0], "add", {"radius": 12, "height": 30, "axis": "y"}), ("sphere", "Knob", [130, 0, 0], "add", {"radius": 15})]
+    ops = [{"op": "add_feature", "feature": dict(zip(("type", "name", "at", "mode", "params"), shape))} for shape in shapes]
+    mirror = {"op": "add_feature", "feature": {"type": "mirror", "name": "Image", "params": {"merge": True},
+                                               "refs": {"plane": {"kind": "datum", "feature": "plane.right"}}}}
+    faces = [[60, 0, 0], [80, 8.5, 20], [110, 0, 18], [67, 0, 27], [92, 38, 0]]
+    pushed = {}
+    for side, more in ((1, []), (-1, [mirror, _box("Other half", (160, 200, 200), (0, -100, -100), "cut")])):
+        out = _run(tools, "run_fea_static", doc_id=_part(tools, f"curved faces {side}", *ops, *more), material=STEEL, mesh_size_mm=5,
+                   fixtures=[{"near": [side * 80, 0, -30]}], loads=[{"face": {"near": [side * x, y, z]}, "pressure": 1} for x, y, z in faces])
+        loaded = out["mesh_quality"]["pressure_area"]
+        assert [face["coverage"] for face in loaded] == pytest.approx([1] * len(faces), abs=0.01)
+        pushed[side] = np.array([face["applied_force_n"] for face in loaded]) * [side, 1, 1]
+    assert pushed[1][2] == pytest.approx([0, 0, -math.pi * 12**2], abs=5)
+    assert pushed[1] == pytest.approx(pushed[-1], abs=3)
+
+
+def test_pressure_covers_all_of_a_large_curved_face_with_a_hole(tools):
+    """What the pressure pushes sideways is what the hole lets through: p pi a^2, less a little for the bend of the wall."""
+    bore, hole, wall = 99.5, 5.0, 1.0
+    doc = _part(tools, "large holed tube", _rod("Body", bore + wall, 100), _rod("Bore", bore, 120, -10, "cut"),
+                {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hole", "mode": "cut", "at": [100, 0, 50],
+                                                  "params": {"radius": hole, "height": 20, "axis": "x"}}})
+    for inside in (True, False):
+        out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=[{"face": "-z", "dofs": [0, 1, 2]}],
+                   loads=[{"face": {"near": [-bore if inside else -bore - wall, 0, 50]}, "pressure": 1}])
+        loaded, = out["mesh_quality"]["pressure_area"]
+        assert loaded["coverage"] == pytest.approx(1, abs=0.001)
+        assert abs(loaded["applied_force_n"][0]) == pytest.approx(math.pi * hole**2, rel=0.02)
+        # A free tube grows by p r^2 / (E t); the hole's rim, and the bend above the foot, by less than half as much again.
+        free = bore**2 / (STEEL["E_mpa"] * wall)
+        assert free < out["summary"]["max_disp_mm"] < 1.6 * free
+
+
+def test_a_thin_cone_buckles_where_seide_says(tools):
+    """P. Seide, Journal of Applied Mechanics 23 (1956): 2 pi E t^2 cos^2(a) / sqrt(3 (1 - nu^2)) along the axis, whatever its radii."""
+    low, high, height, wall = 80.0, 60.0, 35.0, 0.6
+    slope = math.atan((low - high) / height)
+    force = 2 * math.pi * 7e4 * wall**2 * math.cos(slope)**2 / math.sqrt(3 * (1 - 0.3**2))
+    out = _run(tools, "run_fea_buckling", doc_id=_thin_cone(tools, "thin cone", low, high, height, wall), n_modes=1, material=ALUMINIUM,
+               fixtures=["-z", {"face": "+z", "dofs": [0, 1]}], load=[{"face": "+z", "force": [0, 0, -force]}])
+    assert out["critical_load_factor"] == pytest.approx(1.0, abs=0.03)
+    assert out["mesh_error_percent"] < 3
+    assert out["curved_wall"]["thickness_mm"] == pytest.approx(wall, rel=0.03)
+
+
+def test_a_thin_dome_under_outside_pressure_buckles_where_zoelly_says(tools):
+    """Zoelly (1915): 2 E (t / R)^2 / sqrt(3 (1 - nu^2)). Hundreds of shapes lie within a few percent of it, which once took the search more than ten minutes."""
+    radius, wall = 50.0, 0.6
+    pressure = 2 * 7e4 * (wall / radius)**2 / math.sqrt(3 * (1 - 0.3**2))
+    out = _run(tools, "run_fea_buckling", doc_id=_thin_dome(tools, "thin dome", radius, wall), n_modes=1, material=ALUMINIUM, fixtures=["-z"],
+               load=[{"face": {"near": [0, 0, radius + wall / 2]}, "pressure": pressure}])
+    assert 0.96 < out["critical_load_factor"] < 1.01  # its clamped rim bends the wall, which lowers the load a little
+    assert out["mesh_error_percent"] < 3
+    # NASA SP-8032 for a full half sphere. Every higher shape carries at least the design load.
+    edge = (12 * (1 - 0.3**2))**0.25 * math.sqrt(radius / wall) * 2 * math.sin(math.pi / 4)
+    assert out["design_load_factor"] == pytest.approx(out["critical_load_factor"] * (0.14 + 3.2 / edge**2), rel=0.03)
+
+
+def test_pressure_in_thin_cones_and_domes_stretches_their_walls(tools, tmp_path):
+    """Membrane theory, away from the ends: in a cone p r / (t cos a) round it and p (r^2 - r0^2) / (2 r t cos a) along it, with r0 at the free end;
+    in a dome p R / 2 t both ways."""
+    low, high, height, wall, p = 106.0, 60.0, 80.0, 0.5, 0.1
+    doc = _thin_cone(tools, "blown cone", low, high, height, wall)
+    slope = math.atan((low - high) / height)
+    half = wall / 2 / math.cos(slope)
+    _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-z"], vtu_path=str(tmp_path / "c.vtu"),
+         loads=[{"face": {"near": [(low + high) / 2 - half, 0, height / 2]}, "pressure": p}])
+    points, stress = _field(tmp_path / "c.vtu", "von_mises")
+    middle = np.abs(points[:, 2] - height / 2) < 8
+    r = low + (high - low) * points[middle, 2] / height
+    around, along = p * r / (wall * math.cos(slope)), p * (r**2 - high**2) / (2 * r * wall * math.cos(slope))
+    assert np.abs(stress[middle] / np.sqrt(around**2 + along**2 - around * along) - 1).max() < 0.05
+
+    radius = 60.0
+    doc = _thin_dome(tools, "blown dome", radius, wall)
+    _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=["-z"], vtu_path=str(tmp_path / "d.vtu"),
+         loads=[{"face": {"near": [0, 0, radius - wall / 2]}, "pressure": p}])
+    points, stress = _field(tmp_path / "d.vtu", "von_mises")
+    top = points[:, 2] > 0.6 * radius
+    assert np.abs(stress[top] / (p * radius / (2 * wall)) - 1).max() < 0.03
+
+
+def test_a_small_hole_in_a_thin_tube_triples_the_stress(tools):
+    """Kirsch: 3 times beside a hole that is small next to the root of radius times wall. The bend of the wall adds a few percent here."""
+    radius, wall, hole, height, pulled = 100.0, 1.0, 1.5, 60.0, 10.0
+    drill = {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hole", "mode": "cut", "at": [radius, 0, height / 2],
+                                              "params": {"radius": hole, "height": 20.0, "axis": "x"}}}
+    doc = _part(tools, "drilled tube", _rod("Body", radius + wall / 2, height), _rod("Bore", radius - wall / 2, height + 20, -10.0, "cut"), drill)
+    for size in ({}, {"mesh_size_mm": 15}):  # a size that no such wall could bend with is made smaller
+        out = _run(tools, "run_fea_static", doc_id=doc, material=STEEL, fixtures=[{"face": "-z", "dofs": [2]}, {"face": "+z", "dofs": [0, 1]}],
+                   loads=[{"face": "+z", "pressure": -pulled}], **size)
+        stated = out["summary"]["peak_stress_mesh_error_percent"]
+        assert stated < 5
+        assert 3 * (1 - stated / 100) < out["summary"]["max_von_mises_mpa"] / pulled < 3.3
+        assert "resolution_caveat" not in out["summary"]
+
+
+def test_a_hole_in_a_very_thin_tube_hardly_changes_where_its_rim_buckles(tools):
+    """A wall of 1/400 of the radius with a hole through it had no mesh within ten minutes. The free rim above buckles first, far from the hole."""
+    radius, wall, height = 100.0, 0.25, 36.0
+    drill = {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hole", "mode": "cut", "at": [radius, 0, height / 3],
+                                              "params": {"radius": 1.0, "height": 20.0, "axis": "x"}}}
+    doc = _part(tools, "very thin drilled tube", _rod("Body", radius + wall / 2, height), _rod("Bore", radius - wall / 2, height + 20.0, -10.0, "cut"), drill)
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, load=[{"face": "+z", "force": [0, 0, -2 * math.pi * radius * wall]}],
+               material=ALUMINIUM)
+    theory = _free_end_share(radius, wall, height) * 7e4 * wall / (radius * math.sqrt(3 * (1 - 0.3**2)))
+    off = out["critical_load_factor"] / theory - 1
+    assert -0.02 < off < 0.03, (off, out["mesh_error_percent"])
+
+
 def _collapse(young, yields, width, height, offset, curve) -> float:
     """Highest mean stress of a square post that is clamped below and pressed `offset` beside its axis above, from fibres along it: the post is followed
     from its free end down, and holds a load when some tilt of that end leaves the clamp upright. `curve` gives stress over yield stress, for the strain that

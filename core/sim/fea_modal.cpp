@@ -54,10 +54,10 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 
 // y = A x for a symmetric matrix with both its triangles stored: each y_i is one dot product, whichever thread does it.
-class SymmetricProduct {
+class SymmetricMatrix {
 public:
     using Scalar = double;
-    explicit SymmetricProduct(const MassMatrix& M) : M_(M), A_(M.own) {}
+    explicit SymmetricMatrix(const Eigen::SparseMatrix<double>& A) : A_(A) {}
     Eigen::Index rows() const { return A_.rows(); }
     Eigen::Index cols() const { return A_.cols(); }
     void perform_op(const double* in, double* out) const {
@@ -70,13 +70,27 @@ public:
             for (Eigen::SparseMatrix<double>::InnerIterator it(A_, i); it; ++it) sum += it.value() * in[it.row()];
             out[i] = sum;
         }
-        Eigen::Map<Eigen::VectorXd> y(out, n);
-        M_.add_carried(Eigen::Map<const Eigen::VectorXd>(in, n), y);
+    }
+
+private:
+    const Eigen::SparseMatrix<double>& A_;
+};
+
+class SymmetricProduct {
+public:
+    using Scalar = double;
+    explicit SymmetricProduct(const MassMatrix& M) : M_(M), own_(M.own) {}
+    Eigen::Index rows() const { return own_.rows(); }
+    Eigen::Index cols() const { return own_.cols(); }
+    void perform_op(const double* in, double* out) const {
+        own_.perform_op(in, out);
+        Eigen::Map<Eigen::VectorXd> y(out, rows());
+        M_.add_carried(Eigen::Map<const Eigen::VectorXd>(in, rows()), y);
     }
 
 private:
     const MassMatrix& M_;
-    const Eigen::SparseMatrix<double>& A_;
+    SymmetricMatrix own_;
 };
 
 #ifdef CHUDWARE_WITH_CHOLMOD
@@ -229,24 +243,58 @@ bool solve_shifted(Op& op, Spectra::SparseSymMatProd<double>& metric, int modes,
 template <class Inverse>
 bool solve_buckling_reciprocal(Inverse& inverse, const Eigen::SparseMatrix<double>& K,
                                const Eigen::SparseMatrix<double>& KG, int modes, int restarts,
-                               Eigen::VectorXd& values, Eigen::MatrixXd& vectors) {
+                               Eigen::VectorXd& values, Eigen::MatrixXd& vectors, double& lowest) {
     // K_G phi = mu K phi, lambda = -1/mu. The zero-shift K inverse uses the
     // modal factor ladder, but the bounded reciprocal spectrum avoids the
     // lambda/(lambda-sigma) cluster at one in a non-compressive reference state.
+    const int ncv = std::min<int>(K.rows(), std::max(3 * modes + 1, 60));
+    // A dome or a thin tube has a hundred modes within a few percent of load. Seen from just below the lowest one they are far
+    // apart: K phi = nu (K + s K_G) phi, nu = lambda / (lambda - s). The factorization succeeds only where no mode lies below s.
+    const auto search_above = [&](double below) {
+        for (int attempt = 0; attempt < 3; ++attempt, below *= 0.9) {
+            try {
+                SymmetricMatrix stiffness(K);
+                Spectra::SymGEigsShiftSolver<Inverse, SymmetricMatrix, Spectra::GEigsMode::Buckling> eigs(inverse, stiffness, modes, ncv, -below);
+                eigs.init();
+                eigs.compute(Spectra::SortRule::LargestAlge, restarts, 1e-8, Spectra::SortRule::LargestAlge);
+                if (eigs.info() != Spectra::CompInfo::Successful) return false;
+                values = eigs.eigenvalues().cwiseInverse();  // those of K phi = -lambda K_G phi
+                vectors = eigs.eigenvectors();
+                return values.allFinite() && vectors.allFinite();
+            } catch (const std::runtime_error&) {
+                continue;  // a mode lies below
+            }
+        }
+        return false;
+    };
+    constexpr double kBelow = 0.97;
+    if (lowest > 0.0 && search_above(kBelow * lowest)) return true;
+    lowest = 0.0;
     inverse.set_shift(0.0);
     inverse.prepare_cholesky();
     Spectra::SparseSymMatProd<double> geometric(KG);
-    const int ncv = std::min<int>(K.rows(), std::max(3 * modes + 1, 60));
-    Spectra::SymGEigsSolver<Spectra::SparseSymMatProd<double>, Inverse,
-                            Spectra::GEigsMode::Cholesky>
-        eigs(geometric, inverse, modes, ncv);
-    eigs.init();
-    eigs.compute(Spectra::SortRule::SmallestAlge, restarts, 1e-10,
-                 Spectra::SortRule::SmallestAlge);
-    if (eigs.info() != Spectra::CompInfo::Successful) return false;
-    values = eigs.eigenvalues();
-    vectors = eigs.eigenvectors();
-    return values.allFinite() && vectors.allFinite();
+    const auto search = [&](int count, int room, int rounds, double tolerance) {
+        Spectra::SymGEigsSolver<Spectra::SparseSymMatProd<double>, Inverse, Spectra::GEigsMode::Cholesky> eigs(geometric, inverse, count, room);
+        eigs.init();
+        eigs.compute(Spectra::SortRule::SmallestAlge, rounds, tolerance, Spectra::SortRule::SmallestAlge);
+        if (eigs.info() != Spectra::CompInfo::Successful) return false;
+        values = eigs.eigenvalues();
+        vectors = eigs.eigenvectors();
+        return values.allFinite() && vectors.allFinite();
+    };
+    constexpr int kEasy = 2;  // rounds that suffice where the modes are well apart
+    if (search(modes, ncv, std::min(restarts, kEasy), 1e-10)) return true;
+    if (restarts <= kEasy) return false;
+    if (search(1, std::min<int>(K.rows(), 60), 20, 1e-3) && values(0) < 0.0) {
+        const double found = -1.0 / values(0);  // not below the lowest one
+        if (search_above(kBelow * found)) {
+            lowest = found;
+            return true;
+        }
+        inverse.set_shift(0.0);
+        inverse.prepare_cholesky();
+    }
+    return search(modes, ncv, restarts, 1e-10);
 }
 
 void lame(double E, double nu, double& lam, double& mu) {
@@ -398,13 +446,15 @@ Eigen::Matrix<double, 10, 10> tet10_mass(
 bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
                       const Eigen::SparseMatrix<double>& M, int n_modes,
                       double sigma, bool buckling,
-                      Eigen::VectorXd& values, Eigen::MatrixXd& vectors, int restarts) {
+                      Eigen::VectorXd& values, Eigen::MatrixXd& vectors, int restarts, double* lowest) {
+    double known = lowest ? *lowest : 0.0;
     cap_solver_threads_for_host();
     Spectra::SparseSymMatProd<double> metric(buckling ? K : M);
     auto solve = [&](auto& op) {
-        return buckling
-            ? solve_buckling_reciprocal(op, K, M, n_modes, restarts, values, vectors)
-            : solve_shifted(op, metric, n_modes, sigma, values, vectors);
+        if (!buckling) return solve_shifted(op, metric, n_modes, sigma, values, vectors);
+        const bool found = solve_buckling_reciprocal(op, K, M, n_modes, restarts, values, vectors, known);
+        if (lowest) *lowest = known;
+        return found;
     };
 #ifdef CHUDWARE_WITH_CHOLMOD
     try {

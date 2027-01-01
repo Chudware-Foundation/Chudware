@@ -17,6 +17,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1836,6 +1839,87 @@ TEST_CASE("Closing an edited source freezes its final geometry and warns") {
     doc::drawing_close(did);
 }
 
+// Its component paths are relative to a folder that is gone with the document: the drawing
+// was compiled again without it, and turned empty.
+TEST_CASE("closing a saved assembly leaves its drawing as it was") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "chudware_closed_assembly";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string part = make_cube(20.0);
+    doc::doc_save(part, (dir / "part.step+").string());
+    doc::doc_close(part);
+    const auto insert = [&](double x) {
+        return json{{"op", "asm_insert_component"}, {"source", {{"path", (dir / "part.step+").string()}}},
+                    {"transform", json::array({1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1})}};
+    };
+    const auto views = [](json drawing) {
+        json out = drawing["sheets"][0]["views"];
+        for (json& view : out) view.erase("ms");
+        return out;
+    };
+    const std::string made = doc::doc_new("assembly", "A")["doc_id"].get<std::string>();
+    doc::doc_apply_ops(made, -1, json::array({insert(0.0), insert(50.0)}), false);
+    doc::doc_save(made, (dir / "asm.step+").string());
+    doc::doc_close(made);
+
+    for (const bool edited : {false, true}) {
+        CAPTURE(edited);
+        const std::string src =
+            doc::doc_open((dir / "asm.step+").string())["doc_id"].get<std::string>();
+        const std::string did =
+            doc::drawing_new(json::object(), json::object(), "", src)["doc_id"].get<std::string>();
+        doc::drawing_add_view(did, "base", "front", "s1", 1.0, json::array({150.0, 170.0}), nullptr);
+        const json shown = views(doc::drawing_get(did));
+        REQUIRE(shown[0]["visible"].size() >= 8);
+        // The drawing has not seen this edit when the assembly closes.
+        if (edited) doc::doc_apply_ops(src, -1, json::array({insert(100.0)}), false);
+        REQUIRE(doc::doc_close(src));
+        const json frozen = doc::drawing_get(did);
+        CHECK(frozen["source_state"] == "closed");
+        if (edited) CHECK(frozen["sheets"][0]["views"][0]["visible"].size() > shown[0]["visible"].size());
+        else CHECK(views(frozen) == shown);
+        doc::drawing_close(did);
+    }
+
+    // Saved for the first time after that, the file holds the views and finds the assembly again.
+    for (const bool assembly_open : {false, true}) {
+        CAPTURE(assembly_open);
+        const fs::path file = dir / "sheets" / (assembly_open ? "a.draw+" : "b.draw+");
+        fs::create_directories(file.parent_path());
+        std::string src = doc::doc_open((dir / "asm.step+").string())["doc_id"].get<std::string>();
+        std::string did =
+            doc::drawing_new(json::object(), json::object(), "", src)["doc_id"].get<std::string>();
+        const std::string view =
+            doc::drawing_add_view(did, "base", "front", "s1", 1.0, json::array({150.0, 170.0}), nullptr)
+                .at("view_id").get<std::string>();
+        const json line = doc::drawing_get(did)["sheets"][0]["views"][0]["visible"][0];
+        doc::drawing_add_dim(did, view, "linear_dim", line.front(), line.back(), nullptr, nullptr,
+                             json::array({150.0, 140.0}), nullptr);
+        const json shown = views(doc::drawing_get(did));
+        REQUIRE(doc::doc_close(src));
+        doc::drawing_save_standalone(did, file.string());
+        doc::drawing_close(did);
+        const doc::StepPlusDoc stored =
+            doc::editable_container_open(file.string(), "aicad.draw+/", ".draw+");
+        CHECK(stored.doc["source"]["step_plus_rel_path"] == "../asm.step+");
+        const json cached = json::parse(stored.extra.at("cache/views.json"));
+        CHECK(cached["sheets"][0]["views"][0]["visible"] == shown[0]["visible"]);
+
+        if (assembly_open) src = doc::doc_open((dir / "asm.step+").string())["doc_id"].get<std::string>();
+        const json reopened = doc::drawing_open_standalone(file.string());
+        CHECK(reopened["source_state"] == "live");
+        if (assembly_open) CHECK(reopened["source_doc_id"] == src);
+        did = reopened["drawing_id"].get<std::string>();
+        CHECK(views(doc::drawing_get(did)) == shown);
+        doc::export_drawing(did, (dir / "sheet.dxf").string(), "dxf");  // refused for a stale dimension
+        doc::drawing_close(did);
+        doc::doc_close(reopened["source_doc_id"].get<std::string>());
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("ASCII DXF labels retain manufacturing callout meanings") {
     namespace fs = std::filesystem;
     const std::string src = make_cube(30.0);
@@ -2563,3 +2647,36 @@ TEST_CASE("a reply without its lines keeps everything else and says how many the
     want["sheets"][0]["views"][0] = expected(full.at("sheets")[0].at("views")[0]);
     CHECK(bare.at("drawing") == want);
 }
+
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+// A drawing keeps every view it has projected, for the next time its sheet is read. As the JSON of
+// the reply, four views of an assembly of 600 parts took 400 MB.
+TEST_CASE("the projections a drawing keeps take less memory than their text") {
+    const std::string part = doc::doc_new("part", "Grid").at("doc_id").get<std::string>();
+    json ops = json::array({json{{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"},
+        {"params", {{"length", dimv(130)}, {"width", dimv(130)}, {"height", dimv(5)}}}}}}});
+    for (int i = 0; i < 144; ++i)
+        ops.push_back(json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "H" + std::to_string(i)},
+            {"params", {{"radius", dimv(3)}, {"height", dimv(20)}, {"mode", "cut"},
+                        {"at", {-55 + 10 * (i % 12), -55 + 10 * (i / 12), 0}}}}}}});
+    doc::doc_apply_ops(part, -1, ops, false);
+    const std::string id = doc::drawing_new(json(), json(), "", part).at("doc_id").get<std::string>();
+    const auto view = [&](double scale) {
+        return doc::drawing_add_view(id, "base", "top", "s1", scale, json::array({0.0, 0.0}), true).at("view");
+    };
+    const auto in_use = [] { const auto now = mallinfo2(); return double(now.uordblks + now.hblkhd); };
+    view(1.0);  // finds the lines, which serve every scale
+    const double before = in_use();
+    double text = 0.0;
+    for (const double scale : {1.5, 2.0, 2.5, 3.0}) text += double(view(scale).dump().size());
+    const double kept = in_use() - before;
+    MESSAGE("kept " << kept / 1e6 << " MB for " << text / 1e6 << " MB of text");
+    CHECK(kept < text);
+    // Read back from there, a view is what it was.
+    const json sheet = doc::drawing_get(id);
+    const json& views = sheet.at("sheets").at(0).at("views");
+    const json fresh = view(3.0);
+    for (const char* key : {"visible", "hidden", "visible_src", "hidden_src", "arcs", "bbox"})
+        CHECK_MESSAGE(views.at(4).at(key) == fresh.at(key), key);
+}
+#endif

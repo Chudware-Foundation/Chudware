@@ -807,7 +807,8 @@ Dents and bends of the real part that the model does not have are still not coun
 A part that bends first can hide a dent of a thin wall above the shapes that were asked for, and the dent can still give way first. So the search goes on:
 let `κ` be the lowest share that any wall of the part can get, read from its radius and thickness at up to 300 places on its round surfaces. A shape
 with the elastic factor `λ` keeps at least `κλ` of step 1, so once `κλ` of the highest shape found reaches the lowest load so far, no higher one can lower it by
-step 1. It ends at 40 shapes with the warning `wall_dents_not_all_judged` if that is not reached. Step 3 covers higher shapes that yield, but without the share
+step 1. Where `κλ` comes within 3 % of it, or within 10 % after 40 shapes, `κλ` itself is given as the load, which is on the safe side. Else the search ends at
+40 shapes with the warning `wall_dents_not_all_judged`. Step 3 covers higher shapes that yield, but without the share
 of step 1: a dent above the shapes that were found, in a thin curved wall that also nears yielding, can still be judged up to that share too high. A tube of radius 20, wall 0.4 and length 378 mm in plastic (E 2000 MPa), held at one end and pressed on the other, bends at 0.273 of
 0.605 E t/R and its rim dents at 0.308, of which tests leave 0.678:
 
@@ -816,6 +817,18 @@ of step 1: a dent above the shapes that were found, in a thin curved wall that a
 | One tube | 1 or 2 | 0.273 | 0.209 |
 | One tube | 4 | 0.209 | 0.209 |
 | Two such tubes on a foot | 4 | 0.274 | 0.229 |
+
+**Crowded shapes.** A dome or a thin tube has dozens of shapes within a few percent of the same load. Of `G x = μ K x` their `μ` are then almost equal, and the
+search does not settle. So where it has not after two rounds, it looks from just below the lowest load instead. With `s < λ₁` and `K x = −λ G x`,
+
+```
+K x = ν (K + s G) x,   ν = λ / (λ − s)
+```
+
+because `(K + s G) x = (1 − s/λ) K x`. At `s = 0.97 λ₁` two shapes 1 % apart in load have `ν` of 33 and 25. Every other shape has a smaller `ν`, and one
+that no pressing load reaches, `λ < 0`, has `0 < ν < 1`. So the largest `ν` belong to the lowest loads, in the same order. `K + s G` has a Cholesky factor only
+where no shape lies at or below `s`, as shown above. A first guess of `λ₁` that is too high is therefore noticed, and `s` is lowered. Both ways give the same
+loads within a millionth (`buckling: a thin tube with crowded shapes gives the same ones alone, in a wider search, and in one that starts from an earlier answer`).
 
 **Static studies look for it too.** The stress of a static study is that of a part that stays straight, so its safety factor does not show that the part
 buckles. Each linear static study on ten-node elements therefore also finds `λ₁ = −1/μ₁`, as `summary.buckling_load_factor`. Where it factored `K`, by Lanczos
@@ -849,7 +862,8 @@ facings, against a column that bends and shears, `1/P = 4L²/(π²EI) + c/(G b d
 `buckling: a stocky post that yields is found beside a slender one that buckles first`,
 `buckling: a column under a load beside its axis moves as the secant formula says`,
 `buckling: a tube that yields under outside pressure collapses at Johnson's load, and sooner when the pressure turns with the wall`,
-`buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not`.
+`buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not`,
+`buckling: a thin tube with crowded shapes gives the same ones alone, in a wider search, and in one that starts from an earlier answer`.
 Measured in [section 4](#buckling).
 
 ### P15. The yielding law is solved exactly at each point
@@ -1699,6 +1713,28 @@ higher and the von Mises stress a little lower.
 
 To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` for the table.
 
+### Which elements belong to a face
+
+A load or support names a face of the CAD part, and the solver has to find the element faces on it. Three things decide: the element face lies on the CAD surface,
+its middle lies inside the outline of the CAD face, and it looks outwards on the same side.
+
+- The outline is exact. A cylinder, cone, ball or torus is unrolled into an angle and a height (or a second angle), its edges become lines within 0.002 mm, and a ray
+  from the point counts how many it crosses: an odd number is inside. The ray runs along the seam where the surface closes, so it never crosses that one.
+  Free-form faces still go by points on them.
+- The side matters where the wall is thinner than the reach in which an element face counts as being on the surface, 0.15 of its own size.
+
+| Case | Exact | Before | Now |
+|---|---|---|---|
+| Pressure inside a tube, radius 100, wall 1, hole of 10 mm: share of the face | 1 | 0.79 | 1.000 |
+| The same: movement, for a free tube without a hole 0.50 µm | | 1.92 µm | 0.70 |
+| Radius 100, wall 10, with a hole and a slot, outside: share of the face | 1 | 0.85 to 0.88 | 1.000 |
+| Floor of a can, 0.5 mm thick, elements of 6 mm: force of the pressure inside | 78 N | 23 | 78 |
+| The same: movement (1.37 mm with fine elements) | | 0.04 mm | 1.11 |
+
+The last row is what such wide elements are worth, and the result says so. Bores, cones, dimples, grooves and bosses, mirrored and read from STEP, are covered to 0.1 %.
+
+To run it again: `test_fea_prepare`; `test_end_to_end_theory_live.py -k pressure`.
+
 ### Sharp inner corners
 
 The peak stress at a sharp inward corner has no finite value (A8), however exact the mesh is. The angle of
@@ -2408,8 +2444,26 @@ above, a wall of 1/455 of the radius gives 1.01 of `0.605 E t/r`, and a design l
 
 Such a wall gets one row of quadratic elements, laid out in rings, with thinner layers beside a flange. Under pressure inside, the bend at a clamp follows
 shell theory within 2.2 % of the widening with elements of 3 mm on a wall of 0.5 mm, 1.0 % with 2 mm and 0.5 % with 1.4 mm. It works for parts made of
-full cylinders round one axis and flat faces across it. A hole in a flange or a cone leaves the part to the general mesher, which takes long over walls
-this thin and can refuse them (`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
+full cylinders round one axis and flat faces across it (`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
+
+**Thin walls of any outline:** tubes with holes, cones, domes, bent plates and the heads of tanks. The part must be one sheet of even thickness, with a radius
+of more than 80 walls at the automatic size. One side gets even triangles with sides of 0.35 of the root of radius times wall, smaller beside small holes,
+and one row of elements goes straight through the wall. Every node lies on the surface of the part (`test_sheet_mesh`). In aluminium, at the size
+that Chudware picks:
+
+| Part | Theory | Chudware over theory | Stated mesh error |
+|---|---|---|---|
+| Cone, radius 106 to 60 over 80 mm, wall 0.5, pressed along its axis between round rims | Seide (1956), `2πE t² cos²α / √(3(1−ν²))` | 1.002 | 1.7 % |
+| Half a sphere, radius 60, wall 0.5, outside pressure, clamped | Zoelly (1915), `2E (t/R)² / √(3(1−ν²))`, without a clamp | 0.988 | 1.0 % |
+| Tube, radius 100, wall 0.25 and 36 mm long, a hole of 2 mm, pressed on its free rim | as above, without the hole | within 3 % | |
+| The same cone and dome under pressure inside, stress away from the rims | membrane theory | within 5 and 3 % | |
+| Tube, radius 100, wall 1, a hole of 3 mm, pulled | Kirsch, 3 times the stress | 2.99 times, 3.00 to 3.04 with sizes of 15 to 3 mm | 3.2 % |
+
+A size given by hand counts as far as the bend allows it. With 6 mm on a tube of radius 50, wall 0.5 and a hole of 10 mm the general mesher read the
+movement 15 % and the stress 11 % too low and stated an error of 2.4 %. Now they are 2 and 4 % low, with 6 % stated.
+
+The general mesher had no mesh for the tube after ten minutes, and the dome took its search longer than that. A hole in a flange, a tube closed by a floor and
+walls of several thicknesses still go to the general mesher, which takes long over walls this thin and can refuse them.
 
 **Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
 

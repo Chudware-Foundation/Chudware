@@ -212,9 +212,9 @@ class _Grid:
 
     def faces(self, layer: str) -> tuple[np.ndarray, np.ndarray]:
         if layer not in self._faces:
-            k = FACE_SAMPLES
-            fx = self._across_x[2][layer].reshape(self.ny, k, self.nx - 1).mean(axis=1)
-            fy = self._across_y[2][layer].reshape(self.ny - 1, self.nx, k).mean(axis=2)
+            k = FACE_SAMPLES                 # the samples are not needed again
+            fx = self._across_x[2].pop(layer).reshape(self.ny, k, self.nx - 1).mean(axis=1)
+            fy = self._across_y[2].pop(layer).reshape(self.ny - 1, self.nx, k).mean(axis=2)
             self._faces[layer] = (fx, fy)
         return self._faces[layer]
 
@@ -382,8 +382,7 @@ class _Network:
         self.thick = _copper_thicknesses(board)
         self.node_of: dict[str, np.ndarray] = {}   # layer -> int array (ny,nx), -1 = no copper
         self.node_layer: list[str] = []
-        self.node_iy: list[int] = []
-        self.node_ix: list[int] = []
+        node_iy, node_ix = [np.zeros(0, dtype=int)], [np.zeros(0, dtype=int)]
         n = 0
         for lid in items["cu_ids"]:
             mask = grid.masks[lid]
@@ -393,10 +392,11 @@ class _Network:
             self.node_of[lid] = idx
             iy, ix = np.nonzero(mask)
             self.node_layer.extend([lid] * cnt)
-            self.node_iy.extend(iy.tolist())
-            self.node_ix.extend(ix.tolist())
+            node_iy.append(iy)
+            node_ix.append(ix)
             n += cnt
         self.n = n
+        self.node_iy, self.node_ix = np.concatenate(node_iy), np.concatenate(node_ix)
         rows: list[np.ndarray] = []
         cols: list[np.ndarray] = []
         gs: list[np.ndarray] = []
@@ -444,10 +444,7 @@ class _Network:
             self.eg = np.zeros(0)
 
     def laplacian(self) -> sp.csr_matrix:
-        i = np.concatenate([self.er, self.ec, self.er, self.ec])
-        j = np.concatenate([self.ec, self.er, self.er, self.ec])
-        v = np.concatenate([-self.eg, -self.eg, self.eg, self.eg])
-        return sp.coo_matrix((v, (i, j)), shape=(self.n, self.n)).tocsr()
+        return _laplacian(self.er, self.ec, self.eg, self.n)
 
     def attach(self, layer: str, x: float, y: float, search_mm: float = 1.5) -> int:
         """Nearest copper node on ``layer`` to (x, y); -1 when none within reach."""
@@ -472,6 +469,14 @@ class _Network:
         return best
 
 
+def _laplacian(a: np.ndarray, b: np.ndarray, g: np.ndarray, n: int) -> sp.csr_matrix:
+    """Laplacian of ``n`` nodes joined by the conductances ``g`` between nodes ``a`` and ``b``."""
+    a, b = a.astype(np.int32), b.astype(np.int32)   # what scipy would convert them to
+    return sp.coo_matrix((np.concatenate([-g, -g, g, g]),
+                          (np.concatenate([a, b, a, b]), np.concatenate([b, a, a, b]))),
+                         shape=(n, n)).tocsr()
+
+
 def _solve_dirichlet(L: sp.csr_matrix, src_nodes: list[int], vsrc: float,
                      inj: np.ndarray) -> np.ndarray:
     """Solve L·V = I with V fixed to vsrc on src_nodes (Dirichlet elimination)."""
@@ -482,10 +487,14 @@ def _solve_dirichlet(L: sp.csr_matrix, src_nodes: list[int], vsrc: float,
     V = np.full(n, vsrc)
     if free.size == 0:
         return V
-    Lff = L[free][:, free]
-    Lfs = L[free][:, np.nonzero(fixed)[0]]
-    rhs = inj[free] - Lfs @ np.full(int(fixed.sum()), vsrc)
-    V[free] = spla.spsolve(Lff.tocsc(), rhs)
+    # The solver needs hundreds of bytes per node, so nothing but its own matrix stays meanwhile.
+    rows = L[free]
+    del L
+    rhs = inj[free] - rows[:, np.nonzero(fixed)[0]] @ np.full(int(fixed.sum()), vsrc)
+    Lff = rows[:, free]
+    del rows
+    Lff = Lff.tocsc()
+    V[free] = spla.spsolve(Lff, rhs)
     return V
 
 
@@ -649,8 +658,7 @@ def solve_pdn(board: dict, net: str, *,
                 "error": "source pads did not land on meshed copper (check the routing)"}
 
     # ---- sinks (per component on the net, minus the sources)
-    L = netw.laplacian()
-    ncomp, labels = connected_components(L != 0, directed=False)
+    _ncomp, labels = connected_components(netw.laplacian() != 0, directed=False)
     src_comp = {labels[nd] for nd in src_nodes}
 
     inj = np.zeros(netw.n)
@@ -695,13 +703,9 @@ def solve_pdn(board: dict, net: str, *,
     remap = -np.ones(netw.n, dtype=np.int64)
     remap[sub] = np.arange(sub.size)
     keep = connected_mask[netw.er]  # both ends share a component, so one check suffices
-    er, ec, eg = remap[netw.er[keep]], remap[netw.ec[keep]], netw.eg[keep]
-    i = np.concatenate([er, ec, er, ec])
-    j = np.concatenate([ec, er, er, ec])
-    val = np.concatenate([-eg, -eg, eg, eg])
-    Lc = sp.coo_matrix((val, (i, j)), shape=(sub.size, sub.size)).tocsr()
-    Vc = _solve_dirichlet(Lc, [int(remap[nd]) for nd in src_nodes], vsrc, inj[sub])
-    V[sub] = Vc
+    V[sub] = _solve_dirichlet(_laplacian(remap[netw.er[keep]], remap[netw.ec[keep]],
+                                         netw.eg[keep], sub.size),
+                              [int(remap[nd]) for nd in src_nodes], vsrc, inj[sub])
 
     # ---- in-plane edge currents, density, I2R (plated holes are reported on their own)
     er, ec, eg = (e[:netw.n_plane] for e in (netw.er, netw.ec, netw.eg))

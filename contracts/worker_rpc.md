@@ -625,7 +625,7 @@ against the native and Python implementations on 2026-08-15.
 | `sim_lbm` | `{mask:{nx,ny,nz,solid:[…]}, params:{u_lat?,tau0?,voxel_mm?,dx_m?,dt_s?,rho_air?,backend?}, n_steps, backend?}` → `{ok, nx, ny, nz, ux:[…], uy:[…], uz:[…], rho:[…], cd, drag_n, lift_n, frontal_area_mm2, steps_run, diverged, backend, backend_fallback}`. |
 | `sim_run_flow` | STL form `{stl_path, direction?:[3], speed_mps?, preset?: "coarse"\|"medium"\|"fine"\|"xfine", solver?:"lbm", aoa_deg?, sideslip_deg?, roughness_um?, ref_area_mm2?, fluid?, cells?, n_steps?, progress_path?, job_id?}` → `{ok, drag_n, lift_n, side_n, cd, cl, ld, reynolds, frontal_area_mm2, ref_area_mm2, reynolds_note, diverged, trace:[], cp_min, cp_max, vmax_mps, solver_notes, scalar_fields:[], overlay_pending:true, steps_run, converged, residual, mass_imbalance, voxel_mm, min_feature_mm, min_feature_voxels, grid, warning?}`. Document form `{doc_id, velocity?, aoa?, fluid?, cells?, n_steps?, progress_path?, job_id?}` returns the corresponding force/convergence subset. |
 | `sim_cancel` | `{job_id}` → `{cancelled: bool}` (idempotent; unknown id is `false`). |
-| `engine_trim_idle_caches` | `{}` → `{ok, low_memory}`. Applies the idle component-cache budget (zero under memory pressure) to the component, parsed-source and assembly-mesh caches and returns freed pages to the system. hostd calls it every 15 s; cells refuse it from clients. |
+| `engine_trim_idle_caches` | `{}` → `{ok, low_memory}`. Applies the idle component-cache budget (zero under memory pressure, or once no document or drawing has been open for two minutes) to the component, parsed-source and assembly-mesh caches and returns freed pages to the system. hostd calls it every 15 s; cells refuse it from clients. |
 | `sim_study_list` | `{doc_id}` → `{studies:[…], revision}`. |
 | `sim_study_add` | `{doc_id, study}` → `{studies:[…], revision, study_id}`; the core assigns an id when absent. |
 | `sim_study_edit` | `{doc_id, study_id, study}` → `{studies:[…], revision}`; the addressed id is preserved. |
@@ -5841,3 +5841,14 @@ that takes longer gives the `boolean_failed` reply, whose `error` says so. In ev
 volumes, `match_pct` and the region counts are now measured along lines, with `method:"lines"`, when
 the lines can measure both bodies. Otherwise they stay zero and `match_pct` null, as before. The
 picture still shows the newer body in grey.
+
+## The outline and the outer side of a face (append-only, 2027-01-01)
+
+`doc_face_points` replies carry `outward`: 1 where the outside of the part lies along `face_normal`, or
+away from the axis or centre of `surface` (the middle of the tube for a torus), and -1 where it lies the
+other way. A `surface` without `cylinder_trim` carries `trim`, the outline of the face:
+`{x, y, z: [3], from: [angle, place], edges: [[[angle, place], …], …]}`. The angle counts in radians about
+`z` from `x` towards `y`. The place is the height in mm above `surface.origin` along `z` for a cylinder or
+cone, and for a sphere or the tube of a torus the angle from the equator. `from` is the least of each
+angle on the face, and 0 for a height; all edges are given, seams and poles too. Studies accept both fields in a faceset, and one
+without them is resolved as before. `trim` is left out when an edge carries no curve on the face.

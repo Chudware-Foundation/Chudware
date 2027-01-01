@@ -152,7 +152,7 @@ FeaBucklingResult fea_buckling_solve(
     double E_mpa, double nu, const std::vector<int>& fixed_nodes,
     const SteadyLoad& load, int n_modes,
     int nodes_per_elem, double max_load_factor, const SimCancelToken& cancel_token,
-    const std::vector<int>& roller_dofs, const std::vector<BondSpring>& ties) {
+    const std::vector<int>& roller_dofs, const std::vector<BondSpring>& ties, const FeaBucklingResult* earlier) {
     FeaBucklingResult result;
     auto refuse = [&](const std::string& error) {
         result.ok = false;
@@ -179,8 +179,21 @@ FeaBucklingResult fea_buckling_solve(
         // and uses the same CHOLMOD/LDLT solver ladder as a static study.
         FeaMaterials heated;
         heated.held_heat_mpa = load.held_heat_mpa;
-        const auto reference = fea_static_solve(points, tets, E_mpa, nu, E_mpa,
-            fixed_nodes, load.nodal_forces, nodes_per_elem, ties, cancel_token, heated, roller_dofs);
+        FeaStaticResult reference;
+        if (earlier) {
+            reference.ok = true;
+            reference.n_nodes = static_cast<int>(points.size() / 3), reference.n_dof = static_cast<int>(points.size());
+            reference.displacement = earlier->reference_displacement;
+            reference.von_mises = earlier->reference_von_mises;
+            reference.summary_node = earlier->summary_node;
+            // Held nodes at the end of the list, such as those of soft supports, may have been taken off since.
+            reference.displacement.resize(points.size(), 0.0);
+            reference.von_mises.resize(points.size() / 3, 0.0);
+            reference.summary_node.resize(points.size() / 3, 0);
+        } else {
+            reference = fea_static_solve(points, tets, E_mpa, nu, E_mpa,
+                fixed_nodes, load.nodal_forces, nodes_per_elem, ties, cancel_token, heated, roller_dofs);
+        }
         if (!reference.ok) return refuse("reference static solve failed: " + reference.error);
         if (!reference.conditioning_warning.empty())
             return refuse("reference stiffness is not positive definite: " + reference.conditioning_warning);
@@ -220,6 +233,8 @@ FeaBucklingResult fea_buckling_solve(
             std::string refusal;       // nothing can be said
             std::string none;          // no mode below the search limit
         };
+        // The lowest load of crowded modes. The two kinds of pressure below give almost the same one.
+        double lowest = earlier && earlier->crowded ? earlier->load_factors.front() : 0.0;
         const auto lowest_modes = [&](const Eigen::SparseMatrix<double>& KG) {
             Modes found;
             const auto refuse = [&](const std::string& error) {
@@ -243,14 +258,16 @@ FeaBucklingResult fea_buckling_solve(
                 found.none = reason.str();
                 return found;
             };
-            if (stable_at(KG, max_load_factor)) return none();
+            if (!earlier && stable_at(KG, max_load_factor)) return none();
             // Solve the reciprocal pencil K_G phi = mu K phi. Its most negative
             // eigenvalues are the LOWEST positive load factors lambda=-1/mu. Unlike
             // the shifted buckling transform, it stays bounded near a tensile state.
             Eigen::VectorXd values;
             Eigen::MatrixXd vectors;
             if (cancelled()) return refuse("cancelled");
-            if (!fea_shift_invert(K, KG, n_modes, 0.0, true, values, vectors, 50)) {
+            const bool converged = fea_shift_invert(K, KG, n_modes, 0.0, true, values, vectors, 50, &lowest);
+            result.crowded = lowest > 0.0;
+            if (!converged) {
                 // Fewer modes than asked for: the next ones crowd together at mu = 0 and never converge.
                 const int count = modes_below(max_load_factor);
                 if (count < 0) return refuse("geometric pencil inertia factorization failed");
@@ -276,7 +293,7 @@ FeaBucklingResult fea_buckling_solve(
                     found.shapes.push_back(reduced[d] < 0 ? 0.0 : vectors(reduced[d],m)/scale);
             }
             // The iteration finds the lowest modes only as a rule, so prove that it did.
-            if (!found.factors.empty()) {
+            if (!found.factors.empty() && !(earlier && found.factors.front() > (1.0 - 1e-5) * earlier->load_factors.front())) {
                 const double below = 0.999 * found.factors.front();
                 if (!stable_at(KG, below) && modes_below(below) != 0)
                     return refuse("there is a lower buckling mode than the ones found, so no load factor "
@@ -288,7 +305,7 @@ FeaBucklingResult fea_buckling_solve(
             return found;
         };
         Modes modes;
-        if (!load.pressure.empty()) {
+        if (!load.pressure.empty() && !(earlier && !earlier->pressure_turns)) {
             // Pressure on a wall that moves. A fluid turns with the wall, which lowers the load of a
             // long tube by a quarter. On the end of a column the same term would hold the column up,
             // which nothing that presses on it does. So the lower of the two answers counts.
@@ -300,7 +317,7 @@ FeaBucklingResult fea_buckling_solve(
             modes = lowest_modes(turned);
             if (!modes.refusal.empty()) return refuse(modes.refusal);
             result.pressure_turns =
-                !modes.factors.empty() && stable_at(KG, 0.999 * modes.factors.front());
+                !modes.factors.empty() && (earlier || stable_at(KG, 0.999 * modes.factors.front()));
         }
         if (!result.pressure_turns) {
             Modes fixed_direction = lowest_modes(KG);
