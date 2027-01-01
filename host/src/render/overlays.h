@@ -28,6 +28,8 @@ public:
 
     // (Re)build GPU buffers from the document tessellation. Requires a current GL context.
     bool setDoc(const DocMesh& doc, std::string& err);
+    // Goes up with every setDoc: the same face keys may now stand for other geometry.
+    uint64_t docGeneration() const { return docGeneration_; }
 
     // Highlight colors (RGBA, 0..1). hover = the single hovered item; selection = the picked set;
     // feature = the C37-C feature-highlight wash (nullptr keeps the current value — callers that
@@ -210,6 +212,7 @@ private:
     int uMVP_ = -1, uColor_ = -1, uOffset_ = -1;
     int uClipCount_ = -1, uClipN_ = -1, uClipOff_ = -1;
 
+    uint64_t docGeneration_ = 0;
     std::unordered_map<uint64_t, FaceBuf> faces_;
     std::unordered_map<uint64_t, EdgeBuf> edges_;
     std::unordered_map<uint64_t, std::array<float, 3>> verts_;

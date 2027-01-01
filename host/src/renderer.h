@@ -148,6 +148,7 @@ public:
     // True only after a complete resolve at the current size/epoch. Reuse issues no scene,
     // resolve, blur or luma-readback work; pending async reads may still be consumed.
     bool reuseLastFrame();
+    bool reusedFrame() const { return reusedFrame_; }
     // TIME_ELAPSED queries are opt-in; collecting them is reserved for the visible profiler.
     void setGpuTimersEnabled(bool on) { gpuTimersEnabled_ = on; }
     // The result colours as a 256x1 texture (result_ramp.h), for whoever else draws solved values.

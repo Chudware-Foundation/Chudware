@@ -1446,6 +1446,28 @@ project folder once per source file, in every parent folder, though only an asse
 need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
 5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
 
+### The 3D view with a form open
+
+The app keeps the finished picture of the 3D view and shows it again while nothing in it changed. It did
+so only in the Model workspace with no form open. With a feature or mate form open, and always in Simulate
+and Manufacture, it drew the whole model again in every frame: each key typed in the form and each move of the
+mouse over it. The stamp of the picture now also covers what these views add to it: the picks of the open
+form, the signs, arrows and welds of a study, flow lines, toolpaths and the stock. CPU time of the GUI
+thread for one frame, with OpenGL in software (Mesa llvmpipe), as on a PC without a usable graphics
+driver, two runs each:
+
+| Document | Fillet form open | Simulate | Manufacture |
+|---|---|---|---|
+| Plate, 1,030 faces | 81-83 -> 2.5-2.8 ms | 81 -> 2.2 ms | 80 -> 2.4-2.7 ms |
+| Plate, 3,031 faces | 212 -> 2.6-2.8 ms | 210-216 -> 2.0-2.5 ms | 208-213 -> 2.5-2.7 ms |
+| Assembly, 75 members | 35-36 -> 2.1-2.3 ms | 35-36 -> 2.2-2.3 ms | 35-36 -> 2.4-2.5 ms |
+| Assembly, 300 members | 130-133 -> 2.1-2.3 ms | 130-131 -> 2.1-2.2 ms | 128-130 -> 2.4-2.5 ms |
+
+With a graphics card most of this time is the card's. Turning the model, a preview of the form, a hover
+and a pick draw it once, as before. Toolpath playback, the exploded view, piping and hydraulic scenes,
+measurements and drags still draw every frame. `CHUDWARE_SHOT=sketchstall` fails if an idle form
+redraws the view.
+
 ### Large sketches and mate solves
 
 Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
