@@ -45,6 +45,8 @@ void emptyState(const char* iconName, const char* msg, const char* sub = nullptr
 
 // The brand mark in motion + `prefix`. Forwards to ui::kit::spinner.
 void spinner(const char* prefix);
+// The same, where emptyState would put its text: for a pane that is only waiting.
+void centeredSpinner(const char* label);
 
 // Flat vector glyph per part domain — the offline preview fallback.
 void domainGlyph(ImDrawList* dl, ImVec2 c, float r, const std::string& domain);

@@ -5,6 +5,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from services.parts import gui_rpc
 
 
@@ -185,3 +187,68 @@ def test_offline_gui_search_never_starts_live_provider(monkeypatch):
     started = gui_rpc._parts_search_live_start({"query": "bearing", "include_live": False},
                                                lambda *_: None)
     assert started["ok"] and started["done"] and started["sites"] == []
+
+
+@pytest.mark.parametrize("image, missing", [
+    (b"\x7fELF...--cef-daemon\0...", False),
+    (b"\x7fELF...--cef-daemon\0...this build has no CEF backend\0", True),
+    (b"\x7fELF... nothing about a browser", True),
+])
+def test_an_installed_build_finds_its_own_browser(monkeypatch, tmp_path, image, missing):
+    """An installed app has no CMakeCache.txt beside it, so the program itself is read."""
+    from services.browser import cef_client, driver
+    binary = tmp_path / "usr" / "bin" / "chudware"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(image)
+    monkeypatch.setattr(driver, "headless_backend", lambda: "cef")
+    monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: binary)
+    assert gui_rpc._cef_unavailable() is missing
+
+
+def test_browsing_a_category_asks_vendors_for_one_thing():
+    from services.parts import taxonomy
+
+    def walk(node):
+        yield node
+        for child in node.get("children") or []:
+            yield from walk(child)
+
+    hints = {str(h).strip() for root in taxonomy.load_taxonomy()["categories"] for n in walk(root)
+             for h in n.get("query_terms") or []}
+    for root in taxonomy.load_taxonomy()["categories"]:
+        for node in walk(root):
+            routing = gui_rpc._compute_routing({"query": "", "category_id": node["id"]})
+            assert routing["vendor_query"] in hints | {""}, node["id"]
+            typed = gui_rpc._compute_routing({"query": "608 bearing", "category_id": node["id"]})
+            assert typed["vendor_query"] == "608 bearing"
+
+
+def test_a_vendor_without_a_browse_term_asks_for_a_search(monkeypatch):
+    monkeypatch.setattr(gui_rpc, "_cef_unavailable", lambda: False)
+    started = gui_rpc._parts_search_live_start({"query": "", "category_id": "vendors.industrial_supply.mcmaster"}, lambda *_: None)
+    assert started["ok"] and started["done"] and started["sites"] == []
+    assert [n["reason"] for n in started["notices"]] == ["query_required"]
+
+
+def test_a_vendor_entry_searches_that_vendor_only():
+    routing = gui_rpc._compute_routing(
+        {"query": "608 bearing", "category_id": "vendors.industrial_supply.mcmaster"})
+    assert routing["route_sites"] == ["mcmaster"]
+
+
+def test_a_new_search_waits_for_a_vendor_still_answering_the_last_one():
+    site = "pytest-busy-vendor"
+    first = gui_rpc._wait_for_turn(site, {})
+    got = []
+    waiting = threading.Thread(target=lambda: got.append(gui_rpc._wait_for_turn(site, {})))
+    replaced = threading.Thread(target=lambda: got.append(gui_rpc._wait_for_turn(site, {"cancelled": True})))
+    replaced.start()
+    replaced.join(5)
+    assert got == [None]  # a replaced search gives up its place
+    waiting.start()
+    waiting.join(0.3)
+    assert waiting.is_alive()
+    first.release()
+    waiting.join(5)
+    assert got == [None, first]
+    first.release()

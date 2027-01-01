@@ -546,3 +546,14 @@ Exact part relevance and size take precedence. Preserve worldwide matches and
 respect explicit supplier selections. Verify delivery dates separately.
 Amazon product URLs are reduced to an ASIN before lookup. A challenge returns
 a handoff, never a guessed price, stock count, or download.
+
+## 14. Live search routing and notices (additive)
+
+A category browsed without text asks each vendor for one term: the category's own first
+`query_terms` entry, else the first below it, else its parent's. A vendor's own entry
+(`vendors.*` with `sites`) searches that vendor only. When there is no term to ask for,
+`parts_search_live_start` contacts nobody and returns a notice with `site: ""` and
+`reason: "query_required"`.
+
+A vendor serves one search at a time. A newer search waits for it; a search that was
+replaced while waiting gives up its place.

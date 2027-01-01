@@ -137,6 +137,37 @@ def test_mcmaster_search_no_breadcrumb_reports_parse_failure(mcmaster_mods, monk
     assert mcmaster.ADAPTER.search("x")[0]["reason"] == "parse_failed"
 
 
+def _sku_table(header: str, row: str) -> str:
+    return (f'<h2 title="Ball Bearings">Ball Bearings</h2><table><tr>{header}</tr>'
+            f'<tr><td>608</td><td>8 mm</td><td><a class="_partNumberLink_x1" href="/5972K91/">5972K91</a></td>{row}</tr></table>')
+
+
+def test_mcmaster_precise_search_opens_a_sku_table(mcmaster_mods, monkeypatch):
+    mcmaster, session = mcmaster_mods
+    pages = {"each": _sku_table("<th>Trade No.</th><th>ID</th><th>Each</th>", "<td>$6.44</td>"),
+             "pack": _sku_table("<th>Trade No.</th><th>ID</th><th>Pkg. Qty.</th><th>Pkg.</th>",
+                                "<td>25</td><td>$6.44</td>")}
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": pages["each"]})
+    hit, = mcmaster.ADAPTER.search("608 bearing")
+    assert (hit["title"], hit["sku"], hit["price"]) == ("Ball Bearings 5972K91", "5972K91", 6.44)
+    assert hit["url"] == "https://www.mcmaster.com/5972K91/"
+    assert hit["description"] == "608, 8 mm"
+    # In a table sold by the pack the cell after the part number is a quantity, not a price.
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": pages["pack"]})
+    assert mcmaster.ADAPTER.search("608 bearing")[0]["price"] is None
+
+
+def test_mcmaster_plain_word_lists_catalog_sections(mcmaster_mods, monkeypatch):
+    mcmaster, session = mcmaster_mods
+    content = ('<a class="_selectable_srkjh_1" href="t-slotted-framing-nuts~/?s=t-nut">'
+               '<img alt="T-Slotted Framing Nuts"></a>')
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {
+        "ok": True, "content": content, "final_url": "https://www.mcmaster.com/products/t-nuts/"})
+    hit, = mcmaster.ADAPTER.search("t-nut")
+    assert (hit["kind"], hit["title"]) == ("category", "T-Slotted Framing Nuts")
+    assert hit["url"] == "https://www.mcmaster.com/products/t-nuts/t-slotted-framing-nuts~/"
+
+
 def test_mcmaster_search_login_wall_surfaces_ask_user(mcmaster_mods, monkeypatch):
     mcmaster, session = mcmaster_mods
     monkeypatch.setattr(session, "browser_fetch",

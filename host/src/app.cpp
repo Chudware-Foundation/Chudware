@@ -5052,7 +5052,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // generic shot pin below (AppState::shotWorkspacePin) now covers every scenario.
   // CHUDWARE_SHOT=parts: capture the real Parts Library browse; optional
   // CHUDWARE_PARTS_SHOT_VIEW=grid|list and CHUDWARE_PARTS_SHOT_SELECT=<row>
-  // choose the result view and open a real result's detail drawer.
+  // choose the result view and open a real result's detail drawer;
+  // CHUDWARE_PARTS_SHOT_QUERY=<text> and CHUDWARE_PARTS_SHOT_CATEGORY=<id> run a search.
   if (shot && shotMode && std::strcmp(shotMode, "parts") == 0) {
     st.showRibbon = true;
     st.activeWorkspace = AppState::Workspace::PartsLibrary;

@@ -149,6 +149,17 @@ def check_simulation(worker: Sidecar, tmp: Path) -> str:
     return "a job solved in its child process and was cancelled"
 
 
+def check_parts(worker: Sidecar, _tmp: Path) -> str:
+    """The Parts Library searches vendors through the browser in this package: it must find it."""
+    started = rpc(worker, "parts_search_live_start",
+                  {"query": "608", "category_id": "vendors.metals_stock.metalsdepot", "limit": 1}, START_S)
+    assert started.get("ok"), started
+    missing = [n for n in started["notices"] if n["reason"] == "cef_unavailable"]
+    assert not missing, f"the package's browser was not found: {missing}"
+    assert started["sites"] == ["metalsdepot"], started
+    return "vendor search started"
+
+
 def check_search(mcp: Sidecar, tmp: Path) -> str:
     (tmp / "search").mkdir()
     (tmp / "search" / "a.txt").write_text("a needle here\n", encoding="utf-8")
@@ -225,7 +236,7 @@ def check_initialize(mcp: Sidecar, _tmp: Path) -> str:
 
 
 CHECKS = {
-    ("chudware-worker", "worker"): (check_skills, check_copilot, check_simulation),
+    ("chudware-worker", "worker"): (check_skills, check_parts, check_copilot, check_simulation),
     ("chudware-mcp", "mcp"): (check_initialize, check_search, check_guide, check_fillet, check_exchange),
 }
 
@@ -234,7 +245,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--payload", type=Path, required=True)
-    payload = parser.parse_args().payload.resolve()
+    parser.add_argument("--only", help="run just this check, e.g. parts")
+    args = parser.parse_args()
+    payload = args.payload.resolve()
+    selected = {program: [check for check in checks
+                          if args.only in (None, check.__name__.removeprefix("check_"))]
+                for program, checks in CHECKS.items()}
+    if not any(selected.values()):
+        parser.error(f"no check is called {args.only}")
     failed = 0
     with tempfile.TemporaryDirectory(prefix="chudware-smoke-", ignore_cleanup_errors=True) as scratch:
         tmp = Path(scratch).resolve()
@@ -244,7 +262,9 @@ def main() -> int:
                    # No shared engine daemon, and no agent runtime to find or install.
                    CHUDWARE_ENGINE_DAEMON="0", CHUDWARE_OMP_BIN=str(tmp / "no-omp"))
         (tmp / "data").mkdir()
-        for (name, module), checks in CHECKS.items():
+        for (name, module), checks in selected.items():
+            if not checks:
+                continue
             log = tmp / f"{name}.log"
             sidecar = Sidecar(sidecar_program(payload, name), module, env, log)
             before = failed
