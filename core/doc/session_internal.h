@@ -568,7 +568,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                                                  std::string* blob_out = nullptr);
 int angle_drive_dof(const json& doc);
 json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true,
-                           std::string* aicm_blob_out = nullptr);
+                           std::string* aicm_blob_out = nullptr, bool with_tree = true);
 
 // Import, export and persistence
 void seed_cached_scratch(Session& scratch, const Session& live);

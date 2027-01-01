@@ -5802,3 +5802,11 @@ along a grid of lines through a fine mesh. If they are wrong or the Boolean fail
 with more than 1000 faces together, the volumes and `residual_regions` come from the lines; they are
 estimates then, usually within 0.1% of the volume. The reply is `degraded` only when neither can be
 trusted. `render_diff` reports `boolean_failed` when its volumes fail the same check.
+
+## Shorter replies of doc_activate and doc_tree (append-only, 2027-01-01)
+
+`doc_activate` takes `with_tree?:bool` (default true); `false` leaves `tree` out of the reply.
+`doc_tree` takes `keys?:[string]`: `tree` then holds only those top-level entries of the document,
+and names it does not have are ignored. The other fields of both replies stay as they are. With many
+mates the document can be megabytes, so a caller that only needs the mesh handle or the components
+should say so. An engine without these parameters ignores them and sends everything.
