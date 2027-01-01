@@ -161,6 +161,16 @@ theirs in the runner account's profile. The release version reaches only the gen
 and the Windows version resources, so a second release on the same machine
 recompiles just the few files that include that header.
 
+### Pinned Git dependencies
+
+The core and host configure fetch Eigen, openNURBS and the other source
+dependencies by full commit (`core/cmake/PinnedGitSource.cmake`) and check the
+commit and every object before use. Each clone is made in a `.partial` directory
+and moved into place once Git can read all of it. A fetch that fails or arrives
+damaged is thrown away and repeated, three times in all, then the configure fails.
+The fetches turn off Git's background maintenance, which repacks a new clone while
+the check reads it.
+
 ### ONNX Runtime archive
 
 The core configure downloads a prebuilt ONNX Runtime archive from GitHub
