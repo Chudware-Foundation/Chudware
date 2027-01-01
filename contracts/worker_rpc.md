@@ -5833,3 +5833,11 @@ material in the body.
 and names it does not have are ignored. The other fields of both replies stay as they are. With many
 mates the document can be megabytes, so a caller that only needs the mesh handle or the components
 should say so. An engine without these parameters ignores them and sends everything.
+
+## Render diffs the kernel cannot split (append-only, 2027-01-01)
+
+Each Boolean of `doc_render_diff` may take 60 s, tested between two pairs of faces as above. One
+that takes longer gives the `boolean_failed` reply, whose `error` says so. In every such reply the
+volumes, `match_pct` and the region counts are now measured along lines, with `method:"lines"`, when
+the lines can measure both bodies. Otherwise they stay zero and `match_pct` null, as before. The
+picture still shows the newer body in grey.

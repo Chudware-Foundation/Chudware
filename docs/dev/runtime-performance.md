@@ -2281,6 +2281,13 @@ Flat faces with many holes are meshed as for display, because the kernel's meshe
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
 
+A picture of the difference needs the pieces, so `render_diff` still asks the kernel. The largest
+imported part (663 faces) against itself moved by 0.01 mm took it 344 s, and then the volume was
+wrong. Each of its two Booleans now stops after 60 s, as in the clash check. The reply then has the
+volumes of the lines and a grey picture of the newer part. The limit is wall time: at 0.1 mm the
+same part takes 41 s in all on a quiet computer, but on a very busy one it ran into the limit.
+A comparison of two revisions asks for four pictures, and now stops at the first that fails.
+
 ### Rebuilding a part from its shape
 
 `reverse_engineer` compares the rebuilt body with the source after every batch of features. The
