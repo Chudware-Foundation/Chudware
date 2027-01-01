@@ -977,7 +977,8 @@ class HostToolDispatchTests(unittest.TestCase):
             # c237/c239: a GUI chat turn registers no multi-doc session. The
             # omitted run_id stays omitted and the snapshot shows the real
             # workspace: the turn's project and the documents open in the engine.
-            project = Path(root) / "project"
+            # Resolved like the turn's project: a Windows temp folder can be a short name.
+            project = Path(root).resolve() / "project"
             project.mkdir()
             rows = [
                 {"doc_id": "doc-in", "name": "arm", "path": str(project / "arm.step+")},

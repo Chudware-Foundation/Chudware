@@ -1036,6 +1036,23 @@ def test_failed_registered_thread_start_releases_only_its_reservation(isolated):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires real Win32 process handles")
+def test_a_process_older_than_its_parent_number_is_not_a_descendant(monkeypatch):
+    """Windows gives the number of a dead parent to a new process; its orphans are not ours."""
+    from services import windows_process
+    child = subprocess.Popen([sys._base_executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        assert child.pid in windows_process.process_tree(os.getpid(), 65536)
+        real_start = windows_process.process_start
+        before = real_start(os.getpid()) - 1
+        monkeypatch.setattr(windows_process, "process_start",
+                            lambda pid: before if pid == child.pid else real_start(pid))
+        tree = windows_process.process_tree(os.getpid(), 65536)
+        assert os.getpid() in tree and child.pid not in tree
+    finally:
+        child.communicate(timeout=15)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires real Win32 process handles")
 def test_native_windows_census_tracks_descendants_and_kernel_identity():
     # Separate interpreter: no SDK state or imported registry from other tests.
     code = r'''
