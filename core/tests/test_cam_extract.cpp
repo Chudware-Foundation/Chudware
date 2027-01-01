@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <filesystem>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include <BRepAlgoAPI_Cut.hxx>
@@ -197,6 +200,39 @@ TEST_CASE("cam extract: islands stay, steps and closed cavities are not pockets"
     CHECK(pockets[1]["z"].get<double>() == doctest::Approx(5));
     REQUIRE(pockets[1]["holes"].size() == 1);
     CHECK(extent(pockets[1]["holes"][0], 0) == doctest::Approx(12).epsilon(1e-2));
+}
+
+TEST_CASE("cam extract: a plate with many pockets is read in seconds") {
+    // Every floor used to cut the whole part again, though there are only two depths here.
+    constexpr int kSide = 9;
+    TopoDS_Compound tools;
+    BRep_Builder builder;
+    builder.MakeCompound(tools);
+    for (int i = 0; i < kSide; ++i)
+        for (int j = 0; j < kSide; ++j)
+            builder.Add(tools, box(20 * i + 4, 20 * j + 4, (i + j) % 2 ? 5 : 8, 20 * i + 16, 20 * j + 14, 30));
+    const TopoDS_Shape s = BRepAlgoAPI_Cut(box(0, 0, 0, 20 * kSide, 20 * kSide, 20), tools).Shape();
+    const std::clock_t begin = std::clock();
+    const json pockets = extract(s, "pockets")["pockets"];
+    const double seconds = double(std::clock() - begin) / CLOCKS_PER_SEC;
+    REQUIRE(pockets.size() == kSide * kSide);
+    std::set<std::pair<int, int>> places;
+    for (const json& p : pockets) {
+        double x = 1e9, y = 1e9;
+        for (const json& q : p["outer"]) {
+            x = std::min(x, q[0].get<double>());
+            y = std::min(y, q[1].get<double>());
+        }
+        const int i = int(std::lround((x - 4) / 20)), j = int(std::lround((y - 4) / 20));
+        places.insert({i, j});
+        CHECK(p["z"].get<double>() == doctest::Approx((i + j) % 2 ? 5 : 8));
+        CHECK(extent(p["outer"], 0) == doctest::Approx(12).epsilon(1e-3));
+        CHECK(extent(p["outer"], 1) == doctest::Approx(10).epsilon(1e-3));
+        CHECK(p["holes"].empty());
+    }
+    CHECK(places.size() == kSide * kSide);
+    MESSAGE("processor seconds: ", seconds);
+    CHECK(seconds < 2.5);
 }
 
 TEST_CASE("cam extract: a fine section keeps the whole outline") {

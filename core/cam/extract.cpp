@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bitset>
 #include <cmath>
+#include <map>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -20,6 +21,8 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <Geom_Line.hxx>
 #include <BRep_Tool.hxx>
 #include <TopoDS_Wire.hxx>
 #include <Bnd_Box.hxx>
@@ -285,6 +288,28 @@ json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double d
 json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double defl) {
     constexpr double EPS = 0.02;  // mm above the floor, clear of the coplanar face itself
     json pockets = json::array();
+    // Cutting the part takes most of the time, and pockets often share a depth.
+    struct Section {
+        json loops;
+        std::vector<int> depth;  // how many others each loop lies in
+    };
+    std::map<double, Section> sections;
+    const auto section_above = [&](double z) -> const Section& {
+        const auto [it, fresh] = sections.try_emplace(z);
+        Section& cut = it->second;
+        if (!fresh) return cut;
+        cut.loops = section_loops(shapes, z + EPS, defl);
+        const json& loops = cut.loops;
+        cut.depth.assign(loops.size(), 0);
+        for (size_t a = 0; a < loops.size(); ++a)
+            for (size_t b = 0; b < loops.size(); ++b)
+                if (a != b && point_in_loop(loops[a]["outer"][0][0], loops[a]["outer"][0][1],
+                                            loops[b]["outer"]))
+                    ++cut.depth[a];
+        return cut;
+    };
+    std::vector<BRepIntCurveSurface_Inter> above(shapes.size());
+    for (size_t i = 0; i < shapes.size(); ++i) above[i].Load(shapes[i], 1e-6);
     for (auto& s : shapes) {
         for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
             const TopoDS_Face f = TopoDS::Face(ex.Current());
@@ -312,21 +337,15 @@ json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double d
             if (!found) continue;
 
             bool covered = false;
-            for (auto& other : shapes) {
-                BRepIntCurveSurface_Inter hit;
-                for (hit.Init(other, gp_Lin(p, gp_Dir(0, 0, 1)), 1e-6); hit.More(); hit.Next())
+            const GeomAdaptor_Curve up(new Geom_Line(p, gp_Dir(0, 0, 1)));
+            for (BRepIntCurveSurface_Inter& hit : above) {
+                for (hit.Init(up); hit.More(); hit.Next())
                     if (hit.W() > EPS) { covered = true; break; }
                 if (covered) break;
             }
             if (covered) continue;
 
-            const json loops = section_loops(shapes, z + EPS, defl);
-            std::vector<int> depth(loops.size(), 0);
-            for (size_t a = 0; a < loops.size(); ++a)
-                for (size_t b = 0; b < loops.size(); ++b)
-                    if (a != b && point_in_loop(loops[a]["outer"][0][0], loops[a]["outer"][0][1],
-                                                loops[b]["outer"]))
-                        ++depth[a];
+            const auto& [loops, depth] = section_above(z);
             int wall = -1;  // innermost loop around the floor; odd depth = void inside material
             for (size_t a = 0; a < loops.size(); ++a)
                 if (point_in_loop(p.X(), p.Y(), loops[a]["outer"]) &&
