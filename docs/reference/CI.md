@@ -5,7 +5,8 @@ the `linux` and `windows` jobs of `release.yml` (see
 [Release build machines](#release-build-machines)).
 Heavy native Linux jobs run in a `fedora:44` container because the core needs
 OCCT 7.9.x, which Fedora packages as `opencascade-devel`;
-`.github/scripts/install-fedora-deps.sh` lists their system packages. The
+`.github/scripts/install-fedora-deps.sh` lists their system packages and leaves
+mirrors that send less than 200 KB/s for the next one. The
 independent self-host workflow uses the Docker-capable Ubuntu runner to build
 the complete application image through its own Fedora-based Dockerfile.
 
@@ -109,6 +110,14 @@ tools exercised by the packaging suite.
 
 ### Test parallelism
 
+The Linux gate is as slow as the longest of its four parts, so `scripts/gate.sh`
+deals the work out by measured time: `core` runs the `mesh_fea` CTest suite, `app`
+all other CTest suites beside the host GUI, and `python` and `mcp` half of the MCP
+test files and one file of long solves each, with the other Python tests shared
+out between them. Those two build only the engine, the daemon, the shape worker and two
+programs the tests call, because more than half of the core's compile time is C++ test
+programs. Move a stage when one part becomes much longer than the others.
+
 The Linux gate sets `CTEST_PARALLEL_LEVEL` to the runner's available CPU
 count for `gate.sh`, matching the existing pytest worker count. The gate
 still runs one suite at a time. The WebAssembly build is a second job in the
@@ -142,6 +151,9 @@ their objects are cacheable. `linux-gate.yml` restores the newest
 gate. Only the `app` part on `master` saves a new archive, including after a failed gate.
 Pull requests reuse the shared cache and recompile their own changes on
 subsequent pushes. This leaves more space for both platforms' shared caches.
+The older that archive, the more every run compiles: the core took 5 to 13
+minutes with one from the same day and 15 to 24 minutes with one five days old.
+A run on `master` after a batch of merges renews it.
 
 Hosted Windows builds restore `windows-gate-ccache-*` through
 `.github/actions/windows-core-build`. Only the hosted native job on `master`
