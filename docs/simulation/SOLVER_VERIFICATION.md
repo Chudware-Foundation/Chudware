@@ -832,6 +832,10 @@ says by how much it can grow. A force beside the axis of a column bends it `sec(
 | Bar of 10 x 10 x 300 mm between two walls, 100 degrees warmer | 2,715 | 2.986 | 2.986 |
 | Tube of radius 50, wall 4 and length 120 mm under outside pressure | 74,163 | 3.913 | 3.914 |
 
+It counts parts of several materials and of materials with directions too. The honeycomb panels [below](#honeycomb-cores-and-fibres-that-run-one-way) with one end free, pressed with 200 MPa in the
+facings, against a column that bends and shears, `1/P = 4L²/(π²EI) + c/(G b d²)`: 0.308 against 0.306 with a core of 12.7 mm, 1.145 against 1.146 with 25.4 mm
+(`test_a_pressed_panel_with_a_free_end_buckles_as_a_whole`).
+
 **Checked by.** [C++] `buckling: column load converges from above to the shear-corrected Euler load`,
 `a static study finds the buckling load that a buckling study finds, with both of its solvers`,
 `buckling: a tube under outside pressure fails at von Mises' load`,
