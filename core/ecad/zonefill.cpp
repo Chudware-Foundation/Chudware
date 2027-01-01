@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -78,13 +79,6 @@ void poly_bbox(const std::vector<Point>& poly, double& minx, double& miny, doubl
 }
 
 // ---- copper obstacle model (reuse DRC's shape abstraction) ----
-
-std::vector<Shape> layer_shapes(const json& board, const std::string& layer) {
-    std::vector<Shape> out;
-    for (auto& s : copper_shapes(board))
-        if (s.layers.count(layer)) out.push_back(std::move(s));
-    return out;
-}
 
 double point_to_shape_dist(double px, double py, const Shape& s) {
     return point_shape_distance(s, {px, py});
@@ -170,6 +164,26 @@ double net_class_clearance(const json& board, const json& net) {
         if (nc.is_object() && nc.contains("clearance")) return std::max(getf(nc["clearance"]), 0.0);
     }
     return 0.0;
+}
+
+// The board's copper besides its pours, each piece with the clearance of its net class.
+// Collected once for all zones: both reading the shapes and looking up a net's class go
+// through the whole board.
+struct Obstacle {
+    Shape shape;
+    double class_clearance;
+};
+
+std::vector<Obstacle> copper_obstacles(const json& board) {
+    std::map<json, double> by_net;
+    std::vector<Obstacle> out;
+    for (auto& s : copper_shapes(board)) {
+        auto it = by_net.find(s.net);
+        if (it == by_net.end())
+            it = by_net.emplace(s.net, net_class_clearance(board, s.net)).first;
+        out.push_back({std::move(s), it->second});
+    }
+    return out;
 }
 
 // Subtract the actual copper, not its outline. Even-odd scan lines keep voids
@@ -421,47 +435,101 @@ bool boundary_loops(const std::vector<std::vector<int>>& labels, int label,
     return true;
 }
 
-std::vector<Point> bridge_hole(const std::vector<Point>& outer, const std::vector<Point>& hole) {
-    double best = std::numeric_limits<double>::infinity();
-    int bi = 0, bj = 0;
-    double x0, y0, x1, y1;
-    poly_bbox(hole, x0, y0, x1, y1);
-    for (int i = 0; i < (int)outer.size(); ++i) {
-        // The corners are whole numbers, so this bound is exact.
-        const double dx = std::max({0.0, x0 - outer[i].first, outer[i].first - x1});
-        const double dy = std::max({0.0, y0 - outer[i].second, outer[i].second - y1});
-        if (dx * dx + dy * dy >= best) continue;
-        for (int j = 0; j < (int)hole.size(); ++j) {
-            double d = (outer[i].first - hole[j].first) * (outer[i].first - hole[j].first) +
-                       (outer[i].second - hole[j].second) * (outer[i].second - hole[j].second);
-            if (d < best) {
-                best = d;
-                bi = i;
-                bj = j;
+// A ring in runs of neighbouring corners, each with its box, so that the corner nearest to a
+// hole is found without measuring every corner and a hole goes in without copying the ring.
+class RunRing {
+public:
+    explicit RunRing(const std::vector<Point>& ring) { insert(0, ring); }
+
+    // Joins `hole` to the ring by a seam between their closest corners (the first such pair
+    // in ring order, then in hole order).
+    void bridge(const std::vector<Point>& hole) {
+        size_t br = 0, bi = 0, bj = 0;
+        double x0, y0, x1, y1;
+        poly_bbox(hole, x0, y0, x1, y1);
+        // The corners are whole numbers, so these bounds are exact.
+        auto apart = [&](double ax0, double ay0, double ax1, double ay1) {
+            const double dx = std::max({0.0, x0 - ax1, ax0 - x1});
+            const double dy = std::max({0.0, y0 - ay1, ay0 - y1});
+            return dx * dx + dy * dy;
+        };
+        // The corner nearest to the hole's box gives a limit that few others are within.
+        double nearest = std::numeric_limits<double>::infinity();
+        Point start;
+        for (const Run& run : runs_) {
+            if (apart(run.x0, run.y0, run.x1, run.y1) >= nearest) continue;
+            for (const Point& p : run.points)
+                if (const double d = apart(p.first, p.second, p.first, p.second); d < nearest) {
+                    nearest = d;
+                    start = p;
+                }
+        }
+        double best = std::numeric_limits<double>::infinity();
+        for (const Point& h : hole)
+            best = std::min(best, (start.first - h.first) * (start.first - h.first) +
+                                      (start.second - h.second) * (start.second - h.second));
+        best += 0.5;  // the pair found has to be at least as close
+        for (size_t r = 0; r < runs_.size(); ++r) {
+            const Run& run = runs_[r];
+            if (apart(run.x0, run.y0, run.x1, run.y1) >= best) continue;
+            for (size_t i = 0; i < run.points.size(); ++i) {
+                const auto [x, y] = run.points[i];
+                if (apart(x, y, x, y) >= best) continue;
+                for (size_t j = 0; j < hole.size(); ++j) {
+                    const double d = (x - hole[j].first) * (x - hole[j].first) +
+                                     (y - hole[j].second) * (y - hole[j].second);
+                    if (d < best) {
+                        best = d;
+                        br = r;
+                        bi = i;
+                        bj = j;
+                    }
+                }
             }
         }
+        auto& points = runs_[br].points;
+        std::vector<Point> seam(hole.begin() + bj, hole.end());
+        seam.insert(seam.end(), hole.begin(), hole.begin() + bj + 1);
+        seam.insert(seam.end(), points.begin() + bi, points.end());
+        points.resize(bi + 1);  // its box may now be larger than needed, which is safe
+        insert(br + 1, seam);
     }
-    std::vector<Point> hole_seq;
-    for (int k = bj; k < (int)hole.size(); ++k) hole_seq.push_back(hole[k]);
-    for (int k = 0; k < bj; ++k) hole_seq.push_back(hole[k]);
-    hole_seq.push_back(hole[bj]);
-    std::vector<Point> out;
-    for (int k = 0; k <= bi; ++k) out.push_back(outer[k]);
-    for (const auto& p : hole_seq) out.push_back(p);
-    out.push_back(outer[bi]);
-    for (int k = bi + 1; k < (int)outer.size(); ++k) out.push_back(outer[k]);
-    return out;
-}
+
+    std::vector<Point> points() const {
+        std::vector<Point> out;
+        for (const Run& run : runs_) out.insert(out.end(), run.points.begin(), run.points.end());
+        return out;
+    }
+
+private:
+    struct Run {
+        std::vector<Point> points;
+        double x0, y0, x1, y1;
+    };
+    void insert(size_t at, const std::vector<Point>& points) {
+        constexpr size_t kRun = 64;
+        std::vector<Run> added;
+        for (size_t i = 0; i < points.size(); i += kRun) {
+            Run run;
+            run.points.assign(points.begin() + i, points.begin() + std::min(i + kRun, points.size()));
+            poly_bbox(run.points, run.x0, run.y0, run.x1, run.y1);
+            added.push_back(std::move(run));
+        }
+        runs_.insert(runs_.begin() + at, std::make_move_iterator(added.begin()),
+                     std::make_move_iterator(added.end()));
+    }
+    std::vector<Run> runs_;
+};
 
 std::vector<Point> trace_component(const std::vector<std::vector<int>>& labels, int label,
                                    const CellRect& box, double x0, double y0, double res) {
     std::vector<Point> outer;
     std::vector<std::vector<Point>> holes;
     if (!boundary_loops(labels, label, box, outer, holes)) return {};
-    std::vector<Point> ring = outer;
-    for (auto& hole : holes) ring = bridge_hole(ring, hole);
+    RunRing ring(outer);
+    for (const auto& hole : holes) ring.bridge(hole);
     std::vector<Point> world;
-    for (const auto& p : ring) world.push_back({x0 + p.first * res, y0 + p.second * res});
+    for (const auto& p : ring.points()) world.push_back({x0 + p.first * res, y0 + p.second * res});
     return world;
 }
 
@@ -510,9 +578,8 @@ json mask_to_polygons(const std::vector<std::vector<bool>>& mask, int ny, int nx
     return polys;
 }
 
-}  // namespace
-
-json fill_zone(const json& board, const json& zone, double resolution) {
+json fill_zone(const json& board, const json& zone, double resolution,
+               const std::vector<Obstacle>& copper) {
     if (!zone.contains("polygon") || !zone["polygon"].is_array() || zone["polygon"].size() < 3)
         return json::array();
     std::vector<Point> poly = json_to_poly(zone["polygon"]);
@@ -574,12 +641,11 @@ json fill_zone(const json& board, const json& zone, double resolution) {
     }
 
     // 3) subtract clearance around DIFFERENT-net copper on this layer
-    std::vector<Shape> shapes = layer_shapes(board, layer);
-    for (const auto& s : shapes) {
-        if (same_net(s.net, net)) continue;
+    for (const auto& [s, class_clearance] : copper) {
+        if (!s.layers.count(layer) || same_net(s.net, net)) continue;
         // The mask is tested at cell centres but the copper is the whole cell, whose corner
         // is half a diagonal nearer; without that the pour breaks the rule it is poured to.
-        double req = std::max(base_clear, net_class_clearance(board, s.net));
+        double req = std::max(base_clear, class_clearance);
         if (req > 0) req += res * 0.70711;
         const CellRect cells = clearance_cells(s, req, cx, cy, res);
         for (int r = cells.rows.begin; r < cells.rows.end; ++r)
@@ -651,6 +717,12 @@ json fill_zone(const json& board, const json& zone, double resolution) {
     return mask_to_polygons(mask, ny, nx, minx, miny, res, min_cells);
 }
 
+}  // namespace
+
+json fill_zone(const json& board, const json& zone, double resolution) {
+    return fill_zone(board, zone, resolution, copper_obstacles(board));
+}
+
 json fill_zones(const json& board, double resolution, bool keep_filled) {
     json out = board;  // deep copy
     if (!schema::is_board(out)) return out;
@@ -673,11 +745,12 @@ json fill_zones(const json& board, double resolution, bool keep_filled) {
         // A pour only makes room for the pours on its own layer that were filled before it.
         std::map<std::string, std::vector<json*>> by_layer;
         for (auto* zone : order) by_layer[zone->value("layer", "")].push_back(zone);
+        const auto copper = order.empty() ? std::vector<Obstacle>{} : copper_obstacles(out);
         std::vector<const std::vector<json*>*> layers;
         for (const auto& [name, zones] : by_layer) layers.push_back(&zones);
         pool::shared().parallel_for(static_cast<int>(layers.size()), [&](int i) {
             for (auto* zone : *layers[i])
-                (*zone)["filled_polys"] = fill_zone(out, *zone, resolution);
+                (*zone)["filled_polys"] = fill_zone(out, *zone, resolution, copper);
         });
     }
     return out;

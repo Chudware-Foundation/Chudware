@@ -1404,6 +1404,36 @@ on both sides and outlines too small for them, came out identical, as did the
 routed documents and saved files of the whole flow. Routing is now what takes
 the time from 100 connected parts on.
 
+### Filling copper pours
+
+Filling the pours of a board took longer with every pad, track and pour, although the
+grid it works on only grows with the area:
+
+* Each pour collected the copper of the whole board again, and searched the list of nets
+  for the class of each piece. `fill_zones` now does both once. Every edit of a board
+  with pours fills them, on a coarser grid, so this shortens edits as well.
+* The count of pour islands in the reply of `ecad_fill_zones` measured every pad against
+  every edge of the pour in JSON. It now works on plain numbers and leaves out edges whose
+  box is out of reach. It also takes the airwires from the check that follows the fill.
+* Holes are joined to the outline of a pour by a seam between their closest corners, which
+  looked at the whole outline and copied it for each hole. The outline is now kept in runs
+  of 64 corners with a box each, and the first look only sets a limit.
+
+Generated boards with mixed parts, tracks and vias, CPU seconds of the call. The smaller
+numbers of pours are one on each copper layer, the larger ones have others on top:
+
+| Parts | Layers | Pours | Fill before | after | Adding a track before | after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 2 | 10 | 0.65 | 0.26 | 0.22 | 0.15 |
+| 200 | 2 | 18 | 1.8 | 0.64 | 0.66 | 0.36 |
+| 400 | 2 | 2 | 5.1 | 1.4 | 1.2 | 1.0 |
+| 400 | 2 | 35 | 6.9 | 1.9 | 2.9 | 1.2 |
+| 400 | 4 | 4 | 6.1 | 1.7 | 1.6 | 1.1 |
+| 400 | 4 | 37 | 7.6 | 2.0 | 2.8 | 1.1 |
+
+The seams, corners and their order stay the same. 330 random boards and 40 larger ones came
+out identical.
+
 ### Placing many symbols in one call
 
 `ecad_place_symbol` applies each symbol of a batch as its own edit, so each is an
