@@ -2250,8 +2250,9 @@ static json eval_sample_face_polyline(const TopoDS_Face& face, int max_pts = 128
     return pts;
 }
 
-// Centroid + optional polyline enrichment shared by single/pair measure paths.
-static void eval_measure_enrich(json& out, const TopoDS_Shape& raw) {
+// Centroid + optional polyline of one measured element.
+static json eval_measure_position(const TopoDS_Shape& raw) {
+    json out = json::object();
     try {
         const TopAbs_ShapeEnum st = raw.ShapeType();
         if (st == TopAbs_EDGE) {
@@ -2284,6 +2285,7 @@ static void eval_measure_enrich(json& out, const TopoDS_Shape& raw) {
         // leave without enrichment on failure
     } catch (...) {
     }
+    return out;
 }
 
 // The axis of a cylindrical face or circular edge as a line (nullopt for any other element).
@@ -2392,7 +2394,6 @@ static json eval_measure_single(const TopoDS_Shape& raw) {
         BRepGProp::VolumeProperties(raw, gp);
         result = json{{"kind", "volume"}, {"volume", gp.Mass()}};
     }
-    eval_measure_enrich(result, raw);
     return result;
 }
 
@@ -2507,13 +2508,6 @@ static json eval_measure_pair(const TopoDS_Shape& a, const TopoDS_Shape& b) {
                                                      json::array({to.X(), to.Y(), to.Z()})});
         }
     }
-    // Per-element enrichment for the two resolved refs (anchor/polyline on a/b).
-    json ea = json::object();
-    eval_measure_enrich(ea, a);
-    json eb = json::object();
-    eval_measure_enrich(eb, b);
-    if (!ea.empty()) result["a"] = std::move(ea);
-    if (!eb.empty()) result["b"] = std::move(eb);
     return result;
 }
 
@@ -2725,10 +2719,33 @@ json doc_face_wires(const std::string& doc_id, const json& params) {
     return chudware::doc::face_wires(face);
 }
 
+static MeasuredFaces measure_faces(const TopoDS_Shape& body) {
+    MeasuredFaces out;
+    out.infos = describe_faces(body);
+    for (std::size_t i = 0; i < out.infos.size(); ++i)
+        out.by_sid[selector_sid(out.infos[i])].push_back(static_cast<int>(i));
+    return out;
+}
+
+// Describing a body computes the area of every face, which a caller checking many pairs of
+// components against one large part would repeat for each of them.
+static const MeasuredFaces& faces_for_measure(const TopoDS_Shape& body, MeasuredFacesCache* known,
+                                              MeasuredFaces& own) {
+    const auto key = known ? integrity_world_solid_key(body) : std::nullopt;
+    if (!key) return own = measure_faces(body);
+    const auto it = known->bodies.find(*key);
+    if (it != known->bodies.end()) return it->second;
+    own = measure_faces(body);
+    if (own.infos.size() > MeasuredFacesCache::max_faces) return own;
+    if (known->faces + own.infos.size() > MeasuredFacesCache::max_faces) *known = {};
+    known->faces += own.infos.size();
+    return known->bodies.emplace(*key, std::move(own)).first->second;
+}
+
 // Resolved readbacks bind exact geometry, never the nearest centroid. In particular,
 // a stale selector must not quietly turn into a measurement of a neighbouring edge.
 TopoDS_Shape session_detail::measure_resolve_ref(const json& ref, const TopoDS_Shape& body,
-                               bool picked) {
+                               bool picked, MeasuredFacesCache* known) {
     if (!ref.is_object())
         throw OpError("invalid_op", "measure ref must be a selector object");
     std::string sid = ref.value("sid", std::string());
@@ -2784,11 +2801,11 @@ TopoDS_Shape session_detail::measure_resolve_ref(const json& ref, const TopoDS_S
     for (const auto& domain : {std::pair<const char*, TopAbs_ShapeEnum>{"face", TopAbs_FACE},
                               {"edge", TopAbs_EDGE}, {"vertex", TopAbs_VERTEX}}) {
         if (!kind.empty() && kind != domain.first) continue;
-        TopTools_IndexedMapOfShape unique;
-        TopExp::MapShapes(body, domain.second, unique);
         // Pick hints are indices into the SAME unique map used to draw the AICM IDs.
         // Verify the fingerprint before trusting the index, so stale picks fail closed.
         if (picked && ref.contains("hint_index") && ref["hint_index"].is_number_integer()) {
+            TopTools_IndexedMapOfShape unique;
+            TopExp::MapShapes(body, domain.second, unique);
             if (ref["hint_index"] < 0 || ref["hint_index"] >= unique.Extent())
                 throw OpError("invalid_op", "measure pick topology index is out of range",
                               {{"reason", "stale pick"}});
@@ -2799,13 +2816,26 @@ TopoDS_Shape session_detail::measure_resolve_ref(const json& ref, const TopoDS_S
             throw OpError("invalid_op", "measure pick no longer matches its body's topology; select it again",
                           {{"reason", "stale pick"}});
         }
-        const auto infos = domain.second == TopAbs_FACE ? describe_faces(body)
-                         : domain.second == TopAbs_EDGE ? describe_edges(body)
-                                                        : describe_vertices(body);
+        std::vector<char> named;  // by ordinal; a face whose sid differs is never described
+        if (domain.second == TopAbs_FACE) {
+            MeasuredFaces own;
+            const MeasuredFaces& faces = faces_for_measure(body, known, own);
+            named.assign(faces.infos.size(), 0);
+            if (sid.empty()) {
+                for (std::size_t i = 0; i < named.size(); ++i)
+                    named[i] = matches(make_selector(faces.infos[i]));
+            } else if (const auto it = faces.by_sid.find(sid); it != faces.by_sid.end()) {
+                for (int i : it->second) named[i] = matches(make_selector(faces.infos[i]));
+            }
+        } else {
+            const auto infos = domain.second == TopAbs_EDGE ? describe_edges(body)
+                                                            : describe_vertices(body);
+            for (const TopoInfo& info : infos) named.push_back(matches(make_selector(info)));
+        }
         TopoDS_Shape found;
         std::size_t index = 0;
         for (TopExp_Explorer ex(body, domain.second); ex.More(); ex.Next(), ++index) {
-            if (index >= infos.size() || !matches(make_selector(infos[index]))) continue;
+            if (index >= named.size() || !named[index]) continue;
             if (!found.IsNull() && !found.IsSame(ex.Current()))
                 throw OpError("invalid_op", "measure selector matches multiple elements; supply body_id and an exact pick",
                               {{"reason", "ambiguous"}});
@@ -2878,6 +2908,36 @@ TopoDS_Shape session_detail::measure_resolve_ref(const json& ref, const TopoDS_S
                    {"candidate_basis", located ? "centroid_distance" : "live_examples"}});
 }
 
+static MeasuredFacesCache::Reply measured_reply(const TopoDS_Shape& shape) {
+    MeasuredFacesCache::Reply out{eval_measure_position(shape), {}};
+    if (shape.ShapeType() == TopAbs_FACE) {
+        const QueryPicks query = resolve_geom_query(shape, json{{"of", "face"}});
+        if (!query.error.empty() || query.selectors.size() != 1)
+            throw OpError("invalid_op", "Could not describe the measured face");
+        out.selector = query.selectors.front();
+    } else {
+        out.selector = make_pick_selector(
+            shape, shape.ShapeType() == TopAbs_EDGE ? "edge" : "vertex", 1, std::nullopt);
+    }
+    out.selector.erase("hint_index");  // subshape-local ordinal is not a body pick ID
+    return out;
+}
+
+// Both parts of the reply integrate over the face, which takes long on one with many holes.
+// Only planes are kept: the normal of a sphere or spline comes from bounds that change once the
+// face has a display mesh.
+static MeasuredFacesCache::Reply measured_reply(const TopoDS_Shape& shape, MeasuredFacesCache& known) {
+    const bool plane = shape.ShapeType() == TopAbs_FACE &&
+        BRepAdaptor_Surface(TopoDS::Face(shape), Standard_False).GetType() == GeomAbs_Plane;
+    const auto key = plane ? integrity_world_solid_key(shape) : std::nullopt;
+    if (!key) return measured_reply(shape);
+    const auto it = known.replies.find(*key);
+    if (it != known.replies.end()) return it->second;
+    auto reply = measured_reply(shape);
+    if (known.replies.size() >= MeasuredFacesCache::max_replies) known.replies.clear();
+    return known.replies.emplace(*key, std::move(reply)).first->second;
+}
+
 // Pick refs are {body_id: AICM identity, selector: local selector}. Legacy plain
 // refs are world-space queries/readbacks over the whole document, never the last body.
 json doc_eval_measure(const std::string& doc_id, const json& refs) {
@@ -2901,6 +2961,7 @@ json doc_eval_measure(const std::string& doc_id, const json& refs) {
     std::vector<TopoDS_Shape> shapes;
     shapes.reserve(refs.size());
     TopoDS_Shape whole;
+    MeasuredFacesCache& known = measurements_for_solve(s).measured_faces;
     for (const auto& ref : refs) {
         if (!ref.is_object())
             throw OpError("invalid_op", "measure ref must be an object");
@@ -2922,18 +2983,18 @@ json doc_eval_measure(const std::string& doc_id, const json& refs) {
                                   " is not a live assembly body", {{"reason", "bad body_id"}});
                 if (scoped) {
                     AsmBodyOut selected;
-                    selected.shape_local = measure_resolve_ref(ref["selector"], it->shape_local, true);
+                    selected.shape_local = measure_resolve_ref(ref["selector"], it->shape_local, true, &known);
                     selected.transform = it->transform;
                     shapes.push_back(placed_world_shape(selected));
                 } else {
-                    shapes.push_back(measure_resolve_ref(ref, placed_world_shape(*it), false));
+                    shapes.push_back(measure_resolve_ref(ref, placed_world_shape(*it), false, &known));
                 }
             } else {
                 if (body_id > static_cast<int>(part->shapes.size()))
                     throw OpError("invalid_op", "measure body_id " + std::to_string(body_id) +
                                   " is not a live part body", {{"reason", "bad body_id"}});
                 shapes.push_back(measure_resolve_ref(scoped ? ref["selector"] : ref,
-                    part->shapes[body_id - 1], scoped));
+                    part->shapes[body_id - 1], scoped, &known));
             }
         } else {
             if (whole.IsNull()) {
@@ -2954,28 +3015,29 @@ json doc_eval_measure(const std::string& doc_id, const json& refs) {
 
     // World-space readbacks let non-GUI consumers annotate the measured geometry,
     // including local selectors picked on rotated instances.
-    const auto finish = [&](json result) {
+    std::vector<json> positions;
+    const auto describe = [&](json& result) {
         json resolved = json::array();
         for (const auto& shape : shapes) {
-            const char* kind = shape.ShapeType() == TopAbs_FACE ? "face"
-                             : shape.ShapeType() == TopAbs_EDGE ? "edge" : "vertex";
-            json selector;
-            if (shape.ShapeType() == TopAbs_FACE) {
-                const QueryPicks query = resolve_geom_query(shape, json{{"of", "face"}});
-                if (!query.error.empty() || query.selectors.size() != 1)
-                    throw OpError("invalid_op", "Could not describe the measured face");
-                selector = query.selectors.front();
-            } else {
-                selector = make_pick_selector(shape, kind, 1, std::nullopt);
-            }
-            selector.erase("hint_index"); // subshape-local ordinal is not a body pick ID
-            resolved.push_back(std::move(selector));
+            auto reply = measured_reply(shape, known);
+            positions.push_back(std::move(reply.position));
+            resolved.push_back(std::move(reply.selector));
         }
         result["resolved_refs"] = std::move(resolved);
-        return result;
     };
-    if (shapes.size() == 1) return finish(eval_measure_single(shapes[0]));
-    if (shapes.size() == 2) return finish(eval_measure_pair(shapes[0], shapes[1]));
+    if (shapes.size() == 1) {
+        json result = eval_measure_single(shapes[0]);
+        describe(result);
+        result.update(positions[0]);
+        return result;
+    }
+    if (shapes.size() == 2) {
+        json result = eval_measure_pair(shapes[0], shapes[1]);
+        describe(result);
+        if (!positions[0].empty()) result["a"] = std::move(positions[0]);
+        if (!positions[1].empty()) result["b"] = std::move(positions[1]);
+        return result;
+    }
 
     // 3+ refs: successive pairwise distances along the given order (v1 multi — no wire
     // topology). points = chain of extrema midpoints when each pair solves.
@@ -3006,15 +3068,9 @@ json doc_eval_measure(const std::string& doc_id, const json& refs) {
                     {"distances", distances},
                     {"total_distance", total}};
     if (!points.empty()) out["points"] = points;
-    // Per-ref enrichment for multi path (anchor/polyline per resolved element).
-    json elements = json::array();
-    for (const TopoDS_Shape& sh : shapes) {
-        json el = json::object();
-        eval_measure_enrich(el, sh);
-        elements.push_back(std::move(el));
-    }
-    out["elements"] = std::move(elements);
-    return finish(std::move(out));
+    describe(out);
+    out["elements"] = std::move(positions);
+    return out;
 }
 
 // ----------------------------------------------------------- Evaluate field methods

@@ -889,6 +889,33 @@ of a material once instead of once per body. With 1,000 components, on an idle l
 All 350 answers that were compared, on two parts and three assemblies, are the same, and so is the chosen pair of faces
 for 6,000 random sets.
 
+### Interface check of an assembly
+
+`interface_check` measures the contact of every pair of mated parts. Each measurement described
+every face of both parts to find the two it was given, then integrated over each found face twice
+more for its position and its description. With many pins in one plate this was the whole plate
+for every pin. The engine now keeps the faces of each placed body, and the description of the last
+planes, until the part or assembly is solved again. Spheres and splines are still described each
+time, because their normal comes from bounds that change once they have a display mesh. The check
+also reads the faces of 32 bodies per query instead of one.
+
+Seconds for one plate with a hole for each pin, medians of six calls in alternating runs on a busy
+12-thread Linux desktop:
+
+| Pins | CPU before | CPU after | Elapsed before | Elapsed after |
+|---:|---:|---:|---:|---:|
+| 75 | 1.5 | 0.4 | 1.9 | 0.5 |
+| 150 | 5.5 | 1.1 | 7.6 | 1.6 |
+| 300 | 20.5 | 4.0 | 31.7 | 7.7 |
+
+What remains still grows faster than the assembly: the closest distance from a pin to the top of
+the plate looks at every hole in it.
+
+The replies for 360 random assemblies and multibody parts are the same: 16,560 measurements and
+1,440 checks, before and after parts were moved, turned, renamed, suppressed, added, deleted,
+edited in their own file or undone, with references from before the edit as well. So are 640
+measurements on 16 imported parts.
+
 ### Curvature and CAM reading of parts with many holes
 
 `eval_curvature` meshed the body a second time with the kernel's mesher and never read that mesh.
@@ -1740,7 +1767,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 
 | Resource | Retention and invalidation |
 |---|---|
-| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. |
+| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
 | Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |

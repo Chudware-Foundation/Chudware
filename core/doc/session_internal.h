@@ -124,6 +124,25 @@ struct IntegrityMemo {
     std::map<std::pair<std::size_t, std::size_t>, IntegrityPairMetrics> pairs;
 };
 
+// The faces of one placed body as measure_resolve_ref compares them with a reference.
+struct MeasuredFaces {
+    std::vector<TopoInfo> infos;                     // describe_faces order
+    std::map<std::string, std::vector<int>> by_sid;  // ordinals, ascending
+};
+
+struct MeasuredFacesCache {
+    static constexpr std::size_t max_faces = 65536;  // of all bodies together
+    std::map<IntegrityWorldSolidKey, MeasuredFaces> bodies;
+    std::size_t faces = 0;
+    // What a reply says about a measured plane besides the measurement.
+    struct Reply {
+        json position;  // anchor, polyline
+        json selector;
+    };
+    static constexpr std::size_t max_replies = 64;
+    std::map<IntegrityWorldSolidKey, Reply> replies;
+};
+
 // Derived data for one solve. Never pin an old B-rep or cache material, density,
 // component metadata or the combined mass of a particular selection.
 struct Measurements {
@@ -140,6 +159,7 @@ struct Measurements {
     std::optional<aicm::AicmBody> field_mesh;
     QueryCache queries;
     PickCache picks;
+    MeasuredFacesCache measured_faces;
     BoreEnds bore_ends;
     // (local shape, its source, "face"|"edge") -> topo id -> the feature of the component's own
     // part that made it, "" when it has none. Finding out looks up the component's file and

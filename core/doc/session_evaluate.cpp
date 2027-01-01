@@ -97,7 +97,7 @@ using namespace session_detail;
 
 namespace session_detail {
 
-static std::optional<IntegrityWorldSolidKey> integrity_world_solid_key(const TopoDS_Shape& shape) {
+std::optional<IntegrityWorldSolidKey> integrity_world_solid_key(const TopoDS_Shape& shape) {
     IntegrityWorldSolidKey key{shape, {}};
     const gp_Trsf& placement = shape.Location().Transformation();
     for (int row = 1; row <= 3; ++row)
