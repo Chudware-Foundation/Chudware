@@ -535,3 +535,34 @@ def test_partial_cylinder_coaxiality_uses_geometric_axis(tmp_path, dx):
             _call("close_part", {"doc_id": assembly})
         _call("close_part", {"doc_id": shaft})
         _call("close_part", {"doc_id": plate})
+
+
+def test_bodies_are_read_together_and_a_refused_one_is_asked_alone(monkeypatch):
+    from services.mcp import interface_check_tools as tool
+
+    asked = []
+
+    class Engine:
+        @staticmethod
+        def call(method, params):
+            query = params["query"]
+            asked.append(query.get("body_ids") or query["body_id"])
+            if "body_id" in query:
+                raise cb.CoreError("body 3 cannot be measured")
+            return {"bodies": [{"body_id": i, "error": "no"} if i == 3 else
+                               {"body_id": i, "matches": [{"sid": f"F{i}"}]}
+                               for i in query["body_ids"]]}
+
+    faces = tool._BodyFaces(Engine, "d", "round", [1, 2, 1, 3, *range(4, 41)])
+    assert [faces.get(i)[0]["sid"] for i in (2, 1, 40, 2)] == ["F2", "F1", "F40", "F2"]
+    assert [len(ids) for ids in asked] == [32, 8]
+    with pytest.raises(cb.CoreError, match="cannot be measured"):
+        faces.get(3)
+
+    doc = _build_stack(dx=0.0)
+    calls = []
+    call = cb.call
+    monkeypatch.setattr(cb, "call", lambda m, p=None, *a, **k: (calls.append(m), call(m, p, *a, **k))[1])
+    result, _ = _call("interface_check", {"doc_id": doc})
+    assert result["ok"] and len(result["pairs"]) == 1, result
+    assert calls.count("doc_query") == 1

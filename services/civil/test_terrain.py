@@ -7,6 +7,7 @@ of Transportation §7.03 Earthwork (prismoidal formula).
 """
 import json
 import math
+import time
 
 import pytest
 from scipy.spatial import Delaunay
@@ -163,6 +164,19 @@ def test_plateau_contour_has_perimeter_not_an_internal_diagonal():
     assert line[0] == line[-1]
     assert sum(math.dist(a[:2], b[:2]) for a, b in zip(line, line[1:])) == pytest.approx(40)
     assert len(line) == 5
+
+
+def test_a_long_contour_is_joined_in_linear_time():
+    # A strip with one row of points below the level and one above: every facet carries a segment.
+    n = 20000
+    points = [[i, j, 1.0 if j else -1.0] for i in range(n) for j in (0, 1)]
+    triangles = [t for i in range(0, 2 * n - 2, 2) for t in ([i, i + 2, i + 3], [i, i + 3, i + 1])]
+    start = time.process_time()
+    result = contours({"kind": "tin", "points": points, "triangles": triangles}, 2, base=0)
+    assert time.process_time() - start < 5  # 0.5 s; comparing every point with every other, 18 s
+    [line] = result["contours"][0]["polylines"]
+    assert [p[0] for p in line] == [i / 2 for i in range(2 * n - 1)]
+    assert all(p[1:] == [0.5, 0] for p in line)
 
 
 def test_slope_aspect_is_downhill_ccw_math_angle_not_compass_bearing():

@@ -6,6 +6,7 @@
 #include "doc/selectors.h"
 #include "doc/validate.h"
 #include "doc/session.h"
+#include "doc/session_analysis_internal.h"
 #include "doc/stepplus.h"
 #include "geom/text.h"
 #include "util/aicm_handoff.h"
@@ -14,13 +15,17 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <Standard_Version.hxx>
 
@@ -2123,6 +2128,74 @@ TEST_CASE("eval_measure preserves repeated nested assembly pick identity and wor
     CHECK_THROWS(doc_eval_measure(root, json::array({a.at("selector")})));
     CHECK(doc_close(root));
     CHECK(doc_close(nested));
+    CHECK(doc_close(part));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("measured faces are kept per placed body and never answer for a moved or edited one") {
+    using namespace chudware::doc;
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape();
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(100.0, 0.0, 0.0));
+    const TopoDS_Shape moved = box.Moved(TopLoc_Location(shift));
+    const auto top = [](const TopoDS_Shape& body) {
+        const json match = resolve_geom_query(body, {{"of", "face"}, {"side", "top"}}).selectors.at(0);
+        return json{{"of", "face"}, {"sid", match.at("sid")}};
+    };
+    session_detail::MeasuredFacesCache known;
+    for (int again = 0; again < 2; ++again)
+        for (const TopoDS_Shape& body : {box, moved})
+            CHECK(session_detail::measure_resolve_ref(top(body), body, false, &known)
+                      .IsSame(session_detail::measure_resolve_ref(top(body), body, false)));
+    CHECK(known.bodies.size() == 2);
+    CHECK(known.faces == 12);
+    CHECK_THROWS(session_detail::measure_resolve_ref(top(box), moved, false, &known));
+
+    // The same through a document: old references are refused, and new ones read the new geometry.
+    const std::string part = doc_new("part", "MeasureMovedSource").at("doc_id");
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / part;
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "block.step+";
+    const auto block = [&](const char* op, double height) {
+        json edit{{"op", op}};
+        const json params{{"length", 10.0}, {"width", 20.0}, {"height", height}, {"centered", false}};
+        if (std::string(op) == "add_feature")
+            edit["feature"] = {{"type", "box"}, {"name", "Block"}, {"params", params}};
+        else
+            edit.update({{"id", "f1"}, {"params", params}});
+        doc_apply_ops(part, -1, json::array({edit}), false);
+        doc_save(part, path.string());
+    };
+    block("add_feature", 30.0);
+    const auto at = [](double x, double z) {
+        return json::array({1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0});
+    };
+    const std::string root = doc_new("assembly", "MeasureMoved").at("doc_id");
+    doc_apply_ops(root, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}}, {"transform", at(0, 0)}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}}, {"transform", at(0, 50)}},
+    }), false);
+    const auto face = [&](int body, const char* side) {
+        const json match = doc_query(root, {{"of", "face"}, {"side", side}, {"body_id", body}})
+                               .at("matches").at(0);
+        return json{{"of", "face"}, {"body_id", body}, {"sid", match.at("sid")}};
+    };
+    const auto gap = [&](const json& below, const json& above) {
+        return doc_eval_measure(root, json::array({below, above})).at("distance").get<double>();
+    };
+    const json below = face(1, "top"), above = face(2, "bottom");
+    CHECK(gap(below, above) == doctest::Approx(20.0));
+    CHECK(gap(below, above) == doctest::Approx(20.0));
+    const json tree = doc_tree(root);
+    const json second = (tree.contains("tree") ? tree.at("tree") : tree).at("components").at(1).at("id");
+    doc_apply_ops(root, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", second}, {"transform", at(0, 70)}}}), false);
+    CHECK_THROWS(gap(below, above));
+    CHECK(gap(below, face(2, "bottom")) == doctest::Approx(40.0));
+    block("edit_feature", 45.0);
+    CHECK_THROWS(gap(below, face(2, "bottom")));
+    CHECK(gap(face(1, "top"), face(2, "bottom")) == doctest::Approx(25.0));
+    CHECK(doc_close(root));
     CHECK(doc_close(part));
     std::filesystem::remove_all(dir);
 }
