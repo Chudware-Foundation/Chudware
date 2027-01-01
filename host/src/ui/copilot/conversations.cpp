@@ -16,8 +16,10 @@
 #include "conv_ids.h"  // session-id allocation (GL-free TU, unit-tested in host/tests)
 #include "ui/omp_session_actions.h"  // per-conversation Omp session link (GL-free TU)
 #include "core/jobs.h"
+#include "core/heap_trim.h"
 #include "core/fs_backend.h"
 #include "core/startup_trace.h"
+#include "core/product_version.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -26,6 +28,13 @@
 #include <memory>
 #include "chat_message_snapshot.h"
 #include "output_speed.h"
+#include "saved_sessions.h"
+
+namespace ui {
+// Reads the messages of a chat left in its session file (Conversation::onDisk) back into c.msgs.
+// False when the file cannot be read; then the chat stays as it is. Never for the active chat.
+static bool loadParkedMessages(AppState& st, Conversation& c);
+}
 
 // Parked conversations whose messages were handed out mutably since their last full comparison
 // against the saved snapshot (see snapshotChatHistory).
@@ -40,6 +49,7 @@ std::vector<ChatMsg>* conversationMsgs(AppState& st, const std::string& convId) 
         return &st.chat;
     for (auto& c : st.conversations)
         if (c.id == convId) {
+            if (!ui::loadParkedMessages(st, c)) return nullptr;
             s_parkedMsgsTouched.insert(convId);
             return &c.msgs;
         }
@@ -196,6 +206,13 @@ std::string chatSessionsDir() {
     return cached;
 }
 static std::string chatSessionsIndexPath() { return chatSessionsDir() + "/index.json"; }
+// The records of saved_sessions.h between two launches.
+static std::string savedSessionsPath() {
+    const std::string shotDir = shotChatStoreDir();
+    if (!shotDir.empty() && !std::getenv("CHUDWARE_SESSIONS_DIR"))
+        return shotDir + "/saved_sessions.cache";
+    return appdataAppDir() + "/cache/chat_sessions.json";
+}
 static std::string chatSessionFileStem(const std::string& id) {
     std::string safe = id.empty() ? std::string("c0") : id;
     for (char& ch : safe) {
@@ -223,6 +240,14 @@ static std::string chatRawLogPath(const std::string& id) {
 // never landed, a file that failed to parse, another instance's session) is user data we
 // cannot vouch for and MUST keep. Recovery beats pruning: when in doubt, keep the file.
 static std::set<std::string> s_pruneableSessionStems;
+
+// The chats whose session file holds exactly what this process holds of them (saved_sessions.h).
+// A record goes as soon as the chat is saved differently, so such a chat stays in memory.
+static chat_persistence::SavedSessions s_savedSessions;
+static bool s_savedSessionsChanged = false;   // since the cache was last encoded
+static void forgetSavedSession(const std::string& id) {
+    if (s_savedSessions.erase(id)) s_savedSessionsChanged = true;
+}
 
 // What deleted chats still have on disk, kept in index.json until it is gone: ids whose own files
 // must not be recovered as orphans, and names of agent transcripts (ompFilesOfDeletedChat). A
@@ -834,7 +859,8 @@ static std::string sessionTitleFromPrompt(const std::string& prompt) {
 static bool applyAutoTitle(AppState& st, int idx) {
     if (idx < 0 || idx >= (int)st.conversations.size()) return false;
     Conversation& c = st.conversations[idx];
-    if (s_userTitled.count(c.id) || !isDefaultSessionTitle(c.title)) return false;
+    // A chat left in its file got its title when it was read.
+    if (c.onDisk || s_userTitled.count(c.id) || !isDefaultSessionTitle(c.title)) return false;
     const std::vector<ChatMsg>& msgs = (idx == st.activeConv) ? st.chat : c.msgs;
     for (const ChatMsg& m : msgs) {
         if (!m.fromUser) continue;
@@ -856,7 +882,8 @@ bool renameConversation(AppState& st, int idx, const std::string& title) {
     const std::string clean = clipTitle(collapseWhitespace(title), 80);
     if (clean.empty()) {
         // Clearing the name hands it back to the automatic title.
-        if (!s_userTitled.erase(c.id)) return false;
+        if (!s_userTitled.count(c.id) || !loadParkedMessages(st, c)) return false;
+        s_userTitled.erase(c.id);
         c.title = nextSessionTitle();
         applyAutoTitle(st, idx);
     } else {
@@ -1502,8 +1529,129 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
     return entry;
 }
 
+// Everything a session file holds besides its messages and agent trace.
+static nlohmann::json sessionMetadata(AppState& st, int i) {
+    nlohmann::json convObj = {{"id", st.conversations[i].id},
+                             {"title", st.conversations[i].title}};
+    if (s_userTitled.count(st.conversations[i].id)) convObj["title_user"] = true;
+    // Optional document LINK (reference only — never an ownership key).
+    if (!st.conversations[i].docLink.empty())
+        convObj["doc"] = st.conversations[i].docLink;
+    // Project scope follows the workspace of the last launched turn.
+    if (!st.conversations[i].projectDir.empty())
+        convObj["project"] = st.conversations[i].projectDir;
+    if (st.conversations[i].archived) convObj["archived"] = true;
+    // Omp runtime link (id/file/health) — metadata only, never a second transcript.
+    ompLinkPersist(st.conversations[i].id, convObj);
+#ifdef __EMSCRIPTEN__
+    const auto cellSession = cellAgentSessionHandle(st.conversations[i].id);
+    if (!cellSession.empty()) convObj["cell_session_id"] = cellSession;
+    const auto cellProvider = cellAgentSessionProvider(st.conversations[i].id);
+    if (!cellProvider.empty()) convObj["cell_session_provider"] = cellProvider;
+#endif
+    const int lct = (i == st.activeConv) ? st.lastContextTokens
+                                         : st.conversations[i].lastContextTokens;
+    if (lct != 0) convObj["last_context_tokens"] = lct;
+    const int window = (i == st.activeConv) ? st.lastContextWindow
+                                            : st.conversations[i].lastContextWindow;
+    const auto& windowSource = (i == st.activeConv) ? st.lastContextWindowSource
+                                                    : st.conversations[i].lastContextWindowSource;
+    if (window > 0) {
+        convObj["last_context_window"] = window;
+        if (!windowSource.empty()) convObj["last_context_window_source"] = windowSource;
+    }
+    const auto& qp = (i == st.activeConv) ? st.queuedPrompts
+                                          : st.conversations[i].queuedPrompts;
+    if (!qp.empty()) convObj["queued_prompts"] = qp;
+    const auto& qd = (i == st.activeConv) ? st.queuedPromptDrafts
+                                          : st.conversations[i].queuedPromptDrafts;
+    if (!qd.empty()) convObj["queued_prompt_drafts"] = qd;
+    return convObj;
+}
+
+// The bytes of a session file, piece by piece; stops when `put` returns false. `message(i)` gives
+// the bytes of the i-th message, `dag` is the agent trace or empty.
+template <class Message, class Put>
+static bool composeSession(const nlohmann::json& metadata, size_t messages, Message message,
+                           const std::string& dag, Put put) {
+    std::string head = chatJsonBytes(metadata);
+    head.pop_back();
+    if (!put(head + ",\"msgs\":[")) return false;
+    for (size_t i = 0; i < messages; ++i)
+        if ((i && !put(",")) || !put(message(i))) return false;
+    return put("]") && (dag.empty() || (put(",\"agent_dag\":") && put(dag))) && put("}");
+}
+
+static std::string dagBytes(const nlohmann::json& dag) {
+    return dag.is_object() && dag.contains("nodes") && !dag["nodes"].empty() ? chatJsonBytes(dag)
+                                                                            : std::string();
+}
+
 // Defined near the lifecycle functions below.
 static bool conversationIsFresh(const AppState& st, int idx);
+
+#ifndef __EMSCRIPTEN__
+static void saveSavedSessions() {
+    if (!s_savedSessionsChanged) return;
+    s_savedSessionsChanged = false;
+    chatWriter().append([path = savedSessionsPath(),
+                         root = chat_persistence::savedSessionsToJson(
+                             s_savedSessions, chatSessionsDir(), chudware::product::version)] {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        atomicWriteFileDurable(path, chatJsonBytes(root));   // losing it only costs time
+    });
+}
+
+// Leaves the messages of `c` to its file, which holds exactly them (s_savedSessions).
+static void dropParkedMessages(Conversation& c, const chat_persistence::SavedSession& saved) {
+    unbindChatRawOwners(c.id);
+    s_chatRawMessageSnapshots.erase(c.id);
+    s_chatRawRows.erase(c.id);
+    s_sessionSnapshots.erase(c.id);
+    s_parkedMsgsTouched.erase(c.id);
+    agentDagForget(c.id);
+    std::vector<ChatMsg>().swap(c.msgs);
+    core::heapFreed();
+    c.onDisk = true;
+    c.diskMsgs = saved.messages;
+    c.diskLastTs = saved.lastTs;
+    c.diskLastActivity = saved.lastActivity;
+}
+
+// A chat was parked or read back since the last look.
+static bool s_releaseChats = false;
+
+// Drops the messages of every parked chat that is still what its file holds. Runs from the
+// frame's save tick only: nobody holds a pointer into a conversation there.
+static void releaseParkedMessages(AppState& st) {
+    s_releaseChats = false;
+    for (int i = 0; i < (int)st.conversations.size(); ++i) {
+        Conversation& c = st.conversations[i];
+        if (i == st.activeConv || c.onDisk) continue;
+        const auto saved = s_savedSessions.find(c.id);
+        const auto cached = s_sessionSnapshots.find(c.id);
+        if (saved == s_savedSessions.end() || cached == s_sessionSnapshots.end()) continue;
+        JobState* run = st.runIfExists(c.id);
+        if (run && (run->running.load() || run->ready.load() || agentEventsPending(*run))) {
+            s_releaseChats = true;   // look again once the run is over
+            continue;
+        }
+        const auto& messages = cached->second.messages;
+        bool same = messages.size() == c.msgs.size() &&
+                    saved->second.dagRevision == agentDagRevision(c.id) &&
+                    saved->second.metadata == sessionMetadata(st, i);
+        for (size_t m = 0; same && m < messages.size(); ++m)
+            same = messages[m] && messages[m]->source.revision == c.msgs[m].revision &&
+                   chat_persistence::sameMessage(messages[m]->source, c.msgs[m]);
+        chat_persistence::FileStamp now;
+        if (same && now.read(chatSessionFilePath(c.id)) && now == saved->second.file)
+            dropParkedMessages(c, saved->second);
+        else
+            forgetSavedSession(c.id);   // changed in this run: it stays in memory
+    }
+}
+#endif
 
 // Bumped by each dirty save; a conversation is settled once fully compared at this generation.
 static uint64_t s_chatDirtyGen = 1;
@@ -1521,6 +1669,7 @@ static void snapshotChatHistory(AppState& st, bool full) {
         std::vector<std::pair<uint64_t, int>> stale;
         for (int i = 0; i < (int)st.conversations.size(); ++i) {
             const auto& c = st.conversations[i];
+            if (c.onDisk) continue;
             const auto cached = s_sessionSnapshots.find(c.id);
             if (i == st.activeConv || st.convRunning(c.id) || s_parkedMsgsTouched.count(c.id) ||
                 cached == s_sessionSnapshots.end() ||
@@ -1605,26 +1754,23 @@ static void snapshotChatHistory(AppState& st, bool full) {
             ompSessionLinkRekey(clashed, st.conversations[i].id);
         }
         if (i == st.activeConv) activeId = st.conversations[i].id;
+        nlohmann::json convObj = sessionMetadata(st, i);
+#ifndef __EMSCRIPTEN__
+        if (st.conversations[i].onDisk) {
+            // Its file is already right unless something outside the messages changed (a new name,
+            // the archive flag): then the whole file is written, as for any other chat. One that
+            // cannot be read back is left alone.
+            const auto saved = s_savedSessions.find(st.conversations[i].id);
+            if ((saved != s_savedSessions.end() && saved->second.metadata == convObj) ||
+                !loadParkedMessages(st, st.conversations[i])) {
+                snapshot.keep.insert(chatSessionFileStem(st.conversations[i].id));
+                order.push_back(st.conversations[i].id);
+                continue;
+            }
+        }
+#endif
         auto& cached = s_sessionSnapshots[st.conversations[i].id];
         const auto& liveMsgs = i == st.activeConv ? st.chat : st.conversations[i].msgs;
-        nlohmann::json convObj = {{"id", st.conversations[i].id},
-                                 {"title", st.conversations[i].title}};
-        if (s_userTitled.count(st.conversations[i].id)) convObj["title_user"] = true;
-        // Optional document LINK (reference only — never an ownership key).
-        if (!st.conversations[i].docLink.empty())
-            convObj["doc"] = st.conversations[i].docLink;
-        // Project scope follows the workspace of the last launched turn.
-        if (!st.conversations[i].projectDir.empty())
-            convObj["project"] = st.conversations[i].projectDir;
-        if (st.conversations[i].archived) convObj["archived"] = true;
-        // Omp runtime link (id/file/health) — metadata only, never a second transcript.
-        ompLinkPersist(st.conversations[i].id, convObj);
-#ifdef __EMSCRIPTEN__
-        const auto cellSession = cellAgentSessionHandle(st.conversations[i].id);
-        if (!cellSession.empty()) convObj["cell_session_id"] = cellSession;
-        const auto cellProvider = cellAgentSessionProvider(st.conversations[i].id);
-        if (!cellProvider.empty()) convObj["cell_session_provider"] = cellProvider;
-#endif
         const auto dagRevision = ui::agentDagRevision(st.conversations[i].id);
         if (!cached.dag || cached.dagRevision != dagRevision) {
             cached.encode = nullptr;
@@ -1632,27 +1778,11 @@ static void snapshotChatHistory(AppState& st, bool full) {
             cached.dag = std::make_shared<chat_persistence::JsonFragment>();
             cached.dag->encode = ui::agentDagSnapshot(st.conversations[i].id);
         }
-        const int lct = (i == st.activeConv) ? st.lastContextTokens
-                                             : st.conversations[i].lastContextTokens;
-        if (lct != 0) convObj["last_context_tokens"] = lct;
-        const int window = (i == st.activeConv) ? st.lastContextWindow
-                                                : st.conversations[i].lastContextWindow;
-        const auto& windowSource = (i == st.activeConv) ? st.lastContextWindowSource
-                                                        : st.conversations[i].lastContextWindowSource;
-        if (window > 0) {
-            convObj["last_context_window"] = window;
-            if (!windowSource.empty()) convObj["last_context_window_source"] = windowSource;
-        }
-        const auto& qp = (i == st.activeConv) ? st.queuedPrompts
-                                              : st.conversations[i].queuedPrompts;
-        if (!qp.empty()) convObj["queued_prompts"] = qp;
-        const auto& qd = (i == st.activeConv) ? st.queuedPromptDrafts
-                                              : st.conversations[i].queuedPromptDrafts;
-        if (!qd.empty()) convObj["queued_prompt_drafts"] = qd;
         auto& snapshots = cached.messages;
         if (full || compareIds.count(st.conversations[i].id) ||
             snapshots.size() != liveMsgs.size()) {
             if (snapshots.size() != liveMsgs.size()) {
+                forgetSavedSession(st.conversations[i].id);
                 cached.encode = nullptr;
                 snapshots.resize(liveMsgs.size());
             }
@@ -1662,6 +1792,7 @@ static void snapshotChatHistory(AppState& st, bool full) {
                     chat_persistence::sameMessage(snapshots[mi]->source, m)) continue;
                 cached.encode = nullptr;
                 snapshots[mi] = std::make_shared<chat_persistence::MessageSnapshot>(m);
+                forgetSavedSession(st.conversations[i].id);
             }
             archiveChangedChatMessages(st.conversations[i].id, liveMsgs, snapshots);
             cached.checkedData = liveMsgs.data();
@@ -1669,6 +1800,9 @@ static void snapshotChatHistory(AppState& st, bool full) {
         }
         if (cached.metadata != convObj) {
             cached.encode = nullptr;
+            if (const auto saved = s_savedSessions.find(st.conversations[i].id);
+                saved != s_savedSessions.end() && saved->second.metadata != convObj)
+                forgetSavedSession(st.conversations[i].id);
             cached.metadata = std::move(convObj);
         }
         if (!cached.encode) {
@@ -1676,30 +1810,16 @@ static void snapshotChatHistory(AppState& st, bool full) {
                            dag = cached.dag,
                            encoded = std::make_shared<std::shared_ptr<const std::string>>()] {
                 if (*encoded) return *encoded;
-                auto array = [](const auto& rows) {
-                    std::string wire = "[";
-                    bool first = true;
-                    for (const auto& row : rows) {
-                        if (!row->bytes)
-                            row->bytes = std::make_shared<const std::string>(chatJsonBytes(serializeChatMessage(row->source)));
-                        if (!first) wire += ',';
-                        first = false;
-                        wire += *row->bytes;
-                    }
-                    wire += ']';
-                    return wire;
-                };
-                std::string wire = chatJsonBytes(metadata);
-                wire.pop_back();
-                wire += ",\"msgs\":" + array(messages);
-                if (!dag->bytes) {
-                    const auto value = dag->encode();
-                    dag->bytes = std::make_shared<const std::string>(
-                        value.is_object() && value.contains("nodes") && !value["nodes"].empty()
-                            ? chatJsonBytes(value) : std::string());
-                }
-                if (!dag->bytes->empty()) wire += ",\"agent_dag\":" + *dag->bytes;
-                wire += '}';
+                if (!dag->bytes)
+                    dag->bytes = std::make_shared<const std::string>(dagBytes(dag->encode()));
+                std::string wire;
+                composeSession(metadata, messages.size(), [&](size_t m) -> const std::string& {
+                    const auto& row = messages[m];
+                    if (!row->bytes)
+                        row->bytes = std::make_shared<const std::string>(
+                            chatJsonBytes(serializeChatMessage(row->source)));
+                    return *row->bytes;
+                }, *dag->bytes, [&](const std::string& piece) { wire += piece; return true; });
                 *encoded = std::make_shared<const std::string>(std::move(wire));
                 return *encoded;
             };
@@ -1749,6 +1869,7 @@ static void snapshotChatHistory(AppState& st, bool full) {
         else ++it;
     }
     chatWriter().submit(std::move(snapshot));
+    saveSavedSessions();
     reportChatSaveFailure(st);
 #else
     try {
@@ -1830,6 +1951,9 @@ void maybePersistChatHistoryDebounced(AppState& st, bool force) {
 #ifndef __EMSCRIPTEN__
     reportChatSaveFailure(st);
 #endif
+#ifndef __EMSCRIPTEN__
+    if (!force && s_releaseChats) releaseParkedMessages(st);
+#endif
     const bool dirty = s_chatHistoryDirty.load(std::memory_order_relaxed);
     if (!force && !dirty && !s_chatComparePending) return;
     const double now = ImGui::GetTime();
@@ -1866,36 +1990,9 @@ static void closeDetachedTurn(ChatMsg& m) {
     m.uiCachedH = -1.0f;
 }
 
-// Parse ONE persisted session object into the resident set (APPEND). docLink is the
-// session's optional document reference: the v2 loader passes its "doc" field; the v1
-// migration stamps the bucket key the session was folded out of. Returns false when the
-// session carried no content (fresh sessions are never resurrected from disk).
-static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
-                                 const std::string& docLink) {
-    {
-        Conversation c;
-        c.id = jc.value("id", newConvId(st));
-        // Every id that comes back from disk pushes the allocator past it, so the next
-        // "+ New session" cannot land on a transcript that already exists.
-        noteConvIdSeen(st, c.id);
-        c.title = jc.value("title", std::string("Session"));
-        const bool titleUser = jc.value("title_user", false);
-        c.docLink = docLink;
-        c.archived = jc.value("archived", false);
-        // Project scope. Legacy sessions (written before the field existed) recover one
-        // below, once, after the transcript and the Omp link are known.
-        c.projectDir = jc.value("project", std::string());
-#ifdef __EMSCRIPTEN__
-        std::string relativeProject, projectError;
-        c.projectDir = chudware::workspaceRelativePath(c.projectDir, relativeProject, projectError)
-                           ? (relativeProject.empty() ? "." : relativeProject)
-                           : ".";
-#endif
-        // This session's own saved execution trace, straight into its conversation-keyed store
-        // (no active/parked special case — switching sessions just reads the other tree).
-        if (jc.contains("agent_dag")) ui::agentDagFromJson(c.id, jc["agent_dag"]);
-        bool interruptedCompaction = false;
-        auto parseMsgs = [&](const nlohmann::json& arr) {
+// The "msgs" array of a session file. `interruptedCompaction` is set when a compaction was still
+// running when the file was written.
+static std::vector<ChatMsg> parseChatMessages(const nlohmann::json& arr, bool& interruptedCompaction) {
         std::vector<ChatMsg> out;
         bool adopted = false;
         for (const auto& m : arr) {
@@ -2037,8 +2134,47 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
         }
         ui::reconcileResolvedAskReplies(out);
         return out;
-        };
-        c.msgs = parseMsgs(jc.value("msgs", nlohmann::json::array()));
+}
+
+// Parse ONE persisted session object into the resident set (APPEND). docLink is the
+// session's optional document reference: the v2 loader passes its "doc" field; the v1
+// migration stamps the bucket key the session was folded out of. Returns false when the
+// session carried no content (fresh sessions are never resurrected from disk).
+//
+// `saved` is given when the messages stay in the session file: `jc` is then only the rest of it.
+static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc, const std::string& docLink,
+                                 const chat_persistence::SavedSession* saved = nullptr) {
+    {
+        Conversation c;
+        c.id = jc.value("id", newConvId(st));
+        // Every id that comes back from disk pushes the allocator past it, so the next
+        // "+ New session" cannot land on a transcript that already exists.
+        noteConvIdSeen(st, c.id);
+        c.title = jc.value("title", std::string("Session"));
+        const bool titleUser = jc.value("title_user", false);
+        c.docLink = docLink;
+        c.archived = jc.value("archived", false);
+        // Project scope. Legacy sessions (written before the field existed) recover one
+        // below, once, after the transcript and the Omp link are known.
+        c.projectDir = jc.value("project", std::string());
+#ifdef __EMSCRIPTEN__
+        std::string relativeProject, projectError;
+        c.projectDir = chudware::workspaceRelativePath(c.projectDir, relativeProject, projectError)
+                           ? (relativeProject.empty() ? "." : relativeProject)
+                           : ".";
+#endif
+        // This session's own saved execution trace, straight into its conversation-keyed store
+        // (no active/parked special case — switching sessions just reads the other tree).
+        if (jc.contains("agent_dag")) ui::agentDagFromJson(c.id, jc["agent_dag"]);
+        bool interruptedCompaction = false;
+        if (saved) {
+            c.onDisk = true;
+            c.diskMsgs = saved->messages;
+            c.diskLastTs = saved->lastTs;
+            c.diskLastActivity = saved->lastActivity;
+        } else if (const auto msgs = jc.find("msgs"); msgs != jc.end()) {
+            c.msgs = parseChatMessages(*msgs, interruptedCompaction);
+        }
         const bool interruptedLiveCompaction = interruptedCompaction;
         c.lastContextTokens = interruptedLiveCompaction ? -1 : jc.value("last_context_tokens", 0);
         c.lastContextWindow = std::max(0, jc.value("last_context_window", 0));
@@ -2055,7 +2191,7 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
         // Fresh sessions are never kept (same rule as persist) — drop legacy empty entries
         // left on disk by older builds instead of resurrecting them.
         // A session the user named is kept even when empty: the name is content they chose.
-        if (c.msgs.empty() && c.queuedPrompts.empty() && !titleUser)
+        if (c.msgs.empty() && !c.onDisk && c.queuedPrompts.empty() && !titleUser)
             return false;
         if (titleUser) s_userTitled.insert(c.id);
         s_sessionSeq = std::max(s_sessionSeq, sessionTitleOrdinal(c.title));
@@ -2088,6 +2224,100 @@ static bool parseChatSessionJson(AppState& st, const nlohmann::json& jc,
 #endif
         st.conversations.push_back(std::move(c));
     }
+    return true;
+}
+
+#ifndef __EMSCRIPTEN__
+// Newest message time in a session (0 when none carries one).
+static double sessionLastActivity(const std::vector<ChatMsg>& msgs);
+
+static bool readWholeFile(const std::string& path, std::string& bytes) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    in.seekg(0, std::ios::end);
+    const auto size = in.tellg();
+    if (size < 0) return false;
+    bytes.resize(static_cast<size_t>(size));
+    in.seekg(0);
+    in.read(bytes.data(), size);
+    return in.gcount() == size;
+}
+
+// Adds a chat from its record alone when its session file is still the one the record describes.
+static bool adoptSavedSession(AppState& st, const std::string& id,
+                              const chat_persistence::SavedSessions& known) {
+    const auto it = known.find(id);
+    if (it == known.end()) return false;
+    const auto& saved = it->second;
+    chat_persistence::FileStamp now;
+    if (!now.read(chatSessionFilePath(id)) || now != saved.file) return false;
+    if (!saved.metadata.contains("project") &&
+        saved.foreignRoot != comparablePath(lexicalPath(convProjectDir(st)))) return false;
+    if (!parseChatSessionJson(st, saved.metadata, saved.metadata.value("doc", std::string()), &saved))
+        return false;
+    s_savedSessions.insert(*it);
+    return true;
+}
+
+// Called for the chat just read from `bytes`: leaves its messages in the file when saving it now
+// would write the same bytes.
+static void keepInSessionFile(AppState& st, const chat_persistence::FileStamp& file,
+                              const std::string& bytes) {
+    const int i = (int)st.conversations.size() - 1;
+    Conversation& c = st.conversations[i];
+    // An automatic title still has to be taken from the first prompt.
+    if (c.msgs.empty() || (isDefaultSessionTitle(c.title) && !s_userTitled.count(c.id))) return;
+    chat_persistence::SavedSession saved;
+    saved.metadata = sessionMetadata(st, i);
+    size_t at = 0;
+    const bool same = composeSession(saved.metadata, c.msgs.size(),
+        [&](size_t m) { return chatJsonBytes(serializeChatMessage(c.msgs[m])); },
+        dagBytes(agentDagToJson(c.id)), [&](const std::string& piece) {
+            if (bytes.compare(at, piece.size(), piece) != 0) return false;
+            at += piece.size();
+            return true;
+        });
+    if (!same || at != bytes.size()) return;
+    saved.file = file;
+    saved.messages = c.msgs.size();
+    saved.lastTs = c.msgs.back().ts;
+    saved.lastActivity = sessionLastActivity(c.msgs);
+    if (c.projectDir.empty())
+        saved.foreignRoot = comparablePath(lexicalPath(convProjectDir(st)));
+    dropParkedMessages(c, saved);
+    s_savedSessions[c.id] = std::move(saved);
+    s_savedSessionsChanged = true;
+}
+#endif
+
+static bool loadParkedMessages(AppState& st, Conversation& c) {
+    if (!c.onDisk) return true;
+#ifndef __EMSCRIPTEN__
+    const std::string path = chatSessionFilePath(c.id);
+    chat_persistence::FileStamp file;
+    std::string bytes;
+    nlohmann::json js;
+    try {
+        if (!file.read(path) || !readWholeFile(path, bytes)) throw std::runtime_error("no file");
+        js = nlohmann::json::parse(bytes);
+        bool interruptedCompaction = false;
+        c.msgs = parseChatMessages(js.at("msgs"), interruptedCompaction);
+        if (interruptedCompaction) c.lastContextTokens = -1;
+        if (js.contains("agent_dag")) agentDagFromJson(c.id, js["agent_dag"]);
+    } catch (const std::exception& e) {
+        c.msgs.clear();
+        st.toast(ToastLevel::Error, "This conversation's file can't be read.");
+        st.addLog("[chat] cannot read " + path + ": " + e.what());
+        return false;
+    }
+    c.onDisk = false;
+    seedChatRawSnapshots(c.id, c.msgs);
+    if (const auto saved = s_savedSessions.find(c.id); saved != s_savedSessions.end()) {
+        if (saved->second.file == file) saved->second.dagRevision = agentDagRevision(c.id);
+        else forgetSavedSession(c.id);
+    }
+    s_releaseChats = true;
+#endif
     return true;
 }
 
@@ -2209,7 +2439,7 @@ static int mostRecentConversation(const AppState& st, const std::string& project
     for (int i = 0; i < (int)st.conversations.size(); ++i) {
         const Conversation& c = st.conversations[i];
         if (c.archived) continue;
-        const double ts = sessionLastActivity(c.msgs);
+        const double ts = c.onDisk ? c.diskLastActivity : sessionLastActivity(c.msgs);
         if (ts >= bestTs) { best = i; bestTs = ts; }
         if (!projectKey.empty() && convProjectKey(c) == projectKey && ts >= bestInProjectTs) {
             bestInProject = i;
@@ -2283,6 +2513,16 @@ void loadChatHistory(AppState& st) {
     // number counter from the index (and from any "Session N" already on disk).
     s_userTitled.clear();
     s_sessionSeq = 0;
+#ifndef __EMSCRIPTEN__
+    chat_persistence::SavedSessions known;
+    {
+        std::ifstream in(savedSessionsPath(), std::ios::binary);
+        if (in) known = chat_persistence::savedSessionsFromJson(
+            nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false), chatSessionsDir(),
+            chudware::product::version);
+    }
+    s_savedSessions.clear();
+#endif
     s_deletedChats.clear();
     s_deletedAgentFiles.clear();
     const std::string projectKey = convProjectKey(convProjectDir(st));
@@ -2331,19 +2571,37 @@ void loadChatHistory(AppState& st) {
             bool droppedDup = false;
             for (const auto& jid : index["order"]) {
                 if (!jid.is_string()) continue;
-                if (!seen.insert(jid.get<std::string>()).second) { droppedDup = true; continue; }
+                const std::string id = jid.get<std::string>();
+                if (!seen.insert(id).second) { droppedDup = true; continue; }
                 nlohmann::json js;
+#ifndef __EMSCRIPTEN__
+                if (adoptSavedSession(st, id, known)) {
+                    s_pruneableSessionStems.insert(chatSessionFileStem(id));
+                    continue;
+                }
+                chat_persistence::FileStamp file;
+                std::string bytes;
+                if (file.read(chatSessionFilePath(id)) &&
+                    readWholeFile(chatSessionFilePath(id), bytes)) {
+                    try { js = nlohmann::json::parse(bytes); } catch (...) { continue; }
+                }
+#else
                 {
-                    std::ifstream sf(chatSessionFilePath(jid.get<std::string>()));
+                    std::ifstream sf(chatSessionFilePath(id));
                     if (sf) { try { sf >> js; } catch (...) { continue; } }
                 }
+#endif
                 // A corrupt transcript is skipped here (this one file only — later sessions
                 // still load) and, crucially, NOT recorded in s_pruneableSessionStems, so
                 // the prune step can never destroy it: it stays on disk for recovery.
                 if (js.is_object() &&
-                    parseChatSessionJson(st, js, js.value("doc", std::string())))
+                    parseChatSessionJson(st, js, js.value("doc", std::string()))) {
                     s_pruneableSessionStems.insert(
                         chatSessionFileStem(st.conversations.back().id));
+#ifndef __EMSCRIPTEN__
+                    if (st.conversations.back().id == id) keepInSessionFile(st, file, bytes);
+#endif
+                }
             }
             if (droppedDup) markChatHistoryDirty();  // rewrite a clean order on next persist
         }
@@ -2471,6 +2729,10 @@ void loadChatHistory(AppState& st) {
         // pointer): open the most recently active one, never simply the first in the order —
         // that was the workspace's oldest chat, so every resume reopened a stale failure.
         if (st.activeConv < 0) st.activeConv = mostRecentConversation(st, projectKey);
+        if (!loadParkedMessages(st, st.conversations[st.activeConv])) {
+            st.activeConv = -1;
+            ensureConversations(st);
+        }
         restoreActiveConversation(st);
         // A session whose last turn failed in the app some time ago is history, not work in
         // progress: start on a fresh chat (the failed one stays in Sessions).
@@ -2486,6 +2748,7 @@ void loadChatHistory(AppState& st) {
     // Loading is not a new chat event. Seed change detection from the restored state so the
     // first persistence tick does not duplicate the entire prior transcript into the archive.
     for (int i = 0; i < (int)st.conversations.size(); ++i) {
+        if (st.conversations[i].onDisk) continue;
         const auto& messages = (i == st.activeConv) ? st.chat : st.conversations[i].msgs;
         seedChatRawSnapshots(st.conversations[i].id, messages);
     }
@@ -2493,6 +2756,11 @@ void loadChatHistory(AppState& st) {
     // next debounced persist. A recovered orphan likewise needs the index rewritten so it
     // is listed (and therefore reachable on every future load) again.
     if (migratedLegacy || recoveredOrphan) markChatHistoryDirty();
+#ifndef __EMSCRIPTEN__
+    for (const auto& [id, saved] : known)
+        if (!s_savedSessions.count(id)) s_savedSessionsChanged = true;
+    saveSavedSessions();
+#endif
 }
 
 #ifdef __EMSCRIPTEN__
@@ -2816,6 +3084,7 @@ static void clearComposerState(AppState& st) {
 static bool conversationIsFresh(const AppState& st, int idx) {
     if (idx < 0 || idx >= (int)st.conversations.size()) return false;
     const Conversation& c = st.conversations[idx];
+    if (c.onDisk) return false;
     const bool active = (idx == st.activeConv);
     const std::vector<ChatMsg>& msgs = active ? st.chat : c.msgs;
     const auto& queued = active ? st.queuedPrompts : c.queuedPrompts;
@@ -2875,6 +3144,9 @@ void parkActiveConversation(AppState& st) {
     Conversation& c = st.conversations[st.activeConv];
     c.msgs = std::move(st.chat);
     s_parkedMsgsTouched.insert(c.id);  // may hold edits made since the last save
+#ifndef __EMSCRIPTEN__
+    s_releaseChats = true;
+#endif
     c.lastContextTokens = st.lastContextTokens;
     c.lastContextWindow = st.lastContextWindow;
     c.lastContextWindowSource = std::move(st.lastContextWindowSource);
@@ -2982,6 +3254,7 @@ void newConversation(AppState& st) {
 
 void switchConversation(AppState& st, int idx) {
     if (idx == st.activeConv || idx < 0 || idx >= (int)st.conversations.size()) return;
+    if (!loadParkedMessages(st, st.conversations[idx])) return;
     // Same fresh-session rule as newConversation: never park an empty session.
     const int oldActive = st.activeConv;
     if (!discardActiveConversationIfFresh(st))
@@ -3019,6 +3292,7 @@ void closeConversation(AppState& st, int idx) {
     {
         const std::string closedId = st.conversations[idx].id;
         s_userTitled.erase(closedId);
+        forgetSavedSession(closedId);
 #ifndef __EMSCRIPTEN__
         auto& root = residentPromptDrafts();
         const std::string suffix = "/" + closedId;
@@ -3091,7 +3365,10 @@ void closeConversation(AppState& st, int idx) {
     // start a fresh blank session so the composer never lands on a void.
     int target = -1;
     for (int j = 0; j < (int)st.conversations.size(); ++j)
-        if (!st.conversations[j].archived) { target = j; break; }
+        if (!st.conversations[j].archived && loadParkedMessages(st, st.conversations[j])) {
+            target = j;
+            break;
+        }
     if (target < 0) {
         st.activeConv = -1;
         ensureConversations(st);   // fresh blank session, linked to the current document
@@ -3129,6 +3406,7 @@ void archiveConversation(AppState& st, int idx, bool archived) {
 
 int forkConversation(AppState& st, int idx) {
     if (idx < 0 || idx >= (int)st.conversations.size()) return -1;
+    if (!loadParkedMessages(st, st.conversations[idx])) return -1;
 
     const Conversation& source = st.conversations[idx];
     std::string base = source.title;
