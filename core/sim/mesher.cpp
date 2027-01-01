@@ -3949,11 +3949,12 @@ bool mesh_thin_rings(const LoadedModel &loaded, double h, bool automatic, double
   // The slanted sides are the widest. Steps smaller by kFiner make them about as long as the size asked for. Where Chudware
   // picks the size itself, the steps also follow the waves of a thin round wall, which are some root of radius times wall
   // long: on a wall of 0.5 mm and radius 150 the buckling load read 2.4 % too high with 3.2 mm, and 0.9 % with 2.6. Both
-  // only as far as the study still fits into the memory of a common computer, and into half of what a linear study could
-  // use on this one. Thick rings bend little, so their cells are up to kWide steps wide.
+  // only as far as the study still fits into the memory of a common computer, and at the automatic size into half of what a
+  // linear study could use on this one. Thick rings bend little, so their cells are up to kWide steps wide.
   constexpr double kFiner = 1.25, kOfWave = 0.3, kWide = 2.5;
   double most = 120000;
-  if (loaded.band.element_limit > 0) most = std::min(most, 0.5 * static_cast<double>(loaded.band.element_limit));
+  // The free memory changes from run to run, so it has no say in a size given by hand: the same study gets the same mesh.
+  if (automatic && loaded.band.element_limit > 0) most = std::min(most, 0.5 * static_cast<double>(loaded.band.element_limit));
   // The layers of a thin wall get thinner towards a ring, where the wall bends in a sharp inner corner.
   const auto layers_of = [&](std::size_t k, double pitch) {
     const double low = levels[k], high = levels[k + 1];
